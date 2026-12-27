@@ -161,6 +161,12 @@
     if (tf === "phase2-ppc") {
       return all.filter((t) => t.group === "classic-ppc");
     }
+    if (tf === "phase3-new") {
+      return all.filter((t) => t.phase === 3);
+    }
+    if (tf === "ltoudp") {
+      return all.filter((t) => t.group === "classic-68k-lt" || t.group === "apple-iigs");
+    }
     return all.filter((t) => t.id === tf);
   }
 
@@ -241,12 +247,21 @@
 
       const tag = document.createElement("span");
       tag.className = "phase-tag";
-      if (target.group === "classic-m68k") {
+      if (target.group === "classic-68k-lt") {
+        tag.classList.add("p3-ltoudp");
+        tag.textContent = "P3 LToUDP";
+      } else if (target.group === "classic-m68k") {
         tag.classList.add("p1-m68k");
         tag.textContent = "P1 m68k";
       } else if (target.group === "classic-ppc") {
         tag.classList.add("p2-ppc");
         tag.textContent = "P2 PPC";
+      } else if (target.group === "macosx-ppc") {
+        tag.classList.add("p3-macosx");
+        tag.textContent = "P3 OS X";
+      } else if (target.group === "apple-iigs") {
+        tag.classList.add("p3-a2gs");
+        tag.textContent = "IIgs";
       } else if (target.group === "wasm") {
         tag.textContent = "WASI";
       } else {
@@ -667,7 +682,9 @@
 
     els.targetFilter.addEventListener("change", (e) => {
       state.targetFilter = e.target.value;
-      state.quickFilter = e.target.value === "phase1-m68k" ? "phase1-m68k" : "all";
+      if (e.target.value === "phase1-m68k") state.quickFilter = "phase1-m68k";
+      else if (e.target.value === "phase3-new") state.quickFilter = "phase3-new";
+      else state.quickFilter = "all";
       syncControlInputs();
       renderSummary();
       renderMatrix();
@@ -692,6 +709,9 @@
           state.statusFilter = "all";
         } else if (mode === "phase1-m68k") {
           state.targetFilter = "phase1-m68k";
+          state.statusFilter = "all";
+        } else if (mode === "phase3-new") {
+          state.targetFilter = "phase3-new";
           state.statusFilter = "all";
         } else if (mode === "failures") {
           state.statusFilter = "fail";

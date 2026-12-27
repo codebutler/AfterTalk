@@ -34,6 +34,7 @@ from runner import (  # noqa: E402
 )
 from vm_profiles import (  # noqa: E402
     PHASE1_VMS,
+    PHASE3_VMS,
     PROFILES,
     VM_ALIASES,
     default_macemu_dir,
@@ -41,6 +42,7 @@ from vm_profiles import (  # noqa: E402
     default_vm_dir,
     init_vm_dir,
     parse_vm_list,
+    provisioning_recipe,
 )
 
 ALL_VM_CHOICES = list(PROFILES.keys()) + sorted(VM_ALIASES.keys())
@@ -55,17 +57,49 @@ def cmd_init(args: argparse.Namespace) -> int:
         return 0
 
     print(f"Initialized AfterTalk VM Lab manifest: {manifest_path} (auto-discovery: {macemu_dir})")
+    missing_profiles = []
     for vm_id, info in readiness.items():
         prof = PROFILES[vm_id]
         state = f"READY ({info['source']})" if info["ready"] else "NEEDS IMAGE"
+        if not info["ready"]:
+            missing_profiles.append(vm_id)
         missing = [k for k in ("disk", "rom", "pram") if not info[k]]
         extras = []
         if info.get("declrom"):
             extras.append("virtio+9p")
+        if prof.transport == "ltoudp":
+            extras.append(f"LToUDP/{prof.emulator}")
         if missing:
             extras.append(f"missing: {', '.join(missing)}")
         suffix = f" ({'; '.join(extras)})" if extras else ""
-        print(f"  - {vm_id:8s} [Phase {prof.phase} {prof.arch:4s} {prof.machine:13s}] MAC={prof.mac}  {state}{suffix}")
+        print(f"  - {vm_id:9s} [Phase {prof.phase} {prof.arch:5s} {prof.machine:13s}] MAC={prof.mac}  {state}{suffix}")
+    if missing_profiles:
+        print(
+            "\nRun `./scripts/vm-lab/aft-vm-lab setup-guide --vms "
+            + ",".join(missing_profiles)
+            + "` for provisioning commands."
+        )
+    return 0
+
+
+def cmd_setup_guide(args: argparse.Namespace) -> int:
+    vm_dir = Path(args.vm_dir).expanduser() if args.vm_dir else default_vm_dir()
+    vm_ids = parse_vm_list(args.vms, default=PHASE3_VMS)
+    recipes = [provisioning_recipe(vm_id, vm_dir=vm_dir) for vm_id in vm_ids]
+    if args.json:
+        print(json.dumps({"vmDir": str(vm_dir), "recipes": recipes}, indent=2))
+        return 0
+    for rec in recipes:
+        print(f"\n== {rec['id']} — {rec['label']} ==")
+        print(f"  Emulator:  {rec['emulator']}")
+        print(f"  Transport: {rec['transport']}")
+        print("  Required user-supplied files (never commit to git):")
+        for req in rec["requiredFiles"]:
+            print(f"    - {req}")
+        print("  Steps:")
+        for step in rec["steps"]:
+            print(f"    {step}")
+        print(f"  Scope:     {rec['notes']}")
     return 0
 
 
@@ -118,16 +152,20 @@ def cmd_up(args: argparse.Namespace) -> int:
             sudo_note = " [requires sudo for vmnet-shared]" if plan["needsSudo"] else ""
             virtio_note = " + ClassicVirtIO(tablet,9p)" if plan["declrom"] else ""
             l2_note = f" + L2({plan['l2Interface']})" if plan.get("l2Interface") else ""
+            lt_note = f" + LToUDP({plan['ltoudpEndpoint']})" if plan.get("ltoudpEndpoint") else ""
             vmnet_note = f" + socket_vmnet({plan['socketVmnetPath']})" if plan.get("socketVmnet") else ""
             nb_note = " [diskless NetBoot]" if plan.get("netboot") else ""
+            vnc_note = f", VNC :{plan['vncDisplay']}" if plan.get("vncDisplay") is not None else ""
             print(
                 f"\n== {plan['id']} ({plan['label']}, Phase {plan['phase']}, "
-                f"MAC {plan['mac']}, VNC :{plan['vncDisplay']}, source={plan['source']}"
-                f"{virtio_note}{l2_note}{vmnet_note}){nb_note}{sudo_note} =="
+                f"emulator={plan.get('emulator', 'qemu')}, MAC {plan['mac']}{vnc_note}, source={plan['source']}"
+                f"{virtio_note}{l2_note}{lt_note}{vmnet_note}){nb_note}{sudo_note} =="
             )
             if plan["overlayArgv"]:
-                print("  overlay:", shlex.join(plan["overlayArgv"]))
-            print("  qemu:   ", shlex.join(plan["launchArgv"]))
+                label = "overlay" if plan.get("emulator", "qemu") == "qemu" else "clone  "
+                print(f"  {label}:", shlex.join(plan["overlayArgv"]))
+            cmd_label = "qemu   " if plan.get("emulator", "qemu") == "qemu" else "launch "
+            print(f"  {cmd_label}:", shlex.join(plan["launchArgv"]))
         return 0
 
     print(
@@ -337,8 +375,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_init = sub.add_parser("init", help="Create/verify VM directory & manifest.json with ~/macemu auto-discovery")
     p_init.set_defaults(func=cmd_init)
 
-    p_up = sub.add_parser("up", help="Boot Classic Mac VMs from throwaway CoW overlays")
-    p_up.add_argument("--vms", default="sys755,sys761,macos81", help="Comma-separated VM IDs or phase1|phase2|all")
+    p_guide = sub.add_parser("setup-guide", help="Print one-command provisioning recipes for VM profiles")
+    p_guide.add_argument(
+        "--vms",
+        default="phase3",
+        help="Comma-separated VM IDs or phase1|phase2|phase3|qemu|ltoudp|all (default: phase3)",
+    )
+    p_guide.set_defaults(func=cmd_setup_guide)
+
+    p_up = sub.add_parser("up", help="Boot Classic Mac, Mac OS X PPC, or Apple IIgs VMs from throwaway overlays/clones")
+    p_up.add_argument("--vms", default="sys755,sys761,macos81", help="Comma-separated VM IDs or phase1|phase2|phase3|qemu|ltoudp|all")
     p_up.add_argument("--topology", choices=("shared", "multi-zone", "rootless-l2", "socket-vmnet"), default="shared")
     p_up.add_argument(
         "--socket-vmnet",

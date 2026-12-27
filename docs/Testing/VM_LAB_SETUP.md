@@ -119,7 +119,74 @@ qemu-system-ppc \
 
 ---
 
-## 5. Daily Lab Workflow
+## 5. Phase 3 Targets (`sys608`, `macosx104`, & Stretch `a2gs`)
+
+Print copy-paste provisioning commands for any target directly from the harness:
+
+```bash
+./scripts/vm-lab/aft-vm-lab setup-guide --vms sys608,macosx104,a2gs
+```
+
+> **Zero golden-image mutation across all emulators:** `macosx104` uses throwaway QEMU `qcow2` CoW overlays (`-b`), while non-QEMU LocalTalk targets (`sys608`, `a2gs`) automatically clone your golden disk into `$AFTERTALK_VM_DIR/.runtime/<vm>/` (`cp -c` APFS CoW on macOS / `cp --reflink=auto` on Linux) and generate throwaway runtime configs before launching. Never commit copyrighted ROMs or OS media to git.
+
+### 5.1 System 6.0.8 (`sys608` — Snow or Mini vMac over LocalTalk over UDP)
+
+Targets **AFP 1.1 (`#200`)**, AppleShare 2.0, legacy `Desktop` file, AppleShare Workstation Boot, LocalTalk over UDP (`239.192.76.84:1954`), NBP, AEP, PAP, and TimeLord.
+
+```bash
+mkdir -p ~/AfterTalkTestVMs/sys608
+# Install Snow Macintosh emulator (https://github.com/twvd/snow) or Mini vMac with LToUDP:
+cargo install snowemu
+
+# Place your user-supplied Mac SE/30 (or Mac Plus / SE) ROM & System 6.0.8 disk image:
+#   ~/AfterTalkTestVMs/sys608/MacSE30.ROM      (or MacSE.ROM / MacPlus.ROM / vMac.ROM)
+#   ~/AfterTalkTestVMs/sys608/System6.0.8.hda  (or System6.0.8.dsk with AppleShare 2.0)
+
+./scripts/vm-lab/aft-vm-lab init
+./scripts/vm-lab/aft-vm-lab up --vms sys608
+aft afp serve --ltoudp --name "AfterTalk-608" --volume /tmp/share:Share
+```
+
+### 5.2 Mac OS X 10.4 Tiger PPC (`macosx104` — `qemu-system-ppc -M mac99,via=pmu`)
+
+Targets **AFP 3.1/3.2 (`#201`)**, **DHX2**, UTF-8 long filenames, 64-bit `Ext` ops (`>2 GB`), Bonjour (`_afpovertcp._tcp`), ARD 1.x/2.x, Mac OS X `eppc://`, LPR printing, Retro Proxy, and MacIP/Router.
+
+```bash
+mkdir -p ~/AfterTalkTestVMs/macosx104
+qemu-img create -f qcow2 ~/AfterTalkTestVMs/macosx104/disk.qcow2 8G
+
+qemu-system-ppc \
+  -L /opt/homebrew/share/qemu -M mac99,via=pmu -m 512 -g 1024x768x32 \
+  -boot d \
+  -drive file=~/AfterTalkTestVMs/macosx104/disk.qcow2,format=qcow2,media=disk,index=0 \
+  -drive file=/path/to/MacOSX_10.4_Tiger_PPC.iso,format=raw,media=cdrom,readonly=on,index=2 \
+  -netdev user,id=net0 -device sungem,netdev=net0,mac=08:00:07:12:34:a4
+
+# Inside Tiger: create user `testuser` (`afttest1`), enable Personal File Sharing,
+# Remote Apple Events (eppc://), and Apple Remote Desktop, then boot via:
+./scripts/vm-lab/aft-vm-lab init
+./scripts/vm-lab/aft-vm-lab up --vms macosx104 --socket-vmnet
+```
+
+### 5.3 Apple IIgs — GS/OS 6.0.1 (`a2gs` — Stretch Target via GSport / KEGS over LToUDP)
+
+Targets **AFP 1.1 + 6-byte `ProDOS Info` (`$0F/$0200`, `#200`)**, AppleShare IIgs FST, LocalTalk over UDP (`239.192.76.84:1954`), NBP, PAP, and TimeLord.
+
+```bash
+mkdir -p ~/AfterTalkTestVMs/a2gs
+# Install GSport (https://david-schmidt.github.io/gsport/) or KEGS with Slot 7 LToUDP bridging.
+# Place your user-supplied ROM and GS/OS 6.0.1 disk image:
+#   ~/AfterTalkTestVMs/a2gs/ROM3              (or ROM03 / ROM01)
+#   ~/AfterTalkTestVMs/a2gs/GSOS6.0.1.2mg     (or .hdv / .po with AppleShare IIgs installed)
+
+./scripts/vm-lab/aft-vm-lab init
+./scripts/vm-lab/aft-vm-lab up --vms a2gs
+aft afp serve --ltoudp --name "AfterTalk-IIgs" --volume /tmp/share:Share
+```
+
+---
+
+## 6. Daily Lab Workflow
 
 ```bash
 # 1. Inspect auto-discovered ~/macemu VMs and exact QEMU commands without booting

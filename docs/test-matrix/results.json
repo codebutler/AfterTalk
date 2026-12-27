@@ -1,99 +1,129 @@
 {
   "schemaVersion": 1,
-  "runId": "20261226-macos81-fskit-100pct",
-  "timestamp": "2026-12-27T00:16:33Z",
-  "gitSha": "9d5078e",
-  "gitBranch": "test/macos81-fskit-100pct",
+  "runId": "20261227-expand-matrix-10targets-125tests",
+  "timestamp": "2026-12-27T12:23:08Z",
+  "gitSha": "ba8ebbb",
+  "gitBranch": "feat/expand-test-matrix-os-and-features",
   "host": {
     "os": "darwin",
     "arch": "arm64",
-    "hostname": "local+docker-swift-6.4.2-wasm"
+    "hostname": "local"
   },
-  "label": "100.0% Matrix Complete (462/462): Live macOS 8.1 FSKit EtherTalk FS-002..004 + AfterTalkFS Fixes",
-  "notes": "Closed the final 3 remaining matrix cells (macos81 FS-002, FS-003, FS-004) over live EtherTalk (aft+at://owner:@vmenet1/65382.40.254/untitled) using freshly signed AfterTalkFS + AfterTalkHelper, after fixing two real AfterTalkFS EtherTalk bugs discovered during live testing (ASP 4,624 B write quantum/LastWritten handling and ATP/ASP auto-reconnect). Every applicable cell across all 7 targets (462/462) is now 100.0% PASS with 0 fail, 0 skip, and 0 untested.",
+  "label": "Expanded Matrix (10 Targets, 17 Subsystems, 125 Tests): +sys608/macosx104/a2gs, +18 Shipped Features & Live macOS Swift Test Verification",
+  "notes": "Expanded test matrix from 7 to 10 OS targets (added System 6.0.8 via Snow/Mini vMac LToUDP, Mac OS X 10.4 Tiger PPC via QEMU mac99, and stretch target Apple IIgs GS/OS 6.0.1 via GSport/KEGS LToUDP) and from 106 to 125 tests across 17 subsystems (added TB2-001..005, ANA-004..007, AFPS-011..013, PPP-001, PPC-007..008, RTR-006, GUI-007..008, plus updated AFPS-010). Preserved all 462 previously verified PASS cells, verified all 19 new/updated rows live on host-macos via LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 swift test (27 suites, 0 failures), and left unprovisioned/unexecuted cells honestly marked untested.",
   "summary": {
-    "totalTests": 106,
-    "totalCells": 742,
-    "applicableCells": 462,
+    "totalTests": 125,
+    "totalCells": 1250,
+    "applicableCells": 641,
     "counts": {
-      "pass": 462,
+      "pass": 481,
       "fail": 0,
       "skip": 0,
-      "untested": 0,
-      "na": 280,
+      "untested": 160,
+      "na": 609,
       "planned": 0
     },
-    "passRate": 100.0,
+    "passRate": 75.04,
     "byTarget": {
       "host-macos": {
-        "pass": 101,
+        "pass": 120,
         "fail": 0,
         "skip": 0,
         "untested": 0,
         "na": 5,
         "planned": 0,
-        "applicable": 101,
+        "applicable": 120,
         "passRate": 100.0
       },
       "host-linux": {
         "pass": 101,
         "fail": 0,
         "skip": 0,
-        "untested": 0,
+        "untested": 19,
         "na": 5,
         "planned": 0,
-        "applicable": 101,
-        "passRate": 100.0
+        "applicable": 120,
+        "passRate": 84.17
+      },
+      "sys608": {
+        "pass": 0,
+        "fail": 0,
+        "skip": 0,
+        "untested": 28,
+        "na": 97,
+        "planned": 0,
+        "applicable": 28,
+        "passRate": 0.0
       },
       "sys755": {
         "pass": 53,
         "fail": 0,
         "skip": 0,
-        "untested": 0,
-        "na": 53,
+        "untested": 5,
+        "na": 67,
         "planned": 0,
-        "applicable": 53,
-        "passRate": 100.0
+        "applicable": 58,
+        "passRate": 91.38
       },
       "sys761": {
         "pass": 53,
         "fail": 0,
         "skip": 0,
-        "untested": 0,
-        "na": 53,
+        "untested": 3,
+        "na": 69,
         "planned": 0,
-        "applicable": 53,
-        "passRate": 100.0
+        "applicable": 56,
+        "passRate": 94.64
       },
       "macos81": {
         "pass": 70,
         "fail": 0,
         "skip": 0,
-        "untested": 0,
-        "na": 36,
+        "untested": 10,
+        "na": 45,
         "planned": 0,
-        "applicable": 70,
-        "passRate": 100.0
+        "applicable": 80,
+        "passRate": 87.5
       },
       "macos922": {
         "pass": 75,
         "fail": 0,
         "skip": 0,
-        "untested": 0,
-        "na": 31,
+        "untested": 11,
+        "na": 39,
         "planned": 0,
-        "applicable": 75,
-        "passRate": 100.0
+        "applicable": 86,
+        "passRate": 87.21
+      },
+      "macosx104": {
+        "pass": 0,
+        "fail": 0,
+        "skip": 0,
+        "untested": 61,
+        "na": 64,
+        "planned": 0,
+        "applicable": 61,
+        "passRate": 0.0
+      },
+      "a2gs": {
+        "pass": 0,
+        "fail": 0,
+        "skip": 0,
+        "untested": 17,
+        "na": 108,
+        "planned": 0,
+        "applicable": 17,
+        "passRate": 0.0
       },
       "wasm": {
         "pass": 9,
         "fail": 0,
         "skip": 0,
-        "untested": 0,
-        "na": 97,
+        "untested": 6,
+        "na": 110,
         "planned": 0,
-        "applicable": 9,
-        "passRate": 100.0
+        "applicable": 15,
+        "passRate": 60.0
       }
     }
   },
@@ -126,6 +156,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux swift test + live udp:// L2 hub AARP address->MAC resolution (UDPEthernetDevice epoll) passed."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -183,6 +216,23 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "AARP 200ms probe cadence verified via sniff; resolved AfterTalk-922:AFPServer@* (65280.128.249) -> 08:00:07:12:34:92 over rootless L2 udp://."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk resolve --interface vmenet0 <vm-address>",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -215,6 +265,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux swift test + live udp:// L2 hub NBP discovery (LinuxHubAFP & LinuxTimeLord) passed."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk discover --interface vmenet0 --all",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -272,6 +336,34 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "NBP discover --all returned AFPServer (249), PPCToolBox (250), Workstation (4), ARA - Personal Server (2), ShareWayIP (4), Multi-User Client (48), Power Macintosh (252)."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk discover --interface vmenet0 --all",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk discover --interface vmenet0 --all",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "wasm": {
         "status": "na"
       }
@@ -304,6 +396,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 2 matched suite(s))."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk zones --interface vmenet0",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -361,6 +467,34 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "ZIP GetNetInfo/GetMyZone/GetZoneList verified across routed segments (Mac9Zone, LabZone, ZoneB) with aft router on rootless L2."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk zones --interface vmenet0",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk zones --interface vmenet0",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "wasm": {
         "status": "na"
       }
@@ -393,6 +527,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux swift test + live udp:// L2 hub AEP echo ping (3/3, 0.0% loss, avg 2.97ms) passed."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk ping --interface vmenet0 --count 5 <vm-name>",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -450,6 +598,23 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "AEP Echo ping 65280.128.4: 3/3 received, 0.0% packet loss, avg RTT 3.01 ms."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk ping --interface vmenet0 --count 5 <vm-name>",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -482,6 +647,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux swift test + live udp:// L2 hub AEP echo responder answered 3/3 echo requests cleanly."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp serve --transport ethertalk --interface vmenet0 --name AfterTalk",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -539,6 +718,12 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live with Apple InterPoll running inside Mac OS 9.2.2 over socket_vmnet BPF EtherTalk (vmenet1)."
       },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -572,6 +757,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -594,6 +782,12 @@
         },
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "SLPv2 discovery (aft talk discover --slp) discovered AfterTalk-TCP [SLPv2] on UDP 427."
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
       },
       "wasm": {
         "status": "na"
@@ -628,6 +822,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -650,6 +847,12 @@
         },
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Fixed real multi-homed SLPv2 subnet selection bug in SLPServiceAgent.swift (peer subnet filtering for SrvRply/SAAdvert); before/after screenshots captured."
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
       },
       "wasm": {
         "status": "na"
@@ -684,6 +887,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (2 passed, 0 failed, 0 skipped)."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -694,6 +900,23 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp serve --tcp-only --tcp-port 548 --name AfterTalk --volume /tmp/share:Share",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -728,6 +951,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux swift test + live aft talk sniff --hex decoded live AARP/AppleTalk frames over udp:// L2 hub."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk sniff --interface vmenet0 --count 50 --hex",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -785,6 +1022,34 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Live aft talk sniff decoded AARP/NBP/ATP/ASP frames + LinkType 1 PCAP captured on rootless L2 hub."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk sniff --interface vmenet0 --count 50 --hex",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk sniff --interface vmenet0 --count 50 --hex",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "wasm": {
         "status": "na"
       }
@@ -817,6 +1082,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -874,6 +1142,12 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "ADSP stream lifecycle (open, EOM, window, close) live-verified via PPC Toolbox IPCListPorts, GetAETE, and empty-trash against Mac OS 9.2.2."
       },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "pass",
         "durationMs": 5737.0,
@@ -917,6 +1191,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (11 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'ASP|ATP|AppleTalkStack'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -974,6 +1262,34 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "ATP/ASP & DDP wire quirks live-verified via AFP 2.2 EtherTalk 4MB transfer, 120KB resource fork, dtdb, and resdump."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'ASP|ATP|AppleTalkStack'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'ASP|ATP|AppleTalkStack'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "wasm": {
         "status": "na"
       }
@@ -1006,6 +1322,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux swift test + live EtherTalk/ASP/AFP transfer over rootless udp:// L2 hub (UDPEthernetDevice Linux epoll) passed."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -1063,6 +1382,23 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Rootless L2 EtherTalk (QEMU -netdev dgram + l2_hub.py + UDPEthernetDevice udp://) verified across AARP, NBP, AEP, AFP, PAP, PPC, Router, MacIP, TimeLord."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk discover --interface vmenet0",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -1095,6 +1431,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux swift test + live TCP/DSI AFP server <-> client Guest & authenticated sessions passed."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "na"
@@ -1130,6 +1469,23 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "AFP over TCP/IP (DSI 548) live-verified both client (127.0.0.1:15548 -> AfterTalk-922) and server (Mac OS 9.2.2 Chooser -> 10.0.2.2:15550)."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp connect --host <vm-ip> --user testuser --password-stdin --command 'ls'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -1162,6 +1518,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk discover --ltoudp --all",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -1219,6 +1589,23 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Live Mac OS 9.2.2 on EtherTalk (vmenet1, net 111.118) discovered and AEP-pinged across isolated LToUDP multicast bridge."
       },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft talk discover --ltoudp --all",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "wasm": {
         "status": "na"
       }
@@ -1252,6 +1639,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -1262,6 +1652,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -1296,6 +1692,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AURPTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -1353,6 +1763,23 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Live RFC 1504 AURP tunnel routed NBP discovery and AEP echo between isolated remote LToUDP network (Net 310) and live Mac OS 9.2.2 on vmenet1."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AURPTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -1386,6 +1813,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux swift test + live aft p2p id generated valid aft1... Peer Code and fingerprint."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -1396,6 +1826,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -1431,6 +1867,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 4 matched suite(s))."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -1453,6 +1892,12 @@
         },
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live end-to-end encrypted P2P trusted-peer bridge over real Nostr relays and STUN."
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
       },
       "wasm": {
         "status": "pass",
@@ -1498,6 +1943,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -1508,6 +1956,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -1542,6 +1996,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux swift test + live TCP/DSI Guest login and volume enumeration passed."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -1599,6 +2056,23 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Enabled Everyone: Read only on Mac OS 9.2.2 Macintosh HD; verified Guest AFP login over both TCP/DSI and native BPF EtherTalk."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --guest --command 'ls'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -1631,6 +2105,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux swift test + live TCP/DSI authenticated login (Cleartext/Randnum/2-Way) passed."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -1688,6 +2165,23 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "2-Way Randnum Exchange auth (testuser/afttest1) succeeded against AfterTalk-922 AFP 2.2 over both EtherTalk and TCP/DSI."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'ls'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -1721,6 +2215,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 4 matched suite(s))."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -1743,6 +2240,23 @@
         },
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live DHCAST128 authentication with Mac OS 9.2.2 File Sharing."
+      },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter DHX",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
       },
       "wasm": {
         "status": "na"
@@ -1776,6 +2290,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux swift test + live TCP/DSI ls and stat commands passed."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -1833,6 +2350,23 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "ls, cd, stat, df verified against AfterTalk-922 Macintosh HD (4.0G total, 3.2G free)."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'df; ls -la \"AfterTalk Fixtures\"'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -1865,6 +2399,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux swift test + live TCP/DSI 128 KB put/get round-trip verified exact SHA-256 match."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -1922,6 +2459,23 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Dual-fork get of Mac OS 9.2.2 SimpleText preserved com.apple.FinderInfo (APPLttxt) and com.apple.ResourceFork (120,394 B); data fork round-trip diff clean."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'get ...; put ...'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -1954,6 +2508,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux swift test + live TCP/DSI mkdir and file creation verified."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -2011,6 +2568,23 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "mkdir, put, settype (TEXT/ttxt), mv, and rm verified live on AfterTalk-922."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'mkdir ...; mv ...; settype ...; rm ...'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -2043,6 +2617,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (2 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -2100,6 +2677,23 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "resdump SimpleText parsed 180 resources (BNDL, CODE 0-11, DITL, DLOG); dtdb ttxt APPL returned all 6 icon types (ICN#, icl4, icl8, ics#, ics4, ics8)."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'resdump ...; dtdb'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -2132,6 +2726,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (4 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -2189,6 +2786,23 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "MacRoman + exact 31-byte filename boundary ('Caf\u00e9_na\u00efve_12345678901234567890') renamed, listed, and cleaned up on AfterTalk-922."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter MacRoman",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -2221,6 +2835,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (3 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -2278,6 +2895,23 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "4 MB random binary put + get over raw L2 EtherTalk verified bit-exact SHA-256 (e4bb244b706e856bb5e923925e063b7cbde90ddd2b824866f7a4ba5b999e5ec6)."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'put /tmp/4mb.bin; get 4mb.bin /tmp/4mb-out.bin'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -2311,6 +2945,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -2333,6 +2970,23 @@
         },
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified AfterTalk AFP client retrieves Mac OS 9.2.2 File Sharing login greeting message via FPGetSrvrMsg."
+      },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AFPServerMessage",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
       },
       "wasm": {
         "status": "na"
@@ -2366,6 +3020,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -2423,6 +3080,23 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Triggered real File Sharing shutdown countdown on Mac OS 9.2.2 and verified AfterTalk client received DSIAttention 0x8002."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AFPServerMessageSessionTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -2455,6 +3129,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux swift test + live aft afp passwd (FPChangePassword) changed password, accepted new password, and rejected old password."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -2512,6 +3189,23 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live FPChangePassword round-trip against Mac OS 9.2.2 File Sharing over both TCP and EtherTalk."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp connect --host <vm-addr> --user testuser --password-stdin --command 'passwd'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -2544,6 +3238,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux swift test + live aft afp serve registered LinuxHubAFP:AFPServer@* via NBP over udp:// L2 hub."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp serve --transport ethertalk --interface vmenet0 --name AfterTalk --volume /tmp/share:Share",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -2601,6 +3309,34 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Mac OS 9.2.2 Chooser 7.6.2 discovered AfterTalk-Host over rootless L2 EtherTalk."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp serve --transport ethertalk --interface vmenet0 --name AfterTalk --volume /tmp/share:Share",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp serve --transport ethertalk --interface vmenet0 --name AfterTalk --volume /tmp/share:Share",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "wasm": {
         "status": "na"
       }
@@ -2633,6 +3369,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux swift test + live EtherTalk/ASP/AFP mount and file download from aft afp serve over udp:// L2 hub passed."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab exec <vm> mountVolume",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -2690,6 +3440,34 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Mac OS 9.2.2 AppleShare 3.9.2 authenticated via DHCAST128 ('Encrypted Password Transport') and mounted AftShareRW over EtherTalk/ASP."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab exec <vm> mountVolume",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab exec <vm> mountVolume",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "wasm": {
         "status": "na"
       }
@@ -2722,6 +3500,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux swift test + live aft afp serve --tcp-only mounted cleanly via TCP/DSI."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "na"
@@ -2757,6 +3538,23 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Mac OS 9.2.2 Chooser Server IP Address (10.0.2.2:15550) authenticated via DHCAST128 and mounted AftShareTCP over TCP/DSI."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp serve --transport ethertalk --interface vmenet0 --tcp --name AfterTalk --volume /tmp/share:Share",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -2789,6 +3587,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux swift test + live aft afp serve 128 KB upload/download round-trip SHA-256 verified."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-004",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -2846,6 +3658,34 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Mac OS 9.2.2 Finder displayed authentic SimpleText dual-fork icon and opened ReadMe.txt from AftShareRW."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-004",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-004",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "wasm": {
         "status": "na"
       }
@@ -2878,6 +3718,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux swift test + live aft afp serve mkdir/put/get/ls/stat verified."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-005",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -2935,6 +3789,34 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Finder New Folder ('Mac9Folder'), Rename, Duplicate ('Mac9Folder copy'), and Move-to-Trash ('Network Trash Folder/Trash Can #2' via FPByteRangeLock) verified live."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-005",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-005",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "wasm": {
         "status": "na"
       }
@@ -2967,6 +3849,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (3 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'ServerHardeningTests|SessionHandlerAccessTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -3024,6 +3920,34 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live read-only volume enforcement (-5031 / Finder padlock) on Mac OS 9.2.2."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'ServerHardeningTests|SessionHandlerAccessTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'ServerHardeningTests|SessionHandlerAccessTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "wasm": {
         "status": "na"
       }
@@ -3056,6 +3980,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-007",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -3113,6 +4051,23 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified all three Mac OS 9.2.2 AppleShare client dialogs: greeting (afps007-greeting-macos922.png), live admin broadcast (afps007-broadcast-macos922.png), and shutdown countdown (afps007-shutdown-macos922.png)."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-007",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -3145,6 +4100,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 2 matched suite(s))."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-008 --vms sys755,sys761,macos81",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -3202,6 +4171,23 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified simultaneous multi-Mac AFP mount (Mac OS 9.2.2 + muted System 7.6.1) with live cross-client directory visibility (also captured afps008-sys761-multishare.png)."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-008 --vms sys755,sys761,macos81",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -3234,6 +4220,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux AFPServerConfigTests/DSIServerTests + live Linux aft afp serve --auth-user FPChangePassword passed end-to-end (new password accepted, old password rejected)."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "na"
@@ -3269,6 +4258,327 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Live Mac OS 9.2.2 DHCAST128 UAM (AFPVersion 2.1, Stage 1 -5001 50B -> Stage 2 0) verified over EtherTalk/ASP and TCP/DSI."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'AFPServerConfigTests|DHX'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "na"
+      }
+    },
+    "AFPS-010": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": 1886.0,
+        "command": "swift test --filter 'AFP 1.1 Server & Apple IIgs ProDOS Info Tests|AFP11ServerTests'",
+        "stdout": "AFP 1.1 Server & Apple IIgs ProDOS Info Tests: 1 passed, 0 failed, 0 skipped (1886.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-27T12:23:08Z",
+        "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
+      },
+      "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AFP11ServerTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AFP11ServerTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys755": {
+        "status": "na"
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "na"
+      },
+      "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AFP11ServerTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "wasm": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AFP11ServerTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      }
+    },
+    "AFPS-011": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": 1886.0,
+        "command": "swift test --filter 'AFP 1.1 Server & Apple IIgs ProDOS Info Tests|AFP11ServerTests'",
+        "stdout": "AFP 1.1 Server & Apple IIgs ProDOS Info Tests: 1 passed, 0 failed, 0 skipped (1886.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-27T12:23:08Z",
+        "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
+      },
+      "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AFP11ServerTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "na"
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "na"
+      },
+      "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AFP11ServerTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "wasm": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AFP11ServerTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      }
+    },
+    "AFPS-012": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": 30348.0,
+        "command": "swift test --filter 'AFP 3.0 / 3.1 / 3.2 Server Tests (Issue #201)|AFP3ServerTests'",
+        "stdout": "AFP 3.0 / 3.1 / 3.2 Server Tests (Issue #201): 21 passed, 0 failed, 0 skipped (30348.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-27T12:23:08Z",
+        "notes": "Imported from swift test log (21 passed, 0 failed, 0 skipped)."
+      },
+      "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AFP3ServerTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "na"
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "na"
+      },
+      "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AFP3ServerTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AFP3ServerTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      }
+    },
+    "AFPS-013": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": 1951.0,
+        "command": "swift test --filter 'Issue #219: Live Shared Folders & P2P Guest Bypass Tests|LiveSharedFoldersAndP2PAuthTests'",
+        "stdout": "Issue #219: Live Shared Folders & P2P Guest Bypass Tests: 1 passed, 0 failed, 0 skipped (1951.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-27T12:23:08Z",
+        "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
+      },
+      "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter LiveSharedFoldersAndP2PAuthTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "na"
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "na"
+      },
+      "macos922": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter LiveSharedFoldersAndP2PAuthTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -3291,6 +4601,9 @@
       "host-linux": {
         "status": "na"
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -3301,6 +4614,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -3323,6 +4642,9 @@
         "notes": "Xcode Debug build of AfterTalk.app, AfterTalkFS.appex, and AfterTalkHelper succeeded with 0 target warnings under SWIFT_TREAT_WARNINGS_AS_ERRORS=YES (after fixing project.yml swift-nio C modulemaps, adding AFPFuse/NIOHTTP1/NIOWebSocket/CYaml, and implementing LogHandler.log(event:) in AfterTalkHelper & AfterTalkFS). Live unprivileged macOS FSKit mount via active AfterTalkFS + AfterTalkHelper against local aft afp serve --tcp-only passed: mount -F -t aft, POSIX read/write SHA-256 verified, mkdir, mv rename, rm, rmdir, and clean umount."
       },
       "host-linux": {
+        "status": "na"
+      },
+      "sys608": {
         "status": "na"
       },
       "sys755": {
@@ -3359,6 +4681,23 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Live native macOS FSKit mount against Mac OS 9.2.2 File Sharing verified full POSIX read/write/mkdir/mv/rm/umount and SHA-256 integrity."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "mount -F -t aft 'aft://testuser@<vm-ip>:548/' /tmp/afpmount",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -3379,6 +4718,9 @@
         "notes": "Live macOS FSKit xattr verification on mounted aft:// share passed byte-for-byte: com.apple.FinderInfo (32 bytes, TEXT/ttxt) and com.apple.ResourceFork (32 bytes) matched backing fixtures exactly."
       },
       "host-linux": {
+        "status": "na"
+      },
+      "sys608": {
         "status": "na"
       },
       "sys755": {
@@ -3415,6 +4757,23 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified real Mac OS 9.2.2 SimpleText FinderInfo and 120,394-byte ResourceFork xattrs over live native macOS FSKit mount."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "xattr -l /tmp/afpmount/'AfterTalk Fixtures'/*",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -3435,6 +4794,9 @@
         "notes": "Live macOS FSKit auto-reconnect verified: terminated local aft afp serve while mounted, added AfterReconnect.txt on backing share, restarted aft afp serve on the same port, and verified transparent recovery via the existing FSKit mount (ls, SHA-256 read of original Fixture.txt, and cat of new AfterReconnect.txt) with zero stale-handle lockups or AfterTalkFS crashes, followed by clean umount."
       },
       "host-linux": {
+        "status": "na"
+      },
+      "sys608": {
         "status": "na"
       },
       "sys755": {
@@ -3471,6 +4833,23 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live native macOS FSKit transparent auto-reconnect after File Sharing restart on Mac OS 9.2.2."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab run --suite native-mounts --test FS-004",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -3492,6 +4871,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (5 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -3549,6 +4931,23 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified pure-Swift Linux FUSE 3 mount inside Docker swift:6.2-noble against live Mac OS 9.2.2: POSIX ops, SHA-256 data fork, FinderInfo & ResourceFork xattr read/write round-trip."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft afp mount /tmp/mac-share --host <vm-ip> --user testuser --password-stdin --volume 'Macintosh HD'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -3570,6 +4969,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 2 matched suite(s))."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "na"
@@ -3605,6 +5007,23 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live Linux AFPFuse transparent auto-reconnect against live Mac OS 9.2.2 after abrupt TCP disconnect, plus clean fusermount3 unmount."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AFPFuseReconnectAndMountTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -3637,6 +5056,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft print serve --interface vmenet0 --name AfterTalk --type laserwriter --output-dir /tmp/prints",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -3694,6 +5127,34 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Fixed LaserWriter 8.7 multi-query RBIUAMListQuery single-connection PAP hang (PAPServer.swift); Auto Setup built Color LaserWriter Desktop Printer and printed ReadMe.txt (388,906 B PS with %%EOF)."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft print serve --interface vmenet0 --name AfterTalk --type laserwriter --output-dir /tmp/prints",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft print serve --interface vmenet0 --name AfterTalk --type laserwriter --output-dir /tmp/prints",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "wasm": {
         "status": "na"
       }
@@ -3726,6 +5187,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 1 matched suite(s))."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft print serve --interface vmenet0 --name 'ImageWriter II' --type imagewriter --green-bar --output-dir /tmp/prints",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -3783,6 +5258,23 @@
         "updatedAt": "2026-12-26T20:20:00Z",
         "notes": "Re-captured clean zero-typo live ImageWriter II PAP print from Mac OS 9.2.2 (prt002-imagewriter-greenbar-clean.png) replacing Wave 4B keystroke-drop print."
       },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft print serve --interface vmenet0 --name 'ImageWriter II' --type imagewriter --green-bar --output-dir /tmp/prints",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "wasm": {
         "status": "na"
       }
@@ -3815,6 +5307,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 1 matched suite(s))."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft print serve --interface vmenet0 --name 'ImageWriter LQ' --type lq --output-dir /tmp/prints",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -3861,6 +5367,23 @@
       "macos922": {
         "status": "na"
       },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft print serve --interface vmenet0 --name 'ImageWriter LQ' --type lq --output-dir /tmp/prints",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "wasm": {
         "status": "na"
       }
@@ -3893,6 +5416,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 1 matched suite(s))."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft print serve --interface vmenet0 --name 'HP DeskWriter' --type deskwriter --output-dir /tmp/prints",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -3950,6 +5487,12 @@
         "updatedAt": "2026-12-26T20:20:00Z",
         "notes": "Re-captured clean zero-typo live HP DeskWriter 3.1 PAP/PCL 3 print from Mac OS 9.2.2 (prt004-deskwriter-rendered-clean.png) replacing Wave 4B keystroke-drop print."
       },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -3982,6 +5525,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 1 matched suite(s))."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -4039,6 +5585,12 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live Color StyleWriter GrayShare ADSP printing from Mac OS 9.2.2 (Background Printing Off avoids expected remote-font warning)."
       },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -4071,6 +5623,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft print serve --interface vmenet0 --name AfterTalk --type laserwriter,imagewriter,lq,deskwriter,stylewriter --output-dir /tmp/prints",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -4128,6 +5694,23 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified single multi-printer daemon hosting all 5 Classic Mac printer personalities simultaneously against live Mac OS 9.2.2."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft print serve --interface vmenet0 --name AfterTalk --type laserwriter,imagewriter,lq,deskwriter,stylewriter --output-dir /tmp/prints",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -4160,6 +5743,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux LPRServerTests + live RFC 1179 LPR TCP print job spooled and saved PostScript file."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "na"
@@ -4195,6 +5781,23 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Virtual RFC 1179 LPR server (aft print serve --lpr-only --lpr-port 15515) verified live with TestDoc.ps spool output."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft print serve --lpr --output-dir /tmp/prints",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -4228,6 +5831,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -4238,6 +5844,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -4272,6 +5884,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (2 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft router start --port vmenet0:100-105:Engineering,QA",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -4329,6 +5955,23 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Seed router advertised 100-105 (Mac9Zone, LabZone) and 200-205 (ZoneB) via RTMP & ZIP on rootless L2."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft router start --port vmenet0:100-105:Engineering,QA",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -4361,6 +6004,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (2 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft router start --port vmenet0:softseed:100-105:Engineering",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -4418,6 +6075,23 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live Non-Seed / Soft-Seed router acquisition alongside live Mac OS 9.2.2 multi-transport router topology."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft router start --port vmenet0:softseed:100-105:Engineering",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -4450,6 +6124,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -4507,6 +6184,23 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Cross-zone EtherTalk <-> EtherTalk routing verified between two isolated rootless L2 hubs."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab up --vms sys761,macos81 --topology multi-zone",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -4539,6 +6233,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (3 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft router start --port vmenet0:100-105:Engineering --port ltoudp:200-200:LocalTalk",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -4596,6 +6304,34 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live 3-transport cross-bridging between native BPF EtherTalk (Mac OS 9.2.2), LToUDP, and AURP."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft router start --port vmenet0:100-105:Engineering --port ltoudp:200-200:LocalTalk",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft router start --port vmenet0:100-105:Engineering --port ltoudp:200-200:LocalTalk",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "wasm": {
         "status": "na"
       }
@@ -4629,6 +6365,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (2 passed, 0 failed, 0 skipped)."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -4641,8 +6380,79 @@
       "macos922": {
         "status": "na"
       },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
+      }
+    },
+    "RTR-006": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": 75300.0,
+        "command": "swift test --filter 'AppleTalk Router Unit Tests|AppleTalk Router End-to-End Tests|AppleTalkRouterUnitTests|AppleTalkRouterEndToEndTests'",
+        "stdout": "AppleTalk Router Unit Tests: 21 passed, 0 failed, 0 skipped (60399.0ms)\nAppleTalk Router End-to-End Tests: 1 passed, 0 failed, 0 skipped (14901.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-27T12:23:08Z",
+        "notes": "Imported from swift test log (22 passed, 0 failed, 0 skipped)."
+      },
+      "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AppleTalkRouterTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "na"
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "na"
+      },
+      "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AppleTalkRouterTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       }
     },
     "MIP-001": {
@@ -4673,6 +6483,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 1 matched suite(s))."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -4730,6 +6543,23 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "aft macip start registered dotted-decimal 192.168.199.1:IPGATEWAY@Mac9Zone on DDP socket 72."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft macip start --interface vmenet0 --subnet 192.168.199.0/24 --dns 1.1.1.1",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -4762,6 +6592,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 2 matched suite(s))."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -4819,6 +6652,23 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live Open Transport AppleTalk (MacIP) IP lease assignment and DNS forwarding on Mac OS 9.2.2."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab run --suite macip --test MIP-002",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -4851,6 +6701,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 1 matched suite(s))."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -4908,6 +6761,23 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live TCP NAT HTTP browsing from Internet Explorer 5 on Mac OS 9.2.2 over MacIP."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft-vm-lab run --suite macip --test MIP-003",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -4940,6 +6810,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 2 matched suite(s))."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -4986,6 +6859,12 @@
       "macos922": {
         "status": "na"
       },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -5018,6 +6897,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux TimeServerTests + live TimeLord ATP query over udp:// L2 hub (RTT 9.33ms) passed."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft time serve --interface vmenet0",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -5075,6 +6968,23 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "aft time serve registered AfterTalk-Time:TimeLord@* (DDP socket 204) on Mac OS 9.2.2 L2 segment."
       },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft time serve --interface vmenet0",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "wasm": {
         "status": "na"
       }
@@ -5108,6 +7018,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux SNTP tests + live SNTP/NTPv4 UDP stratum-1 server & query (RTT 3.24ms) passed."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -5130,6 +7043,23 @@
         },
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "SNTP UDP server returned valid 48-byte NTP mode 4 stratum 1 reply."
+      },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft time serve --sntp",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
       },
       "wasm": {
         "status": "na"
@@ -5164,6 +7094,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux TimeServerTests + live aft time query --local over udp:// L2 hub passed."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -5174,6 +7107,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -5209,6 +7148,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux RetroProxyTests + live aft proxy http served local HTTP origin cleanly."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -5243,6 +7185,23 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Mac OS 9.2.2 Internet Explorer 5 fetched http://example.com/ through AfterTalk Retro HTTP Proxy (10.0.2.2:18080)."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft proxy start --port 8080",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -5275,6 +7234,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 2 matched suite(s))."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "na"
@@ -5310,6 +7272,23 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Mac OS 9.2.2 IE 5 loaded https://news.ycombinator.com/ via AfterTalk TLS 1.3 -> HTTP bridge (10.0.2.2:18080)."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter RetroProxyTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -5342,6 +7321,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux RetroProxyTests + live aft proxy http --transform retro simplified HTML5 cleanly."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "na"
@@ -5377,6 +7359,23 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "HTML5 semantic tags, CSS stripping, and HTML entities (&copy;, &ldquo;, &mdash;) rendered cleanly in Mac OS 9.2.2 IE 5."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter RetroProxyTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -5409,6 +7408,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux RetroProxyTests + live Retro proxy transcoded SVG -> GIF89a on Linux."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "na"
@@ -5444,6 +7446,23 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Live SVG (y18.svg -> 197 B GIF) and PNG image transcoding rendered crisply in Mac OS 9.2.2 IE 5."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter RetroProxyTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -5476,6 +7495,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -5533,6 +7555,12 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "aft ppc hosts discovered AfterTalk-922:PPCToolBox@* (65280.128.250) over rootless L2."
       },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -5565,6 +7593,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -5622,6 +7653,12 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "aft ppc list (IPCListPorts 2-EOM LRSP) returned DVD AutoLauncher (dvalep01), FBC Indexing Scheduler (fbcbep01), Finder (MACSep01) over both ADSP and eppc:// TCP 3031."
       },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -5654,6 +7691,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -5711,6 +7751,12 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Fixed exact PPCPortRec resolution ('LPRT' before 'SREQ') & PACK 8 AevtMgr 'timo' reply attr; live ADSP DES auth + empty-trash executed and returned 'aevt'/'ansr'."
       },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -5744,6 +7790,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -5766,6 +7815,23 @@
         },
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "LIVE Mac OS 9.2.2 eppc:// TCP 3031 verified end-to-end: symmetric 'PPCT', COBS-ZPE, 16-byte inner-SHA1 PBKDF2 + DES, chained 20B MAC, GetAETE & empty-trash."
+      },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft ppc list eppc://<vm-ip>:3031",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
       },
       "wasm": {
         "status": "na"
@@ -5799,6 +7865,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 1 matched suite(s))."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -5856,6 +7925,12 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Live GetAETE ('ascr'/'gdte') fetched & decoded Mac OS 9.2.2 Finder scripting dictionary (AETE v0.144, 11 suites) over both ADSP and eppc:// TCP 3031."
       },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -5888,6 +7963,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 2 matched suite(s))."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -5945,6 +8023,186 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Live remote Finder empty-trash ('fndr'/'empt') emptied Trash and returned 'aevt'/'ansr' obj(want:'prop', form:'prop', seld:'trsh', from:null) over ADSP and eppc://."
       },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "na"
+      }
+    },
+    "PPC-007": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": 20771.0,
+        "command": "swift test --filter 'AppleScriptEngine Tests|AppleScript MCP Tool Tests|AppleScriptEngineTests|AppleScriptMCPTests'",
+        "stdout": "AppleScriptEngine Tests: 12 passed, 0 failed, 0 skipped (1126.0ms)\nAppleScript MCP Tool Tests: 23 passed, 0 failed, 0 skipped (19645.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-27T12:23:08Z",
+        "notes": "Imported from swift test log (35 passed, 0 failed, 0 skipped)."
+      },
+      "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'AppleScriptEngineTests|AppleScriptMCPTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'AppleScriptEngineTests|AppleScriptMCPTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys761": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'AppleScriptEngineTests|AppleScriptMCPTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macos81": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'AppleScriptEngineTests|AppleScriptMCPTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macos922": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'AppleScriptEngineTests|AppleScriptMCPTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'AppleScriptEngineTests|AppleScriptMCPTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'AppleScriptEngineTests|AppleScriptMCPTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      }
+    },
+    "PPC-008": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": 1126.0,
+        "command": "swift test --filter 'AppleScriptEngine Tests|AppleScriptEngineTests'",
+        "stdout": "AppleScriptEngine Tests: 12 passed, 0 failed, 0 skipped (1126.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-27T12:23:08Z",
+        "notes": "Imported from swift test log (12 passed, 0 failed, 0 skipped)."
+      },
+      "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AppleScriptEngineTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "na"
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "na"
+      },
+      "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -5977,6 +8235,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter MacBinaryAndBinHexTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -6034,6 +8306,12 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live MacBinary (.bin) dual-fork export and upload round-trip against Mac OS 9.2.2 SimpleText."
       },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "pass",
         "durationMs": 1084.0,
@@ -6077,6 +8355,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter MacBinaryAndBinHexTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -6134,6 +8426,12 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live BinHex 4.0 (.hqx) decode and upload round-trip against Mac OS 9.2.2."
       },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "pass",
         "durationMs": 1084.0,
@@ -6178,6 +8476,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -6188,6 +8489,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -6234,6 +8541,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -6244,6 +8554,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -6290,6 +8606,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 1 matched suite(s))."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -6300,6 +8619,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -6346,6 +8671,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (3 passed, 0 failed, 0 skipped)."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -6356,6 +8684,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -6401,6 +8735,20 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (5 passed, 0 failed, 0 skipped)."
+      },
+      "sys608": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'MacIconParser|MacPICTDecoder|MacSoundDecoder|MacStyledTextDecoder'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "sys755": {
         "status": "pass",
@@ -6458,6 +8806,12 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified Resource Browser, resdump/dtdb, and MCP mac_* resource/icon inspection against live Mac OS 9.2.2 SimpleText."
       },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -6491,6 +8845,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 1 matched suite(s))."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -6501,6 +8858,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -6536,6 +8899,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 2 matched suite(s))."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -6546,6 +8912,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -6581,6 +8953,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 2 matched suite(s))."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -6591,6 +8966,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -6626,6 +9007,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 1 matched suite(s))."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -6648,6 +9032,12 @@
         },
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Live aft netboot serve with MacOS92Default.nbi verified BSDP LIST/SELECT (yiaddr=0.0.0.0, top-level macnc tags 230-238, AFPImagePath), TFTP OACK 3,789,492 B Mac OS ROM (exact SHA-256), and .LANDisk AFP 2.2 Cleartxt Passwrd with 'dimg' FinderInfo."
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
       },
       "wasm": {
         "status": "na"
@@ -6682,6 +9072,9 @@
         "updatedAt": "2026-12-26T20:20:00Z",
         "notes": "Verified live diskless Mac OS 9 NetBoot 2.0 end-to-end against Linux swift:6.2-noble aft netboot serve container (host-linux now 101/101 = 100.0% pass)."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -6704,6 +9097,12 @@
         },
         "updatedAt": "2026-12-26T15:21:26Z",
         "notes": "Live diskless Mac OS 9 NetBoot 2.0 verified end-to-end: real BSDP LIST/SELECT -> TFTP Mac OS ROM -> CHRP OpenBIOS /chosen injection -> Mac OS ROM 7.8.1 -> .LANDisk AFPServerCore -> Finder desktop."
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
       },
       "wasm": {
         "status": "na"
@@ -6738,6 +9137,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -6748,6 +9150,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -6783,6 +9191,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -6793,6 +9204,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -6828,6 +9245,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 1 matched suite(s))."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -6838,6 +9258,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -6873,6 +9299,9 @@
         "updatedAt": "2026-12-26T20:20:00Z",
         "notes": "Verified live Classic Mac (System 7.6.1) Remote Access dial-in against Linux swift:6.2-noble aft binary via QEMU serial PTY -> host TCP bridge -> container socat PTY."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -6894,6 +9323,12 @@
         "notes": "Live ARA 3.0 68K dial-in from Mac OS 8.1 (ARAP protocol selected) over QEMU virtual serial PTY to aft talk arap: full Hayes AT + MNP4/AR2 + ARAP 2.0 DES mutual auth + live session tickles."
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -6929,6 +9364,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 1 matched suite(s))."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -6952,8 +9390,101 @@
       "macos922": {
         "status": "na"
       },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
+      }
+    },
+    "PPP-001": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": 361.0,
+        "command": "swift test --filter 'PPP Framing, LCP, PAP/CHAP, IPCP, Auto-Detect & NAT|PPPProtocolAndSessionTests'",
+        "stdout": "PPP Framing, LCP, PAP/CHAP, IPCP, Auto-Detect & NAT: 8 passed, 0 failed, 0 skipped (361.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-27T12:23:08Z",
+        "notes": "Imported from swift test log (8 passed, 0 failed, 0 skipped)."
+      },
+      "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter PPPProtocolAndSessionTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "na"
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter PPPProtocolAndSessionTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macos922": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter PPPProtocolAndSessionTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter PPPProtocolAndSessionTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       }
     },
     "GUI-001": {
@@ -6985,6 +9516,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified Linux AfterTalkGUI build (0 Swift/C++ warnings), SwiftImGuiTests (20/20 passed), and live headless Wayland Sway Platinum capture."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -6995,6 +9529,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -7030,6 +9570,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified Linux AfterTalkGUI build (0 Swift/C++ warnings), SwiftImGuiTests (20/20 passed), and live headless Wayland Sway Platinum capture."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -7040,6 +9583,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -7075,6 +9624,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified Linux AfterTalkGUI build (0 Swift/C++ warnings), SwiftImGuiTests (20/20 passed), and live headless Wayland Sway Platinum capture."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -7085,6 +9637,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -7119,6 +9677,9 @@
         },
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Verified Linux AfterTalkGUI build (0 Swift/C++ warnings), SwiftImGuiTests (20/20 passed), and live headless Wayland Sway Platinum capture."
+      },
+      "sys608": {
+        "status": "na"
       },
       "sys755": {
         "status": "pass",
@@ -7176,6 +9737,23 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live AfterTalkGUI Platinum Chooser (gui004-live-chooser-macos922.png) and Finder (gui004-live-finder-macos922.png) against real Mac OS 9.2.2."
       },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "./scripts/capture-readme-screenshots.sh macos",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
       "wasm": {
         "status": "na"
       }
@@ -7198,6 +9776,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Live headless Sway native Wayland verification passed; grim PNG visually inspected (crisp Platinum Finder + Chooser + SimpleText Info, zero modern-web styling)."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -7208,6 +9789,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -7232,6 +9819,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -7242,6 +9832,1142 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "na"
+      }
+    },
+    "GUI-007": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": 1327.0,
+        "command": "swift test --filter 'Native Multi-Window Geometry & Constraints|NativeWindowManager Headless Multi-Window Lifecycle|SwiftImGuiTests'",
+        "stdout": "SwiftImGui Keyboard Navigation & Focus Rings: 37 passed, 0 failed, 0 skipped (866.0ms)\nNative Multi-Window Geometry & Constraints: 1 passed, 0 failed, 0 skipped (1.0ms)\nSwiftImGui Layout Primitives: 1 passed, 0 failed, 0 skipped (46.0ms)\nNativeWindowManager Headless Multi-Window Lifecycle: 1 passed, 0 failed, 0 skipped (128.0ms)\nSwiftImGui Headless Frame & Platinum Tests: 1 passed, 0 failed, 0 skipped (136.0ms)\nSwiftImGui Binding & Deferred Actions: 1 passed, 0 failed, 0 skipped (150.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-27T12:23:08Z",
+        "notes": "Imported from swift test log (42 passed, 0 failed, 0 skipped)."
+      },
+      "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter SwiftImGuiTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "na"
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "na"
+      },
+      "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "na"
+      }
+    },
+    "GUI-008": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": 866.0,
+        "command": "swift test --filter 'SwiftImGui Keyboard Navigation & Focus Rings|KeyboardNavigationTests'",
+        "stdout": "SwiftImGui Keyboard Navigation & Focus Rings: 37 passed, 0 failed, 0 skipped (866.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-27T12:23:08Z",
+        "notes": "Imported from swift test log (37 passed, 0 failed, 0 skipped)."
+      },
+      "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter KeyboardNavigationTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "na"
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "na"
+      },
+      "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "na"
+      }
+    },
+    "ANA-001": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "swift test (full 2,669-test suite)",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-26T12:05:15Z",
+        "notes": "Covered by full `swift test` run (2,669 tests passed, 0 failed); live L2 EtherTalk requires socket_vmnet."
+      },
+      "host-linux": {
+        "status": "pass",
+        "durationMs": 10287.0,
+        "command": "swift test --filter AppleNetworkAssistantTests",
+        "stdout": "Authentic NetCommander Crypto, Wire Codecs & Tile/ARQ Engine: 1 passed, 0 failed, 0 skipped (1084.0ms)\nAuthentic NetCommander End-to-End DDP & UDP Loopback: 1 passed, 0 failed, 0 skipped (9203.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-26T13:46:12Z",
+        "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 2 matched suite(s))."
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "na"
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft ana list & aft ana status --interface udp://127.0.0.1:<port>",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": "artifacts/20261226-m68k-rootless-l2/ana-message-macos81.png",
+          "gui": null
+        },
+        "updatedAt": "2026-12-26T15:10:06Z",
+        "notes": "Verified live ANA 4.0.3 Client discovery (owner's Computer:MLS 2.0@*) and 222-byte Classic 0x01 Workstation Status decode (Client Version 4.0.3, owner, 08:00:07:12:34:81) on Mac OS 8.1."
+      },
+      "macos922": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft ana discover --interface vmenet1 && aft ana status --host 192.168.105.2 (Apple Network Assistant 4.0.3 / ARD 1.2 on Mac OS 9.2.2)",
+        "stdout": "Discovered Mac OS 9.2.2 NetCommander agent over both AppleTalk DDP ('MLS 2.0' / 0x27) and IPv4 UDP 3283 (0x15->0x06 status, 0x14->0x01 info)",
+        "stderr": "",
+        "packetSnippet": "DDP 0xAF 'MLS 2.0' & UDP 3283 NetCommander opcode 0x15->0x06 / 0x14->0x01",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Installed ANA 4.0.3 / Remote Desktop agent in disposable Mac OS 9.2.2 overlay; fixed ANADDPTransport non-parking BPF polling & static UDP 3283 bind port (PROC 600 FUN_10004a6c)."
+      },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AppleNetworkAssistant",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "na"
+      }
+    },
+    "ANA-002": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "swift test (full 2,669-test suite)",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-26T12:05:15Z",
+        "notes": "Covered by full `swift test` run (2,669 tests passed, 0 failed); live L2 EtherTalk requires socket_vmnet."
+      },
+      "host-linux": {
+        "status": "pass",
+        "durationMs": 10287.0,
+        "command": "swift test --filter AppleNetworkAssistantTests",
+        "stdout": "Authentic NetCommander Crypto, Wire Codecs & Tile/ARQ Engine: 1 passed, 0 failed, 0 skipped (1084.0ms)\nAuthentic NetCommander End-to-End DDP & UDP Loopback: 1 passed, 0 failed, 0 skipped (9203.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-26T13:46:12Z",
+        "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 2 matched suite(s))."
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "na"
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "pass",
+        "durationMs": 4200.0,
+        "command": "AFTERTALK_PASSWORD=xyzzy aft ana lock --interface udp://127.0.0.1:63131 --message 'Screen locked by Administrator.' 65474.72.39 && aft ana unlock ...",
+        "stdout": "Authenticated (0x7D01 Hash32+'Mike'), locked screen with full 578-byte 0x1F struct (+0x001 alignment pad): displays 'Screen locked by Administrator.' cleanly (fixing off-by-1 'creen locked by...' bug), then unlocked cleanly.",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": "artifacts/20261226-m68k-wave5a/ana-curtain-AFTER-fix.png",
+          "gui": null
+        },
+        "updatedAt": "2026-12-26T20:09:35Z",
+        "notes": "Live-verified ANA 4.0.3 auth (0x7D01 Hash32+'Mike'), admin alert (0x1E), and Screen Curtain (0x1F) off-by-1 fix (INIT 26 @ 0x14c0..0x1518 & Handler_0x1f @ 0x23ac 578-byte struct) with Before ('creen locked by...') and After ('Screen locked by Administrator.') screenshots on Mac OS 8.1."
+      },
+      "macos922": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft ana ping / message / lock-screen against live Mac OS 9.2.2 over both DDP (vmenet1) and IPv4 UDP 3283 (192.168.105.2)",
+        "stdout": "Authenticated ping passed over DDP (6.43 ms) & UDP 3283 (0.72 ms); displayed native admin alert dialog and engaged/released remote screen curtain on Mac OS 9.2.2",
+        "stderr": "",
+        "packetSnippet": "NetCommander auth + ping (DDP 6.43 ms / UDP 0.72 ms) + admin text alert + screen curtain lock/unlock",
+        "screenshots": {
+          "guest": "artifacts/20261226-macos922-completion/ana002-message-macos922.png",
+          "gui": null
+        },
+        "updatedAt": "2026-12-26T18:41:13Z",
+        "notes": "Verified live ANA/ARD authentication, ping, admin message alert (ana002-message-macos922.png), and screen curtain (ana002-curtain-macos922.png) on Mac OS 9.2.2."
+      },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AppleNetworkAssistant",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "na"
+      }
+    },
+    "ANA-003": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "swift test (full 2,669-test suite)",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-26T12:05:15Z",
+        "notes": "Covered by full `swift test` run (2,669 tests passed, 0 failed); live L2 EtherTalk requires socket_vmnet."
+      },
+      "host-linux": {
+        "status": "pass",
+        "durationMs": 10287.0,
+        "command": "swift test --filter AppleNetworkAssistantTests",
+        "stdout": "Authentic NetCommander Crypto, Wire Codecs & Tile/ARQ Engine: 1 passed, 0 failed, 0 skipped (1084.0ms)\nAuthentic NetCommander End-to-End DDP & UDP Loopback: 1 passed, 0 failed, 0 skipped (9203.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-26T13:46:12Z",
+        "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 2 matched suite(s))."
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "na"
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "AFTERTALK_PASSWORD=xyzzy aft ana observe --interface udp://127.0.0.1:49594 --control --click 16,10 --out ana003-macos81-AFTER-screen.png 65479.204.39",
+        "stdout": "640x480 @ 8-bit; 612 screen frames decoded; PNG 97 KB pixel-perfect full-color Mac OS 8.1 desktop; 0x20 click (16,10) opened Apple menu live",
+        "stderr": "",
+        "packetSnippet": "0x23 sub=9 -> 0x23 sub=1 (byte+23=1) -> 0x2D/0x2E ping echo -> 0x03 sub=5 planar CLUT (R[],G[],B[]) + sub=2/3 8-bit legacy rects (depthShift=0, chunkIndex offset) -> 0x05 ACK (0x0010) -> 0x20 mouse click -> 0x23 sub=3 stop",
+        "screenshots": {
+          "guest": "artifacts/20261226-m68k-completion/ana003-macos81-guest-after.png",
+          "gui": "artifacts/20261226-m68k-completion/ana003-macos81-AFTER-screen.png"
+        },
+        "updatedAt": "2026-12-26T18:20:00Z",
+        "notes": "FIXED + LIVE VERIFIED: Fixed 4 Classic ANA 4.0.3 screen-sharing bugs verified against decompiled PROC_500/PROC_501/ARD Agent (0x2D->0x2E ping echo, 0x05 22B ACK on flush/CLUT/legacyRect, byte+23 capture-bounds init, depthShift 0=8b + chunkIndex scanline span + planar CLUT R/G/B). Captured Before bug (ana003-macos81-BEFORE-bug.png), After full-color 640x480 screen (ana003-macos81-AFTER-screen.png), and live 0x20 Apple-menu click (ana003-macos81-guest-before/after.png)."
+      },
+      "macos922": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft ana observe --host 192.168.105.2 (UDP 3283 ARD 1.2 & ANA 4.0.3) + aft ana observe --transport ethertalk --interface vmenet1 --host 65280.145.39 (DDP ANA 4.0.3) + --control --click",
+        "stdout": "Full-screen 1024x768 live Mac OS 9.2.2 desktop rendered over BOTH IPv4 UDP 3283 (ARD 1.2: 538 frames / 2,770 RGB555 tiles + live 0x20 click at 500,400; ANA 4.0.3: full 32-bit desktop) AND raw AppleTalk DDP vmenet1 (ANA 4.0.3: 8,412 frames full 1024x768 32-bit desktop + observing eyes + live 0x20 click at 600,400).",
+        "stderr": "",
+        "packetSnippet": "0x23 sub=1 (byte+25=0 color, fastNetwork=1) -> 0x03 sub=0x0D/0x0E split-tile reassembly (+0x18 contLen/+0x1A tailOff) over UDP 3283 & 0x03 sub=2/3 with LSB-first 0x0010/0x0012 batch ARQ over DDP 512B + 0x20 input",
+        "screenshots": {
+          "guest": "artifacts/20261226-wave5b/ana003-after-udp-fullscreen.png",
+          "gui": "artifacts/20261226-wave5b/ana003-after-ddp-fullscreen.png"
+        },
+        "updatedAt": "2026-12-26T20:20:00Z",
+        "notes": "Decompiled ARD 1.2 PROC_501.bin (7e42abd3: FUN_100054a8, FUN_10005df4, FUN_10007164, FUN_10002448). Fixed 3 root causes: (1) ANAScreenShareControl.start byte +25 forced 1-bit monochrome dithering, (2) cross-packet split-tile reassembly (+0x18/+0x1A & -1 sentinel) in ANAWire/ANAFramebuffer, and (3) Classic sub=2/3 per-batch selective ARQ + 250us DDP poll backoff in ANAClient. Verified full 1024x768 color desktop + live 0x20 clicks over both UDP 3283 and raw DDP."
+      },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter AppleNetworkAssistant",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "na"
+      }
+    },
+    "ANA-004": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": 8568.0,
+        "command": "swift test --filter 'ANA Text Chat Wire Codec & Session|ANATextChatTests'",
+        "stdout": "ANA Text Chat Wire Codec & Session: 1 passed, 0 failed, 0 skipped (8568.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-27T12:23:08Z",
+        "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
+      },
+      "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter ANATextChatTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "na"
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter ANATextChatTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macos922": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter ANATextChatTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter ANATextChatTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "na"
+      }
+    },
+    "ANA-005": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": 9179.0,
+        "command": "swift test --filter 'ANA Copy Items & Quit Applications|ANA Copy Items & Quit Apps MCP Tests|ANACopyAndQuitTests|ANACopyQuitMCPTests'",
+        "stdout": "ANA Copy Items & Quit Applications: 1 passed, 0 failed, 0 skipped (7950.0ms)\nANA Copy Items & Quit Apps MCP Tests: 1 passed, 0 failed, 0 skipped (1229.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-27T12:23:08Z",
+        "notes": "Imported from swift test log (2 passed, 0 failed, 0 skipped)."
+      },
+      "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'ANACopyAndQuitTests|ANACopyQuitMCPTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "na"
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'ANACopyAndQuitTests|ANACopyQuitMCPTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macos922": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'ANACopyAndQuitTests|ANACopyQuitMCPTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'ANACopyAndQuitTests|ANACopyQuitMCPTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "na"
+      }
+    },
+    "ANA-006": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": 74391.0,
+        "command": "swift test --filter 'ANA 4.0 Audio Announce & Talk Codec and Session Tests|ANA Audio MCP Tests|ANAAudioTests|ANAAudioMCPTests'",
+        "stdout": "ANA 4.0 Audio Announce & Talk Codec and Session Tests: 30 passed, 0 failed, 0 skipped (73177.0ms)\nANA Audio MCP Tests: 1 passed, 0 failed, 0 skipped (1214.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-27T12:23:08Z",
+        "notes": "Imported from swift test log (31 passed, 0 failed, 0 skipped)."
+      },
+      "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'ANAAudioTests|ANAAudioMCPTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "na"
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'ANAAudioTests|ANAAudioMCPTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macos922": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'ANAAudioTests|ANAAudioMCPTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "na"
+      }
+    },
+    "ANA-007": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": 6979.0,
+        "command": "swift test --filter 'ANA Share Screen Protocol, Encoder & Loopback Tests|MCP ANA Share Screen Tool Tests|ANAShareScreenTests|ANAShareScreenMCPTests'",
+        "stdout": "ANA Share Screen Protocol, Encoder & Loopback Tests: 1 passed, 0 failed, 0 skipped (5420.0ms)\nMCP ANA Share Screen Tool Tests: 1 passed, 0 failed, 0 skipped (1559.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-27T12:23:08Z",
+        "notes": "Imported from swift test log (2 passed, 0 failed, 0 skipped)."
+      },
+      "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'ANAShareScreenTests|ANAShareScreenMCPTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "na"
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'ANAShareScreenTests|ANAShareScreenMCPTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macos922": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'ANAShareScreenTests|ANAShareScreenMCPTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'ANAShareScreenTests|ANAShareScreenMCPTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "na"
+      }
+    },
+    "TB2-001": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": 710.0,
+        "command": "swift test --filter 'TimbuktuProtocol Tests|TimbuktuProtocolTests'",
+        "stdout": "TimbuktuProtocol Tests: 11 passed, 0 failed, 0 skipped (710.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-27T12:23:08Z",
+        "notes": "Imported from swift test log (11 passed, 0 failed, 0 skipped)."
+      },
+      "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter TimbuktuProtocolTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter TimbuktuProtocolTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys761": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter TimbuktuProtocolTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macos81": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter TimbuktuProtocolTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macos922": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter TimbuktuProtocolTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "na"
+      }
+    },
+    "TB2-002": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": 710.0,
+        "command": "swift test --filter 'TimbuktuProtocol Tests|TimbuktuProtocolTests'",
+        "stdout": "TimbuktuProtocol Tests: 11 passed, 0 failed, 0 skipped (710.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-27T12:23:08Z",
+        "notes": "Imported from swift test log (11 passed, 0 failed, 0 skipped)."
+      },
+      "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter TimbuktuProtocolTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter TimbuktuProtocolTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys761": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter TimbuktuProtocolTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macos81": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter TimbuktuProtocolTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macos922": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter TimbuktuProtocolTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "na"
+      }
+    },
+    "TB2-003": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": 710.0,
+        "command": "swift test --filter 'TimbuktuProtocol Tests|TimbuktuProtocolTests'",
+        "stdout": "TimbuktuProtocol Tests: 11 passed, 0 failed, 0 skipped (710.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-27T12:23:08Z",
+        "notes": "Imported from swift test log (11 passed, 0 failed, 0 skipped)."
+      },
+      "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter TimbuktuProtocolTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter TimbuktuProtocolTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter TimbuktuProtocolTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macos922": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter TimbuktuProtocolTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "na"
+      }
+    },
+    "TB2-004": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": 710.0,
+        "command": "swift test --filter 'TimbuktuProtocol Tests|TimbuktuProtocolTests'",
+        "stdout": "TimbuktuProtocol Tests: 11 passed, 0 failed, 0 skipped (710.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-27T12:23:08Z",
+        "notes": "Imported from swift test log (11 passed, 0 failed, 0 skipped)."
+      },
+      "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter TimbuktuProtocolTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter TimbuktuProtocolTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter TimbuktuProtocolTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macos922": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter TimbuktuProtocolTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "na"
+      }
+    },
+    "TB2-005": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": 2631.0,
+        "command": "swift test --filter 'Timbuktu MCP Tests|Shared Service Config Builders & MCP Feature Parity|TimbuktuMCPTests|SharedConfigAndParityTests'",
+        "stdout": "Timbuktu MCP Tests: 1 passed, 0 failed, 0 skipped (1219.0ms)\nShared Service Config Builders & MCP Feature Parity: 1 passed, 0 failed, 0 skipped (1412.0ms)",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-27T12:23:08Z",
+        "notes": "Imported from swift test log (2 passed, 0 failed, 0 skipped)."
+      },
+      "host-linux": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter 'TimbuktuMCPTests|SharedConfigAndParityTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "na"
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "na"
+      },
+      "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -7255,6 +10981,9 @@
       "host-linux": {
         "status": "na"
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -7265,6 +10994,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -7311,6 +11046,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Release packaging validator, Arch/Omarchy validator, and Linux ArchPackagingValidationTests all passed."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -7321,6 +11059,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {
@@ -7356,6 +11100,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Debian 12 Bookworm --cli-only --static-swift-stdlib smoke build & packaging verified max GLIBC_2.35 <= GLIBC_2.36 and zero dynamic Swift runtime deps."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -7368,206 +11115,11 @@
       "macos922": {
         "status": "na"
       },
-      "wasm": {
-        "status": "na"
-      }
-    },
-    "ANA-001": {
-      "host-macos": {
-        "status": "pass",
-        "durationMs": null,
-        "command": "swift test (full 2,669-test suite)",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Covered by full `swift test` run (2,669 tests passed, 0 failed); live L2 EtherTalk requires socket_vmnet."
-      },
-      "host-linux": {
-        "status": "pass",
-        "durationMs": 10287.0,
-        "command": "swift test --filter AppleNetworkAssistantTests",
-        "stdout": "Authentic NetCommander Crypto, Wire Codecs & Tile/ARQ Engine: 1 passed, 0 failed, 0 skipped (1084.0ms)\nAuthentic NetCommander End-to-End DDP & UDP Loopback: 1 passed, 0 failed, 0 skipped (9203.0ms)",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": "2026-12-26T13:46:12Z",
-        "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 2 matched suite(s))."
-      },
-      "sys755": {
+      "macosx104": {
         "status": "na"
       },
-      "sys761": {
+      "a2gs": {
         "status": "na"
-      },
-      "macos81": {
-        "status": "pass",
-        "durationMs": null,
-        "command": "aft ana list & aft ana status --interface udp://127.0.0.1:<port>",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": "artifacts/20261226-m68k-rootless-l2/ana-message-macos81.png",
-          "gui": null
-        },
-        "updatedAt": "2026-12-26T15:10:06Z",
-        "notes": "Verified live ANA 4.0.3 Client discovery (owner's Computer:MLS 2.0@*) and 222-byte Classic 0x01 Workstation Status decode (Client Version 4.0.3, owner, 08:00:07:12:34:81) on Mac OS 8.1."
-      },
-      "macos922": {
-        "status": "pass",
-        "durationMs": null,
-        "command": "aft ana discover --interface vmenet1 && aft ana status --host 192.168.105.2 (Apple Network Assistant 4.0.3 / ARD 1.2 on Mac OS 9.2.2)",
-        "stdout": "Discovered Mac OS 9.2.2 NetCommander agent over both AppleTalk DDP ('MLS 2.0' / 0x27) and IPv4 UDP 3283 (0x15->0x06 status, 0x14->0x01 info)",
-        "stderr": "",
-        "packetSnippet": "DDP 0xAF 'MLS 2.0' & UDP 3283 NetCommander opcode 0x15->0x06 / 0x14->0x01",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": "2026-12-26T18:41:13Z",
-        "notes": "Installed ANA 4.0.3 / Remote Desktop agent in disposable Mac OS 9.2.2 overlay; fixed ANADDPTransport non-parking BPF polling & static UDP 3283 bind port (PROC 600 FUN_10004a6c)."
-      },
-      "wasm": {
-        "status": "na"
-      }
-    },
-    "ANA-002": {
-      "host-macos": {
-        "status": "pass",
-        "durationMs": null,
-        "command": "swift test (full 2,669-test suite)",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Covered by full `swift test` run (2,669 tests passed, 0 failed); live L2 EtherTalk requires socket_vmnet."
-      },
-      "host-linux": {
-        "status": "pass",
-        "durationMs": 10287.0,
-        "command": "swift test --filter AppleNetworkAssistantTests",
-        "stdout": "Authentic NetCommander Crypto, Wire Codecs & Tile/ARQ Engine: 1 passed, 0 failed, 0 skipped (1084.0ms)\nAuthentic NetCommander End-to-End DDP & UDP Loopback: 1 passed, 0 failed, 0 skipped (9203.0ms)",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": "2026-12-26T13:46:12Z",
-        "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 2 matched suite(s))."
-      },
-      "sys755": {
-        "status": "na"
-      },
-      "sys761": {
-        "status": "na"
-      },
-      "macos81": {
-        "status": "pass",
-        "durationMs": 4200.0,
-        "command": "AFTERTALK_PASSWORD=xyzzy aft ana lock --interface udp://127.0.0.1:63131 --message 'Screen locked by Administrator.' 65474.72.39 && aft ana unlock ...",
-        "stdout": "Authenticated (0x7D01 Hash32+'Mike'), locked screen with full 578-byte 0x1F struct (+0x001 alignment pad): displays 'Screen locked by Administrator.' cleanly (fixing off-by-1 'creen locked by...' bug), then unlocked cleanly.",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": "artifacts/20261226-m68k-wave5a/ana-curtain-AFTER-fix.png",
-          "gui": null
-        },
-        "updatedAt": "2026-12-26T20:09:35Z",
-        "notes": "Live-verified ANA 4.0.3 auth (0x7D01 Hash32+'Mike'), admin alert (0x1E), and Screen Curtain (0x1F) off-by-1 fix (INIT 26 @ 0x14c0..0x1518 & Handler_0x1f @ 0x23ac 578-byte struct) with Before ('creen locked by...') and After ('Screen locked by Administrator.') screenshots on Mac OS 8.1."
-      },
-      "macos922": {
-        "status": "pass",
-        "durationMs": null,
-        "command": "aft ana ping / message / lock-screen against live Mac OS 9.2.2 over both DDP (vmenet1) and IPv4 UDP 3283 (192.168.105.2)",
-        "stdout": "Authenticated ping passed over DDP (6.43 ms) & UDP 3283 (0.72 ms); displayed native admin alert dialog and engaged/released remote screen curtain on Mac OS 9.2.2",
-        "stderr": "",
-        "packetSnippet": "NetCommander auth + ping (DDP 6.43 ms / UDP 0.72 ms) + admin text alert + screen curtain lock/unlock",
-        "screenshots": {
-          "guest": "artifacts/20261226-macos922-completion/ana002-message-macos922.png",
-          "gui": null
-        },
-        "updatedAt": "2026-12-26T18:41:13Z",
-        "notes": "Verified live ANA/ARD authentication, ping, admin message alert (ana002-message-macos922.png), and screen curtain (ana002-curtain-macos922.png) on Mac OS 9.2.2."
-      },
-      "wasm": {
-        "status": "na"
-      }
-    },
-    "ANA-003": {
-      "host-macos": {
-        "status": "pass",
-        "durationMs": null,
-        "command": "swift test (full 2,669-test suite)",
-        "stdout": "",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": "2026-12-26T12:05:15Z",
-        "notes": "Covered by full `swift test` run (2,669 tests passed, 0 failed); live L2 EtherTalk requires socket_vmnet."
-      },
-      "host-linux": {
-        "status": "pass",
-        "durationMs": 10287.0,
-        "command": "swift test --filter AppleNetworkAssistantTests",
-        "stdout": "Authentic NetCommander Crypto, Wire Codecs & Tile/ARQ Engine: 1 passed, 0 failed, 0 skipped (1084.0ms)\nAuthentic NetCommander End-to-End DDP & UDP Loopback: 1 passed, 0 failed, 0 skipped (9203.0ms)",
-        "stderr": "",
-        "packetSnippet": "",
-        "screenshots": {
-          "guest": null,
-          "gui": null
-        },
-        "updatedAt": "2026-12-26T13:46:12Z",
-        "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 2 matched suite(s))."
-      },
-      "sys755": {
-        "status": "na"
-      },
-      "sys761": {
-        "status": "na"
-      },
-      "macos81": {
-        "status": "pass",
-        "durationMs": null,
-        "command": "AFTERTALK_PASSWORD=xyzzy aft ana observe --interface udp://127.0.0.1:49594 --control --click 16,10 --out ana003-macos81-AFTER-screen.png 65479.204.39",
-        "stdout": "640x480 @ 8-bit; 612 screen frames decoded; PNG 97 KB pixel-perfect full-color Mac OS 8.1 desktop; 0x20 click (16,10) opened Apple menu live",
-        "stderr": "",
-        "packetSnippet": "0x23 sub=9 -> 0x23 sub=1 (byte+23=1) -> 0x2D/0x2E ping echo -> 0x03 sub=5 planar CLUT (R[],G[],B[]) + sub=2/3 8-bit legacy rects (depthShift=0, chunkIndex offset) -> 0x05 ACK (0x0010) -> 0x20 mouse click -> 0x23 sub=3 stop",
-        "screenshots": {
-          "guest": "artifacts/20261226-m68k-completion/ana003-macos81-guest-after.png",
-          "gui": "artifacts/20261226-m68k-completion/ana003-macos81-AFTER-screen.png"
-        },
-        "updatedAt": "2026-12-26T18:20:00Z",
-        "notes": "FIXED + LIVE VERIFIED: Fixed 4 Classic ANA 4.0.3 screen-sharing bugs verified against decompiled PROC_500/PROC_501/ARD Agent (0x2D->0x2E ping echo, 0x05 22B ACK on flush/CLUT/legacyRect, byte+23 capture-bounds init, depthShift 0=8b + chunkIndex scanline span + planar CLUT R/G/B). Captured Before bug (ana003-macos81-BEFORE-bug.png), After full-color 640x480 screen (ana003-macos81-AFTER-screen.png), and live 0x20 Apple-menu click (ana003-macos81-guest-before/after.png)."
-      },
-      "macos922": {
-        "status": "pass",
-        "durationMs": null,
-        "command": "aft ana observe --host 192.168.105.2 (UDP 3283 ARD 1.2 & ANA 4.0.3) + aft ana observe --transport ethertalk --interface vmenet1 --host 65280.145.39 (DDP ANA 4.0.3) + --control --click",
-        "stdout": "Full-screen 1024x768 live Mac OS 9.2.2 desktop rendered over BOTH IPv4 UDP 3283 (ARD 1.2: 538 frames / 2,770 RGB555 tiles + live 0x20 click at 500,400; ANA 4.0.3: full 32-bit desktop) AND raw AppleTalk DDP vmenet1 (ANA 4.0.3: 8,412 frames full 1024x768 32-bit desktop + observing eyes + live 0x20 click at 600,400).",
-        "stderr": "",
-        "packetSnippet": "0x23 sub=1 (byte+25=0 color, fastNetwork=1) -> 0x03 sub=0x0D/0x0E split-tile reassembly (+0x18 contLen/+0x1A tailOff) over UDP 3283 & 0x03 sub=2/3 with LSB-first 0x0010/0x0012 batch ARQ over DDP 512B + 0x20 input",
-        "screenshots": {
-          "guest": "artifacts/20261226-wave5b/ana003-after-udp-fullscreen.png",
-          "gui": "artifacts/20261226-wave5b/ana003-after-ddp-fullscreen.png"
-        },
-        "updatedAt": "2026-12-26T20:20:00Z",
-        "notes": "Decompiled ARD 1.2 PROC_501.bin (7e42abd3: FUN_100054a8, FUN_10005df4, FUN_10007164, FUN_10002448). Fixed 3 root causes: (1) ANAScreenShareControl.start byte +25 forced 1-bit monochrome dithering, (2) cross-packet split-tile reassembly (+0x18/+0x1A & -1 sentinel) in ANAWire/ANAFramebuffer, and (3) Classic sub=2/3 per-batch selective ARQ + 250us DDP poll backoff in ANAClient. Verified full 1024x768 color desktop + live 0x20 clicks over both UDP 3283 and raw DDP."
       },
       "wasm": {
         "status": "na"
@@ -7602,6 +11154,9 @@
         "updatedAt": "2026-12-26T13:46:12Z",
         "notes": "Linux AfterTalkMCPTests + live aft mcp --standalone stdio (initialize, tools/list 37 tools, service_list call) passed."
       },
+      "sys608": {
+        "status": "na"
+      },
       "sys755": {
         "status": "na"
       },
@@ -7612,6 +11167,12 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
         "status": "na"
       },
       "wasm": {

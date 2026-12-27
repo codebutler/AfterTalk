@@ -2,6 +2,23 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "runId": "20261227-expand-matrix-10targets-125tests",
+      "timestamp": "2026-12-27T12:23:08Z",
+      "gitSha": "ba8ebbb",
+      "gitBranch": "feat/expand-test-matrix-os-and-features",
+      "label": "Expanded Matrix (10 Targets, 17 Subsystems, 125 Tests): +sys608/macosx104/a2gs, +18 Shipped Features & Live macOS Swift Test Verification",
+      "resultsFile": "runs/20261227-expand-matrix-10targets-125tests.json",
+      "summary": {
+        "pass": 481,
+        "fail": 0,
+        "skip": 0,
+        "untested": 160,
+        "planned": 0,
+        "applicable": 641,
+        "passRate": 75.04
+      }
+    },
+    {
       "runId": "20261226-macos81-fskit-100pct",
       "timestamp": "2026-12-27T00:16:33Z",
       "gitSha": "9d5078e",

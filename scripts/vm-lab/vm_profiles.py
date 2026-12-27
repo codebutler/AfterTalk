@@ -13,7 +13,7 @@ from typing import Dict, List, Optional, Tuple
 
 @dataclass(frozen=True)
 class VMProfile:
-    """Static profile describing a Classic Mac QEMU guest VM."""
+    """Static profile describing a Classic Mac, Mac OS X PPC, or Apple IIgs guest VM."""
 
     id: str
     label: str
@@ -41,13 +41,53 @@ class VMProfile:
     # Classic Mac OS Sharing Setup / Users & Groups enforces an 8-character password limit.
     default_password: str = "afttest1"
     default_volume: str = "Macintosh HD"
+    emulator: str = "qemu"
+    emulator_candidates: Tuple[str, ...] = ()
+    transport: str = "ethernet"
+    setup_summary: str = ""
 
     @property
     def vnc_port(self) -> int:
         return 5900 + self.vnc_display
 
+    @property
+    def is_qemu(self) -> bool:
+        return self.emulator == "qemu"
+
+
+LTOUDP_MULTICAST_GROUP = "239.192.76.84"
+LTOUDP_PORT = 1954
+
 
 PROFILES: Dict[str, VMProfile] = {
+    "sys608": VMProfile(
+        id="sys608",
+        label="System 6.0.8",
+        phase=3,
+        arch="m68k",
+        qemu_binary="snow",
+        machine="mac-se30",
+        memory_mb=8,
+        nic="ltoudp",
+        mac="08:00:07:12:34:68",
+        vnc_display=16,
+        computer_name="AfterTalk-608",
+        needs_rom=True,
+        needs_pram=False,
+        display_geometry="512x342x1",
+        macemu_subdir="sys608",
+        disk_candidates=("System6.0.8.hda", "System6.0.8.dsk", "System6.0.8.img", "disk.hda", "disk.dsk", "disk.img"),
+        rom_candidates=("MacSE30.ROM", "MacSE.ROM", "MacPlus.ROM", "vMac.ROM", "mac.rom"),
+        zone_segment="zone-a",
+        supports_serial_arap=False,
+        emulator="snow",
+        emulator_candidates=("snow", "snowemu", "minivmac"),
+        transport="ltoudp",
+        setup_summary=(
+            "Place user-supplied Mac Plus/SE/SE30 ROM + System 6.0.8 disk (.hda/.dsk) in "
+            "~/AfterTalkTestVMs/sys608/ and install Snow (github.com/twvd/snow) or Mini vMac with LToUDP."
+        ),
+    ),
     "sys755": VMProfile(
         id="sys755",
         label="System 7.5.5",
@@ -142,19 +182,92 @@ PROFILES: Dict[str, VMProfile] = {
         supports_serial_arap=True,
         default_password="afttest1",
     ),
+    "macosx104": VMProfile(
+        id="macosx104",
+        label="Mac OS X 10.4 Tiger",
+        phase=3,
+        arch="ppc",
+        qemu_binary="qemu-system-ppc",
+        machine="mac99,via=pmu",
+        memory_mb=512,
+        nic="sungem",
+        mac="08:00:07:12:34:a4",
+        vnc_display=15,
+        computer_name="AfterTalk-104",
+        needs_rom=False,
+        needs_pram=False,
+        display_geometry="1024x768x32",
+        macemu_subdir="macosx104",
+        disk_candidates=("MacOSX10.4.qcow2", "MacOSX10.4.img", "tiger.qcow2", "disk.qcow2", "disk.img"),
+        zone_segment="zone-b",
+        supports_serial_arap=False,
+        default_password="afttest1",
+        emulator="qemu",
+        emulator_candidates=("qemu-system-ppc",),
+        transport="ethernet",
+        setup_summary=(
+            "Install Mac OS X 10.4 Tiger PPC from your Tiger retail ISO into "
+            "~/AfterTalkTestVMs/macosx104/disk.qcow2 via qemu-system-ppc -M mac99,via=pmu."
+        ),
+    ),
+    "a2gs": VMProfile(
+        id="a2gs",
+        label="Apple IIgs (GS/OS 6.0.1)",
+        phase=3,
+        arch="65816",
+        qemu_binary="gsport",
+        machine="rom03-ltoudp",
+        memory_mb=8,
+        nic="ltoudp",
+        mac="08:00:07:12:34:a2",
+        vnc_display=17,
+        computer_name="AfterTalk-IIgs",
+        needs_rom=True,
+        needs_pram=False,
+        display_geometry="640x200x4",
+        macemu_subdir="a2gs",
+        disk_candidates=("GSOS6.0.1.2mg", "GSOS6.0.1.hdv", "GSOS6.0.1.po", "disk.2mg", "disk.hdv", "disk.img"),
+        rom_candidates=("ROM3", "ROM03", "ROM.03", "apple2gs.rom", "ROM1", "ROM01"),
+        zone_segment="zone-a",
+        supports_serial_arap=False,
+        default_volume="GSOS",
+        emulator="gsport",
+        emulator_candidates=("gsport", "kegs"),
+        transport="ltoudp",
+        setup_summary=(
+            "Place user-supplied Apple IIgs ROM03/ROM01 + GS/OS 6.0.1 disk (.2mg/.hdv) in "
+            "~/AfterTalkTestVMs/a2gs/ and install GSport or KEGS with Slot 7 LocalTalk over UDP."
+        ),
+    ),
 }
 
 VM_ALIASES: Dict[str, str] = {
+    "608": "sys608",
+    "6.0.8": "sys608",
+    "system6": "sys608",
+    "system608": "sys608",
+    "macos608": "sys608",
     "macos755": "sys755",
     "755": "sys755",
     "macos761": "sys761",
     "761": "sys761",
     "81": "macos81",
     "922": "macos922",
+    "tiger": "macosx104",
+    "104": "macosx104",
+    "10.4": "macosx104",
+    "osx104": "macosx104",
+    "iigs": "a2gs",
+    "gsos": "a2gs",
+    "gsos601": "a2gs",
+    "apple2gs": "a2gs",
 }
 
 PHASE1_VMS: Tuple[str, ...] = ("sys755", "sys761", "macos81")
 PHASE2_VMS: Tuple[str, ...] = ("macos922",)
+PHASE3_VMS: Tuple[str, ...] = ("sys608", "macosx104", "a2gs")
+QEMU_VMS: Tuple[str, ...] = ("sys755", "sys761", "macos81", "macos922", "macosx104")
+LTOUDP_VMS: Tuple[str, ...] = ("sys608", "a2gs")
 ALL_VMS: Tuple[str, ...] = tuple(PROFILES.keys())
 
 HOMEBREW_QEMU_SHARE = Path("/opt/homebrew/share/qemu")
@@ -235,7 +348,7 @@ def get_profile(vm_id: str) -> VMProfile:
 
 
 def parse_vm_list(raw: Optional[str], default: Tuple[str, ...] = PHASE1_VMS) -> List[str]:
-    """Parse a comma-separated VM list or preset ('phase1', 'phase2', 'all')."""
+    """Parse a comma-separated VM list or preset ('phase1', 'phase2', 'phase3', 'qemu', 'ltoudp', 'all')."""
     if not raw:
         return list(default)
     tokens = [tok.strip().lower() for tok in raw.split(",") if tok.strip()]
@@ -247,6 +360,12 @@ def parse_vm_list(raw: Optional[str], default: Tuple[str, ...] = PHASE1_VMS) -> 
             expanded = list(PHASE1_VMS)
         elif tok == "phase2":
             expanded = list(PHASE2_VMS)
+        elif tok == "phase3":
+            expanded = list(PHASE3_VMS)
+        elif tok == "qemu":
+            expanded = list(QEMU_VMS)
+        elif tok == "ltoudp":
+            expanded = list(LTOUDP_VMS)
         else:
             expanded = [get_profile(tok).id]
         for vm_id in expanded:
@@ -311,7 +430,7 @@ def discover_vm_assets(
     search_dirs = [vm_subdir, macemu_subdir]
 
     disk = _first_existing(search_dirs, profile.disk_candidates)
-    default_disk = vm_subdir / "disk.qcow2"
+    default_disk = vm_subdir / (profile.disk_candidates[0] if not profile.is_qemu else "disk.qcow2")
     source = "missing"
     if disk is not None:
         source = "vm_dir" if disk.parent == vm_subdir else "macemu"
@@ -356,6 +475,8 @@ def build_manifest(vm_dir: Path, macemu_dir: Optional[Path] = None) -> Dict[str,
             "label": profile.label,
             "phase": profile.phase,
             "arch": profile.arch,
+            "emulator": profile.emulator,
+            "transport": profile.transport,
             "qemuBinary": profile.qemu_binary,
             "machine": profile.machine,
             "memoryMB": profile.memory_mb,
@@ -374,6 +495,8 @@ def build_manifest(vm_dir: Path, macemu_dir: Optional[Path] = None) -> Dict[str,
                 "volume": profile.default_volume,
             },
         }
+        if profile.setup_summary:
+            entry["setupSummary"] = profile.setup_summary
         if profile.needs_rom:
             entry["rom"] = discovered["rom"]
         if profile.needs_pram:
@@ -861,7 +984,194 @@ def build_qemu_argv(
     return argv
 
 
+def resolve_emulator_binary(profile: VMProfile) -> str:
+    """Resolve the first installed emulator binary for a profile, falling back to its primary binary name."""
+    candidates = profile.emulator_candidates or (profile.qemu_binary,)
+    for cand in candidates:
+        found = shutil.which(cand)
+        if found:
+            return found
+    return candidates[0]
+
+
+def build_disk_clone_argv(
+    base_disk: Path,
+    runtime_disk: Path,
+    *,
+    host_platform: Optional[str] = None,
+) -> List[str]:
+    """Build an atomic CoW clone command for non-QEMU raw/dsk/2mg disks so golden images stay immutable."""
+    plat = (host_platform or sys.platform).lower()
+    if plat.startswith("darwin"):
+        # APFS copy-on-write clone (zero extra blocks until mutated).
+        return ["cp", "-c", str(base_disk), str(runtime_disk)]
+    return ["cp", "--reflink=auto", str(base_disk), str(runtime_disk)]
+
+
+def build_gsport_config(
+    rom_path: Path,
+    runtime_disk: Path,
+    *,
+    ltoudp_group: str = LTOUDP_MULTICAST_GROUP,
+    ltoudp_port: int = LTOUDP_PORT,
+) -> str:
+    """Generate a throwaway GSport / KEGS config.txt mounting the cloned GS/OS disk with LToUDP enabled."""
+    return "\n".join([
+        "# Auto-generated throwaway GSport / KEGS config by AfterTalk aft-vm-lab",
+        "# Golden ROM and disk images are never modified.",
+        f"g_cfg_rom_path = {rom_path}",
+        f"s7d1 = {runtime_disk}",
+        "g_limit_speed = 2",
+        "g_mem_size_exp = 0x800000",
+        "g_ethernet = 1",
+        "g_ethernet_interface = 0",
+        "g_appletalk_bridging = 1",
+        f"# LocalTalk over UDP multicast endpoint: {ltoudp_group}:{ltoudp_port}",
+        "",
+    ])
+
+
+def build_emulator_argv(
+    profile: VMProfile,
+    *,
+    runtime_disk: Path,
+    rom_path: Optional[Path] = None,
+    config_path: Optional[Path] = None,
+    headed: bool = False,
+    emulator_bin: Optional[str] = None,
+) -> List[str]:
+    """Construct launch argv for non-QEMU vintage LToUDP emulators (Snow / Mini vMac, GSport / KEGS)."""
+    if profile.is_qemu:
+        raise ValueError(f"VM profile '{profile.id}' uses QEMU; call build_qemu_argv() instead.")
+    if profile.needs_rom and rom_path is None:
+        raise ValueError(f"VM profile '{profile.id}' requires a user-supplied ROM file.")
+
+    binary = emulator_bin or resolve_emulator_binary(profile)
+    bin_name = Path(binary).name.lower()
+
+    if profile.id == "sys608":
+        if "vmac" in bin_name:
+            # Mini vMac accepts disk image path(s) directly and reads vMac.ROM from cwd/bundle.
+            return [binary, str(runtime_disk)]
+        # Snow Macintosh emulator (github.com/twvd/snow) with LToUDP LocalTalk bridge.
+        argv = [binary, "--rom", str(rom_path), "--scsi0", str(runtime_disk), "--ltoudp"]
+        if not headed:
+            argv.append("--headless")
+        return argv
+
+    if profile.id == "a2gs":
+        if config_path is None:
+            raise ValueError("Apple IIgs (a2gs) launch requires a generated runtime config_path.")
+        argv = [binary, "-config", str(config_path)]
+        if not headed:
+            argv.append("-nogui")
+        return argv
+
+    raise ValueError(f"Unsupported non-QEMU emulator profile '{profile.id}' ({profile.emulator}).")
+
+
+def provisioning_recipe(vm_id: str, vm_dir: Optional[Path] = None) -> Dict[str, object]:
+    """Return structured one-command provisioning instructions for a VM profile."""
+    profile = get_profile(vm_id)
+    vdir = vm_dir or default_vm_dir()
+    target_dir = vdir / profile.id
+
+    if profile.id == "sys608":
+        return {
+            "id": profile.id,
+            "label": profile.label,
+            "emulator": "Snow (github.com/twvd/snow) or Mini vMac (LocalTalk over UDP)",
+            "transport": f"LToUDP ({LTOUDP_MULTICAST_GROUP}:{LTOUDP_PORT})",
+            "requiredFiles": [
+                f"{target_dir}/MacSE30.ROM (or MacSE.ROM / MacPlus.ROM / vMac.ROM)",
+                f"{target_dir}/System6.0.8.hda (or System6.0.8.dsk with AppleShare 2.0 installed)",
+            ],
+            "steps": [
+                f"mkdir -p {target_dir}",
+                "# Install Snow emulator (Rust/Cargo) or Mini vMac with LocalTalk-over-UDP enabled:",
+                "cargo install snowemu  # or download release binary from https://github.com/twvd/snow/releases",
+                f"# Copy your user-supplied ROM and System 6.0.8 disk into {target_dir}/ (NEVER commit to git)",
+                "./scripts/vm-lab/aft-vm-lab init",
+                "./scripts/vm-lab/aft-vm-lab up --vms sys608",
+                "aft afp serve --ltoudp --name 'AfterTalk-608' --volume /tmp/share:Share",
+            ],
+            "notes": (
+                "Targets AFP 1.1 (#200), AppleShare 2.0, legacy Desktop file, AppleShare Workstation Boot, "
+                "NBP, AEP, PAP, and TimeLord over zero-sudo LToUDP (239.192.76.84:1954)."
+            ),
+        }
+
+    if profile.id == "macosx104":
+        return {
+            "id": profile.id,
+            "label": profile.label,
+            "emulator": "QEMU (qemu-system-ppc -M mac99,via=pmu)",
+            "transport": "EtherTalk + TCP/IP (socket_vmnet / rootless-l2 / user-net)",
+            "requiredFiles": [
+                f"{target_dir}/disk.qcow2 (installed from user-supplied Mac OS X 10.4 Tiger PPC retail ISO)",
+            ],
+            "steps": [
+                f"mkdir -p {target_dir}",
+                f"qemu-img create -f qcow2 {target_dir}/disk.qcow2 8G",
+                (
+                    "qemu-system-ppc -L /opt/homebrew/share/qemu -M mac99,via=pmu -m 512 -g 1024x768x32 "
+                    f"-boot d -drive file={target_dir}/disk.qcow2,format=qcow2,media=disk,index=0 "
+                    "-drive file=/path/to/MacOSX_10.4_Tiger_PPC.iso,format=raw,media=cdrom,readonly=on,index=2 "
+                    "-netdev user,id=net0 -device sungem,netdev=net0,mac=08:00:07:12:34:a4"
+                ),
+                "# Inside Tiger: create user 'testuser' (password 'afttest1'), enable Personal File Sharing, Remote Apple Events, & Apple Remote Desktop",
+                "./scripts/vm-lab/aft-vm-lab init",
+                "./scripts/vm-lab/aft-vm-lab up --vms macosx104 --socket-vmnet",
+            ],
+            "notes": (
+                "Targets AFP 3.1/3.2 (#201) + DHX2 + UTF-8 long filenames + >2 GB 64-bit Ext ops, "
+                "Bonjour (_afpovertcp._tcp), ARD 1.x/2.x, Mac OS X eppc://, LPR, Retro Proxy, and MacIP/Router."
+            ),
+        }
+
+    if profile.id == "a2gs":
+        return {
+            "id": profile.id,
+            "label": profile.label,
+            "emulator": "GSport or KEGS (Slot 7 LocalTalk over UDP)",
+            "transport": f"LToUDP ({LTOUDP_MULTICAST_GROUP}:{LTOUDP_PORT})",
+            "requiredFiles": [
+                f"{target_dir}/ROM3 (Apple IIgs ROM03 or ROM01)",
+                f"{target_dir}/GSOS6.0.1.2mg (or .hdv/.po with AppleShare IIgs FST & Slot 7 AppleTalk enabled)",
+            ],
+            "steps": [
+                f"mkdir -p {target_dir}",
+                "# Build or install GSport / KEGS with AppleTalk LToUDP bridge enabled:",
+                "#   https://david-schmidt.github.io/gsport/  (or KEGS)",
+                f"# Copy your user-supplied ROM3 and GS/OS 6.0.1 image into {target_dir}/ (NEVER commit to git)",
+                "./scripts/vm-lab/aft-vm-lab init",
+                "./scripts/vm-lab/aft-vm-lab up --vms a2gs",
+                "aft afp serve --ltoudp --name 'AfterTalk-IIgs' --volume /tmp/share:Share",
+            ],
+            "notes": (
+                "Stretch target for AFP 1.1 + 6-byte ProDOS Info ($0F/$0200, #200), AppleShare IIgs client, "
+                "LocalTalk over UDP, NBP, PAP, and TimeLord."
+            ),
+        }
+
+    return {
+        "id": profile.id,
+        "label": profile.label,
+        "emulator": f"QEMU ({profile.qemu_binary} -M {profile.machine})",
+        "transport": "EtherTalk + TCP/IP (socket_vmnet / rootless-l2 / vmnet-shared)",
+        "requiredFiles": [
+            f"{target_dir}/disk.qcow2 (or auto-discovered under ~/macemu/{profile.macemu_subdir}/)",
+        ],
+        "steps": [
+            "./scripts/vm-lab/aft-vm-lab init",
+            f"./scripts/vm-lab/aft-vm-lab up --vms {profile.id} --socket-vmnet",
+        ],
+        "notes": f"See docs/Testing/VM_LAB_SETUP.md for full {profile.label} golden-image setup.",
+    }
+
+
 def profile_to_dict(profile: VMProfile) -> Dict[str, object]:
     data = asdict(profile)
     data["vnc_port"] = profile.vnc_port
+    data["is_qemu"] = profile.is_qemu
     return data

@@ -265,18 +265,24 @@ body {
 
 .os-progress-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+@media (max-width: 1180px) {
+  .os-progress-grid {
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  }
 }
 
 .os-card {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 9px 11px;
+  padding: 7px 9px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
   cursor: pointer;
   transition: border-color 120ms ease, background 120ms ease;
 }
@@ -313,6 +319,8 @@ body {
   border: 1px solid var(--border);
   background: var(--surface-alt);
   color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .phase-tag.p1-m68k {
@@ -325,6 +333,24 @@ body {
   background: #f3f0ff;
   border-color: #c4b5fd;
   color: #5b21b6;
+}
+
+.phase-tag.p3-ltoudp {
+  background: #fef3c7;
+  border-color: #fcd34d;
+  color: #92400e;
+}
+
+.phase-tag.p3-macosx {
+  background: #e0f2fe;
+  border-color: #7dd3fc;
+  color: #075985;
+}
+
+.phase-tag.p3-a2gs {
+  background: #fce7f3;
+  border-color: #f9a8d4;
+  color: #9d174d;
 }
 
 .os-stats {
@@ -482,11 +508,11 @@ body {
 }
 
 .matrix-table thead th.col-title {
-  min-width: 310px;
+  min-width: 280px;
 }
 
 .matrix-table thead th.col-target {
-  min-width: 96px;
+  min-width: 80px;
 }
 
 .th-target-sub {

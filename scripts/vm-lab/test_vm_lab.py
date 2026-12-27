@@ -37,7 +37,16 @@ from results_store import (  # noqa: E402
     validate_results,
 )
 from runner import build_exec_argv, lab_run, lab_up  # noqa: E402
-from vm_profiles import PROFILES, build_qemu_argv, init_vm_dir, parse_vm_list  # noqa: E402
+from vm_profiles import (  # noqa: E402
+    PROFILES,
+    build_disk_clone_argv,
+    build_emulator_argv,
+    build_gsport_config,
+    build_qemu_argv,
+    init_vm_dir,
+    parse_vm_list,
+    provisioning_recipe,
+)
 
 
 class CatalogSchemaTests(unittest.TestCase):
@@ -48,22 +57,37 @@ class CatalogSchemaTests(unittest.TestCase):
         target_ids = [t["id"] for t in catalog["targets"]]
         self.assertEqual(
             target_ids,
-            ["host-macos", "host-linux", "sys755", "sys761", "macos81", "macos922", "wasm"],
+            [
+                "host-macos",
+                "host-linux",
+                "sys608",
+                "sys755",
+                "sys761",
+                "macos81",
+                "macos922",
+                "macosx104",
+                "a2gs",
+                "wasm",
+            ],
         )
 
-        # All 16 subsystems numbered 1..16
-        self.assertEqual(len(catalog["areas"]), 16)
-        self.assertEqual([a["number"] for a in catalog["areas"]], list(range(1, 17)))
+        # All 17 subsystems numbered 1..17
+        self.assertEqual(len(catalog["areas"]), 17)
+        self.assertEqual([a["number"] for a in catalog["areas"]], list(range(1, 18)))
 
-        # Exhaustive test count (~90-115 cases)
-        self.assertGreaterEqual(len(catalog["tests"]), 90)
-        self.assertLessEqual(len(catalog["tests"]), 120)
+        # Exhaustive test count (125 cases across 17 subsystems)
+        self.assertGreaterEqual(len(catalog["tests"]), 120)
+        self.assertLessEqual(len(catalog["tests"]), 160)
 
-        # Key features explicitly present
+        # Key features (legacy + newly shipped) explicitly present
         test_ids = {t["id"] for t in catalog["tests"]}
         for expected_id in (
-            "AT-001", "AFPC-012", "AFPS-009", "PRT-005", "MIP-001",
-            "TIM-001", "PPC-004", "NBT-004", "ARP-002", "ANA-001", "FUT-001",
+            "AT-001", "AFPC-012", "AFPS-009", "AFPS-010", "AFPS-011", "AFPS-012", "AFPS-013",
+            "PRT-005", "RTR-006", "MIP-001", "TIM-001", "PPC-004", "PPC-007", "PPC-008",
+            "NBT-004", "ARP-002", "PPP-001", "GUI-007", "GUI-008",
+            "ANA-001", "ANA-004", "ANA-005", "ANA-006", "ANA-007",
+            "TB2-001", "TB2-002", "TB2-003", "TB2-004", "TB2-005",
+            "FUT-001",
         ):
             self.assertIn(expected_id, test_ids, f"Missing expected test case {expected_id}")
 
@@ -76,6 +100,11 @@ class CatalogSchemaTests(unittest.TestCase):
         for col in ("sys755", "sys761", "macos81"):
             count = len([t for t in catalog["tests"] if col in t["targets"]])
             self.assertGreaterEqual(count, 40, f"Expected broad coverage for {col}")
+
+        # New Phase 3 / Stretch OS targets have accurate applicability
+        self.assertGreaterEqual(len([t for t in catalog["tests"] if "sys608" in t["targets"]]), 20)
+        self.assertGreaterEqual(len([t for t in catalog["tests"] if "macosx104" in t["targets"]]), 50)
+        self.assertGreaterEqual(len([t for t in catalog["tests"] if "a2gs" in t["targets"]]), 12)
 
 
 class ResultsStoreTests(unittest.TestCase):
@@ -287,12 +316,22 @@ class VMLabDryRunTests(unittest.TestCase):
         self.assertEqual(parse_vm_list("phase1"), ["sys755", "sys761", "macos81"])
         self.assertEqual(parse_vm_list("macos755,macos761"), ["sys755", "sys761"])
         self.assertEqual(parse_vm_list("phase2"), ["macos922"])
-        self.assertEqual(parse_vm_list("all"), ["sys755", "sys761", "macos81", "macos922"])
+        self.assertEqual(parse_vm_list("phase3"), ["sys608", "macosx104", "a2gs"])
+        self.assertEqual(parse_vm_list("qemu"), ["sys755", "sys761", "macos81", "macos922", "macosx104"])
+        self.assertEqual(parse_vm_list("ltoudp"), ["sys608", "a2gs"])
+        self.assertEqual(
+            parse_vm_list("all"),
+            ["sys608", "sys755", "sys761", "macos81", "macos922", "macosx104", "a2gs"],
+        )
+        self.assertEqual(parse_vm_list("6.0.8,tiger,iigs"), ["sys608", "macosx104", "a2gs"])
 
+        self.assertEqual(PROFILES["sys608"].mac, "08:00:07:12:34:68")
         self.assertEqual(PROFILES["sys755"].mac, "08:00:07:12:34:75")
         self.assertEqual(PROFILES["sys761"].mac, "08:00:07:12:34:76")
         self.assertEqual(PROFILES["macos81"].mac, "08:00:07:12:34:81")
         self.assertEqual(PROFILES["macos922"].mac, "08:00:07:12:34:92")
+        self.assertEqual(PROFILES["macosx104"].mac, "08:00:07:12:34:a4")
+        self.assertEqual(PROFILES["a2gs"].mac, "08:00:07:12:34:a2")
 
         # Classic Mac OS Users & Groups / Sharing Setup enforces an 8-character password limit.
         for vm_id, profile in PROFILES.items():
@@ -882,6 +921,131 @@ class SocketVmnetAndNetBootTests(unittest.TestCase):
                     netboot=True,
                     dry_run=True,
                 )
+
+
+class Phase3TargetsAndEmulatorsTests(unittest.TestCase):
+    def test_sys608_macosx104_and_a2gs_discovery_overlays_and_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vm_dir = Path(tmp) / "vms"
+            macemu_dir = Path(tmp) / "macemu"
+            runtime_dir = Path(tmp) / "runtime"
+
+            # Seed synthetic user-supplied images for all 3 Phase 3 targets
+            (vm_dir / "sys608").mkdir(parents=True)
+            (vm_dir / "sys608" / "MacSE30.ROM").write_bytes(b"\x00" * 32)
+            (vm_dir / "sys608" / "System6.0.8.hda").write_bytes(b"\x00" * 32)
+
+            (vm_dir / "macosx104").mkdir(parents=True)
+            (vm_dir / "macosx104" / "disk.qcow2").write_bytes(b"\x00" * 32)
+
+            (vm_dir / "a2gs").mkdir(parents=True)
+            (vm_dir / "a2gs" / "ROM3").write_bytes(b"\x00" * 32)
+            (vm_dir / "a2gs" / "GSOS6.0.1.2mg").write_bytes(b"\x00" * 32)
+
+            manifest_path, readiness = init_vm_dir(vm_dir, macemu_dir=macemu_dir)
+            self.assertTrue(manifest_path.is_file())
+            for vm_id in ("sys608", "macosx104", "a2gs"):
+                self.assertTrue(readiness[vm_id]["ready"], f"Expected {vm_id} ready")
+                self.assertEqual(readiness[vm_id]["source"], "vm_dir")
+
+            # Mixed launch plan with --rootless-l2: macosx104 uses QEMU + L2 hub,
+            # while sys608 & a2gs use zero-sudo LToUDP + cloned throwaway disks.
+            plan = lab_up(
+                ["sys608", "macosx104", "a2gs"],
+                vm_dir=vm_dir,
+                macemu_dir=macemu_dir,
+                runtime_dir=runtime_dir,
+                rootless_l2=True,
+                dry_run=True,
+                host_platform="darwin",
+            )
+            self.assertEqual(len(plan["hubs"]), 1)
+            by_id = {p["id"]: p for p in plan["plans"]}
+
+            # 1. sys608 (Snow / LToUDP + APFS CoW disk clone)
+            p608 = by_id["sys608"]
+            self.assertEqual(p608["emulator"], "snow")
+            self.assertEqual(p608["transport"], "ltoudp")
+            self.assertFalse(p608["needsSudo"])
+            self.assertEqual(p608["ltoudpEndpoint"], "ltoudp://239.192.76.84:1954")
+            self.assertEqual(p608["overlayArgv"][:2], ["cp", "-c"])
+            self.assertNotIn(p608["baseDisk"], " ".join(p608["launchArgv"]))
+            self.assertIn(p608["overlayDisk"], p608["launchArgv"])
+            self.assertIn("--ltoudp", p608["launchArgv"])
+
+            # Mini vMac argv variant also supported cleanly
+            vmac_argv = build_emulator_argv(
+                PROFILES["sys608"],
+                runtime_disk=runtime_dir / "sys608" / "sys608-disk.dsk",
+                rom_path=vm_dir / "sys608" / "MacSE30.ROM",
+                emulator_bin="/Applications/minivmac",
+            )
+            self.assertEqual(vmac_argv, ["/Applications/minivmac", str(runtime_dir / "sys608" / "sys608-disk.dsk")])
+
+            # 2. macosx104 (qemu-system-ppc -M mac99,via=pmu, sungem, CoW qcow2 overlay)
+            p104 = by_id["macosx104"]
+            self.assertEqual(p104["emulator"], "qemu")
+            self.assertEqual(p104["qemuArgv"][0], "qemu-system-ppc")
+            self.assertIn("mac99,via=pmu", p104["qemuArgv"])
+            self.assertIn("sungem,netdev=net0,mac=08:00:07:12:34:a4", p104["qemuArgv"])
+            self.assertEqual(p104["overlayArgv"][:4], ["qemu-img", "create", "-f", "qcow2"])
+            self.assertNotIn("-serial", p104["qemuArgv"])
+
+            # 3. a2gs (GSport / KEGS + throwaway config.txt + cloned 2mg disk)
+            p2gs = by_id["a2gs"]
+            self.assertEqual(p2gs["emulator"], "gsport")
+            self.assertEqual(p2gs["transport"], "ltoudp")
+            self.assertFalse(p2gs["needsSudo"])
+            self.assertEqual(p2gs["ltoudpEndpoint"], "ltoudp://239.192.76.84:1954")
+            self.assertIn("-config", p2gs["launchArgv"])
+            self.assertTrue(p2gs["configFile"].endswith("a2gs-config.txt"))
+
+            cfg = build_gsport_config(Path(p2gs["rom"]), Path(p2gs["overlayDisk"]))
+            self.assertIn("g_appletalk_bridging = 1", cfg)
+            self.assertIn("239.192.76.84:1954", cfg)
+            self.assertIn(p2gs["overlayDisk"], cfg)
+
+            # Linux disk clone uses --reflink=auto
+            self.assertEqual(
+                build_disk_clone_argv(Path("/a.dsk"), Path("/b.dsk"), host_platform="linux"),
+                ["cp", "--reflink=auto", "/a.dsk", "/b.dsk"],
+            )
+
+            # Non-QEMU LToUDP targets reject --netboot cleanly
+            with self.assertRaises(ValueError):
+                lab_up(
+                    ["sys608"],
+                    vm_dir=vm_dir,
+                    macemu_dir=macemu_dir,
+                    runtime_dir=runtime_dir,
+                    netboot=True,
+                    dry_run=True,
+                )
+
+            # Provisioning recipes & CLI `setup-guide --json`
+            for vm_id in ("sys608", "macosx104", "a2gs"):
+                rec = provisioning_recipe(vm_id, vm_dir=vm_dir)
+                self.assertEqual(rec["id"], vm_id)
+                self.assertTrue(rec["steps"])
+                self.assertTrue(rec["requiredFiles"])
+
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(CLI_PATH),
+                    "--vm-dir",
+                    str(vm_dir),
+                    "--json",
+                    "setup-guide",
+                    "--vms",
+                    "phase3",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            guide = json.loads(proc.stdout)
+            self.assertEqual([r["id"] for r in guide["recipes"]], ["sys608", "macosx104", "a2gs"])
 
 
 if __name__ == "__main__":
