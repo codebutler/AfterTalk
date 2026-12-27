@@ -1,0 +1,28 @@
+# ThreadSanitizer suppressions for macOS uninstrumented `libswift_Concurrency.dylib`.
+#
+# On macOS, `libswift_Concurrency.dylib` ships in the dyld shared cache without TSan
+# instrumentation, so TSan cannot observe happens-before edges created when Swift
+# Concurrency resumes a continuation or hands an immutable reference across an actor
+# hop between GCD cooperative pool threads.
+#
+# Keep rules strictly scoped to verified false positives — NEVER add broad wildcards
+# that could mask real data races in AfterTalk or its dependencies.
+
+# 1. SwiftNIO `EventLoopFuture.get()` continuation handoff (`AsyncAwaitSupport.swift:30`):
+#    NIO's `SelectableEventLoop` thread calls `UnsafeContinuation.resume(returning:)`,
+#    enqueuing the async task via uninstrumented `libswift_Concurrency.dylib`, and a GCD
+#    cooperative worker resumes the task's async frame in `swift::runJobInEstablishedExecutorContext`.
+race:EventLoopFuture.get
+
+# 2. `AppleTalkDatagram` immutable `let`-only class initialized inside `LocalAppleTalkService.ingest(_:)`
+#    and returned across an `async` actor hop (`readDDP()`) to `AppleTalkPacketDispatcher` / `ASPServer`:
+#    All stored properties of `AppleTalkDatagram` are immutable `public let` constants written once
+#    during `init(...)`; TSan misses the actor-hop happens-before edge in `libswift_Concurrency.dylib`.
+race:AppleTalkDatagram.init
+
+# 3. Metal `MTLCommandBuffer` completion handler block dispatch (`MTLDispatchListApply`):
+#    `ImGui_ImplMetal_RenderDrawData` (`imgui_impl_metal.mm`) copies an Objective-C completion
+#    block onto the heap via `addCompletedHandler:` on the main thread; uninstrumented
+#    `Metal.framework` invokes the block via `MTLDispatchListApply` on a GCD worker thread
+#    after GPU completion, hiding the happens-before edge between block copy and invocation.
+race:MTLDispatchListApply

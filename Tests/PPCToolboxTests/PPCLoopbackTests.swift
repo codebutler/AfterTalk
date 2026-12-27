@@ -514,5 +514,23 @@ struct PPCLoopbackTests {
             throw error
         }
     }
+
+    @Test("EPPCInboundQueue preserves strict FIFO order when channelInactive immediately follows channelRead")
+    func eppcInboundQueuePreservesChunksBeforeImmediateEOF() async throws {
+        // Simulates a responder flushing reply chunks and closing the TCP socket in the same
+        // NIO EventLoop tick (e.g. 'LRSP', 'SREJ', 'UREJ' followed immediately by TCP FIN).
+        for iteration in 0..<200 {
+            let queue = EPPCInboundQueue()
+            let first = Data("chunk-1-\(iteration)".utf8)
+            let second = Data("chunk-2-\(iteration)".utf8)
+            queue.push(first)
+            queue.push(second)
+            queue.finish()
+
+            #expect(try await queue.next() == first)
+            #expect(try await queue.next() == second)
+            #expect(try await queue.next() == nil)
+        }
+    }
     #endif
 }
