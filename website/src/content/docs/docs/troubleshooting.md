@@ -19,7 +19,7 @@ To look up a server’s AppleTalk address in Terminal, run `aft talk discover --
 Most Wi-Fi routers and access points drop raw EtherTalk and AppleTalk multicast frames, so AppleTalk discovery stops at the wireless link. Pick whichever setup fits your gear:
 
 1. **Use TCP/IP instead (Mac OS 7.5–9 and Mac OS X):** In the Chooser, open **AppleShare → Server IP Address…** (port `548`). **LPR** printing (port `515`), IP/UDP remote control (ANA/ARD `3283`, Timbuktu `407`), Program Linking (`eppc://` `3031`), [Retro Proxy](/AfterTalk/docs/retro-proxy/) (`1984`), and [TLS Bridge](/AfterTalk/docs/tls-bridge/) all work over Wi-Fi.
-2. **Bridge with a wired Raspberry Pi or Mac/PC:** Put a wired computer running AfterTalk on Ethernet next to the vintage Mac and link it to your Wi-Fi laptop with [Easy peering](/AfterTalk/docs/peers/) (or [AURP](/AfterTalk/docs/routing/)). Your Wi-Fi laptop gets full AppleTalk Chooser access without raw EtherTalk crossing Wi-Fi.
+2. **Bridge with a wired Raspberry Pi or Mac/PC:** Put a wired computer running AfterTalk on Ethernet next to the vintage Mac and link it to your Wi-Fi laptop with [Internet Peering](/AfterTalk/docs/peers/) (or [AURP](/AfterTalk/docs/routing/)). Your Wi-Fi laptop gets full AppleTalk Chooser access without raw EtherTalk crossing Wi-Fi.
 3. **BlueSCSI Wi-Fi:** Connect over **AURP** (UDP `387`, using AfterTalk’s passive LAN AURP mode) or over TCP/IP.
 4. **Plug in directly over Ethernet:** Connect the vintage Mac directly to your modern computer with an Ethernet cable (and a USB-C Ethernet adapter if needed), or plug both into a cheap unmanaged switch — no router required.
 

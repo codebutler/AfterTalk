@@ -360,6 +360,9 @@ enum PlatformBridge {
     /// (`LinuxNativeWindowHost`'s SDL3 focus state) on Linux.
     static var isAppActive: Bool {
         #if os(macOS)
+        if HeadlessCaptureConfig.isHeadlessCaptureMode() {
+            return true
+        }
         return NSApp?.isActive ?? NativeWindowManager.shared.isAppActive
         #else
         return NativeWindowManager.shared.isAppActive
@@ -369,7 +372,7 @@ enum PlatformBridge {
     /// Fire a non-intrusive native OS notification when the app is in the background.
     /// Never steals focus or blocks the UI thread.
     static func postBackgroundNotification(title: String, body: String) {
-        guard !isAppActive else { return }
+        guard !HeadlessCaptureConfig.isCaptureOrCheckActive(), !isAppActive else { return }
         #if os(macOS)
         // Gentle Dock attention request (never steals focus; safe even when unbundled).
         NSApp?.requestUserAttention(.informationalRequest)

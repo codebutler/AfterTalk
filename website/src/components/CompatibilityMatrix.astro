@@ -5,20 +5,7 @@ import {
   hostRows,
   type VintageColumnKey,
 } from '../data/compatibility';
-import Folder from '../assets/icons/folder.svg';
-import Print from '../assets/icons/print.svg';
-import Desktop from '../assets/icons/desktop.svg';
-import Code from '../assets/icons/code.svg';
-import Globe from '../assets/icons/globe.svg';
-import Network from '../assets/icons/network.svg';
-import Phone from '../assets/icons/phone.svg';
-import Clock from '../assets/icons/clock.svg';
-import Server from '../assets/icons/server.svg';
-import Terminal from '../assets/icons/terminal.svg';
-import HardDrive from '../assets/icons/hard-drive.svg';
-import Refresh from '../assets/icons/refresh.svg';
 import Check from '../assets/icons/check.svg';
-import CheckCircle from '../assets/icons/check-circle.svg';
 import Next from '../assets/icons/chevron-right.svg';
 
 interface Props {
@@ -28,16 +15,16 @@ interface Props {
 const { section } = Astro.props;
 const base = import.meta.env.BASE_URL;
 
-const vintageIcons: Record<VintageColumnKey, typeof Folder> = {
-  files: Folder,
-  print: Print,
-  remote: Desktop,
-  scripting: Code,
-  webProxy: Globe,
-  macip: Network,
-  dialIn: Phone,
-  time: Clock,
-  netboot: Server,
+const vintageIcons: Record<VintageColumnKey, string> = {
+  files: 'fileSharing_32.png',
+  print: 'laserWriter_32.png',
+  remote: 'remoteControl_32.png',
+  scripting: 'extension_32.png',
+  webProxy: 'proxy_32.png',
+  macip: 'macip_32.png',
+  dialIn: 'modem_32.png',
+  time: 'time_32.png',
+  netboot: 'devices_32.png',
 };
 ---
 
@@ -45,7 +32,14 @@ const vintageIcons: Record<VintageColumnKey, typeof Folder> = {
   section === 'callout' && (
     <div class="not-content matrix-callout">
       <div class="callout-copy">
-        <CheckCircle class="callout-icon" aria-hidden="true" />
+        <img
+          class="callout-icon pixel-icon"
+          src={base + 'icons/aftertalk_32.png'}
+          width="32"
+          height="32"
+          alt=""
+          aria-hidden="true"
+        />
         <div>
           <p class="callout-title">Live Compatibility Test Matrix</p>
           <p class="callout-sub">
@@ -69,17 +63,21 @@ const vintageIcons: Record<VintageColumnKey, typeof Folder> = {
             <thead>
               <tr>
                 <th scope="col" class="col-system">System</th>
-                {vintageColumns.map((col) => {
-                  const Icon = vintageIcons[col.key];
-                  return (
-                    <th scope="col" class="col-cap" title={col.title}>
-                      <span class="th-stack">
-                        <Icon aria-hidden="true" />
-                        <span>{col.label}</span>
-                      </span>
-                    </th>
-                  );
-                })}
+                {vintageColumns.map((col) => (
+                  <th scope="col" class="col-cap" title={col.title}>
+                    <span class="th-stack">
+                      <img
+                        class="pixel-icon"
+                        src={`${base}icons/${vintageIcons[col.key]}`}
+                        width="32"
+                        height="32"
+                        alt=""
+                        aria-hidden="true"
+                      />
+                      <span>{col.label}</span>
+                    </span>
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
@@ -134,25 +132,53 @@ const vintageIcons: Record<VintageColumnKey, typeof Folder> = {
                 <th scope="col" class="col-system">Platform</th>
                 <th scope="col" class="col-host">
                   <span class="th-stack">
-                    <Desktop aria-hidden="true" />
+                    <img
+                      class="pixel-icon"
+                      src={base + 'icons/aftertalk_32.png'}
+                      width="32"
+                      height="32"
+                      alt=""
+                      aria-hidden="true"
+                    />
                     <span>Desktop</span>
                   </span>
                 </th>
                 <th scope="col" class="col-host">
                   <span class="th-stack">
-                    <Terminal aria-hidden="true" />
+                    <img
+                      class="pixel-icon"
+                      src={base + 'icons/tools_32.png'}
+                      width="32"
+                      height="32"
+                      alt=""
+                      aria-hidden="true"
+                    />
                     <span>CLI (aft)</span>
                   </span>
                 </th>
                 <th scope="col" class="col-mounts">
                   <span class="th-stack">
-                    <HardDrive aria-hidden="true" />
+                    <img
+                      class="pixel-icon"
+                      src={base + 'icons/volume_32.png'}
+                      width="32"
+                      height="32"
+                      alt=""
+                      aria-hidden="true"
+                    />
                     <span>Mounts</span>
                   </span>
                 </th>
                 <th scope="col" class="col-update">
                   <span class="th-stack">
-                    <Refresh aria-hidden="true" />
+                    <img
+                      class="pixel-icon"
+                      src={base + 'icons/application_32.png'}
+                      width="32"
+                      height="32"
+                      alt=""
+                      aria-hidden="true"
+                    />
                     <span>Updates</span>
                   </span>
                 </th>
@@ -313,14 +339,19 @@ const vintageIcons: Record<VintageColumnKey, typeof Folder> = {
     display: inline-flex;
     flex-direction: column;
     align-items: center;
-    gap: 4px;
+    gap: 5px;
   }
 
-  .th-stack svg {
-    width: 18px;
-    height: 18px;
+  .pixel-icon {
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
     display: block;
-    color: var(--plat-ink);
+    flex: none;
+  }
+
+  .th-stack .pixel-icon {
+    width: 32px;
+    height: 32px;
   }
 
   .compat-table tbody th,
@@ -500,16 +531,14 @@ const vintageIcons: Record<VintageColumnKey, typeof Folder> = {
   .callout-copy {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 13px;
     flex: 1 1 260px;
     min-width: 0;
   }
 
   .callout-icon {
-    width: 24px;
-    height: 24px;
-    flex: none;
-    color: var(--plat-ink);
+    width: 32px;
+    height: 32px;
   }
 
   .callout-title {

@@ -309,7 +309,7 @@ public enum UpdateFetchError: Error, Sendable, Equatable, LocalizedError {
         case .responseTooLarge:
             return "The update manifest is unexpectedly large."
         case .offline:
-            return "Couldn't reach GitHub to check for updates. Check your internet connection and try again."
+            return "Couldn't reach the update server. Check your internet connection and try again."
         }
     }
 }
@@ -414,8 +414,8 @@ public struct DefaultUpdateManifestFetcher: UpdateManifestFetching {
 
 /// Everything ``UpdateCheckService`` needs to evaluate a manifest for this install.
 public struct UpdateCheckConfiguration: Sendable, Equatable {
-    /// Stable `latest.json` URL (GitHub `releases/latest/download` alias → newest non-prerelease).
-    public static let defaultManifestURL = URL(string: "https://github.com/codebutler/AfterTalk/releases/latest/download/latest.json")!
+    /// Stable `latest.json` URL (self-hosted Cloudflare R2; falls back to GitHub Releases if unavailable).
+    public static let defaultManifestURL = UpdateManifest.defaultURL
     /// Environment variable overriding the manifest URL (testing / mirrors).
     public static let manifestURLEnvironmentKey = "AFTERTALK_UPDATE_MANIFEST_URL"
 
@@ -512,13 +512,32 @@ public actor UpdateCheckService {
         }
 
         do {
-            let data = try await fetcher.fetch(configuration.manifestURL, timeoutSeconds: configuration.timeoutSeconds)
+            let data = try await fetchWithFallback()
             let manifest = try UpdateManifest.parse(data)
             return Self.evaluate(manifest: manifest, configuration: configuration, now: dateProvider())
         } catch {
             let message = (error as? any LocalizedError)?.errorDescription ?? error.localizedDescription
             logger.debug("Update check failed: \(message)")
             return .failed(message: message)
+        }
+    }
+
+    /// Fetches `configuration.manifestURL`, falling back once to ``UpdateManifest/fallbackGitHubURL``
+    /// when using the default self-hosted R2 feed and the primary fetch fails.
+    private func fetchWithFallback() async throws -> Data {
+        do {
+            return try await fetcher.fetch(configuration.manifestURL, timeoutSeconds: configuration.timeoutSeconds)
+        } catch let primaryError {
+            guard configuration.manifestURL == UpdateManifest.defaultURL,
+                  UpdateManifest.fallbackGitHubURL != configuration.manifestURL else {
+                throw primaryError
+            }
+            logger.debug("Primary R2 update manifest failed (\(primaryError.localizedDescription)); trying GitHub Releases fallback.")
+            do {
+                return try await fetcher.fetch(UpdateManifest.fallbackGitHubURL, timeoutSeconds: configuration.timeoutSeconds)
+            } catch {
+                throw primaryError
+            }
         }
     }
 

@@ -92,7 +92,7 @@ access at any time.
 Choose a download from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases).
 Each release includes checksums so you can verify your download.
 
-- **macOS 26 or later (Apple Silicon)** — Open the signed disk image, drag **AfterTalk.app** to
+- **macOS 26 or later (Apple Silicon & Intel)** — Open the signed disk image, drag **AfterTalk.app** to
   Applications and follow the **Setup Assistant**. Reopen it from the File menu anytime.
   The command-line tool is inside the app at `AfterTalk.app/Contents/MacOS/aft`.
 - **Debian and Raspberry Pi OS** — Choose `aftertalk` for the desktop or `aftertalk-cli`
@@ -164,7 +164,7 @@ to choose which tools it can use or turn on read-only access.
 | Network Time Server (TimeLord & SNTP/NTP) | [Network Time Server (`aft time`)](docs/REFERENCE.md#network-time-server-aft-time) |
 | Classic Mac Archives, HFS Disk Images & Resources (`.bin`, `.hqx`, `.sit`, `.dsk`/`.img`) | [Classic Mac Archives & Resources (`aft mac`)](docs/REFERENCE.md#classic-mac-archives-disk-images--resources-aft-mac) |
 | AI Agents / MCP Server (`aft mcp`) | [Model Context Protocol Server (`aft mcp`)](docs/REFERENCE.md#model-context-protocol-server-aft-mcp) |
-| Channel-Aware Auto-Updates (`aft update`, Sparkle 2, APT/AUR/AppImage) | [Auto-Updates & Release Automation](docs/REFERENCE.md#channel-aware-auto-updates--release-automation) |
+| Channel-Aware Auto-Updates (`aft update`, Sparkle 2, APT/Pacman/AppImage) | [Auto-Updates & Release Automation](docs/REFERENCE.md#channel-aware-auto-updates--release-automation) |
 | WebAssembly Embed (WASI AppleTalk/AFP station & browser P2P client) | [WebAssembly Embed (`docs/WASM_EMBED.md`)](docs/WASM_EMBED.md) |
 | Full Technical, CLI, REPL, Protocol & Packaging Reference | [Technical, CLI & Protocol Reference](docs/REFERENCE.md) |
 
@@ -185,12 +185,12 @@ Release builds of the AfterTalk desktop app and long-running headless `aft` serv
 one anonymous ping at launch and one heartbeat every 24 hours while running (app version,
 OS/version, CPU architecture, desktop vs. headless server mode, locally hashed install
 UUID — zero IPs, usernames, zones, or files) to TelemetryDeck; short-lived one-shot `aft`
-commands never send telemetry. When a Sentry/GlitchTip DSN is configured, release builds
-also send anonymized crash reports on macOS and Linux with paths, IP addresses, AppleTalk
-names/zones, peer IDs, and CLI arguments scrubbed before sending. Both are disabled
-automatically in debug, CI, and screenshot runs, and can be toggled independently in
-**Settings → Application → General** or disabled via `DO_NOT_TRACK=1`,
-`AFTERTALK_NO_TELEMETRY=1`, or `AFTERTALK_NO_CRASH_REPORTS=1`.
+commands never send telemetry. Release builds also send anonymized crash reports to Sentry
+on macOS and Linux with paths, IP addresses, AppleTalk names/zones, peer IDs, and CLI
+arguments scrubbed before sending. Both are disabled automatically in debug, CI, and
+screenshot runs, and can be toggled independently in **Settings → Application → General**
+or disabled via `DO_NOT_TRACK=1`, `AFTERTALK_NO_TELEMETRY=1`, or
+`AFTERTALK_NO_CRASH_REPORTS=1`.
 See [Telemetry & Privacy](docs/REFERENCE.md#telemetry--privacy).
 
 ## License

@@ -106,9 +106,9 @@ public struct UpgradeInstructions: Codable, Sendable, Equatable {
             let package = detection.packageName ?? "aftertalk-bin"
             return UpgradeInstructions(
                 channel: channel,
-                headline: "Update from the AUR",
-                detail: "Upgrade \(package) with your AUR helper (yay or paru).",
-                commands: ["yay -Syu", "paru -Syu"],
+                headline: "Update with Pacman",
+                detail: "Upgrade \(package) from the AfterTalk Pacman repository with pacman.",
+                commands: ["sudo pacman -Syu"],
                 downloadURL: download?.url,
                 releaseURL: releaseURL
             )

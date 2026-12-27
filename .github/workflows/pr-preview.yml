@@ -1,0 +1,53 @@
+name: Website PR Preview
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+    paths:
+      - 'website/**'
+      - 'docs/screenshots/**'
+      - 'docs/test-matrix/**'
+      - '.github/workflows/pr-preview.yml'
+
+concurrency:
+  group: pr-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    env:
+      SITE_BASE: /AfterTalk/pr-preview/pr-${{ github.event.pull_request.number }}/
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: oven-sh/setup-bun@v2
+        if: github.event.action != 'closed'
+
+      - name: Install website dependencies
+        if: github.event.action != 'closed'
+        working-directory: website
+        run: bun install --frozen-lockfile
+
+      - name: Build preview site
+        if: github.event.action != 'closed'
+        working-directory: website
+        run: bun run build
+
+      - name: Check preview links and assets
+        if: github.event.action != 'closed'
+        working-directory: website
+        run: bun run check
+
+      - name: Deploy or remove PR preview
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: rossjrw/pr-preview-action@v1
+        with:
+          source-dir: website/dist
+          preview-branch: gh-pages
+          umbrella-dir: pr-preview
+          action: auto

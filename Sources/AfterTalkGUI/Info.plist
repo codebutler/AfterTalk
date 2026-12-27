@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>AfterTalkSentryDSN</key>
+	<string>https://78b7c0d90bf5663cfcf834a30eca868a@o4512674681847808.ingest.us.sentry.io/4512674687942656</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleExecutable</key>
@@ -29,9 +31,9 @@
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
 	<key>SUFeedURL</key>
-	<string>https://github.com/codebutler/AfterTalk/releases/latest/download/appcast.xml</string>
+	<string>https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/appcast.xml</string>
 	<key>SUPublicEDKey</key>
-	<string>$(SPARKLE_PUBLIC_ED_KEY)</string>
+	<string>y4gIh7+nTFQrF/at8npdzeC1FToi43G9GpV6Ka0iEPg=</string>
 	<key>SUScheduledCheckInterval</key>
 	<integer>86400</integer>
 </dict>

@@ -295,7 +295,9 @@ MainActor.assumeIsolated {
     #if os(macOS)
     // Confirm quit when File Sharing or Virtual LaserWriter is actively running
     Application.onShouldTerminate = {
-        guard !appState.skipQuitConfirmationForRelaunch, appState.hasActiveBackgroundServices else { return .terminateNow }
+        guard !HeadlessCaptureConfig.isCaptureOrCheckActive(),
+              !appState.skipQuitConfirmationForRelaunch,
+              appState.hasActiveBackgroundServices else { return .terminateNow }
         let alert = NSAlert()
         alert.alertStyle = .warning
         let runningFile = appState.fileSharingService.isRunning
