@@ -46,9 +46,15 @@ extension AFPSessionHandler {
         guard let entry = openVolumeEntry(volumeID) else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
-        let wantsWrite = accessMode & Self.writeAccess != 0
+        // Inside AppleTalk Ch. 13 pp. 13-83, 13-117: validate File Bitmap (0 is allowed;
+        // bit 13 ProDOSInfo requires AFP 2.0+).
+        guard (bitmap & ~protocolVersion.validFileBitmapMask) == 0 else {
+            return r(.bitmapErr)
+        }
+        let wantsRead = (accessMode & Self.readAccess) != 0
+        let wantsWrite = (accessMode & Self.writeAccess) != 0
         if wantsWrite && isReadOnly(entry) {
-            return .error(AFPServerResultCode.volLocked.rawValue)
+            return r(readOnlyVolumeError)
         }
 
         var openedRef: UInt16?
@@ -66,7 +72,7 @@ extension AFPSessionHandler {
             openedRef = forkRef
             openForks[forkRef] = OpenFork(
                 volumeID: entry.volumeID, volume: entry.volume, handle: handle, isResourceFork: isResourceFork,
-                canWrite: wantsWrite, directoryID: directoryID, path: path
+                canRead: wantsRead, canWrite: wantsWrite, directoryID: directoryID, path: path
             )
 
             // Build response with file parameters in bitmap order
@@ -78,8 +84,9 @@ extension AFPSessionHandler {
             let fileInfo = try await entry.volume.getFileDirParams(directoryID: directoryID, path: path)
 
             // File parameters in bitmap order (same as buildFileDirEntry)
-            if bitmap & 0x0001 != 0 {  // Attributes
-                response.append(contentsOf: fileInfo.attributes.bigEndianBytes)
+            if bitmap & 0x0001 != 0 {  // Attributes (masked for negotiated AFP version; p. 13-20–13-21)
+                let wireAttrs = protocolVersion.wireAttributes(raw: fileInfo.attributes, isDirectory: false)
+                response.append(contentsOf: wireAttrs.bigEndianBytes)
             }
             if bitmap & 0x0002 != 0 {  // Parent DirID
                 response.append(contentsOf: fileInfo.parentDirectoryID.bigEndianBytes)
@@ -137,6 +144,9 @@ extension AFPSessionHandler {
                     let len = UInt32(clamping: fileInfo.resourceForkLength)
                     response.append(contentsOf: len.bigEndianBytes)
                 }
+            }
+            if bitmap & 0x2000 != 0 {  // Bit 13: 6-byte ProDOS Info (AFP 2.0+ only, p. 13-18)
+                response.append(Self.proDOSInfo6(for: fileInfo))
             }
 
             // Append variable-length names at end and update offsets
@@ -217,11 +227,20 @@ extension AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        // The other fork's length cannot be asked of an open fork.
-        if bitmap & (fork.isResourceFork ? 0x0200 : 0x0400) != 0 {
+        // Inside AppleTalk Ch. 13 p. 13-89:
+        // - In AFP 1.1, the fork MUST be open for read, else return kFPAccessDenied (-5000).
+        // - In AFP 2.0+, read access is NOT required.
+        if isAFP11 && !fork.canRead {
+            return r(.accessDenied)
+        }
+
+        // Null bitmap or requesting the other fork's length or unsupported bits -> kFPBitmapErr (-5004).
+        if bitmap == 0 || bitmap & (fork.isResourceFork ? 0x0200 : 0x0400) != 0 {
             return .error(AFPServerResultCode.bitmapErr.rawValue)
         }
-        guard bitmap & ~Self.fileBitmapBits == 0 else { return .error(AFPServerResultCode.bitmapErr.rawValue) }
+        guard bitmap & ~protocolVersion.validFileBitmapMask == 0 else {
+            return .error(AFPServerResultCode.bitmapErr.rawValue)
+        }
         let item0: ServerFileInfo, forkLength: Int64
         do {
             item0 = try await fork.volume.getFileDirParams(directoryID: fork.directoryID, path: fork.path)
@@ -259,9 +278,9 @@ extension AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
         // Live read-only enforcement (*Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-141:
-        // FPSetForkParms returns kFPVolLocked -5031 on read-only volumes in AFP 2.0+).
+        // FPSetForkParms returns kFPAccessDenied -5000 on AFP 1.1, kFPVolLocked -5031 on AFP 2.0+).
         if isReadOnly(entry) {
-            return .error(AFPServerResultCode.volLocked.rawValue)
+            return r(readOnlyVolumeError)
         }
         guard fork.canWrite else {
             return .error(AFPServerResultCode.accessDenied.rawValue)
@@ -296,32 +315,54 @@ extension AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        // FPRead wire layout (Inside AppleTalk, 2nd Ed., Ch. 13, pp. 13-114–13-115):
+        // FPRead wire layout (Inside AppleTalk, 2nd Ed., Ch. 13, pp. 13-123–13-124):
         //   offset 0: command (27), offset 1: pad (0),
         //   offset 2..3: OForkRefNum (UInt16 BE),
-        //   offset 4..7: Offset (Int32 BE), offset 8..11: ReqCount (Int32 BE).
+        //   offset 4..7: Offset (Int32 BE), offset 8..11: ReqCount (Int32 BE),
+        //   offset 12: NewlineMask (UInt8, optional in legacy 12B test packets),
+        //   offset 13: NewlineChar (UInt8).
         // Decode directly via slice-safe, alignment-independent big-endian reads
         // (avoids `UnsafeRawPointer.load(as:)` misalignment traps on 4-byte inline Data).
         let forkRef = payload.readUInt16(at: 2)
         let offset = Int64(payload.readInt32(at: 4))
         let reqCount = payload.readInt32(at: 8)
+        let newlineMask = payload.count >= 14 ? (payload.byte(at: 12) ?? 0) : 0
+        let newlineChar = payload.count >= 14 ? (payload.byte(at: 13) ?? 0) : 0
+
+        // Inside AppleTalk Ch. 13 p. 13-124: in AFP 1.1, the only legal values of NewlineMask
+        // are $00 and $FF; any other value must return kFPParamErr (-5019).
+        if isAFP11 && newlineMask != 0x00 && newlineMask != 0xFF {
+            return r(.paramErr)
+        }
 
         // ATP can send kATPMaxPacketsPerTransaction packets x kATPMaxPayloadSize bytes max
         let maxReadSize: Int32 = Int32(kATPMaxTransactionPayload)
         let actualCount = min(reqCount, maxReadSize)
 
-        logger.debug("Read: ref=\(forkRef) offset=\(offset) count=\(reqCount) (limited to \(actualCount))")
+        logger.debug("Read: ref=\(forkRef) offset=\(offset) count=\(reqCount) (limited to \(actualCount)) nlMask=0x\(newlineMask.hex(2))")
 
         guard let (fork, _) = await openForkEntry(forkRef) else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
         do {
-            let data = try await fork.handle.read(offset: offset, length: actualCount)
+            var data = try await fork.handle.read(offset: offset, length: actualCount)
 
             if data.isEmpty && reqCount > 0 {
                 // Read at/past EOF with nothing to return
                 return .error(AFPServerResultCode.eofErr.rawValue)
+            }
+
+            // Inside AppleTalk Ch. 13 p. 13-123: when NewlineMask != 0, stop reading
+            // immediately after the first byte matching `(byte & NewlineMask) == NewlineChar`
+            // and return kFPNoErr (0) even if fewer than ReqCount bytes were read.
+            if newlineMask != 0 {
+                let target = newlineChar & newlineMask
+                if let matchIdx = data.firstIndex(where: { ($0 & newlineMask) == target }) {
+                    let endIdx = data.index(after: matchIdx)
+                    data = Data(data[data.startIndex..<endIdx])
+                    return .success(data)
+                }
             }
 
             // Check if we hit EOF during this read (read less than requested)
@@ -363,9 +404,9 @@ extension AFPSessionHandler {
         }
 
         // Live read-only enforcement: if the volume was toggled to read-only while this fork
-        // was already open for writing, immediately reject writes with kFPVolLocked (-5031).
+        // was already open for writing, reject writes (kFPAccessDenied on AFP 1.1, kFPVolLocked on AFP 2.0+).
         if isReadOnly(entry) {
-            return .error(AFPServerResultCode.volLocked.rawValue)
+            return r(readOnlyVolumeError)
         }
 
         // A fork opened without write access (or on a read-only volume)
@@ -523,7 +564,7 @@ extension AFPSessionHandler {
         do {
             let (entry, directory, name, _) = try await target(payload)
             guard !name.isEmpty else { return .error(AFPServerResultCode.objectExists.rawValue) }
-            guard !isReadOnly(entry) else { return .error(AFPServerResultCode.volLocked.rawValue) }
+            guard !isReadOnly(entry) else { return r(readOnlyVolumeError) }
             logger.debug("CreateFile: vol=\(entry.volumeID) dir=\(directory)")
             try await entry.volume.createFile(directoryID: directory, name: name)
             return .success()
@@ -537,7 +578,7 @@ extension AFPSessionHandler {
         do {
             let (entry, directory, name, _) = try await target(payload)
             guard !name.isEmpty else { return .error(AFPServerResultCode.objectExists.rawValue) }
-            guard !isReadOnly(entry) else { return .error(AFPServerResultCode.volLocked.rawValue) }
+            guard !isReadOnly(entry) else { return r(readOnlyVolumeError) }
             logger.debug("CreateDir: vol=\(entry.volumeID) dir=\(directory)")
             let newDirID = try await entry.volume.createDirectory(directoryID: directory, name: name)
             return .success(Data(newDirID.bigEndianBytes))
@@ -552,7 +593,7 @@ extension AFPSessionHandler {
             let (entry, directory, name, _) = try await target(payload)
             // The volume root cannot be deleted.
             guard !(name.isEmpty && directory == 2) else { return .error(AFPServerResultCode.accessDenied.rawValue) }
-            guard !isReadOnly(entry) else { return .error(AFPServerResultCode.volLocked.rawValue) }
+            guard !isReadOnly(entry) else { return r(readOnlyVolumeError) }
             logger.debug("Delete: vol=\(entry.volumeID) dir=\(directory)")
             try await entry.volume.delete(directoryID: directory, path: name)
             return .success()
@@ -573,7 +614,7 @@ extension AFPSessionHandler {
                 directory = info.parentDirectoryID
                 name = info.name
             }
-            guard !isReadOnly(entry) else { return .error(AFPServerResultCode.volLocked.rawValue) }
+            guard !isReadOnly(entry) else { return r(readOnlyVolumeError) }
             logger.debug("Rename: vol=\(entry.volumeID) dir=\(directory)")
             try await entry.volume.rename(directoryID: directory, oldPath: name, newName: newName)
             return .success()
@@ -597,7 +638,7 @@ extension AFPSessionHandler {
             let newName = try reader.newName()
             if sourcePath.ascendsPastRoot(from: sourceDir) || destinationPath.ascendsPastRoot(from: destinationDir) { return r(.paramErr) }
             guard let entry = openVolumeEntry(volumeID) else { return r(.paramErr) }
-            if isReadOnly(entry) { return r(.volLocked) }
+            if isReadOnly(entry) { return r(readOnlyVolumeError) }
             let (sourceParent, sourceName) = try await resolve(entry, sourceDir, sourcePath)
             guard !sourceName.isEmpty || sourceParent != 2 else { return r(.cantMove) }  // the root
             let destination = try await lookUp(entry, destinationDir, destinationPath)
@@ -627,7 +668,7 @@ extension AFPSessionHandler {
             guard let source = openVolumeEntry(sourceVolumeID), let destination = openVolumeEntry(destinationVolumeID) else {
                 return r(.paramErr)
             }
-            if isReadOnly(destination) { return r(.volLocked) }
+            if isReadOnly(destination) { return r(readOnlyVolumeError) }
             let file = try await lookUp(source, sourceDir, sourcePath)
             guard !file.isDirectory else { return r(.objectTypeErr) }
             // CopyProtect (bit 10) files may not be copied.

@@ -48,6 +48,8 @@ public actor AFPSessionHandler {
     var isGuest = false
     var username: String?
     var negotiatedVersion: String = "AFPVersion 2.1"
+    /// Structured AFP protocol version negotiated during `FPLogin` (`AFPVersion 1.1`..`AFP2.3`).
+    var protocolVersion: AFPServerProtocolVersion = .afp21
     /// AFP `VolumeID`s currently opened by this session (`FPOpenVol`).
     /// Always resolved against `shared.volume(id:)` so live volume removals and metadata
     /// updates take effect immediately without stale snapshots.
@@ -60,7 +62,10 @@ public actor AFPSessionHandler {
         let volume: any AFPServerVolume
         let handle: any ForkHandle
         let isResourceFork: Bool
-        /// Opened with write access (AFP access mode bit 1).
+        /// Opened with read access (AFP access mode bit 0, `0x0001`).
+        /// Required by `FPGetForkParms` on AFP 1.1 (*Inside AppleTalk* p. 13-89).
+        let canRead: Bool
+        /// Opened with write access (AFP access mode bit 1, `0x0002`).
         let canWrite: Bool
         /// Where the file is, for FPGetForkParms.
         var directoryID: UInt32 = 2
@@ -103,6 +108,9 @@ public actor AFPSessionHandler {
     var userID: UInt32 = 0
     /// Open Desktop databases: DTRefNum → volume ID.
     var desktopRefs: [UInt16: UInt16] = [:]
+
+    /// AFP access mode bit 0: the fork is opened for reading.
+    static let readAccess: UInt16 = 0x0001
 
     /// AFP access mode bit 1: the fork is opened for writing.
     static let writeAccess: UInt16 = 0x0002
@@ -450,7 +458,7 @@ public actor AFPSessionHandler {
         case 0x16:  // FPMapName
             return await handleMapName(command.payload)
         case 0x23, 0x1D, 0x1E:  // FPSetFileDirParms, FPSetDirParms, FPSetFileParms
-            return await handleSetFileDirParms(command.payload)
+            return await handleSetFileDirParms(command.payload, commandCode: code)
         case 0x24:  // FPChangePassword (36)
             return await handleChangePassword(command.payload)
         case 0x26:  // FPGetSrvrMsg (38)
@@ -524,12 +532,26 @@ public actor AFPSessionHandler {
 
     // MARK: - Shared Session & Pathname Helpers
 
-    var isAFP21: Bool { negotiatedVersion.contains("2.1") || negotiatedVersion.contains("2.2") || negotiatedVersion.contains("2.3") }
+    /// Whether the negotiated session speaks AFP 1.1 (`"AFPVersion 1.1"`).
+    var isAFP11: Bool { protocolVersion == .afp11 }
+
+    /// Whether the negotiated session speaks AFP 2.0 or later.
+    var isAFP20OrLater: Bool { protocolVersion >= .afp20 }
+
+    /// Whether the negotiated session speaks AFP 2.1 or later.
+    var isAFP21: Bool { protocolVersion >= .afp21 }
 
     /// Whether the negotiated session speaks AFP 2.2+ (`"AFP2.2"` / `"AFP2.3"`), enabling
     /// 64-bit volume space bits (`0x0200`/`0x0400`) and allocation block size (`0x0800`)
     /// per `ASIP 6.2.0` (`AddVolParam__10AFPRequest @ 10078050`).
-    var isAFP22: Bool { negotiatedVersion.contains("2.2") || negotiatedVersion.contains("2.3") }
+    var isAFP22: Bool { protocolVersion >= .afp22 }
+
+    /// Result code for mutations targeting a read-only volume:
+    /// `kFPAccessDenied (-5000)` on AFP 1.1 (before `-5031` existed) and
+    /// `kFPVolLocked (-5031)` on AFP 2.0+ (*Inside AppleTalk, 2nd Ed.* Ch. 13, Appendix C p. C-16).
+    var readOnlyVolumeError: AFPServerResultCode {
+        isAFP11 ? .accessDenied : .volLocked
+    }
 
     func r(_ code: AFPServerResultCode) -> AFPServerResponse { .error(code.rawValue) }
 
@@ -537,9 +559,16 @@ public actor AFPSessionHandler {
     /// as it is, but never a number that is not one (an embedder's status,
     /// success, a positive value): that becomes MiscErr, which every AFP
     /// call may return (Inside AppleTalk 13-46).
+    ///
+    /// On AFP 1.1 sessions, AFP 2.0-introduced lock codes (`kFPVolLocked -5031`
+    /// and `kFPObjectLocked -5032`) are downgraded to `kFPAccessDenied (-5000)`
+    /// per *Inside AppleTalk, 2nd Ed.* Ch. 13 Appendix C p. C-16.
     func failure(_ error: any Error, default code: AFPServerResultCode = .miscErr) -> AFPServerResponse {
         if let volumeError = error as? AFPVolumeError {
             guard let valid = AFPServerResultCode(rawValue: volumeError.resultCode), valid != .noError else { return r(.miscErr) }
+            if isAFP11 && (valid == .volLocked || valid == .objectLocked) {
+                return r(.accessDenied)
+            }
             return r(valid)
         }
         return r(code)

@@ -136,7 +136,7 @@ extension AFPSessionHandler {
         }
         guard let entry = openVolumeEntry(volumeID) else { return r(.paramErr) }
         guard bitmap == 0x0010 else { return r(.bitmapErr) }
-        return isReadOnly(entry) ? r(.volLocked) : .success()
+        return isReadOnly(entry) ? r(readOnlyVolumeError) : .success()
     }
 
     /// FPFlush (Inside AppleTalk 13-77): flush any buffered writes or metadata
@@ -225,10 +225,19 @@ extension AFPSessionHandler {
 
         // Pack parameters in strict bitmap order (bits 0..11; Inside AppleTalk p. 13-47, ASIP 6.2.0 @ 10078050)
         let access = entry.access
-        if bitmap & 0x0001 != 0 {  // Bit 0: Attributes (2B) — bit 0 ReadOnly, bit 1 HasVolumePassword
-            var attributes = info.attributes & ~0x0003
-            if isReadOnly(entry) { attributes |= 0x0001 }
-            if access.password != nil { attributes |= 0x0002 }
+        if bitmap & 0x0001 != 0 {  // Bit 0: Attributes (2B)
+            // Inside AppleTalk pp. 13-102–13-103 & AFP 2.1 p. 8:
+            // - AFP 1.1 & 2.0 define ONLY bit 0 (ReadOnly, 0x0001); bits 1..15 must be 0.
+            // - AFP 2.1+ adds bit 1 (HasVolumePassword, 0x0002), bit 2 (SupportsFileIDs),
+            //   bit 3 (SupportsCatSearch), and bit 4 (SupportsBlankAccessPrivs).
+            var attributes: UInt16
+            if isAFP21 {
+                attributes = info.attributes & ~0x0003
+                if isReadOnly(entry) { attributes |= 0x0001 }
+                if access.password != nil { attributes |= 0x0002 }
+            } else {
+                attributes = isReadOnly(entry) ? 0x0001 : 0x0000
+            }
             response.append(contentsOf: attributes.bigEndianBytes)
         }
         if bitmap & 0x0002 != 0 {  // Bit 1: Signature (2B) — 0x0002 Fixed Directory ID (Macintosh HFS)
@@ -336,6 +345,15 @@ extension AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
+        // Inside AppleTalk Ch. 13 pp. 13-73, 13-83–13-84:
+        // Both bitmaps cannot be 0, and unsupported bits (such as bit 13 ProDOSInfo on AFP 1.1)
+        // must return kFPBitmapErr (-5004).
+        guard !(fileBitmap == 0 && dirBitmap == 0),
+              (fileBitmap & ~protocolVersion.validFileBitmapMask) == 0,
+              (dirBitmap & ~protocolVersion.validDirectoryBitmapMask) == 0 else {
+            return r(.bitmapErr)
+        }
+
         do {
             let (directory, name) = try await resolve(entry, directoryID, pathname)
             let items = try await entry.volume.enumerate(directoryID: directory, path: name)
@@ -423,6 +441,18 @@ extension AFPSessionHandler {
         do {
             let item = try await lookUp(entry, directoryID, pathname)
 
+            // Inside AppleTalk Ch. 13 pp. 13-83–13-85: validate the applicable bitmap for the
+            // resolved object type (null bitmap 0 is allowed on FPGetFileDirParms).
+            if item.isDirectory {
+                guard (dirBitmap & ~protocolVersion.validDirectoryBitmapMask) == 0 else {
+                    return r(.bitmapErr)
+                }
+            } else {
+                guard (fileBitmap & ~protocolVersion.validFileBitmapMask) == 0 else {
+                    return r(.bitmapErr)
+                }
+            }
+
             var response = Data()
             let actualFileBitmap = item.isDirectory ? UInt16(0) : fileBitmap
             let actualDirBitmap = item.isDirectory ? dirBitmap : UInt16(0)
@@ -450,11 +480,16 @@ extension AFPSessionHandler {
         }
     }
 
-    /// FPSetFileDirParms, FPSetDirParms and FPSetFileParms share a layout:
-    /// command, pad, volume ID, directory ID, bitmap, path type, pathname,
-    /// a pad byte when needed to make the parameters start at an even
-    /// offset, then the parameters in bitmap order.
-    func handleSetFileDirParms(_ payload: Data) async -> AFPServerResponse {
+    /// `FPSetFileDirParms` (`0x23`), `FPSetDirParms` (`0x1D`), and `FPSetFileParms` (`0x1E`)
+    /// share a common wire layout (*Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-132–13-139):
+    /// command, pad, volume ID, directory ID, bitmap, path type, pathname, even-alignment pad,
+    /// and parameters in ascending bitmap order.
+    ///
+    /// Enforces version-specific bitmap validation (rejecting AFP 2.0+ bit 13 `ProDOSInfo` on
+    /// AFP 1.1 with `kFPBitmapErr -5004`), read-only volume errors (`kFPAccessDenied` on AFP 1.1
+    /// vs `kFPVolLocked` on AFP 2.0+), and the AFP 1.1 `ReadOnly` attribute expansion rule
+    /// (bit 5 expands to `WriteInhibit | RenameInhibit | DeleteInhibit`, p. 13-21).
+    func handleSetFileDirParms(_ payload: Data, commandCode: UInt8 = 0x23) async -> AFPServerResponse {
         do {
             var reader = AFPRequestReader(payload, at: 2)
             let volumeID = try reader.u16()
@@ -464,10 +499,34 @@ extension AFPSessionHandler {
             reader.alignEven()
             let parameters = Data(try reader.take(reader.remaining))
             guard let entry = openVolumeEntry(volumeID) else { return .error(AFPServerResultCode.paramErr.rawValue) }
-            guard !isReadOnly(entry) else { return .error(AFPServerResultCode.volLocked.rawValue) }
+            let validMask = (commandCode == 0x1D)
+                ? protocolVersion.validSetDirBitmapMask
+                : protocolVersion.validSetFileBitmapMask
+            guard (bitmap & ~validMask) == 0 else {
+                return r(.bitmapErr)
+            }
+            guard !isReadOnly(entry) else { return r(readOnlyVolumeError) }
             let (directory, name) = try await resolve(entry, directoryID, pathname)
-            logger.debug("SetFileDirParms: volID=\(volumeID) dirID=\(directory) bitmap=0x\(bitmap.hex(4))")
-            let params = try SettableFileDirParams(bitmap: bitmap, parameters: parameters)
+            logger.debug("SetFileDirParms: cmd=0x\(commandCode.hex(2)) volID=\(volumeID) dirID=\(directory) bitmap=0x\(bitmap.hex(4))")
+            var params = try SettableFileDirParams(bitmap: bitmap, parameters: parameters)
+            if bitmap & SettableFileDirParams.attributesBit != 0 {
+                let targetIsDirectory: Bool
+                switch commandCode {
+                case 0x1D: targetIsDirectory = true
+                case 0x1E: targetIsDirectory = false
+                default:
+                    // FPSetFileDirParms (0x23) can target either a file or directory; inspect the
+                    // target only when Attributes (bit 0) is actually being modified.
+                    targetIsDirectory = (try? await entry.volume.getFileDirParams(directoryID: directory, path: name).isDirectory) ?? false
+                }
+                guard let normalized = protocolVersion.normalizedSetAttributes(
+                    wireValue: params.attributes,
+                    isDirectory: targetIsDirectory
+                ) else {
+                    return r(.bitmapErr)
+                }
+                params.attributes = normalized
+            }
             try await entry.volume.setFileDirParams(directoryID: directory, path: name, params: params)
             return .success()
         } catch {
@@ -488,9 +547,10 @@ extension AFPSessionHandler {
 
         let bitmap = item.isDirectory ? dirBitmap : fileBitmap
 
-        // Build parameters in bitmap order
-        if bitmap & 0x0001 != 0 {  // Attributes
-            entry.append(contentsOf: item.attributes.bigEndianBytes)
+        // Build parameters in bitmap order (Inside AppleTalk Ch. 13 pp. 13-83–13-88)
+        if bitmap & 0x0001 != 0 {  // Attributes (masked for negotiated AFP version; p. 13-17, 13-20–13-21)
+            let wireAttrs = protocolVersion.wireAttributes(raw: item.attributes, isDirectory: item.isDirectory)
+            entry.append(contentsOf: wireAttrs.bigEndianBytes)
         }
         if bitmap & 0x0002 != 0 {  // Parent DirID
             entry.append(contentsOf: item.parentDirectoryID.bigEndianBytes)
@@ -550,6 +610,13 @@ extension AFPSessionHandler {
             if bitmap & 0x0400 != 0 {  // Resource fork length
                 entry.append(contentsOf: UInt32(clamping: item.resourceForkLength).bigEndianBytes)
             }
+        }
+
+        // Bit 13 (0x2000): 6-byte ProDOS Info (AFP 2.0+ only, Apple IIgs GS/OS;
+        // Inside AppleTalk Ch. 13 p. 13-18 Figure 13-4). Placed after all lower-bit
+        // fixed parameters and before variable-length LongName/ShortName strings.
+        if bitmap & 0x2000 != 0 {
+            entry.append(Self.proDOSInfo6(for: item))
         }
 
         // Append names at end and update offsets
