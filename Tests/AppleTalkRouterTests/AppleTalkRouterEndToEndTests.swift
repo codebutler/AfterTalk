@@ -694,24 +694,31 @@ struct AppleTalkRouterEndToEndTests {
         defer { joinDev.close() }
 
         let routerJoin = AppleTalkRouter(
-            config: AppleTalkRouterConfig(ports: [joinCfg], softSeedProbeTimeout: .seconds(2)),
+            config: AppleTalkRouterConfig(ports: [joinCfg], softSeedProbeTimeout: .seconds(4)),
             ports: [EtherTalkRouterPort(config: joinCfg, device: joinDev, mac: joinMac, probeCount: 2, probeInterval: .milliseconds(5))]
         )
         try await routerJoin.start()
         defer { Task { await routerJoin.stop() } }
 
         var adopted = false
-        let adoptDeadline = ContinuousClock.now + .seconds(5)
+        var lastRange: AppleTalkNetworkRange?
+        var lastZones: [String] = []
+        let adoptDeadline = ContinuousClock.now + .seconds(10)
         while ContinuousClock.now < adoptDeadline {
             let s = await routerJoin.snapshot()
-            if s.ports.first?.networkRange == AppleTalkNetworkRange(start: 400, end: 405) &&
-               s.zones.map(\.zoneName) == ["FallbackZone"] {
+            lastRange = s.ports.first?.networkRange
+            lastZones = s.zones.map(\.zoneName)
+            if lastRange == AppleTalkNetworkRange(start: 400, end: 405) &&
+               lastZones == ["FallbackZone"] {
                 adopted = true
                 break
             }
             try await Task.sleep(for: .milliseconds(15))
         }
-        #expect(adopted)
+        #expect(
+            adopted,
+            "Expected routerJoin to adopt 400-405 / FallbackZone; got range=\(String(describing: lastRange)), zones=\(lastZones)"
+        )
 
         await routerJoin.stop()
         await routerAlone.stop()

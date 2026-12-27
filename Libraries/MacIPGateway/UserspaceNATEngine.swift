@@ -8,6 +8,7 @@
 import Foundation
 import Logging
 #if !os(WASI)
+import Dispatch
 import NIOCore
 import NIOPosix
 #endif
@@ -32,30 +33,38 @@ public enum HostnameResolver {
         #if os(WASI)
         return nil
         #else
-        return await Task.detached(priority: .utility) { () -> IPv4Address? in
-            var hints = addrinfo()
-            hints.ai_family = AF_INET
-            #if canImport(Glibc)
-            hints.ai_socktype = Int32(SOCK_STREAM.rawValue)
-            #else
-            hints.ai_socktype = SOCK_STREAM
-            #endif
-            var result: UnsafeMutablePointer<addrinfo>?
-            let rc = getaddrinfo(trimmed, nil, &hints, &result)
-            guard rc == 0, let first = result else { return nil }
-            defer { freeaddrinfo(first) }
-
-            var cursor: UnsafeMutablePointer<addrinfo>? = first
-            while let current = cursor {
-                if current.pointee.ai_family == AF_INET, let sa = current.pointee.ai_addr {
-                    let sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
-                    let hostOrder = UInt32(bigEndian: sin.sin_addr.s_addr)
-                    return IPv4Address(rawValue: hostOrder)
+        // Dispatch blocking POSIX `getaddrinfo(3)` onto a non-cooperative GCD queue so slow
+        // DNS lookups never occupy a Swift cooperative executor thread.
+        return await withCheckedContinuation { (continuation: CheckedContinuation<IPv4Address?, Never>) in
+            DispatchQueue.global(qos: .utility).async {
+                var hints = addrinfo()
+                hints.ai_family = AF_INET
+                #if canImport(Glibc)
+                hints.ai_socktype = Int32(SOCK_STREAM.rawValue)
+                #else
+                hints.ai_socktype = SOCK_STREAM
+                #endif
+                var result: UnsafeMutablePointer<addrinfo>?
+                let rc = getaddrinfo(trimmed, nil, &hints, &result)
+                guard rc == 0, let first = result else {
+                    continuation.resume(returning: nil)
+                    return
                 }
-                cursor = current.pointee.ai_next
+                defer { freeaddrinfo(first) }
+
+                var cursor: UnsafeMutablePointer<addrinfo>? = first
+                while let current = cursor {
+                    if current.pointee.ai_family == AF_INET, let sa = current.pointee.ai_addr {
+                        let sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                        let hostOrder = UInt32(bigEndian: sin.sin_addr.s_addr)
+                        continuation.resume(returning: IPv4Address(rawValue: hostOrder))
+                        return
+                    }
+                    cursor = current.pointee.ai_next
+                }
+                continuation.resume(returning: nil)
             }
-            return nil
-        }.value
+        }
         #endif
     }
 }
@@ -239,6 +248,7 @@ public actor UserspaceNATEngine {
     private let emitIPv4: @Sendable (Data) async -> Void
 
     private let eventLoopGroup: MultiThreadedEventLoopGroup
+    private let icmpQueue = DispatchQueue(label: "com.codebutler.aftertalk.macip.icmp", qos: .utility)
     private var udpFlows: [NATFlowKey: UDPFlow] = [:]
     private var tcpFlows: [NATFlowKey: TCPFlow] = [:]
     private var nextIPID: UInt16 = 1
@@ -247,7 +257,17 @@ public actor UserspaceNATEngine {
     private var udpPacketsForwarded: UInt64 = 0
     private var tcpSegmentsForwarded: UInt64 = 0
 
+    private enum TCPHostEvent: Sendable {
+        case data(NATFlowKey, Data)
+        case eof(NATFlowKey)
+        case error(NATFlowKey)
+    }
+
     private var maintenanceTask: Task<Void, Never>?
+    private var tcpEventContinuation: AsyncStream<TCPHostEvent>.Continuation?
+    private var tcpEventTask: Task<Void, Never>?
+    private var outboundContinuation: AsyncStream<Data>.Continuation?
+    private var outboundTask: Task<Void, Never>?
     private var isStopped = false
 
     private static let udpIdleTimeout: TimeInterval = 60
@@ -275,6 +295,7 @@ public actor UserspaceNATEngine {
     public func start() {
         guard maintenanceTask == nil else { return }
         isStopped = false
+        ensureStreamsStarted()
         maintenanceTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(200))
@@ -284,11 +305,61 @@ public actor UserspaceNATEngine {
         }
     }
 
+    /// Lazily initializes the FIFO TCP host event loop and FIFO outbound IPv4 emitter so
+    /// NIO `channelRead`/`EOF` callbacks and multi-segment TCP bursts never reorder under load.
+    private func ensureStreamsStarted() {
+        if tcpEventTask == nil {
+            var cont: AsyncStream<TCPHostEvent>.Continuation!
+            let stream = AsyncStream<TCPHostEvent> { cont = $0 }
+            tcpEventContinuation = cont
+            tcpEventTask = Task { [weak self] in
+                for await event in stream {
+                    guard let self else { break }
+                    switch event {
+                    case .data(let key, let data):
+                        await self.handleTCPHostData(key: key, data: data)
+                    case .eof(let key):
+                        await self.handleTCPHostEOF(key: key)
+                    case .error(let key):
+                        await self.teardownTCPFlow(key: key, sendRSTToMac: true)
+                    }
+                }
+            }
+        }
+        if outboundTask == nil {
+            var cont: AsyncStream<Data>.Continuation!
+            let stream = AsyncStream<Data> { cont = $0 }
+            outboundContinuation = cont
+            let emit = self.emitIPv4
+            outboundTask = Task {
+                for await packet in stream {
+                    await emit(packet)
+                }
+            }
+        }
+    }
+
+    /// Enqueues an IPv4 packet synchronously onto the FIFO outbound emitter without suspending
+    /// the actor, preventing reentrant `flushTCPSendQueue` calls from interleaving TCP segments.
+    private func enqueueOutboundIPv4(_ data: Data) {
+        guard !isStopped else { return }
+        ensureStreamsStarted()
+        outboundContinuation?.yield(data)
+    }
+
     public func stop() async {
         guard !isStopped else { return }
         isStopped = true
         maintenanceTask?.cancel()
         maintenanceTask = nil
+        tcpEventContinuation?.finish()
+        tcpEventContinuation = nil
+        tcpEventTask?.cancel()
+        tcpEventTask = nil
+        outboundContinuation?.finish()
+        outboundContinuation = nil
+        outboundTask?.cancel()
+        outboundTask = nil
 
         let udpChannels = udpFlows.values.map(\.channel)
         udpFlows.removeAll()
@@ -360,15 +431,19 @@ public actor UserspaceNATEngine {
         }
 
         // Unprivileged ICMP Echo proxy (works rootless on macOS via SOCK_DGRAM + IPPROTO_ICMP).
+        // Uses O_NONBLOCK + DispatchSourceRead + timer on `icmpQueue` so unanswered pings never
+        // occupy a Swift cooperative executor thread or block a GCD worker thread.
         guard enableICMPProxy else { return }
         let srcIP = packet.source
         let dstIP = packet.destination
-        Task.detached(priority: .utility) { [weak self] in
-            guard let reply = Self.performUnprivilegedPing(
+        let queue = icmpQueue
+        Task { [weak self] in
+            guard let reply = await Self.performUnprivilegedPingAsync(
                 target: dstIP,
                 identifier: icmp.identifier,
                 sequence: icmp.sequence,
-                payload: icmp.payload
+                payload: icmp.payload,
+                queue: queue
             ) else {
                 return
             }
@@ -409,14 +484,16 @@ public actor UserspaceNATEngine {
         await emitIPv4(replyIP.serialize())
     }
 
-    /// Best-effort rootless ICMP echo using `SOCK_DGRAM` + `IPPROTO_ICMP`.
+    /// Best-effort rootless ICMP echo using non-blocking `SOCK_DGRAM` + `IPPROTO_ICMP`
+    /// monitored by `DispatchSource.makeReadSource` and a 1.5s timeout timer on `queue`.
     /// Silently returns `nil` on platforms/configs where unprivileged ICMP sockets are disabled.
-    private static func performUnprivilegedPing(
+    private static func performUnprivilegedPingAsync(
         target: IPv4Address,
         identifier: UInt16,
         sequence: UInt16,
-        payload: Data
-    ) -> Data? {
+        payload: Data,
+        queue: DispatchQueue
+    ) async -> Data? {
         #if canImport(Glibc)
         let sockType = Int32(SOCK_DGRAM.rawValue)
         #else
@@ -424,12 +501,12 @@ public actor UserspaceNATEngine {
         #endif
         let fd = socket(AF_INET, sockType, Int32(IPPROTO_ICMP))
         guard fd >= 0 else { return nil }
-        defer { close(fd) }
 
-        var tv = timeval()
-        tv.tv_sec = 1
-        tv.tv_usec = 500_000
-        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        // Configure non-blocking mode so `recv()` inside the DispatchSourceRead handler never blocks.
+        let flags = fcntl(fd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
 
         let reqPacket = ICMPPacket(
             type: ICMPPacket.typeEchoRequest,
@@ -454,27 +531,85 @@ public actor UserspaceNATEngine {
                 }
             }
         }
-        guard sent == reqPacket.count else { return nil }
-
-        var recvBuf = [UInt8](repeating: 0, count: 1024)
-        let n = recv(fd, &recvBuf, recvBuf.count, 0)
-        guard n >= 8 else { return nil }
-
-        // On macOS, SOCK_DGRAM IPPROTO_ICMP returns the IPv4 header + ICMP header; on Linux just ICMP.
-        var offset = 0
-        if n >= 28 && (recvBuf[0] >> 4) == 4 {
-            let ihl = Int(recvBuf[0] & 0x0F) * 4
-            if ihl >= 20 && ihl + 8 <= n {
-                offset = ihl
-            }
-        }
-        let icmpData = Data(recvBuf[offset..<n])
-        guard let parsed = ICMPPacket.parse(icmpData, validateChecksum: false),
-              parsed.type == ICMPPacket.typeEchoReply,
-              parsed.code == 0 else {
+        guard sent == reqPacket.count else {
+            _ = close(fd)
             return nil
         }
-        return parsed.payload
+
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Data?, Never>) in
+            final class PingCompletionState: @unchecked Sendable {
+                var finished = false
+                let readSource: DispatchSourceRead
+                let timer: DispatchSourceTimer
+
+                init(readSource: DispatchSourceRead, timer: DispatchSourceTimer) {
+                    self.readSource = readSource
+                    self.timer = timer
+                }
+
+                func cancelSources() {
+                    timer.cancel()
+                    readSource.cancel()
+                }
+            }
+            let readSource = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            let state = PingCompletionState(readSource: readSource, timer: timer)
+
+            let complete: @Sendable (Data?) -> Void = { result in
+                guard !state.finished else { return }
+                state.finished = true
+                state.cancelSources()
+                continuation.resume(returning: result)
+            }
+
+            readSource.setEventHandler {
+                guard !state.finished else { return }
+                var recvBuf = [UInt8](repeating: 0, count: 1024)
+                let n = recv(fd, &recvBuf, recvBuf.count, 0)
+                if n < 0 {
+                    let err = errno
+                    if err == EAGAIN || err == EWOULDBLOCK || err == EINTR {
+                        return
+                    }
+                    complete(nil)
+                    return
+                }
+                guard n >= 8 else {
+                    complete(nil)
+                    return
+                }
+
+                // On macOS, SOCK_DGRAM IPPROTO_ICMP returns the IPv4 header + ICMP header; on Linux just ICMP.
+                var offset = 0
+                if n >= 28 && (recvBuf[0] >> 4) == 4 {
+                    let ihl = Int(recvBuf[0] & 0x0F) * 4
+                    if ihl >= 20 && ihl + 8 <= n {
+                        offset = ihl
+                    }
+                }
+                let icmpData = Data(recvBuf[offset..<n])
+                guard let parsed = ICMPPacket.parse(icmpData, validateChecksum: false),
+                      parsed.type == ICMPPacket.typeEchoReply,
+                      parsed.code == 0 else {
+                    return
+                }
+                complete(parsed.payload)
+            }
+
+            // Close the FD strictly inside the cancel handler after GCD deregisters it.
+            readSource.setCancelHandler {
+                _ = close(fd)
+            }
+
+            timer.schedule(deadline: .now() + .milliseconds(1500))
+            timer.setEventHandler {
+                complete(nil)
+            }
+
+            readSource.resume()
+            timer.resume()
+        }
     }
 
     // MARK: - UDP NAT
@@ -778,16 +913,18 @@ public actor UserspaceNATEngine {
         )
         tcpFlows[key] = flow
 
+        ensureStreamsStarted()
+        let eventCont = tcpEventContinuation
         let handler = NATTCPInboundHandler(
             key: key,
-            onData: { [weak self] flowKey, data in
-                Task { await self?.handleTCPHostData(key: flowKey, data: data) }
+            onData: { flowKey, data in
+                eventCont?.yield(.data(flowKey, data))
             },
-            onEOF: { [weak self] flowKey in
-                Task { await self?.handleTCPHostEOF(key: flowKey) }
+            onEOF: { flowKey in
+                eventCont?.yield(.eof(flowKey))
             },
-            onError: { [weak self] flowKey, _ in
-                Task { await self?.teardownTCPFlow(key: flowKey, sendRSTToMac: true) }
+            onError: { flowKey, _ in
+                eventCont?.yield(.error(flowKey))
             }
         )
 
@@ -934,7 +1071,7 @@ public actor UserspaceNATEngine {
 
         for pkt in packetsToEmit {
             tcpSegmentsForwarded &+= 1
-            await emitTCPPacket(
+            emitTCPPacketSync(
                 key: key,
                 sequence: pkt.seq,
                 acknowledgment: pkt.ack,
@@ -967,7 +1104,7 @@ public actor UserspaceNATEngine {
         channel.writeAndFlush(buf, promise: nil)
     }
 
-    private func emitTCPPacket(
+    private func emitTCPPacketSync(
         key: NATFlowKey,
         sequence: UInt32,
         acknowledgment: UInt32,
@@ -975,7 +1112,7 @@ public actor UserspaceNATEngine {
         window: UInt16,
         options: Data = Data(),
         payload: Data = Data()
-    ) async {
+    ) {
         let tcp = TCPPacket(
             sourcePort: key.remotePort,
             destinationPort: key.clientPort,
@@ -995,7 +1132,27 @@ public actor UserspaceNATEngine {
             destination: key.clientIP,
             payload: tcpData
         )
-        await emitIPv4(ipPacket.serialize())
+        enqueueOutboundIPv4(ipPacket.serialize())
+    }
+
+    private func emitTCPPacket(
+        key: NATFlowKey,
+        sequence: UInt32,
+        acknowledgment: UInt32,
+        flags: TCPFlags,
+        window: UInt16,
+        options: Data = Data(),
+        payload: Data = Data()
+    ) async {
+        emitTCPPacketSync(
+            key: key,
+            sequence: sequence,
+            acknowledgment: acknowledgment,
+            flags: flags,
+            window: window,
+            options: options,
+            payload: payload
+        )
     }
 
     // MARK: - Maintenance (UDP Idle Expiry + TCP Retransmission)

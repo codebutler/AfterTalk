@@ -121,6 +121,11 @@ jobs:
       - name: Run tests
         run: python3 .github/scripts/annotate-swift-test.py --title "Build & Test (macOS)" -- swift test --parallel --num-workers 3
 
+      - name: Run strict cooperative-pool network tests
+        env:
+          LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
+        run: python3 .github/scripts/annotate-swift-test.py --title "Strict Cooperative Pool (macOS)" -- swift test --parallel --num-workers 3 --filter 'AfterTalkMCPTests|AppleNetworkAssistantTests|MacIPGatewayTests|PAPProtocolTests|AppleTalkP2PTests'
+
   build-macos-xcode:
     name: Build Xcode App & FSKit (macOS)
     needs: changes
@@ -210,6 +215,11 @@ jobs:
 
       - name: Run tests
         run: python3 .github/scripts/annotate-swift-test.py --title "Build & Test (Linux)" -- swift test
+
+      - name: Run strict cooperative-pool network tests
+        env:
+          LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
+        run: python3 .github/scripts/annotate-swift-test.py --title "Strict Cooperative Pool (Linux)" -- swift test --filter 'AfterTalkMCPTests|AppleNetworkAssistantTests|MacIPGatewayTests|PAPProtocolTests|AppleTalkP2PTests'
 
   build-linux-gui-wayland:
     name: Linux GUI & Headless Wayland (Sway)

@@ -9,6 +9,7 @@ import Logging
 import AFPProtocol
 
 #if os(Linux)
+import Dispatch
 import Glibc
 #endif
 
@@ -113,6 +114,11 @@ public final class FuseMountSession: @unchecked Sendable {
     private let stateLock = NSLock()
     private var fuseFD: Int32 = -1
     private var stopRequested = false
+    #if os(Linux)
+    private let ioQueue = DispatchQueue(label: "com.codebutler.aftertalk.fuse.io", qos: .userInitiated)
+    private var readSource: DispatchSourceRead?
+    private var frameContinuation: AsyncStream<Data>.Continuation?
+    #endif
 
     public init(
         mountPoint: String,
@@ -326,6 +332,25 @@ public final class FuseMountSession: @unchecked Sendable {
         #endif
     }
 
+    /// Unmounts a FUSE mount point asynchronously via `fusermount3 -u` (falling back to lazy `-uz`),
+    /// executing the blocking subprocess off Swift's cooperative thread pool.
+    public static func unmountAsync(mountPoint: String, lazy: Bool = false) async throws {
+        #if os(Linux)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    try Self.unmount(mountPoint: mountPoint, lazy: lazy)
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+        #else
+        throw FuseMountError.unsupportedPlatform
+        #endif
+    }
+
     // MARK: - Mount & Event Loop
 
     /// Mounts the filesystem on `mountPoint` and serves FUSE kernel requests until
@@ -347,97 +372,217 @@ public final class FuseMountSession: @unchecked Sendable {
             throw FuseMountError.fuseDeviceUnavailable("/dev/fuse is not readable/writable (check fuse group permissions)")
         }
 
-        let fd = try openFuseFDViaFusermount(binaryPath: fusermountPath)
+        // Open `/dev/fuse` via `fusermount3` + `SCM_RIGHTS` off Swift's cooperative thread pool
+        // so blocking `recvmsg(2)` and `waitpid(2)` never occupy a cooperative worker thread.
+        let fd = try await openFuseFDViaFusermountAsync(binaryPath: fusermountPath)
         stateLock.withLock { fuseFD = fd }
         logger.info("Mounted AFP volume '\(filesystem.config.volumeName)' at \(mountPoint)")
-
-        defer {
-            let fdToClose: Int32 = stateLock.withLock {
-                let current = fuseFD
-                fuseFD = -1
-                return current
-            }
-            if fdToClose >= 0 {
-                Glibc.close(fdToClose)
-            }
-            try? Self.unmount(mountPoint: mountPoint)
-        }
 
         do {
             try await runLoop(fd: fd)
         } catch {
+            await cleanupAfterRunLoop()
             await filesystem.closeAllOpenForks()
             throw error
         }
+        await cleanupAfterRunLoop()
         await filesystem.closeAllOpenForks()
         #else
         throw FuseMountError.unsupportedPlatform
         #endif
     }
 
-    /// Requests a graceful shutdown and triggers unmount so any blocked read wakes up.
+    /// Requests a graceful shutdown and triggers unmount so any active FUSE session wakes up.
     public func stop() {
         #if os(Linux)
-        stateLock.withLock { stopRequested = true }
+        let (sourceToCancel, contToFinish): (DispatchSourceRead?, AsyncStream<Data>.Continuation?) = stateLock.withLock {
+            stopRequested = true
+            let src = readSource
+            let cont = frameContinuation
+            readSource = nil
+            frameContinuation = nil
+            return (src, cont)
+        }
+        contToFinish?.finish()
+        sourceToCancel?.cancel()
         try? Self.unmount(mountPoint: mountPoint)
         #endif
     }
 
     #if os(Linux)
+    private func cleanupAfterRunLoop() async {
+        let (sourceToCancel, contToFinish, fdToClose): (DispatchSourceRead?, AsyncStream<Data>.Continuation?, Int32) = stateLock.withLock {
+            let src = readSource
+            let cont = frameContinuation
+            let current = fuseFD
+            readSource = nil
+            frameContinuation = nil
+            fuseFD = -1
+            return (src, cont, src == nil ? current : -1)
+        }
+        contToFinish?.finish()
+        if let sourceToCancel {
+            sourceToCancel.cancel()
+        } else if fdToClose >= 0 {
+            Glibc.close(fdToClose)
+        }
+        try? await Self.unmountAsync(mountPoint: mountPoint)
+    }
+
     private func isStopRequested() -> Bool {
         stateLock.withLock { stopRequested }
     }
 
-    private func runLoop(fd: Int32) async throws {
-        let bufSize = FuseProtocolConstants.minReadBufferSize
-        var readBuffer = [UInt8](repeating: 0, count: bufSize)
-
-        while !Task.isCancelled && !isStopRequested() {
-            // Poll with short timeout so Task cancellation is noticed promptly
-            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-            let ready = Glibc.poll(&pfd, 1, 250)
-            if ready == 0 {
-                continue
-            }
-            if ready < 0 {
-                if errno == EINTR { continue }
-                break
-            }
-            if (pfd.revents & Int16(POLLERR | POLLHUP | POLLNVAL)) != 0 {
-                break
-            }
-
-            let bytesRead = readBuffer.withUnsafeMutableBytes { raw -> Int in
-                Glibc.read(fd, raw.baseAddress, bufSize)
-            }
-            if bytesRead < 0 {
-                let err = errno
-                if err == EINTR || err == EAGAIN || err == ENOENT {
-                    continue
+    /// Runs `openFuseFDViaFusermount(binaryPath:)` on a dedicated non-cooperative GCD queue.
+    private func openFuseFDViaFusermountAsync(binaryPath: String) async throws -> Int32 {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int32, Error>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let fd = try self.openFuseFDViaFusermount(binaryPath: binaryPath)
+                    continuation.resume(returning: fd)
+                } catch {
+                    continuation.resume(throwing: error)
                 }
-                if err == ENODEV {
-                    logger.info("FUSE device detached (volume unmounted)")
+            }
+        }
+    }
+
+    /// Event-driven `/dev/fuse` request loop using `O_NONBLOCK` + `DispatchSource.makeReadSource`
+    /// on a dedicated serial `ioQueue`, so FUSE I/O never blocks Swift's cooperative thread pool.
+    private func runLoop(fd: Int32) async throws {
+        // Put `/dev/fuse` in non-blocking mode so `DispatchSourceRead` drains all pending kernel
+        // requests without ever blocking `ioQueue` or any cooperative executor thread.
+        let flags = Glibc.fcntl(fd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = Glibc.fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+
+        let bufSize = FuseProtocolConstants.minReadBufferSize
+        var capturedCont: AsyncStream<Data>.Continuation!
+        let requestStream = AsyncStream<Data> { cont in
+            capturedCont = cont
+        }
+        let streamCont = capturedCont!
+
+        final class ReadSourceBox: @unchecked Sendable {
+            let source: DispatchSourceRead
+            init(_ source: DispatchSourceRead) { self.source = source }
+        }
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: ioQueue)
+        let sourceBox = ReadSourceBox(source)
+        source.setEventHandler { [weak self] in
+            guard let self else {
+                streamCont.finish()
+                sourceBox.source.cancel()
+                return
+            }
+            var readBuffer = [UInt8](repeating: 0, count: bufSize)
+            while !self.isStopRequested() {
+                let bytesRead = readBuffer.withUnsafeMutableBytes { raw -> Int in
+                    Glibc.read(fd, raw.baseAddress, bufSize)
+                }
+                if bytesRead > 0 {
+                    streamCont.yield(Data(readBuffer[0..<bytesRead]))
+                } else if bytesRead == 0 {
+                    streamCont.finish()
+                    sourceBox.source.cancel()
+                    return
+                } else {
+                    let err = errno
+                    if err == EINTR { continue }
+                    if err == EAGAIN || err == EWOULDBLOCK {
+                        // All currently pending kernel requests drained; await next epoll wakeup.
+                        return
+                    }
+                    if err == ENOENT {
+                        // Request was interrupted by the kernel before we read it; keep draining.
+                        continue
+                    }
+                    if err == ENODEV {
+                        self.logger.info("FUSE device detached (volume unmounted)")
+                    } else {
+                        self.logger.warning("FUSE read error: errno=\(err)")
+                    }
+                    streamCont.finish()
+                    sourceBox.source.cancel()
+                    return
+                }
+            }
+            streamCont.finish()
+            sourceBox.source.cancel()
+        }
+        // Close `/dev/fuse` strictly after GCD unregisters it from epoll.
+        source.setCancelHandler {
+            Glibc.close(fd)
+        }
+
+        let alreadyStopped: Bool = stateLock.withLock {
+            if stopRequested { return true }
+            readSource = source
+            frameContinuation = streamCont
+            return false
+        }
+        if alreadyStopped {
+            streamCont.finish()
+            source.cancel()
+            return
+        }
+        source.resume()
+
+        await withTaskCancellationHandler {
+            for await requestFrame in requestStream {
+                if Task.isCancelled || isStopRequested() {
                     break
                 }
-                logger.warning("FUSE read error: errno=\(err)")
-                break
+                if let replyFrame = await filesystem.handleRequest(requestFrame) {
+                    let shouldBreak = await writeReplyFrameAsync(replyFrame)
+                    if shouldBreak {
+                        break
+                    }
+                }
             }
-            if bytesRead == 0 {
-                break
+        } onCancel: { [weak self] in
+            guard let self else { return }
+            let (src, cont): (DispatchSourceRead?, AsyncStream<Data>.Continuation?) = self.stateLock.withLock {
+                let s = self.readSource
+                let c = self.frameContinuation
+                self.readSource = nil
+                self.frameContinuation = nil
+                return (s, c)
             }
+            cont?.finish()
+            src?.cancel()
+        }
+    }
 
-            let requestFrame = Data(readBuffer[0..<bytesRead])
-            if let replyFrame = await filesystem.handleRequest(requestFrame) {
+    /// Writes a FUSE reply frame to `/dev/fuse` on the dedicated serial `ioQueue` off Swift's cooperative pool.
+    /// Returns `true` when the FUSE device has detached (`ENODEV`) and the loop should exit.
+    private func writeReplyFrameAsync(_ replyFrame: Data) async -> Bool {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            ioQueue.async { [weak self] in
+                guard let self else {
+                    continuation.resume(returning: true)
+                    return
+                }
+                let currentFD: Int32 = self.stateLock.withLock { self.fuseFD }
+                guard currentFD >= 0 else {
+                    continuation.resume(returning: true)
+                    return
+                }
                 let written = replyFrame.withUnsafeBytes { raw -> Int in
-                    Glibc.write(fd, raw.baseAddress, replyFrame.count)
+                    Glibc.write(currentFD, raw.baseAddress, replyFrame.count)
                 }
                 if written < 0 {
                     let err = errno
-                    if err == ENODEV { break }
+                    if err == ENODEV {
+                        continuation.resume(returning: true)
+                        return
+                    }
                     if err != ENOENT {
-                        logger.debug("FUSE write error: errno=\(err)")
+                        self.logger.debug("FUSE write error: errno=\(err)")
                     }
                 }
+                continuation.resume(returning: false)
             }
         }
     }

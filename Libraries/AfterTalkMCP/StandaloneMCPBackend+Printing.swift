@@ -123,10 +123,11 @@ extension StandaloneMCPBackend {
                 }
             }
             await opened.io.close()
+            let cupsPrinters = await PrintOutputBackend.listCUPSPrintersAsync()
             return .object([
                 "count": .int(results.count),
                 "printers": .array(results),
-                "cups_printers": .array(PrintOutputBackend.listCUPSPrinters().map { .string($0) }),
+                "cups_printers": .array(cupsPrinters.map { .string($0) }),
             ])
         } catch {
             await opened.io.close()
@@ -153,10 +154,10 @@ extension StandaloneMCPBackend {
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-mcp-\(UUID().uuidString).txt")
             try Data(txt.utf8).write(to: tmp)
             defer { try? FileManager.default.removeItem(at: tmp) }
-            payload = try PrintOutputBackend.prepareJob(from: tmp, for: targetFamily, colorMode: color)
+            payload = try await PrintOutputBackend.prepareJobAsync(from: tmp, for: targetFamily, colorMode: color)
         } else if let path = localPath {
             let expanded = MCPPathNormalizer.expandLocalPath(path)
-            payload = try PrintOutputBackend.prepareJob(from: URL(fileURLWithPath: expanded), for: targetFamily, colorMode: color)
+            payload = try await PrintOutputBackend.prepareJobAsync(from: URL(fileURLWithPath: expanded), for: targetFamily, colorMode: color)
         } else {
             throw AfterTalkMCPError.invalidArgument("Provide 'local_path', 'text_content', or 'postscript_content'.")
         }
