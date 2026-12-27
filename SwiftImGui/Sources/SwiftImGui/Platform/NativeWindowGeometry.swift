@@ -36,6 +36,7 @@ public enum PlatinumHitTestRegion: Equatable, Sendable {
     case normal
     case titleBar
     case closeBox
+    case zoomBox
     case collapseBox
     case growBox
 }
@@ -46,9 +47,13 @@ public enum PlatinumHitTest {
     public static let growBoxSize: Float = 22.0
     /// Base WDEF 64 title bar height in logical points (`PLATINUM_TITLEBAR_HEIGHT`).
     public static let baseTitleBarHeight: Float = 19.0
-    /// Base WDEF 64 close/collapse widget box size in logical points (`PLATINUM_WIDGET_SIZE`).
+    /// Base WDEF 64 close/zoom/collapse widget box size in logical points (`PLATINUM_WIDGET_SIZE`).
     public static let baseWidgetSize: Float = 13.0
-    /// Extra pointer slop around close/collapse boxes so ImGui receives clicks cleanly without accidental drag.
+    /// Horizontal outer frame inset applied to titlebar contents (`imgui.cpp`: `tb_inset = 2.0f`).
+    public static let titleBarHorizontalInset: Float = 2.0
+    /// Horizontal gap between right-side Zoom and Collapse boxes at 1x scale.
+    public static let rightWidgetGap: Float = 3.0
+    /// Extra pointer slop around close/zoom/collapse boxes so ImGui receives clicks cleanly without accidental drag.
     public static let widgetHitSlop: Float = 2.0
 
     public struct Metrics: Equatable, Sendable {
@@ -57,6 +62,7 @@ public enum PlatinumHitTest {
         public var titleBarHeight: Float
         public var hasTitleBar: Bool
         public var hasCloseButton: Bool
+        public var hasZoomButton: Bool
         public var hasCollapseButton: Bool
         public var isResizable: Bool
         public var isCollapsed: Bool
@@ -68,6 +74,7 @@ public enum PlatinumHitTest {
             titleBarHeight: Float = PlatinumHitTest.baseTitleBarHeight,
             hasTitleBar: Bool = true,
             hasCloseButton: Bool = false,
+            hasZoomButton: Bool = false,
             hasCollapseButton: Bool = true,
             isResizable: Bool = false,
             isCollapsed: Bool = false,
@@ -78,6 +85,7 @@ public enum PlatinumHitTest {
             self.titleBarHeight = titleBarHeight
             self.hasTitleBar = hasTitleBar
             self.hasCloseButton = hasCloseButton
+            self.hasZoomButton = hasZoomButton
             self.hasCollapseButton = hasCollapseButton
             self.isResizable = isResizable
             self.isCollapsed = isCollapsed
@@ -100,7 +108,7 @@ public enum PlatinumHitTest {
             }
         }
 
-        // 2. Title bar (excluding close box and collapse/windowshade box when active)
+        // 2. Title bar (excluding close, zoom, and collapse/windowshade boxes when active)
         if metrics.hasTitleBar && y < metrics.titleBarHeight {
             let tbHeight = max(baseTitleBarHeight, metrics.titleBarHeight)
             let tbScale = tbHeight / baseTitleBarHeight
@@ -110,16 +118,34 @@ public enum PlatinumHitTest {
             let boxMaxY = vTop + buttonSz + widgetHitSlop
 
             if metrics.isActive && y >= boxMinY && y <= boxMaxY {
+                let tbMinX = titleBarHorizontalInset
+                let tbMaxX = metrics.windowWidth - titleBarHorizontalInset
+
                 if metrics.hasCloseButton {
-                    let closeLeft = (4.0 * tbScale).rounded()
+                    let closeLeft = tbMinX + (4.0 * tbScale).rounded()
                     if x >= closeLeft - widgetHitSlop && x <= closeLeft + buttonSz + widgetHitSlop {
                         return .closeBox
                     }
                 }
+
+                let collapseLeft = tbMaxX - (18.0 * tbScale).rounded()
+                let gap = (rightWidgetGap * tbScale).rounded()
+                let innerGapSlop = min(widgetHitSlop, max(0.0, (gap - 1.0) * 0.5))
+
                 if metrics.hasCollapseButton {
-                    let collapseLeft = metrics.windowWidth - (18.0 * tbScale).rounded()
-                    if x >= collapseLeft - widgetHitSlop && x <= collapseLeft + buttonSz + widgetHitSlop {
+                    let leftSlop = metrics.hasZoomButton ? innerGapSlop : widgetHitSlop
+                    if x >= collapseLeft - leftSlop && x <= collapseLeft + buttonSz + widgetHitSlop {
                         return .collapseBox
+                    }
+                }
+
+                if metrics.hasZoomButton {
+                    let zoomLeft = metrics.hasCollapseButton
+                        ? (collapseLeft - buttonSz - gap)
+                        : collapseLeft
+                    let rightSlop = metrics.hasCollapseButton ? innerGapSlop : widgetHitSlop
+                    if x >= zoomLeft - widgetHitSlop && x <= zoomLeft + buttonSz + rightSlop {
+                        return .zoomBox
                     }
                 }
             }

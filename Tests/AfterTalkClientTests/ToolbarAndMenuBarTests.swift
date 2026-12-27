@@ -114,7 +114,7 @@ final class ToolbarAndMenuBarTests: XCTestCase {
 
     func testStatusBarMenuOmitsSavedServersSectionWhenEmpty() {
         let snapshot = StatusBarMenuSnapshot(
-            showToolbar: true,
+            isCompactMode: true,
             savedServers: [],
             mountedVolumes: [
                 StatusBarMenuItemRef(id: "vol-1", title: "Macintosh HD"),
@@ -140,7 +140,7 @@ final class ToolbarAndMenuBarTests: XCTestCase {
         // Top quick items
         XCTAssertEqual(items[0], .action(id: .openChooser, title: "Chooser...", isChecked: nil, isEnabled: true))
         XCTAssertEqual(items[1], .action(id: .openServerAddress, title: "Server Address...", isChecked: nil, isEnabled: true))
-        XCTAssertEqual(items[2], .action(id: .toggleToolbar, title: "Show Toolbar", isChecked: true, isEnabled: true))
+        XCTAssertEqual(items[2], .action(id: .toggleCompactMode, title: "Compact Mode", isChecked: true, isEnabled: true))
 
         // Mounted Volumes section includes header, window opener, and direct 1-click volume
         XCTAssertTrue(items.contains(.action(id: .openMountedVolumes, title: "Mounted Volumes...", isChecked: nil, isEnabled: true)))
@@ -180,7 +180,7 @@ final class ToolbarAndMenuBarTests: XCTestCase {
             }
         )
         let snapshot = StatusBarMenuSnapshot(
-            showToolbar: false,
+            isCompactMode: false,
             savedServers: [
                 StatusBarMenuItemRef(id: "s1", title: "Quadra 800"),
                 StatusBarMenuItemRef(id: "s2", title: "PowerMac G4"),

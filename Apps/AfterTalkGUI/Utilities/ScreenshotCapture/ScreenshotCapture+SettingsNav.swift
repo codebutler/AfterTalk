@@ -14,8 +14,7 @@ import AFPServer
 
 extension ScreenshotCapture {
     static func runSettingsNavCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.showChooser = false
-        appState.showToolbar = false
+        appState.showMainWindow = false
         let initialAppearance = appState.appearanceOverride ?? .light
         appState.selectScheme(10)
         appState.appearanceOverride = initialAppearance

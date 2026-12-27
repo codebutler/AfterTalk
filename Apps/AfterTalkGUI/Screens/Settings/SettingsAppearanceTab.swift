@@ -29,15 +29,8 @@ extension AppState {
         }
     }
 
-    func setOpenChooserOnLaunch(_ enabled: Bool) {
-        openChooserOnLaunch = enabled
-        UserDefaults.standard.set(enabled, forKey: "AfterTalkGUI.OpenChooserOnLaunch")
-    }
-
-    func setOpenToolbarOnLaunch(_ enabled: Bool) {
-        openToolbarOnLaunch = enabled
-        UserDefaults.standard.set(enabled, forKey: "AfterTalkGUI.OpenToolbarOnLaunch")
-    }
+    // Startup preferences persisted directly on AppState
+    // (`setOpenMainWindowOnLaunch`, `setMainWindowCompact`).
 }
 
 extension SettingsScreen {
@@ -97,18 +90,18 @@ extension SettingsScreen {
                 appState.setLaunchAtLogin(newValue)
             }
         )
-        let openChooserBinding = Binding<Bool>(
-            get: { appState.openChooserOnLaunch },
+        let openMainWindowBinding = Binding<Bool>(
+            get: { appState.openMainWindowOnLaunch },
             set: { newValue in
-                guard newValue != appState.openChooserOnLaunch else { return }
-                appState.setOpenChooserOnLaunch(newValue)
+                guard newValue != appState.openMainWindowOnLaunch else { return }
+                appState.setOpenMainWindowOnLaunch(newValue)
             }
         )
-        let openToolbarBinding = Binding<Bool>(
-            get: { appState.openToolbarOnLaunch },
+        let compactModeBinding = Binding<Bool>(
+            get: { appState.isMainWindowCompact },
             set: { newValue in
-                guard newValue != appState.openToolbarOnLaunch else { return }
-                appState.setOpenToolbarOnLaunch(newValue)
+                guard newValue != appState.isMainWindowCompact else { return }
+                appState.setMainWindowCompact(newValue)
             }
         )
         let telemetryBinding = Binding<Bool>(
@@ -149,13 +142,13 @@ extension SettingsScreen {
             }
 
             Spacing()
-            Checkbox("Open toolbar on launch", value: openToolbarBinding)
+            Checkbox("Open AfterTalk window on launch", value: openMainWindowBinding)
+            Checkbox("Start in compact toolbar mode", value: compactModeBinding)
             SameLine(spacing: 12)
             Button("Customize Toolbar...", size: ImVec2(148, 0)) { [self] in
                 appState.openCustomizeToolbarDialog()
             }
-            Checkbox("Open Chooser window on launch", value: openChooserBinding)
-            Caption("When unchecked, AfterTalk launches quietly into the menu bar.", wrapped: true)
+            Caption("Uncheck \"Open AfterTalk window on launch\" to start quietly in the menu bar. Click the titlebar Zoom box (or press Cmd+0) anytime to toggle compact mode.", wrapped: true)
         }
 
         Spacing()

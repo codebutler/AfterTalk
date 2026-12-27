@@ -9,8 +9,7 @@ import SwiftImGui
 
 extension ScreenshotCapture {
     static func runNetBootCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.showChooser = false
-        appState.showToolbar = false
+        appState.showMainWindow = false
         appState.selectScheme(10)
         await waitFrames(250)
 

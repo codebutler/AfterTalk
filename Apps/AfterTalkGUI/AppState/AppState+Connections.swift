@@ -132,7 +132,7 @@ extension AppState {
         pendingVolumePassword = ""
         connectionError = ""
         preferFinderDestinationOnNextConnect = false
-        if showChooser {
+        if isChooserBodyVisible {
             startBonjourDiscovery()
             if appleTalkBrowsingMode == 1 && !isDiscovering {
                 startDiscovery()
@@ -560,8 +560,6 @@ extension AppState {
             SetWindowFocus.now("###browser_\(existing.id)")
             if !keepDialogOpen {
                 volumeSelectState = nil
-                showChooser = false
-                stopDiscovery()
             }
             return
         }
@@ -614,8 +612,6 @@ extension AppState {
                     self.pendingVolumePassword = ""
                     vs.volumePassword = ""
                     self.volumeSelectState = nil
-                    self.showChooser = false
-                    self.stopDiscovery()
                 } else {
                     vs.volumePassword = ""
                 }
@@ -725,8 +721,6 @@ extension AppState {
             revealInFinder: true
         )
         dismissVolumeSelect()
-        showChooser = false
-        stopDiscovery()
         openMountedVolumesWindow()
     }
 

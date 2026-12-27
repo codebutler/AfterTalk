@@ -728,7 +728,7 @@ final class MacNativeWindowHost: NativeWindowHost {
             runNativeGrowBoxResizeLoop(handle: handle, initialEvent: event)
             return true
 
-        case .closeBox, .collapseBox, .normal:
+        case .closeBox, .zoomBox, .collapseBox, .normal:
             if !handle.window.isKeyWindow {
                 handle.window.makeKeyAndOrderFront(nil)
                 focusedWindowKey = handle.key

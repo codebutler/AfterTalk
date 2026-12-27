@@ -16,6 +16,8 @@ extern "C" uint8_t platinum_scheme_c3[3] = {0x77, 0x77, 0x77};
 extern "C" uint8_t platinum_scheme_c4[3] = {0x55, 0x55, 0x55};
 
 static bool g_platinum_next_button_default = false;
+static bool g_platinum_next_window_has_zoom = false;
+static bool g_platinum_window_zoom_clicked = false;
 static bool g_platinum_dark_mode = false;
 static uint32_t g_platinum_scheme_generation = 1;
 
@@ -286,6 +288,33 @@ bool PlatinumConsumeNextButtonDefault(void)
     const bool val = g_platinum_next_button_default;
     g_platinum_next_button_default = false;
     return val;
+}
+
+extern "C" void PlatinumSetNextWindowHasZoomButton(bool has_zoom)
+{
+    g_platinum_next_window_has_zoom = has_zoom;
+    g_platinum_window_zoom_clicked = false;
+}
+
+bool PlatinumConsumeNextWindowHasZoomButton(void)
+{
+    const bool val = g_platinum_next_window_has_zoom;
+    g_platinum_next_window_has_zoom = false;
+    return val;
+}
+
+void PlatinumMarkWindowZoomClicked(void)
+{
+    g_platinum_window_zoom_clicked = true;
+}
+
+extern "C" bool PlatinumConsumeWindowZoomClicked(void)
+{
+    const bool clicked = g_platinum_window_zoom_clicked;
+    g_platinum_window_zoom_clicked = false;
+    // Also clear any unconsumed zoom-box request (e.g. if the window had ImGuiWindowFlags_NoTitleBar).
+    g_platinum_next_window_has_zoom = false;
+    return clicked;
 }
 
 extern "C" bool PlatinumIsWindowActive(void)

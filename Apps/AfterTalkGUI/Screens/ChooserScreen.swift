@@ -26,7 +26,7 @@ import AppleTalkCore
 import AppleNetworkAssistant
 
 @MainActor
-struct ChooserScreen: Screen {
+struct ChooserBodyView: Screen {
     let state: AppState
 
     private static let anaSoftwareLinks: [ExternalLinkItem] = [
@@ -47,11 +47,6 @@ struct ChooserScreen: Screen {
     private let leftWidth: Float = 192
     private let columnGutter: Float = 12
 
-    private let windowFlags = ImGuiWindowFlags(
-        ImGuiWindowFlags_NoScrollbar.rawValue |
-        ImGuiWindowFlags_NoScrollWithMouse.rawValue
-    )
-
     private let nonScrollingChildFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoScrollbar.rawValue |
         ImGuiWindowFlags_NoScrollWithMouse.rawValue
@@ -71,85 +66,70 @@ struct ChooserScreen: Screen {
     }
 
     @UIBuilder var body: Void {
-        Window("Chooser\(AfterTalkWindowID.chooser)",
-               open: state.$showChooser,
-               size: ImVec2(640, 416),
-               sizeCondition: .firstUseEver,
-               minSize: ImVec2(580, 360),
-               maxSize: ImVec2(1200, 900),
-               flags: windowFlags) { [self] in
-            OnWindowFocused { [self] in state._focusedWindow = .chooser }
+        let rows = state.chooserRows
+        let service = state.selectedChooserService
 
-            let rows = state.chooserRows
-            let service = state.selectedChooserService
-
-            KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
-                handlePrimaryEnterAction(service: service, rows: rows)
-            }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), suppressWhenControlFocused: true) { [self] in
-                handlePrimaryEnterAction(service: service, rows: rows)
-            }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
-                guard !isAnyANAModalOpen else { return }
-                state.stopDiscovery()
-                state.showChooser = false
-            }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_UpArrow.rawValue), suppressWhenControlFocused: true) { [self] in
-                switch service {
-                case .appleShare:
-                    moveSelection(in: rows, delta: -1)
-                case .printers:
-                    movePrinterSelection(delta: -1)
-                case .remoteControl:
-                    moveRemoteControlSelection(delta: -1)
-                }
-            }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_DownArrow.rawValue), suppressWhenControlFocused: true) { [self] in
-                switch service {
-                case .appleShare:
-                    moveSelection(in: rows, delta: 1)
-                case .printers:
-                    movePrinterSelection(delta: 1)
-                case .remoteControl:
-                    moveRemoteControlSelection(delta: 1)
-                }
-            }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_Home.rawValue), suppressWhenControlFocused: true) { [self] in
-                moveSelectionToEdge(service: service, rows: rows, toStart: true)
-            }
-            KeyboardShortcut(ImGuiKey(ImGuiKey_End.rawValue), suppressWhenControlFocused: true) { [self] in
-                moveSelectionToEdge(service: service, rows: rows, toStart: false)
-            }
-            handleChooserTypeAheadIfFocused(service: service, rows: rows)
-
-            // Responsive Platinum two-column split layout pinned above footer + WDEF grow box
-            ContentRegion { [self] avail in
-                let footerReserve: Float = 31 + PlatinumForm.resizableBottomGutter
-                let bodyHeight = max(180, avail.y - footerReserve)
-                let rightWidth = max(320, avail.x - leftWidth - columnGutter)
-
-                Group {
-                    renderLeftColumn(bodyHeight: bodyHeight)
-                }
-
-                SameLine(spacing: columnGutter)
-
-                Group {
-                    renderRightColumn(rows: rows, width: rightWidth, bodyHeight: bodyHeight)
-                }
-            }
-
-            Spacing()
-            Separator()
-            Spacing()
-
-            renderFooter(rows: rows)
-
-            // Network Assistant & Timbuktu actions popup menu & Classic Mac OS 9 modals
-            renderANAActionsPopup()
-            ANAActionModals(appState: state)
-            TimbuktuActionModals(appState: state)
+        KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
+            handlePrimaryEnterAction(service: service, rows: rows)
         }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), suppressWhenControlFocused: true) { [self] in
+            handlePrimaryEnterAction(service: service, rows: rows)
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_UpArrow.rawValue), suppressWhenControlFocused: true) { [self] in
+            switch service {
+            case .appleShare:
+                moveSelection(in: rows, delta: -1)
+            case .printers:
+                movePrinterSelection(delta: -1)
+            case .remoteControl:
+                moveRemoteControlSelection(delta: -1)
+            }
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_DownArrow.rawValue), suppressWhenControlFocused: true) { [self] in
+            switch service {
+            case .appleShare:
+                moveSelection(in: rows, delta: 1)
+            case .printers:
+                movePrinterSelection(delta: 1)
+            case .remoteControl:
+                moveRemoteControlSelection(delta: 1)
+            }
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_Home.rawValue), suppressWhenControlFocused: true) { [self] in
+            moveSelectionToEdge(service: service, rows: rows, toStart: true)
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_End.rawValue), suppressWhenControlFocused: true) { [self] in
+            moveSelectionToEdge(service: service, rows: rows, toStart: false)
+        }
+        handleChooserTypeAheadIfFocused(service: service, rows: rows)
+
+        // Responsive Platinum two-column split layout pinned above footer + WDEF grow box
+        ContentRegion { [self] avail in
+            let footerReserve: Float = 31 + PlatinumForm.resizableBottomGutter
+            let bodyHeight = max(180, avail.y - footerReserve)
+            let rightWidth = max(320, avail.x - leftWidth - columnGutter)
+
+            Group {
+                renderLeftColumn(bodyHeight: bodyHeight)
+            }
+
+            SameLine(spacing: columnGutter)
+
+            Group {
+                renderRightColumn(rows: rows, width: rightWidth, bodyHeight: bodyHeight)
+            }
+        }
+
+        Spacing()
+        Separator()
+        Spacing()
+
+        renderFooter(rows: rows)
+
+        // Network Assistant & Timbuktu actions popup menu & Classic Mac OS 9 modals
+        renderANAActionsPopup()
+        ANAActionModals(appState: state)
+        TimbuktuActionModals(appState: state)
     }
 
     // MARK: - Left Column (Classic Chooser Icon Well + Optional AppleTalk Zones List)

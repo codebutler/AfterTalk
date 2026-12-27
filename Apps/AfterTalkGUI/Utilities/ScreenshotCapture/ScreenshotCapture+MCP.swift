@@ -10,8 +10,7 @@ import SwiftImGui
 
 extension ScreenshotCapture {
     static func runMCPCaptureSequence(appState: AppState, outputDir: URL) async {
-        appState.showChooser = false
-        appState.showToolbar = false
+        appState.showMainWindow = false
         let initialAppearance = appState.appearanceOverride
         appState.selectScheme(10)
         appState.appearanceOverride = .light

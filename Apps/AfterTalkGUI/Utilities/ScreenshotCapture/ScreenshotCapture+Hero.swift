@@ -34,13 +34,13 @@ extension ScreenshotCapture {
         let expectedJobs = Int(env["AFTERTALK_PAP_EXPECTED_JOBS"] ?? "2") ?? 2
 
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
-        appState.showToolbar = false
-        appState.showChooser = true
+        appState.setMainWindowCompact(false, persist: false)
+        appState.showMainWindow = true
         appState.appleTalkBrowsingMode = 1
         appState.setBrowseScope(.interface(iface))
         appState.selectChooserService(.printers)
         appState.startDiscovery()
-        SetWindowFocus.now(AfterTalkWindowID.chooser)
+        SetWindowFocus.now(AfterTalkWindowID.main)
 
         // Direction A.1: Wait for live NBP discovery of the external LaserWriter
         var discovered: DiscoveredServer? = nil
@@ -89,7 +89,7 @@ extension ScreenshotCapture {
 
         // Stop Chooser discovery before starting GUI Virtual LaserWriter
         appState.stopDiscovery()
-        appState.showChooser = false
+        appState.showMainWindow = false
         await waitFrames(250)
 
         // Direction B: Start GUI Virtual LaserWriter in Settings -> Printing tab
@@ -137,10 +137,11 @@ extension ScreenshotCapture {
         await waitFrames(400)
         await snap("03-settings-printing-live.png", in: outputDir, focusedOnly: true)
 
-        // Also capture the Toolbar with the AppleShare & Printing menu open!
+        // Also capture the Compact Toolbar with the AppleShare & Printing menu!
         appState.showSettings = false
-        appState.showToolbar = true
-        SetWindowFocus.now(AfterTalkWindowID.toolbar)
+        appState.setMainWindowCompact(true, persist: false)
+        appState.showMainWindow = true
+        SetWindowFocus.now(AfterTalkWindowID.main)
         await waitFrames(300)
         await snap("04-toolbar-printing-active.png", in: outputDir, focusedOnly: true)
 
@@ -158,8 +159,8 @@ extension ScreenshotCapture {
         let volumeName = env["AFTERTALK_LIVE_VOLUME"] ?? "Macintosh HD"
 
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
-        appState.showToolbar = false
-        appState.showChooser = true
+        appState.setMainWindowCompact(false, persist: false)
+        appState.showMainWindow = true
         appState.appleTalkBrowsingMode = 1
         if let liveIface = env["AFTERTALK_LIVE_INTERFACE"], !liveIface.isEmpty {
             appState.enableLToUDP = false
@@ -171,7 +172,7 @@ extension ScreenshotCapture {
             appState.browseScope = .interface(liveIface)
         }
         appState.startDiscovery()
-        SetWindowFocus.now(AfterTalkWindowID.chooser)
+        SetWindowFocus.now(AfterTalkWindowID.main)
 
         // Wait up to 12 seconds for live NBP discovery of target server
         var discovered: DiscoveredServer? = nil
@@ -286,9 +287,9 @@ extension ScreenshotCapture {
         }
 
         if env["AFTERTALK_LIVE_DESKTOP"] == "1" {
-            // Keep all 4 live Platinum windows visible simultaneously on the real desktop!
-            appState.showChooser = true
-            appState.showToolbar = true
+            // Keep all live Platinum windows visible simultaneously on the real desktop!
+            appState.setMainWindowCompact(false, persist: false)
+            appState.showMainWindow = true
             if let targetInfoItem {
                 appState.openGetInfo(item: targetInfoItem, session: session)
             }
@@ -296,8 +297,7 @@ extension ScreenshotCapture {
 
             // Arrange balanced non-overlapping layout alongside QEMU (left at x=52..852, y=132..756)
             SetWindowPosition.now("###browser_\(session.id)", x: 898, y: 132)
-            SetWindowPosition.now(AfterTalkWindowID.toolbar, x: 52, y: 792)
-            SetWindowPosition.now(AfterTalkWindowID.chooser, x: 898, y: 516)
+            SetWindowPosition.now(AfterTalkWindowID.main, x: 898, y: 516)
             if let entry = appState.getInfoWindows.first {
                 SetWindowPosition.now("###getinfo_\(entry.windowID)", x: 1492, y: 312)
             }
@@ -325,11 +325,12 @@ extension ScreenshotCapture {
             await waitFrames(150)
         }
 
-        // Capture Toolbar
+        // Capture Compact Toolbar
         for s in appState.browserSessions { s.isOpen = false }
         appState.browserSessions = []
-        appState.showToolbar = true
-        SetWindowFocus.now(AfterTalkWindowID.toolbar)
+        appState.setMainWindowCompact(true, persist: false)
+        appState.showMainWindow = true
+        SetWindowFocus.now(AfterTalkWindowID.main)
         await waitFrames(300)
         await snap("live-toolbar.png", in: outputDir, focusedOnly: true)
 
@@ -342,8 +343,7 @@ extension ScreenshotCapture {
         appState.bonjourBrowser.clearResults()
         appState.slpBrowser.clearResults()
         appState.discoveryError = ""
-        appState.showToolbar = false
-        appState.showChooser = false
+        appState.showMainWindow = false
 
         // 1. Chooser with Quadra 800 selected + AppleTalk Zones
         appState.appleTalkBrowsingMode = 1
@@ -365,11 +365,12 @@ extension ScreenshotCapture {
             appState.selectedChooserIndex = Int32(q800Idx)
         }
         appState.syncChooserSelectionIDFromIndex()
-        appState.showChooser = true
-        SetWindowFocus.now(AfterTalkWindowID.chooser)
+        appState.setMainWindowCompact(false, persist: false)
+        appState.showMainWindow = true
+        SetWindowFocus.now(AfterTalkWindowID.main)
         await waitFrames(350)
         await snap("hero-chooser.png", in: outputDir, focusedOnly: true)
-        appState.showChooser = false
+        appState.showMainWindow = false
 
         // 2. Platinum Finder Icon View matching live QEMU Mac OS 8.1's real `Macintosh HD` volume
         // Exact measured icon positions from live QEMU Mac OS 8.1 (`12 items, 1.8 GB available`):
@@ -426,12 +427,13 @@ extension ScreenshotCapture {
         }
         appState.browserSessions = []
 
-        // 4. Floating AfterTalk Platinum Toolbar Palette
-        appState.showToolbar = true
-        SetWindowFocus.now(AfterTalkWindowID.toolbar)
+        // 4. Compact AfterTalk Platinum Toolbar
+        appState.setMainWindowCompact(true, persist: false)
+        appState.showMainWindow = true
+        SetWindowFocus.now(AfterTalkWindowID.main)
         await waitFrames(300)
         await snap("hero-toolbar.png", in: outputDir, focusedOnly: true)
-        appState.showToolbar = false
+        appState.showMainWindow = false
 
         PlatformBridge.exitProcess(0)
     }

@@ -43,6 +43,7 @@ public struct Window: UIComponent {
     var nextSizeConstraints: (min: ImVec2, max: ImVec2)?
     var nextContentSize: ImVec2?
     var styleOverrides: [WindowStyleOverride] = []
+    var onZoom: (() -> Void)?
     let content: () -> Void
 
     @discardableResult
@@ -60,6 +61,7 @@ public struct Window: UIComponent {
         isPalette: Bool = false,
         isModal: Bool = false,
         flags: ImGuiWindowFlags = 0,
+        onZoom: (() -> Void)? = nil,
         @UIBuilder content: @escaping () -> Void
     ) {
         self.name = name
@@ -71,6 +73,7 @@ public struct Window: UIComponent {
         if let position { self.nextPos = (position, positionCondition.rawValue, pivot) }
         if let minSize, let maxSize { self.nextSizeConstraints = (minSize, maxSize) }
         self.nextContentSize = contentSize
+        self.onZoom = onZoom
         self.content = content
     }
 
@@ -87,6 +90,7 @@ public struct Window: UIComponent {
                 nextSizeConstraints: nextSizeConstraints,
                 nextContentSize: nextContentSize,
                 styleOverrides: styleOverrides,
+                onZoom: onZoom,
                 content: content
             ))
             return
@@ -109,6 +113,8 @@ public struct Window: UIComponent {
             ImGui.SetNextWindowContentSize(contentSz)
         }
 
+        PlatinumSetNextWindowHasZoomButton(onZoom != nil)
+
         let visible: Bool
         if let open {
             visible = open.withUnsafeMutablePointer { ptr in
@@ -117,6 +123,8 @@ public struct Window: UIComponent {
         } else {
             visible = ImGui.Begin(name, nil, flags)
         }
+
+        let zoomClicked = PlatinumConsumeWindowZoomClicked()
 
         if visible {
             if ImGui.IsWindowFocused(ImGuiFocusedFlags(ImGuiFocusedFlags_RootAndChildWindows.rawValue)) {
@@ -135,9 +143,20 @@ public struct Window: UIComponent {
         for ov in styleOverrides.reversed() {
             ov.pop()
         }
+
+        if zoomClicked {
+            onZoom?()
+        }
     }
 
     // MARK: - Modifiers
+
+    /// Attaches a Classic Mac OS 8/9 Platinum titlebar Zoom Box callback to this window.
+    public func onZoom(_ handler: @escaping () -> Void) -> Window {
+        var copy = self
+        copy.onZoom = handler
+        return copy
+    }
 
     /// Returns a copy with the specified window flags.
     public func windowFlags(_ flags: ImGuiWindowFlags) -> Window {
