@@ -7,12 +7,15 @@
 #   ./scripts/test-wayland-headless.sh [options]
 #
 # Options:
-#   --out <path>      Output PNG path for the live Sway grim capture
-#                     (default: /tmp/wayland-sway-multiwindow.png)
-#   --skip-build      Skip `swift build` and `swift test --filter SwiftImGuiTests`
-#   --docker          Run inside an Ubuntu 24.04 Swift 6.2 Docker container
-#                     (for macOS hosts or Linux machines without SDL3/Sway)
-#   --help            Show this help message
+#   --out <path>          Output PNG path for the live Sway grim capture
+#                         (default: /tmp/wayland-sway-multiwindow.png)
+#   --hero                Capture the 5-window README/website hero layout matching
+#                         docs/screenshots/aftertalk-action.png (2720x1530 HiDPI)
+#   --appearance <mode>   Platinum appearance for --hero: light (default) or dark
+#   --skip-build          Skip `swift build` and `swift test --filter SwiftImGuiTests`
+#   --docker              Run inside an Ubuntu 24.04 Swift 6.2 Docker container
+#                         (for macOS hosts or Linux machines without SDL3/Sway)
+#   --help                Show this help message
 #
 # What it verifies (with zero Sway window rules):
 #   1. SDL3 selects the native `wayland` video driver (never XWayland).
@@ -27,6 +30,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_PATH="/tmp/wayland-sway-multiwindow.png"
+HERO_MODE=0
+APPEARANCE="light"
 SKIP_BUILD=0
 USE_DOCKER=0
 SDL3_VERSION="${SDL3_VERSION:-3.2.8}"
@@ -35,6 +40,14 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --out)
       OUT_PATH="$2"
+      shift 2
+      ;;
+    --hero)
+      HERO_MODE=1
+      shift
+      ;;
+    --appearance)
+      APPEARANCE="$2"
       shift 2
       ;;
     --skip-build)
@@ -66,6 +79,10 @@ if [[ "$USE_DOCKER" == "1" ]]; then
   OUT_DIR="$(dirname "$OUT_ABS")"
   OUT_BASE="$(basename "$OUT_ABS")"
 
+  INNER_FLAGS=(--out "/out/${OUT_BASE}")
+  [[ "$HERO_MODE" == "1" ]] && INNER_FLAGS+=(--hero --appearance "$APPEARANCE")
+  [[ "$SKIP_BUILD" == "1" ]] && INNER_FLAGS+=(--skip-build)
+
   echo "==> Running headless Wayland (Sway) verification in Docker (swift:6.2-noble)..."
   docker run --rm \
     -v "$ROOT_DIR":/src \
@@ -80,7 +97,7 @@ if [[ "$USE_DOCKER" == "1" ]]; then
       apt-get update -qq
       apt-get install -y -qq --no-install-recommends \
         ca-certificates curl cmake ninja-build pkg-config python3 \
-        sway grim \
+        sway grim fonts-dejavu-core \
         libgl1-mesa-dri libegl-mesa0 libgl-dev libgles2-mesa-dev \
         libwayland-dev wayland-protocols libxkbcommon-dev \
         libx11-dev libxext-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev \
@@ -103,7 +120,7 @@ if [[ "$USE_DOCKER" == "1" ]]; then
       cp -a /opt/sdl3-cache/. /usr/local/
       ldconfig
 
-      ./scripts/test-wayland-headless.sh --out \"/out/${OUT_BASE}\"
+      ./scripts/test-wayland-headless.sh ${INNER_FLAGS[*]}
     "
   echo "==> Live Wayland screenshot saved to: $OUT_ABS"
   exit 0
@@ -130,8 +147,10 @@ if [[ "$SKIP_BUILD" != "1" ]]; then
   fi
   echo "==> Building AfterTalkGUI (Linux)..."
   swift build --product AfterTalkGUI
-  echo "==> Running SwiftImGuiTests (Linux)..."
-  swift test --filter SwiftImGuiTests
+  if [[ "$HERO_MODE" != "1" ]]; then
+    echo "==> Running SwiftImGuiTests (Linux)..."
+    swift test --filter SwiftImGuiTests
+  fi
 fi
 
 GUI_BIN="$ROOT_DIR/.build/debug/AfterTalkGUI"
@@ -149,13 +168,56 @@ SWAY_LOG="$WORK_DIR/sway.log"
 APP_LOG="$WORK_DIR/aftertalk.log"
 SWAY_CFG="$WORK_DIR/sway.conf"
 
-cat > "$SWAY_CFG" <<'EOF'
+if [[ "$HERO_MODE" == "1" ]]; then
+  if [[ "$APPEARANCE" == "dark" ]]; then
+    BG_COLOR="#1b2435"
+    BAR_BG="#151b28"
+    BAR_FG="#e4e8f0"
+    BAR_WS_BG="#33415a"
+    BAR_WS_FG="#ffffff"
+  else
+    BG_COLOR="#7d98b8"
+    BAR_BG="#e8ebf0"
+    BAR_FG="#1e222a"
+    BAR_WS_BG="#637a99"
+    BAR_WS_FG="#ffffff"
+  fi
+  STATUS_SH="$WORK_DIR/status.sh"
+  cat > "$STATUS_SH" <<'STATUSEOF'
+#!/bin/sh
+while true; do
+  printf 'AfterTalk · Native Wayland (Sway)   Sat Dec 26  9:15 PM\n'
+  sleep 60
+done
+STATUSEOF
+  chmod +x "$STATUS_SH"
+  cat > "$SWAY_CFG" <<EOF
+output HEADLESS-1 resolution 2720x1530 scale 2 bg ${BG_COLOR} solid_color
+default_border none
+default_floating_border none
+focus_follows_mouse no
+for_window [app_id="aftertalk"] floating enable, border none
+bar {
+    position top
+    height 26
+    font pango:DejaVu Sans 10
+    status_command ${STATUS_SH}
+    colors {
+        background ${BAR_BG}
+        statusline ${BAR_FG}
+        focused_workspace ${BAR_WS_BG} ${BAR_WS_BG} ${BAR_WS_FG}
+    }
+}
+EOF
+else
+  cat > "$SWAY_CFG" <<'EOF'
 # Zero window rules — fixed-size AfterTalk windows must auto-float via min==max hints.
 output HEADLESS-1 resolution 1280x800 scale 1 bg #666699 solid_color
 default_border none
 default_floating_border none
 focus_follows_mouse no
 EOF
+fi
 
 SWAY_PID=""
 APP_PID=""
@@ -211,26 +273,40 @@ export SWAYSOCK="$SWAY_SOCK"
 echo "==> Sway ready (WAYLAND_DISPLAY=$WAYLAND_DISPLAY)"
 
 echo "==> Launching AfterTalkGUI natively on Wayland..."
-SDL_VIDEODRIVER=wayland \
-LIBGL_ALWAYS_SOFTWARE=1 \
-AFTERTALK_WAYLAND_DEMO=1 \
-AFTERTALK_WAYLAND_DEMO_POPUP=1 \
-  "$GUI_BIN" >"$APP_LOG" 2>&1 &
-APP_PID=$!
+if [[ "$HERO_MODE" == "1" ]]; then
+  CLEAN_HOME="$WORK_DIR/home"
+  mkdir -p "$CLEAN_HOME"
+  HOME="$CLEAN_HOME" \
+  SDL_VIDEODRIVER=wayland \
+  LIBGL_ALWAYS_SOFTWARE=1 \
+  AFTERTALK_NO_TELEMETRY=1 \
+  AFTERTALK_WAYLAND_HERO=1 \
+  AFTERTALK_APPEARANCE="$APPEARANCE" \
+    "$GUI_BIN" >"$APP_LOG" 2>&1 &
+  APP_PID=$!
+else
+  SDL_VIDEODRIVER=wayland \
+  LIBGL_ALWAYS_SOFTWARE=1 \
+  AFTERTALK_WAYLAND_DEMO=1 \
+  AFTERTALK_WAYLAND_DEMO_POPUP=1 \
+    "$GUI_BIN" >"$APP_LOG" 2>&1 &
+  APP_PID=$!
+fi
 
-# Wait until all 3 expected xdg_shell windows appear in Sway's tree
+# Wait until all expected xdg_shell windows appear in Sway's tree
 TREE_JSON="$WORK_DIR/tree.json"
 READY=0
-for _ in $(seq 1 60); do
+for _ in $(seq 1 80); do
   if ! kill -0 "$APP_PID" 2>/dev/null; then
     echo "Error: AfterTalkGUI exited unexpectedly:" >&2
     cat "$APP_LOG" >&2
     exit 1
   fi
   if swaymsg -t get_tree >"$TREE_JSON" 2>/dev/null; then
-    if python3 - "$TREE_JSON" <<'PY'
+    if python3 - "$TREE_JSON" "$HERO_MODE" <<'PY'
 import json, sys
 tree = json.load(open(sys.argv[1]))
+hero = sys.argv[2] == "1"
 names = set()
 def walk(n):
     if n.get("app_id") == "aftertalk" and n.get("name"):
@@ -239,7 +315,11 @@ def walk(n):
         for c in n.get(k, []):
             walk(c)
 walk(tree)
-required = {"Macintosh HD", "AfterTalk", "SimpleText Info"}
+required = (
+    {"AfterTalk", "Peers Activity", "Macintosh HD", "Disk Copy Info", "PowerMac G4 — Control"}
+    if hero
+    else {"Macintosh HD", "AfterTalk", "SimpleText Info"}
+)
 sys.exit(0 if required.issubset(names) else 1)
 PY
     then
@@ -259,13 +339,52 @@ if [[ "$READY" != "1" ]]; then
   exit 1
 fi
 
-# Allow the demo overflowing toolbar xdg_popup menu to open & render
-sleep 1.5
+if [[ "$HERO_MODE" == "1" ]]; then
+  # Arrange the 5 native Wayland windows into the exact hero layout matching aftertalk-action.png
+  # Logical canvas is 1360x765 (2720x1530 at scale 2); positions are below the 26px top bar.
+  sleep 0.8
+  swaymsg '[app_id="aftertalk" title="^Peers Activity$"] resize set width 684 px height 278 px, move position 16 px 476 px' >/dev/null
+  swaymsg '[app_id="aftertalk" title="^Macintosh HD$"] resize set width 476 px height 344 px, move position 722 px 16 px' >/dev/null
+  swaymsg '[app_id="aftertalk" title="^Disk Copy Info$"] move position 980 px 218 px' >/dev/null
+  swaymsg '[app_id="aftertalk" title="^PowerMac G4 — Control$"] move position 674 px 370 px' >/dev/null
+  swaymsg '[app_id="aftertalk" title="^AfterTalk$"] resize set width 640 px height 444 px, move position 16 px 16 px' >/dev/null
 
-# Refresh tree & verify Wayland driver + auto-floating semantics
-swaymsg -t get_tree >"$TREE_JSON"
-echo "==> Verifying Sway window tree & native Wayland driver..."
-python3 - "$TREE_JSON" "$APP_LOG" <<'PY'
+  # Set back-to-front stacking order: Peers Activity -> Macintosh HD -> Disk Copy Info -> PowerMac G4 — Control -> AfterTalk
+  for win_title in "^Peers Activity$" "^Macintosh HD$" "^Disk Copy Info$" "^PowerMac G4 — Control$" "^AfterTalk$"; do
+    swaymsg "[app_id=\"aftertalk\" title=\"${win_title}\"] focus" >/dev/null
+    sleep 0.15
+  done
+  sleep 0.8
+  swaymsg -t get_tree >"$TREE_JSON"
+  python3 - "$TREE_JSON" <<'PY'
+import json, sys
+tree = json.load(open(sys.argv[1]))
+found = {}
+def walk(node):
+    if node.get("app_id") == "aftertalk" and node.get("name"):
+        found[node["name"]] = (node.get("shell"), node.get("rect"))
+    for k in ("nodes", "floating_nodes"):
+        for c in node.get(k, []):
+            walk(c)
+walk(tree)
+required = ("AfterTalk", "Peers Activity", "Macintosh HD", "Disk Copy Info", "PowerMac G4 — Control")
+for name in required:
+    if name not in found:
+        print(f"FAIL: Missing window {name!r} in Sway tree: {found}", file=sys.stderr)
+        sys.exit(1)
+    if found[name][0] != "xdg_shell":
+        print(f"FAIL: Window {name!r} shell={found[name][0]!r}, expected xdg_shell", file=sys.stderr)
+        sys.exit(1)
+print("PASS: Native Wayland 5-window hero layout ready (all xdg_shell):", found)
+PY
+else
+  # Allow the demo overflowing toolbar xdg_popup menu to open & render
+  sleep 1.5
+
+  # Refresh tree & verify Wayland driver + auto-floating semantics
+  swaymsg -t get_tree >"$TREE_JSON"
+  echo "==> Verifying Sway window tree & native Wayland driver..."
+  python3 - "$TREE_JSON" "$APP_LOG" <<'PY'
 import json, sys
 
 tree = json.load(open(sys.argv[1]))
@@ -321,6 +440,7 @@ if errors:
 
 print("PASS: Native Wayland xdg_shell multi-window & zero-config Sway auto-float verified!")
 PY
+fi
 
 echo "==> Capturing live Sway compositor screenshot with grim..."
 grim "$OUT_PATH"

@@ -1,31 +1,29 @@
 ---
-title: "Network time server"
-description: "Set your vintage Mac’s clock from your modern computer."
+title: Time Server
+description: Set a vintage Mac’s clock from the computer running AfterTalk over AppleTalk or a local IP network.
 ---
 
-If your Mac forgets the date every time you unplug it, let it get the time from AfterTalk. Check the clock on your modern computer first.
+AfterTalk can set a vintage Mac’s clock over the network. Mac OS 8.5 through 9 use the network time option in the Date & Time control panel, and earlier systems use a TimeLord client over AppleTalk. AfterTalk sends the time from the computer it runs on, so check that computer’s clock first.
 
-Use TimeLord for an AppleTalk-only Mac or SNTP for a later Mac with TCP/IP.
+## Mac OS 8.5 through 9
 
-![TimeLord and SNTP settings in AfterTalk](/AfterTalk/gui/light/13-time.png)
-![TimeLord and SNTP settings in AfterTalk](/AfterTalk/gui/dark/13-time.png)
+1. Open **Settings → Time** in AfterTalk and select **Enable Local SNTP / NTP Responder**.
+2. Leave **UDP Port** at `123` for the Mac’s built-in client. If you only need this service, clear **Enable TimeLord over AppleTalk**. Click **Start**.
+3. On the vintage Mac, open the **Date & Time** control panel. Enable network time and enter the local IP address of the computer running AfterTalk as the time server.
+4. Request an update. In AfterTalk, look under **Recent Syncs** for the Mac’s address.
 
-*TimeLord and SNTP settings in AfterTalk*
+## System 6 through Mac OS 8.1
 
-## Set the clock over AppleTalk
+1. In **Settings → Time**, select **Enable TimeLord over AppleTalk**.
+2. Enter a **Server Name**, select the **Interface** connected to the Mac and choose **Local Time (System 6 / Classic)**. If the client applies its own time zone correction, use **GMT / UTC (Netatalk default)**.
+3. Click **Start**. On the Mac, use a TimeLord client such as Tardis to find the server and set the clock.
 
-1. In **Settings → Time**, choose the AppleTalk interface and a server name. Enable TimeLord and start the service. The default is local wall-clock time.
-2. Open a TimeLord client such as TARDIS on the Classic Mac. Select the host in its zone and request a synchronization.
-3. Compare the menu bar clock with the host. If they differ by whole hours, check whether the client expects local time or GMT before changing the host.
+You can enable both services if your Macs span several generations.
 
-```sh
-aft time serve --interface en0 --name Studio --no-sntp
+## Check the server from Terminal
+
+Run this on the host to test its network time responder. To test from another computer, substitute the host’s local IP address.
+
+```bash
+aft time query --sntp 127.0.0.1 --port 123
 ```
-
-![TARDIS on System 7.6.1 after synchronization](/AfterTalk/test-matrix/artifacts/20261226-m68k-rootless-l2/tim-tardis-synced-sys761.png)
-
-*TARDIS on System 7.6.1 after synchronization*
-
-## Use network time over IP
-
-Enable SNTP in AfterTalk. Make sure UDP 123 is available on the host. On a Mac with network time support, open **Date & Time**, enable the network time server and enter the host’s IP address. Update the clock, then check the recent sync list in AfterTalk. If the list stays empty, confirm the Mac’s IP settings and firewall rules.

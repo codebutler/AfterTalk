@@ -3,15 +3,22 @@ interface Props {
   name: string;
   alt: string;
   eager?: boolean;
+  width?: number;
+  height?: number;
 }
-const { name, alt, eager } = Astro.props;
+const { name, alt, eager, width, height } = Astro.props;
 ---
 
-{['light', 'dark'].map((theme) => (
-  <img
-    src={`${import.meta.env.BASE_URL}gui/${theme}/${name}.png`}
-    loading={eager ? 'eager' : 'lazy'}
-    data-zoom
-    alt={alt}
-  />
-))}
+{
+  ['light', 'dark'].map((theme) => (
+    <img
+      src={`${import.meta.env.BASE_URL}gui/${theme}/${name}.png`}
+      loading={eager ? 'eager' : 'lazy'}
+      decoding="async"
+      width={width}
+      height={height}
+      data-zoom
+      alt={alt}
+    />
+  ))
+}

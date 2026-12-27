@@ -4,7 +4,7 @@
 // Authentic Apple Network Assistant (ANA 3.6–4.0) & Apple Remote Desktop (ARD 1.0–1.2)
 // Copy Items dual-fork file/folder push protocol (`0x28` / `0x0F` / `0x2A` / `0x02` / `0x2B` / `0x29`).
 //
-// Authoritative reverse-engineered binary findings (`docs/ReverseEngineering/01-ana-ard.md`):
+// Authoritative reverse-engineered binary findings (`docs/reverse-engineering/01-ana-ard.md`):
 // - `ARD Agent` (ARD 1.2): `Handler_0x28 @ 0x0003821c`, `FUN_00027de8 @ 0x00027de8`,
 //   `FUN_00027f90 @ 0x00027f90`, `FUN_00039cac @ 0x00039cac`, `FUN_00017174 @ 0x00017174`,
 //   `Handler_0x0f @ 0x0002ca24`, `FUN_0002c0ac @ 0x0002c0ac`, `FUN_000157f0 @ 0x000157f0`,

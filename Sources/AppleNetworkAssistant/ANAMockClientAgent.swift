@@ -474,6 +474,7 @@ public actor ANAMockClientAgent {
         var pendingClassicChallenge: UInt32?
         var pendingClassicVersion: UInt16 = 100
         var pendingDHPrivateKey: Data?
+        var pendingDHPublicKey: Data?
         var sessionCipher: ANACrypto.AES128ECB?
         var adminName: String = ""
         var observing: Bool = false
@@ -775,11 +776,15 @@ public actor ANAMockClientAgent {
                 return
             }
             let pubKey: Data
-            if let existingPriv = session.pendingDHPrivateKey {
+            if let existingPub = session.pendingDHPublicKey {
+                pubKey = existingPub
+            } else if let existingPriv = session.pendingDHPrivateKey {
                 pubKey = ANACrypto.DiffieHellman.computePublicKey(privateKey: existingPriv)
+                session.pendingDHPublicKey = pubKey
             } else {
                 let kp = ANACrypto.DiffieHellman.generateKeyPair()
                 session.pendingDHPrivateKey = kp.privateKey
+                session.pendingDHPublicKey = kp.publicKey
                 pubKey = kp.publicKey
             }
             peers[peer] = session

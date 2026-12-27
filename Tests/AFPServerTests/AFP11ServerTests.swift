@@ -8,7 +8,7 @@
 // Verified against:
 // - *Inside AppleTalk, Second Edition* (1990), Chapter 13 & Appendix C
 // - *AppleTalk Filing Protocol Version 2.1* (1992), pp. 1–14, 28–30
-// - `docs/ReverseEngineering/06-afp-appleshare.md` (`ASIP 6.2.0` binary findings)
+// - `docs/reverse-engineering/06-afp-appleshare.md` (`ASIP 6.2.0` binary findings)
 
 #if !os(WASI)
 

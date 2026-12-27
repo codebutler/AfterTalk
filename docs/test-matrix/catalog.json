@@ -366,7 +366,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/09-appletalk-core-aurp.md"
+        "docs/reverse-engineering/09-appletalk-core-aurp.md"
       ]
     },
     {
@@ -453,7 +453,7 @@
       "topology": "shared",
       "refs": [
         "Inside AppleTalk Ch. 6",
-        "docs/ReverseEngineering/02-timelord-interpoll-macip.md"
+        "docs/reverse-engineering/02-timelord-interpoll-macip.md"
       ]
     },
     {
@@ -479,7 +479,7 @@
       "automation": "vm-assisted",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/02-timelord-interpoll-macip.md"
+        "docs/reverse-engineering/02-timelord-interpoll-macip.md"
       ]
     },
     {
@@ -501,7 +501,7 @@
       "automation": "automated",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/07-netboot-slp.md"
+        "docs/reverse-engineering/07-netboot-slp.md"
       ]
     },
     {
@@ -523,7 +523,7 @@
       "automation": "vm-assisted",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/07-netboot-slp.md"
+        "docs/reverse-engineering/07-netboot-slp.md"
       ]
     },
     {
@@ -604,7 +604,7 @@
       "topology": "shared",
       "refs": [
         "Inside AppleTalk Ch. 12",
-        "docs/ReverseEngineering/09-appletalk-core-aurp.md"
+        "docs/reverse-engineering/09-appletalk-core-aurp.md"
       ]
     },
     {
@@ -641,7 +641,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/09-appletalk-core-aurp.md"
+        "docs/reverse-engineering/09-appletalk-core-aurp.md"
       ]
     },
     {
@@ -698,7 +698,7 @@
       "automation": "automated",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/06-afp-appleshare.md"
+        "docs/reverse-engineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -775,7 +775,7 @@
       "topology": "multi-zone",
       "refs": [
         "RFC 1504",
-        "docs/ReverseEngineering/09-appletalk-core-aurp.md"
+        "docs/reverse-engineering/09-appletalk-core-aurp.md"
       ]
     },
     {
@@ -898,7 +898,7 @@
       "automation": "automated",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/06-afp-appleshare.md"
+        "docs/reverse-engineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -922,7 +922,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/06-afp-appleshare.md"
+        "docs/reverse-engineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1032,7 +1032,7 @@
       "automation": "automated",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/06-afp-appleshare.md"
+        "docs/reverse-engineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1061,7 +1061,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/06-afp-appleshare.md"
+        "docs/reverse-engineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1114,7 +1114,7 @@
       "topology": "shared",
       "refs": [
         "#93",
-        "docs/ReverseEngineering/06-afp-appleshare.md"
+        "docs/reverse-engineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1142,7 +1142,7 @@
       "topology": "shared",
       "refs": [
         "#93",
-        "docs/ReverseEngineering/06-afp-appleshare.md"
+        "docs/reverse-engineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1171,7 +1171,7 @@
       "topology": "shared",
       "refs": [
         "#91",
-        "docs/ReverseEngineering/06-afp-appleshare.md"
+        "docs/reverse-engineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1200,7 +1200,7 @@
       "automation": "vm-assisted",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/06-afp-appleshare.md"
+        "docs/reverse-engineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1254,7 +1254,7 @@
       "automation": "automated",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/06-afp-appleshare.md"
+        "docs/reverse-engineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1341,7 +1341,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/06-afp-appleshare.md"
+        "docs/reverse-engineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1370,7 +1370,7 @@
       "automation": "vm-assisted",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/06-afp-appleshare.md"
+        "docs/reverse-engineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1423,7 +1423,7 @@
       "topology": "shared",
       "refs": [
         "#91",
-        "docs/ReverseEngineering/06-afp-appleshare.md"
+        "docs/reverse-engineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1450,7 +1450,7 @@
       "refs": [
         "#200",
         "Inside AppleTalk Ch. 13",
-        "docs/ReverseEngineering/06-afp-appleshare.md"
+        "docs/reverse-engineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1504,7 +1504,7 @@
         "#201",
         "#225",
         "AFP 3.1/3.2 Spec",
-        "docs/ReverseEngineering/06-afp-appleshare.md"
+        "docs/reverse-engineering/06-afp-appleshare.md"
       ]
     },
     {
@@ -1699,7 +1699,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/05-printers.md"
+        "docs/reverse-engineering/05-printers.md"
       ]
     },
     {
@@ -1727,7 +1727,7 @@
       "topology": "shared",
       "refs": [
         "#90",
-        "docs/ReverseEngineering/05-printers.md"
+        "docs/reverse-engineering/05-printers.md"
       ]
     },
     {
@@ -1754,7 +1754,7 @@
       "topology": "shared",
       "refs": [
         "#90",
-        "docs/ReverseEngineering/05-printers.md"
+        "docs/reverse-engineering/05-printers.md"
       ]
     },
     {
@@ -1781,7 +1781,7 @@
       "topology": "shared",
       "refs": [
         "#90",
-        "docs/ReverseEngineering/05-printers.md"
+        "docs/reverse-engineering/05-printers.md"
       ]
     },
     {
@@ -1807,7 +1807,7 @@
       "topology": "shared",
       "refs": [
         "#90",
-        "docs/ReverseEngineering/05-printers.md"
+        "docs/reverse-engineering/05-printers.md"
       ]
     },
     {
@@ -1861,7 +1861,7 @@
       "topology": "shared",
       "refs": [
         "#62",
-        "docs/ReverseEngineering/05-printers.md"
+        "docs/reverse-engineering/05-printers.md"
       ]
     },
     {
@@ -1938,7 +1938,7 @@
       "automation": "hybrid",
       "topology": "multi-zone",
       "refs": [
-        "docs/ReverseEngineering/02-timelord-interpoll-macip.md"
+        "docs/reverse-engineering/02-timelord-interpoll-macip.md"
       ]
     },
     {
@@ -2070,7 +2070,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/02-timelord-interpoll-macip.md"
+        "docs/reverse-engineering/02-timelord-interpoll-macip.md"
       ]
     },
     {
@@ -2096,7 +2096,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/02-timelord-interpoll-macip.md"
+        "docs/reverse-engineering/02-timelord-interpoll-macip.md"
       ]
     },
     {
@@ -2146,7 +2146,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/02-timelord-interpoll-macip.md"
+        "docs/reverse-engineering/02-timelord-interpoll-macip.md"
       ]
     },
     {
@@ -2174,7 +2174,7 @@
       "topology": "shared",
       "refs": [
         "#79",
-        "docs/ReverseEngineering/02-timelord-interpoll-macip.md"
+        "docs/reverse-engineering/02-timelord-interpoll-macip.md"
       ]
     },
     {
@@ -2220,7 +2220,7 @@
       "topology": "shared",
       "refs": [
         "#79",
-        "docs/ReverseEngineering/02-timelord-interpoll-macip.md"
+        "docs/reverse-engineering/02-timelord-interpoll-macip.md"
       ]
     },
     {
@@ -2344,7 +2344,7 @@
       "topology": "shared",
       "refs": [
         "#83",
-        "docs/ReverseEngineering/04-ppc-eppc.md"
+        "docs/reverse-engineering/04-ppc-eppc.md"
       ]
     },
     {
@@ -2371,7 +2371,7 @@
       "topology": "shared",
       "refs": [
         "#83",
-        "docs/ReverseEngineering/04-ppc-eppc.md"
+        "docs/reverse-engineering/04-ppc-eppc.md"
       ]
     },
     {
@@ -2399,7 +2399,7 @@
       "topology": "shared",
       "refs": [
         "#83",
-        "docs/ReverseEngineering/04-ppc-eppc.md"
+        "docs/reverse-engineering/04-ppc-eppc.md"
       ]
     },
     {
@@ -2424,7 +2424,7 @@
       "topology": "shared",
       "refs": [
         "#83",
-        "docs/ReverseEngineering/04-ppc-eppc.md"
+        "docs/reverse-engineering/04-ppc-eppc.md"
       ]
     },
     {
@@ -2450,7 +2450,7 @@
       "topology": "shared",
       "refs": [
         "#83",
-        "docs/ReverseEngineering/04-ppc-eppc.md"
+        "docs/reverse-engineering/04-ppc-eppc.md"
       ]
     },
     {
@@ -2477,7 +2477,7 @@
       "topology": "shared",
       "refs": [
         "#83",
-        "docs/ReverseEngineering/04-ppc-eppc.md"
+        "docs/reverse-engineering/04-ppc-eppc.md"
       ]
     },
     {
@@ -2558,7 +2558,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/08-archives-media.md"
+        "docs/reverse-engineering/08-archives-media.md"
       ]
     },
     {
@@ -2585,7 +2585,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/08-archives-media.md"
+        "docs/reverse-engineering/08-archives-media.md"
       ]
     },
     {
@@ -2607,7 +2607,7 @@
       "automation": "automated",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/08-archives-media.md"
+        "docs/reverse-engineering/08-archives-media.md"
       ]
     },
     {
@@ -2629,7 +2629,7 @@
       "automation": "automated",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/08-archives-media.md"
+        "docs/reverse-engineering/08-archives-media.md"
       ]
     },
     {
@@ -2651,7 +2651,7 @@
       "automation": "automated",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/08-archives-media.md"
+        "docs/reverse-engineering/08-archives-media.md"
       ]
     },
     {
@@ -2674,7 +2674,7 @@
       "automation": "automated",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/10-utilities-dcmp-media.md"
+        "docs/reverse-engineering/10-utilities-dcmp-media.md"
       ]
     },
     {
@@ -2704,7 +2704,7 @@
       "automation": "hybrid",
       "topology": "shared",
       "refs": [
-        "docs/ReverseEngineering/10-utilities-dcmp-media.md"
+        "docs/reverse-engineering/10-utilities-dcmp-media.md"
       ]
     },
     {
@@ -2726,7 +2726,7 @@
       "topology": "shared",
       "refs": [
         "#119",
-        "docs/ReverseEngineering/07-netboot-slp.md"
+        "docs/reverse-engineering/07-netboot-slp.md"
       ]
     },
     {
@@ -2748,7 +2748,7 @@
       "topology": "shared",
       "refs": [
         "#119",
-        "docs/ReverseEngineering/07-netboot-slp.md"
+        "docs/reverse-engineering/07-netboot-slp.md"
       ]
     },
     {
@@ -2770,7 +2770,7 @@
       "topology": "shared",
       "refs": [
         "#119",
-        "docs/ReverseEngineering/07-netboot-slp.md"
+        "docs/reverse-engineering/07-netboot-slp.md"
       ]
     },
     {
@@ -2793,7 +2793,7 @@
       "topology": "shared",
       "refs": [
         "#119",
-        "docs/ReverseEngineering/07-netboot-slp.md"
+        "docs/reverse-engineering/07-netboot-slp.md"
       ]
     },
     {
@@ -2814,7 +2814,7 @@
       "topology": "shared",
       "refs": [
         "#119",
-        "docs/ReverseEngineering/07-netboot-slp.md"
+        "docs/reverse-engineering/07-netboot-slp.md"
       ]
     },
     {
@@ -2837,7 +2837,7 @@
       "refs": [
         "#89",
         "#123",
-        "docs/ReverseEngineering/03-arap.md"
+        "docs/reverse-engineering/03-arap.md"
       ]
     },
     {
@@ -2860,7 +2860,7 @@
       "refs": [
         "#89",
         "#123",
-        "docs/ReverseEngineering/03-arap.md"
+        "docs/reverse-engineering/03-arap.md"
       ]
     },
     {
@@ -2883,7 +2883,7 @@
       "refs": [
         "#89",
         "#123",
-        "docs/ReverseEngineering/03-arap.md"
+        "docs/reverse-engineering/03-arap.md"
       ]
     },
     {
@@ -2905,7 +2905,7 @@
       "refs": [
         "#89",
         "#123",
-        "docs/ReverseEngineering/03-arap.md"
+        "docs/reverse-engineering/03-arap.md"
       ]
     },
     {
@@ -3166,7 +3166,7 @@
       "refs": [
         "#84",
         "#127",
-        "docs/ReverseEngineering/01-ana-ard.md"
+        "docs/reverse-engineering/01-ana-ard.md"
       ]
     },
     {
@@ -3192,7 +3192,7 @@
       "refs": [
         "#84",
         "#127",
-        "docs/ReverseEngineering/01-ana-ard.md"
+        "docs/reverse-engineering/01-ana-ard.md"
       ]
     },
     {
@@ -3218,7 +3218,7 @@
       "refs": [
         "#84",
         "#127",
-        "docs/ReverseEngineering/01-ana-ard.md"
+        "docs/reverse-engineering/01-ana-ard.md"
       ]
     },
     {
@@ -3245,7 +3245,7 @@
       "refs": [
         "#209",
         "#226",
-        "docs/ReverseEngineering/01-ana-ard.md"
+        "docs/reverse-engineering/01-ana-ard.md"
       ]
     },
     {
@@ -3274,7 +3274,7 @@
       "refs": [
         "#210",
         "#228",
-        "docs/ReverseEngineering/01-ana-ard.md"
+        "docs/reverse-engineering/01-ana-ard.md"
       ]
     },
     {
@@ -3302,7 +3302,7 @@
       "refs": [
         "#211",
         "#227",
-        "docs/ReverseEngineering/01-ana-ard.md"
+        "docs/reverse-engineering/01-ana-ard.md"
       ]
     },
     {
@@ -3331,7 +3331,7 @@
       "refs": [
         "#212",
         "#229",
-        "docs/ReverseEngineering/01-ana-ard.md"
+        "docs/reverse-engineering/01-ana-ard.md"
       ]
     },
     {

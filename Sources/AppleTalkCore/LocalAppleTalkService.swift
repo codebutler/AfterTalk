@@ -663,7 +663,25 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         } catch {
             return false
         }
-        try? await Task.sleep(for: window)
+        // Wait the full verification window so conflicting second AARP answers are still observed,
+        // while actively draining non-blocking parking devices (`QueuedFrameDevice`) so AARP
+        // replies queued in the device ring are ingested promptly under heavy parallel load.
+        let deadline = ContinuousClock.now + window
+        while ContinuousClock.now < deadline {
+            if let readDevice = receiveDevice ?? self.device,
+               let parked = try? await readDevice.waitForFrames(until: deadline),
+               parked {
+                if let frames = try? readDevice.readFrames(), !frames.isEmpty {
+                    ingest(frames)
+                }
+            } else {
+                let remaining = deadline - ContinuousClock.now
+                if remaining > .zero {
+                    try? await Task.sleep(for: remaining)
+                }
+                break
+            }
+        }
         let answers = endCollecting(key)
         guard !answers.isEmpty else { return false }
         guard answers.allSatisfy({ $0 == expectedMac }) else {

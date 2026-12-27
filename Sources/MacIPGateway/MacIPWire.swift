@@ -9,7 +9,7 @@
 //   `Atlk_write @ 0x054e`, `Atlk_read_ph @ 0x0350`)
 // - Apple IP Gateway 1.0 (`DRVR 69 .MacIP`: socket 72 listener `0x3a2e..0x3b98`,
 //   `FUN_00001706` IPGP_ASSIGN reply, `FUN_00001982` IPGP_SERVER reply)
-// - docs/ReverseEngineering/02-timelord-interpoll-macip.md §4
+// - docs/reverse-engineering/02-timelord-interpoll-macip.md §4
 
 public import Foundation
 import AppleTalkCore

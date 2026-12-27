@@ -6,7 +6,7 @@
 // unit & loopback testing (never a substitute for live System 7.5.5 QEMU interop!).
 //
 // Authoritative reverse-engineered specification:
-// `docs/ReverseEngineering/11-timbuktu.md` §§3–6.
+// `docs/reverse-engineering/11-timbuktu.md` §§3–6.
 
 #if os(WASI)
 public import FoundationEssentials

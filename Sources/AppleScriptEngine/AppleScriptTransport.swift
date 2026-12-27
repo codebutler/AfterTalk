@@ -7,7 +7,7 @@
 //
 // Authoritative references:
 // - *Inside Macintosh: Interapplication Communication* (1993), Ch. 11 (PPC Toolbox).
-// - `docs/ReverseEngineering/04-ppc-eppc.md` (verified System 7.6.1 / 8.1 / 9.2.2
+// - `docs/reverse-engineering/04-ppc-eppc.md` (verified System 7.6.1 / 8.1 / 9.2.2
 //   ADSP and `eppc://` TCP 3031 framing, `'LPRT'` exact port resolution, `'timo'` reply gating).
 
 #if os(WASI)
@@ -366,7 +366,7 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
             return key.auth ?? defaultTarget.auth
         }()
 
-        // Per docs/ReverseEngineering/04-ppc-eppc.md §2.3–§2.4:
+        // Per docs/reverse-engineering/04-ppc-eppc.md §2.3–§2.4:
         // Resolve the exact server-advertised PPCPortRec on a dedicated 'LPRT' connection
         // because Mac OS 9.2.2 closes TCP 3031 after 'LRSP' and rejects wildcard "=" on 'SREQ'.
         let targetPort = try await EPPCClient.resolvePort(

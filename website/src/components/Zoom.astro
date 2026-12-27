@@ -1,5 +1,9 @@
+---
+import Close from '../assets/icons/close.svg';
+---
+
 <dialog id="viewer" aria-label="Screenshot">
-  <button aria-label="Close screenshot">×</button>
+  <button aria-label="Close screenshot"><Close aria-hidden="true" /></button>
   <div></div>
   <p></p>
 </dialog>
@@ -54,12 +58,16 @@
   #viewer button {
     display: block;
     color: white;
-    font-size: 30px;
-    line-height: 1.2;
+    padding: 4px;
     margin: 0 0 6px auto;
     background: none;
     border: none;
     cursor: pointer;
+  }
+  #viewer button svg {
+    display: block;
+    width: 24px;
+    height: 24px;
   }
   #viewer p {
     font:

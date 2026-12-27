@@ -2,8 +2,8 @@
 
 [Start here](../README.md) ·
 [Test Matrix](test-matrix/) ·
-[Reverse Engineering Index](ReverseEngineering/INDEX.md) ·
-[VM Lab Setup](Testing/VM_LAB_SETUP.md) ·
+[Reverse Engineering Index](reverse-engineering/INDEX.md) ·
+[VM Lab Setup](testing/VM_LAB_SETUP.md) ·
 [Agent Rules](../AGENTS.md)
 
 Complete technical, CLI, packaging, protocol, and repository reference for connecting modern systems to vintage Macs running Classic Mac OS (System 7, 8, or 9) via AFP, AppleTalk, PAP, ANA/ARD, PPC Toolbox, MacIP, ARAP, NetBoot, TimeLord/SNTP, and Retro Proxy.
@@ -926,7 +926,7 @@ swift test
 
 ### Test Matrix & Classic Mac QEMU Lab
 
-AfterTalk maintains a declarative 17-subsystem test catalog ([`docs/test-matrix/catalog.json`](test-matrix/catalog.json)), a static zero-dependency status dashboard ([`docs/test-matrix/index.html`](test-matrix/index.html)), and a pure-Python multi-VM lab harness ([`scripts/vm-lab/aft-vm-lab`](../scripts/vm-lab/aft-vm-lab)) targeting 10 platforms: modern hosts (macOS, Linux), System 6.0.8 (`Snow`/`Mini vMac` over LToUDP), System 7.5.5, System 7.6.1 & Mac OS 8.1 (`q800` m68k), Mac OS 9.2.2 & Mac OS X 10.4 Tiger (`mac99` PPC), stretch target Apple IIgs GS/OS 6.0.1 (`GSport`/`KEGS` over LToUDP), and WebAssembly (WASI). See [`docs/Testing/VM_LAB_SETUP.md`](Testing/VM_LAB_SETUP.md) or run `./scripts/vm-lab/aft-vm-lab setup-guide` for golden-image preparation and usage.
+AfterTalk maintains a declarative 17-subsystem test catalog ([`docs/test-matrix/catalog.json`](test-matrix/catalog.json)), a static zero-dependency status dashboard ([`docs/test-matrix/index.html`](test-matrix/index.html)), and a pure-Python multi-VM lab harness ([`scripts/vm-lab/aft-vm-lab`](../scripts/vm-lab/aft-vm-lab)) targeting 10 platforms: modern hosts (macOS, Linux), System 6.0.8 (`Snow`/`Mini vMac` over LToUDP), System 7.5.5, System 7.6.1 & Mac OS 8.1 (`q800` m68k), Mac OS 9.2.2 & Mac OS X 10.4 Tiger (`mac99` PPC), stretch target Apple IIgs GS/OS 6.0.1 (`GSport`/`KEGS` over LToUDP), and WebAssembly (WASI). See [`docs/testing/VM_LAB_SETUP.md`](testing/VM_LAB_SETUP.md) or run `./scripts/vm-lab/aft-vm-lab setup-guide` for golden-image preparation and usage.
 
 ```bash
 # View the interactive Test Matrix dashboard locally

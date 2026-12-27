@@ -81,8 +81,9 @@ struct ANAShareScreenMCPTests {
             name: "ana_share_screen",
             arguments: ["list_sources": .bool(true)]
         )
-        #expect(listRes.isError != true)
-        if case .text(let listJSON, _, _) = listRes.content.first,
+        #expect(listRes.isError != true, "ana_share_screen list_sources failed: \(listRes.content)")
+        if listRes.isError != true,
+           case .text(let listJSON, _, _) = listRes.content.first,
            let listData = listJSON.data(using: .utf8),
            let listDecoded = try JSONSerialization.jsonObject(with: listData) as? [String: Any] {
             #expect(listDecoded["ok"] as? Bool == true)
@@ -91,7 +92,7 @@ struct ANAShareScreenMCPTests {
             #expect(listDecoded["displays"] is [[String: Any]])
             #expect(listDecoded["windows"] is [[String: Any]])
         } else {
-            Issue.record("Expected JSON payload from ana_share_screen list_sources=true")
+            Issue.record("Expected JSON payload from ana_share_screen list_sources=true, got: \(listRes.content)")
         }
 
         // 3. Call `ana_share_screen` through MCP JSON-RPC with `source: "image"` & `image_path` (PNG).
@@ -113,11 +114,14 @@ struct ANAShareScreenMCPTests {
                 "timeout_seconds": .double(4.0),
             ]
         )
-        #expect(callResult.isError != true)
+        #expect(callResult.isError != true, "ana_share_screen PNG call failed: \(callResult.content)")
+        guard callResult.isError != true else {
+            return
+        }
         guard case .text(let jsonText, _, _) = callResult.content.first,
               let jsonData = jsonText.data(using: .utf8),
               let decoded = try JSONSerialization.jsonObject(with: jsonData) as? [String: Any] else {
-            Issue.record("Expected JSON text payload from ana_share_screen")
+            Issue.record("Expected JSON text payload from ana_share_screen, got: \(callResult.content)")
             return
         }
 
@@ -150,7 +154,7 @@ struct ANAShareScreenMCPTests {
                 "timeout_seconds": .double(4.0),
             ]
         )
-        #expect(ppmResult.isError != true)
+        #expect(ppmResult.isError != true, "ana_share_screen PPM call failed: \(ppmResult.content)")
 
         let log = await agent.snapshotLog()
         #expect(log.shareScreenStartCount == 2)

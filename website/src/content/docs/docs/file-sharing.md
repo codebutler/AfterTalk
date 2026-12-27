@@ -1,87 +1,41 @@
 ---
-title: "File sharing"
-description: "Open a folder from your modern computer on a vintage Mac, or browse the Mac’s disks in AfterTalk."
+title: File sharing
+description: Share a folder from your Mac or Linux computer with vintage Macs, or open a vintage Mac’s shared disks in AfterTalk.
 ---
 
-Share a folder on your modern computer and open it in Finder on your vintage Mac. Try copying a document first. If your files are on the vintage Mac, you can share its disk instead.
+AfterTalk shares a folder on your Mac or Linux computer as a disk that vintage Macs open from the Chooser, just like any other AppleShare server. Files you copy in either direction keep their classic Mac icons, file types and resource forks.
 
-![AfterTalk with the unified Chooser and Macintosh HD open](/AfterTalk/gui/light/aftertalk-action.png)
-![AfterTalk with the unified Chooser and Macintosh HD open](/AfterTalk/gui/dark/aftertalk-action.png)
+## Share a folder
 
-*The expanded Chooser and a Finder window in AfterTalk*
+1. Make a folder called `Shared Files` and put a small text file in it so you can test the connection.
+2. In AfterTalk, open **Settings → AppleShare**. If AppleShare is running, click **Stop** before you change its settings.
+3. Enter `AfterTalk` as the **Server Name**. Under **Share on**, choose the network connection the vintage Mac uses.
+4. Under **Shared Folders**, click **Add…**, select your folder and click **Share Folder**. To change the name the Mac sees, select the folder, click **Edit…** and change **Volume Name**.
+5. Under **Access**, clear **Allow guests** and enter a **Username** and **Password**. Select **Read-only access** if Macs should only copy files from the folder. Click **Start**.
 
-## Share a folder from AfterTalk
+To connect by IP address as well, select **Enable TCP/IP**. Mac OS 8.5 through 9 can also find the server in Network Browser if you select **Advertise via SLP**.
 
-On first launch, you can pick a folder directly in Setup Assistant. For a first test, use a read-only copy.
+## Open the disk on the vintage Mac
 
-1. Open **Settings → AppleShare**. Set a server name that you’ll recognize in Chooser, such as **Studio**.
-2. Add a folder and give the volume a name, such as **Exchange**. The server name identifies the computer. The volume name appears under the disk icon.
-3. Choose the interface facing the Mac. Use EtherTalk for a Mac on Ethernet. Enable TCP as well if you want to connect by IP address.
-4. Review guest access and write permissions, then start the server. Open **AppleShare Activity** to check for connected users.
+1. Choose **Apple menu → Chooser**, make sure AppleTalk is **Active** and select **AppleShare**.
+2. Select **AfterTalk** and click **OK**. Sign in as a registered user with the name and password you entered in AfterTalk.
+3. Select **Shared Files** and click **OK**. The disk appears on the desktop. Open it and drag the text file to **Macintosh HD** to copy it.
 
-## Change a live share
+![Mac OS 9.2.2 with AfterTalk selected in the Chooser and the Shared Files disk open in the Finder](/AfterTalk/classic/file-sharing.png)
 
-Use **Add**, **Remove** or **Edit** in the shared folders list while the server runs. Ask users to finish writes before removing a folder. Reconnect from the Mac to check its new volume list. A server-wide read-only setting also restricts folders marked writable.
+*Mac OS 9.2.2 with the Shared Files disk from AfterTalk*
 
-For [Trusted Peers](/AfterTalk/docs/peers/), check the peer’s AppleShare permission and each folder’s access list. A cryptographically verified P2P connection can log in as Guest even when Guest is disabled for LAN and TCP clients. Folder permissions still apply.
+When you’re finished, drag the **Shared Files** icon to the Trash to disconnect. The files stay in the folder on your computer.
 
-## Serve from the command line
+## Open a vintage Mac’s disk in AfterTalk
 
-For a read-only guest volume on a private test network, you can also run the server from a terminal. Substitute your own interface for `en0`. Stop the GUI server first if it’s already using that interface.
+On the vintage Mac, turn on file sharing and give your account access to the disk or folder. Then follow [Browse a Mac’s files](/AfterTalk/docs/desktop/) to open it in AfterTalk. To use the disk in other applications, [mount it in Finder or on Linux](/AfterTalk/docs/mounts/).
 
-```sh
-mkdir -p "$HOME/Exchange"
-aft afp serve --interface en0 --name Studio --read-only \
-  --volume "$HOME/Exchange:Exchange"
+## Share a folder from Terminal
+
+This command shares `Shared Files` from your home folder as a read-only disk that guests can open. Replace `en0` with the network interface connected to the Mac.
+
+```bash
+aft afp serve --interface en0 --name AfterTalk --read-only \
+  --volume "$HOME/Shared Files:Shared Files"
 ```
-
-## Mount it on the Classic Mac
-
-1. Choose **Apple menu → Chooser → AppleShare**. If you see zones, select the one containing the server.
-2. Select **Studio** and click **OK**. Sign in with the configured account or select **Guest** for the read-only example.
-3. Select **Exchange** and click **OK**. Open the new disk on the desktop and copy a file to the local disk. Drag the network disk to the Trash to disconnect.
-
-![Selecting a server in Mac OS 9.2.2](/AfterTalk/test-matrix/artifacts/20261226-ppc-macos922-netboot/02-macos922-chooser-afpserver.png)
-
-*Selecting a server in Mac OS 9.2.2*
-
-![A mounted AppleShare volume in System 7.6.1](/AfterTalk/test-matrix/artifacts/20261226-m68k-rootless-l2/afps-mounted-sys761.png)
-
-*A mounted AppleShare volume in System 7.6.1*
-
-## Open a disk from the Mac
-
-1. On System 7, open **Sharing Setup**. On Mac OS 8 or 9, open **File Sharing**. Fill in the owner and computer names, set a password and start File Sharing.
-2. Select a folder in Finder, open its sharing settings from the File menu and grant access to the intended user. Check **Users & Groups** if the account can sign in but the folder is missing.
-3. In AfterTalk, choose **Chooser → AppleShare**, select the Mac and connect. Log in, choose the volume and open a folder. To work in your normal file manager, [mount the volume with FSKit or FUSE](/AfterTalk/docs/mounts/).
-
-![Sharing Setup in System 7.6.1](/AfterTalk/test-matrix/artifacts/20261226-m68k-zero-sudo/05-sys761-sharing-setup.png)
-
-*Sharing Setup in System 7.6.1*
-
-![Macintosh HD open in AfterTalk’s icon view](/AfterTalk/gui/light/hero-finder.png)
-![Macintosh HD open in AfterTalk’s icon view](/AfterTalk/gui/dark/hero-finder.png)
-
-*Macintosh HD open in AfterTalk’s icon view*
-
-## Keep icons and resource forks
-
-A Classic Mac application can store its code in the resource fork. Copying only the data fork can leave a file that looks empty. Use AfterTalk’s AFP transfers to preserve both forks and Finder information.
-
-For storage on a filesystem that drops Mac metadata, select the file in AfterTalk and choose **Export as MacBinary (.bin)**. Upload a MacBinary (`.bin`) or BinHex (`.hqx`) file through AfterTalk to decode it onto the Mac. Open the result in Finder and check the icon and application.
-
-![Finder recognizes the transferred file on Mac OS 8.1](/AfterTalk/test-matrix/artifacts/20261226-phase1-fixes-live/08-macos81-afp-dualfork-authentic-icon.png)
-
-*Finder recognizes the transferred file on Mac OS 8.1*
-
-## Choose an AFP version
-
-AfterTalk negotiates the Apple Filing Protocol (AFP) with each client. Choose a transport that the client supports.
-
-| Client | Server support |
-| --- | --- |
-| System 6.0.x and Apple IIgs with GS/OS | AFP 1.1 over AppleTalk. AfterTalk also supports the six-byte ProDOS Info field for Apple IIgs files. |
-| System 7 through Mac OS 9 | AFP 2.0, 2.1 and 2.2. Use AppleTalk or enable TCP for clients that support it. |
-| Mac OS X 10.0–10.6 | AFP 3.0, 3.1 and 3.2 over TCP/DSI. In Finder, connect to `afp://` followed by the server address. |
-
-AFP 3.x includes `FPLoginExt`, three-stage DHX2 authentication, UTF-8 long filenames and 64-bit file offsets and volume sizes for files and disks larger than 2 GB. For tested combinations of clients and transports, consult the [test matrix](/AfterTalk/test-matrix/).

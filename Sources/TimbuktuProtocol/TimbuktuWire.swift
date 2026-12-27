@@ -10,7 +10,7 @@
 // - FlashNotes & Send File framing (`0xFF`..`0xF6`, 46 B Mac FileInfo + 8 B pad)
 //
 // Authoritative reverse-engineered specification:
-// `docs/ReverseEngineering/11-timbuktu.md` §§3, 5, 6.
+// `docs/reverse-engineering/11-timbuktu.md` §§3, 5, 6.
 
 #if os(WASI)
 public import FoundationEssentials
@@ -92,7 +92,7 @@ public enum TimbuktuWire {
     /// Encodes a modern `0x0023 / 0x00` Host & Service Info Query (`8` bytes).
     ///
     /// Citation: `pef_2_TimbuktuHost.ppc.pef` `FUN_1000f45c @ 0x1000f45c`;
-    /// `docs/ReverseEngineering/11-timbuktu.md` §3.2.
+    /// `docs/reverse-engineering/11-timbuktu.md` §3.2.
     public static func encodeInfoQuery(
         service: TimbuktuServiceID = .observe,
         protocolVersion: UInt16 = TimbuktuConstants.modernProtocolVersion
@@ -110,7 +110,7 @@ public enum TimbuktuWire {
     /// Encodes a legacy `0x0020 / 0x00` Host Info Query (`4` bytes).
     ///
     /// Citation: `pef_2_TimbuktuHost.ppc.pef` `FUN_1000fe94 @ 0x1000fe94`;
-    /// `docs/ReverseEngineering/11-timbuktu.md` §3.4.
+    /// `docs/reverse-engineering/11-timbuktu.md` §3.4.
     public static func encodeLegacyInfoQuery() -> Data {
         Data([0x00, 0x20, 0x00, 0x00])
     }
@@ -215,7 +215,7 @@ public enum TimbuktuWire {
     /// Encodes a modern `0x0023 / 0x07` Session Setup Request (`0xA8` = 168 bytes).
     ///
     /// Citation: `pef_2_TimbuktuHost.ppc.pef` `FUN_1000f840 @ 0x1000f840`;
-    /// `docs/ReverseEngineering/11-timbuktu.md` §3.3.
+    /// `docs/reverse-engineering/11-timbuktu.md` §3.3.
     public static func encodeSessionSetupRequest(
         protocolVersion: UInt16 = TimbuktuConstants.modernProtocolVersion,
         service: TimbuktuServiceID,

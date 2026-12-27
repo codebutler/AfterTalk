@@ -5,7 +5,7 @@
 // 32-packet selective-repeat ARQ acknowledgements (`0x05`), and unified mouse/keyboard input
 // injection (`0x20`) for `ANASession`.
 //
-// Authoritative reverse-engineered specifications (`docs/AppleTalk/Apple_Network_Assistant_Protocol.md`):
+// Authoritative reverse-engineered specifications (`docs/specs/appletalk/Apple_Network_Assistant_Protocol.md`):
 // - Screen Sharing & ARQ: `0x23` (`ARD Agent` `Handler_0x23 @ 0x00012550`), `0x03` (`Remote Desktop`
 //   `FUN_00003244`, `ARD Agent` `Handler_0x03`), `0x05` (`ARD Agent` `FUN_00035ea0`, `PROC_501.bin` `FUN_10002448`).
 // - Unified Mouse/Keyboard Input: `0x20` (`Remote Desktop` `FUN_00062de8`, `ARD Agent` `FUN_0001b568`).

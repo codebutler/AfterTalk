@@ -18,39 +18,36 @@ Return only the relevant lines and a brief summary of findings.
 ```
 
 ### Protocol Implementation - ALWAYS Consult Documentation First
-**IMPORTANT**: When implementing or debugging protocol features (AFP, ASP, ATP, SMB, NTLM, etc.):
+**IMPORTANT**: When implementing or debugging protocol features (AFP, ASP, ATP, ADSP, PAP, etc.):
 1. **NEVER** guess how a protocol works based on general knowledge
 2. **ALWAYS** read the relevant spec in `docs/` before writing code
 3. **ALWAYS** spawn a Task agent to research documentation (spec files are large)
 
 Quick reference for which spec to consult:
-- **AFP commands/responses**: `docs/AppleTalk/Inside_AppleTalk_Second_Edition_1990_Chapter13_AppleTalk_Filing_Protocol.txt`, `docs/AppleTalk/AppleTalk_Filing_Protocol_Version_2.1.txt`, and `docs/ReverseEngineering/06-afp-appleshare.md` (UAMs, `FPChangePassword`, Attention flags, shutdown cadence, `FastRelString`)
-- **ASP session/write flow**: `Inside_AppleTalk_..._Chapter11_AppleTalk_Session_Protocol.txt` and `docs/ReverseEngineering/09-appletalk-core-aurp.md` (`.XPP` tickle/write quirks)
-- **ATP / ADSP / AARP / DDP / AURP**: `Inside_AppleTalk_...` Chapters 2–10 and `docs/ReverseEngineering/09-appletalk-core-aurp.md`
-- **Apple Network Assistant (ANA 3.6–4.0) & ARD 1.0–1.2 (`NetCommander`)**: `docs/ReverseEngineering/01-ana-ard.md`
-- **TimeLord, InterPoll, MacIP (`IPGATEWAY`) & Apple Internet Router**: `docs/ReverseEngineering/02-timelord-interpoll-macip.md`
-- **ARAP 1.0/2.0, MNP4/AR2 & Stock CCL Scripts**: `docs/ReverseEngineering/03-arap.md`
-- **PPC Toolbox (ADSP), Classic Apple Events & Mac OS 9 `eppc://` (TCP 3031)**: `docs/ReverseEngineering/04-ppc-eppc.md`
-- **Classic Printers (ImageWriter II/LQ, DeskWriter, GrayShare/StyleWriter, LaserWriter 8, LPR)**: `docs/ReverseEngineering/05-printers.md`
-- **Classic Mac NetBoot 1.0/2.0 (BSDP/TFTP/`.LANDisk`) & Mac OS 9 SLPv1/v2**: `docs/ReverseEngineering/07-netboot-slp.md`
-- **StuffIt Classic/5 (Methods 13/15), MacBinary, BinHex & Disk Copy 4.2/6.x (NDIF)**: `docs/ReverseEngineering/08-archives-media.md`
-- **System `dcmp 0–3`, ResourceFork, QuickDraw PICT, Sound `snd `, `styl`, Classic Icons**: `docs/ReverseEngineering/10-utilities-dcmp-media.md`
-- **Master Binary Verification Index & Diff Matrix**: `docs/ReverseEngineering/INDEX.md` and `docs/ReverseEngineering/DIFF_VS_AFTERTALK.md`
-- **SMB2/3 messages**: `docs/[MS-SMB2]-250728.txt`
-- **NTLM auth**: `docs/[MS-NLMP].txt`
-- **DCE/RPC**: `docs/[MS-RPCE].txt`
+- **AFP commands/responses**: `docs/specs/appletalk/Inside_AppleTalk_Second_Edition_1990_Chapter13_AppleTalk_Filing_Protocol.txt`, `docs/specs/appletalk/AppleTalk_Filing_Protocol_Version_2.1.txt`, and `docs/reverse-engineering/06-afp-appleshare.md` (UAMs, `FPChangePassword`, Attention flags, shutdown cadence, `FastRelString`)
+- **ASP session/write flow**: `docs/specs/appletalk/Inside_AppleTalk_Second_Edition_1990_Chapter11_AppleTalk_Session_Protocol.txt` and `docs/reverse-engineering/09-appletalk-core-aurp.md` (`.XPP` tickle/write quirks)
+- **ATP / ADSP / AARP / DDP / AURP**: `docs/specs/appletalk/Inside_AppleTalk_Second_Edition_1990_Chapter*.txt` (Chapters 2–10) and `docs/reverse-engineering/09-appletalk-core-aurp.md`
+- **Apple Network Assistant (ANA 3.6–4.0) & ARD 1.0–1.2 (`NetCommander`)**: `docs/reverse-engineering/01-ana-ard.md`
+- **TimeLord, InterPoll, MacIP (`IPGATEWAY`) & Apple Internet Router**: `docs/reverse-engineering/02-timelord-interpoll-macip.md`
+- **ARAP 1.0/2.0, MNP4/AR2 & Stock CCL Scripts**: `docs/reverse-engineering/03-arap.md`
+- **PPC Toolbox (ADSP), Classic Apple Events & Mac OS 9 `eppc://` (TCP 3031)**: `docs/reverse-engineering/04-ppc-eppc.md`
+- **Classic Printers (ImageWriter II/LQ, DeskWriter, GrayShare/StyleWriter, LaserWriter 8, LPR)**: `docs/reverse-engineering/05-printers.md`
+- **Classic Mac NetBoot 1.0/2.0 (BSDP/TFTP/`.LANDisk`) & Mac OS 9 SLPv1/v2**: `docs/reverse-engineering/07-netboot-slp.md`
+- **StuffIt Classic/5 (Methods 13/15), MacBinary, BinHex & Disk Copy 4.2/6.x (NDIF)**: `docs/reverse-engineering/08-archives-media.md`
+- **System `dcmp 0–3`, ResourceFork, QuickDraw PICT, Sound `snd `, `styl`, Classic Icons**: `docs/reverse-engineering/10-utilities-dcmp-media.md`
+- **Master Binary Verification Index & Diff Matrix**: `docs/reverse-engineering/INDEX.md` and `docs/reverse-engineering/DIFF_VS_AFTERTALK.md`
 
 ### Undocumented & Classic Mac OS Protocols - Decompile Original Binaries First
 **IMPORTANT**: Whenever a Classic Mac OS protocol, driver, or wire format is undocumented, partially documented, or suspected of having OS-specific quirks (e.g., Apple Network Assistant, PPC Toolbox / `eppc://`, ARAP / Remote Access, Color StyleWriter / GrayShare, ImageWriter / DeskWriter drivers, NetBoot, File Sharing, Network Browser SLP, TimeLord, MacIP, StuffIt, Disk Copy, `dcmp`):
 1. **NEVER** invent clean-room/placeholder wire protocols, guess undocumented fields, or rely solely on black-box packet sniffing when the original Classic Mac OS binary is available.
-2. **ALWAYS** check `docs/ReverseEngineering/` first, and if a protocol or quirk is not yet documented there, decompile and inspect the original Classic Mac OS 68k/PPC/Mach-O binary (system extension, control panel, driver, shared library, or resource `CODE`/`DRVR`/`PDEF`/`dcmp`/PEF fragment extracted from local System 7.x / Mac OS 8.x / Mac OS 9.x / OS X disk images) **before** sniffing or writing protocol code, to confirm exact wire structs, opcodes, auth transforms, padding, and state machines.
+2. **ALWAYS** check `docs/reverse-engineering/` first, and if a protocol or quirk is not yet documented there, decompile and inspect the original Classic Mac OS 68k/PPC/Mach-O binary (system extension, control panel, driver, shared library, or resource `CODE`/`DRVR`/`PDEF`/`dcmp`/PEF fragment extracted from local System 7.x / Mac OS 8.x / Mac OS 9.x / OS X disk images) **before** sniffing or writing protocol code, to confirm exact wire structs, opcodes, auth transforms, padding, and state machines.
 3. **THEN** cross-verify the implementation against live packet captures and real Classic Mac OS VMs in QEMU.
 4. **NEVER** merge or advertise an implementation as interoperable if its wire format has not been verified against authoritative specifications or the original binary; any prototype with unverified framing **MUST** remain a Draft PR with an explicit note.
 5. **NEVER treat mock-agent loopback tests as proof of Classic Mac wire compatibility.** Tests written against your own mock client/server prove internal codec round-trip consistency only — they will happily pass on completely invented wire formats (as happened with `"ANA1"`, `'PBLK'`/`'PEND'`, ARAP `0x16 0x10 0x02`, ImageWriter ASCII status, and Mac OS 9's 16-byte inner-SHA1 HMAC bug). Every protocol PR **MUST** include a **Protocol Verification Proof** section in the PR description citing:
-   - Exact authoritative spec sections and/or `docs/ReverseEngineering/*.md` binary findings (OS/app version, filename, SHA-256, resource/fragment ID, function symbol/offset), **and/or**
+   - Exact authoritative spec sections and/or `docs/reverse-engineering/*.md` binary findings (OS/app version, filename, SHA-256, resource/fragment ID, function symbol/offset), **and/or**
    - Live packet capture / QEMU interop results against real Classic Mac OS (`Mac7` / `Mac9`).
 6. **Cite binary findings** in your 3-level protocol doc comments (e.g., exact Classic Mac OS version, extension/driver filename, fragment/resource ID, function symbol or offset).
-7. **NEVER commit copyrighted Apple/third-party binaries, ROMs, disk images, or raw Ghidra dumps to git.** Keep all extracted binaries, `.gpr` Ghidra projects, and raw disassembly dumps outside the repo in `~/AfterTalkRE/`. Commit **only** clean-room markdown analysis specs and diff tables under `docs/ReverseEngineering/`.
+7. **NEVER commit copyrighted Apple/third-party binaries, ROMs, disk images, or raw Ghidra dumps to git.** Keep all extracted binaries, `.gpr` Ghidra projects, and raw disassembly dumps outside the repo in `~/AfterTalkRE/`. Commit **only** clean-room markdown analysis specs and diff tables under `docs/reverse-engineering/`.
 
 **Local reverse-engineering workflow on macOS:**
 - **Sandboxed Ghidra 11.3.2 in Docker (Preferred — avoids macOS Gatekeeper popups & isolates analysis):** Run `analyzeHeadless` via `~/AfterTalkRE/scripts/ghidra_headless.sh` (`docker run --rm --platform linux/amd64 --network=none -v <ghidra>:/opt/ghidra:ro -v ~/AfterTalkRE:~/AfterTalkRE aftertalk-ghidra:11.3.2`). Cap concurrent Ghidra containers to at most **3** (`MAXMEM=3G`).
@@ -59,7 +56,7 @@ Quick reference for which spec to consult:
 - **Apple Headers:** Universal Interfaces 3.4.2 C/R headers extracted at `~/AfterTalkRE/headers/UniversalInterfaces3.4.2/`.
 
 ### Protocol & Codec Documentation - Extensive Spec Citations at All Levels
-**IMPORTANT**: Every protocol, wire-format, codec, framing, state-machine, or file-format implementation (AppleTalk, DDP, LLAP, AARP, NBP, ZIP, RTMP, AEP, ATP, ASP, ADSP, AFP, PAP, LPR, SLP, TimeLord, SNTP, SMB, NTLM, SPNEGO, DCE/RPC, MacBinary, BinHex, StuffIt, HFS, PICT, `snd`, `styl`, HTTP, TLS, STARTTLS, TashTalk, etc.) **MUST** extensively document *what* it is doing and *why*, citing the exact section of the authoritative specification whenever a spec exists (e.g., *Inside AppleTalk, 2nd Ed.* chapter/section/figure/table/page, *AFP 2.1* page/section, *Inside Macintosh* volume/chapter/page, RFC number & section, `[MS-SMB2]`/`[MS-NLMP]` section, Netatalk/CAP/TashTalk reference, Apple Technical Note, or verified Classic Mac OS binary/extension analysis).
+**IMPORTANT**: Every protocol, wire-format, codec, framing, state-machine, or file-format implementation (AppleTalk, DDP, LLAP, AARP, NBP, ZIP, RTMP, AEP, ATP, ASP, ADSP, AFP, PAP, LPR, SLP, TimeLord, SNTP, MacBinary, BinHex, StuffIt, HFS, PICT, `snd`, `styl`, HTTP, TLS, STARTTLS, TashTalk, etc.) **MUST** extensively document *what* it is doing and *why*, citing the exact section of the authoritative specification whenever a spec exists (e.g., *Inside AppleTalk, 2nd Ed.* chapter/section/figure/table/page, *AFP 2.1* page/section, *Inside Macintosh* volume/chapter/page, RFC number & section, Netatalk/CAP/TashTalk reference, Apple Technical Note, or verified Classic Mac OS binary/extension analysis).
 
 Documentation is mandatory at **all three levels**:
 1. **Top-level types** (`struct`, `class`, `actor`, `enum`, `protocol`): `///` doc comments explaining the type's role in the protocol, wire layout or state model, and exact spec citation(s).
@@ -529,44 +526,21 @@ Regular Randnum Exchange does NOT shift - only 2-Way Randnum.
 ### AppleTalk/AFP Specs
 | Topic | File |
 |-------|------|
-| Protocol overview | `docs/AppleTalk/Introduction_to_AppleTalk.txt` |
-| AFP commands | `Inside_AppleTalk_..._Chapter13_AppleTalk_Filing_Protocol.txt` |
-| AFP 2.1 extensions | `AppleTalk_Filing_Protocol_Version_2.1.txt` |
-| ASP sessions | `Inside_AppleTalk_..._Chapter11_AppleTalk_Session_Protocol.txt` |
-| ATP transactions | `Inside_AppleTalk_..._Chapter09_AppleTalk_Transaction_Protocol.txt` |
-| NBP name lookup | `Inside_AppleTalk_..._Chapter07_Name_Binding_Protocol.txt` |
-| EtherTalk/AARP | `Inside_AppleTalk_..._Chapter02/03` |
-
-### Microsoft Protocol Specs (SMB Server)
-| Topic | File |
-|-------|------|
-| SMB2/3 protocol | `docs/[MS-SMB2]-250728.txt` |
-| NTLM auth | `docs/[MS-NLMP].txt` |
-| SPNEGO wrapper | `docs/[MS-SPNG].txt` |
-| DCE/RPC | `docs/[MS-RPCE].txt` |
-| Share enumeration | `docs/[MS-SRVS].txt` |
+| Protocol overview | `docs/specs/appletalk/Introduction_to_AppleTalk.txt` |
+| AFP commands | `docs/specs/appletalk/Inside_AppleTalk_Second_Edition_1990_Chapter13_AppleTalk_Filing_Protocol.txt` |
+| AFP 2.1 extensions | `docs/specs/appletalk/AppleTalk_Filing_Protocol_Version_2.1.txt` |
+| ASP sessions | `docs/specs/appletalk/Inside_AppleTalk_Second_Edition_1990_Chapter11_AppleTalk_Session_Protocol.txt` |
+| ATP transactions | `docs/specs/appletalk/Inside_AppleTalk_Second_Edition_1990_Chapter09_AppleTalk_Transaction_Protocol.txt` |
+| NBP name lookup | `docs/specs/appletalk/Inside_AppleTalk_Second_Edition_1990_Chapter07_Name_Binding_Protocol.txt` |
+| EtherTalk/AARP | `docs/specs/appletalk/Inside_AppleTalk_Second_Edition_1990_Chapter02_AppleTalk_Address_Resolution_Protocol.txt` / `Chapter03` |
 
 ### Inside Macintosh (Driver Development)
 | Topic | File |
 |-------|------|
-| Device drivers | `docs/Inside Macintosh/Devices/Device_Manager.txt` |
-| LAP Manager | `docs/Inside Macintosh/Networking/LAP_Manager.txt` |
-| Open Transport | `docs/Inside Macintosh/NetworkingOT/NetworkingOpenTransport.txt` |
-| Memory Manager | `docs/Inside Macintosh/Memory/Memory_Manager.txt` |
-
-### SMB Implementation Notes
-
-**SMB1→SMB2 Negotiation**: macOS Finder sends SMB1 first (0x424D53FF = "\xFF SMB"). Server must respond with SMB2 to upgrade.
-
-**NTLMSSP Flow**:
-1. Client: NTLMSSP_NEGOTIATE (type 1)
-2. Server: NTLMSSP_CHALLENGE (type 2) + STATUS_MORE_PROCESSING_REQUIRED
-3. Client: NTLMSSP_AUTH (type 3)
-4. Server: STATUS_SUCCESS
-
-**Critical**: CHALLENGE_MESSAGE must include 8-byte Version field when NTLMSSP_NEGOTIATE_VERSION flag is set.
-
-**Named Pipe RPC (srvsvc)**: Finder enumerates shares via DCE/RPC over `srvsvc` pipe on IPC$.
+| Device drivers | `docs/specs/inside-macintosh/Devices/Device_Manager.txt` |
+| LAP Manager | `docs/specs/inside-macintosh/Networking/LAP_Manager.txt` |
+| Open Transport | `docs/specs/inside-macintosh/NetworkingOT/NetworkingOpenTransport.txt` |
+| Memory Manager | `docs/specs/inside-macintosh/Memory/Memory_Manager.txt` |
 
 ---
 

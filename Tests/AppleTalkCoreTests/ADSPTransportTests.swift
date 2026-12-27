@@ -196,7 +196,9 @@ struct ADSPTransportTests {
             socket: 210,
             configuration: config,
             openFilter: { source, _ in
-                source.node != blockedBase.node
+                // Match both network and node — startup networks in 0xFF00...0xFFFE are chosen
+                // independently, so two distinct nodes can share the same 8-bit node byte (1/253).
+                source.network != blockedBase.network || source.node != blockedBase.node
             }
         )
         let serverAddr = AppleTalkAddress(network: serverBase.network, node: serverBase.node, socket: 210)
@@ -671,8 +673,13 @@ struct ADSPTransportTests {
         #expect(await listener.pendingAcceptCount == 2)
 
         // 3rd client hits maxPendingAccepts == 2 and is denied with OpenDenial!
+        // Use a non-retrying open config for this probe so an in-flight retransmitted OpenReq
+        // cannot arrive after `connStream` frees a backlog slot and steal the slot from `c3`.
+        var singleShotOpenConfig = config
+        singleShotOpenConfig.openRetryInterval = .seconds(5)
+        singleShotOpenConfig.maxOpenRetries = 0
         await #expect(throws: ADSPError.connectionDenied) {
-            _ = try await ADSPConnection.connect(to: serverAddr, using: clientNode, configuration: config)
+            _ = try await ADSPConnection.connect(to: serverAddr, using: clientNode, configuration: singleShotOpenConfig)
         }
 
         // Pulling 1 connection via demand-driven `connStream` frees a backlog slot.

@@ -333,7 +333,8 @@ struct PPPProtocolAndSessionTests {
                 users: [ARAPUserAccount(username: "quadra", password: "macintosh")]
             ),
             authMode: .auto, // Proposes CHAP-MD5 first; we'll Nak it with PAP to test fallback!
-            modemMode: .directRawMNP4
+            modemMode: .directRawMNP4,
+            restartTimerMilliseconds: 30_000
         )
         let session = PPPSession(id: "sess-pap", stream: serverEnd, configuration: cfg, networkBridge: bridge)
         let peer = TestPPPClientPeer(endpoint: clientEnd)
@@ -505,7 +506,8 @@ struct PPPProtocolAndSessionTests {
                 users: [ARAPUserAccount(username: "se30", password: "topsecret")]
             ),
             authMode: .chap,
-            modemMode: .directRawMNP4
+            modemMode: .directRawMNP4,
+            restartTimerMilliseconds: 30_000
         )
         let session = PPPSession(id: "sess-chap", stream: serverEnd, configuration: cfg, networkBridge: bridge)
         let peer = TestPPPClientPeer(endpoint: clientEnd)
@@ -596,7 +598,8 @@ struct PPPProtocolAndSessionTests {
             authPolicy: ARAPAuthPolicy(allowGuest: true, users: []),
             authMode: .auto,
             modemMode: .nullModemEmulator,
-            baudRate: 57_600
+            baudRate: 57_600,
+            restartTimerMilliseconds: 30_000
         )
         let autoSession = DialInAutoSession(
             id: "auto-ppp-1",

@@ -5,7 +5,7 @@
 // encoder & decoder, PCM resampler, tone/chime synthesizer, and RIFF WAVE (`.wav`) reader/writer
 // for authentic Apple Network Assistant (ANA 4.0) Audio Announce and Two-Way Voice Talk.
 //
-// Authoritative reverse-engineered binary specifications (`docs/ReverseEngineering/01-ana-ard.md` §6.3):
+// Authoritative reverse-engineered binary specifications (`docs/reverse-engineering/01-ana-ard.md` §6.3):
 // - Classic ANA 4.0.3 Client (`Network Assistant Startup.bin`, resource `PROc 1001`, 28,686 B,
 //   SHA-256 `dd6781b2598d4f84c5f4fab92a56bdba2b83cac803eebf8a984d383f4f9e3216`):
 //   - `FUN_00006d96 @ 0x6d96`: registers opcode `0x0032` (`flags = 1`) and `0x0033` (`flags = 2`).
@@ -380,7 +380,7 @@ public struct ANAAudioControlPacket: Sendable, Equatable {
 /// - **Apple MACE 6:1 (`MAC6`, `Comp6to1`/`Exp6to1`)**: 1 byte per 6 mono samples
 ///
 /// Matches *Inside Macintosh: Sound* (1994) Ch. 2 ("MACE") and AfterTalk's binary-verified
-/// `MacSoundDecoder` MACE tables (`docs/ReverseEngineering/10-utilities-dcmp-media.md`).
+/// `MacSoundDecoder` MACE tables (`docs/reverse-engineering/10-utilities-dcmp-media.md`).
 /// Maintains continuous predictor state across consecutive `0x0033` packets just like Classic
 /// Mac OS `PROc 1001` (`Comp3to1`/`Comp6to1` state buffer at `pbVar2 + 0x1540` and `SndChannel`
 /// `initMACE3`/`initMACE6` state).

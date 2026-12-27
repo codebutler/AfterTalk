@@ -13,7 +13,7 @@
 // - University of Melbourne `Timelord 1.4` (`DRVR 45 .UMELTmld`: `process @ 0x045e`, local `Time`
 //   `0x020C` @ `0x04b0`), `tardis 1.6` (`NETW 128 .UMELTrds`: raw `_SetDateTime` `0xA03A` @ `0x02aa`,
 //   context `0/1/2` @ `0x0268`), and Netatalk `etc/timelord/timelord.c`
-//   (`docs/ReverseEngineering/02-timelord-interpoll-macip.md` §2)
+//   (`docs/reverse-engineering/02-timelord-interpoll-macip.md` §2)
 
 #if os(WASI)
 public import FoundationEssentials

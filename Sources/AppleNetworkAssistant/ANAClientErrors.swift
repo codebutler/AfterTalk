@@ -3,14 +3,14 @@
 //
 // Shared error and screen-frame stream result types for `ANAClient` and `ANASession`.
 //
-// Authoritative reverse-engineered specifications (`docs/AppleTalk/Apple_Network_Assistant_Protocol.md`):
+// Authoritative reverse-engineered specifications (`docs/specs/appletalk/Apple_Network_Assistant_Protocol.md`):
 // - 4-Tier Auth (`0x7D01` -> `0x7D00` / `0x7D02`): `Remote Desktop` `FUN_0000b08c`.
 // - Screen Sharing & ARQ: `0x23` (`Handler_0x23`), `0x03` (`FUN_00003244`), `0x05` (`FUN_00035ea0`).
 
 #if os(WASI)
 import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 
 // MARK: - Client Errors
@@ -51,6 +51,12 @@ public enum ANAClientError: Error, Sendable, Equatable, CustomStringConvertible 
         }
     }
 }
+
+#if !os(WASI)
+extension ANAClientError: LocalizedError {
+    public var errorDescription: String? { description }
+}
+#endif
 
 // MARK: - Live Screen Frame Stream Item
 
