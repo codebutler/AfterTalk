@@ -199,6 +199,11 @@ public enum UI {
         ImGui.GetFontSize()
     }
 
+    /// Current framed control height (`fontSize + FramePadding.y * 2`).
+    public static var frameHeight: Float {
+        ImGui.GetFrameHeight()
+    }
+
     /// Packed ImU32 color for an ImGuiCol style color.
     public static func colorU32(_ col: ImGuiCol, alphaMul: Float = 1.0) -> ImU32 {
         ImGui.GetColorU32(col, alphaMul)

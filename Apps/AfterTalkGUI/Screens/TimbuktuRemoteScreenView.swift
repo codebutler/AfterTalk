@@ -175,7 +175,7 @@ struct TimbuktuRemoteScreenView: Screen {
             // Top Classic Platinum Control Strip (Observe vs Control + FlashNote + Disconnect)
             let modeLabel = window.isControlMode ? "Control Mode (Timbuktu)" : "Observe Mode (Timbuktu)"
             let rowOrigin = UI.cursorPos
-            let frameH = ImGui.GetFrameHeight()
+            let frameH = UI.frameHeight
             let iconSize: Float = 16
             let iconOffsetY = max(0, ((frameH - iconSize) * 0.5).rounded())
             SetCursorPosY(rowOrigin.y + iconOffsetY)
