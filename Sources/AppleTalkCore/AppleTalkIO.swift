@@ -21,6 +21,20 @@ public protocol AppleTalkDatagramIO: Sendable {
         payloads: [Data]
     ) async throws
     func readDDP() async throws -> AppleTalkDatagram?
+
+    /// `true` when this transport represents a non-extended LocalTalk link (`LToUDP` / `TashTalk`).
+    ///
+    /// Per *Inside AppleTalk, 2nd Ed.*, Ch. 4 p. 4-7 & Ch. 7 p. 7-11, a non-extended LocalTalk
+    /// network belongs to at most one zone (already validated by any internet router before
+    /// broadcasting `NBP LkUp`), so end nodes on non-extended transports MUST ignore the zone
+    /// field in incoming `NBP LkUp` packets (also required for Classic System 6 Chooser 3.6
+    /// drivers such as `LaserWriter`, `ImageWriter`, and `tardis`, which transmit Chooser's
+    /// `STR -4096` placeholder `"Reserved for use by the Chooser."` on unrouted LocalTalk links).
+    nonisolated var isNonExtendedLocalTalk: Bool { get }
+}
+
+extension AppleTalkDatagramIO {
+    public nonisolated var isNonExtendedLocalTalk: Bool { false }
 }
 
 /// Datagram I/O that acquires its own AppleTalk local address during

@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "runId": "20261227-expand-matrix-10targets-125tests",
+  "runId": "20261227T184834Z-phase3-live",
   "timestamp": "2026-12-27T12:23:08Z",
-  "gitSha": "ba8ebbb",
-  "gitBranch": "feat/expand-test-matrix-os-and-features",
+  "gitSha": "78d7bc4b",
+  "gitBranch": "feat/live-test-sys608-macosx104-a2gs",
   "host": {
     "os": "darwin",
     "arch": "arm64",
@@ -16,14 +16,14 @@
     "totalCells": 1250,
     "applicableCells": 641,
     "counts": {
-      "pass": 481,
+      "pass": 527,
       "fail": 0,
       "skip": 0,
-      "untested": 160,
+      "untested": 114,
       "na": 609,
       "planned": 0
     },
-    "passRate": 75.04,
+    "passRate": 82.22,
     "byTarget": {
       "host-macos": {
         "pass": 120,
@@ -46,14 +46,14 @@
         "passRate": 84.17
       },
       "sys608": {
-        "pass": 0,
+        "pass": 13,
         "fail": 0,
         "skip": 0,
-        "untested": 28,
+        "untested": 15,
         "na": 97,
         "planned": 0,
         "applicable": 28,
-        "passRate": 0.0
+        "passRate": 46.43
       },
       "sys755": {
         "pass": 53,
@@ -96,14 +96,14 @@
         "passRate": 87.21
       },
       "macosx104": {
-        "pass": 0,
+        "pass": 33,
         "fail": 0,
         "skip": 0,
-        "untested": 61,
+        "untested": 28,
         "na": 64,
         "planned": 0,
         "applicable": 61,
-        "passRate": 0.0
+        "passRate": 54.1
       },
       "a2gs": {
         "pass": 0,
@@ -217,7 +217,7 @@
         "notes": "AARP 200ms probe cadence verified via sniff; resolved AfterTalk-922:AFPServer@* (65280.128.249) -> 08:00:07:12:34:92 over rootless L2 udp://."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft talk resolve --interface vmenet0 <vm-address>",
         "stdout": "",
@@ -227,8 +227,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "aft talk resolve --interface vmenet1 65510.3 -> 08:00:07:12:34:A4 (live Tiger AARP)"
       },
       "a2gs": {
         "status": "na"
@@ -267,7 +267,7 @@
         "notes": "Linux swift test + live udp:// L2 hub NBP discovery (LinuxHubAFP & LinuxTimeLord) passed."
       },
       "sys608": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft talk discover --interface vmenet0 --all",
         "stdout": "",
@@ -277,8 +277,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "aft talk discover --ltoudp --all discovered System 6.0.8 Server:Timelord@* (0.83.253) and AfterTalk services; System 6.0.8 Chooser 3.6 discovered AfterTalk-608, AfterTalkTime, and all 3 PAP printers"
       },
       "sys755": {
         "status": "pass",
@@ -337,7 +337,7 @@
         "notes": "NBP discover --all returned AFPServer (249), PPCToolBox (250), Workstation (4), ARA - Personal Server (2), ShareWayIP (4), Multi-User Client (48), Power Macintosh (252)."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft talk discover --interface vmenet0 --all",
         "stdout": "",
@@ -347,8 +347,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "aft talk discover --interface vmenet1 --all discovered AfterTalk-104:AFPServer@* and AfterTalk-104.local:Darwin@*"
       },
       "a2gs": {
         "status": "untested",
@@ -398,7 +398,7 @@
         "notes": "Verified on Linux swift:6.2-noble (full 2,576-test run on 139aa14: 0 warnings, 0 failures; 2 matched suite(s))."
       },
       "sys608": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft talk zones --interface vmenet0",
         "stdout": "",
@@ -408,8 +408,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "AfterTalk Seed Router ltoudp:200:LocalZone -> aft talk zones --ltoudp enumerated EtherZone, * LocalZone, TigerZone from router 200.228"
       },
       "sys755": {
         "status": "pass",
@@ -468,7 +468,7 @@
         "notes": "ZIP GetNetInfo/GetMyZone/GetZoneList verified across routed segments (Mac9Zone, LabZone, ZoneB) with aft router on rootless L2."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft talk zones --interface vmenet0",
         "stdout": "",
@@ -478,8 +478,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "AfterTalk Seed Router vmenet1:100-100:EtherZone,TigerZone -> Tiger atlookup -z listed EtherZone/LocalZone/TigerZone; appletalk -s seated 100.74 in EtherZone"
       },
       "a2gs": {
         "status": "untested",
@@ -529,7 +529,7 @@
         "notes": "Linux swift test + live udp:// L2 hub AEP echo ping (3/3, 0.0% loss, avg 2.97ms) passed."
       },
       "sys608": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft talk ping --interface vmenet0 --count 5 <vm-name>",
         "stdout": "",
@@ -539,8 +539,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "aft talk ping --ltoudp --count 5 0.83 -> 5/5 echoed from System 6.0.8, 0% loss, 14.45 ms avg"
       },
       "sys755": {
         "status": "pass",
@@ -599,7 +599,7 @@
         "notes": "AEP Echo ping 65280.128.4: 3/3 received, 0.0% packet loss, avg RTT 3.01 ms."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft talk ping --interface vmenet0 --count 5 <vm-name>",
         "stdout": "",
@@ -609,8 +609,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "aft talk ping --interface vmenet1 --count 3 AfterTalk-104 -> 3/3 echoed, 0% loss, 3.23 ms avg"
       },
       "a2gs": {
         "status": "na"
@@ -903,7 +903,7 @@
         "status": "na"
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft afp serve --tcp-only --tcp-port 548 --name AfterTalk --volume /tmp/share:Share",
         "stdout": "",
@@ -913,8 +913,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Bidirectional Bonjour _afpovertcp._tcp: host aft talk discover --bonjour found AfterTalk-104; Tiger mDNS -B _afpovertcp._tcp local. found AfterTalk-Srv"
       },
       "a2gs": {
         "status": "na"
@@ -953,7 +953,7 @@
         "notes": "Linux swift test + live aft talk sniff --hex decoded live AARP/AppleTalk frames over udp:// L2 hub."
       },
       "sys608": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft talk sniff --interface vmenet0 --count 50 --hex",
         "stdout": "",
@@ -963,8 +963,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "aft talk sniff --ltoudp --count 5 --hex decoded live System 6.0.8 LToUDP RTMP/ZIP/NBP frames"
       },
       "sys755": {
         "status": "pass",
@@ -1023,7 +1023,7 @@
         "notes": "Live aft talk sniff decoded AARP/NBP/ATP/ASP frames + LinkType 1 PCAP captured on rootless L2 hub."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft talk sniff --interface vmenet0 --count 50 --hex",
         "stdout": "",
@@ -1033,8 +1033,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "aft talk sniff --interface vmenet1 --count 5 --hex decoded live Tiger EtherTalk AARP/DDP frames"
       },
       "a2gs": {
         "status": "untested",
@@ -1193,7 +1193,7 @@
         "notes": "Imported from swift test log (11 passed, 0 failed, 0 skipped)."
       },
       "sys608": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "swift test --filter 'ASP|ATP|AppleTalkStack'",
         "stdout": "",
@@ -1203,8 +1203,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Sustained ASP/ATP session with System 6.0.8 over LToUDP: ATP selective bitmap retransmissions, 354 KB raw ASPWrite & FPRead, and ASP tickles verified"
       },
       "sys755": {
         "status": "pass",
@@ -1470,7 +1470,7 @@
         "notes": "AFP over TCP/IP (DSI 548) live-verified both client (127.0.0.1:15548 -> AfterTalk-922) and server (Mac OS 9.2.2 Chooser -> 10.0.2.2:15550)."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft afp connect --host <vm-ip> --user testuser --password-stdin --command 'ls'",
         "stdout": "",
@@ -1480,8 +1480,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Bidirectional AFP over DSI TCP 548 (aft -> Tiger 192.168.105.5:548 and Tiger mount_afp -> AfterTalk 192.168.105.1:10548)"
       },
       "a2gs": {
         "status": "na"
@@ -1520,7 +1520,7 @@
         "notes": "Imported from swift test log (1 passed, 0 failed, 0 skipped)."
       },
       "sys608": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft talk discover --ltoudp --all",
         "stdout": "",
@@ -1530,8 +1530,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Zero-sudo LToUDP (239.192.76.84:1954) full AppleTalk/ASP/TimeLord session between Snow v1.6.0 System 6.0.8 and AfterTalk"
       },
       "sys755": {
         "status": "pass",
@@ -2057,7 +2057,7 @@
         "notes": "Enabled Everyone: Read only on Mac OS 9.2.2 Macintosh HD; verified Guest AFP login over both TCP/DSI and native BPF EtherTalk."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --guest --command 'ls'",
         "stdout": "",
@@ -2067,8 +2067,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Guest (No User Authent) login & volume enumeration against Tiger AppleFileServer 192.168.105.5:548"
       },
       "a2gs": {
         "status": "na"
@@ -2166,7 +2166,7 @@
         "notes": "2-Way Randnum Exchange auth (testuser/afttest1) succeeded against AfterTalk-922 AFP 2.2 over both EtherTalk and TCP/DSI."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'ls'",
         "stdout": "",
@@ -2176,8 +2176,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Cleartxt Passwrd login to Tiger 192.168.105.5:548 + cat Public/Fixtures/Hello.txt ('Hello from Mac OS X 10.4.6 Tiger!')"
       },
       "a2gs": {
         "status": "na"
@@ -2242,7 +2242,7 @@
         "notes": "Verified live DHCAST128 authentication with Mac OS 9.2.2 File Sharing."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "swift test --filter DHX",
         "stdout": "",
@@ -2252,8 +2252,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "DHX2 and DHCAST128 login to Tiger AppleFileServer 192.168.105.5:548"
       },
       "a2gs": {
         "status": "na"
@@ -2351,7 +2351,7 @@
         "notes": "ls, cd, stat, df verified against AfterTalk-922 Macintosh HD (4.0G total, 3.2G free)."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'df; ls -la \"AfterTalk Fixtures\"'",
         "stdout": "",
@@ -2361,8 +2361,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "REPL/CLI ls, cd, stat, size, df, cat against Tiger AppleFileServer"
       },
       "a2gs": {
         "status": "na"
@@ -2460,7 +2460,7 @@
         "notes": "Dual-fork get of Mac OS 9.2.2 SimpleText preserved com.apple.FinderInfo (APPLttxt) and com.apple.ResourceFork (120,394 B); data fork round-trip diff clean."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'get ...; put ...'",
         "stdout": "",
@@ -2470,8 +2470,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Dual-fork get & put round-trip against Tiger (26 B data + 320 B Mac resource fork preserved byte-for-byte both ways)"
       },
       "a2gs": {
         "status": "na"
@@ -2569,7 +2569,7 @@
         "notes": "mkdir, put, settype (TEXT/ttxt), mv, and rm verified live on AfterTalk-922."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'mkdir ...; mv ...; settype ...; rm ...'",
         "stdout": "",
@@ -2579,8 +2579,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "mkdir, put, settype TEXT ttxt, detecttype, mv, rm against Tiger AppleFileServer"
       },
       "a2gs": {
         "status": "na"
@@ -2787,7 +2787,7 @@
         "notes": "MacRoman + exact 31-byte filename boundary ('Caf\u00e9_na\u00efve_12345678901234567890') renamed, listed, and cleaned up on AfterTalk-922."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "swift test --filter MacRoman",
         "stdout": "",
@@ -2797,8 +2797,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Cafe resume.txt listed & 31-byte boundary filename read cleanly from Tiger AppleFileServer"
       },
       "a2gs": {
         "status": "na"
@@ -2896,7 +2896,7 @@
         "notes": "4 MB random binary put + get over raw L2 EtherTalk verified bit-exact SHA-256 (e4bb244b706e856bb5e923925e063b7cbde90ddd2b824866f7a4ba5b999e5ec6)."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'put /tmp/4mb.bin; get 4mb.bin /tmp/4mb-out.bin'",
         "stdout": "",
@@ -2906,8 +2906,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "4 MB 4MB-Fixture.bin transfer integrity against Tiger \u2014 exact MD5 4fc3338dbb404a61d0d078f400ba5b6b match"
       },
       "a2gs": {
         "status": "na"
@@ -3240,7 +3240,7 @@
         "notes": "Linux swift test + live aft afp serve registered LinuxHubAFP:AFPServer@* via NBP over udp:// L2 hub."
       },
       "sys608": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft afp serve --transport ethertalk --interface vmenet0 --name AfterTalk --volume /tmp/share:Share",
         "stdout": "",
@@ -3250,8 +3250,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "System 6.0.8 Chooser 3.6 + AppleShare 2.0.1 discovered AfterTalk-608 over LToUDP"
       },
       "sys755": {
         "status": "pass",
@@ -3310,7 +3310,7 @@
         "notes": "Mac OS 9.2.2 Chooser 7.6.2 discovered AfterTalk-Host over rootless L2 EtherTalk."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft afp serve --transport ethertalk --interface vmenet0 --name AfterTalk --volume /tmp/share:Share",
         "stdout": "",
@@ -3320,8 +3320,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Tiger atlookup discovered AfterTalk-Srv:AFPServer over EtherTalk (vmenet1)"
       },
       "a2gs": {
         "status": "untested",
@@ -3371,7 +3371,7 @@
         "notes": "Linux swift test + live EtherTalk/ASP/AFP mount and file download from aft afp serve over udp:// L2 hub passed."
       },
       "sys608": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft-vm-lab exec <vm> mountVolume",
         "stdout": "",
@@ -3381,8 +3381,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "System 6.0.8 mounted AfterTalkShare via Registered User (Randnum exchange) over ASP/LToUDP"
       },
       "sys755": {
         "status": "pass",
@@ -3441,7 +3441,7 @@
         "notes": "Mac OS 9.2.2 AppleShare 3.9.2 authenticated via DHCAST128 ('Encrypted Password Transport') and mounted AftShareRW over EtherTalk/ASP."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft-vm-lab exec <vm> mountVolume",
         "stdout": "",
@@ -3451,8 +3451,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Tiger mount_afp mounted AfterTalk over EtherTalk/ASP (AFP2.2 + DHX2) and Guest (No User Authent)"
       },
       "a2gs": {
         "status": "untested",
@@ -3539,7 +3539,7 @@
         "notes": "Mac OS 9.2.2 Chooser Server IP Address (10.0.2.2:15550) authenticated via DHCAST128 and mounted AftShareTCP over TCP/DSI."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft afp serve --transport ethertalk --interface vmenet0 --tcp --name AfterTalk --volume /tmp/share:Share",
         "stdout": "",
@@ -3549,8 +3549,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Tiger mount_afp mounted AfterTalk over DSI TCP 10548 (AFP3.2 + DHX2 and Guest)"
       },
       "a2gs": {
         "status": "na"
@@ -3589,7 +3589,7 @@
         "notes": "Linux swift test + live aft afp serve 128 KB upload/download round-trip SHA-256 verified."
       },
       "sys608": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft-vm-lab run --suite afp-server --test AFPS-004",
         "stdout": "",
@@ -3599,8 +3599,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "System 6.0.8 Finder dual-fork copy TO & FROM AfterTalkShare: 354,570 B Classic 68k Disinfectant app ('APPL'/'D2CT' FinderInfo + ._Disinfectant 354,570 B) uploaded and downloaded cleanly to final byte (CloseFork ref=2 error=0)"
       },
       "sys755": {
         "status": "pass",
@@ -3659,7 +3659,7 @@
         "notes": "Mac OS 9.2.2 Finder displayed authentic SimpleText dual-fork icon and opened ReadMe.txt from AftShareRW."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft-vm-lab run --suite afp-server --test AFPS-004",
         "stdout": "",
@@ -3669,8 +3669,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Tiger dual-fork read/write round-trip on AfterTalk AFP 3.2 (TigerDual.txt 31 B data + 440 B resource fork, exact MD5 match both ways after kFPUTF8NameBit 6-byte slot fix)"
       },
       "a2gs": {
         "status": "untested",
@@ -3720,7 +3720,7 @@
         "notes": "Linux swift test + live aft afp serve mkdir/put/get/ls/stat verified."
       },
       "sys608": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft-vm-lab run --suite afp-server --test AFPS-005",
         "stdout": "",
@@ -3730,8 +3730,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "System 6.0.8 Finder mutations on AfterTalkShare: New Folder (subdir), Rename (Welcome.txt -> testdir), Move into subdir, Trash delete verified on host"
       },
       "sys755": {
         "status": "pass",
@@ -3790,7 +3790,7 @@
         "notes": "Finder New Folder ('Mac9Folder'), Rename, Duplicate ('Mac9Folder copy'), and Move-to-Trash ('Network Trash Folder/Trash Can #2' via FPByteRangeLock) verified live."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft-vm-lab run --suite afp-server --test AFPS-005",
         "stdout": "",
@@ -3800,8 +3800,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Tiger Finder window open + POSIX cp/mv/cat/rm/rmdir/mkdir mutations on fixed AfterTalk AFP 3.2 volume"
       },
       "a2gs": {
         "status": "untested",
@@ -3921,7 +3921,7 @@
         "notes": "Verified live read-only volume enforcement (-5031 / Finder padlock) on Mac OS 9.2.2."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "swift test --filter 'ServerHardeningTests|SessionHandlerAccessTests'",
         "stdout": "",
@@ -3931,8 +3931,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Tiger mounted --read-only AfterTalk volume (TCP 10549); read succeeded ('ReadOnlyContent') and touch blocked ('Read-only file system')"
       },
       "a2gs": {
         "status": "untested",
@@ -4487,7 +4487,7 @@
         "status": "na"
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "swift test --filter AFP3ServerTests",
         "stdout": "",
@@ -4497,8 +4497,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Tiger mount_afp + Aqua Finder over AFP3.2 + 3-stage DHX2 (FPLoginExt), UTF-8 >31-char filename (Cafe/Japanese), >2 GB 64-bit FPWriteExt/FPReadExt (2147487768 B 'AFTERTALK_64BIT_AFP32_OK'), FPEnumerateExt2, UnixPrivs, FPGetSessionToken (fixed 6-byte kFPUTF8NameBit slot)"
       },
       "a2gs": {
         "status": "na"
@@ -5128,7 +5128,7 @@
         "notes": "Fixed LaserWriter 8.7 multi-query RBIUAMListQuery single-connection PAP hang (PAPServer.swift); Auto Setup built Color LaserWriter Desktop Printer and printed ReadMe.txt (388,906 B PS with %%EOF)."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft print serve --interface vmenet0 --name AfterTalk --type laserwriter --output-dir /tmp/prints",
         "stdout": "",
@@ -5138,8 +5138,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Tiger atlookup -a '=:LaserWriter@*' found AfterTalk-Tiger:LaserWriter; atprint submitted PostScript job over EtherTalk PAP -> saved 128 B .ps"
       },
       "a2gs": {
         "status": "untested",
@@ -5782,7 +5782,7 @@
         "notes": "Virtual RFC 1179 LPR server (aft print serve --lpr-only --lpr-port 15515) verified live with TestDoc.ps spool output."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft print serve --lpr --output-dir /tmp/prints",
         "stdout": "",
@@ -5792,8 +5792,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Tiger submitted RFC 1179 LPR PostScript job to AfterTalk TCP 1515 -> saved 138 B TigerLPRTest.ps"
       },
       "a2gs": {
         "status": "na"
@@ -5886,7 +5886,7 @@
         "notes": "Imported from swift test log (2 passed, 0 failed, 0 skipped)."
       },
       "sys608": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft router start --port vmenet0:100-105:Engineering,QA",
         "stdout": "",
@@ -5896,8 +5896,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Seed router ltoudp:200:LocalZone advertised net 200 + LocalZone/EtherZone/TigerZone via RTMP & ZIP"
       },
       "sys755": {
         "status": "pass",
@@ -5956,7 +5956,7 @@
         "notes": "Seed router advertised 100-105 (Mac9Zone, LabZone) and 200-205 (ZoneB) via RTMP & ZIP on rootless L2."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft router start --port vmenet0:100-105:Engineering,QA",
         "stdout": "",
@@ -5966,8 +5966,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Seed router vmenet1:100-100:EtherZone,TigerZone -> Tiger seated at 100.74 in EtherZone and enumerated EtherZone/LocalZone/TigerZone via RTMP & ZIP"
       },
       "a2gs": {
         "status": "na"
@@ -6235,7 +6235,7 @@
         "notes": "Imported from swift test log (3 passed, 0 failed, 0 skipped)."
       },
       "sys608": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft router start --port vmenet0:100-105:Engineering --port ltoudp:200-200:LocalTalk",
         "stdout": "",
@@ -6245,8 +6245,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Cross-transport EtherTalk (Tiger 100.74) <-> LToUDP (200.x LocalZone): AfterTalk-608:AFPServer discovered from Tiger across router + cross-router AEP echo passed"
       },
       "sys755": {
         "status": "pass",
@@ -6305,7 +6305,7 @@
         "notes": "Verified live 3-transport cross-bridging between native BPF EtherTalk (Mac OS 9.2.2), LToUDP, and AURP."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft router start --port vmenet0:100-105:Engineering --port ltoudp:200-200:LocalTalk",
         "stdout": "",
@@ -6315,8 +6315,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Cross-transport EtherTalk (Tiger 100.74 EtherZone) <-> LToUDP (200.x LocalZone): Tiger atlookup discovered AfterTalk-608:AFPServer & LocalZone-AFP:AFPServer; LToUDP aft talk ping 100.74 received 3/3 echoes (0% loss)"
       },
       "a2gs": {
         "status": "untested",
@@ -6899,7 +6899,7 @@
         "notes": "Linux TimeServerTests + live TimeLord ATP query over udp:// L2 hub (RTT 9.33ms) passed."
       },
       "sys608": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft time serve --interface vmenet0",
         "stdout": "",
@@ -6909,8 +6909,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "System 6.0.8 Chooser tardis discovered AfterTalkTime:TimeLord@* and synced clock via TL_GETTIME (18:35:35 -> 12:28:47 local) after fixing non-extended LocalTalk NBP LkUp zone filtering"
       },
       "sys755": {
         "status": "pass",
@@ -7045,7 +7045,7 @@
         "notes": "SNTP UDP server returned valid 48-byte NTP mode 4 stratum 1 reply."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft time serve --sntp",
         "stdout": "",
@@ -7055,8 +7055,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Tiger queried AfterTalk SNTP/NTP (UDP 1123) -> 48 B NTP mode=4 stratum=1 reply matching host UTC"
       },
       "a2gs": {
         "status": "na"
@@ -7186,7 +7186,7 @@
         "notes": "Mac OS 9.2.2 Internet Explorer 5 fetched http://example.com/ through AfterTalk Retro HTTP Proxy (10.0.2.2:18080)."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft proxy start --port 8080",
         "stdout": "",
@@ -7196,8 +7196,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Tiger curl -x http://192.168.105.1:11984 verified plain HTTP passthrough byte-for-byte"
       },
       "a2gs": {
         "status": "na"
@@ -7273,7 +7273,7 @@
         "notes": "Mac OS 9.2.2 IE 5 loaded https://news.ycombinator.com/ via AfterTalk TLS 1.3 -> HTTP bridge (10.0.2.2:18080)."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "swift test --filter RetroProxyTests",
         "stdout": "",
@@ -7283,8 +7283,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Tiger curl -x http://192.168.105.1:11985 http://example.com/ bridged upstream TLS 1.3 HTTPS to HTML 4.01"
       },
       "a2gs": {
         "status": "na"
@@ -7360,7 +7360,7 @@
         "notes": "HTML5 semantic tags, CSS stripping, and HTML entities (&copy;, &ldquo;, &mdash;) rendered cleanly in Mac OS 9.2.2 IE 5."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "swift test --filter RetroProxyTests",
         "stdout": "",
@@ -7370,8 +7370,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Tiger curl through --transform retro verified HTML5 DOM simplification to HTML 4.01 Transitional and CSS3/script stripping"
       },
       "a2gs": {
         "status": "na"
@@ -7447,7 +7447,7 @@
         "notes": "Live SVG (y18.svg -> 197 B GIF) and PNG image transcoding rendered crisply in Mac OS 9.2.2 IE 5."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "swift test --filter RetroProxyTests",
         "stdout": "",
@@ -7457,8 +7457,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "Tiger curl through --transform retro verified PNG -> JPEG (JFIF 1.01) image transcoding"
       },
       "a2gs": {
         "status": "na"
@@ -10019,7 +10019,7 @@
         "notes": "Installed ANA 4.0.3 / Remote Desktop agent in disposable Mac OS 9.2.2 overlay; fixed ANADDPTransport non-parking BPF polling & static UDP 3283 bind port (PROC 600 FUN_10004a6c)."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "swift test --filter AppleNetworkAssistant",
         "stdout": "",
@@ -10029,8 +10029,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "aft ana list --transport udp --target 192.168.105.255 discovered AfterTalk-104 (192.168.105.5); aft ana status polled Mac OS X 10.4.6 / ARD 2.2 / MAC 08:00:07:12:34:A4"
       },
       "a2gs": {
         "status": "na"
@@ -10106,7 +10106,7 @@
         "notes": "Verified live ANA/ARD authentication, ping, admin message alert (ana002-message-macos922.png), and screen curtain (ana002-curtain-macos922.png) on Mac OS 9.2.2."
       },
       "macosx104": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "swift test --filter AppleNetworkAssistant",
         "stdout": "",
@@ -10116,8 +10116,8 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-27T18:48:34Z",
+        "notes": "aft ana ping --transport udp --user testuser 192.168.105.5 authenticated via ARD DHEX and received 0x2D->0x2E ping reply (20.33 ms)"
       },
       "a2gs": {
         "status": "na"
@@ -11179,5 +11179,6 @@
         "status": "na"
       }
     }
-  }
+  },
+  "generatedAt": "2026-12-27T18:48:34Z"
 }

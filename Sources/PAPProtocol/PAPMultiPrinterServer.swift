@@ -432,7 +432,11 @@ public actor PAPMultiPrinterServer {
         for config in configurations {
             let name = NBPNameMatcher.fitted(config.printerName)
             let zoneMatches: Bool
-            if isForwarded && (config.zone.isEmpty || config.zone == "*") {
+            if io.isNonExtendedLocalTalk || (isForwarded && (config.zone.isEmpty || config.zone == "*")) {
+                // Inside AppleTalk, 2nd Ed., Ch. 4 p. 4-7 & Ch. 7 p. 7-11:
+                // Non-extended LocalTalk links (LToUDP / TashTalk) have at most one zone, and
+                // router-forwarded FwdReq packets were already zone-filtered, so accept any zone
+                // (including System 6 Chooser 3.6's STR -4096 placeholder on unrouted links).
                 zoneMatches = true
             } else {
                 zoneMatches = AppleTalkNameCodec.matchesNBPZone(

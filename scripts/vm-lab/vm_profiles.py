@@ -984,14 +984,58 @@ def build_qemu_argv(
     return argv
 
 
-def resolve_emulator_binary(profile: VMProfile) -> str:
+def resolve_emulator_binary(profile: VMProfile, vm_dir: Optional[Path] = None) -> str:
     """Resolve the first installed emulator binary for a profile, falling back to its primary binary name."""
     candidates = profile.emulator_candidates or (profile.qemu_binary,)
     for cand in candidates:
         found = shutil.which(cand)
         if found:
             return found
+    if profile.id == "sys608":
+        vdir = vm_dir or default_vm_dir()
+        for app_bin in (
+            vdir / "bin" / "Snow.app" / "Contents" / "MacOS" / "Snow",
+            Path("/Applications/Snow.app/Contents/MacOS/Snow"),
+        ):
+            if app_bin.is_file():
+                return str(app_bin)
     return candidates[0]
+
+
+def infer_snow_model(rom_path: Path) -> str:
+    """Infer Snow v1.6.0 machine model identifier from a classic 68k ROM filename."""
+    lower = rom_path.name.lower()
+    if "se30" in lower or "se_30" in lower or "se-30" in lower:
+        return "Se30"
+    if "plus" in lower:
+        return "Plus"
+    if "classic" in lower:
+        return "Classic"
+    return "SeFdhd"
+
+
+def build_snow_workspace(
+    rom_path: Path,
+    runtime_disk: Path,
+    *,
+    model: Optional[str] = None,
+) -> str:
+    """Generate a throwaway Snow v1.6.0 .snoww JSON workspace with SCSI ID 0 + LocalTalk over UDP."""
+    ws = {
+        "rom_path": str(rom_path),
+        "model": model or infer_snow_model(rom_path),
+        "scsi_targets": [
+            {"Disk": str(runtime_disk)},
+            "None",
+            "None",
+            "None",
+            "None",
+            "None",
+            "None",
+        ],
+        "serial_bridges": [None, "LocalTalk"],
+    }
+    return json.dumps(ws, indent=2) + "\n"
 
 
 def build_disk_clone_argv(
@@ -1053,11 +1097,10 @@ def build_emulator_argv(
         if "vmac" in bin_name:
             # Mini vMac accepts disk image path(s) directly and reads vMac.ROM from cwd/bundle.
             return [binary, str(runtime_disk)]
-        # Snow Macintosh emulator (github.com/twvd/snow) with LToUDP LocalTalk bridge.
-        argv = [binary, "--rom", str(rom_path), "--scsi0", str(runtime_disk), "--ltoudp"]
-        if not headed:
-            argv.append("--headless")
-        return argv
+        # Snow Macintosh emulator v1.6.0+ (github.com/twvd/snow) with LToUDP LocalTalk bridge on SCC port B.
+        if config_path is None:
+            raise ValueError("System 6.0.8 (sys608) Snow launch requires a generated runtime .snoww workspace path.")
+        return [binary, "--serial-bridge-b", "localtalk", str(config_path)]
 
     if profile.id == "a2gs":
         if config_path is None:

@@ -802,8 +802,9 @@ public actor PAPServer {
         guard let (id, req) = NBPParser.parseLookupRequest(payload) else { return }
         let name = NBPNameMatcher.fitted(configuration.printerName)
         let zoneMatches: Bool
-        if isForwarded && (configuration.zone.isEmpty || configuration.zone == "*") {
-            // Inside AppleTalk Ch. 7: the forwarding router already resolved the zone to our network.
+        if (slsIO?.isNonExtendedLocalTalk ?? false) || (isForwarded && (configuration.zone.isEmpty || configuration.zone == "*")) {
+            // Inside AppleTalk, 2nd Ed., Ch. 4 p. 4-7 & Ch. 7 p. 7-11: non-extended LocalTalk
+            // transports and router-forwarded FwdReq packets accept any zone in incoming NBP LkUp.
             zoneMatches = true
         } else {
             zoneMatches = AppleTalkNameCodec.matchesNBPZone(
