@@ -35,13 +35,46 @@ final class MCPAgentInstructionsState {
     /// Resolved full path to `aft`, captured when the window opens (avoids per-frame file probing).
     private(set) var commandPath: String = CLIPathResolver.defaultCommandPath()
 
+    private struct HighlightCacheKey: Hashable {
+        let text: String
+        let language: SnippetLanguage
+        let darkMode: Bool
+    }
+
     private var copiedResetTask: Task<Void, Never>?
+    private var highlightCache: [HighlightCacheKey: [CodeEditorSpan]] = [:]
 
     /// Agent currently shown.
     var selectedAgent: MCPAgentKind {
         let all = MCPAgentKind.allCases
         let idx = Int(selectedTab)
         return (idx >= 0 && idx < all.count) ? all[idx] : .claudeCode
+    }
+
+    /// Cached syntax-highlighted spans for `snippet`, keyed by text, language, and theme
+    /// so idle frames do zero re-tokenization.
+    func highlightedSpans(for snippet: MCPAgentSnippet, darkMode: Bool) -> [CodeEditorSpan] {
+        let language = Self.snippetLanguage(for: snippet.format)
+        let key = HighlightCacheKey(text: snippet.text, language: language, darkMode: darkMode)
+        if let cached = highlightCache[key] {
+            return cached
+        }
+        // Keep the cache bounded if the user toggles settings/themes repeatedly
+        if highlightCache.count >= 64 {
+            highlightCache.removeAll(keepingCapacity: true)
+        }
+        let spans = SnippetSyntaxHighlighter.highlight(snippet.text, language: language, darkMode: darkMode)
+        highlightCache[key] = spans
+        return spans
+    }
+
+    private static func snippetLanguage(for format: MCPAgentSnippetFormat) -> SnippetLanguage {
+        switch format {
+        case .json: return .json
+        case .toml: return .toml
+        case .shell: return .shell
+        case .url: return .url
+        }
     }
 
     /// Prepare the window for display from the given origin.

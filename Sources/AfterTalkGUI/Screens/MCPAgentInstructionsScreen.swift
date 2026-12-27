@@ -154,15 +154,14 @@ struct MCPAgentInstructionsScreen: Screen {
             state.copy(snippet)
         }
 
-        let textColor = UI.colorU32(ImGuiCol(ImGuiCol_Text.rawValue))
+        let isDark = UI.isDarkMode
         MonospaceScope { [self] in
             HighlightedTextView(
                 "##agent_snippet_\(snippet.id)",
                 text: snippet.text,
                 size: ImVec2(innerWidth, wellHeight(for: snippet, innerWidth: innerWidth))
-            ) { text in
-                guard !text.isEmpty else { return [] }
-                return [CodeEditorSpan(utf8Range: 0..<text.utf8.count, color: textColor)]
+            ) { _ in
+                state.highlightedSpans(for: snippet, darkMode: isDark)
             }
             .contextMenu { [self] in
                 MenuItem(snippet.copyLabel) { [self] in
