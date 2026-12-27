@@ -13,6 +13,7 @@ import Foundation
 import AFPSession
 import AppleTalkCore
 import AFPProtocol
+import AppleScriptEngine
 import PPCToolbox
 import Shared
 
@@ -164,7 +165,7 @@ struct PPCCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "ppc",
         abstract: "Program Linking / PPC Toolbox client (Remote Apple Events over ADSP & eppc://)",
-        subcommands: [Hosts.self, List.self, Send.self, Dictionary.self, Action.self]
+        subcommands: [Hosts.self, List.self, Send.self, Dictionary.self, Action.self, Eval.self, Run.self]
     )
 
     @OptionGroup var root: AFTCommand
@@ -439,6 +440,155 @@ struct PPCCommand: AsyncParsableCommand {
                 printReply(reply)
             }
         }
+    }
+
+    // MARK: - aft ppc eval "<script>"
+
+    struct Eval: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "eval",
+            abstract: "Evaluate an AppleScript snippet locally or against remote Classic Macs via Program Linking"
+        )
+
+        @OptionGroup var parent: PPCCommand
+        @OptionGroup var tx: PPCTransportOptions
+        @OptionGroup var authOptions: PPCAuthOptions
+
+        @Argument(help: "AppleScript source code to evaluate")
+        var script: String
+
+        @Option(name: .long, help: "Default target host (NBP name, net.node.socket, or eppc://host[:port]) when script omits 'of machine'")
+        var host: String?
+
+        @Flag(name: .long, help: "Check AppleScript syntax only without executing")
+        var checkOnly: Bool = false
+
+        @Flag(name: .long, help: "Print the full Apple Event & log execution trace")
+        var eventLog: Bool = false
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            try await executeAppleScriptCLI(
+                source: script,
+                defaultHost: host,
+                checkOnly: checkOnly,
+                showEventLog: eventLog,
+                tx: tx,
+                mode: parent.root.globalOptions.mode,
+                authOptions: authOptions
+            )
+        }
+    }
+
+    // MARK: - aft ppc run <file.applescript>
+
+    struct Run: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "run",
+            abstract: "Run an AppleScript file (.applescript) against remote Classic Macs via Program Linking"
+        )
+
+        @OptionGroup var parent: PPCCommand
+        @OptionGroup var tx: PPCTransportOptions
+        @OptionGroup var authOptions: PPCAuthOptions
+
+        @Argument(help: "Path to an .applescript file (or '-' to read from stdin)")
+        var filePath: String
+
+        @Option(name: .long, help: "Default target host (NBP name, net.node.socket, or eppc://host[:port]) when script omits 'of machine'")
+        var host: String?
+
+        @Flag(name: .long, help: "Check AppleScript syntax only without executing")
+        var checkOnly: Bool = false
+
+        @Flag(name: .long, help: "Print the full Apple Event & log execution trace")
+        var eventLog: Bool = false
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let source: String
+            if filePath == "-" {
+                let data: Data = await withCheckedContinuation { cont in
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        cont.resume(returning: FileHandle.standardInput.readDataToEndOfFile())
+                    }
+                }
+                source = String(decoding: data, as: UTF8.self)
+            } else {
+                source = try String(contentsOfFile: filePath, encoding: .utf8)
+            }
+            try await executeAppleScriptCLI(
+                source: source,
+                defaultHost: host,
+                checkOnly: checkOnly,
+                showEventLog: eventLog,
+                tx: tx,
+                mode: parent.root.globalOptions.mode,
+                authOptions: authOptions
+            )
+        }
+    }
+}
+
+private func executeAppleScriptCLI(
+    source: String,
+    defaultHost: String?,
+    checkOnly: Bool,
+    showEventLog: Bool,
+    tx: PPCTransportOptions,
+    mode: RuntimeMode,
+    authOptions: PPCAuthOptions
+) async throws {
+    if checkOnly {
+        switch AppleScriptParser.checkSyntax(source) {
+        case .success(let program):
+            print("Syntax OK (\(program.statements.count) statement(s)).")
+            return
+        case .failure(let err):
+            throw err
+        }
+    }
+
+    let fallbackUser: String?
+    let fallbackPassword: String?
+    if let defaultHost, defaultHost.lowercased().hasPrefix("eppc://"),
+       let parsed = try? EPPCURL.parse(defaultHost) {
+        fallbackUser = parsed.username
+        fallbackPassword = parsed.password
+    } else {
+        fallbackUser = nil
+        fallbackPassword = nil
+    }
+    let auth = try await authOptions.resolveAuth(fallbackUser: fallbackUser, fallbackPassword: fallbackPassword)
+    let txCopy = tx
+    let modeCopy = mode
+
+    let transport = PPCAppleScriptTransport(
+        defaultTarget: PPCAppleScriptDefaultTarget(
+            host: defaultHost,
+            zone: tx.zone,
+            auth: auth
+        ),
+        openAppleTalkIO: { replySocket in
+            let opened = try await txCopy.openDatagramIO(mode: modeCopy, replySocket: replySocket)
+            return (io: opened.io, localAddress: opened.localAddress)
+        }
+    )
+
+    let execResult = try await AppleScriptInterpreter.run(source, transport: transport)
+    if showEventLog {
+        for entry in execResult.eventLog {
+            let targetPart = entry.target.map { " [\($0)]" } ?? ""
+            let detailPart = entry.detail.isEmpty ? "" : " — \(entry.detail)"
+            print("[\(entry.timestamp)]\(targetPart) \(entry.summary)\(detailPart)")
+        }
+    } else {
+        for logLine in execResult.logs {
+            print("(* \(logLine) *)")
+        }
+    }
+    if !execResult.formattedResult.isEmpty {
+        print(execResult.formattedResult)
     }
 }
 

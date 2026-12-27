@@ -353,6 +353,15 @@ public protocol AfterTalkMCPBackend: Sendable {
         transport: TransportSpec?,
         credentials: CredentialRef?
     ) async throws -> Value
+    func applescriptRun(
+        script: String,
+        defaultTarget: String?,
+        zone: String?,
+        checkOnly: Bool,
+        timeoutSeconds: Double,
+        transport: TransportSpec?,
+        credentials: CredentialRef?
+    ) async throws -> Value
 
     func anaDiscover(
         transport: TransportSpec?,

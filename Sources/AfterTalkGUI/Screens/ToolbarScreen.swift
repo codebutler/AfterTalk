@@ -355,6 +355,9 @@ struct MainToolbarStrip: Screen {
         MenuItem("Program Linking...") {
             appState.openProgramLinkingWindow()
         }
+        MenuItem("Script Editor...") {
+            appState.openScriptEditorWindow()
+        }
         if labels.supportsHelperDaemon {
             MenuItem("Helper Monitor...") {
                 appState.openHelperMonitorWindow()

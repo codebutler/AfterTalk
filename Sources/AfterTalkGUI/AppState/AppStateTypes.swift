@@ -226,6 +226,7 @@ enum FocusedWindowKind {
     case appleTalkTools
     case routerActivity
     case programLinking
+    case scriptEditor
     case helperMonitor
     case p2pActivity
     case retroProxyLog
@@ -252,6 +253,7 @@ enum AfterTalkWindowID {
     static let appleTalkTools = "###appletalk_tools"
     static let routerActivity = "###router_activity"
     static let programLinking = "###program_linking"
+    static let scriptEditor = "###script_editor"
     static let helperMonitor = "###helper_monitor"
     static let p2pActivity = "###p2p_activity"
     static let retroProxyLog = "###retro_proxy_log"

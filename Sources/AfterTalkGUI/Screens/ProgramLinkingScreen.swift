@@ -314,6 +314,10 @@ struct ProgramLinkingScreen: Screen {
                     ppc.fetchDictionary { appState.shouldUseHelper(forInterface: $0) }
                 }
             }
+            SameLine(spacing: 8)
+            Button("Script Editor...") { [self] in
+                appState.openScriptEditorFromProgramLinking()
+            }
 
             Spacing()
             Separator()

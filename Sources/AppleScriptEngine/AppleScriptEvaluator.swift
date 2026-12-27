@@ -1,0 +1,1509 @@
+// AppleScriptEvaluator.swift
+// AppleScriptEngine
+//
+// Async, cooperative-thread-safe, WASI-compatible AppleScript interpreter executing
+// parsed AST programs locally and dispatching target commands, properties, object
+// specifiers (`'obj '`), and `whose` predicates (`'test'`) to remote Classic Macs via
+// Program Linking (`AppleScriptSessionTransport`).
+//
+// Authoritative references:
+// - *AppleScript Language Guide: English Dialect* (Apple Computer, 1993/1999),
+//   Ch. 4–8 (Expressions, Object Specifiers, Control Flow, Handlers).
+// - *Inside Macintosh: Interapplication Communication* (1993), Ch. 4–6 & Ch. 8.
+
+#if os(WASI)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+import PPCToolbox
+
+/// High-level pure-Swift AppleScript interpreter.
+///
+/// Execute scripts via ``run(_:transport:defaultTarget:)`` or evaluate a pre-parsed
+/// ``AppleScriptProgram``. Supports full cooperative cancellation (`Task.checkCancellation()`)
+/// so GUI **Stop** or CLI timeouts interrupt long loops and `delay` statements immediately.
+public struct AppleScriptInterpreter: Sendable {
+    /// Maximum recursion depth for user-defined handlers to prevent stack overflow.
+    public static let maxCallDepth = 128
+
+    /// Parse and execute an AppleScript `source` string, automatically closing all
+    /// transport sessions upon completion or error.
+    public static func run(
+        _ source: String,
+        transport: (any AppleScriptSessionTransport)? = nil,
+        defaultTarget: AppleScriptTargetSpec? = nil
+    ) async throws -> AppleScriptExecutionResult {
+        let program = try AppleScriptParser.parse(source)
+        return try await evaluate(program, transport: transport, defaultTarget: defaultTarget)
+    }
+
+    /// Execute a pre-parsed ``AppleScriptProgram``.
+    public static func evaluate(
+        _ program: AppleScriptProgram,
+        transport: (any AppleScriptSessionTransport)? = nil,
+        defaultTarget: AppleScriptTargetSpec? = nil
+    ) async throws -> AppleScriptExecutionResult {
+        let runner = ExecutionContext(transport: transport, defaultTarget: defaultTarget)
+        defer {
+            if let transport {
+                Task { await transport.closeAll() }
+            }
+        }
+        return try await runner.execute(program)
+    }
+}
+
+// MARK: - Execution Runtime
+
+private final class ExecutionContext {
+    private enum ControlFlow: Error {
+        case returnValue(AppleScriptValue)
+        case exitRepeat
+    }
+
+    private struct ActiveTarget {
+        let spec: AppleScriptTargetSpec
+        let resolver: AppleScriptTermResolver
+        /// Optional nested object specifier container when inside `tell folder "X" of startup disk`.
+        let container: PPCToolbox.AEDesc
+    }
+
+    private let transport: (any AppleScriptSessionTransport)?
+    private let defaultTarget: AppleScriptTargetSpec?
+
+    private var globalVars: [String: AppleScriptValue] = [:]
+    private var localScopes: [[String: AppleScriptValue]] = []
+    private var handlers: [String: (params: [String], body: [AppleScriptStatement])] = [:]
+    private var targetStack: [ActiveTarget] = []
+    private var lastResult: AppleScriptValue = .null
+    private var logs: [String] = []
+    private var eventLog: [AppleScriptEventLogEntry] = []
+    private var callDepth: Int = 0
+    private var eventCounter: Int = 0
+
+    init(transport: (any AppleScriptSessionTransport)?, defaultTarget: AppleScriptTargetSpec?) {
+        self.transport = transport
+        self.defaultTarget = defaultTarget
+    }
+
+    func execute(_ program: AppleScriptProgram) async throws -> AppleScriptExecutionResult {
+        // First pass: hoist top-level `on handler(...)` declarations so handlers can be called before definition.
+        for stmt in program.statements {
+            if case .handlerDecl(let name, let params, let body, _) = stmt {
+                handlers[name.lowercased()] = (params: params, body: body)
+            }
+        }
+
+        // If a default target was supplied, seed a base resolver (without eagerly opening network I/O).
+        do {
+            for stmt in program.statements {
+                if case .handlerDecl = stmt { continue }
+                try await executeStatement(stmt)
+            }
+        } catch ControlFlow.returnValue(let val) {
+            lastResult = val
+        } catch ControlFlow.exitRepeat {
+            throw AppleScriptError.runtimeError(message: "'exit repeat' used outside of a repeat loop.")
+        } catch is CancellationError {
+            recordEvent(kind: .error, target: currentTargetLabel, summary: "Cancelled", detail: "Execution stopped by user.")
+            throw AppleScriptError.cancelled
+        } catch let err as AppleScriptError {
+            recordEvent(kind: .error, target: currentTargetLabel, summary: "Error (\(err.errorNumber))", detail: err.localizedDescription)
+            throw err
+        }
+
+        return AppleScriptExecutionResult(value: lastResult, logs: logs, eventLog: eventLog)
+    }
+
+    // MARK: - Statement Execution
+
+    private func executeStatements(_ statements: [AppleScriptStatement]) async throws {
+        for stmt in statements {
+            try checkNotCancelled()
+            try await executeStatement(stmt)
+        }
+    }
+
+    private func executeStatement(_ stmt: AppleScriptStatement) async throws {
+        try checkNotCancelled()
+
+        switch stmt {
+        case .tell(let targetExpr, let body, _):
+            try await executeTell(targetExpr, body: body)
+
+        case .set(let lvalue, let valueExpr, let loc):
+            let val = try await evalExpression(valueExpr)
+            try await assign(value: val, to: lvalue, at: loc)
+            lastResult = val
+
+        case .copy(let valueExpr, let lvalue, let loc):
+            // AppleScript `copy` produces an independent value copy (Swift enums are value types).
+            let val = try await evalExpression(valueExpr)
+            try await assign(value: val, to: lvalue, at: loc)
+            lastResult = val
+
+        case .ifStatement(let branches, let elseBody, let loc):
+            var matched = false
+            for branch in branches {
+                let condVal = try await evalExpression(branch.condition)
+                if try condVal.requireBoolean(at: loc) {
+                    try await executeStatements(branch.body)
+                    matched = true
+                    break
+                }
+            }
+            if !matched, let elseBody {
+                try await executeStatements(elseBody)
+            }
+
+        case .repeatLoop(let kind, let body, let loc):
+            try await executeRepeat(kind: kind, body: body, at: loc)
+
+        case .exitRepeat:
+            throw ControlFlow.exitRepeat
+
+        case .tryStatement(let body, let msgVar, let numVar, let handlerBody, _):
+            do {
+                try await executeStatements(body)
+            } catch let flow as ControlFlow {
+                throw flow
+            } catch is CancellationError {
+                throw AppleScriptError.cancelled
+            } catch {
+                if let handlerBody {
+                    let asErr = (error as? AppleScriptError) ?? .runtimeError(message: error.localizedDescription)
+                    if let msgVar {
+                        setVariable(msgVar, value: .string(asErr.localizedDescription))
+                    }
+                    if let numVar {
+                        setVariable(numVar, value: .integer(Int64(asErr.errorNumber)))
+                    }
+                    try await executeStatements(handlerBody)
+                }
+            }
+
+        case .handlerDecl(let name, let params, let body, _):
+            handlers[name.lowercased()] = (params: params, body: body)
+
+        case .returnStatement(let expr, _):
+            let val: AppleScriptValue
+            if let expr {
+                val = try await evalExpression(expr)
+            } else {
+                val = .null
+            }
+            throw ControlFlow.returnValue(val)
+
+        case .delay(let secsExpr, let loc):
+            let val = try await evalExpression(secsExpr)
+            guard let seconds = val.asDouble, seconds >= 0 else {
+                throw AppleScriptError.runtimeError(
+                    message: "delay expects a non-negative number of seconds.",
+                    number: -1700,
+                    location: loc
+                )
+            }
+            if seconds > 0 {
+                let nanos = UInt64(min(seconds * 1_000_000_000.0, Double(UInt64.max / 2)))
+                try await Task.sleep(nanoseconds: nanos)
+            }
+
+        case .log(let expr, _):
+            let val = try await evalExpression(expr)
+            let formatted = val.stringValue
+            logs.append(formatted)
+            recordEvent(kind: .log, target: currentTargetLabel, summary: "(* \(formatted) *)", detail: val.appleScriptDescription)
+
+        case .errorStatement(let msgExpr, let numExpr, _):
+            let msg: String
+            if let msgExpr {
+                msg = (try await evalExpression(msgExpr)).stringValue
+            } else {
+                msg = "User error."
+            }
+            let num: Int32
+            if let numExpr, let n = (try await evalExpression(numExpr)).asInteger {
+                num = Int32(clamping: n)
+            } else {
+                num = -2700
+            }
+            throw AppleScriptError.scriptError(message: msg, number: num)
+
+        case .expression(let expr, _):
+            let val = try await evalExpression(expr)
+            if val != .null {
+                lastResult = val
+            }
+        }
+    }
+
+    // MARK: - `tell` Execution & Live `'aete'` Dictionary Loading
+
+    private func executeTell(_ targetExpr: TellTargetExpr, body: [AppleScriptStatement]) async throws {
+        switch targetExpr {
+        case .application(let nameExpr, let machineExpr, let zoneExpr):
+            let appName = (try await evalExpression(nameExpr)).stringValue
+            let machineName: String? = if let machineExpr {
+                (try await evalExpression(machineExpr)).stringValue
+            } else {
+                defaultTarget?.machine
+            }
+            let zoneName: String = if let zoneExpr {
+                (try await evalExpression(zoneExpr)).stringValue
+            } else {
+                defaultTarget?.zone ?? "*"
+            }
+
+            let spec = AppleScriptTargetSpec(
+                application: appName,
+                machine: machineName,
+                zone: zoneName,
+                auth: defaultTarget?.auth
+            )
+            recordEvent(
+                kind: .tell,
+                target: spec.displayLabel,
+                summary: "tell application \"\(appName)\"" + (machineName.map { " of machine \"\($0)\"" } ?? ""),
+                detail: ""
+            )
+
+            // Fetch live 'aete' scripting dictionary for this target if transport is attached.
+            var dictionaries: [AETEDictionary] = []
+            if let transport {
+                dictionaries = try await transport.fetchDictionaries(for: spec)
+                if !dictionaries.isEmpty {
+                    let suites = dictionaries.reduce(0) { $0 + $1.suites.count }
+                    let events = dictionaries.reduce(0) { $0 + $1.totalEventCount }
+                    recordEvent(
+                        kind: .dictionaryLoaded,
+                        target: spec.displayLabel,
+                        summary: "Loaded live 'aete' dictionary (\(suites) suites, \(events) events)",
+                        detail: dictionaries.flatMap(\.suites).map(\.name).joined(separator: ", ")
+                    )
+                }
+            }
+
+            let resolver = AppleScriptTermResolver(dictionaries: dictionaries)
+            targetStack.append(ActiveTarget(spec: spec, resolver: resolver, container: .null))
+            defer { _ = targetStack.popLast() }
+            try await executeStatements(body)
+
+        case .object(let objExpr):
+            guard let parent = targetStack.last else {
+                throw AppleScriptError.runtimeError(
+                    message: "Cannot 'tell' an object outside of a `tell application` block."
+                )
+            }
+            let containerDesc: PPCToolbox.AEDesc
+            if case .objectRef(let refNode, let loc) = objExpr {
+                let spec = try await buildObjectSpecifier(refNode, resolver: parent.resolver, baseContainer: parent.container, at: loc)
+                containerDesc = .objectSpecifier(spec)
+            } else {
+                let evaluated = try await evalExpression(objExpr)
+                containerDesc = evaluated.toAEDesc(termResolver: parent.resolver)
+            }
+            targetStack.append(ActiveTarget(spec: parent.spec, resolver: parent.resolver, container: containerDesc))
+            defer { _ = targetStack.popLast() }
+            try await executeStatements(body)
+        }
+    }
+
+    // MARK: - `repeat` Loops
+
+    private func executeRepeat(
+        kind: RepeatKind,
+        body: [AppleScriptStatement],
+        at loc: AppleScriptSourceLocation
+    ) async throws {
+        do {
+            switch kind {
+            case .forever:
+                while true {
+                    try checkNotCancelled()
+                    try await executeStatements(body)
+                }
+
+            case .times(let countExpr):
+                let countVal = try await evalExpression(countExpr)
+                guard let count = countVal.asInteger else {
+                    throw AppleScriptError.runtimeError(
+                        message: "repeat <count> times requires an integer count.",
+                        number: -1700,
+                        location: loc
+                    )
+                }
+                if count > 0 {
+                    for _ in 0..<count {
+                        try checkNotCancelled()
+                        try await executeStatements(body)
+                    }
+                }
+
+            case .whileCondition(let condExpr):
+                while true {
+                    try checkNotCancelled()
+                    let cond = try await evalExpression(condExpr)
+                    guard try cond.requireBoolean(at: loc) else { break }
+                    try await executeStatements(body)
+                }
+
+            case .untilCondition(let condExpr):
+                while true {
+                    try checkNotCancelled()
+                    let cond = try await evalExpression(condExpr)
+                    if try cond.requireBoolean(at: loc) { break }
+                    try await executeStatements(body)
+                }
+
+            case .withRange(let variable, let fromExpr, let toExpr, let byExpr):
+                let fromVal = try await evalExpression(fromExpr)
+                let toVal = try await evalExpression(toExpr)
+                guard let start = fromVal.asInteger, let stop = toVal.asInteger else {
+                    throw AppleScriptError.runtimeError(
+                        message: "repeat with ... from ... to requires integer bounds.",
+                        number: -1700,
+                        location: loc
+                    )
+                }
+                let step: Int64
+                if let byExpr {
+                    guard let s = (try await evalExpression(byExpr)).asInteger, s != 0 else {
+                        throw AppleScriptError.runtimeError(
+                            message: "repeat 'by' step must be a non-zero integer.",
+                            number: -1700,
+                            location: loc
+                        )
+                    }
+                    step = s
+                } else {
+                    step = 1
+                }
+                var i = start
+                while (step > 0 && i <= stop) || (step < 0 && i >= stop) {
+                    try checkNotCancelled()
+                    setVariable(variable, value: .integer(i))
+                    try await executeStatements(body)
+                    i += step
+                }
+
+            case .withIn(let variable, let listExpr):
+                let seqVal = try await evalExpression(listExpr)
+                let items: [AppleScriptValue]
+                switch seqVal {
+                case .list(let arr): items = arr
+                default: items = [seqVal]
+                }
+                for item in items {
+                    try checkNotCancelled()
+                    setVariable(variable, value: item)
+                    try await executeStatements(body)
+                }
+            }
+        } catch ControlFlow.exitRepeat {
+            // Normal loop exit
+        }
+    }
+
+    // MARK: - Assignment (`set` / `copy`)
+
+    private func assign(
+        value: AppleScriptValue,
+        to lvalue: AppleScriptLValue,
+        at loc: AppleScriptSourceLocation
+    ) async throws {
+        switch lvalue {
+        case .variable(let name):
+            setVariable(name, value: value)
+
+        case .listElement(let listVar, let indexExpr):
+            guard var current = lookupVariable(listVar), case .list(var arr) = current else {
+                throw AppleScriptError.runtimeError(
+                    message: "Variable '\(listVar)' is not a list.",
+                    number: -1700,
+                    location: loc
+                )
+            }
+            guard let rawIdx = (try await evalExpression(indexExpr)).asInteger else {
+                throw AppleScriptError.runtimeError(
+                    message: "List index must be an integer.",
+                    number: -1700,
+                    location: loc
+                )
+            }
+            let zeroIdx = try resolveAppleScriptIndex(rawIdx, count: arr.count, at: loc)
+            arr[zeroIdx] = value
+            current = .list(arr)
+            setVariable(listVar, value: current)
+
+        case .objectReference(let refNode):
+            // Local record mutation: `set foo of myRec to 123`
+            if case .property(let propName, .containerExpr(.identifier(let varName, _))) = refNode,
+               let existing = lookupVariable(varName),
+               case .record(var fields) = existing {
+                if let idx = fields.firstIndex(where: { $0.key.lowercased() == propName.lowercased() }) {
+                    fields[idx] = (key: fields[idx].key, value: value)
+                } else {
+                    fields.append((key: propName, value: value))
+                }
+                setVariable(varName, value: .record(fields))
+                return
+            }
+
+            // Remote Apple Event `core`/`setd` (`Set Data`)
+            guard let target = targetStack.last else {
+                throw AppleScriptError.runtimeError(
+                    message: "Cannot set object property outside of a `tell` block.",
+                    number: -1708,
+                    location: loc
+                )
+            }
+            let objSpec = try await buildObjectSpecifier(refNode, resolver: target.resolver, baseContainer: target.container, at: loc)
+            let setEvent = PPCToolbox.AppleEvent(
+                eventClass: AEConstants.classCore,
+                eventID: AEConstants.eventSetData,
+                parameters: [
+                    AERecordField(keyword: AEConstants.keyDirectObject, value: .objectSpecifier(objSpec)),
+                    AERecordField(keyword: AEConstants.keyAEData, value: value.toAEDesc(termResolver: target.resolver)),
+                ]
+            )
+            _ = try await dispatchAppleEvent(setEvent, to: target, expectReply: true)
+        }
+    }
+
+    // MARK: - Expression Evaluation
+
+    private func evalExpression(_ expr: AppleScriptExpr, resolveRemoteObjects: Bool = true) async throws -> AppleScriptValue {
+        try checkNotCancelled()
+
+        switch expr {
+        case .integer(let i): return .integer(i)
+        case .real(let d): return .real(d)
+        case .string(let s): return .string(s)
+        case .boolean(let b): return .boolean(b)
+        case .null: return .null
+        case .missingValue: return .missingValue
+
+        case .list(let items):
+            var out: [AppleScriptValue] = []
+            out.reserveCapacity(items.count)
+            for item in items {
+                out.append(try await evalExpression(item))
+            }
+            return .list(out)
+
+        case .record(let pairs):
+            var out: [(key: String, value: AppleScriptValue)] = []
+            out.reserveCapacity(pairs.count)
+            for pair in pairs {
+                out.append((key: pair.key, value: try await evalExpression(pair.value)))
+            }
+            return .record(out)
+
+        case .rawChevron(let inner, _):
+            return parseRawChevronValue(inner)
+
+        case .identifier(let name, let loc):
+            return try await evalIdentifier(name, resolveRemoteObjects: resolveRemoteObjects, at: loc)
+
+        case .unary(let op, let operand, let loc):
+            let v = try await evalExpression(operand)
+            switch op {
+            case .negate:
+                switch v {
+                case .integer(let i): return .integer(-i)
+                case .real(let d): return .real(-d)
+                default:
+                    throw AppleScriptError.runtimeError(
+                        message: "Can't negate \(v.appleScriptDescription).",
+                        number: -1700,
+                        location: loc
+                    )
+                }
+            case .logicalNot:
+                return .boolean(!(try v.requireBoolean(at: loc)))
+            }
+
+        case .binary(let op, let leftExpr, let rightExpr, let loc):
+            return try await evalBinary(op: op, leftExpr: leftExpr, rightExpr: rightExpr, at: loc)
+
+        case .coerce(let inner, let typeName, let loc):
+            let v = try await evalExpression(inner)
+            return try v.coerced(to: typeName, at: loc)
+
+        case .handlerCall(let name, let argExprs, let loc):
+            return try await evalHandlerCall(name: name, argExprs: argExprs, at: loc)
+
+        case .objectRef(let refNode, let loc):
+            return try await evalObjectRef(refNode, resolveRemoteObjects: resolveRemoteObjects, at: loc)
+
+        case .getExpr(let inner, let loc):
+            let val = try await evalExpression(inner, resolveRemoteObjects: false)
+            if case .objectSpecifier(let spec) = val, let target = targetStack.last {
+                return try await sendGetData(spec, to: target)
+            }
+            if case .objectRef = inner {
+                return try await evalExpression(inner, resolveRemoteObjects: true)
+            }
+            _ = loc
+            return val
+
+        case .countExpr(let elementClass, let targetExpr, let loc):
+            return try await evalCount(elementClass: elementClass, targetExpr: targetExpr, at: loc)
+
+        case .existsExpr(let targetExpr, let loc):
+            return try await evalExists(targetExpr: targetExpr, at: loc)
+
+        case .command(let verb, let directExpr, let params, let loc):
+            return try await evalCommand(verb: verb, directExpr: directExpr, parameters: params, at: loc)
+        }
+    }
+
+    private func evalIdentifier(
+        _ name: String,
+        resolveRemoteObjects: Bool,
+        at loc: AppleScriptSourceLocation
+    ) async throws -> AppleScriptValue {
+        let lower = name.lowercased()
+
+        // 1. Built-in AppleScript constants
+        switch lower {
+        case "return": return .string("\r")
+        case "linefeed": return .string("\n")
+        case "tab": return .string("\t")
+        case "space": return .string(" ")
+        case "quote": return .string("\"")
+        case "result": return lastResult
+        case "it":
+            if let target = targetStack.last {
+                if case .objectSpecifier(let spec) = target.container {
+                    return .objectSpecifier(spec)
+                }
+            }
+            return .null
+        default:
+            break
+        }
+
+        // 2. Local / global variables
+        if let val = lookupVariable(name) {
+            return val
+        }
+
+        // 3. Inside an active `tell` block: check live `'aete'` properties, enumerators, and parameterless verbs
+        if let target = targetStack.last {
+            if let propCode = target.resolver.resolvePropertyCode(named: lower) {
+                let spec = AEObjectSpecifier.property(propCode, of: target.container)
+                return resolveRemoteObjects ? (try await sendGetData(spec, to: target)) : .objectSpecifier(spec)
+            }
+            if let enumCode = target.resolver.resolveEnumeratorCode(named: lower) {
+                return .enumerated(enumCode)
+            }
+            if let classCode = target.resolver.resolveClassCode(named: lower) {
+                return .typeCode(classCode)
+            }
+            if let resolvedVerb = target.resolver.resolveVerb(named: lower) {
+                let ev = PPCToolbox.AppleEvent(eventClass: resolvedVerb.eventClass, eventID: resolvedVerb.eventID)
+                return try await dispatchAppleEvent(ev, to: target, expectReply: true)
+            }
+        }
+
+        throw AppleScriptError.runtimeError(
+            message: "The variable \(name) is not defined.",
+            number: -2753,
+            location: loc
+        )
+    }
+
+    // MARK: - Binary Operators
+
+    private func evalBinary(
+        op: AppleScriptBinaryOp,
+        leftExpr: AppleScriptExpr,
+        rightExpr: AppleScriptExpr,
+        at loc: AppleScriptSourceLocation
+    ) async throws -> AppleScriptValue {
+        // Short-circuit boolean operators
+        if op == .logicalAnd {
+            let l = try await evalExpression(leftExpr).requireBoolean(at: loc)
+            if !l { return .boolean(false) }
+            let r = try await evalExpression(rightExpr).requireBoolean(at: loc)
+            return .boolean(r)
+        }
+        if op == .logicalOr {
+            let l = try await evalExpression(leftExpr).requireBoolean(at: loc)
+            if l { return .boolean(true) }
+            let r = try await evalExpression(rightExpr).requireBoolean(at: loc)
+            return .boolean(r)
+        }
+
+        let lhs = try await evalExpression(leftExpr)
+        let rhs = try await evalExpression(rightExpr)
+
+        switch op {
+        case .add:
+            return try numericBinary(lhs, rhs, intOp: +, doubleOp: +, at: loc)
+        case .subtract:
+            return try numericBinary(lhs, rhs, intOp: -, doubleOp: -, at: loc)
+        case .multiply:
+            return try numericBinary(lhs, rhs, intOp: *, doubleOp: *, at: loc)
+        case .divide:
+            guard let a = lhs.asDouble, let b = rhs.asDouble else {
+                throw AppleScriptError.runtimeError(message: "Cannot divide non-numeric values.", number: -1700, location: loc)
+            }
+            guard b != 0 else {
+                throw AppleScriptError.runtimeError(message: "Can't divide by zero.", number: -2701, location: loc)
+            }
+            return .real(a / b)
+        case .intDivide:
+            guard let a = lhs.asInteger, let b = rhs.asInteger else {
+                throw AppleScriptError.runtimeError(message: "'div' requires numeric operands.", number: -1700, location: loc)
+            }
+            guard b != 0 else {
+                throw AppleScriptError.runtimeError(message: "Can't divide by zero.", number: -2701, location: loc)
+            }
+            return .integer(a / b)
+        case .modulo:
+            guard let a = lhs.asInteger, let b = rhs.asInteger else {
+                throw AppleScriptError.runtimeError(message: "'mod' requires numeric operands.", number: -1700, location: loc)
+            }
+            guard b != 0 else {
+                throw AppleScriptError.runtimeError(message: "Can't divide by zero.", number: -2701, location: loc)
+            }
+            return .integer(a % b)
+        case .power:
+            guard let a = lhs.asDouble, let b = rhs.asDouble else {
+                throw AppleScriptError.runtimeError(message: "'^' requires numeric operands.", number: -1700, location: loc)
+            }
+            return .real(AppleScriptValue.power(a, b))
+
+        case .concatenate:
+            return concatenate(lhs, rhs)
+
+        case .equal:
+            return .boolean(AppleScriptValue.appleScriptEquals(lhs, rhs))
+        case .notEqual:
+            return .boolean(!AppleScriptValue.appleScriptEquals(lhs, rhs))
+        case .less:
+            return .boolean(try AppleScriptValue.compareOrdered(lhs, rhs, at: loc) < 0)
+        case .lessEqual:
+            return .boolean(try AppleScriptValue.compareOrdered(lhs, rhs, at: loc) <= 0)
+        case .greater:
+            return .boolean(try AppleScriptValue.compareOrdered(lhs, rhs, at: loc) > 0)
+        case .greaterEqual:
+            return .boolean(try AppleScriptValue.compareOrdered(lhs, rhs, at: loc) >= 0)
+
+        case .contains:
+            return .boolean(evalContains(haystack: lhs, needle: rhs))
+        case .doesNotContain:
+            return .boolean(!evalContains(haystack: lhs, needle: rhs))
+        case .isIn:
+            return .boolean(evalContains(haystack: rhs, needle: lhs))
+        case .startsWith:
+            return .boolean(lhs.stringValue.lowercased().hasPrefix(rhs.stringValue.lowercased()))
+        case .endsWith:
+            return .boolean(lhs.stringValue.lowercased().hasSuffix(rhs.stringValue.lowercased()))
+
+        case .logicalAnd, .logicalOr:
+            return .boolean(false) // handled above
+        }
+    }
+
+    private func numericBinary(
+        _ lhs: AppleScriptValue,
+        _ rhs: AppleScriptValue,
+        intOp: (Int64, Int64) -> Int64,
+        doubleOp: (Double, Double) -> Double,
+        at loc: AppleScriptSourceLocation
+    ) throws -> AppleScriptValue {
+        if case .integer(let a) = lhs, case .integer(let b) = rhs {
+            return .integer(intOp(a, b))
+        }
+        guard let a = lhs.asDouble, let b = rhs.asDouble else {
+            throw AppleScriptError.runtimeError(
+                message: "Can't perform arithmetic on \(lhs.appleScriptDescription) and \(rhs.appleScriptDescription).",
+                number: -1700,
+                location: loc
+            )
+        }
+        return .real(doubleOp(a, b))
+    }
+
+    private func concatenate(_ lhs: AppleScriptValue, _ rhs: AppleScriptValue) -> AppleScriptValue {
+        switch (lhs, rhs) {
+        case (.list(let a), .list(let b)):
+            return .list(a + b)
+        case (.list(let a), _):
+            return .list(a + [rhs])
+        case (.record(let a), .record(let b)):
+            var merged = a
+            for pair in b where !merged.contains(where: { $0.key.lowercased() == pair.key.lowercased() }) {
+                merged.append(pair)
+            }
+            return .record(merged)
+        default:
+            return .string(lhs.stringValue + rhs.stringValue)
+        }
+    }
+
+    private func evalContains(haystack: AppleScriptValue, needle: AppleScriptValue) -> Bool {
+        switch haystack {
+        case .string(let s):
+            return s.lowercased().contains(needle.stringValue.lowercased())
+        case .list(let items):
+            return items.contains { AppleScriptValue.appleScriptEquals($0, needle) }
+        default:
+            return false
+        }
+    }
+
+    // MARK: - User Handlers (`on foo(...) ... end foo`)
+
+    private func evalHandlerCall(
+        name: String,
+        argExprs: [AppleScriptExpr],
+        at loc: AppleScriptSourceLocation
+    ) async throws -> AppleScriptValue {
+        guard let handler = handlers[name.lowercased()] else {
+            throw AppleScriptError.runtimeError(
+                message: "Handler '\(name)' is not defined.",
+                number: -1708,
+                location: loc
+            )
+        }
+        guard callDepth < AppleScriptInterpreter.maxCallDepth else {
+            throw AppleScriptError.runtimeError(
+                message: "Maximum handler recursion depth (\(AppleScriptInterpreter.maxCallDepth)) exceeded.",
+                number: -2706,
+                location: loc
+            )
+        }
+
+        var evaluatedArgs: [AppleScriptValue] = []
+        evaluatedArgs.reserveCapacity(argExprs.count)
+        for arg in argExprs {
+            evaluatedArgs.append(try await evalExpression(arg))
+        }
+
+        var frame: [String: AppleScriptValue] = [:]
+        for (idx, paramName) in handler.params.enumerated() {
+            frame[paramName.lowercased()] = idx < evaluatedArgs.count ? evaluatedArgs[idx] : .null
+        }
+
+        callDepth += 1
+        localScopes.append(frame)
+        let savedResult = lastResult
+        lastResult = .null
+        defer {
+            _ = localScopes.popLast()
+            callDepth -= 1
+        }
+
+        do {
+            try await executeStatements(handler.body)
+            let implicitRet = lastResult
+            lastResult = savedResult
+            return implicitRet
+        } catch ControlFlow.returnValue(let val) {
+            lastResult = savedResult
+            return val
+        }
+    }
+
+    // MARK: - Local & Remote Object Specifier Evaluation
+
+    private func evalObjectRef(
+        _ node: ObjectRefNode,
+        resolveRemoteObjects: Bool,
+        at loc: AppleScriptSourceLocation
+    ) async throws -> AppleScriptValue {
+        // 1. Check if this objectRef targets a local AppleScript value (list, string, record)
+        if let localVal = try await tryEvalLocalObjectRef(node, at: loc) {
+            return localVal
+        }
+
+        // 2. Otherwise build a Classic Mac OS `'obj '` Object Specifier against the active `tell` target
+        guard let target = targetStack.last else {
+            throw AppleScriptError.runtimeError(
+                message: "Object specifier requires an active `tell application` block.",
+                number: -1708,
+                location: loc
+            )
+        }
+        let spec = try await buildObjectSpecifier(node, resolver: target.resolver, baseContainer: target.container, at: loc)
+        if resolveRemoteObjects {
+            return try await sendGetData(spec, to: target)
+        }
+        return .objectSpecifier(spec)
+    }
+
+    /// Evaluate local list/string/record accesses (`item 1 of myList`, `first item of myList`,
+    /// `length of myList`, `character 2 of myStr`, `foo of myRecord`, `myList's length`).
+    private func tryEvalLocalObjectRef(
+        _ node: ObjectRefNode,
+        at loc: AppleScriptSourceLocation
+    ) async throws -> AppleScriptValue? {
+        switch node {
+        case .property(let propName, let container):
+            guard let owner = try await tryEvalLocalContainer(container, at: loc) else { return nil }
+            let lower = propName.lowercased()
+            switch owner {
+            case .list(let arr):
+                if lower == "length" || lower == "count" { return .integer(Int64(arr.count)) }
+                if lower == "rest" { return .list(arr.isEmpty ? [] : Array(arr.dropFirst())) }
+                if lower == "reverse" { return .list(Array(arr.reversed())) }
+            case .string(let s):
+                if lower == "length" || lower == "count" { return .integer(Int64(s.count)) }
+            case .record(let fields):
+                if let found = fields.first(where: { $0.key.lowercased() == lower }) {
+                    return found.value
+                }
+                if lower == "length" || lower == "count" { return .integer(Int64(fields.count)) }
+                throw AppleScriptError.runtimeError(
+                    message: "Can't get \(propName) of record.",
+                    number: -1728,
+                    location: loc
+                )
+            default:
+                return nil
+            }
+            return nil
+
+        case .elementIndex(let cls, let idxExpr, let container):
+            guard let owner = try await tryEvalLocalContainer(container, at: loc) else { return nil }
+            let idxVal = try await evalExpression(idxExpr)
+            guard let rawIdx = idxVal.asInteger else { return nil }
+            switch owner {
+            case .list(let arr):
+                let z = try resolveAppleScriptIndex(rawIdx, count: arr.count, at: loc)
+                return arr[z]
+            case .string(let s):
+                let c = cls.lowercased()
+                if c == "character" || c == "characters" || c == "item" {
+                    let chars = Array(s)
+                    let z = try resolveAppleScriptIndex(rawIdx, count: chars.count, at: loc)
+                    return .string(String(chars[z]))
+                }
+                if c == "word" || c == "words" {
+                    let words = s.split(whereSeparator: \.isWhitespace).map(String.init)
+                    let z = try resolveAppleScriptIndex(rawIdx, count: words.count, at: loc)
+                    return .string(words[z])
+                }
+                if c == "paragraph" || c == "paragraphs" || c == "line" || c == "lines" {
+                    let paras = s.split(whereSeparator: { $0 == "\n" || $0 == "\r" }).map(String.init)
+                    let z = try resolveAppleScriptIndex(rawIdx, count: paras.count, at: loc)
+                    return .string(paras[z])
+                }
+            default:
+                return nil
+            }
+            return nil
+
+        case .elementOrdinal(let cls, let ordinal, let container):
+            guard let owner = try await tryEvalLocalContainer(container, at: loc) else { return nil }
+            switch owner {
+            case .list(let arr):
+                return try selectOrdinal(ordinal, from: arr, at: loc)
+            case .string(let s):
+                let c = cls.lowercased()
+                let elements: [AppleScriptValue]
+                if c == "word" || c == "words" {
+                    elements = s.split(whereSeparator: \.isWhitespace).map { .string(String($0)) }
+                } else if c == "paragraph" || c == "paragraphs" || c == "line" || c == "lines" {
+                    elements = s.split(whereSeparator: { $0 == "\n" || $0 == "\r" }).map { .string(String($0)) }
+                } else {
+                    elements = s.map { .string(String($0)) }
+                }
+                return try selectOrdinal(ordinal, from: elements, at: loc)
+            default:
+                return nil
+            }
+
+        case .elementRange(let cls, let fromExpr, let toExpr, let container):
+            guard let owner = try await tryEvalLocalContainer(container, at: loc) else { return nil }
+            guard let startRaw = (try await evalExpression(fromExpr)).asInteger,
+                  let endRaw = (try await evalExpression(toExpr)).asInteger else {
+                return nil
+            }
+            switch owner {
+            case .list(let arr):
+                let sIdx = try resolveAppleScriptIndex(startRaw, count: arr.count, at: loc)
+                let eIdx = try resolveAppleScriptIndex(endRaw, count: arr.count, at: loc)
+                let lo = min(sIdx, eIdx)
+                let hi = max(sIdx, eIdx)
+                return .list(Array(arr[lo...hi]))
+            case .string(let str):
+                let c = cls.lowercased()
+                if c == "character" || c == "characters" || c == "text" {
+                    let chars = Array(str)
+                    let sIdx = try resolveAppleScriptIndex(startRaw, count: chars.count, at: loc)
+                    let eIdx = try resolveAppleScriptIndex(endRaw, count: chars.count, at: loc)
+                    let lo = min(sIdx, eIdx)
+                    let hi = max(sIdx, eIdx)
+                    return .string(String(chars[lo...hi]))
+                }
+            default:
+                return nil
+            }
+            return nil
+
+        default:
+            return nil
+        }
+    }
+
+    private func tryEvalLocalContainer(
+        _ node: ObjectRefNode,
+        at loc: AppleScriptSourceLocation
+    ) async throws -> AppleScriptValue? {
+        switch node {
+        case .containerExpr(let expr):
+            if case .identifier(let name, _) = expr {
+                guard let val = lookupVariable(name) else { return nil }
+                if case .objectSpecifier = val { return nil }
+                return val
+            }
+            if case .list = expr { return try await evalExpression(expr) }
+            if case .record = expr { return try await evalExpression(expr) }
+            if case .string = expr { return try await evalExpression(expr) }
+            return nil
+        default:
+            return try await tryEvalLocalObjectRef(node, at: loc)
+        }
+    }
+
+    private func selectOrdinal(
+        _ ordinal: AppleScriptOrdinalForm,
+        from items: [AppleScriptValue],
+        at loc: AppleScriptSourceLocation
+    ) throws -> AppleScriptValue {
+        if ordinal == .every { return .list(items) }
+        guard !items.isEmpty else {
+            throw AppleScriptError.runtimeError(message: "Can't get \(ordinal.rawValue) item of empty list.", number: -1728, location: loc)
+        }
+        switch ordinal {
+        case .first: return items[0]
+        case .last: return items[items.count - 1]
+        case .middle: return items[items.count / 2]
+        case .some: return items[0]
+        case .every: return .list(items)
+        case .second: return items[try resolveAppleScriptIndex(2, count: items.count, at: loc)]
+        case .third: return items[try resolveAppleScriptIndex(3, count: items.count, at: loc)]
+        case .fourth: return items[try resolveAppleScriptIndex(4, count: items.count, at: loc)]
+        case .fifth: return items[try resolveAppleScriptIndex(5, count: items.count, at: loc)]
+        case .sixth: return items[try resolveAppleScriptIndex(6, count: items.count, at: loc)]
+        case .seventh: return items[try resolveAppleScriptIndex(7, count: items.count, at: loc)]
+        case .eighth: return items[try resolveAppleScriptIndex(8, count: items.count, at: loc)]
+        case .ninth: return items[try resolveAppleScriptIndex(9, count: items.count, at: loc)]
+        case .tenth: return items[try resolveAppleScriptIndex(10, count: items.count, at: loc)]
+        }
+    }
+
+    private func resolveAppleScriptIndex(
+        _ index: Int64,
+        count: Int,
+        at loc: AppleScriptSourceLocation
+    ) throws -> Int {
+        let resolved: Int
+        if index > 0 {
+            resolved = Int(index - 1)
+        } else if index < 0 {
+            resolved = count + Int(index)
+        } else {
+            throw AppleScriptError.runtimeError(
+                message: "AppleScript indices are 1-based; index 0 is out of range.",
+                number: -1728,
+                location: loc
+            )
+        }
+        guard resolved >= 0 && resolved < count else {
+            throw AppleScriptError.runtimeError(
+                message: "Index \(index) is out of range for collection of length \(count).",
+                number: -1728,
+                location: loc
+            )
+        }
+        return resolved
+    }
+
+    // MARK: - Nested Object Specifier (`'obj '`) & `whose` (`'test'`) Construction
+
+    private func buildObjectSpecifier(
+        _ node: ObjectRefNode,
+        resolver: AppleScriptTermResolver,
+        baseContainer: PPCToolbox.AEDesc,
+        at loc: AppleScriptSourceLocation
+    ) async throws -> AEObjectSpecifier {
+        switch node {
+        case .root:
+            return AEObjectSpecifier.property("pnam", of: baseContainer)
+
+        case .containerExpr(let expr):
+            let val = try await evalExpression(expr, resolveRemoteObjects: false)
+            if case .objectSpecifier(let spec) = val {
+                return spec
+            }
+            throw AppleScriptError.runtimeError(
+                message: "Expected an object specifier container, got \(val.appleScriptDescription).",
+                number: -1700,
+                location: loc
+            )
+
+        case .property(let name, let inner):
+            let container = try await buildContainerDesc(inner, resolver: resolver, baseContainer: baseContainer, at: loc)
+            guard let propCode = resolver.resolvePropertyCode(named: name) else {
+                throw AppleScriptError.runtimeError(
+                    message: "Unknown property '\(name)'.",
+                    number: -1728,
+                    location: loc
+                )
+            }
+            return AEObjectSpecifier.property(propCode, of: container)
+
+        case .elementIndex(let className, let indexExpr, let inner):
+            let container = try await buildContainerDesc(inner, resolver: resolver, baseContainer: baseContainer, at: loc)
+            guard let classCode = resolver.resolveClassCode(named: className) else {
+                throw AppleScriptError.runtimeError(
+                    message: "Unknown scripting class '\(className)'.",
+                    number: -1728,
+                    location: loc
+                )
+            }
+            let selVal = try await evalExpression(indexExpr)
+            switch selVal {
+            case .integer(let idx):
+                return AEObjectSpecifier.element(classCode, index: Int32(clamping: idx), of: container)
+            case .string(let name):
+                return AEObjectSpecifier.element(classCode, named: name, of: container)
+            default:
+                throw AppleScriptError.runtimeError(
+                    message: "Element selector must be an integer index or string name.",
+                    number: -1700,
+                    location: loc
+                )
+            }
+
+        case .elementOrdinal(let className, let ordinal, let inner):
+            let container = try await buildContainerDesc(inner, resolver: resolver, baseContainer: baseContainer, at: loc)
+            return try resolver.makeOrdinalSpecifier(className: className, ordinal: ordinal, container: container)
+
+        case .elementName(let className, let nameExpr, let inner):
+            let container = try await buildContainerDesc(inner, resolver: resolver, baseContainer: baseContainer, at: loc)
+            guard let classCode = resolver.resolveClassCode(named: className) else {
+                throw AppleScriptError.runtimeError(
+                    message: "Unknown scripting class '\(className)'.",
+                    number: -1728,
+                    location: loc
+                )
+            }
+            let nameStr = (try await evalExpression(nameExpr)).stringValue
+            return AEObjectSpecifier.element(classCode, named: nameStr, of: container)
+
+        case .elementID(let className, let idExpr, let inner):
+            let container = try await buildContainerDesc(inner, resolver: resolver, baseContainer: baseContainer, at: loc)
+            guard let classCode = resolver.resolveClassCode(named: className) else {
+                throw AppleScriptError.runtimeError(
+                    message: "Unknown scripting class '\(className)'.",
+                    number: -1728,
+                    location: loc
+                )
+            }
+            let idVal = try await evalExpression(idExpr)
+            return AEObjectSpecifier(
+                desiredClass: classCode,
+                container: container,
+                keyForm: AEConstants.formUniqueID,
+                keyData: idVal.toAEDesc(termResolver: resolver)
+            )
+
+        case .elementRange(let className, let fromExpr, let toExpr, let inner):
+            let container = try await buildContainerDesc(inner, resolver: resolver, baseContainer: baseContainer, at: loc)
+            guard let classCode = resolver.resolveClassCode(named: className) else {
+                throw AppleScriptError.runtimeError(
+                    message: "Unknown scripting class '\(className)'.",
+                    number: -1728,
+                    location: loc
+                )
+            }
+            let startVal = try await evalExpression(fromExpr)
+            let stopVal = try await evalExpression(toExpr)
+            let startSpec: AEObjectSpecifier
+            if case .integer(let i) = startVal {
+                startSpec = AEObjectSpecifier.element(classCode, index: Int32(clamping: i), of: .null)
+            } else {
+                startSpec = AEObjectSpecifier.element(classCode, named: startVal.stringValue, of: .null)
+            }
+            let stopSpec: AEObjectSpecifier
+            if case .integer(let i) = stopVal {
+                stopSpec = AEObjectSpecifier.element(classCode, index: Int32(clamping: i), of: .null)
+            } else {
+                stopSpec = AEObjectSpecifier.element(classCode, named: stopVal.stringValue, of: .null)
+            }
+            return try resolver.makeRangeSpecifier(
+                className: className,
+                startBoundary: startSpec,
+                stopBoundary: stopSpec,
+                container: container
+            )
+
+        case .filtered(let base, let predicate):
+            let baseSpec = try await buildObjectSpecifier(base, resolver: resolver, baseContainer: baseContainer, at: loc)
+            let testDesc = try await buildWhoseDescriptor(predicate, resolver: resolver, at: loc)
+            return resolver.makeTestSpecifier(
+                desiredClass: baseSpec.desiredClass,
+                container: baseSpec.container,
+                testDescriptor: testDesc
+            )
+        }
+    }
+
+    private func buildContainerDesc(
+        _ node: ObjectRefNode,
+        resolver: AppleScriptTermResolver,
+        baseContainer: PPCToolbox.AEDesc,
+        at loc: AppleScriptSourceLocation
+    ) async throws -> PPCToolbox.AEDesc {
+        if case .root = node {
+            return baseContainer
+        }
+        if case .containerExpr(let expr) = node {
+            let val = try await evalExpression(expr, resolveRemoteObjects: false)
+            return val.toAEDesc(termResolver: resolver)
+        }
+        let spec = try await buildObjectSpecifier(node, resolver: resolver, baseContainer: baseContainer, at: loc)
+        return .objectSpecifier(spec)
+    }
+
+    /// Recursively build `'cmpd'` / `'logi'` descriptors rooted at `typeObjectBeingExamined` (`'exmn'`)
+    /// per *Inside Macintosh: IAC*, Ch. 6 pp. 6-18–6-25.
+    private func buildWhoseDescriptor(
+        _ predicate: WhosePredicate,
+        resolver: AppleScriptTermResolver,
+        at loc: AppleScriptSourceLocation
+    ) async throws -> PPCToolbox.AEDesc {
+        switch predicate {
+        case .comparison(let leftExpr, let op, let rightExpr):
+            let exmnRoot = PPCToolbox.AEDesc.raw(type: AEConstants.typeObjectBeingExamined, data: Data())
+            let obj1 = try await buildWhoseOperand(leftExpr, exmnRoot: exmnRoot, resolver: resolver, at: loc)
+            let obj2 = try await buildWhoseOperand(rightExpr, exmnRoot: exmnRoot, resolver: resolver, at: loc)
+            return try resolver.makeComparisonDescriptor(object1: obj1, operator: op, object2: obj2)
+
+        case .logicalAnd(let lhs, let rhs):
+            let l = try await buildWhoseDescriptor(lhs, resolver: resolver, at: loc)
+            let r = try await buildWhoseDescriptor(rhs, resolver: resolver, at: loc)
+            return try resolver.makeLogicalDescriptor(operator: AEConstants.logicalAND, terms: [l, r])
+
+        case .logicalOr(let lhs, let rhs):
+            let l = try await buildWhoseDescriptor(lhs, resolver: resolver, at: loc)
+            let r = try await buildWhoseDescriptor(rhs, resolver: resolver, at: loc)
+            return try resolver.makeLogicalDescriptor(operator: AEConstants.logicalOR, terms: [l, r])
+
+        case .logicalNot(let inner):
+            let sub = try await buildWhoseDescriptor(inner, resolver: resolver, at: loc)
+            return try resolver.makeLogicalDescriptor(operator: AEConstants.logicalNOT, terms: [sub])
+        }
+    }
+
+    private func buildWhoseOperand(
+        _ expr: AppleScriptExpr,
+        exmnRoot: PPCToolbox.AEDesc,
+        resolver: AppleScriptTermResolver,
+        at loc: AppleScriptSourceLocation
+    ) async throws -> PPCToolbox.AEDesc {
+        switch expr {
+        case .identifier(let name, _):
+            if let propCode = resolver.resolvePropertyCode(named: name) {
+                return .objectSpecifier(AEObjectSpecifier.property(propCode, of: exmnRoot))
+            }
+            if let enumCode = resolver.resolveEnumeratorCode(named: name) {
+                return .enumerated(enumCode)
+            }
+            let val = try await evalExpression(expr)
+            return val.toAEDesc(termResolver: resolver)
+        case .objectRef(let refNode, _):
+            let spec = try await buildObjectSpecifier(refNode, resolver: resolver, baseContainer: exmnRoot, at: loc)
+            return .objectSpecifier(spec)
+        default:
+            let val = try await evalExpression(expr)
+            return val.toAEDesc(termResolver: resolver)
+        }
+    }
+
+    // MARK: - `count`, `exists`, and Live `'aete'` Verb Dispatch
+
+    private func evalCount(
+        elementClass: String?,
+        targetExpr: AppleScriptExpr,
+        at loc: AppleScriptSourceLocation
+    ) async throws -> AppleScriptValue {
+        // 1. Local collection count when `elementClass` is nil and target evaluates to local value
+        if elementClass == nil {
+            let localCandidate = try await evalExpression(targetExpr, resolveRemoteObjects: false)
+            switch localCandidate {
+            case .list(let items): return .integer(Int64(items.count))
+            case .string(let s): return .integer(Int64(s.count))
+            case .record(let fields): return .integer(Int64(fields.count))
+            case .objectSpecifier(let spec):
+                guard let target = targetStack.last else {
+                    throw AppleScriptError.runtimeError(message: "count requires an active `tell` block.", location: loc)
+                }
+                // `count of every disk` -> send `core`/`cnte` with `'----' = container`, `'kocl' = desiredClass`
+                var params: [AERecordField] = [
+                    AERecordField(keyword: AEConstants.keyDirectObject, value: spec.container),
+                    AERecordField(keyword: AEConstants.keyAEObjectClass, value: .type(spec.desiredClass)),
+                ]
+                if spec.keyForm == AEConstants.formPropertyID {
+                    params = [AERecordField(keyword: AEConstants.keyDirectObject, value: .objectSpecifier(spec))]
+                }
+                let ev = PPCToolbox.AppleEvent(eventClass: AEConstants.classCore, eventID: AEConstants.eventCountElements, parameters: params)
+                return try await dispatchAppleEvent(ev, to: target, expectReply: true)
+            default:
+                return .integer(1)
+            }
+        }
+
+        // 2. `count <class> of <container>` -> `core`/`cnte`
+        guard let target = targetStack.last else {
+            throw AppleScriptError.runtimeError(message: "count <class> requires an active `tell` block.", location: loc)
+        }
+        guard let clsName = elementClass, let classCode = target.resolver.resolveClassCode(named: clsName) else {
+            throw AppleScriptError.runtimeError(message: "Unknown class '\(elementClass ?? "")' in count.", number: -1728, location: loc)
+        }
+        let containerDesc: PPCToolbox.AEDesc
+        if case .objectRef(.root, _) = targetExpr {
+            containerDesc = target.container
+        } else if case .objectRef(let refNode, _) = targetExpr {
+            let spec = try await buildObjectSpecifier(refNode, resolver: target.resolver, baseContainer: target.container, at: loc)
+            containerDesc = .objectSpecifier(spec)
+        } else {
+            let v = try await evalExpression(targetExpr, resolveRemoteObjects: false)
+            containerDesc = v.toAEDesc(termResolver: target.resolver)
+        }
+        let ev = PPCToolbox.AppleEvent(
+            eventClass: AEConstants.classCore,
+            eventID: AEConstants.eventCountElements,
+            parameters: [
+                AERecordField(keyword: AEConstants.keyDirectObject, value: containerDesc),
+                AERecordField(keyword: AEConstants.keyAEObjectClass, value: .type(classCode)),
+            ]
+        )
+        return try await dispatchAppleEvent(ev, to: target, expectReply: true)
+    }
+
+    private func evalExists(
+        targetExpr: AppleScriptExpr,
+        at loc: AppleScriptSourceLocation
+    ) async throws -> AppleScriptValue {
+        guard let target = targetStack.last else {
+            throw AppleScriptError.runtimeError(message: "'exists' requires an active `tell` block.", location: loc)
+        }
+        let val = try await evalExpression(targetExpr, resolveRemoteObjects: false)
+        let ev = PPCToolbox.AppleEvent(
+            eventClass: AEConstants.classCore,
+            eventID: AEConstants.eventExists,
+            parameters: [
+                AERecordField(keyword: AEConstants.keyDirectObject, value: val.toAEDesc(termResolver: target.resolver))
+            ]
+        )
+        return try await dispatchAppleEvent(ev, to: target, expectReply: true)
+    }
+
+    private func evalCommand(
+        verb: String,
+        directExpr: AppleScriptExpr?,
+        parameters: [CommandParameter],
+        at loc: AppleScriptSourceLocation
+    ) async throws -> AppleScriptValue {
+        // Check if this is a user-defined handler called without parentheses
+        if targetStack.isEmpty, handlers[verb.lowercased()] != nil {
+            let args = directExpr.map { [$0] } ?? []
+            return try await evalHandlerCall(name: verb, argExprs: args, at: loc)
+        }
+        guard let target = targetStack.last else {
+            throw AppleScriptError.runtimeError(
+                message: "Command '\(verb)' requires an active `tell application` block.",
+                number: -1708,
+                location: loc
+            )
+        }
+        guard let resolved = target.resolver.resolveVerb(named: verb) else {
+            throw AppleScriptError.runtimeError(
+                message: "Application '\(target.spec.application)' does not understand command '\(verb)'.",
+                number: -1708,
+                location: loc
+            )
+        }
+
+        var aeParams: [AERecordField] = []
+        if let directExpr {
+            // Keep object specifiers unresolved when passed as a command's direct object
+            // (e.g. `open file "ReadMe" of startup disk`, `empty trash`, `select window 1`)
+            let directVal = try await evalExpression(directExpr, resolveRemoteObjects: false)
+            aeParams.append(AERecordField(
+                keyword: AEConstants.keyDirectObject,
+                value: directVal.toAEDesc(termResolver: target.resolver)
+            ))
+        }
+
+        for param in parameters {
+            guard let kw = target.resolver.resolveParameterKeyword(label: param.label, on: resolved) else {
+                throw AppleScriptError.runtimeError(
+                    message: "Unknown parameter '\(param.label)' for command '\(verb)'.",
+                    number: -1701,
+                    location: loc
+                )
+            }
+            let pVal = try await evalExpression(param.value, resolveRemoteObjects: false)
+            aeParams.append(AERecordField(keyword: kw, value: pVal.toAEDesc(termResolver: target.resolver)))
+        }
+
+        let event = PPCToolbox.AppleEvent(
+            eventClass: resolved.eventClass,
+            eventID: resolved.eventID,
+            parameters: aeParams
+        )
+        return try await dispatchAppleEvent(event, to: target, expectReply: true)
+    }
+
+    // MARK: - Apple Event Dispatch & Event Logging
+
+    private func sendGetData(_ spec: AEObjectSpecifier, to target: ActiveTarget) async throws -> AppleScriptValue {
+        let ev = PPCToolbox.AppleEvent.getData(of: spec)
+        return try await dispatchAppleEvent(ev, to: target, expectReply: true)
+    }
+
+    private func dispatchAppleEvent(
+        _ event: PPCToolbox.AppleEvent,
+        to target: ActiveTarget,
+        expectReply: Bool
+    ) async throws -> AppleScriptValue {
+        guard let transport else {
+            throw AppleScriptError.transportError(
+                message: "No Program Linking transport is attached to send \(event.eventClass.quotedDescription)/\(event.eventID.quotedDescription) to \(target.spec.displayLabel)."
+            )
+        }
+
+        let paramsSummary = event.parameters
+            .map { "\($0.keyword.quotedDescription): \($0.value.displayString)" }
+            .joined(separator: ", ")
+        recordEvent(
+            kind: .appleEventSent,
+            target: target.spec.displayLabel,
+            summary: "send \(event.eventClass.quotedDescription)/\(event.eventID.quotedDescription)",
+            detail: paramsSummary
+        )
+
+        let reply = try await transport.sendAppleEvent(event, to: target.spec, expectReply: expectReply)
+        guard let reply else {
+            recordEvent(
+                kind: .appleEventReply,
+                target: target.spec.displayLabel,
+                summary: "sent (no reply requested)",
+                detail: ""
+            )
+            return .null
+        }
+
+        if let errn = reply.errorNumber, errn != 0 {
+            let errMsg = reply.errorString
+            recordEvent(
+                kind: .error,
+                target: target.spec.displayLabel,
+                summary: "reply error \(errn)",
+                detail: errMsg ?? ""
+            )
+            throw AppleScriptError.appleEventError(code: errn, message: errMsg, target: target.spec.displayLabel)
+        }
+
+        let decoded: AppleScriptValue
+        if let direct = reply.directObject {
+            decoded = AppleScriptValue.fromAEDesc(direct, termResolver: target.resolver)
+        } else {
+            decoded = .null
+        }
+        recordEvent(
+            kind: .appleEventReply,
+            target: target.spec.displayLabel,
+            summary: "reply -> \(decoded.appleScriptDescription.isEmpty ? "OK" : decoded.appleScriptDescription)",
+            detail: reply.directObject?.displayString ?? "(\(reply.eventClass.quotedDescription)/\(reply.eventID.quotedDescription))"
+        )
+        return decoded
+    }
+
+    // MARK: - Variable Scope & Utilities
+
+    private func lookupVariable(_ name: String) -> AppleScriptValue? {
+        let key = name.lowercased()
+        if let local = localScopes.last, let val = local[key] {
+            return val
+        }
+        return globalVars[key]
+    }
+
+    private func setVariable(_ name: String, value: AppleScriptValue) {
+        let key = name.lowercased()
+        if !localScopes.isEmpty {
+            localScopes[localScopes.count - 1][key] = value
+        } else {
+            globalVars[key] = value
+        }
+    }
+
+    private func parseRawChevronValue(_ inner: String) -> AppleScriptValue {
+        let parts = inner.trimmingCharacters(in: .whitespaces).split(separator: " ", maxSplits: 1)
+        if parts.count == 2 {
+            let tag = parts[0].lowercased()
+            let codeStr = String(parts[1])
+            if let fourCC = AEFourCC(macRoman: codeStr) {
+                if tag == "class" || tag == "property" {
+                    return .typeCode(fourCC)
+                }
+                if tag == "constant" {
+                    return .enumerated(fourCC)
+                }
+            }
+        }
+        return .string("«\(inner)»")
+    }
+
+    private var currentTargetLabel: String? {
+        targetStack.last?.spec.displayLabel
+    }
+
+    private func recordEvent(
+        kind: AppleScriptEventLogEntry.Kind,
+        target: String?,
+        summary: String,
+        detail: String
+    ) {
+        eventCounter += 1
+        let ts: String
+        #if os(WASI)
+        ts = String(format: "#%03d", eventCounter)
+        #else
+        let now = Date()
+        let cal = Calendar.current
+        let h = cal.component(.hour, from: now)
+        let m = cal.component(.minute, from: now)
+        let s = cal.component(.second, from: now)
+        ts = "\(twoDigit(h)):\(twoDigit(m)):\(twoDigit(s))"
+        #endif
+        eventLog.append(AppleScriptEventLogEntry(
+            timestamp: ts,
+            kind: kind,
+            target: target,
+            summary: summary,
+            detail: detail
+        ))
+    }
+
+    private func twoDigit(_ n: Int) -> String {
+        n < 10 ? "0\(n)" : "\(n)"
+    }
+
+    private func checkNotCancelled() throws {
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+    }
+}

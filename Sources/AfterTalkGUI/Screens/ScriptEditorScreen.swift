@@ -1,0 +1,268 @@
+// ScriptEditorScreen.swift
+// AfterTalkGUI
+//
+// Classic Mac OS 9 Platinum Script Editor window for authoring, syntax-checking,
+// and executing remote AppleScripts against Classic Macs via Program Linking
+// (AppleTalk ADSP & Mac OS 9 eppc://):
+// - Top toolbar: Check Syntax, Run, Stop, Open Dictionary...
+// - Target Host / Program Linking selector bar
+// - Real-time syntax-highlighted AppleScript editor (`SyntaxHighlightedCodeEditor`)
+//   legible in both Light Platinum and Dark Platinum
+// - Bottom CDEF 8 Tab Well: Result | Event Log
+// - Bottom Platinum status placard with cursor Line/Column indicator
+
+import Foundation
+import CImGui
+import SwiftImGui
+import AppleScriptEngine
+import PPCToolbox
+
+@MainActor
+struct ScriptEditorScreen: Screen {
+    let appState: AppState
+
+    private var editor: ScriptEditorService { appState.scriptEditorService }
+    private var ppc: PPCService { appState.ppcService }
+
+    private let windowFlags = ImGuiWindowFlags(
+        ImGuiWindowFlags_NoScrollbar.rawValue |
+        ImGuiWindowFlags_NoScrollWithMouse.rawValue
+    )
+
+    @UIBuilder var body: Void {
+        Window("Script Editor\(AfterTalkWindowID.scriptEditor)",
+               open: appState.$showScriptEditor,
+               size: ImVec2(760, 580),
+               sizeCondition: .firstUseEver,
+               minSize: ImVec2(620, 440),
+               maxSize: ImVec2(1440, 1080),
+               flags: windowFlags) { [self] in
+            OnWindowFocused { [self] in appState._focusedWindow = .scriptEditor }
+
+            // 1. Top Platinum action toolbar: Check Syntax | Run | Stop | Open Dictionary...
+            renderToolbar()
+
+            Spacing()
+
+            // 2. Target Host & Program Linking Auth bar
+            renderTargetBar()
+
+            Spacing()
+
+            // 3. Main split body: Syntax-Highlighted Script Editor (top) + Result / Event Log tabs (bottom)
+            ContentRegion { [self] avail in
+                let footerHeight: Float = 26 + PlatinumForm.resizableBottomGutter
+                let bodyHeight = max(240, avail.y - footerHeight)
+                let editorHeight = max(140, (bodyHeight * 0.58).rounded(.down))
+                let bottomHeight = max(100, bodyHeight - editorHeight - 8)
+
+                // Real-time syntax-highlighted AppleScript code editor
+                let isDark = UI.isDarkMode
+                MonospaceScope { [self] in
+                    SyntaxHighlightedCodeEditor(
+                        "##applescript_source_editor",
+                        text: editor.$scriptText,
+                        size: ImVec2(avail.x, editorHeight)
+                    ) { src in
+                        editor.highlightedSpans(for: src, darkMode: isDark)
+                    }
+                    .errorLine(editor.errorLine)
+                    .onChange { _ in
+                        editor.errorLine = nil
+                    }
+                    .onCursorChange { info in
+                        editor.cursorLine = info.line
+                        editor.cursorColumn = info.column
+                    }
+                    .styleColor(ImGuiCol(ImGuiCol_FrameBg.rawValue), UI.platinumDocumentBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_FrameBgHovered.rawValue), UI.platinumDocumentBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_FrameBgActive.rawValue), UI.platinumDocumentBgColor)
+                }
+
+                Spacing()
+
+                // Bottom CDEF 8 Tab Well: Result | Event Log
+                let logLabel = editor.eventLog.isEmpty ? "Event Log" : "Event Log (\(editor.eventLog.count))"
+                PlatinumTabView(
+                    "##script_editor_bottom_tabs",
+                    tabs: ["Result", logLabel],
+                    selection: editor.$selectedBottomTab,
+                    width: avail.x,
+                    height: bottomHeight
+                ) { [self] in
+                    if editor.selectedBottomTab == 0 {
+                        renderResultPane()
+                    } else {
+                        renderEventLogPane()
+                    }
+                }
+            }
+
+            // 4. Bottom Classic Mac status placard
+            Separator()
+            Spacing()
+            renderStatusFooter()
+        }
+    }
+
+    // MARK: - Top Action Toolbar
+
+    @UIBuilder private func renderToolbar() -> Void {
+        let running = editor.isRunning
+
+        BeginDisabled(running) { [self] in
+            Button("Check Syntax", size: ImVec2(102, 0)) { [self] in
+                editor.checkSyntax()
+            }
+            SameLine(spacing: 8)
+            Button(running ? "Running..." : "Run", size: ImVec2(76, 0)) { [self] in
+                let defaultIface = appState.programLinkingInterfaces.first ?? appState.selectedInterfaceName
+                editor.runScript(
+                    ppcService: ppc,
+                    defaultInterface: defaultIface,
+                    useHelper: { iface in appState.shouldUseHelper(forInterface: iface) }
+                )
+            }
+        }
+
+        SameLine(spacing: 8)
+        BeginDisabled(!running) { [self] in
+            Button("Stop", size: ImVec2(64, 0)) { [self] in
+                editor.stop()
+            }
+        }
+
+        // Right-aligned Open Dictionary... button linking cleanly to Program Linking's AETE viewer
+        let dictBtnWidth: Float = 136
+        let rightX = max(276, UI.contentRegionAvail.x + UI.cursorPos.x - dictBtnWidth)
+        SameLine(offsetFromStartX: rightX)
+        Button("Open Dictionary...", size: ImVec2(dictBtnWidth, 0)) { [self] in
+            appState.openDictionaryFromScriptEditor()
+        }
+    }
+
+    // MARK: - Target Host & Auth Bar
+
+    @UIBuilder private func renderTargetBar() -> Void {
+        let choices = editor.targetChoices(from: ppc)
+        let labels = choices.map(\.label)
+        let active = editor.activeTargetChoice(from: ppc)
+
+        Text("Target:").alignTextToFramePadding()
+        SameLine(spacing: 6)
+        SetNextItemWidth(active.kind == .customEPPC ? 210 : 280)
+        Combo("##script_target_host", currentItem: editor.$selectedTargetIndex, items: labels)
+
+        if active.kind == .customEPPC {
+            SameLine(spacing: 8)
+            SetNextItemWidth(190)
+            InputTextWithHint("##script_custom_eppc", hint: "eppc://192.168.1.50:3031", text: editor.$customEPPCAddress)
+        }
+
+        SameLine(spacing: 12)
+        let authSummary: String = switch ppc.currentAuth {
+        case .guest: "Auth: Guest"
+        case .registeredUser(let user, _): "Auth: \(user)"
+        }
+        GenevaScope {
+            Text(authSummary).alignTextToFramePadding()
+        }
+
+        SameLine(spacing: 8)
+        Button("Program Linking...", size: ImVec2(126, 0)) { [self] in
+            appState.openProgramLinkingWindow()
+        }
+    }
+
+    // MARK: - Bottom Tab 0: Result Pane
+
+    @UIBuilder private func renderResultPane() -> Void {
+        let icons = SystemIconTextures.shared
+        ContentRegion { [self] avail in
+            let wellHeight = max(56, avail.y - 2)
+            Child(
+                "##script_result_well",
+                size: ImVec2(0, wellHeight),
+                childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+            ) { [self] in
+                if !editor.errorMessage.isEmpty {
+                    if icons.stop32 != ImTextureID_Invalid {
+                        Image(textureID: icons.stop32, size: ImVec2(16, 16))
+                        SameLine(spacing: 8)
+                    }
+                    MonospaceScope { [self] in
+                        Text(editor.errorMessage)
+                            .wrapped()
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                    }
+                } else if !editor.resultText.isEmpty {
+                    MonospaceScope { [self] in
+                        Text(editor.resultText).wrapped()
+                    }
+                } else {
+                    GenevaScope {
+                        TextDisabled("Run a script to see its formatted AppleScript result here.")
+                    }
+                }
+            }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+        }
+    }
+
+    // MARK: - Bottom Tab 1: Event Log Pane
+
+    @UIBuilder private func renderEventLogPane() -> Void {
+        ContentRegion { [self] avail in
+            let wellHeight = max(56, avail.y - 2)
+            Child(
+                "##script_event_log_well",
+                size: ImVec2(0, wellHeight),
+                childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+            ) { [self] in
+                if editor.eventLog.isEmpty {
+                    GenevaScope {
+                        TextDisabled("Sent Apple Events, decoded replies, and `log` output will appear here.")
+                    }
+                } else {
+                    MonospaceScope { [self] in
+                        ForEachIndex(editor.eventLog.indices) { i in
+                            let entry = editor.eventLog[i]
+                            let targetPart = entry.target.map { " [\($0)]" } ?? ""
+                            let detailPart = entry.detail.isEmpty ? "" : " — \(entry.detail)"
+                            let lineText = "[\(entry.timestamp)]\(targetPart) \(entry.summary)\(detailPart)"
+                            if entry.kind == .error {
+                                Text(lineText)
+                                    .wrapped()
+                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                            } else {
+                                Text(lineText).wrapped()
+                            }
+                        }
+                    }
+                }
+            }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+        }
+    }
+
+    // MARK: - Bottom Status Footer
+
+    @UIBuilder private func renderStatusFooter() -> Void {
+        let icons = SystemIconTextures.shared
+        if !editor.errorMessage.isEmpty {
+            if icons.stop32 != ImTextureID_Invalid {
+                Image(textureID: icons.stop32, size: ImVec2(14, 14))
+                SameLine(spacing: 6)
+            }
+            Caption(editor.statusMessage)
+        } else {
+            Caption(editor.statusMessage)
+        }
+
+        let posText = "Ln \(editor.cursorLine), Col \(editor.cursorColumn)"
+        let posWidth = UI.calcTextSize(posText).x + 8
+        let rightX = max(240, UI.windowSize.x - posWidth - 16)
+        SameLine(offsetFromStartX: rightX)
+        Caption(posText)
+    }
+}

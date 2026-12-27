@@ -169,6 +169,10 @@ extension AppState {
             showProgramLinking = false
             ppcService.stop()
             _focusedWindow = nil
+        case .scriptEditor:
+            showScriptEditor = false
+            scriptEditorService.stop()
+            _focusedWindow = nil
         case .helperMonitor:
             showHelperMonitor = false
             helperMonitor.disconnect()
@@ -215,7 +219,7 @@ extension AppState {
     var hasAnyUtilityWindowOpen: Bool {
         showWidgetGallery || showSetupWizard || showCustomizeToolbar || showSettings || showAppleShareActivity || showPrinters
             || showMountedVolumes || showAppleTalkTools || showRouterActivity || showP2PActivity
-            || showProgramLinking || showHelperMonitor || showRetroProxyLog
+            || showProgramLinking || showScriptEditor || showHelperMonitor || showRetroProxyLog
             || showNetBootActivity || showARAPActivity || showMCPActivity
             || anaService.remoteWindows.contains(where: \.isOpen)
             || timbuktuService.remoteWindows.contains(where: \.isOpen)

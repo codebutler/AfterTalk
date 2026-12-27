@@ -88,6 +88,36 @@ extension MCPToolRegistrar {
         }
 
         await ctx.add(Tool(
+            name: "applescript_run",
+            description: "Execute (or syntax-check) a multi-step Classic Mac OS AppleScript using AfterTalk's pure-Swift AppleScript interpreter over Program Linking (AppleTalk ADSP or Mac OS 9 eppc:// TCP 3031). Dynamically resolves commands, properties, object specifiers ('obj '), and 'whose' filter clauses ('test') against each remote application's live GetAETE ('ascr'/'gdte') dictionary and returns structured result, logs, event_log, and error info.",
+            inputSchema: objSchema(
+                properties: [
+                    "script": ["type": "string", "description": "AppleScript source code to syntax-check or execute."],
+                    "default_target": ["type": "string", "description": "Optional default Classic Mac host (NBP name, net.node.socket, or eppc://host[:3031]) used when `tell application \"...\"` omits `of machine`."],
+                    "zone": ["type": "string", "description": "Optional default AppleTalk zone (default '*')."],
+                    "check_only": ["type": "boolean", "description": "If true, only syntax-check the script without executing or opening network connections (default false)."],
+                    "timeout_seconds": ["type": "number", "description": "Per-Apple-Event reply timeout in seconds (default 30)."],
+                    "transport": transportSchema(),
+                    "credentials": credentialSchema(),
+                ],
+                required: ["script"]
+            ),
+            annotations: [.openWorld]
+        ), isMutating: { args in
+            !(args["check_only"]?.boolValue ?? false)
+        }) { args, _ in
+            MCPValueCodec.result(try await backend.applescriptRun(
+                script: try reqString(args, "script"),
+                defaultTarget: args["default_target"]?.stringValue,
+                zone: args["zone"]?.stringValue,
+                checkOnly: args["check_only"]?.boolValue ?? false,
+                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 30.0,
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"])
+            ))
+        }
+
+        await ctx.add(Tool(
             name: "ana_discover",
             description: "Discover remote Macs running Apple Network Assistant (ANA 3.6-4.0) or Apple Remote Desktop (ARD 1.0-1.2) via AppleTalk NBP 'MLS 2.0' (DDP socket 0x27) or IPv4 UDP port 3283 (unauthenticated 0x15->0x06 beacon). Remote Mac requirement: **Apple Network Assistant 3.6-4.0 Client** or **Apple Remote Desktop 1.0-1.2 Client** installed and enabled on the target Mac.",
             inputSchema: objSchema(properties: [

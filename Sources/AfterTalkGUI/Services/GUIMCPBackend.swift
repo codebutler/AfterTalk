@@ -503,6 +503,10 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         try await standalone.ppcSendEvent(target: target, portName: portName, eventClass: eventClass, eventID: eventID, parameters: parameters, waitReply: waitReply, transport: transport, credentials: credentials)
     }
 
+    func applescriptRun(script: String, defaultTarget: String?, zone: String?, checkOnly: Bool, timeoutSeconds: Double, transport: TransportSpec?, credentials: CredentialRef?) async throws -> Value {
+        try await standalone.applescriptRun(script: script, defaultTarget: defaultTarget, zone: zone, checkOnly: checkOnly, timeoutSeconds: timeoutSeconds, transport: transport, credentials: credentials)
+    }
+
     func anaDiscover(transport: TransportSpec?, host: String?, port: UInt16?, zone: String?, timeoutSeconds: Double) async throws -> Value {
         try await standalone.anaDiscover(transport: transport, host: host, port: port, zone: zone, timeoutSeconds: timeoutSeconds)
     }
