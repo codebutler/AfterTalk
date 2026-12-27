@@ -13,7 +13,7 @@ websites from vintage browsers — all in pure Swift.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/aftertalk-action-dark.png">
-  <img src="docs/screenshots/aftertalk-action.png" alt="AfterTalk Platinum Finder, Chooser with AppleTalk Zones, Floating Toolbar, and Get Info running on macOS alongside Mac OS 8.1 (Quadra 800) in UTM">
+  <img src="docs/screenshots/aftertalk-action.png" alt="AfterTalk on macOS showing its Platinum Remote Control window viewing a Mac OS 9.2.2 desktop alongside the Macintosh HD Platinum Finder, Chooser with AppleTalk Zones, Floating Toolbar, and Get Info">
 </picture>
 
 ## File sharing
@@ -32,8 +32,6 @@ archives, exports files as MacBinary III, and browses Classic HFS disk images (`
 [AFP server](Documentation/REFERENCE.md#afp-server-aft-afp-serve) ·
 [Linux FUSE 3 mounts](Documentation/REFERENCE.md#mounting-afp-volumes-on-linux-fuse-3) ·
 [macOS FSKit mounts](Documentation/REFERENCE.md#fskit-extension-macos-26)
-
-<img src="docs/test-matrix/artifacts/20261226-m68k-rootless-l2/afps-mounted-sys761.png" width="620" alt="An AfterTalk shared volume mounted and open in System 7.6.1 Finder">
 
 ## Printing
 
@@ -93,11 +91,6 @@ Prebuilt, checksummed releases are published on [GitHub Releases](https://github
   ```sh
   cd packaging/arch && makepkg -si
   ```
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/aftertalk-linux-dark.png">
-  <img src="docs/screenshots/aftertalk-linux.png" alt="AfterTalk running natively on Linux Wayland (Sway, SDL3 and OpenGL 3.3) with Platinum Finder, Chooser, Floating Toolbar, and Get Info">
-</picture>
 
 ### Build from source
 
