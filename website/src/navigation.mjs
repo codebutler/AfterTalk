@@ -1,5 +1,17 @@
 export const sidebar = [
-  { label: 'Getting started', items: ['docs/start', 'docs/desktop', 'docs/mounts', 'docs/archives', 'docs/troubleshooting'] },
+  {
+    label: 'Getting started',
+    items: [
+      'docs/start',
+      'docs/install',
+      'docs/transports',
+      'docs/desktop',
+      'docs/mounts',
+      'docs/archives',
+      'docs/compatibility',
+      'docs/troubleshooting',
+    ],
+  },
   {
     label: 'Classic Mac services',
     items: [
@@ -8,6 +20,7 @@ export const sidebar = [
       'docs/remote',
       'docs/linking',
       'docs/retro-proxy',
+      'docs/tls-bridge',
       'docs/macip',
       'docs/peers',
       'docs/dial-in',
@@ -16,5 +29,14 @@ export const sidebar = [
       'docs/netboot',
     ],
   },
-  { label: 'Developer tools', items: ['docs/cli', 'docs/mcp', 'docs/embed', 'docs/architecture'] },
+  {
+    label: 'Tools & developers',
+    items: [
+      'docs/network-tools',
+      'docs/cli',
+      'docs/mcp',
+      'docs/embed',
+      'docs/architecture',
+    ],
+  },
 ];

@@ -13,7 +13,9 @@ import Phone from '../assets/icons/phone.svg';
 import Network from '../assets/icons/network.svg';
 import Drive from '../assets/icons/hard-drive.svg';
 import Clock from '../assets/icons/clock.svg';
-import Archive from '../assets/icons/file-archive.svg';
+import Lock from '../assets/icons/lock.svg';
+import Search from '../assets/icons/search.svg';
+import CheckCircle from '../assets/icons/check-circle.svg';
 import Download from '../assets/icons/download.svg';
 import Next from '../assets/icons/chevron-right.svg';
 import '../common.css';
@@ -21,7 +23,7 @@ import '../home.css';
 
 const base = import.meta.env.BASE_URL;
 const description =
-  'AfterTalk connects vintage Macs to modern Macs and Linux computers. Share files and printers between them, control a vintage Mac remotely and browse current websites in a classic Mac browser.';
+  'Everything you need to connect vintage Macs with the modern world. Transfer files, share printers, browse the modern web with the built-in retro proxy, control screens remotely, and link AppleTalk networks with friends over the internet.';
 const features = [
   {
     slug: 'printing',
@@ -29,7 +31,7 @@ const features = [
     Icon: Print,
     image: { src: 'classic/chooser-printer.png', width: 474, height: 321 },
     alt: 'The Mac OS 9.2.2 Chooser with AfterTalk ImageWriter II available as a printer',
-    text: 'Print from any classic Mac application to a PDF file or to a printer connected to your computer. AfterTalk can also send files to vintage printers on your network.',
+    text: 'Print in both directions: print from classic Mac apps to PDF files or a modern printer on your computer, or send files from your modern computer to a vintage AppleTalk printer.',
   },
   {
     slug: 'remote',
@@ -53,16 +55,18 @@ const features = [
     Icon: Users,
     image: { gui: '09-peers' },
     alt: 'Trusted peers in AfterTalk with their connection status and shared services',
-    text: 'Connect with another AfterTalk user over the internet. Each of you chooses which shared folders, printers and Macs the other can use.',
+    text: 'Link your vintage Mac network directly to a friend’s over the internet with a single invite code. Their Macs show up right in your Chooser to share files, print across town, or play classic LAN games like Marathon and Bolo without port forwarding or a VPN.',
   },
 ];
 const guides = [
+  ['transports', Network, 'Connect Macs over Ethernet, LocalTalk or USB'],
+  ['mounts', Drive, 'Open a vintage Mac’s disks in Finder or on Linux'],
   ['dial-in', Phone, 'Connect a Mac by modem or serial cable'],
   ['macip', Globe, 'Get a LocalTalk Mac online'],
-  ['routing', Network, 'Join two classic Mac networks'],
-  ['mounts', Drive, 'Open a vintage Mac’s disks in Finder or on Linux'],
+  ['tls-bridge', Lock, 'Connect classic mail, news and chat apps'],
+  ['network-tools', Search, 'Inspect AppleTalk zones, nodes and packets'],
   ['time', Clock, 'Set a vintage Mac’s clock from your computer'],
-  ['archives', Archive, 'Open disk images and StuffIt archives'],
+  ['compatibility', CheckCircle, 'Supported vintage Macs and operating systems'],
 ] as const;
 ---
 

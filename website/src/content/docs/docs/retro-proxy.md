@@ -47,18 +47,12 @@ Pages that need modern JavaScript can still appear blank.
 
 ## Connect mail, news and chat applications
 
-Mail, news and IRC servers also require secure connections now. **Retro TLS Bridge** lets applications such as Eudora and Ircle reach them.
+To connect classic email, IRC, and Usenet clients such as Eudora, Ircle, and MT-NewsWatcher to modern TLS 1.3 and STARTTLS servers, see [Retro TLS Bridge](/AfterTalk/docs/tls-bridge/).
 
-1. Select **Enable Retro TLS Bridge**.
-2. Choose a server from **Presets**, or enter a local port and the server’s `host:port`. Click **Add**.
-3. In the classic application, enter the address of the computer running AfterTalk as the server, with the port from the **Local** column.
-
-The connection between the vintage Mac and AfterTalk isn’t encrypted. Use Retro Proxy and the bridge only on a network you trust.
+The connection between the vintage Mac and AfterTalk isn’t encrypted. Use Retro Proxy only on a private network you trust.
 
 ## Run the proxy from Terminal
 
 ```bash
 aft proxy http --port 1984 --transform retro
 ```
-
-To start the mail and chat bridge, run `aft proxy tls --list-presets` to see the built-in servers, then start one with `aft proxy tls --preset imaps`.

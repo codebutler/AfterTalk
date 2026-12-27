@@ -7,7 +7,7 @@ Use `aft` to copy files from a Mac when you're working in Terminal or running Af
 
 ## Get the command
 
-On macOS, click **Install Command…** under **System Integration** in Setup Assistant. You can also run `/Applications/AfterTalk.app/Contents/MacOS/aft` directly. The Linux desktop and command-line [packages](/AfterTalk/docs/start/) both include `aft`.
+On macOS, click **Install Command…** under **System Integration** in Setup Assistant. You can also run `/Applications/AfterTalk.app/Contents/MacOS/aft` directly. The Linux desktop and command-line [packages](/AfterTalk/docs/install/) both include `aft`.
 
 Run `aft --help` to check your installation.
 

@@ -1,9 +1,9 @@
 ---
 title: Printing
-description: Print from a vintage Mac to a PDF file or a modern printer, and send files to vintage printers.
+description: Print in both directions between vintage Macs and modern printers, or save printouts as PDF files.
 ---
 
-AfterTalk appears as a printer in the Chooser on your vintage Mac. Print from any application to save a PDF on your computer or to print on a printer connected to it. AfterTalk can also send files to vintage printers on your network.
+AfterTalk supports printing in both directions. On a vintage Mac, AfterTalk appears as a printer in the Chooser so you can print from any classic application to a PDF file or a modern printer connected to your computer. From your modern Mac or Linux computer, AfterTalk can also send files directly to vintage AppleTalk printers on your network.
 
 ## Save a printout as a PDF
 

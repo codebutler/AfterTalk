@@ -1,0 +1,94 @@
+---
+title: Installation & platforms
+description: Install AfterTalk on macOS, Debian, Ubuntu, Raspberry Pi OS, Linux AppImage, Arch Linux, or build it from source.
+---
+
+AfterTalk publishes prebuilt, checksummed downloads on [GitHub Releases](https://github.com/codebutler/AfterTalk/releases) for macOS, Debian/Ubuntu, Raspberry Pi OS, Linux AppImage, Arch Linux, and WebAssembly.
+
+## macOS
+
+AfterTalk requires **macOS 14 or later** (Apple Silicon or Intel). Native Finder mounting requires **macOS 26 or later**.
+
+1. Download `AfterTalk-<version>-macOS.dmg` from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases). The disk image is signed and notarized by Apple.
+2. Open the disk image, drag **AfterTalk** to your **Applications** folder, and open it from there.
+3. Follow **Setup Assistant** to install the background **AfterTalk Helper** (needed for physical Ethernet AppleTalk access and Finder mounts) and choose which services to start. You can reopen Setup Assistant later from **File → Setup Assistant…**.
+
+The `aft` command-line tool is bundled inside the app at `/Applications/AfterTalk.app/Contents/MacOS/aft`. You can add it to your shell path by clicking **Install Command…** under **System Integration** in Setup Assistant.
+
+## Debian, Ubuntu and Raspberry Pi OS (`.deb`)
+
+Prebuilt Linux packages statically link the Swift runtime and target a Debian 12 Bookworm (`glibc 2.36`) baseline, so no Swift installation is required. They run on Debian 12+, Ubuntu 22.04/24.04+, and 64-bit Raspberry Pi OS Bookworm and Trixie (Pi 3, 4, 5, and Zero 2 W).
+
+Choose the package that matches your system:
+
+- **Desktop app + CLI (`aftertalk`):** Full desktop app (Wayland and X11, OpenGL 3.3 Core with automatic OpenGL ES 3.0 fallback on Raspberry Pi 4 and 5) plus `aft` and FUSE 3 mounting.
+- **Headless CLI (`aftertalk-cli`):** Only the `aft` command-line tool, with zero GUI dependencies. Recommended for Raspberry Pi OS Lite and headless servers.
+
+Pick `amd64` for Intel or AMD PCs, or `arm64` for 64-bit ARM and Raspberry Pi:
+
+```bash
+# Desktop package (x86_64)
+sudo apt install ./aftertalk_<version>_amd64.deb
+
+# Headless CLI package (Raspberry Pi / 64-bit ARM)
+sudo apt install ./aftertalk-cli_<version>_arm64.deb
+```
+
+Both `.deb` packages configure `cap_net_raw` and `cap_net_admin` on install so native Ethernet AppleTalk works without `sudo`.
+
+Standalone tarballs (`AfterTalk-<version>-linux-<arch>.tar.gz` and `AfterTalk-CLI-<version>-linux-<arch>.tar.gz`) are also included on each release for distributions that don’t use `.deb` packages.
+
+## Linux AppImage
+
+For a portable desktop build that bundles SDL3 and runs without installing system packages, download `AfterTalk-<version>-linux-<arch>.AppImage` (`x86_64` or `aarch64`):
+
+```bash
+chmod +x AfterTalk-<version>-linux-x86_64.AppImage
+./AfterTalk-<version>-linux-x86_64.AppImage
+```
+
+LocalTalk over UDP, AURP, TCP/IP, and Easy Peering work with zero privileges inside the AppImage. For native raw Ethernet (`AF_PACKET`), use the `.deb` or Arch package, or grant capabilities to an unpacked binary.
+
+## Arch Linux and Omarchy (`PKGBUILD`)
+
+Ready-to-build packaging files live in [`packaging/arch/`](https://github.com/codebutler/AfterTalk/tree/main/packaging/arch) for both `x86_64` and `aarch64`:
+
+- **`PKGBUILD` (`aftertalk`):** Builds from source (requires Swift 6.2+, `sdl3`, `libgl`, `libpng`, and `fuse3`).
+- **`PKGBUILD-bin` (`aftertalk-bin`):** Packages the prebuilt release tarball (`AfterTalk-<version>-linux-<arch>.tar.gz`) without needing a Swift toolchain.
+
+```bash
+git clone https://github.com/codebutler/AfterTalk.git
+cd AfterTalk/packaging/arch
+makepkg -si
+```
+
+The install script automatically runs `setcap cap_net_raw,cap_net_admin=eip` for rootless Ethernet AppleTalk, installs the desktop entry and icons, and picks up Omarchy’s active theme accent color when **System** is selected under **Settings → Appearance**.
+
+## Verify downloads
+
+Every release includes `SHA256SUMS.txt`. Check your download before installing:
+
+```bash
+# Linux
+sha256sum -c SHA256SUMS.txt --ignore-missing
+
+# macOS
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+```
+
+## Build from source
+
+Building AfterTalk requires **Swift 6.2 or later**.
+
+```bash
+git clone https://github.com/codebutler/AfterTalk.git
+cd AfterTalk
+swift build -c release --product aft
+```
+
+The compiled CLI is placed at `.build/release/aft`.
+
+- **macOS app with Finder support:** Install [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`), run `xcodegen generate`, and build the `AfterTalk` scheme in `AfterTalk.xcodeproj`.
+- **Linux desktop app:** Install the development packages for SDL3, OpenGL, `libpng`, and `fuse3`, then run `swift build -c release` to build both `aft` and the desktop app.
+
+For WebAssembly builds, see [WebAssembly](/AfterTalk/docs/embed/). Once installed, continue with [Connect vintage Macs](/AfterTalk/docs/transports/) or [Get started](/AfterTalk/docs/start/).

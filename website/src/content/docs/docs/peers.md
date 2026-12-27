@@ -1,36 +1,39 @@
 ---
 title: Easy peering
-description: Connect two copies of AfterTalk over the internet and choose which folders, printers and Macs the other person can use.
+description: Link your vintage Mac network directly to a friend’s over the internet with a single invite code.
 ---
 
-Easy peering connects two copies of AfterTalk over the internet. Each person chooses which shared folders, printers and Macs the other can use.
+Link your vintage Mac network directly to a friend’s over the internet with a single invite code — no port forwarding, VPN, or central server required. Their Macs show up right in your Chooser so you can share files, print across town, or play classic LAN games like Marathon and Bolo.
 
-## Connect to another AfterTalk user
+Connections are end-to-end encrypted and isolated per peer. Friends who connect to you can’t reach one another through your computer, and you control which folders, printers, and local Macs each person can access.
 
-1. Both of you open **Settings → Peers**. Check the **Display Name**, **Zone** and **Visibility**. If Peer Sharing is off, click **Start**.
-2. Click **Copy My Peer Code** and send it privately to the other person.
-3. Ask the other person to click **Add Peer…**, paste your code and click **Send Request**.
-4. In **Requests**, double-click the incoming request. Compare the public key fingerprint with the other person over the phone or another separate channel before you approve it.
-5. Select **AppleShare** to offer files or **Printing** for printers. Leave **Bridge Local Macs** off unless you also want them to reach Macs on your local network. Click **Approve**.
+## Link with a friend
+
+1. Both of you open **Settings → Peers**. Check **Display Name**, **Zone** and **Visibility**, then click **Start** if Peer Sharing is off.
+2. Click **Create Invite Link…** to generate a single-use invite, or **Copy My Peer Code** to share your peer code directly, and send it to your friend privately.
+3. Have your friend click **Add Peer…**, paste the invite link or peer code, and click **Send Request**.
+4. In **Requests**, double-click the incoming request. Compare the public key fingerprint with your friend over the phone or another separate channel before approving it.
+5. Choose what to share: **AppleShare** for shared folders, **Printing** for virtual printers, or local AppleTalk network linking so your friend’s Macs and your local Macs appear in each other’s Chooser. Click **Approve**.
 
 ![Peers settings in AfterTalk with three trusted peers and their connection status](/AfterTalk/gui/light/09-peers.png)
 ![Peers settings in AfterTalk with three trusted peers and their connection status](/AfterTalk/gui/dark/09-peers.png)
 
 *Peers settings in AfterTalk*
 
-## Share a folder
+## Share folders and play LAN games
 
-1. Set up [file sharing](/AfterTalk/docs/file-sharing/). In **Settings → AppleShare**, edit the folder and check **Peer Access**. Give read access if they only need to copy files out.
-2. Ask the other person to open **Settings → Peers → Trusted**, double-click your name and click **Open in Chooser** once you’re connected.
-3. To change what you share later, double-click the other person in **Trusted**. Adjust the permissions or click **Remove** to revoke trust.
+1. To share a folder, set up [file sharing](/AfterTalk/docs/file-sharing/). In **Settings → AppleShare**, select the folder, click **Edit…** and choose a **Peer Access** level (read-only or read & write).
+2. Ask your friend to open **Settings → Peers → Trusted**, double-click your name and click **Open in Chooser** once connected — or open the Chooser on their vintage Mac to see your zone, servers, printers, and games directly.
+3. To change permissions later, double-click your friend in **Trusted**. Adjust what’s shared, or click **Remove** to revoke trust.
 
-If either of you appears offline, click **Activity…** in Peers settings to check the connection and relay status.
+If a peer appears offline, click **Activity…** in Peers settings to check direct UDP connectivity and relay status.
 
-## Find your code from Terminal
+## Manage peers from Terminal
 
-The first command prints your peer code and identity. The second lists saved peers and requests.
+The first command prints your peer code and fingerprint. The second generates an invite link, and the third lists saved peers and pending requests.
 
 ```bash
 aft p2p id
+aft p2p invite --apple-share --printing
 aft p2p status
 ```

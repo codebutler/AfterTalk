@@ -1,16 +1,16 @@
 # AfterTalk website
 
-Use Node 24. From the repository root, run the following and open
+Use [Bun](https://bun.sh). From the repository root, run the following and open
 [the local site](http://localhost:4321/AfterTalk/).
 
 ```sh
 cd website
-npm ci
-npm run dev
+bun install
+bun run dev
 ```
 
-Run `npm run build` and then `npm run preview` to check the production site,
-including Pagefind search. The build runs the same checks as `npm run check`: internal links, fragments, image
+Run `bun run build`, `bun run check` and `bun run preview` to check the production site,
+including Pagefind search. `bun run check` verifies internal links, fragments, image
 files, theme pairs and the generated text files.
 
 ## Editing

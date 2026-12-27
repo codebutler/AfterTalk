@@ -5,6 +5,7 @@
 <h1 align="center">AfterTalk</h1>
 
 <p align="center">
+  <a href="https://codebutler.github.io/AfterTalk/">Documentation</a> ·
   <a href="docs/REFERENCE.md">Technical reference</a> ·
   <a href="docs/test-matrix/">Compatibility tests</a> ·
   <a href="https://github.com/codebutler/AfterTalk/releases">Releases</a> ·
@@ -12,12 +13,9 @@
   <a href="LICENSE">License</a>
 </p>
 
-Share files between your vintage Mac and a modern Mac or Linux PC. Open a folder in
-Finder, copy over a favorite app and double-click it just as you remember.
-
-AfterTalk also lets you print from classic apps, browse the web in Netscape and control
-your vintage Mac from across the room. You can even invite a friend to connect over
-the Internet.
+Everything you need to connect vintage Macs with the modern world. Transfer files, share
+printers, browse the modern web with the built-in retro proxy, control screens remotely,
+and link AppleTalk networks with friends over the internet.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/aftertalk-action-dark.png">
@@ -43,12 +41,11 @@ Share files with Macs from System 6 through Mac OS 9, with early Mac OS X releas
 
 ## Printing
 
-Choose **LaserWriter** on your vintage Mac and print from your favorite app. AfterTalk
-can save the page as a PDF or send it to the printer you use today.
-
-Miss the green stripes on continuous paper? Try the **ImageWriter II** with green-bar
-paper turned on. AfterTalk also works with the ImageWriter LQ, HP DeskWriter and Color
-StyleWriter. If you still have a vintage printer, send it a document from your modern computer.
+Print in both directions between vintage Macs and modern computers. Choose a virtual
+**LaserWriter**, **ImageWriter II/LQ**, **HP DeskWriter**, or **Color StyleWriter** on
+your vintage Mac to save pages as PDF (with optional green-bar tractor-feed paper for
+ImageWriter) or forward them straight to a modern printer. You can also send files from
+your modern Mac or Linux computer directly to a vintage AppleTalk printer on your network.
 
 [Set up printing](docs/REFERENCE.md#appletalk-printing-aft-print)
 
@@ -79,12 +76,14 @@ apps to modern services.
 
 ## Easy peering
 
-Send a friend a one-time invite link to connect your Macs over the Internet. You each
-choose what to share, from a single folder to a printer, without changing your router
-settings or running a central server.
+Link your vintage Mac network directly to a friend’s over the internet with a single
+invite code — no port forwarding, VPN, or central server required. Their Macs show up
+right in your Chooser so you can share files, print across town, or play classic LAN
+games like Marathon and Bolo.
 
-Each connection is private. Friends who connect to you can’t reach one another through
-your computer. You can change their access or disconnect them at any time.
+Each connection is end-to-end encrypted and isolated: friends who connect to you can’t
+reach one another through your computer, and you control per-folder and per-service
+access at any time.
 
 [Invite a friend](docs/REFERENCE.md#serverless-p2p-trusted-peers-aft-p2p)
 

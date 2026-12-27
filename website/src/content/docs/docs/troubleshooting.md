@@ -12,7 +12,7 @@ If a Mac is missing from the Chooser, try connecting to it directly. The point w
 3. In the **Chooser**, select **AppleShare → Server Address…**. If the Mac offers file sharing over **TCP/IP**, choose that option and enter its address under **Server**. For **AppleTalk**, select the interface and enter the server's AppleTalk address instead.
 4. Click **Connect**. If you get a login screen, the server is reachable even if its name didn't appear.
 
-To look up a server's AppleTalk address in Terminal, run `aft talk discover --interface en0` with your Ethernet interface in place of `en0`. Use the full address from the result, including the socket number.
+To look up a server’s AppleTalk address in Terminal, run `aft talk discover --interface en0` with your Ethernet interface in place of `en0`. Use the full address from the result, including the socket number. For deeper cable, zone, packet, and Helper diagnostics, see [Network Inspector & Packet Monitor](/AfterTalk/docs/network-tools/) and [Connecting vintage Macs](/AfterTalk/docs/transports/).
 
 ## The server rejects my login
 
