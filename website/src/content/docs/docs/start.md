@@ -12,7 +12,9 @@ Download AfterTalk from [GitHub Releases](https://github.com/codebutler/AfterTal
 - **macOS 26 or later (Apple Silicon & Intel)** — Open `AfterTalk-<version>-macOS.dmg`, drag **AfterTalk** to Applications and open it. (On macOS 15+, see [Build from source](/AfterTalk/docs/install/#build-from-source).)
 - **Debian, Ubuntu & Raspberry Pi OS** — Add AfterTalk’s self-hosted APT repository (not in upstream Debian/Ubuntu repos) and install `aftertalk` (desktop + CLI) or `aftertalk-cli` (headless CLI only), or download a `.deb` from GitHub Releases. See [Debian, Ubuntu & Raspberry Pi OS](/AfterTalk/docs/install/#debian-ubuntu--raspberry-pi-os) for the exact repository setup steps.
 - **Arch Linux & Omarchy** — Add AfterTalk’s self-hosted Pacman repository (`[aftertalk]`) and install `aftertalk` with `pacman`. See [Arch Linux and Omarchy](/AfterTalk/docs/install/#arch-linux-and-omarchy-pacman).
-- **Linux AppImage or source builds** — See [Installation](/AfterTalk/docs/install/) for every package format and build option.
+- **Linux AppImage or source builds** — Portable AppImage (`x86_64` / `aarch64`) and Swift 6.2+ source builds are also available.
+
+Need full repository setup commands, checksum verification, build-from-source instructions, or update options? See [Installation](/AfterTalk/docs/install/).
 
 ## 2. Finish Setup Assistant
 
@@ -27,7 +29,7 @@ Download AfterTalk from [GitHub Releases](https://github.com/codebutler/AfterTal
 
 ## 3. Connect your vintage Mac
 
-Connect over Ethernet, a TashTalk USB LocalTalk adapter, LocalTalk over UDP (for emulators), or TCP/IP — see [Connecting vintage Macs](/AfterTalk/docs/transports/) for wiring and setup details.
+Connect over Ethernet, a TashTalk USB LocalTalk adapter, LocalTalk over UDP (for emulators), or TCP/IP — see [Connections](/AfterTalk/docs/transports/) for wiring and setup details.
 
 ## 4. Pick your first task
 
