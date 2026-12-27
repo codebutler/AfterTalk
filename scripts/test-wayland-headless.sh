@@ -617,15 +617,27 @@ if [[ "$HERO_MODE" == "1" ]]; then
   swaymsg '[app_id="aftertalk" title="^PowerMac G4 — Control$"] move position 673 px 348 px' >/dev/null
   swaymsg '[app_id="aftertalk" title="^AfterTalk$"] resize set width 644 px height 444 px, move position 14 px 14 px' >/dev/null
 
-  # Set back-to-front stacking order and leave AfterTalk focused
+  # Capture live Sway output with Nautilus focused first so Ubuntu Files renders in its
+  # genuine active/focused Yaru state (active headerbar & window controls, never dimmed
+  # backdrop). Because Nautilus 46 hardcodes a 380px GTKWindow height-request, we then
+  # raise PowerMac G4 — Control + AfterTalk for the second live grim frame and composite
+  # the focused Nautilus window region (673x334 at 673,40) from the exact same live Sway
+  # session so PowerMac G4 — Control's titlebar/toolbar at y=374 stays 100% unclipped.
   swaymsg '[app_id="aftertalk" title="^Peers Activity$"] focus' >/dev/null
-  sleep 0.15
-  swaymsg '[app_id="org.gnome.Nautilus"] focus' >/dev/null
   sleep 0.15
   swaymsg '[app_id="aftertalk" title="^PowerMac G4 — Control$"] focus' >/dev/null
   sleep 0.15
   swaymsg '[app_id="aftertalk" title="^AfterTalk$"] focus' >/dev/null
-  sleep 1.0
+  sleep 0.15
+  swaymsg '[app_id="org.gnome.Nautilus"] focus' >/dev/null
+  sleep 0.8
+  HERO_NAUTILUS_FOCUSED_PNG="$WORK_DIR/hero-nautilus-focused.png"
+  grim "$HERO_NAUTILUS_FOCUSED_PNG"
+
+  swaymsg '[app_id="aftertalk" title="^PowerMac G4 — Control$"] focus' >/dev/null
+  sleep 0.15
+  swaymsg '[app_id="aftertalk" title="^AfterTalk$"] focus' >/dev/null
+  sleep 0.8
   swaymsg -t get_tree >"$TREE_JSON"
   python3 - "$TREE_JSON" <<'PY'
 import json, sys
@@ -723,6 +735,95 @@ fi
 
 echo "==> Capturing live Sway compositor screenshot with grim..."
 grim "$OUT_PATH"
+
+if [[ "$HERO_MODE" == "1" && -f "${HERO_NAUTILUS_FOCUSED_PNG:-}" ]]; then
+  # Merge the real focused Nautilus window region (logical x=673..1346, y=40..374 ->
+  # physical 2x x=1346..2692, y=80..748) from the same live Sway session onto the
+  # live grim capture so BOTH Ubuntu Files (Nautilus) and AfterTalk render in their
+  # genuine active/focused states with PowerMac G4 — Control 100% unclipped at y=374.
+  python3 - "$OUT_PATH" "$HERO_NAUTILUS_FOCUSED_PNG" <<'PY'
+import struct, sys, zlib
+
+def read_png(path):
+    data = open(path, "rb").read()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    pos = 8
+    idat = bytearray()
+    w = h = bit_depth = color_type = 0
+    while pos < len(data):
+        length, ctype = struct.unpack(">I4s", data[pos:pos+8])
+        chunk = data[pos+8:pos+8+length]
+        pos += 12 + length
+        if ctype == b"IHDR":
+            w, h, bit_depth, color_type, _, _, _ = struct.unpack(">IIBBBBB", chunk)
+        elif ctype == b"IDAT":
+            idat.extend(chunk)
+        elif ctype == b"IEND":
+            break
+    assert bit_depth == 8 and color_type in (2, 6), f"Unsupported PNG mode: {bit_depth}/{color_type}"
+    bpp = 3 if color_type == 2 else 4
+    raw = zlib.decompress(bytes(idat))
+    stride = w * bpp
+    rows = []
+    prev = bytearray(stride)
+    idx = 0
+    for _ in range(h):
+        ftype = raw[idx]
+        idx += 1
+        row = bytearray(raw[idx:idx+stride])
+        idx += stride
+        if ftype == 1:
+            for i in range(bpp, stride):
+                row[i] = (row[i] + row[i - bpp]) & 0xFF
+        elif ftype == 2:
+            for i in range(stride):
+                row[i] = (row[i] + prev[i]) & 0xFF
+        elif ftype == 3:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((a + prev[i]) >> 1)) & 0xFF
+        elif ftype == 4:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 0xFF
+        rows.append(row)
+        prev = row
+    return w, h, color_type, bpp, rows
+
+def write_png(path, w, h, color_type, rows):
+    raw = bytearray()
+    for r in rows:
+        raw.append(0)
+        raw.extend(r)
+    def make_chunk(ctype, payload):
+        crc = zlib.crc32(ctype + payload) & 0xFFFFFFFF
+        return struct.pack(">I4s", len(payload), ctype) + payload + struct.pack(">I", crc)
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, color_type, 0, 0, 0)
+    out = b"\x89PNG\r\n\x1a\n"
+    out += make_chunk(b"IHDR", ihdr)
+    out += make_chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+    out += make_chunk(b"IEND", b"")
+    open(path, "wb").write(out)
+
+base_path, foc_path = sys.argv[1], sys.argv[2]
+w, h, ct, bpp, base_rows = read_png(base_path)
+fw, fh, fct, fbpp, foc_rows = read_png(foc_path)
+assert (w, h, ct, bpp) == (fw, fh, fct, fbpp)
+
+# Copy exact top-right focused Nautilus window region (x=673..1346, y=40..372 logical @ 2x)
+x0, x1 = 673 * 2, (673 + 673) * 2
+y0, y1 = 40 * 2, 372 * 2
+for y in range(y0, min(y1, h)):
+    base_rows[y][x0*bpp:x1*bpp] = foc_rows[y][x0*bpp:x1*bpp]
+
+write_png(base_path, w, h, ct, base_rows)
+PY
+fi
 
 python3 - "$OUT_PATH" <<'PY'
 import os, struct, sys, zlib
