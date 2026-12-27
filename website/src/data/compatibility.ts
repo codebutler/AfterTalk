@@ -121,12 +121,12 @@ export const vintageRows: VintageRow[] = [
 export const hostRows: HostRow[] = [
   {
     name: 'macOS 26+',
-    subtitle: 'Apple Silicon',
-    desktop: { supported: true, detail: 'Signed & notarized .dmg app' },
+    subtitle: 'Apple Silicon & Intel',
+    desktop: { supported: true, detail: 'Universal signed & notarized .dmg app' },
     cli: { supported: true, detail: 'Bundled aft CLI' },
     mounts: 'Finder (FSKit)',
     autoUpdate: { supported: true, label: 'Sparkle 2', detail: 'In-app Sparkle 2 updates' },
-    note: 'Signed .dmg & EtherTalk Helper',
+    note: 'Universal signed .dmg & EtherTalk Helper',
   },
   {
     name: 'macOS 15+ (source)',
@@ -143,7 +143,7 @@ export const hostRows: HostRow[] = [
     desktop: { supported: true, detail: 'Native Wayland & X11' },
     cli: { supported: true, detail: 'aft CLI included in packages' },
     mounts: 'FUSE 3',
-    autoUpdate: { supported: true, label: 'APT / AUR', detail: 'Channel-aware updates via APT, AUR, or AppImage zsync' },
+    autoUpdate: { supported: true, label: 'APT / Pacman', detail: 'Channel-aware updates via self-hosted APT, Pacman, or AppImage zsync' },
     note: 'Wayland & X11, .deb / Arch / AppImage',
   },
   {

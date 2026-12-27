@@ -7,7 +7,7 @@
 // - Mac App Store                         → no in-app updater at all (App Store Review
 //                                           Guideline 2.4.5(vii) forbids self-updating)
 // - Debian / Ubuntu `.deb`                → `sudo apt update && sudo apt upgrade`
-// - Arch Linux / AUR package              → `yay -Syu` / `paru -Syu`
+// - Arch Linux / Pacman package           → `sudo pacman -Syu`
 // - AppImage                              → AppImageUpdate (`.zsync` delta) or re-download
 // - Local SwiftPM / source build          → GitHub Releases page
 //
@@ -68,7 +68,7 @@ public enum InstallChannel: String, CaseIterable, Sendable, Codable, Hashable {
         case .macOSDMG: return "macOS Disk Image (Sparkle)"
         case .macAppStore: return "Mac App Store"
         case .debianAPT: return "Debian / Ubuntu (APT)"
-        case .archAUR: return "Arch Linux (AUR)"
+        case .archAUR: return "Arch Linux (Pacman)"
         case .linuxAppImage: return "AppImage"
         case .sourceBuild: return "Source Build"
         }

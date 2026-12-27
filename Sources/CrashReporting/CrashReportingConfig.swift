@@ -175,8 +175,13 @@ public struct CrashReportingConfig: Sendable, Equatable {
     /// Environment variable allowing explicit DSN configuration (e.g., staging or self-hosted GlitchTip).
     public static let environmentDSNKey = "AFTERTALK_SENTRY_DSN"
 
-    /// Build-time default DSN (empty by default so unconfigured builds are a complete no-op).
-    public static let defaultDSN = ""
+    /// Build-time default DSN for `codebutler/aftertalk` (public client ingest key).
+    ///
+    /// Crash reporting still remains a strict no-op in `#if DEBUG` builds, CI, screenshot
+    /// capture runs, when `DO_NOT_TRACK=1` / `AFTERTALK_NO_TELEMETRY=1` /
+    /// `AFTERTALK_NO_CRASH_REPORTS=1` is set, or when the user disables
+    /// `"Send anonymous crash reports"` in Settings.
+    public static let defaultDSN = "https://78b7c0d90bf5663cfcf834a30eca868a@o4512674681847808.ingest.us.sentry.io/4512674687942656"
 
     /// Configured Sentry / GlitchTip DSN string (empty means disabled / no-op).
     public let dsn: String
