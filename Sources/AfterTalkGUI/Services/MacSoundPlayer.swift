@@ -1,14 +1,21 @@
 // MacSoundPlayer.swift
 // AfterTalkGUI
 //
-// Cross-platform audio playback for Classic Macintosh 'snd ' resources.
-// Uses AVFoundation (AVAudioPlayer) on macOS and pw-play / paplay / aplay fallback on Linux.
+// Cross-platform audio playback controller for Classic Macintosh 'snd ' resources.
+// Platform audio engines live in `MacSoundPlayer+Native.swift` (AVFoundation / PulseAudio)
+// and `WASI/MacSoundPlayer+WASI.swift` (Web Audio API).
 
 import Foundation
 import Utilities
-#if os(macOS)
-import AVFoundation
-#endif
+
+/// Platform-specific audio playback backend for `MacSoundPlayer`.
+@MainActor
+protocol MacSoundPlaybackBackend: AnyObject {
+    func play(_ sound: DecodedMacSound, wavData: Data) -> (started: Bool, actualDuration: Double?, errorMessage: String?)
+    func stop()
+    /// Returns current playback time in seconds while playing, or `nil` when playback has finished.
+    func pollPlaybackTime(duration: Double) -> Double?
+}
 
 @MainActor
 final class MacSoundPlayer {
@@ -17,13 +24,7 @@ final class MacSoundPlayer {
     private(set) var duration: Double = 0
     private(set) var currentTime: Double = 0
 
-    #if os(macOS)
-    private var audioPlayer: AVAudioPlayer?
-    #else
-    private var playerProcess: Process?
-    private var tempWAVURL: URL?
-    private var playStartDate: Date?
-    #endif
+    private let backend: any MacSoundPlaybackBackend = PlatformBridge.makeSoundPlaybackBackend()
 
     var progress: Float {
         guard duration > 0 else { return 0 }
@@ -41,69 +42,19 @@ final class MacSoundPlayer {
         currentTime = 0
         statusMessage = ""
 
-        #if os(macOS)
-        do {
-            let player = try AVAudioPlayer(data: wav)
-            player.prepareToPlay()
-            if player.play() {
-                audioPlayer = player
-                isPlaying = true
-                duration = player.duration > 0 ? player.duration : sound.duration
-            } else {
-                statusMessage = "Could not start audio playback."
-            }
-        } catch {
-            statusMessage = "Playback failed: \(error.localizedDescription)"
-        }
-        #else
-        let candidates = [
-            "/usr/bin/pw-play",
-            "/usr/bin/paplay",
-            "/usr/bin/aplay",
-            "/bin/aplay",
-        ]
-        guard let binary = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            statusMessage = "No audio output utility found (install aplay/paplay/pw-play) — use Export WAV."
-            return
-        }
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("aftertalk-snd-\(UUID().uuidString).wav")
-        do {
-            try wav.write(to: tempURL, options: .atomic)
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: binary)
-            proc.arguments = [tempURL.path]
-            proc.standardOutput = FileHandle.nullDevice
-            proc.standardError = FileHandle.nullDevice
-            try proc.run()
-            playerProcess = proc
-            tempWAVURL = tempURL
-            playStartDate = Date()
+        let result = backend.play(sound, wavData: wav)
+        if result.started {
             isPlaying = true
-        } catch {
-            try? FileManager.default.removeItem(at: tempURL)
-            statusMessage = "Playback failed: \(error.localizedDescription)"
+            if let actual = result.actualDuration, actual > 0 {
+                duration = actual
+            }
+        } else if let error = result.errorMessage {
+            statusMessage = error
         }
-        #endif
     }
 
     func stop() {
-        #if os(macOS)
-        audioPlayer?.stop()
-        audioPlayer = nil
-        #else
-        if let proc = playerProcess {
-            if proc.isRunning {
-                proc.terminate()
-            }
-            playerProcess = nil
-        }
-        if let url = tempWAVURL {
-            try? FileManager.default.removeItem(at: url)
-            tempWAVURL = nil
-        }
-        playStartDate = nil
-        #endif
+        backend.stop()
         isPlaying = false
         currentTime = 0
     }
@@ -111,32 +62,10 @@ final class MacSoundPlayer {
     /// Poll live playback state each UI frame to update the waveform playhead and auto-stop when finished.
     func updatePlaybackState() {
         guard isPlaying else { return }
-        #if os(macOS)
-        guard let player = audioPlayer else {
-            isPlaying = false
-            currentTime = 0
-            return
-        }
-        if player.isPlaying {
-            currentTime = player.currentTime
-        } else {
-            isPlaying = false
-            currentTime = 0
-            audioPlayer = nil
-        }
-        #else
-        guard let proc = playerProcess else {
-            isPlaying = false
-            currentTime = 0
-            return
-        }
-        if proc.isRunning {
-            if let start = playStartDate {
-                currentTime = min(duration, Date().timeIntervalSince(start))
-            }
+        if let elapsed = backend.pollPlaybackTime(duration: duration) {
+            currentTime = elapsed
         } else {
             stop()
         }
-        #endif
     }
 }

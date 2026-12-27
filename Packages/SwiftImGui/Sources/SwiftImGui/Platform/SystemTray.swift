@@ -8,7 +8,7 @@ import Foundation
 #if os(macOS)
 import AppKit
 import CoreGraphics
-#else
+#elseif os(Linux)
 import CSDL3
 #endif
 
@@ -284,7 +284,7 @@ public final class SystemTray {
     }
 }
 
-#else
+#elseif os(Linux)
 
 // MARK: - Linux Implementation (SDL3 SDL_Tray)
 
@@ -547,6 +547,19 @@ public final class SystemTray {
             return CSDL3_CreateSurfaceFromRGBA32(base, Int32(icon.width), Int32(icon.height))
         }
     }
+}
+
+#else
+
+@MainActor
+public final class SystemTray {
+    public init(icon: TrayIcon? = nil, tooltip: String = "", menuProvider: @escaping @MainActor () -> [TrayMenuItem]) {}
+    public func setIcon(_ icon: TrayIcon) {}
+    public func setTooltip(_ tooltip: String) {}
+    public func refreshMenuIfNeeded() {}
+    public func destroy() {}
+    public static func tickAll() {}
+    public static func destroyAll() {}
 }
 
 #endif

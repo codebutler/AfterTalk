@@ -28,11 +28,7 @@
 // - Apple Computer, "Inside AppleTalk, Second Edition" (1990), Ch. 4 (DDP),
 //   Ch. 5 (RTMP), Ch. 7 (NBP), Ch. 8 (ZIP).
 
-#if os(WASI)
-import FoundationEssentials
-#else
 import Foundation
-#endif
 import Logging
 public import AppleTalkCore
 public import AppleTalkRouter

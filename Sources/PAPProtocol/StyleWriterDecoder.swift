@@ -26,11 +26,7 @@
 //      crisp RGBA pages ready for PNG/PDF/CUPS output.
 //   3. Other opaque binary spool streams are classified as `.proprietarySpool` and saved raw.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 
 /// The 12 authentic QuickDraw spool stream four-character record tags defined in
 /// `StyleWriter 1200` / `Color SW 1500` / `Color SW 2500` / `Color SW Pro` resource `strm 128`.

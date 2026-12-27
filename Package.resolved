@@ -1,5 +1,5 @@
 {
-  "originHash" : "cc037f5047842ac82fe12fe24a86effd0153d1cebc678515a0ac23115bf0ec87",
+  "originHash" : "b113a19ea013ff0bf5e29a2d4b439bc5eb691151ae66f67e595aa3fc4cc3716b",
   "pins" : [
     {
       "identity" : "linenoise-swift",

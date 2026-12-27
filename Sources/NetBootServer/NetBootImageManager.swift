@@ -17,11 +17,7 @@
 //   `.OpenImageFile @ 0x10001f08` & `.afp_get_filetype @ 0x1000318c` (mandatory HFS type `'dimg'` `0x64696D67`),
 //   `.InitCOWShadowMap @ 0x10001ab4` (128 KiB COW bands).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import Logging
 #if !os(WASI)
 import AFPServer

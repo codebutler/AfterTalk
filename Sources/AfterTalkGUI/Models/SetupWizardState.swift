@@ -199,7 +199,7 @@ final class SetupWizardState {
         }
         enableLToUDP = appState.enableLToUDP
         linuxMountBaseDirectory = appState.fskitService.linuxMountBaseDirectory
-        detectedLANIP = DSINetworkAddressHelper.localIPv4Addresses().first ?? ""
+        detectedLANIP = PlatformBridge.primaryLocalIPv4Address()
     }
 
     /// Seed deterministic values for automated visual QA screenshots without modifying host services.

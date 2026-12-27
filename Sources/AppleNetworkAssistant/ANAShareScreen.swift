@@ -22,11 +22,7 @@
 //     `sub=2/3` legacy rects, `sub=4` flush, `sub=5` planar CLUT, `sub=8` keepalive,
 //     `sub=0x0B/0x0C` cursor, `sub=0x0F` ARQ probe; replies via `0x05` ARQ).
 
-#if os(WASI)
-import FoundationEssentials
-#else
 import Foundation
-#endif
 import Logging
 
 // MARK: - Authentic `0x23` Share Screen Control Factories

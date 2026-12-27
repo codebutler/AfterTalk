@@ -1,5 +1,8 @@
 // swift-tools-version: 6.2
 import PackageDescription
+import Foundation
+
+let isWasmGUI = ProcessInfo.processInfo.environment["AFTERTALK_ENABLE_WASM_GUI"] == "1"
 
 let cimguiCoreSources: [String] = [
     "imgui/imgui.cpp",
@@ -13,35 +16,85 @@ let cimguiCoreSources: [String] = [
     "platinum_widgets.cpp",
 ]
 
-#if os(macOS)
-let backendSources: [String] = [
-    "backends/imgui_impl_metal.mm",
-    "backends/imgui_impl_osx.mm",
-    "backends/imgui_impl_metal_bridge.mm",
+let backendSources: [String]
+let cimguiDeps: [Target.Dependency]
+let cimguiLinker: [LinkerSetting]
+let swiftImGuiDeps: [Target.Dependency]
+
+if isWasmGUI {
+    backendSources = [
+        "backends/imgui_impl_wasi_bridge.cpp",
+    ]
+    cimguiDeps = []
+    cimguiLinker = []
+    swiftImGuiDeps = ["CImGui"]
+} else {
+    #if os(macOS)
+    backendSources = [
+        "backends/imgui_impl_metal.mm",
+        "backends/imgui_impl_osx.mm",
+        "backends/imgui_impl_metal_bridge.mm",
+    ]
+    cimguiDeps = []
+    cimguiLinker = [
+        .linkedFramework("Metal"),
+        .linkedFramework("MetalKit"),
+        .linkedFramework("AppKit"),
+        .linkedFramework("QuartzCore"),
+        .linkedFramework("GameController"),
+    ]
+    swiftImGuiDeps = ["CImGui"]
+    #else
+    backendSources = [
+        "backends/imgui_impl_sdl3.cpp",
+        "backends/imgui_impl_opengl3.cpp",
+        "backends/imgui_impl_opengl3_bridge.cpp",
+    ]
+    cimguiDeps = ["CSDL3"]
+    cimguiLinker = [
+        .linkedLibrary("m"),
+        .linkedLibrary("GL"),
+        .linkedLibrary("png"),
+    ]
+    swiftImGuiDeps = ["CImGui", "CSDL3"]
+    #endif
+}
+
+let swiftImGuiTargets: [Target] = (isWasmGUI ? [] : [
+    .systemLibrary(
+        name: "CSDL3",
+        pkgConfig: "sdl3",
+        providers: [
+            .brew(["sdl3"]),
+            .apt(["libsdl3-dev"])
+        ]
+    ),
+]) + [
+    .target(
+        name: "CImGui",
+        dependencies: cimguiDeps,
+        path: "Sources/CImGui",
+        sources: cimguiCoreSources + backendSources,
+        publicHeadersPath: "include",
+        cxxSettings: [
+            .headerSearchPath("imgui"),
+            .headerSearchPath("backends"),
+            .define("IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS", .when(platforms: [.wasi])),
+            .unsafeFlags(["-fno-exceptions"], .when(platforms: [.wasi])),
+        ],
+        linkerSettings: cimguiLinker
+    ),
+    .target(
+        name: "SwiftImGui",
+        dependencies: swiftImGuiDeps,
+        swiftSettings: [
+            .interoperabilityMode(.Cxx),
+            .treatAllWarnings(as: .error),
+        ] + (ProcessInfo.processInfo.environment["AFTERTALK_WASM_LIBC_INCLUDE"].map { inc in
+            [SwiftSetting.unsafeFlags(["-Xcc", "-isystem", "-Xcc", inc], .when(platforms: [.wasi]))]
+        } ?? [])
+    ),
 ]
-let cimguiDeps: [Target.Dependency] = []
-let cimguiLinker: [LinkerSetting] = [
-    .linkedFramework("Metal"),
-    .linkedFramework("MetalKit"),
-    .linkedFramework("AppKit"),
-    .linkedFramework("QuartzCore"),
-    .linkedFramework("GameController"),
-]
-let swiftImGuiDeps: [Target.Dependency] = ["CImGui"]
-#else
-let backendSources: [String] = [
-    "backends/imgui_impl_sdl3.cpp",
-    "backends/imgui_impl_opengl3.cpp",
-    "backends/imgui_impl_opengl3_bridge.cpp",
-]
-let cimguiDeps: [Target.Dependency] = ["CSDL3"]
-let cimguiLinker: [LinkerSetting] = [
-    .linkedLibrary("m"),
-    .linkedLibrary("GL"),
-    .linkedLibrary("png"),
-]
-let swiftImGuiDeps: [Target.Dependency] = ["CImGui", "CSDL3"]
-#endif
 
 let package = Package(
     name: "SwiftImGui",
@@ -51,36 +104,7 @@ let package = Package(
     products: [
         .library(name: "SwiftImGui", targets: ["SwiftImGui"]),
     ],
-    targets: [
-        .systemLibrary(
-            name: "CSDL3",
-            pkgConfig: "sdl3",
-            providers: [
-                .brew(["sdl3"]),
-                .apt(["libsdl3-dev"])
-            ]
-        ),
-        .target(
-            name: "CImGui",
-            dependencies: cimguiDeps,
-            path: "Sources/CImGui",
-            sources: cimguiCoreSources + backendSources,
-            publicHeadersPath: "include",
-            cxxSettings: [
-                .headerSearchPath("imgui"),
-                .headerSearchPath("backends"),
-            ],
-            linkerSettings: cimguiLinker
-        ),
-        .target(
-            name: "SwiftImGui",
-            dependencies: swiftImGuiDeps,
-            swiftSettings: [
-                .interoperabilityMode(.Cxx),
-                .treatAllWarnings(as: .error),
-            ]
-        ),
-    ],
+    targets: swiftImGuiTargets,
     swiftLanguageModes: [.v5],
     cxxLanguageStandard: .cxx17
 )

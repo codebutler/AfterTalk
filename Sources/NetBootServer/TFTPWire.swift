@@ -14,11 +14,7 @@
 // - RFC 2348: TFTP Blocksize Option, May 1998 (§2)
 // - RFC 2349: TFTP Timeout Interval and Transfer Size Options, May 1998 (§2, §3)
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 
 // MARK: - Protocol Constants
 

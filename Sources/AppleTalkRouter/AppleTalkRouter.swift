@@ -9,11 +9,7 @@
 // - AEP Echoer (Ch. 4): socket 4 echo replies
 // - Live actor-safe snapshots for CLI and Platinum GUI
 
-#if os(WASI)
-import FoundationEssentials
-#else
 import Foundation
-#endif
 import Logging
 public import AppleTalkCore
 

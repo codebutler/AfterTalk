@@ -14,6 +14,7 @@
 //   scanline rasterizer + CompuServe GIF89a LZW encoder (GIF89a Spec Appendix F)
 //   on Linux and WASI so every platform produces valid `image/gif` bytes.
 
+#if !os(WASI)
 public import Foundation
 import SwiftSoup
 #if canImport(ImageIO) && canImport(CoreGraphics)
@@ -1670,3 +1671,4 @@ public enum SVGRasterizer {
         return bytes
     }
 }
+#endif

@@ -24,11 +24,7 @@
 //   - FIPS PUB 180-4 (SHA-1)
 //   - FIPS PUB 197 (Advanced Encryption Standard — AES-128)
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import Utilities
 #if canImport(CBigIntMath)
 import CBigIntMath

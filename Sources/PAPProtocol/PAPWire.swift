@@ -4,11 +4,7 @@
 // Printer Access Protocol (PAP) wire constants, ATP framing, and packet
 // builders/parsers per Inside AppleTalk, 2nd Ed., Chapter 10 (pp. 10-1 to 10-21).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import AppleTalkCore
 import Utilities
 

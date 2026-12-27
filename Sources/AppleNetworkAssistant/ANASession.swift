@@ -11,11 +11,7 @@
 // - Status & Admin RPCs: `ARD Agent` `FUN_000072fc`, `Handler_0x12`, `Handler_0x2d @ 0x0001e190`, `FUN_0000e904`.
 // - Screen Sharing & Input extensions live in `ANASession+ScreenControl.swift`.
 
-#if os(WASI)
-import FoundationEssentials
-#else
 import Foundation
-#endif
 import AppleTalkCore
 import Logging
 

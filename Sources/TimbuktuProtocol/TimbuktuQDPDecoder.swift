@@ -21,11 +21,7 @@
 // - All 128 `0x77` inner opcodes, 7-slot GrafPort state, 7-deep SaveBits stack, CLUT (`0x3A`),
 //   RGBA8888 rendering, and pure-Swift PNG encoding (ISO/IEC 15948).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import Utilities
 
 // MARK: - Control Messages Multiplexed on the ScreenShare Stream

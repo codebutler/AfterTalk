@@ -16,11 +16,7 @@
 //   "NBP Packet Formats" (pp. 7-13–7-18): a single NIS (socket 2) may return multiple
 //   matching `NBPTuple` records in `LkUp-Reply` packets (up to 15 tuples per DDP packet).
 
-#if os(WASI)
-import FoundationEssentials
-#else
 import Foundation
-#endif
 public import AppleTalkCore
 import Logging
 

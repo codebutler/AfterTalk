@@ -85,7 +85,7 @@ struct SLPAFPServer: Identifiable, Equatable, Sendable {
     }
 }
 
-private struct SLPProbeOutcome: Sendable {
+struct SLPProbeOutcome: Sendable {
     var serverName: String?
     var supportedUAMs: [String]
     var supportedAFPVersions: [String]
@@ -101,11 +101,11 @@ private struct SLPProbeOutcome: Sendable {
 /// and `ServerSignature` metadata.
 @MainActor
 final class SLPAFPBrowser {
-    private let logger = Logger(label: "com.codebutler.aftertalk.gui.slp")
-    private static let queryTimeout: Duration = .milliseconds(1200)
-    private static let pollInterval: Duration = .seconds(8)
-    private static let staleExpirySeconds: TimeInterval = 25
-    private static let probeTimeout: Duration = .seconds(3)
+    let logger = Logger(label: "com.codebutler.aftertalk.gui.slp")
+    static let queryTimeout: Duration = .milliseconds(1200)
+    static let pollInterval: Duration = .seconds(8)
+    static let staleExpirySeconds: TimeInterval = 25
+    static let probeTimeout: Duration = .seconds(3)
 
     @State var isBrowsing: Bool = false
     @State var servers: [SLPAFPServer] = []
@@ -113,56 +113,16 @@ final class SLPAFPBrowser {
     /// Callback fired whenever the discovered SLP server list or browsing state changes.
     var onUpdate: (() -> Void)?
 
-    private var generation: UInt64 = 0
-    private var browseTask: Task<Void, Never>?
-    private var serversByID: [String: SLPAFPServer] = [:]
-    private var lastSeenByID: [String: Date] = [:]
-    private var probeTasks: [String: Task<Void, Never>] = [:]
-    private let userAgent = SLPUserAgent()
+    var platformRuntime: AnyObject?
+    var generation: UInt64 = 0
+    var browseTask: Task<Void, Never>?
+    var serversByID: [String: SLPAFPServer] = [:]
+    var lastSeenByID: [String: Date] = [:]
+    var probeTasks: [String: Task<Void, Never>] = [:]
 
     // MARK: - Lifecycle
 
-    /// Begin periodic SLPv1/SLPv2 multicast discovery on UDP port 427 (independent of AppleTalk Active state).
-    func start() {
-        guard browseTask == nil else { return }
-
-        generation &+= 1
-        let gen = generation
-        serversByID = [:]
-        lastSeenByID = [:]
-        cancelAllProbeTasks()
-        isBrowsing = true
-        recomputePublished()
-
-        let ua = userAgent
-        browseTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                guard let self, self.generation == gen else { return }
-                let discovered: [SLPDiscoveredServer]
-                do {
-                    discovered = try await ua.discoverAFPServers(
-                        timeout: Self.queryTimeout,
-                        retries: 2,
-                        fetchMissingNames: true
-                    )
-                } catch is CancellationError {
-                    return
-                } catch {
-                    self.logger.debug("SLP discovery cycle failed: \(error.localizedDescription)")
-                    discovered = []
-                }
-
-                guard !Task.isCancelled, self.generation == gen else { return }
-                self.mergeDiscoveryResults(discovered, generation: gen)
-
-                do {
-                    try await Task.sleep(for: Self.pollInterval)
-                } catch {
-                    return
-                }
-            }
-        }
-    }
+    // Platform lifecycle lives in `DesktopServiceBackends+Native.swift` and `WASI/DesktopServiceBackends+WASI.swift`.
 
     /// Stop periodic SLP queries and cancel any in-flight DSI `GetStatus` probe tasks.
     func stop() {
@@ -198,7 +158,7 @@ final class SLPAFPBrowser {
 
     // MARK: - Discovery Result Merging & Probing
 
-    private func mergeDiscoveryResults(_ discovered: [SLPDiscoveredServer], generation gen: UInt64) {
+    func mergeDiscoveryResults(_ discovered: [SLPDiscoveredServer], generation gen: UInt64) {
         let now = Date()
         for entry in discovered {
             let id = entry.id
@@ -278,14 +238,14 @@ final class SLPAFPBrowser {
         }
     }
 
-    private func cancelAllProbeTasks() {
+    func cancelAllProbeTasks() {
         for task in probeTasks.values {
             task.cancel()
         }
         probeTasks.removeAll()
     }
 
-    private func recomputePublished() {
+    func recomputePublished() {
         servers = serversByID.values.sorted { a, b in
             let cmp = a.displayName.localizedCaseInsensitiveCompare(b.displayName)
             if cmp != .orderedSame { return cmp == .orderedAscending }
@@ -296,24 +256,4 @@ final class SLPAFPBrowser {
 
     // MARK: - Cross-Platform DSI GetStatus Probe
 
-    /// Open a short-lived DSI/TCP connection to `host:port`, request `FPGetSrvrInfo` via `DSIGetStatus`
-    /// without logging in, and extract server name, AFP versions, UAM list, and 16-byte `ServerSignature`.
-    private nonisolated static func probeEndpoint(host: String, port: UInt16) async -> SLPProbeOutcome {
-        guard let probed = try? await AFPServerProber.probeTCP(host: host, port: port, timeout: probeTimeout) else {
-            return SLPProbeOutcome(
-                serverName: nil,
-                supportedUAMs: [],
-                supportedAFPVersions: [],
-                serverSignature: nil,
-                didParseServerInfo: false
-            )
-        }
-        return SLPProbeOutcome(
-            serverName: probed.preferredDisplayName,
-            supportedUAMs: probed.supportedUAMs,
-            supportedAFPVersions: probed.afpVersions,
-            serverSignature: probed.serverSignature,
-            didParseServerInfo: true
-        )
-    }
 }

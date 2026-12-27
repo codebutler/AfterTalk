@@ -385,7 +385,7 @@ extension BrowserSession {
                     resourceFork: rsrcFork
                 )
                 let encoded = MacBinary.encode(macFile, version: .v3)
-                try encoded.write(to: localURL, options: .atomic)
+                try PlatformBridge.writeExportFile(data: encoded, to: localURL)
             } catch is CancellationError {
                 // Cancelled
             } catch {

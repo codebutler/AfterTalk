@@ -9,11 +9,7 @@
 // `docs/reverse-engineering/11-timbuktu.md` (verified against authentic Classic Mac
 // Timbuktu Pro 5.0 PEF Drop-Ins and Timbuktu Pro 3.0 68k+PPC Fat live on System 7.5.5).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 public import AppleTalkCore
 
 // MARK: - Protocol Constants

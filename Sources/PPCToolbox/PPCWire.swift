@@ -28,11 +28,7 @@
 //   `FUN_100073fc`/`28c8` direct `PPCEnd` close, `FUN_100087ec @ 0x100088c8` TCP guest reject.
 // - RFC 3174 (SHA-1), RFC 2104 (HMAC), RFC 2898 (PBKDF2).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import AFPProtocol
 import Utilities
 

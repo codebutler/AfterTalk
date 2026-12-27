@@ -30,11 +30,7 @@
 //   `Color SW Pro` v1.5.2 `PSEL -8192`): ADSP transport (NOT PAP!) with spaceless NBP types
 //   `"StyleWriter1200"`, `"ColorStyleWriter2400"`, `"ColorStyleWriterPro"`.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 
 /// Wire-level 2-byte binary PAP status bitmask used by Classic Mac OS
 /// `AppleTalk ImageWriter` v7.0.1 (`PDEF 5` `FUN_0000137a`, `0x137a..0x150e`) and

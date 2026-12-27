@@ -20,11 +20,7 @@
 //   - `DLOG 15160` / `DITL 15160` (`0x3B38`: "Text Chat With Administrator", "Next Line",
 //     "Begin typing your message:", "Responses from “^0”:"), `PROC_1003.bin @ 0x35c4`.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import AppleTalkCore
 import Logging
 import Utilities

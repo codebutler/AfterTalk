@@ -12,11 +12,7 @@
 // - 4-Tier Auth (`0x7D01` -> `0x7D00` / `0x7D02`): `Remote Desktop` `FUN_0000b08c`.
 // - Unauthenticated Beacons: `0x15` -> `0x06` (`FUN_0000e7a8`), `0x14` -> `0x01` (`FUN_000072fc`).
 
-#if os(WASI)
-import FoundationEssentials
-#else
 import Foundation
-#endif
 public import AppleTalkCore
 
 // MARK: - High-Level Authentic NetCommander Client

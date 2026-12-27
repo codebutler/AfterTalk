@@ -20,11 +20,7 @@
 // - Classic ANA 4.0 Admin (`Network_Assistant.pef`, `MENU 2900`, `DITL 5800`, `STR# 1190`):
 //   13 authentic "Place items in:" destinations and Copy / Copy and Open workflow.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import Utilities
 import AppleTalkCore
 import Logging

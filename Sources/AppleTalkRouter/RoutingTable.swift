@@ -3,11 +3,7 @@
 //
 // RTMP Routing Table & aging state machine per Inside AppleTalk, 2nd Ed., Chapter 5.
 
-#if os(WASI)
-import FoundationEssentials
-#else
 import Foundation
-#endif
 public import AppleTalkCore
 
 /// RTMP route validity state (Inside AppleTalk Ch. 5, pp. 5-13, 5-23..5-24).

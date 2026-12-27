@@ -7,8 +7,6 @@
 // 2. `P2PAppleTalkService: AppleTalkDatagramIO` — direct Chooser/AFP/PAP datagram I/O
 //    multiplexing all connected P2P peers (works even without a local LAN router!).
 
-#if !os(WASI)
-
 public import Foundation
 import Logging
 public import AppleTalkCore
@@ -608,5 +606,3 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         return ranges
     }
 }
-
-#endif

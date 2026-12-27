@@ -18,11 +18,7 @@
 //   reuses the exact same opcode `0x41` (`naprivs & 0x80000020`) to send `'aevt'/'rlgo'` to
 //   `loginwindow` (Log Out Current User, quitting all user applications).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 
 // MARK: - Authentic Quit Applications Wire Models & Status Codes
 

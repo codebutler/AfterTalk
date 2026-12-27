@@ -21,11 +21,7 @@
 //   Simple Color (`1 U`, `-3 U`, `-4 U`, `3 U`), Compression Methods 0/1/2/3,
 //   plane order (KCMY for `-4 U`, CMY for `-3 U`, RGB for `3 U`), `ESC * b <n> V` / `W`.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 
 /// Pure-Swift encoders producing wire-ready print job streams for physical vintage
 /// AppleTalk printers (`ImageWriter`, `LQ`, `DeskWriter`, and `StyleWriter` text/PCL3).

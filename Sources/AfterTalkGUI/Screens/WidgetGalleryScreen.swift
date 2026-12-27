@@ -461,7 +461,8 @@ struct WidgetGalleryScreen: Screen {
         state.captured = true
         Application.pendingFramebufferCapturePath = path
         if appState.widgetGalleryShouldExit {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(250))
                 Application.quit()
             }
         }

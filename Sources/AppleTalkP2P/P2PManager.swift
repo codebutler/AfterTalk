@@ -10,7 +10,6 @@
 // - Live standalone `P2PAppleTalkService` datagram I/O + `AFPServerCore` dynamic ACL & instant revocation
 
 #if !os(WASI)
-
 public import Foundation
 import Crypto
 import Logging
@@ -23,6 +22,11 @@ import Network
 #endif
 
 private let p2pLogger = Logger(label: "com.codebutler.aftertalk.p2p.manager")
+#else
+import Foundation
+public import AppleTalkRouter
+public import AFPServer
+#endif
 
 // MARK: - Configuration & Notifications
 
@@ -143,6 +147,7 @@ public struct P2PSnapshot: Equatable, Sendable {
 
 // MARK: - P2PManager Actor
 
+#if !os(WASI)
 public actor P2PManager {
     private struct ActivePeerSession {
         let peerID: String
@@ -1292,6 +1297,171 @@ public actor P2PManager {
         }
         lastPathSignature = signature
         #endif
+    }
+}
+
+#else
+
+/// Browser/WASI `P2PManager` actor exposing the same trust store, relay status,
+/// invite links, and live snapshot API for the Platinum Peers UI and browser WebRTC bridge.
+public actor P2PManager {
+    public let identity: NodeIdentity
+    private let trustStore: TrustStore
+    private var config: P2PNodeConfig
+    private var isRunning = false
+    private let notifContinuation: AsyncStream<P2PNotificationEvent>.Continuation
+    public nonisolated let notifications: AsyncStream<P2PNotificationEvent>
+
+    public init(identity: NodeIdentity, trustStore: TrustStore, config: P2PNodeConfig) {
+        self.identity = identity
+        self.trustStore = trustStore
+        self.config = config
+        var cont: AsyncStream<P2PNotificationEvent>.Continuation!
+        self.notifications = AsyncStream { cont = $0 }
+        self.notifContinuation = cont
+    }
+
+    public func updateConfig(_ mutate: @Sendable (inout P2PNodeConfig) -> Void) {
+        mutate(&config)
+    }
+
+    public func setVisibility(_ visibility: PeerVisibility) {
+        config.visibility = visibility
+    }
+
+    public func start() {
+        isRunning = true
+        notifContinuation.yield(.snapshotChanged)
+    }
+
+    public func stop() {
+        isRunning = false
+        notifContinuation.yield(.snapshotChanged)
+    }
+
+    public func attachRouter(_ router: AppleTalkRouter?) {}
+    public func attachAFPServer(_ server: AFPServerCore?) {}
+
+    public func createInviteURI(
+        permissions: PeerPermissions = .defaultTrusted,
+        shareOverrides: [String: AFPShareAccessLevel] = [:]
+    ) -> (uri: String, token: OneTimeInviteToken) {
+        let token = trustStore.createOneTimeInvite(
+            permissions: permissions,
+            shareOverrides: shareOverrides
+        )
+        let uri = "aftertalk://peer/\(identity.peerCode)?invite=\(token.token)"
+        return (uri, token)
+    }
+
+    public func sendTrustRequest(
+        peerID: String,
+        encryptionPublicKeyHex: String,
+        displayName: String,
+        zoneName: String,
+        note: String = ""
+    ) throws -> PendingTrustRequest {
+        let req = trustStore.recordOutgoingRequest(
+            peerID: peerID,
+            encryptionPublicKeyHex: encryptionPublicKeyHex,
+            displayName: displayName,
+            zoneName: zoneName,
+            note: note
+        )
+        notifContinuation.yield(.snapshotChanged)
+        return req
+    }
+
+    public func sendTrustRequest(peerReference: String, note: String = "") throws -> PendingTrustRequest {
+        let trimmed = peerReference.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw P2PIdentityError.unavailableOnWASI("Enter a peer code or invite URI.")
+        }
+        let req = trustStore.recordOutgoingRequest(
+            peerID: trimmed,
+            encryptionPublicKeyHex: trimmed,
+            displayName: NodeIdentity.fingerprint(forPeerID: trimmed),
+            zoneName: config.zoneName,
+            note: note
+        )
+        notifContinuation.yield(.snapshotChanged)
+        return req
+    }
+
+    public func connectPublicGuest(peerID: String) throws {
+        _ = peerID
+    }
+
+    public func approveRequest(
+        peerID: String,
+        permissions: PeerPermissions = .defaultTrusted,
+        shareOverrides: [String: AFPShareAccessLevel] = [:]
+    ) throws -> TrustedPeerRecord? {
+        let peer = trustStore.approveIncoming(
+            peerID: peerID,
+            permissions: permissions,
+            shareOverrides: shareOverrides
+        )
+        if let peer { notifContinuation.yield(.trustAccepted(peer)) }
+        return peer
+    }
+
+    public func ignoreRequest(peerID: String) {
+        trustStore.ignoreIncoming(peerID: peerID)
+        notifContinuation.yield(.snapshotChanged)
+    }
+
+    public func cancelOutgoingRequest(peerID: String) {
+        trustStore.cancelOutgoingRequest(peerID: peerID)
+        notifContinuation.yield(.snapshotChanged)
+    }
+
+    public func revokePeer(peerID: String) {
+        trustStore.removeTrustedPeer(peerID: peerID)
+        notifContinuation.yield(.snapshotChanged)
+    }
+
+    public func blockPeer(peerID: String, displayName: String = "") {
+        trustStore.blockPeer(peerID: peerID, displayName: displayName)
+        notifContinuation.yield(.snapshotChanged)
+    }
+
+    public func updatePeerPermissions(peerID: String, _ mutate: @Sendable (inout PeerPermissions) -> Void) {
+        trustStore.updatePermissions(peerID: peerID, mutate)
+        notifContinuation.yield(.snapshotChanged)
+    }
+
+    public func setShareOverride(peerID: String, shareName: String, level: AFPShareAccessLevel?) {
+        trustStore.setShareOverride(peerID: peerID, shareName: shareName, level: level)
+        notifContinuation.yield(.snapshotChanged)
+    }
+
+    public func snapshot() -> P2PSnapshot {
+        let relays = config.relays.map { url in
+            SignalingRelayStatus(
+                url: url,
+                state: isRunning ? .connected : .disconnected,
+                lastConnectedAt: isRunning ? Date() : nil
+            )
+        }
+        return P2PSnapshot(
+            isRunning: isRunning,
+            peerID: identity.peerID,
+            peerCode: identity.peerCode,
+            fingerprint: identity.fingerprint,
+            virtualNetwork: identity.defaultVirtualNetwork,
+            visibility: config.visibility,
+            connectedRelayCount: isRunning ? relays.count : 0,
+            relayStatuses: relays,
+            trustedPeers: trustStore.trustedPeers,
+            incomingRequests: trustStore.incomingRequests,
+            outgoingRequests: trustStore.outgoingRequests,
+            blockedPeers: trustStore.blockedPeers,
+            directoryPeers: [],
+            connectionStates: [:],
+            activeAliases: [:],
+            activeGuestPeerIDs: []
+        )
     }
 }
 

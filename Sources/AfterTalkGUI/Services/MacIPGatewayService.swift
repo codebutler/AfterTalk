@@ -57,8 +57,8 @@ final class MacIPGatewayService {
     @State var totalBytesRx: UInt64 = 0
     @State var totalBytesTx: UInt64 = 0
 
-    private var gateway: MacIPGateway?
-    private var gatewayTask: Task<Void, Never>?
+    var platformRuntime: AnyObject?
+    var gatewayTask: Task<Void, Never>?
 
     init() {
         self.dnsServer = SystemDNSResolver.defaultDNSServer().description
@@ -137,147 +137,9 @@ final class MacIPGatewayService {
         autoStart = cfg.autoStart ?? false
     }
 
-    func start(availableInterfaces: [String], useXPC: Bool = false) {
-        guard !isRunning, !isStarting else { return }
-        errorMessage = ""
+    // Platform lifecycle lives in `DesktopServiceBackends+Native.swift` and `WASI/DesktopServiceBackends+WASI.swift`.
 
-        let validInterfaces = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
-        let interfaceName: String
-        if !selectedInterface.isEmpty && validInterfaces.contains(selectedInterface) {
-            interfaceName = selectedInterface
-        } else if let first = validInterfaces.first {
-            interfaceName = first
-            selectedInterface = first
-        } else {
-            errorMessage = "No active network interface is available."
-            return
-        }
-
-        let config: MacIPGatewayConfiguration
-        do {
-            config = try MacIPGatewayConfiguration.build(
-                gatewayName: gatewayName,
-                zone: zone,
-                subnetCIDR: subnetCIDR,
-                gatewayIP: gatewayIPOverride.isEmpty ? nil : gatewayIPOverride,
-                poolStart: poolStart.isEmpty ? nil : poolStart,
-                poolEnd: poolEnd.isEmpty ? nil : poolEnd,
-                dnsServer: dnsServer,
-                secondaryDNSServer: secondaryDNSServer.isEmpty ? nil : secondaryDNSServer,
-                socket: socket,
-                mtu: mtu,
-                leaseDuration: leaseDuration,
-                enableICMPProxy: enableICMPProxy
-            )
-        } catch {
-            errorMessage = error.localizedDescription
-            return
-        }
-
-        autoStart = true
-        persistConfig()
-
-        let ifaceLabel = NetworkInterfaceDisplay.shortLabel(for: interfaceName)
-        isStarting = true
-        gatewayIPDisplay = config.gatewayIP.description
-        statusMessage = "Starting \"\(config.gatewayName)\" on \(ifaceLabel)..."
-
-        let io: any AppleTalkDatagramIO
-        do {
-            let transport = try AppleTalkDatagramOpener.resolveTransport(interface: interfaceName)
-            let mode: RuntimeMode
-            #if os(macOS)
-            mode = useXPC ? .xpc : .standalone
-            #else
-            _ = useXPC
-            mode = .standalone
-            #endif
-            io = try AppleTalkDatagramOpener.make(
-                transport: transport,
-                mode: mode,
-                replySocket: config.socket,
-                isServerNode: true
-            ).io
-        } catch {
-            isStarting = false
-            errorMessage = error.localizedDescription
-            return
-        }
-
-        gatewayTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let gw = MacIPGateway(
-                io: io,
-                interface: interfaceName,
-                ownsIO: true,
-                configuration: config
-            )
-            self.gateway = gw
-            do {
-                let bound = try await gw.start()
-                self.isStarting = false
-                self.isRunning = true
-                self.boundInterface = interfaceName
-                self.boundAddress = "\(bound.network).\(bound.node).\(bound.socket)"
-                self.gatewayIPDisplay = config.gatewayIP.description
-                self.statusMessage = "Active on \(ifaceLabel) · \(self.boundAddress)"
-
-                while !Task.isCancelled && self.isRunning {
-                    let snap = await gw.snapshot()
-                    self.applySnapshot(snap)
-                    try? await Task.sleep(for: .milliseconds(500))
-                }
-            } catch is CancellationError {
-                // Normal stop
-            } catch {
-                self.errorMessage = PlatinumForm.friendlyError(error)
-            }
-
-            await gw.stop()
-            self.gateway = nil
-            self.isStarting = false
-            self.isRunning = false
-            self.boundInterface = ""
-            self.boundAddress = ""
-            self.leases = []
-            self.activeTCPConnections = 0
-            self.activeUDPFlows = 0
-            self.totalPacketsRx = 0
-            self.totalPacketsTx = 0
-            self.totalBytesRx = 0
-            self.totalBytesTx = 0
-            if self.errorMessage.isEmpty {
-                self.statusMessage = "MacIP Gateway is off."
-            } else {
-                self.statusMessage = "MacIP Gateway stopped."
-            }
-        }
-    }
-
-    func stop(persistStop: Bool = true) {
-        if persistStop {
-            autoStart = false
-            persistConfig()
-        }
-        guard isRunning || isStarting || gateway != nil else {
-            statusMessage = "MacIP Gateway is off."
-            return
-        }
-        statusMessage = "Stopping MacIP Gateway..."
-        isRunning = false
-        isStarting = false
-        gatewayTask?.cancel()
-        gatewayTask = nil
-        if let active = gateway {
-            gateway = nil
-            Task { await active.stop() }
-        }
-        leases = []
-        activeTCPConnections = 0
-        activeUDPFlows = 0
-    }
-
-    private func applySnapshot(_ snap: MacIPGatewaySnapshot) {
+    func applySnapshot(_ snap: MacIPGatewaySnapshot) {
         leases = snap.leases
         activeTCPConnections = snap.activeTCPConnections
         activeUDPFlows = snap.activeUDPFlows

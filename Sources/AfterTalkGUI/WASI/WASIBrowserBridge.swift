@@ -1,0 +1,674 @@
+// WASIBrowserBridge.swift
+// AfterTalkGUI
+//
+// WebAssembly reactor exports & browser host imports ("aftertalk_gui") driving the
+// real `AfterTalkGUI` Swift + Dear ImGui + Mac OS 9 Platinum app inside a web browser
+// via WebGL2, Web Audio API, DOM input/clipboard, localStorage, and drag-and-drop.
+
+#if os(WASI)
+import Foundation
+import WASILibc
+import Logging
+import CImGui
+import SwiftImGui
+import AFPProtocol
+import ClassicMacArchives
+import Utilities
+@_spi(ExperimentalCustomExecutors) import _Concurrency
+
+// MARK: - Browser Host Imports ("aftertalk_gui")
+
+@_extern(wasm, module: "aftertalk_gui", name: "wasi_gui_play_pcm_audio")
+func wasi_gui_play_pcm_audio(
+    _ samplesPtr: UnsafeRawPointer?,
+    _ byteLen: Int32,
+    _ sampleRate: Float,
+    _ channels: Int32,
+    _ bitsPerSample: Int32
+)
+
+@_extern(wasm, module: "aftertalk_gui", name: "wasi_gui_stop_audio")
+func wasi_gui_stop_audio()
+
+@_extern(wasm, module: "aftertalk_gui", name: "wasi_gui_download_file")
+func wasi_gui_download_file(
+    _ namePtr: UnsafeRawPointer?,
+    _ nameLen: Int32,
+    _ dataPtr: UnsafeRawPointer?,
+    _ dataLen: Int32
+)
+
+@_extern(wasm, module: "aftertalk_gui", name: "wasi_gui_open_url")
+func wasi_gui_open_url(_ ptr: UnsafeRawPointer?, _ len: Int32)
+
+@_extern(wasm, module: "aftertalk_gui", name: "wasi_gui_log")
+func wasi_gui_log(_ level: Int32, _ ptr: UnsafeRawPointer?, _ len: Int32)
+
+@_extern(wasm, module: "aftertalk_gui", name: "wasi_gui_storage_get")
+func wasi_gui_storage_get(
+    _ keyPtr: UnsafeRawPointer?,
+    _ keyLen: Int32,
+    _ outPtr: UnsafeMutableRawPointer?,
+    _ outCap: Int32
+) -> Int32
+
+@_extern(wasm, module: "aftertalk_gui", name: "wasi_gui_storage_set")
+func wasi_gui_storage_set(
+    _ keyPtr: UnsafeRawPointer?,
+    _ keyLen: Int32,
+    _ valPtr: UnsafeRawPointer?,
+    _ valLen: Int32
+)
+
+// MARK: - Browser Asset & Runtime Registry
+
+/// Holds browser-loaded font TTF bytes, pre-decoded 32x32/16x16 Classic Mac RGBA icons,
+/// and live host appearance/focus flags registered by JS before `wasi_gui_init`.
+enum WASIAssetRegistry {
+    nonisolated(unsafe) static var assets: [String: Data] = [:]
+    nonisolated(unsafe) static var iconsRGBA: [String: (rgba: [UInt8], width: Int, height: Int)] = [:]
+    nonisolated(unsafe) static var systemPrefersDark: Bool = false
+    nonisolated(unsafe) static var isBrowserFocused: Bool = true
+    nonisolated(unsafe) static var pendingDroppedFiles: [(name: String, data: Data)] = []
+
+    static func log(_ level: Int32, _ message: String) {
+        let bytes = Array(message.utf8)
+        bytes.withUnsafeBytes { buf in
+            wasi_gui_log(level, buf.baseAddress, Int32(buf.count))
+        }
+    }
+
+    static func openURL(_ urlString: String) {
+        let bytes = Array(urlString.utf8)
+        bytes.withUnsafeBytes { buf in
+            wasi_gui_open_url(buf.baseAddress, Int32(buf.count))
+        }
+    }
+
+    static func downloadFile(name: String, data: Data) {
+        let nameBytes = Array(name.utf8)
+        nameBytes.withUnsafeBytes { nBuf in
+            data.withUnsafeBytes { dBuf in
+                wasi_gui_download_file(
+                    nBuf.baseAddress,
+                    Int32(nBuf.count),
+                    dBuf.baseAddress,
+                    Int32(dBuf.count)
+                )
+            }
+        }
+    }
+
+    static func playSound(_ sound: DecodedMacSound) {
+        // Send signed 16-bit interleaved PCM or 8-bit unsigned PCM straight to Web Audio API.
+        let wav = sound.wavData()
+        guard wav.count > 44 else { return }
+        // WAV header is 44 bytes; extract exact PCM parameters from the decoded sound.
+        let pcm = wav.subdata(in: 44..<wav.count)
+        let channels: Int32 = Int32(max(1, sound.channels))
+        let bits: Int32 = Int32(max(8, sound.bitsPerSample))
+        let rate = Float(sound.sampleRate > 0 ? sound.sampleRate : 22_050)
+        pcm.withUnsafeBytes { buf in
+            wasi_gui_play_pcm_audio(buf.baseAddress, Int32(buf.count), rate, channels, bits)
+        }
+    }
+
+    static func stopSound() {
+        wasi_gui_stop_audio()
+    }
+
+    static func readStorage(_ key: String) -> String? {
+        let keyBytes = Array(key.utf8)
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        let written: Int32 = keyBytes.withUnsafeBytes { kBuf in
+            buffer.withUnsafeMutableBytes { outBuf in
+                wasi_gui_storage_get(kBuf.baseAddress, Int32(kBuf.count), outBuf.baseAddress, Int32(outBuf.count))
+            }
+        }
+        guard written >= 0 else { return nil }
+        return String(decoding: buffer.prefix(Int(written)), as: UTF8.self)
+    }
+
+    static func writeStorage(_ key: String, value: String) {
+        let keyBytes = Array(key.utf8)
+        let valBytes = Array(value.utf8)
+        keyBytes.withUnsafeBytes { kBuf in
+            valBytes.withUnsafeBytes { vBuf in
+                wasi_gui_storage_set(kBuf.baseAddress, Int32(kBuf.count), vBuf.baseAddress, Int32(vBuf.count))
+            }
+        }
+    }
+}
+
+private struct WASIBrowserLogHandler: LogHandler {
+    var metadata: Logger.Metadata = [:]
+    var logLevel: Logger.Level = .warning
+    let label: String
+
+    subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+        get { metadata[key] }
+        set { metadata[key] = newValue }
+    }
+
+    func log(
+        level: Logger.Level, message: Logger.Message, metadata: Logger.Metadata?,
+        source: String, file: String, function: String, line: UInt
+    ) {
+        let code: Int32 = switch level {
+        case .trace: 0
+        case .debug: 1
+        case .info, .notice: 2
+        case .warning: 3
+        case .error, .critical: 4
+        }
+        WASIAssetRegistry.log(code, "[\(label)] \(message)")
+    }
+}
+
+// MARK: - Browser Scene Wrapper (Classic Mac OS 9 Top Menu Bar + Real AfterTalkScene)
+
+@MainActor
+private struct BrowserDesktopScene: Scene {
+    let inner: AfterTalkScene
+    let appState: AppState
+
+    func render() {
+        // Render authentic Classic Mac OS 9 Platinum top menu bar inside the browser canvas
+        renderPlatinumMenuBar()
+
+        // Drain any files dragged & dropped onto the browser canvas
+        if !WASIAssetRegistry.pendingDroppedFiles.isEmpty {
+            let drops = WASIAssetRegistry.pendingDroppedFiles
+            WASIAssetRegistry.pendingDroppedFiles.removeAll()
+            for drop in drops {
+                WASIVirtualEnvironment.shared.handleDroppedFile(
+                    name: drop.name,
+                    data: drop.data,
+                    appState: appState
+                )
+            }
+        }
+
+        // Render the entire real AfterTalkGUI scene!
+        inner.render()
+    }
+
+    private func renderPlatinumMenuBar() {
+        guard ImGui.BeginMainMenuBar() else { return }
+
+        if ImGui.BeginMenu("AfterTalk", true) {
+            if ImGui.MenuItem("About AfterTalk...", nil, false, true) {
+                appState.openAboutDialog()
+            }
+            ImGui.Separator()
+            if ImGui.MenuItem("Settings...", "Cmd+,", false, true) {
+                appState.openSettingsWindow()
+            }
+            ImGui.Separator()
+            if ImGui.BeginMenu("Appearance", true) {
+                let currentMode = appState.appearanceMode
+                if ImGui.MenuItem("Match Browser", nil, currentMode == AppearanceMode.system.rawValue, true) {
+                    appState.selectAppearanceMode(.system)
+                }
+                if ImGui.MenuItem("Light Platinum", nil, currentMode == AppearanceMode.light.rawValue, true) {
+                    appState.selectAppearanceMode(.light)
+                }
+                if ImGui.MenuItem("Dark Platinum", nil, currentMode == AppearanceMode.dark.rawValue, true) {
+                    appState.selectAppearanceMode(.dark)
+                }
+                ImGui.EndMenu()
+            }
+            if ImGui.BeginMenu("Color Scheme", true) {
+                for (index, scheme) in platinumSchemes.enumerated() {
+                    let selected = !appState.useSystemAccentScheme && appState.currentSchemeIndex == index
+                    if ImGui.MenuItem(scheme.name, nil, selected, true) {
+                        appState.selectScheme(index)
+                    }
+                }
+                ImGui.EndMenu()
+            }
+            ImGui.EndMenu()
+        }
+
+        let focusedSession = appState.focusedSession
+        let hasBrowser = focusedSession != nil
+        let hasSelection = !(focusedSession?.selectedItems.isEmpty ?? true)
+        let singleFile: AFPFileInfo? = {
+            guard let items = focusedSession?.selectedItems,
+                  items.count == 1, let first = items.first, !first.isDirectory else { return nil }
+            return first
+        }()
+        let hasResourceFork = (singleFile?.resourceForkLength ?? 0) > 0
+
+        if ImGui.BeginMenu("File", true) {
+            if ImGui.MenuItem("Chooser...", "Cmd+K", false, true) {
+                appState.openChooserWindow()
+            }
+            if ImGui.MenuItem("Server Address...", nil, false, true) {
+                appState.openServerAddressModal()
+            }
+            ImGui.Separator()
+            if ImGui.MenuItem("New Folder...", "Cmd+N", false, hasBrowser) {
+                focusedSession?.showNewFolderDialog = true
+            }
+            if ImGui.MenuItem("Open", "Cmd+O", false, hasSelection) {
+                if let session = focusedSession {
+                    for item in session.selectedItems {
+                        if item.isDirectory {
+                            session.openFolderInNewWindow(item, appState: appState)
+                        } else {
+                            session.openContentViewer(for: item)
+                        }
+                    }
+                }
+            }
+            if ImGui.MenuItem("Get Info", "Cmd+I", false, hasBrowser) {
+                if let session = focusedSession {
+                    if session.selectedItems.isEmpty {
+                        appState.openConnectionInfo(for: session)
+                    } else {
+                        for item in session.selectedItems {
+                            appState.openGetInfo(item: item, session: session)
+                        }
+                    }
+                }
+            }
+            if ImGui.MenuItem("View Contents", nil, false, singleFile != nil) {
+                if let session = focusedSession, let item = singleFile {
+                    session.openContentViewer(for: item)
+                }
+            }
+            if ImGui.MenuItem("View Resources", nil, false, hasResourceFork) {
+                if let session = focusedSession, let item = singleFile {
+                    session.openResourceViewer(for: item)
+                }
+            }
+            if ImGui.MenuItem("Duplicate", "Cmd+D", false, hasSelection) {
+                if let session = focusedSession {
+                    session.duplicateItems(session.selectedItems)
+                }
+            }
+            if ImGui.MenuItem("Download File", nil, false, singleFile != nil) {
+                if let session = focusedSession, let item = singleFile {
+                    WASIVirtualEnvironment.shared.downloadItem(item, from: session)
+                }
+            }
+            ImGui.Separator()
+            if ImGui.MenuItem("Close Window", "Cmd+W", false, true) {
+                appState.closeCurrentWindow()
+            }
+            ImGui.EndMenu()
+        }
+
+        if ImGui.BeginMenu("Edit", true) {
+            if ImGui.MenuItem("Cut", "Cmd+X", false, UI.isWantTextInput) {
+                UI.sendTextEditShortcut(ImGuiKey_X)
+            }
+            if ImGui.MenuItem("Copy", "Cmd+C", false, UI.isWantTextInput || hasSelection) {
+                if UI.isWantTextInput {
+                    UI.sendTextEditShortcut(ImGuiKey_C)
+                } else if let session = focusedSession, !session.selectedItems.isEmpty {
+                    let first = session.selectedItems[0]
+                    appState.fileClipboard = FileClipboard(
+                        client: session.client,
+                        volumeID: session.volumeID,
+                        sourceDirectoryID: session.directoryID(for: first),
+                        items: session.selectedItems
+                    )
+                }
+            }
+            if ImGui.MenuItem("Paste", "Cmd+V", false, UI.isWantTextInput || (hasBrowser && appState.fileClipboard != nil)) {
+                if UI.isWantTextInput {
+                    UI.sendTextEditShortcut(ImGuiKey_V)
+                } else if let session = focusedSession, let clip = appState.fileClipboard {
+                    session.pasteItems(from: clip)
+                }
+            }
+            if ImGui.MenuItem("Select All", "Cmd+A", false, UI.isWantTextInput || hasBrowser) {
+                if UI.isWantTextInput {
+                    UI.sendTextEditShortcut(ImGuiKey_A)
+                } else {
+                    focusedSession?.selectAll()
+                }
+            }
+            ImGui.Separator()
+            if ImGui.MenuItem("Rename...", nil, false, focusedSession?.selectedItems.count == 1 && !UI.isWantTextInput) {
+                focusedSession?.showRenameDialog = true
+            }
+            if ImGui.MenuItem("Delete...", nil, false, hasSelection && !UI.isWantTextInput) {
+                focusedSession?.showDeleteDialog = true
+            }
+            ImGui.EndMenu()
+        }
+
+        let hasAnyFinder = hasBrowser || appState.focusedDiskImageSession != nil
+        if ImGui.BeginMenu("View", true) {
+            let isIcon = focusedSession?.viewMode == .icon || appState.focusedDiskImageSession?.viewMode == .icon
+            let isList = focusedSession?.viewMode == .list || appState.focusedDiskImageSession?.viewMode == .list
+            if ImGui.MenuItem("as Icons", nil, isIcon, hasAnyFinder) {
+                focusedSession?.viewMode = .icon
+                appState.focusedDiskImageSession?.viewMode = .icon
+            }
+            if ImGui.MenuItem("as List", nil, isList, hasAnyFinder) {
+                focusedSession?.viewMode = .list
+                appState.focusedDiskImageSession?.viewMode = .list
+            }
+            ImGui.Separator()
+            if ImGui.MenuItem("by Name", nil, focusedSession?.sortColumn == .name, hasAnyFinder) {
+                focusedSession?.sortColumn = .name
+                focusedSession?.sortAscending = true
+                focusedSession?.resort()
+            }
+            if ImGui.MenuItem("by Size", nil, focusedSession?.sortColumn == .size, hasAnyFinder) {
+                focusedSession?.sortColumn = .size
+                focusedSession?.sortAscending = false
+                focusedSession?.resort()
+            }
+            if ImGui.MenuItem("by Kind", nil, focusedSession?.sortColumn == .kind, hasAnyFinder) {
+                focusedSession?.sortColumn = .kind
+                focusedSession?.sortAscending = true
+                focusedSession?.resort()
+            }
+            if ImGui.MenuItem("by Date Modified", nil, focusedSession?.sortColumn == .date, hasAnyFinder) {
+                focusedSession?.sortColumn = .date
+                focusedSession?.sortAscending = false
+                focusedSession?.resort()
+            }
+            ImGui.EndMenu()
+        }
+
+        if ImGui.BeginMenu("Special", true) {
+            if ImGui.MenuItem("AppleTalk Tools", nil, appState.showAppleTalkTools, true) {
+                appState.openAppleTalkToolsWindow()
+            }
+            if ImGui.MenuItem("Script Editor", nil, appState.showScriptEditor, true) {
+                appState.openScriptEditorWindow()
+            }
+            if ImGui.MenuItem("Peers Activity", nil, appState.showP2PActivity, true) {
+                appState.openP2PActivityWindow()
+            }
+            if ImGui.MenuItem("Mounted Volumes", nil, appState.showMountedVolumes, true) {
+                appState.openMountedVolumesWindow()
+            }
+            if ImGui.MenuItem("Setup Assistant...", nil, appState.showSetupWizard, true) {
+                appState.openSetupWizard()
+            }
+            ImGui.Separator()
+            if ImGui.MenuItem("Platinum Widget Gallery", nil, appState.showWidgetGallery, true) {
+                appState.showWidgetGallery.toggle()
+            }
+            ImGui.EndMenu()
+        }
+
+        if ImGui.BeginMenu("Window", true) {
+            if ImGui.MenuItem("AfterTalk Chooser", nil, appState.showMainWindow, true) {
+                appState.openChooserWindow()
+            }
+            if ImGui.MenuItem("Settings", nil, appState.showSettings, true) {
+                appState.openSettingsWindow()
+            }
+            if !appState.browserSessions.isEmpty {
+                ImGui.Separator()
+                for session in appState.browserSessions where session.isOpen {
+                    let isFocused = (appState._focusedSession === session)
+                    if ImGui.MenuItem("\(session.volumeName) (\(session.serverName))", nil, isFocused, true) {
+                        SetWindowFocus.now("###browser_\(session.id)")
+                    }
+                }
+            }
+            if !appState.diskImageSessions.isEmpty {
+                ImGui.Separator()
+                for disk in appState.diskImageSessions where disk.isOpen {
+                    if ImGui.MenuItem(disk.windowTitle, nil, false, true) {
+                        SetWindowFocus.now("###diskimage_\(disk.id)")
+                    }
+                }
+            }
+            ImGui.EndMenu()
+        }
+
+        ImGui.EndMainMenuBar()
+    }
+}
+
+// MARK: - Reactor Global State & C ABI Exports
+
+nonisolated(unsafe) private var g_runtimeReady = false
+nonisolated(unsafe) private var g_appState: AppState?
+nonisolated(unsafe) private var g_application: Application?
+
+private func utf8String(_ ptr: UnsafeRawPointer?, _ len: Int32) -> String {
+    guard let ptr, len > 0 else { return "" }
+    let buf = UnsafeRawBufferPointer(start: ptr, count: Int(len))
+    return String(decoding: buf, as: UTF8.self)
+}
+
+@_expose(wasm, "wasi_gui_alloc")
+@_cdecl("wasi_gui_alloc")
+func wasi_gui_alloc(_ size: Int32) -> UnsafeMutableRawPointer? {
+    malloc(Int(max(1, size)))
+}
+
+@_expose(wasm, "wasi_gui_free")
+@_cdecl("wasi_gui_free")
+func wasi_gui_free(_ ptr: UnsafeMutableRawPointer?) {
+    free(ptr)
+}
+
+/// Registers a raw binary asset (e.g. `"Fonts/Charcoal.ttf"`) fetched by the browser host.
+@_expose(wasm, "wasi_gui_register_asset")
+@_cdecl("wasi_gui_register_asset")
+func wasi_gui_register_asset(
+    _ pathPtr: UnsafeRawPointer?,
+    _ pathLen: Int32,
+    _ dataPtr: UnsafeRawPointer?,
+    _ dataLen: Int32
+) {
+    let path = utf8String(pathPtr, pathLen)
+    guard !path.isEmpty, let dataPtr, dataLen > 0 else { return }
+    let data = Data(bytes: dataPtr, count: Int(dataLen))
+    WASIAssetRegistry.assets[path] = data
+}
+
+/// Registers pre-decoded RGBA8888 pixel data for a named Classic Mac icon (e.g. `"folder_32"`).
+@_expose(wasm, "wasi_gui_register_icon_rgba")
+@_cdecl("wasi_gui_register_icon_rgba")
+func wasi_gui_register_icon_rgba(
+    _ namePtr: UnsafeRawPointer?,
+    _ nameLen: Int32,
+    _ width: Int32,
+    _ height: Int32,
+    _ rgbaPtr: UnsafeRawPointer?,
+    _ rgbaLen: Int32
+) {
+    let name = utf8String(namePtr, nameLen)
+    guard !name.isEmpty, width > 0, height > 0, let rgbaPtr, rgbaLen == width * height * 4 else { return }
+    let bytes = Array(UnsafeRawBufferPointer(start: rgbaPtr, count: Int(rgbaLen)))
+    WASIAssetRegistry.iconsRGBA[name] = (rgba: bytes, width: Int(width), height: Int(height))
+}
+
+/// Initializes the Swift concurrency reactor, `AppState`, live in-browser AppleTalk/AFP 2.2
+/// virtual environment, and Dear ImGui + Platinum WebGL2 context.
+@_expose(wasm, "wasi_gui_init")
+@_cdecl("wasi_gui_init")
+func wasi_gui_init(
+    _ width: Float,
+    _ height: Float,
+    _ dpiScale: Float,
+    _ isDark: Int32,
+    _ isMacOS: Int32
+) -> Int32 {
+    if !g_runtimeReady {
+        _createExecutors(factory: WASIReactorExecutorFactory.self)
+        LoggingSystem.bootstrap { label in WASIBrowserLogHandler(logLevel: .warning, label: label) }
+        g_runtimeReady = true
+    }
+
+    WASIAssetRegistry.systemPrefersDark = (isDark != 0)
+
+    MainActor.assumeIsolated {
+        let appState = AppState()
+        appState.hasCompletedSetupWizard = true
+        appState.showSetupWizard = false
+        appState.showMainWindow = true
+        appState.isMainWindowCompact = false
+        if let savedMode = WASIAssetRegistry.readStorage("aftertalk.appearance"),
+           let rawInt = Int32(savedMode),
+           let mode = AppearanceMode(rawValue: rawInt) {
+            appState.appearanceMode = mode.rawValue
+        } else {
+            appState.appearanceMode = AppearanceMode.system.rawValue
+        }
+        g_appState = appState
+
+        let innerScene = AfterTalkScene(state: appState)
+        let desktopScene = BrowserDesktopScene(inner: innerScene, appState: appState)
+        let app = Application.shared
+        app.appName = "AfterTalk"
+        app.showsMainWindow = true
+        g_application = app
+
+        app.startWASI(
+            desktopScene,
+            width: width,
+            height: height,
+            dpiScale: dpiScale,
+            macOSBehaviors: isMacOS != 0,
+            onConfigure: { scale in
+                AppFonts.load(dpiScale: scale)
+                appState.applyCurrentScheme()
+                appState.applyCurrentAppearance()
+            }
+        )
+
+        // Boot the live in-process Classic Mac AppleTalk + AFP 2.2 virtual network and open Macintosh HD!
+        WASIVirtualEnvironment.shared.boot(appState: appState)
+    }
+
+    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    return 0
+}
+
+/// Drains pending Swift async tasks and timers cooperatively.
+@_expose(wasm, "wasi_gui_poll")
+@_cdecl("wasi_gui_poll")
+func wasi_gui_poll() -> Int32 {
+    guard g_runtimeReady else { return -1 }
+    return WASIReactorExecutor.shared.poll(budget: 4_000)
+}
+
+/// Renders one frame of `AfterTalkGUI` and returns the byte offset of `CImGui_WasiFrameHeader`
+/// inside WASM linear memory for zero-copy WebGL2 submission (0 if uninitialized).
+@_expose(wasm, "wasi_gui_frame")
+@_cdecl("wasi_gui_frame")
+func wasi_gui_frame(
+    _ dt: Float,
+    _ width: Float,
+    _ height: Float,
+    _ dpiScale: Float
+) -> UInt32 {
+    guard g_runtimeReady else { return 0 }
+    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    return MainActor.assumeIsolated {
+        guard let ptr = g_application?.stepFrame(dt: dt, width: width, height: height, dpiScale: dpiScale) else {
+            return 0
+        }
+        return UInt32(truncatingIfNeeded: UInt(bitPattern: ptr))
+    }
+}
+
+@_expose(wasm, "wasi_gui_mouse_pos")
+@_cdecl("wasi_gui_mouse_pos")
+func wasi_gui_mouse_pos(_ x: Float, _ y: Float) {
+    CImGui_WASI_AddMousePos(x, y)
+}
+
+@_expose(wasm, "wasi_gui_mouse_button")
+@_cdecl("wasi_gui_mouse_button")
+func wasi_gui_mouse_button(_ button: Int32, _ down: Int32) {
+    CImGui_WASI_AddMouseButton(button, down != 0)
+}
+
+@_expose(wasm, "wasi_gui_mouse_wheel")
+@_cdecl("wasi_gui_mouse_wheel")
+func wasi_gui_mouse_wheel(_ dx: Float, _ dy: Float) {
+    CImGui_WASI_AddMouseWheel(dx, dy)
+}
+
+@_expose(wasm, "wasi_gui_key")
+@_cdecl("wasi_gui_key")
+func wasi_gui_key(_ imguiKey: Int32, _ down: Int32) {
+    CImGui_WASI_AddKey(imguiKey, down != 0)
+}
+
+@_expose(wasm, "wasi_gui_mod")
+@_cdecl("wasi_gui_mod")
+func wasi_gui_mod(_ ctrl: Int32, _ shift: Int32, _ alt: Int32, _ superMod: Int32) {
+    CImGui_WASI_AddModifiers(ctrl != 0, shift != 0, alt != 0, superMod != 0)
+}
+
+@_expose(wasm, "wasi_gui_text")
+@_cdecl("wasi_gui_text")
+func wasi_gui_text(_ utf8Ptr: UnsafePointer<CChar>?, _ len: Int32) {
+    CImGui_WASI_AddTextUTF8(utf8Ptr, len)
+}
+
+@_expose(wasm, "wasi_gui_set_clipboard_cache")
+@_cdecl("wasi_gui_set_clipboard_cache")
+func wasi_gui_set_clipboard_cache(_ utf8Ptr: UnsafePointer<CChar>?, _ len: Int32) {
+    CImGui_WASI_SetClipboardCache(utf8Ptr, len)
+}
+
+@_expose(wasm, "wasi_gui_set_dark_mode")
+@_cdecl("wasi_gui_set_dark_mode")
+func wasi_gui_set_dark_mode(_ isDark: Int32) {
+    WASIAssetRegistry.systemPrefersDark = (isDark != 0)
+    MainActor.assumeIsolated {
+        g_appState?.applyCurrentAppearance()
+    }
+}
+
+/// Explicit Light / Dark / System mode setter callable from browser toolbar or E2E tests.
+/// 0 = system, 1 = light, 2 = dark
+@_expose(wasm, "wasi_gui_set_appearance_mode")
+@_cdecl("wasi_gui_set_appearance_mode")
+func wasi_gui_set_appearance_mode(_ mode: Int32) {
+    MainActor.assumeIsolated {
+        guard let appState = g_appState else { return }
+        switch mode {
+        case 1:
+            appState.selectAppearanceMode(.light)
+            WASIAssetRegistry.writeStorage("aftertalk.appearance", value: "\(AppearanceMode.light.rawValue)")
+        case 2:
+            appState.selectAppearanceMode(.dark)
+            WASIAssetRegistry.writeStorage("aftertalk.appearance", value: "\(AppearanceMode.dark.rawValue)")
+        default:
+            appState.selectAppearanceMode(.system)
+            WASIAssetRegistry.writeStorage("aftertalk.appearance", value: "\(AppearanceMode.system.rawValue)")
+        }
+    }
+}
+
+@_expose(wasm, "wasi_gui_set_focused")
+@_cdecl("wasi_gui_set_focused")
+func wasi_gui_set_focused(_ focused: Int32) {
+    WASIAssetRegistry.isBrowserFocused = (focused != 0)
+    CImGui_WASI_SetFocused(focused != 0)
+}
+
+/// Accepts a file dropped onto the browser canvas (`.dsk`, `.img`, `.sit`, `.hqx`, `.bin`, or any file).
+@_expose(wasm, "wasi_gui_drop_file")
+@_cdecl("wasi_gui_drop_file")
+func wasi_gui_drop_file(
+    _ namePtr: UnsafeRawPointer?,
+    _ nameLen: Int32,
+    _ dataPtr: UnsafeRawPointer?,
+    _ dataLen: Int32
+) {
+    let name = utf8String(namePtr, nameLen)
+    guard !name.isEmpty, let dataPtr, dataLen >= 0 else { return }
+    let data = dataLen > 0 ? Data(bytes: dataPtr, count: Int(dataLen)) : Data()
+    WASIAssetRegistry.pendingDroppedFiles.append((name: name, data: data))
+}
+
+#endif

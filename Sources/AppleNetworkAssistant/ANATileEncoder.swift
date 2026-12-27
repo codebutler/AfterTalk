@@ -24,11 +24,7 @@
 //   - Standard 256-color `clut` ID 8, 16-bit big-endian RGB555 (`0RRRRRGGGGGBBBBB`),
 //     32-bit direct `0RGB`.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 
 // MARK: - RGBA Framebuffer Model & Scaling Helpers
 

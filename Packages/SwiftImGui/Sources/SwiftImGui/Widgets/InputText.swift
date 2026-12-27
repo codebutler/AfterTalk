@@ -3,6 +3,8 @@ import CImGui
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif canImport(WASILibc)
+import WASILibc
 #endif
 
 /// Allocates a temporary C buffer of at least 1 byte, copies `string` truncated on a

@@ -15,11 +15,7 @@
 //   context `0/1/2` @ `0x0268`), and Netatalk `etc/timelord/timelord.c`
 //   (`docs/reverse-engineering/02-timelord-interpoll-macip.md` §2)
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 public import AppleTalkCore
 import Logging
 

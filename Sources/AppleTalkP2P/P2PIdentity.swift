@@ -970,6 +970,68 @@ public enum Secp256k1Schnorr {
     }
 }
 
+#else
+
+public import Foundation
+
+public enum P2PIdentityError: Error, LocalizedError, Sendable {
+    case unavailableOnWASI(String)
+    public var errorDescription: String? {
+        switch self {
+        case .unavailableOnWASI(let msg): return msg
+        }
+    }
+}
+
+public struct NodeIdentity: Sendable, Equatable {
+    public let peerID: String
+    public let peerCode: String
+    public let fingerprint: String
+    public let defaultVirtualNetwork: UInt16
+
+    public init(peerID: String = "a7f291c4e1b08843f1c2d3e4a5b6c7d8e9f00112233445566778899aabbccdde") {
+        self.peerID = peerID
+        self.peerCode = "aft1\(peerID.prefix(32))"
+        self.fingerprint = Self.fingerprint(forPeerID: peerID)
+        self.defaultVirtualNetwork = 24810
+    }
+
+    public static func loadOrCreate() throws -> NodeIdentity {
+        let key = "AfterTalk.WASI.P2PPeerID.v1"
+        if let saved = UserDefaults.standard.string(forKey: key), saved.count >= 32 {
+            return NodeIdentity(peerID: saved)
+        }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        for i in 0..<bytes.count { bytes[i] = UInt8.random(in: 0...255) }
+        let hex = Data(bytes).p2pHexString
+        UserDefaults.standard.set(hex, forKey: key)
+        return NodeIdentity(peerID: hex)
+    }
+
+    public func save() throws {
+        UserDefaults.standard.set(peerID, forKey: "AfterTalk.WASI.P2PPeerID.v1")
+    }
+
+    public func exportEncryptedBackup(passphrase: String) throws -> Data {
+        throw P2PIdentityError.unavailableOnWASI("Encrypted identity backup export requires the native desktop app.")
+    }
+
+    public static func importEncryptedBackup(_ data: Data, passphrase: String) throws -> NodeIdentity {
+        throw P2PIdentityError.unavailableOnWASI("Encrypted identity backup import requires the native desktop app.")
+    }
+
+    /// Short uppercase fingerprint `XXXX-XXXX` for visual verification on WASI.
+    public static func fingerprint(forPeerID peerID: String) -> String {
+        let clean = peerID.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if clean.count >= 8 {
+            return "\(clean.prefix(4))-\(clean.dropFirst(4).prefix(4))"
+        }
+        return clean
+    }
+}
+
+#endif
+
 // MARK: - Hex Data Helpers
 
 public extension Data {
@@ -992,5 +1054,3 @@ public extension Data {
         self = bytes
     }
 }
-
-#endif

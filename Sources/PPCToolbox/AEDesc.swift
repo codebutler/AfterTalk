@@ -12,11 +12,7 @@
 //   `AE.framework/Headers/AppleEvents.h`, `AE.framework/Headers/AEObjects.h`,
 //   and `OpenScripting.framework/Headers/ASRegistry.h`.
 
-#if os(WASI)
-public import FoundationEssentials
-#else
 public import Foundation
-#endif
 import Utilities
 
 // MARK: - Four-Character Code (OSType / DescType / AEKeyword / AEEventClass / AEEventID)
