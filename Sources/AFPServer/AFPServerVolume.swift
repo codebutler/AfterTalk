@@ -191,14 +191,40 @@ extension AFPServerVolume {
 #if !os(WASI) // FileHandle, URL resource values: a wasm embedder supplies its own volume
 // MARK: - Local Filesystem Volume
 
+/// Thread-safe mutable metadata storage for ``LocalFilesystemVolume`` so live
+/// ``AFPServerCore/updateVolume(volumeID:name:isReadOnly:access:)`` calls can rename
+/// or toggle read-only status without replacing the volume actor or discarding its
+/// assigned AFP directory NodeIDs (`CNID`s).
+private final class LocalVolumeMetadataBox: @unchecked Sendable {
+    private let lock = ServerLock()
+    private var _name: String
+    private var _isReadOnly: Bool
+
+    init(name: String, isReadOnly: Bool) {
+        self._name = name
+        self._isReadOnly = isReadOnly
+    }
+
+    var name: String {
+        get { lock.withLock { _name } }
+        set { lock.withLock { _name = newValue } }
+    }
+
+    var isReadOnly: Bool {
+        get { lock.withLock { _isReadOnly } }
+        set { lock.withLock { _isReadOnly = newValue } }
+    }
+}
+
 /// Local filesystem volume implementation
 public actor LocalFilesystemVolume: AFPServerVolume {
     private let logger = Logger(label: "com.codebutler.aftertalk.volume")
 
-    public nonisolated let name: String
+    private nonisolated let metadata: LocalVolumeMetadataBox
+    public nonisolated var name: String { metadata.name }
     public nonisolated let volumeID: UInt16
     public nonisolated let rootPath: URL
-    public nonisolated let isReadOnly: Bool
+    public nonisolated var isReadOnly: Bool { metadata.isReadOnly }
     /// When `true`, synthesizes HFS FinderInfo type `'dimg'` (`0x64696D67`) / creator `'ddsk'` (`0x6464736B`)
     /// for `.img`/`.dmg`/`.dsk`/`.smi` files that lack persisted FinderInfo.
     ///
@@ -226,15 +252,25 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         readOnly: Bool = false,
         synthesizeDiskImageFinderInfo: Bool = false
     ) {
-        self.name = name
+        self.metadata = LocalVolumeMetadataBox(name: name, isReadOnly: readOnly)
         self.volumeID = volumeID
         self.rootPath = rootPath
-        self.isReadOnly = readOnly
         self.synthesizeDiskImageFinderInfo = synthesizeDiskImageFinderInfo
 
         // Root directory is always nodeID 2
         pathToNodeID[Self.foldedPathKey("")] = 2
         nodeIDToPath[2] = ""
+    }
+
+    /// Update live volume metadata (`name` and/or `isReadOnly`) while the server is running.
+    ///
+    /// Updating `isReadOnly` here in addition to ``AFPServerSharedState`` ensures that
+    /// toggling from read-only (`true`) to read-write (`false`) takes effect inside
+    /// `LocalFilesystemVolume`'s write guards and `getVolumeInfo()` `ReadOnly` attribute bit
+    /// (*Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-102, bit 0 `0x0001`).
+    public nonisolated func updateMetadata(name: String? = nil, isReadOnly: Bool? = nil) {
+        if let name { metadata.name = name }
+        if let isReadOnly { metadata.isReadOnly = isReadOnly }
     }
 
     public func getVolumeInfo() async throws -> VolumeInfo {

@@ -154,8 +154,41 @@ public actor P2PManager {
         var state: PeerConnectionState
     }
 
+    /// Thread-safe synchronous map from P2P virtual/aliased AppleTalk networks to verified
+    /// ``AFPSessionOrigin`` so `AFPServerConfig.sessionOriginResolver` can resolve origins
+    /// synchronously inside `ASPGetStatus` and `FPLogin`.
+    private final class PeerOriginTable: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [String: (networks: Set<UInt16>, ranges: [AppleTalkNetworkRange], origin: AFPSessionOrigin)] = [:]
+
+        func set(peerID: String, networks: Set<UInt16>, ranges: [AppleTalkNetworkRange], origin: AFPSessionOrigin) {
+            lock.lock()
+            entries[peerID.lowercased()] = (networks, ranges, origin)
+            lock.unlock()
+        }
+
+        func remove(peerID: String) {
+            lock.lock()
+            entries.removeValue(forKey: peerID.lowercased())
+            lock.unlock()
+        }
+
+        func resolve(_ address: AppleTalkAddress?) -> AFPSessionOrigin {
+            guard let net = address?.network, net != 0 else { return .localLAN }
+            lock.lock()
+            defer { lock.unlock() }
+            for entry in entries.values {
+                if entry.networks.contains(net) || entry.ranges.contains(where: { $0.contains(net) }) {
+                    return entry.origin
+                }
+            }
+            return .localLAN
+        }
+    }
+
     public nonisolated let identity: NodeIdentity
     public nonisolated let trustStore: TrustStore
+    private nonisolated let peerOriginTable = PeerOriginTable()
     public nonisolated let datagramService: P2PAppleTalkService
 
     private var config: P2PNodeConfig
@@ -231,6 +264,16 @@ public actor P2PManager {
                 defaultAudience: info.defaultAudience,
                 volumeReadOnly: info.isReadOnly
             )
+        }
+    }
+
+    /// Build a synchronous origin resolver closure to plug directly into
+    /// ``AFPServerConfig/sessionOriginResolver``, enabling P2P Guest UAM bypass in both
+    /// `ASPGetStatus` (`FPGetSrvrInfo`) and `FPLogin`, plus peer attribution in Activity monitors.
+    public nonisolated func makeAFPSessionOriginResolver() -> @Sendable (AppleTalkAddress?) -> AFPSessionOrigin {
+        let table = peerOriginTable
+        return { address in
+            table.resolve(address)
         }
     }
 
@@ -615,9 +658,16 @@ public actor P2PManager {
 
         for (pid, session) in activeSessions {
             states[pid] = await session.link.connectionState()
+            var aliasRanges: [AppleTalkNetworkRange] = []
             if let port = session.routerPort {
-                aliases[pid] = await port.activeAliases()
+                let portAliases = await port.activeAliases()
+                aliases[pid] = portAliases
+                aliasRanges = portAliases.map(\.localAliasRange)
             }
+            let origin: AFPSessionOrigin = session.isPublicGuest
+                ? .p2pPublicGuest(peerID: session.peerID, displayName: session.displayName)
+                : .p2pTrusted(peerID: session.peerID, displayName: session.displayName)
+            peerOriginTable.set(peerID: pid, networks: [session.remoteVirtualNetwork], ranges: aliasRanges, origin: origin)
             if session.isPublicGuest {
                 guests.append(pid)
             }
@@ -1089,6 +1139,10 @@ public actor P2PManager {
         }
 
         activeSessions[key] = session
+        let origin: AFPSessionOrigin = isPublicGuest
+            ? .p2pPublicGuest(peerID: key, displayName: displayName)
+            : .p2pTrusted(peerID: key, displayName: displayName)
+        peerOriginTable.set(peerID: key, networks: [remoteVNet], ranges: [], origin: origin)
         trustStore.touchLastSeen(peerID: key)
         notifCont.yield(.peerConnected(peerID: key, displayName: displayName, relayed: link.isRelayed))
         notifCont.yield(.snapshotChanged)
@@ -1131,6 +1185,7 @@ public actor P2PManager {
     }
 
     private func teardownSession(_ session: ActivePeerSession) async {
+        peerOriginTable.remove(peerID: session.peerID)
         await datagramService.detachPeer(peerID: session.peerID)
         if let port = session.routerPort, let router = attachedRouter {
             await router.detachPort(id: port.id)

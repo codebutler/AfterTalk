@@ -255,6 +255,69 @@ extension GUIMCPBackend {
                     "ok": .bool(true),
                 ])
 
+            case ("gui:file_sharing", "list_volumes"):
+                let vols = await appState.fileSharingService.activeVolumeSnapshots().map { v in
+                    Value.object([
+                        "volume_id": .int(Int(v.volumeID)),
+                        "name": .string(v.name),
+                        "is_read_only": .bool(v.isReadOnly),
+                        "p2p_audience": .string(v.access.p2pAudience.rawValue),
+                    ])
+                }
+                return .object(["service_id": .string(serviceID), "count": .int(vols.count), "volumes": .array(vols)])
+
+            case ("gui:file_sharing", "add_volume"):
+                guard let localPath = (p["local_path"]?.stringValue ?? p["path"]?.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !localPath.isEmpty else {
+                    throw AfterTalkMCPError.invalidArgument("'local_path' (or 'path') is required for add_volume.")
+                }
+                let name = p["name"]?.stringValue ?? ""
+                let readOnly = p["read_only"]?.boolValue ?? false
+                let audience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:)) ?? .localLANOnly
+                guard let added = await appState.fileSharingService.addVolumeLive(
+                    name: name,
+                    path: localPath,
+                    isReadOnly: readOnly,
+                    p2pAudience: audience
+                ) else {
+                    throw AfterTalkMCPError.invalidArgument("Could not add folder (missing directory or duplicate path): \(localPath)")
+                }
+                return .object([
+                    "service_id": .string(serviceID),
+                    "volume_id": added.volumeID.map { .int(Int($0)) } ?? .null,
+                    "name": .string(added.volume.name),
+                    "is_read_only": .bool(added.volume.isReadOnly),
+                    "p2p_audience": .string(added.volume.p2pAudience.rawValue),
+                    "ok": .bool(true),
+                ])
+
+            case ("gui:file_sharing", "remove_volume"):
+                let vid = p["volume_id"]?.intValue.flatMap { ($0 > 0 && $0 <= Int(UInt16.max)) ? UInt16($0) : nil }
+                let name = p["name"]?.stringValue
+                guard vid != nil || (name?.isEmpty == false) else {
+                    throw AfterTalkMCPError.invalidArgument("'volume_id' or 'name' is required for remove_volume.")
+                }
+                let removed = await appState.fileSharingService.removeVolumeLive(volumeID: vid, name: name)
+                return .object(["service_id": .string(serviceID), "removed": .bool(removed), "ok": .bool(removed)])
+
+            case ("gui:file_sharing", "update_volume"):
+                let vid = p["volume_id"]?.intValue.flatMap { ($0 > 0 && $0 <= Int(UInt16.max)) ? UInt16($0) : nil }
+                let name = p["name"]?.stringValue
+                guard vid != nil || (name?.isEmpty == false) else {
+                    throw AfterTalkMCPError.invalidArgument("'volume_id' or 'name' is required for update_volume.")
+                }
+                let newName = p["new_name"]?.stringValue
+                let readOnly = p["read_only"]?.boolValue
+                let audience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:))
+                let updated = await appState.fileSharingService.updateVolumeLive(
+                    volumeID: vid,
+                    name: name,
+                    newName: newName,
+                    isReadOnly: readOnly,
+                    p2pAudience: audience
+                )
+                return .object(["service_id": .string(serviceID), "updated": .bool(updated), "ok": .bool(updated)])
+
             case ("gui:file_sharing", "broadcast_message"):
                 guard let msg = p["message"]?.stringValue, !msg.isEmpty else {
                     throw AfterTalkMCPError.invalidArgument("'message' is required.")

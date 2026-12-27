@@ -203,24 +203,190 @@ final class AFPByteRangeLockTable: @unchecked Sendable {
             }
         }
     }
+
+    /// Release all byte-range locks associated with a removed/unshared volume across all sessions.
+    func release(volumeID: UInt16) {
+        lock.withLock {
+            for key in Array(entriesByFork.keys) where key.volumeID == volumeID {
+                if let list = entriesByFork.removeValue(forKey: key) {
+                    totalLocks -= list.count
+                }
+            }
+        }
+    }
 }
 
-/// Server-wide state the session handlers read: the server message,
-/// whether the server is going down (blocking new logins with `-5027`),
-/// server-wide byte-range locks (`FPByteRangeLock`), and the live user table
+/// Public snapshot of a currently shared volume on ``AFPServerCore``.
+public struct AFPServerVolumeSnapshot: Sendable, Equatable {
+    /// Server-assigned AFP volume identifier (`VolumeID`, *Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-10).
+    public var volumeID: UInt16
+    /// Current advertised AFP volume name (returned in `FPGetSrvrParms` and `FPGetVolParms`).
+    public var name: String
+    /// Current live read-only status (enforced as `kFPVolLocked` `-5031` on AFP 2.0+ writes).
+    public var isReadOnly: Bool
+    /// Current per-volume access rules (guest, volume password, P2P audience, overrides).
+    public var access: AFPVolumeAccess
+
+    public init(volumeID: UInt16, name: String, isReadOnly: Bool, access: AFPVolumeAccess) {
+        self.volumeID = volumeID
+        self.name = name
+        self.isReadOnly = isReadOnly
+        self.access = access
+    }
+}
+
+/// Server-wide state shared across ``AFPServerCore`` and every active ``AFPSessionHandler``:
+/// the authoritative live volume registry (supporting live add/remove/update without restarting
+/// the server), the server/login messages, whether the server is going down (blocking new logins
+/// with `-5027`), server-wide byte-range locks (`FPByteRangeLock`), and the live user table
 /// (updated when `FPChangePassword` succeeds).
 final class AFPServerSharedState: @unchecked Sendable {
+    /// Authoritative live volume record combining the backend volume actor with mutable
+    /// advertised metadata (`name`, `isReadOnly`, `access`) so edits apply immediately
+    /// across existing and future sessions.
+    struct LiveVolumeEntry: Sendable {
+        let volume: any AFPServerVolume
+        var name: String
+        var isReadOnly: Bool
+        var access: AFPVolumeAccess
+
+        var volumeID: UInt16 { volume.volumeID }
+
+        var snapshot: AFPServerVolumeSnapshot {
+            AFPServerVolumeSnapshot(volumeID: volumeID, name: name, isReadOnly: isReadOnly, access: access)
+        }
+    }
+
     private let lock = ServerLock()
     private var message = ""
     private var loginGreeting = ""
     private var goingDown = false
     private var updatedUsers: [AFPServerUser]?
+    private var liveVolumes: [LiveVolumeEntry] = []
+    private var nextVolumeIDCursor: UInt16 = 1
     private var desktops: [UInt16: InMemoryDesktopDatabase] = [:]
     let byteRangeLocks = AFPByteRangeLockTable()
     let loginThrottle = AFPLoginThrottle()
 
-    init(users: [AFPServerUser]? = nil) {
+    init(
+        users: [AFPServerUser]? = nil,
+        volumes: [any AFPServerVolume] = [],
+        volumeAccess: [UInt16: AFPVolumeAccess] = [:]
+    ) {
         self.updatedUsers = users
+        var maxID: UInt16 = 0
+        for volume in volumes {
+            let vid = volume.volumeID
+            if vid > maxID { maxID = vid }
+            let access = volumeAccess[vid] ?? AFPVolumeAccess()
+            self.liveVolumes.append(
+                LiveVolumeEntry(volume: volume, name: volume.name, isReadOnly: volume.isReadOnly, access: access)
+            )
+        }
+        self.nextVolumeIDCursor = maxID == UInt16.max ? 1 : (maxID &+ 1)
+        if self.nextVolumeIDCursor == 0 { self.nextVolumeIDCursor = 1 }
+    }
+
+    // MARK: - Live Volume Registry
+
+    /// Allocate a fresh non-zero AFP `VolumeID` that does not collide with any active volume.
+    ///
+    /// Monotonically advances past recently removed IDs so a client holding a stale `VolumeID`
+    /// from an unshared folder receives `kFPParamErr (-5019)` instead of aliasing a newly added
+    /// share (*AFP Version 2.1* p. 30).
+    func allocateVolumeID() -> UInt16 {
+        lock.withLock {
+            let activeIDs = Set(liveVolumes.map(\.volumeID))
+            var candidate = nextVolumeIDCursor
+            if candidate == 0 { candidate = 1 }
+            for _ in 0..<Int(UInt16.max) {
+                if candidate != 0 && !activeIDs.contains(candidate) {
+                    nextVolumeIDCursor = candidate == UInt16.max ? 1 : candidate + 1
+                    return candidate
+                }
+                candidate = candidate == UInt16.max ? 1 : candidate + 1
+            }
+            return candidate
+        }
+    }
+
+    /// Return a point-in-time snapshot of all currently shared volumes in advertisement order.
+    func allVolumes() -> [LiveVolumeEntry] {
+        lock.withLock { liveVolumes }
+    }
+
+    /// Look up an active volume by its AFP `VolumeID`. Returns `nil` if the volume has been removed.
+    func volume(id volumeID: UInt16) -> LiveVolumeEntry? {
+        lock.withLock { liveVolumes.first { $0.volumeID == volumeID } }
+    }
+
+    /// Look up an active volume by name using authentic ASIP 6.2.0 MacRoman `FastRelString`
+    /// (`s1[0x2904c]`; *Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-121).
+    func volume(named name: String) -> LiveVolumeEntry? {
+        lock.withLock { liveVolumes.first { MacRomanFastRelString.equal($0.name, name) } }
+    }
+
+    /// Add (or replace by `volumeID`) a live volume in the shared registry.
+    @discardableResult
+    func addVolume(_ volume: any AFPServerVolume, access: AFPVolumeAccess? = nil) -> UInt16 {
+        lock.withLock {
+            let vid = volume.volumeID
+            let entry = LiveVolumeEntry(
+                volume: volume,
+                name: volume.name,
+                isReadOnly: volume.isReadOnly,
+                access: access ?? AFPVolumeAccess()
+            )
+            if let idx = liveVolumes.firstIndex(where: { $0.volumeID == vid }) {
+                liveVolumes[idx] = entry
+            } else {
+                liveVolumes.append(entry)
+            }
+            if vid >= nextVolumeIDCursor {
+                nextVolumeIDCursor = vid == UInt16.max ? 1 : vid + 1
+            }
+            return vid
+        }
+    }
+
+    /// Remove a volume by `volumeID` from the live registry and purge its in-memory Desktop DB.
+    /// Returns the removed entry if found, or `nil` if `volumeID` was not active.
+    func removeVolume(volumeID: UInt16) -> LiveVolumeEntry? {
+        lock.withLock {
+            guard let idx = liveVolumes.firstIndex(where: { $0.volumeID == volumeID }) else {
+                return nil
+            }
+            let removed = liveVolumes.remove(at: idx)
+            desktops.removeValue(forKey: volumeID)
+            return removed
+        }
+    }
+
+    /// Update live volume metadata (`name`, `isReadOnly`, and/or `access`) for `volumeID`
+    /// without dropping existing sessions.
+    func updateVolume(
+        volumeID: UInt16,
+        name: String? = nil,
+        isReadOnly: Bool? = nil,
+        access: AFPVolumeAccess? = nil
+    ) -> LiveVolumeEntry? {
+        let updated: LiveVolumeEntry? = lock.withLock {
+            guard let idx = liveVolumes.firstIndex(where: { $0.volumeID == volumeID }) else {
+                return nil
+            }
+            if let name { liveVolumes[idx].name = name }
+            if let isReadOnly { liveVolumes[idx].isReadOnly = isReadOnly }
+            if let access { liveVolumes[idx].access = access }
+            return liveVolumes[idx]
+        }
+        #if !os(WASI)
+        // Propagate name & read-only updates to LocalFilesystemVolume so toggling read-only
+        // true -> false also clears LocalFilesystemVolume's internal write guard and volume attributes.
+        if let local = updated?.volume as? LocalFilesystemVolume {
+            local.updateMetadata(name: name, isReadOnly: isReadOnly)
+        }
+        #endif
+        return updated
     }
 
     /// The server's in-memory Desktop database for a volume (one per volume
@@ -406,7 +572,6 @@ public actor AFPServerCore {
     #if os(macOS)
     private var bonjourAdvertiser: DSIBonjourAdvertiser?
     #endif
-    private var volumes: [any AFPServerVolume] = []
     private let serverSignature: Data
 
     private struct Running {
@@ -440,9 +605,12 @@ public actor AFPServerCore {
         ioFactory: (@Sendable () throws -> any AppleTalkDatagramIO)? = nil
     ) async throws {
         self.config = config
-        self.volumes = volumes
         self.serverSignature = Self.makeServerSignature(name: config.serverName)
-        self.shared = AFPServerSharedState(users: config.users)
+        self.shared = AFPServerSharedState(
+            users: config.users,
+            volumes: volumes,
+            volumeAccess: config.volumeAccess
+        )
         self.shared.loginMessage = config.loginMessage
 
         if config.enableAppleTalk {
@@ -515,9 +683,84 @@ public actor AFPServerCore {
         }
     }
 
-    /// Add a volume to the server
-    public func addVolume(_ volume: any AFPServerVolume) {
-        volumes.append(volume)
+    /// Allocate a fresh non-colliding AFP `VolumeID` for a new volume to be added live.
+    public func allocateVolumeID() -> UInt16 {
+        shared.allocateVolumeID()
+    }
+
+    /// Return snapshots of all currently advertised volumes in order.
+    public func activeVolumes() -> [AFPServerVolumeSnapshot] {
+        shared.allVolumes().map(\.snapshot)
+    }
+
+    /// Add a volume to the live server registry. Newly added volumes appear immediately in
+    /// `FPGetSrvrParms` and become mountable via `FPOpenVol` for both existing and new sessions.
+    ///
+    /// - Parameters:
+    ///   - volume: Backend volume implementation to advertise.
+    ///   - access: Optional per-volume access policy; defaults to `config.access(for: volume.volumeID)`.
+    /// - Returns: The registered `volumeID`.
+    @discardableResult
+    public func addVolume(_ volume: any AFPServerVolume, access: AFPVolumeAccess? = nil) -> UInt16 {
+        let effectiveAccess = access ?? config.access(for: volume.volumeID)
+        let vid = shared.addVolume(volume, access: effectiveAccess)
+        logger.info("Live added AFP volume '\(volume.name)' (id=\(vid), readOnly=\(volume.isReadOnly))")
+        return vid
+    }
+
+    /// Remove a volume from the live server registry while the server is running.
+    ///
+    /// Immediately stops advertising the volume in `FPGetSrvrParms`, rejects new `FPOpenVol`
+    /// requests with `kFPParamErr (-5019)` (*Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-121),
+    /// releases all byte-range locks on the volume, and cleanly closes/invalidates open forks,
+    /// Desktop DB references, and `openVolumes` entries referencing `volumeID` across all active
+    /// sessions without affecting other mounted volumes.
+    ///
+    /// - Parameter volumeID: The `VolumeID` to unshare.
+    /// - Returns: `true` if a volume with `volumeID` existed and was removed.
+    @discardableResult
+    public func removeVolume(volumeID: UInt16) async -> Bool {
+        guard let removed = shared.removeVolume(volumeID: volumeID) else {
+            return false
+        }
+        shared.byteRangeLocks.release(volumeID: volumeID)
+        let activeHandlers = Array(sessionHandlers.values.map(\.handler))
+        await withTaskGroup(of: Void.self) { group in
+            for handler in activeHandlers {
+                group.addTask {
+                    await handler.invalidateVolume(volumeID)
+                }
+            }
+        }
+        logger.info("Live removed AFP volume '\(removed.name)' (id=\(volumeID)) across \(activeHandlers.count) session(s)")
+        return true
+    }
+
+    /// Update a live volume's advertised name, read-only flag, and/or per-volume access rules
+    /// (including P2P audience and peer/user overrides) without dropping active sessions.
+    ///
+    /// Active sessions immediately observe the updated read-only policy on subsequent write
+    /// commands (`kFPVolLocked -5031`, *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-65–13-145)
+    /// and the updated name/attributes in `FPGetSrvrParms` and `FPGetVolParms`.
+    ///
+    /// - Returns: `true` if `volumeID` was found and updated.
+    @discardableResult
+    public func updateVolume(
+        volumeID: UInt16,
+        name: String? = nil,
+        isReadOnly: Bool? = nil,
+        access: AFPVolumeAccess? = nil
+    ) -> Bool {
+        guard let updated = shared.updateVolume(
+            volumeID: volumeID,
+            name: name,
+            isReadOnly: isReadOnly,
+            access: access
+        ) else {
+            return false
+        }
+        logger.info("Live updated AFP volume id=\(volumeID) -> name='\(updated.name)', readOnly=\(updated.isReadOnly)")
+        return true
     }
 
     /// Called for every session opened (ASP OpenSess) and closed. Set it
@@ -748,11 +991,24 @@ public actor AFPServerCore {
         }
         #endif
 
-        let aspInfo = buildServerInfo(forTCP: false, tcpPort: resolvedTCPPort)
-        let dsiInfo = buildServerInfo(forTCP: true, tcpPort: resolvedTCPPort)
+        let aspInfo = buildServerInfo(forTCP: false, tcpPort: resolvedTCPPort, origin: .localLAN)
+        let aspP2PInfo = buildServerInfo(
+            forTCP: false,
+            tcpPort: resolvedTCPPort,
+            origin: .p2pTrusted(peerID: "", displayName: "")
+        )
+        let dsiInfo = buildServerInfo(forTCP: true, tcpPort: resolvedTCPPort, origin: .localLAN)
 
         if let aspTransport {
             await aspTransport.setServerInfo(aspInfo)
+            if let originResolver = config.sessionOriginResolver {
+                // Advertise "No User Authent" (Guest) in ASPGetStatus/FPGetSrvrInfo to verified
+                // P2P peer networks even when LAN allowGuest == false, while continuing to omit
+                // Guest for local LAN requesters.
+                await aspTransport.setServerInfoProvider { requester in
+                    originResolver(requester).isVerifiedP2PPeer ? aspP2PInfo : aspInfo
+                }
+            }
             await aspTransport.registerNBP(object: config.serverName, type: "AFPServer", zone: "*")
             try await aspTransport.startListening()
         }
@@ -837,7 +1093,7 @@ public actor AFPServerCore {
         nextSessionID = nextSessionID == UInt32.max ? 1 : nextSessionID + 1
         let id = nextSessionID
         let handler = AFPSessionHandler(
-            session: session, id: id, config: config, volumes: volumes, shared: shared
+            session: session, id: id, config: config, shared: shared
         )
         let opened = await handler.snapshot()
         let task = Task {
@@ -1116,7 +1372,10 @@ public actor AFPServerCore {
     /// - Variable sections in authentic ASIP 6.2.0 order:
     ///   `machineType` → `afpVersions` → `uams` → `volumeIcon` (256B `ICN#`, always non-zero
     ///   and `>= 0x2a`) → `serverSignature` (16B, TCP) → `networkAddresses` (tags `0x01`/`0x02`, TCP).
-    func buildServerInfo(forTCP: Bool, tcpPort: UInt16?) -> Data {
+    /// - Parameter origin: Session origin used to select advertised UAMs via
+    ///   ``AFPServerConfig/advertisedUAMs(for:)`` (verified P2P peers always see `"No User Authent"`
+    ///   even when local LAN `allowGuest == false`).
+    func buildServerInfo(forTCP: Bool, tcpPort: UInt16?, origin: AFPSessionOrigin = .localLAN) -> Data {
         var data = Data()
 
         let headerSize = 10
@@ -1141,8 +1400,8 @@ public actor AFPServerCore {
             versionsData.append(verBytes.prefix(31))
         }
 
-        // UAM list (count + Pascal strings)
-        let uams = config.advertisedUAMs
+        // UAM list (count + Pascal strings; includes Guest for verified P2P peers even when LAN allowGuest == false)
+        let uams = config.advertisedUAMs(for: origin)
         var uamData = Data([UInt8(uams.count)])
         for uam in uams {
             let uamBytes = MacRomanCodec.encode(uam) ?? Data()

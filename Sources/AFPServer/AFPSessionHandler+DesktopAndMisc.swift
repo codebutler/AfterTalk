@@ -17,9 +17,9 @@ import Utilities
 extension AFPSessionHandler {
     // MARK: - Desktop Database
 
-    func desktopVolume(_ ref: UInt16) -> (any AFPServerVolume)? {
+    func desktopVolume(_ ref: UInt16) -> AFPServerSharedState.LiveVolumeEntry? {
         guard let volumeID = desktopRefs[ref] else { return nil }
-        return openVolumes[volumeID]
+        return openVolumeEntry(volumeID)
     }
 
     /// Runs `body` on the volume's own Desktop database storage; if that
@@ -40,7 +40,7 @@ extension AFPSessionHandler {
     /// it falls back to an invisible Desktop file in the volume root.
     func handleOpenDT(_ payload: Data) async -> AFPServerResponse {
         var reader = AFPRequestReader(payload, at: 2)
-        guard let volumeID = try? reader.u16(), openVolumes[volumeID] != nil else { return r(.paramErr) }
+        guard let volumeID = try? reader.u16(), openVolumeEntry(volumeID) != nil else { return r(.paramErr) }
         // AFP 2.1: the DTRefNum is the volume ID.
         desktopRefs[volumeID] = volumeID
         return .success(Data(volumeID.bigEndianBytes))
@@ -60,9 +60,9 @@ extension AFPSessionHandler {
         }
         // ASIP 6.2.0 GetIcon @ 1007e958: rejects signed negative (short)length < 0 (length > 32767) with kFPParamErr
         guard Int16(bitPattern: length) >= 0 else { return r(.paramErr) }
-        guard let volume = desktopVolume(ref) else { return r(.paramErr) }
+        guard let entry = desktopVolume(ref) else { return r(.paramErr) }
         do {
-            guard let icon = try await withDesktop(volume, { try await $0.icon(creator: creator, fileType: type, iconType: iconType) }) else {
+            guard let icon = try await withDesktop(entry.volume, { try await $0.icon(creator: creator, fileType: type, iconType: iconType) }) else {
                 return r(.itemNotFound)
             }
             return .success(icon.bitmap.prefix(Int(length)))
@@ -76,11 +76,11 @@ extension AFPSessionHandler {
         guard let ref = try? reader.u16(), let creator = try? reader.u32(), let index = try? reader.u16() else {
             return r(.paramErr)
         }
-        guard let volume = desktopVolume(ref) else { return r(.paramErr) }
+        guard let entry = desktopVolume(ref) else { return r(.paramErr) }
         // ASIP 6.2.0 GetIconInfo @ 1007eb14: rejects (short)index < 1 with kFPItemNotFound (-5012)
         guard Int16(bitPattern: index) >= 1 else { return r(.itemNotFound) }
         do {
-            guard let info = try await withDesktop(volume, { try await $0.iconInfo(creator: creator, index: index) }) else {
+            guard let info = try await withDesktop(entry.volume, { try await $0.iconInfo(creator: creator, index: index) }) else {
                 return r(.itemNotFound)
             }
             var response = Data(info.tag.bigEndianBytes)
@@ -107,14 +107,14 @@ extension AFPSessionHandler {
               let size = try? reader.u16() else {
             return r(.paramErr)
         }
-        guard let volume = desktopVolume(ref) else { return r(.paramErr) }
+        guard let entry = desktopVolume(ref) else { return r(.paramErr) }
         guard size >= 1 else { return r(.iconTypeErr) }
         guard Int(size) <= AFPDesktopLimits.maxIconBytes, let bitmap = writeData, bitmap.count == Int(size) else {
             return r(.paramErr)
         }
-        if isReadOnly(volume) { return r(.accessDenied) }
+        if isReadOnly(entry) { return r(.accessDenied) }
         do {
-            try await withDesktop(volume) {
+            try await withDesktop(entry.volume) {
                 try await $0.addIcon(creator: creator, fileType: type, iconType: iconType, icon: AFPDesktopIcon(tag: tag, bitmap: bitmap))
             }
             return .success()
@@ -124,24 +124,24 @@ extension AFPSessionHandler {
     }
 
     /// The volume and directory a Desktop call names (DTRefNum, Directory ID).
-    func desktopTarget(_ reader: inout AFPRequestReader) throws -> (any AFPServerVolume, UInt32, String) {
+    func desktopTarget(_ reader: inout AFPRequestReader) throws -> (AFPServerSharedState.LiveVolumeEntry, UInt32, String) {
         let ref = try reader.u16()
         let directoryID = try reader.u32()
-        guard let volume = desktopVolume(ref) else { throw AFPVolumeError(.paramErr) }
-        return (volume, directoryID, "")
+        guard let entry = desktopVolume(ref) else { throw AFPVolumeError(.paramErr) }
+        return (entry, directoryID, "")
     }
 
     func handleAddAPPL(_ payload: Data) async -> AFPServerResponse {
         var reader = AFPRequestReader(payload, at: 2)
         do {
-            let (volume, directoryID, _) = try desktopTarget(&reader)
+            let (entry, directoryID, _) = try desktopTarget(&reader)
             let creator = try reader.u32()
             let tag = try reader.u32()
             let path = try reader.pathname()
-            if isReadOnly(volume) { return r(.accessDenied) }
-            let file = try await lookUp(volume, directoryID, path)
+            if isReadOnly(entry) { return r(.accessDenied) }
+            let file = try await lookUp(entry, directoryID, path)
             guard !file.isDirectory else { return r(.objectTypeErr) }
-            try await withDesktop(volume) {
+            try await withDesktop(entry.volume) {
                 try await $0.addAPPL(creator: creator, mapping: AFPApplMapping(directoryID: file.parentDirectoryID, name: file.name, tag: tag))
             }
             return .success()
@@ -153,12 +153,12 @@ extension AFPSessionHandler {
     func handleRemoveAPPL(_ payload: Data) async -> AFPServerResponse {
         var reader = AFPRequestReader(payload, at: 2)
         do {
-            let (volume, directoryID, _) = try desktopTarget(&reader)
+            let (entry, directoryID, _) = try desktopTarget(&reader)
             let creator = try reader.u32()
             let path = try reader.pathname()
-            if isReadOnly(volume) { return r(.accessDenied) }
-            let file = try await lookUp(volume, directoryID, path)
-            let removed = try await withDesktop(volume) {
+            if isReadOnly(entry) { return r(.accessDenied) }
+            let file = try await lookUp(entry, directoryID, path)
+            let removed = try await withDesktop(entry.volume) {
                 try await $0.removeAPPL(creator: creator, directoryID: file.parentDirectoryID, name: file.name)
             }
             return removed ? .success() : r(.itemNotFound)
@@ -176,15 +176,15 @@ extension AFPSessionHandler {
               let bitmap = try? reader.u16() else {
             return r(.paramErr)
         }
-        guard let volume = desktopVolume(ref) else { return r(.paramErr) }
+        guard let entry = desktopVolume(ref) else { return r(.paramErr) }
         guard bitmap & ~Self.fileBitmapBits == 0 else { return r(.bitmapErr) }
         // ASIP 6.2.0 GetAPPL @ 1007d6fc: rejects signed negative (short)index < 0 with kFPItemNotFound
         guard Int16(bitPattern: index) >= 0 else { return r(.itemNotFound) }
         do {
-            guard let mapping = try await withDesktop(volume, { try await $0.appl(creator: creator, index: max(1, index)) }) else {
+            guard let mapping = try await withDesktop(entry.volume, { try await $0.appl(creator: creator, index: max(1, index)) }) else {
                 return r(.itemNotFound)
             }
-            guard let file = try? await volume.getFileDirParams(directoryID: mapping.directoryID, path: mapping.name),
+            guard let file = try? await entry.volume.getFileDirParams(directoryID: mapping.directoryID, path: mapping.name),
                   !file.isDirectory else {
                 return r(.itemNotFound)
             }
@@ -200,13 +200,13 @@ extension AFPSessionHandler {
     func handleAddComment(_ payload: Data) async -> AFPServerResponse {
         var reader = AFPRequestReader(payload, at: 2)
         do {
-            let (volume, directoryID, _) = try desktopTarget(&reader)
+            let (entry, directoryID, _) = try desktopTarget(&reader)
             let path = try reader.pathname()
             reader.alignEven()
             let comment = try reader.pascal()
-            if isReadOnly(volume) { return r(.accessDenied) }
-            let node = try await lookUp(volume, directoryID, path)
-            _ = try await withDesktop(volume) {
+            if isReadOnly(entry) { return r(.accessDenied) }
+            let node = try await lookUp(entry, directoryID, path)
+            _ = try await withDesktop(entry.volume) {
                 try await $0.setComment(nodeID: node.nodeID, comment: Data(comment.prefix(AFPDesktopLimits.maxCommentLength)))
             }
             return .success()
@@ -218,11 +218,11 @@ extension AFPSessionHandler {
     func handleRemoveComment(_ payload: Data) async -> AFPServerResponse {
         var reader = AFPRequestReader(payload, at: 2)
         do {
-            let (volume, directoryID, _) = try desktopTarget(&reader)
+            let (entry, directoryID, _) = try desktopTarget(&reader)
             let path = try reader.pathname()
-            if isReadOnly(volume) { return r(.accessDenied) }
-            let node = try await lookUp(volume, directoryID, path)
-            let existed = try await withDesktop(volume) { try await $0.setComment(nodeID: node.nodeID, comment: nil) }
+            if isReadOnly(entry) { return r(.accessDenied) }
+            let node = try await lookUp(entry, directoryID, path)
+            let existed = try await withDesktop(entry.volume) { try await $0.setComment(nodeID: node.nodeID, comment: nil) }
             return existed ? .success() : r(.itemNotFound)
         } catch {
             return failure(error, default: .objectNotFound)
@@ -232,10 +232,10 @@ extension AFPSessionHandler {
     func handleGetComment(_ payload: Data) async -> AFPServerResponse {
         var reader = AFPRequestReader(payload, at: 2)
         do {
-            let (volume, directoryID, _) = try desktopTarget(&reader)
+            let (entry, directoryID, _) = try desktopTarget(&reader)
             let path = try reader.pathname()
-            let node = try await lookUp(volume, directoryID, path)
-            guard let comment = try await withDesktop(volume, { try await $0.comment(nodeID: node.nodeID) }) else {
+            let node = try await lookUp(entry, directoryID, path)
+            guard let comment = try await withDesktop(entry.volume, { try await $0.comment(nodeID: node.nodeID) }) else {
                 return r(.itemNotFound)
             }
             let bytes = comment.prefix(AFPDesktopLimits.maxCommentLength)

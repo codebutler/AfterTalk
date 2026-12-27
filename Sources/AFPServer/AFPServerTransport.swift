@@ -64,6 +64,20 @@ public enum AFPSessionOrigin: Sendable, Equatable {
         case .p2pTrusted(_, let name), .p2pPublicGuest(_, let name): return name
         }
     }
+
+    /// `true` when this session originates from a cryptographically verified P2P peer
+    /// (authenticated via Ed25519 identity + DTLS transport).
+    ///
+    /// Verified P2P peers are always permitted password-free Guest (`"No User Authent"`)
+    /// login in `FPGetSrvrInfo` / `FPLogin` even when local LAN `allowGuest == false`,
+    /// so locking down LAN / TCP port 548 with a username/password never locks out
+    /// P2P peers or forces double authentication.
+    public var isVerifiedP2PPeer: Bool {
+        switch self {
+        case .localLAN: return false
+        case .p2pTrusted, .p2pPublicGuest: return true
+        }
+    }
 }
 
 /// Protocol for a single client session from the transport's perspective

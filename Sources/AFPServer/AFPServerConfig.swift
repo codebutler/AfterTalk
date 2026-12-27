@@ -348,9 +348,13 @@ public struct AFPServerConfig: Sendable {
         return String(String.UnicodeScalarView(trimmedScalars))
     }
 
-    /// The UAMs the server answers to and advertises: of `supportedUAMs`,
-    /// the ones it implements and can use (guest only when allowed, the
-    /// password UAMs only when there are users or a `userStore`).
+    /// The UAMs the server answers to and advertises on local LAN / TCP sessions:
+    /// of `supportedUAMs`, the ones it implements and can use (guest only when
+    /// `allowGuest == true`, password UAMs only when there are users or a `userStore`).
+    ///
+    /// Per *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-28–13-29 and 13-95, omitting
+    /// `"No User Authent"` prevents local LAN Chooser clients from attempting Guest
+    /// login, and `FPLogin` rejects unlisted UAMs with `kFPBadUAM (-5002)`.
     public var advertisedUAMs: [String] {
         let hasUsers = !users.isEmpty || userStore != nil
         return supportedUAMs.filter { uam in
@@ -360,6 +364,24 @@ public struct AFPServerConfig: Sendable {
             case nil: false
             }
         }
+    }
+
+    /// The UAMs advertised in `FPGetSrvrInfo` (*Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-95)
+    /// and accepted in `FPLogin` (pp. 13-104–13-105) for a specific session origin.
+    ///
+    /// - For `.localLAN` sessions, returns ``advertisedUAMs`` strictly honoring `allowGuest`.
+    /// - For cryptographically verified P2P peers (`.p2pTrusted` / `.p2pPublicGuest`, already
+    ///   authenticated via Ed25519 + DTLS), always includes `"No User Authent"` so disabling
+    ///   `allowGuest` to protect local LAN / TCP port 548 never locks out P2P peers or forces
+    ///   double authentication. Per-peer share visibility and read/write permissions remain
+    ///   enforced via `AFPVolumeAccess` / `dynamicAccessResolver`.
+    public func advertisedUAMs(for origin: AFPSessionOrigin) -> [String] {
+        var uams = advertisedUAMs
+        // Verified P2P peers always receive Guest ("No User Authent") bypass regardless of LAN allowGuest.
+        if origin.isVerifiedP2PPeer && !uams.contains(where: { AFPServerUAM(name: $0) == .guest }) {
+            uams.insert(AFPServerUAM.guest.rawValue, at: 0)
+        }
+        return uams
     }
 }
 
