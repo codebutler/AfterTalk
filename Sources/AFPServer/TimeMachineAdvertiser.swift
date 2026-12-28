@@ -14,13 +14,10 @@
 public import FoundationEssentials
 #else
 public import Foundation
+import AppleTalkCore
 import Dispatch
 #endif
 import Logging
-
-#if canImport(Darwin)
-import Darwin
-#endif
 
 /// Descriptor for a single AFP volume advertised in `_adisk._tcp.` TXT records (`dk<N>`).
 ///
@@ -268,10 +265,11 @@ public enum AFPTimeMachineAdvertisement {
     }
 
     #if !os(WASI)
-    /// Discover the primary active non-loopback Ethernet MAC address on the host (`AF_LINK` via
-    /// `getifaddrs` on macOS/Darwin, `/sys/class/net/<iface>/address` on Linux), preferring
-    /// `preferredInterface` (or `en0`/`eth0`). Falls back to
-    /// ``deterministicStableMAC(serverName:serverSignature:)`` when unavailable.
+    /// Discover the primary active non-loopback Ethernet MAC address on the host via
+    /// `AppleTalkCore`'s shared platform networking (`DarwinPlatformServices` on macOS,
+    /// `LinuxPlatformServices` + `/sys/class/net` fallback on Linux), preferring
+    /// `preferredInterface`, the default-route interface, or `en0`/`eth0`.
+    /// Falls back to ``deterministicStableMAC(serverName:serverSignature:)`` when unavailable.
     public static func resolveHostMACAddress(
         preferredInterface: String? = nil,
         serverName: String,
@@ -284,81 +282,70 @@ public enum AFPTimeMachineAdvertisement {
     }
 
     private static func detectSystemMACAddress(preferredInterface: String?) -> String? {
-        #if canImport(Darwin)
-        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
-        guard unsafe getifaddrs(&ifaddrPtr) == 0, let first = unsafe ifaddrPtr else {
-            return nil
+        #if os(macOS)
+        var orderedInterfaces: [String] = []
+        if let preferred = preferredInterface, !preferred.isEmpty {
+            orderedInterfaces.append(preferred)
         }
-        defer { unsafe freeifaddrs(ifaddrPtr) }
-
-        var candidates: [(name: String, mac: String, isUpRunning: Bool)] = []
-        var cursor: UnsafeMutablePointer<ifaddrs>? = unsafe first
-        while let ptr = unsafe cursor {
-            defer { unsafe cursor = ptr.pointee.ifa_next }
-            let flags = Int(unsafe ptr.pointee.ifa_flags)
-            let isLoopback = (flags & Int(IFF_LOOPBACK)) != 0
-            let isUpRunning = (flags & Int(IFF_UP)) != 0 && (flags & Int(IFF_RUNNING)) != 0
-            if !isLoopback, let namePtr = unsafe ptr.pointee.ifa_name, let addrPtr = unsafe ptr.pointee.ifa_addr {
-                let ifName = unsafe String(cString: namePtr)
-                if unsafe addrPtr.pointee.sa_family == UInt8(AF_LINK) {
-                    let sdl = unsafe addrPtr.withMemoryRebound(to: sockaddr_dl.self, capacity: 1) { unsafe $0.pointee }
-                    let alen = Int(sdl.sdl_alen)
-                    let nlen = Int(sdl.sdl_nlen)
-                    if alen == 6 {
-                        let macBytes: [UInt8] = withUnsafeBytes(of: sdl.sdl_data) { raw in
-                            guard nlen + 6 <= raw.count else { return [] }
-                            return (0..<6).map { unsafe raw[nlen + $0] }
-                        }
-                        if macBytes.contains(where: { $0 != 0 }),
-                           let formatted = formatMACAddress(macBytes) {
-                            candidates.append((name: ifName, mac: formatted, isUpRunning: isUpRunning))
-                        }
-                    }
-                }
+        if let defaultIface = DarwinPlatformServices.defaultRouteInterface(),
+           !defaultIface.isEmpty,
+           !orderedInterfaces.contains(defaultIface) {
+            orderedInterfaces.append(defaultIface)
+        }
+        if !orderedInterfaces.contains("en0") {
+            orderedInterfaces.append("en0")
+        }
+        for iface in DarwinPlatformServices.activeEthernetInterfaces() where !orderedInterfaces.contains(iface) {
+            orderedInterfaces.append(iface)
+        }
+        for iface in orderedInterfaces {
+            if let bytes = try? DarwinPlatformServices.macAddress(for: iface),
+               bytes.contains(where: { $0 != 0 }),
+               let formatted = formatMACAddress(bytes) {
+                return formatted
             }
         }
-        return selectPreferredMAC(from: candidates, preferredInterface: preferredInterface)
+        return nil
         #elseif os(Linux)
+        var orderedInterfaces: [String] = []
+        if let preferred = preferredInterface, !preferred.isEmpty {
+            orderedInterfaces.append(preferred)
+        }
+        if let defaultIface = LinuxPlatformServices.defaultRouteInterface(),
+           !defaultIface.isEmpty,
+           !orderedInterfaces.contains(defaultIface) {
+            orderedInterfaces.append(defaultIface)
+        }
+        if !orderedInterfaces.contains("eth0") {
+            orderedInterfaces.append("eth0")
+        }
+        for iface in LinuxPlatformServices.activeEthernetInterfaces() where !orderedInterfaces.contains(iface) {
+            orderedInterfaces.append(iface)
+        }
+        for iface in orderedInterfaces where iface != "lo" {
+            if let bytes = try? LinuxPlatformServices.macAddress(for: iface),
+               bytes.contains(where: { $0 != 0 }),
+               let formatted = formatMACAddress(bytes) {
+                return formatted
+            }
+        }
+        // Fallback: scan /sys/class/net for any non-loopback interface with a non-zero MAC.
         let sysNetRoot = "/sys/class/net"
         guard let entries = try? FileManager.default.contentsOfDirectory(atPath: sysNetRoot) else {
             return nil
         }
-        var candidates: [(name: String, mac: String, isUpRunning: Bool)] = []
         for ifName in entries.sorted() where ifName != "lo" {
             let addrPath = "\(sysNetRoot)/\(ifName)/address"
-            guard let rawAddr = try? String(contentsOfFile: addrPath, encoding: .utf8),
-                  let mac = normalizeMACAddress(rawAddr) else {
-                continue
+            if let rawAddr = try? String(contentsOfFile: addrPath, encoding: .utf8),
+               let mac = normalizeMACAddress(rawAddr) {
+                return mac
             }
-            let operPath = "\(sysNetRoot)/\(ifName)/operstate"
-            let operState = (try? String(contentsOfFile: operPath, encoding: .utf8))?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            let isUpRunning = (operState == "up" || operState == "unknown")
-            candidates.append((name: ifName, mac: mac, isUpRunning: isUpRunning))
         }
-        return selectPreferredMAC(from: candidates, preferredInterface: preferredInterface)
+        return nil
         #else
         _ = preferredInterface
         return nil
         #endif
-    }
-
-    private static func selectPreferredMAC(
-        from candidates: [(name: String, mac: String, isUpRunning: Bool)],
-        preferredInterface: String?
-    ) -> String? {
-        if let preferred = preferredInterface, !preferred.isEmpty,
-           let exact = candidates.first(where: { $0.name == preferred }) {
-            return exact.mac
-        }
-        if let primary = candidates.first(where: { ($0.name == "en0" || $0.name == "eth0") && $0.isUpRunning }) {
-            return primary.mac
-        }
-        if let upPhysical = candidates.first(where: { $0.isUpRunning && ($0.name.hasPrefix("en") || $0.name.hasPrefix("eth") || $0.name.hasPrefix("wl")) }) {
-            return upPhysical.mac
-        }
-        return candidates.first(where: { $0.isUpRunning })?.mac ?? candidates.first?.mac
     }
     #endif
 
