@@ -49,13 +49,20 @@ assert "ubuntu-24.04" in runners and "ubuntu-24.04-arm" in runners, f"Unexpected
 linux_container = jobs["linux-packages"].get("container", "")
 assert "bookworm" in str(linux_container), f"linux-packages must build in Debian 12 bookworm container for glibc 2.36 portability: {linux_container!r}"
 macos_steps = jobs["macos-dmg"]["steps"]
-assert any(step.get("if") == "always()" and "delete-keychain" in step.get("run", "") for step in macos_steps), \
-    "macos-dmg must clean up temporary keychain with if: always()"
+assert any(
+    step.get("if") == "always()"
+    and "delete-keychain" in step.get("run", "")
+    and "aftertalk-app.provisionprofile" in step.get("run", "")
+    and "aftertalk-fs.provisionprofile" in step.get("run", "")
+    for step in macos_steps
+), "macos-dmg must clean up temporary keychain and provisioning profiles with if: always()"
 text = open(sys.argv[1], "r", encoding="utf-8").read()
 assert "aftertalk-cli_*.deb" in text, "release.yml must upload and publish aftertalk-cli_*.deb"
 for secret in (
     "MACOS_CERT_P12",
     "MACOS_CERT_PASSWORD",
+    "MACOS_APP_PROVISION_PROFILE",
+    "MACOS_FS_PROVISION_PROFILE",
     "APPLE_NOTARY_KEY_P8",
     "APPLE_NOTARY_KEY_ID",
     "APPLE_NOTARY_ISSUER_ID",
@@ -78,11 +85,11 @@ elif command -v ruby >/dev/null 2>&1; then
     linux_container = jobs["linux-packages"]["container"].to_s
     raise "linux-packages must build in Debian 12 bookworm container: #{linux_container}" unless linux_container.include?("bookworm")
     macos_steps = jobs["macos-dmg"]["steps"]
-    has_cleanup = macos_steps.any? { |s| s["if"] == "always()" && s["run"].to_s.include?("delete-keychain") }
-    raise "macos-dmg must clean up temporary keychain with if: always()" unless has_cleanup
+    has_cleanup = macos_steps.any? { |s| s["if"] == "always()" && s["run"].to_s.include?("delete-keychain") && s["run"].to_s.include?("aftertalk-app.provisionprofile") && s["run"].to_s.include?("aftertalk-fs.provisionprofile") }
+    raise "macos-dmg must clean up temporary keychain and provisioning profiles with if: always()" unless has_cleanup
     text = File.read(path)
     raise "release.yml must upload and publish aftertalk-cli_*.deb" unless text.include?("aftertalk-cli_*.deb")
-    %w[MACOS_CERT_P12 MACOS_CERT_PASSWORD APPLE_NOTARY_KEY_P8 APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID APPLE_TEAM_ID].each do |sec|
+    %w[MACOS_CERT_P12 MACOS_CERT_PASSWORD MACOS_APP_PROVISION_PROFILE MACOS_FS_PROVISION_PROFILE APPLE_NOTARY_KEY_P8 APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID APPLE_TEAM_ID].each do |sec|
       raise "Missing expected secret reference: #{sec}" unless text.include?(sec)
     end
     puts "  OK: release.yml parsed via Ruby Psych YAML and verified."
@@ -92,12 +99,25 @@ else
   exit 1
 fi
 
-echo "==> 4. Verifying macOS packaging dry-run & entitlements expansion..."
+echo "==> 4. Verifying macOS packaging dry-run, entitlements expansion & fail-fast profile guard..."
 "${ROOT_DIR}/scripts/package-macos.sh" \
   --dry-run \
   --version v1.2.3 \
   --team-id ZJ9GEQ36AH \
   --out-dir "${WORK_DIR}/macos-out"
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  # Signed mode MUST fail fast before building if provisioning profiles are missing.
+  if "${ROOT_DIR}/scripts/package-macos.sh" \
+    --version v1.2.3 \
+    --sign-identity "Developer ID Application: Test" \
+    --skip-notarize \
+    --out-dir "${WORK_DIR}/macos-failfast" >/dev/null 2>&1; then
+    echo "FAIL: package-macos.sh should fail fast when provisioning profiles are missing in signed mode" >&2
+    exit 1
+  fi
+  echo "  OK: package-macos.sh fails fast in signed mode without provisioning profiles."
+fi
 
 echo "==> 5. Verifying Linux .tar.gz, .deb (desktop & headless CLI), --static-swift-stdlib, and PKGBUILD-bin alignment..."
 # Verify package-linux.sh defaults to --static-swift-stdlib and exposes opt-out / --cli-only flags

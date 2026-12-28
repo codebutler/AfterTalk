@@ -96,6 +96,10 @@ settings:
       - "MemberImportVisibility"
       - "-enable-upcoming-feature"
       - "ExistentialAny"
+  configs:
+    Release:
+      DEAD_CODE_STRIPPING: YES
+      SWIFT_OPTIMIZATION_LEVEL: -Osize
 
 targetTemplates:
   # Shared definition of the shipping Platinum GUI app bundle (also hosting the
@@ -305,6 +309,10 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         SKIP_INSTALL: YES
         CODE_SIGN_STYLE: Automatic
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../Frameworks"
+          - "@executable_path/../../../../Frameworks"
         OTHER_LDFLAGS:
           - "-lAFPProtocol"
           - "-lAppleTalkCore"

@@ -110,13 +110,15 @@ jobs:
           DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
           HAS_CERT_P12: ${{ secrets.MACOS_CERT_P12 != '' }}
           HAS_CERT_PASS: ${{ secrets.MACOS_CERT_PASSWORD != '' }}
+          HAS_APP_PROFILE: ${{ secrets.MACOS_APP_PROVISION_PROFILE != '' }}
+          HAS_FS_PROFILE: ${{ secrets.MACOS_FS_PROVISION_PROFILE != '' }}
           HAS_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY_P8 != '' }}
           HAS_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID != '' }}
           HAS_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER_ID != '' }}
         run: |
           can_sign="false"
           can_notarize="false"
-          if [ "$HAS_CERT_P12" = "true" ] && [ "$HAS_CERT_PASS" = "true" ]; then
+          if [ "$HAS_CERT_P12" = "true" ] && [ "$HAS_CERT_PASS" = "true" ] && [ "$HAS_APP_PROFILE" = "true" ] && [ "$HAS_FS_PROFILE" = "true" ]; then
             can_sign="true"
           fi
           if [ "$can_sign" = "true" ] && [ "$HAS_NOTARY_KEY" = "true" ] && [ "$HAS_NOTARY_KEY_ID" = "true" ] && [ "$HAS_NOTARY_ISSUER" = "true" ]; then
@@ -124,12 +126,12 @@ jobs:
           fi
 
           if [ "$DRY_RUN" != "true" ] && [ "$can_notarize" != "true" ]; then
-            echo "::error::Tagged macOS release requires MACOS_CERT_P12, MACOS_CERT_PASSWORD, APPLE_NOTARY_KEY_P8, APPLE_NOTARY_KEY_ID, and APPLE_NOTARY_ISSUER_ID secrets (Developer ID signing + notarization is required for FSKit)."
+            echo "::error::Tagged macOS release requires MACOS_CERT_P12, MACOS_CERT_PASSWORD, MACOS_APP_PROVISION_PROFILE, MACOS_FS_PROVISION_PROFILE, APPLE_NOTARY_KEY_P8, APPLE_NOTARY_KEY_ID, and APPLE_NOTARY_ISSUER_ID secrets (Developer ID signing, embedded provisioning profiles, and notarization are required for keychain-access-groups & FSKit)."
             exit 1
           fi
 
           if [ "$can_sign" != "true" ]; then
-            echo "Signing secrets not configured during dry-run; building unsigned .dmg."
+            echo "Signing certificate or provisioning profile secrets not fully configured during dry-run; building unsigned .dmg."
           elif [ "$can_notarize" != "true" ]; then
             echo "Notarization secrets not configured during dry-run; signing with Developer ID and skipping notarization."
           fi
@@ -152,12 +154,14 @@ jobs:
           fi
           echo "can_upload=${can_upload}" >> "$GITHUB_OUTPUT"
 
-      - name: Import Developer ID certificate into temporary keychain
+      - name: Import Developer ID certificate and provisioning profiles
         if: steps.signing.outputs.can_sign == 'true'
         id: keychain
         env:
           MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_APP_PROVISION_PROFILE: ${{ secrets.MACOS_APP_PROVISION_PROFILE }}
+          MACOS_FS_PROVISION_PROFILE: ${{ secrets.MACOS_FS_PROVISION_PROFILE }}
           APPLE_NOTARY_KEY_P8: ${{ secrets.APPLE_NOTARY_KEY_P8 }}
           CAN_NOTARIZE: ${{ steps.signing.outputs.can_notarize }}
         run: |
@@ -165,10 +169,18 @@ jobs:
           KEYCHAIN_PATH="${RUNNER_TEMP}/aftertalk-signing.keychain-db"
           KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
           CERT_PATH="${RUNNER_TEMP}/developer-id.p12"
+          APP_PROFILE_PATH="${RUNNER_TEMP}/aftertalk-app.provisionprofile"
+          FS_PROFILE_PATH="${RUNNER_TEMP}/aftertalk-fs.provisionprofile"
           NOTARY_KEY_PATH="${RUNNER_TEMP}/notary-key.p8"
 
           printf '%s' "$MACOS_CERT_P12" | base64 --decode > "$CERT_PATH"
           chmod 600 "$CERT_PATH"
+
+          printf '%s' "$MACOS_APP_PROVISION_PROFILE" | base64 --decode > "$APP_PROFILE_PATH"
+          chmod 600 "$APP_PROFILE_PATH"
+
+          printf '%s' "$MACOS_FS_PROVISION_PROFILE" | base64 --decode > "$FS_PROFILE_PATH"
+          chmod 600 "$FS_PROFILE_PATH"
 
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
@@ -217,6 +229,8 @@ jobs:
 
           echo "keychain_path=${KEYCHAIN_PATH}" >> "$GITHUB_OUTPUT"
           echo "sign_identity=${SIGN_IDENTITY}" >> "$GITHUB_OUTPUT"
+          echo "app_provision_profile=${APP_PROFILE_PATH}" >> "$GITHUB_OUTPUT"
+          echo "fs_provision_profile=${FS_PROFILE_PATH}" >> "$GITHUB_OUTPUT"
 
       - name: Build, sign, package, and notarize macOS .dmg
         env:
@@ -225,6 +239,8 @@ jobs:
           CAN_NOTARIZE: ${{ steps.signing.outputs.can_notarize }}
           KEYCHAIN_PATH: ${{ steps.keychain.outputs.keychain_path }}
           SIGN_IDENTITY: ${{ steps.keychain.outputs.sign_identity }}
+          APP_PROVISION_PROFILE: ${{ steps.keychain.outputs.app_provision_profile }}
+          FS_PROVISION_PROFILE: ${{ steps.keychain.outputs.fs_provision_profile }}
           NOTARY_KEY_PATH: ${{ steps.keychain.outputs.notary_key_path }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
@@ -250,7 +266,12 @@ jobs:
           if [ "$CAN_SIGN" != "true" ]; then
             args+=(--unsigned)
           else
-            args+=(--sign-identity "$SIGN_IDENTITY" --keychain "$KEYCHAIN_PATH")
+            args+=(
+              --sign-identity "$SIGN_IDENTITY"
+              --keychain "$KEYCHAIN_PATH"
+              --app-provision-profile "$APP_PROVISION_PROFILE"
+              --fs-provision-profile "$FS_PROVISION_PROFILE"
+            )
             if [ "$CAN_NOTARIZE" = "true" ]; then
               args+=(
                 --notary-key "$NOTARY_KEY_PATH"
@@ -312,7 +333,11 @@ jobs:
           if [ -f "${RUNNER_TEMP}/aftertalk-signing.keychain-db" ]; then
             security delete-keychain "${RUNNER_TEMP}/aftertalk-signing.keychain-db" 2>/dev/null || true
           fi
-          rm -f "${RUNNER_TEMP}/developer-id.p12" "${RUNNER_TEMP}/notary-key.p8"
+          rm -f \
+            "${RUNNER_TEMP}/developer-id.p12" \
+            "${RUNNER_TEMP}/notary-key.p8" \
+            "${RUNNER_TEMP}/aftertalk-app.provisionprofile" \
+            "${RUNNER_TEMP}/aftertalk-fs.provisionprofile"
 
       - name: Upload macOS .dmg artifact
         uses: actions/upload-artifact@v4
