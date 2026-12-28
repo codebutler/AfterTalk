@@ -435,13 +435,10 @@ final class AFPServerSharedState: @unchecked Sendable {
             if let access { liveVolumes[idx].access = access }
             return liveVolumes[idx]
         }
-        #if !os(WASI)
-        // Propagate name & read-only updates to LocalFilesystemVolume so toggling read-only
-        // true -> false also clears LocalFilesystemVolume's internal write guard and volume attributes.
-        if let local = updated?.volume as? LocalFilesystemVolume {
-            local.updateMetadata(name: name, isReadOnly: isReadOnly)
-        }
-        #endif
+        // Propagate name & read-only updates to volumes supporting live metadata mutation
+        // (LocalFilesystemVolume on native, WASIFSAccessVolume in WebAssembly) so toggling
+        // read-only true -> false also clears the volume's internal write guard and attributes.
+        updated?.volume.updateVolumeMetadata(name: name, isReadOnly: isReadOnly)
         return updated
     }
 
@@ -1203,6 +1200,17 @@ public actor AFPServerCore {
         }
     }
 
+    /// Expose the pre-built DSI `FPGetSrvrInfo` payload for external TCP/DSI transports
+    /// (such as the browser virtual TCP/IP listener on `10.0.2.1:548`) and accept sessions from them.
+    public func dsiServerInfo(tcpPort: UInt16? = nil) -> Data {
+        buildServerInfo(forTCP: true, tcpPort: tcpPort ?? config.tcpPort, origin: .localLAN)
+    }
+
+    /// Accept an inbound `AFPServerSession` from an external transport (e.g. a virtual TCP/DSI listener).
+    public func acceptExternalSession(_ session: any AFPServerSession) async {
+        await acceptSession(session)
+    }
+
     private func acceptSession(_ session: any AFPServerSession) async {
         nextSessionID = nextSessionID == UInt32.max ? 1 : nextSessionID + 1
         let id = nextSessionID
@@ -1602,7 +1610,14 @@ public actor AFPServerCore {
             }
             let octetsList = ipStrings.compactMap { DSINetworkAddressHelper.parseIPv4Octets($0) }
             #else
-            let octetsList: [[UInt8]] = []
+            let octetsList: [[UInt8]] = ipStrings.compactMap { ip in
+                let trimmed = ip.trimmingPrefix(while: \.isWhitespace)
+                let clean = trimmed.reversed().trimmingPrefix(while: \.isWhitespace).reversed()
+                let parts = String(clean).split(separator: ".", omittingEmptySubsequences: false)
+                guard parts.count == 4 else { return nil }
+                let bytes = parts.compactMap { UInt8($0) }
+                return bytes.count == 4 ? bytes : nil
+            }
             #endif
 
             let capped = Array(octetsList.prefix(8))

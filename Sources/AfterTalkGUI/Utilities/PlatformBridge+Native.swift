@@ -33,6 +33,11 @@ extension PlatformBridge {
     nonisolated static var supportsMCP: Bool { true }
     nonisolated static var skipsSetupWizardByDefault: Bool { false }
     nonisolated static var supportsDesktopServices: Bool { true }
+    #if os(macOS)
+    nonisolated static var supportsPrivilegedHelper: Bool { true }
+    #else
+    nonisolated static var supportsPrivilegedHelper: Bool { false }
+    #endif
 
     // MARK: - Window Placement & Resources
 
@@ -96,6 +101,10 @@ extension PlatformBridge {
 
     static func activeEthernetInterfaces() -> [String] {
         PlatformFactory.activeEthernetInterfaces()
+    }
+
+    static func availableSerialDevices() -> [SerialPortDevice] {
+        SerialPortDiscovery.availableDevices()
     }
 
     static func defaultEthernetInterface() -> String? {
@@ -338,6 +347,26 @@ extension PlatformBridge {
     }
 
     // MARK: - File Panels
+
+    static var supportsSharedFolderPicker: Bool { true }
+
+    static func pickSharedFolders(
+        readOnly: Bool,
+        completion: @escaping @MainActor ([(name: String, path: String, readOnly: Bool)]) -> Void
+    ) {
+        let urls = chooseOpenURLs(
+            title: "Share Folder",
+            prompt: "Share Folder",
+            canChooseFiles: false,
+            canChooseDirectories: true,
+            allowsMultipleSelection: true
+        )
+        let picked = urls.map { url in
+            let name = url.lastPathComponent.isEmpty ? "Shared" : url.lastPathComponent
+            return (name: name, path: url.path, readOnly: readOnly)
+        }
+        completion(picked)
+    }
 
     static func chooseOpenURLs(
         title: String,

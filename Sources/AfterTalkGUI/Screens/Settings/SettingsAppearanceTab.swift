@@ -140,7 +140,7 @@ extension SettingsScreen {
                 Caption("Automatically starts AfterTalk when you log in so background services stay available.", wrapped: true)
             case .requiresApproval:
                 Caption("Approval required in System Settings → General → Login Items.", wrapped: true)
-                if appState.mountLabels.supportsHelperDaemon {
+                if appState.mountLabels.supportsHelperDaemon && PlatformBridge.supportsPrivilegedHelper {
                     Spacing()
                     Button("Open System Settings...", size: ImVec2(164, 0)) { [self] in
                         fskit.openSystemExtensionSettings()

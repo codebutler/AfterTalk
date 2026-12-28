@@ -19,6 +19,7 @@ extension PlatformBridge {
     nonisolated static var supportsMCP: Bool { false }
     nonisolated static var skipsSetupWizardByDefault: Bool { true }
     nonisolated static var supportsDesktopServices: Bool { false }
+    nonisolated static var supportsPrivilegedHelper: Bool { false }
 
     // MARK: - Single-Canvas Desktop Window Placement & Bundled Browser Assets
 
@@ -96,12 +97,16 @@ extension PlatformBridge {
         ["wasm0"]
     }
 
+    static func availableSerialDevices() -> [SerialPortDevice] {
+        WASIWebSerialBridge.availableSerialDevices()
+    }
+
     static func defaultEthernetInterface() -> String? {
         "wasm0"
     }
 
     static func primaryLocalIPv4Address() -> String {
-        "127.0.0.1"
+        "10.0.2.1"
     }
 
     static func makeAppleTalkDatagramIO(interface: String, replySocket: UInt8, useXPC: Bool) -> any AppleTalkDatagramIO {
@@ -161,12 +166,59 @@ extension PlatformBridge {
         _ = (title, body)
     }
 
+    /// Virtual path prefix assigned to browser-cached PDF print outputs so
+    /// `PrintSharingService.openSelectedJob()` and `revealSelectedJob()` dispatch
+    /// cleanly to the browser host without introducing `#if os(WASI)` into shared services.
+    nonisolated static let printJobVirtualPrefix = "/aftertalk-print-jobs/"
+
+    /// Extracts the `UUID` job identifier from a virtual print job path
+    /// (`/aftertalk-print-jobs/<jobID>/<filename>.pdf`).
+    private nonisolated static func extractPrintJobID(from url: URL) -> String? {
+        guard url.isFileURL, url.path.hasPrefix(printJobVirtualPrefix) else { return nil }
+        let remainder = url.path.dropFirst(printJobVirtualPrefix.count)
+        let jobID = remainder.split(separator: "/").first.map(String.init)
+        guard let jobID, !jobID.isEmpty else { return nil }
+        return jobID
+    }
+
     static func openURL(_ url: URL) {
+        if let jobID = extractPrintJobID(from: url) {
+            WASIAssetRegistry.openPrintJobPDF(jobID: jobID, download: false)
+            return
+        }
         WASIAssetRegistry.openURL(url.absoluteString)
     }
 
     static func revealInFileManager(_ url: URL) {
-        _ = url
+        if let jobID = extractPrintJobID(from: url) {
+            WASIAssetRegistry.openPrintJobPDF(jobID: jobID, download: true)
+        }
+    }
+
+    static var supportsSharedFolderPicker: Bool {
+        WASIFSAccessBridge.shared.isSupported
+    }
+
+    static func pickSharedFolders(
+        readOnly: Bool,
+        completion: @escaping @MainActor ([(name: String, path: String, readOnly: Bool)]) -> Void
+    ) {
+        guard WASIFSAccessBridge.shared.isSupported else {
+            completion([])
+            return
+        }
+        WASIFSAccessBridge.shared.startPickSharedDirectory(readOnly: readOnly) { result in
+            switch result {
+            case .success(let picked?):
+                completion([(name: picked.name, path: picked.handleID, readOnly: picked.readOnly)])
+            case .success(nil):
+                // User cancelled showDirectoryPicker()
+                completion([])
+            case .failure(let error):
+                WASIAssetRegistry.log(3, "File System Access folder picker error: \(error)")
+                completion([])
+            }
+        }
     }
 
     static func chooseOpenURLs(

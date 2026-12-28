@@ -115,13 +115,22 @@ for app_icon in website/public/app-icon.png website/public/app-icon-dark.png; do
   fi
 done
 
-# Copy browser desktop shell, L2 learning switch, COOP/COEP SW shim, and emulator harnesses
+# Copy browser desktop shell, L2 learning switch, virtual TCP/IP stack (`vnet/`),
+# browser P2P fabric (`p2p-bridge.mjs`), COOP/COEP SW shim, and emulator harnesses
+mkdir -p "$OUT/vnet"
 cp scripts/wasm/demo/index.html \
    scripts/wasm/demo/boot.js \
    scripts/wasm/demo/sw.js \
    scripts/wasm/demo/desktop.mjs \
    scripts/wasm/demo/aftertalk-host.mjs \
+   scripts/wasm/demo/fs-access-bridge.mjs \
+   scripts/wasm/demo/webaudio-ana.mjs \
+   scripts/wasm/demo/gs-worker.mjs \
+   scripts/wasm/demo/print-pdf-manager.mjs \
+   scripts/wasm/demo/webmcp-bridge.mjs \
+   scripts/wasm/demo/webserial-bridge.mjs \
    scripts/wasm/demo/l2-switch.mjs \
+   scripts/wasm/demo/p2p-bridge.mjs \
    scripts/wasm/demo/basilisk-protocol.mjs \
    scripts/wasm/demo/basilisk-ether-ring.mjs \
    scripts/wasm/demo/basilisk-prefs.mjs \
@@ -136,6 +145,13 @@ cp scripts/wasm/demo/index.html \
    scripts/wasm/demo/macos9-32.png \
    scripts/wasm/demo/machines.json \
    "$OUT/"
+cp scripts/wasm/demo/vnet/codecs.mjs \
+   scripts/wasm/demo/vnet/dhcp.mjs \
+   scripts/wasm/demo/vnet/dns.mjs \
+   scripts/wasm/demo/vnet/tcp.mjs \
+   scripts/wasm/demo/vnet/wisp.mjs \
+   scripts/wasm/demo/vnet/router.mjs \
+   "$OUT/vnet/"
 
 # Optionally rewrite assetBaseUrl for remote R2 / CDN hosting
 if [[ -n "$ASSET_BASE_URL" ]]; then
@@ -176,6 +192,7 @@ else
       hmount "$OUT/machines/basiliskii/System-7.5-v2.HD.dsk" >/dev/null
       hdel ":System Folder:Extensions:File System Manager" >/dev/null 2>&1 || true
       hdel ":System Folder:Preferences:Users & Groups Data File" >/dev/null 2>&1 || true
+      hdel ":System Folder:Startup Items:Infinite HD" >/dev/null 2>&1 || true
       humount >/dev/null
     fi
     # Point locally staged machines.json at ./machines/ while keeping defaultAssetBaseUrl intact

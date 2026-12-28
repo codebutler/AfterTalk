@@ -48,8 +48,10 @@ struct HelperMonitorScreen: Screen {
                         let btnW: Float = 128
                         SameLine(spacing: 0)
                         SetCursorPosX(max(originX + 220, originX + avail.x - btnW))
-                        Button("Enable Helper", size: ImVec2(btnW, 0)) { [self] in
-                            appState.fskitService.registerHelperDaemon()
+                        BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) { [self] in
+                            Button("Enable Helper", size: ImVec2(btnW, 0)) { [self] in
+                                appState.fskitService.registerHelperDaemon()
+                            }
                         }
                     } else {
                         let btnW: Float = 132
@@ -62,7 +64,9 @@ struct HelperMonitorScreen: Screen {
                 }
             }
 
-            if !monitor.errorMessage.isEmpty {
+            if !PlatformBridge.supportsPrivilegedHelper {
+                Caption("Not available in the browser demo.", wrapped: true)
+            } else if !monitor.errorMessage.isEmpty {
                 Caption(monitor.errorMessage, wrapped: true)
             }
 

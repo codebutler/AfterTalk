@@ -1855,6 +1855,11 @@ extension ANAAudioController {
 // MARK: - FileSharingService Native Backend
 
 extension FileSharingService {
+    func validateSharedFolderPath(_ path: String) -> Bool {
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
+    }
+
     func attachLocalFilesystemVolume(
         core: AFPServerCore,
         vol: SharedVolumeConfig,
