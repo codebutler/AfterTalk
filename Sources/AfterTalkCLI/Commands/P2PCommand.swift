@@ -1,10 +1,15 @@
 // P2PCommand.swift
 // AfterTalkCLI
 //
-// `aft p2p` command suite for Serverless P2P Trusted Peers over Trystero/Nostr + encrypted UDP.
+// `aft p2p` command suite for Serverless P2P Trusted Peers over Trystero/Nostr + WebRTC DataChannel.
 
 import ArgumentParser
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 import Logging
 import AFPServer
 import AppleTalkCore
@@ -539,40 +544,215 @@ struct P2PCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Optional custom Nostr relay URLs (repeatable)")
         var relay: [String] = []
 
+        @Option(name: .long, help: "Optional local directory to share over AppleTalk AFP P2P (path or Name=path, repeatable)")
+        var share: [String] = []
+
+        @Option(name: .long, help: "Optional ephemeral 64-hex Ed25519 seed (skips ~/.config/aftertalk persistence)")
+        var seedHex: String?
+
+        @Option(name: .long, help: "Optional NIP-13 PoW difficulty (default: 12)")
+        var pow: Int = 12
+
+        @Flag(name: .long, help: "Disable external STUN probes (for offline/localhost testing)")
+        var noStun: Bool = false
+
+        @Flag(name: .long, help: "Auto-approve incoming Trust Requests (useful for automated interop harnesses)")
+        var autoApprove: Bool = false
+
+        @Flag(name: .long, help: "Emit newline-delimited JSON status events on stdout")
+        var statusJson: Bool = false
+
         func run() async throws {
             globalOptions.configureLogging()
             let vis = PeerVisibility(rawValue: visibility.lowercased()) ?? .unlisted
-            let identity = try NodeIdentity.loadOrCreate()
-            let store = TrustStore()
+            let identity: NodeIdentity
+            let store: TrustStore
+            if let hex = seedHex, let seedData = Data(p2pHexString: hex), seedData.count == 32 {
+                identity = try NodeIdentity(seed: seedData)
+                store = TrustStore(storageURL: nil)
+            } else {
+                identity = try NodeIdentity.loadOrCreate()
+                store = TrustStore()
+            }
             let cfg = P2PNodeConfig(
                 displayName: name,
                 zoneName: zone,
                 note: note,
                 visibility: vis,
-                relays: relay.isEmpty ? TrysteroTopics.defaultRelays : relay
+                relays: relay.isEmpty ? TrysteroTopics.defaultRelays : relay,
+                powDifficulty: pow
             )
-            let manager = P2PManager(identity: identity, trustStore: store, config: cfg)
-            await manager.start()
-            print("AfterTalk P2P running as \"\(name)\" [\(identity.fingerprint)] · Visibility: \(vis.displayLabel)")
-            print("Peer Code: \(identity.peerCode)")
-            print("Press Ctrl+C to stop.")
+            let manager = P2PManager(
+                identity: identity,
+                trustStore: store,
+                config: cfg,
+                enableSTUN: !noStun
+            )
 
+            // Optionally host real AFPServerCore volumes directly over manager.datagramService!
+            var afpServer: AFPServerCore?
+            var afpServerTask: Task<Void, Never>?
+            if !share.isEmpty {
+                var volumes: [LocalFilesystemVolume] = []
+                var volumeMeta: [UInt16: (name: String, audience: AFPP2PAudience)] = [:]
+                let audience: AFPP2PAudience = (vis == .publicOpen) ? .publicReadOnly : .trustedReadWrite
+                for (idx, spec) in share.enumerated() {
+                    let volID = UInt16(idx + 1)
+                    let parts = spec.split(separator: "=", maxSplits: 1).map(String.init)
+                    let volName: String
+                    let dirPath: String
+                    if parts.count == 2 {
+                        volName = parts[0]
+                        dirPath = parts[1]
+                    } else {
+                        dirPath = spec
+                        volName = URL(fileURLWithPath: spec).lastPathComponent
+                    }
+                    let vol = LocalFilesystemVolume(
+                        name: volName,
+                        volumeID: volID,
+                        rootPath: URL(fileURLWithPath: dirPath),
+                        readOnly: (vis == .publicOpen)
+                    )
+                    volumes.append(vol)
+                    volumeMeta[volID] = (volName, audience)
+                }
+                let metaSnap = volumeMeta
+                var afpConfig = AFPServerConfig(
+                    serverName: name,
+                    interface: "p2p",
+                    localNode: identity.defaultVirtualNode,
+                    network: identity.defaultVirtualNetwork,
+                    enableAppleTalk: true,
+                    enableTCP: false,
+                    allowGuest: true
+                )
+                afpConfig.dynamicAccessResolver = manager.makeAFPAccessResolver { vid in
+                    guard let m = metaSnap[vid] else { return nil }
+                    return (m.name, m.audience, m.audience == .publicReadOnly)
+                }
+                afpConfig.sessionOriginResolver = manager.makeAFPSessionOriginResolver()
+                let io = manager.datagramService
+                let server = try await AFPServerCore(
+                    config: afpConfig,
+                    volumes: volumes,
+                    ioFactory: { io }
+                )
+                await manager.attachAFPServer(server)
+                let task: Task<Void, Never> = Task { _ = try? await server.start() }
+                await server.waitUntilListening()
+                afpServer = server
+                afpServerTask = task
+            }
+            defer {
+                afpServerTask?.cancel()
+                if let afpServer {
+                    Task { await afpServer.stop() }
+                }
+            }
+
+            await manager.start()
+
+            func emitJSON(_ dict: [String: Any]) {
+                guard statusJson,
+                      let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
+                      let line = String(data: data, encoding: .utf8) else {
+                    return
+                }
+                print(line)
+                fflush(nil)
+            }
+
+            if statusJson {
+                emitJSON([
+                    "event": "ready",
+                    "peerID": identity.peerID,
+                    "encryptionPublicKeyHex": identity.encryptionPublicKey.p2pHexString,
+                    "peerCode": identity.peerCode,
+                    "fingerprint": identity.fingerprint,
+                    "virtualNetwork": Int(identity.defaultVirtualNetwork),
+                    "virtualNode": Int(identity.defaultVirtualNode),
+                    "displayName": name,
+                    "zoneName": zone,
+                    "visibility": vis.rawValue,
+                ])
+            } else {
+                print("AfterTalk P2P running as \"\(name)\" [\(identity.fingerprint)] · Visibility: \(vis.displayLabel)")
+                print("Peer Code: \(identity.peerCode)")
+                print("Press Ctrl+C to stop.")
+            }
+
+            var lastDirIDs: Set<String> = []
+            var lastConnectedIDs: Set<String> = []
             await CLIServerTelemetry.withHeartbeat {
                 for await event in manager.notifications {
+                    let snap = await manager.snapshot()
+                    if statusJson {
+                        let curDirIDs = Set(snap.directoryPeers.map(\.peerID))
+                        for card in snap.directoryPeers where !lastDirIDs.contains(card.peerID) {
+                            emitJSON([
+                                "event": "directory_peer",
+                                "peerID": card.peerID,
+                                "displayName": card.displayName,
+                                "zoneName": card.zoneName,
+                                "accessMode": card.accessMode,
+                                "fingerprint": card.fingerprint,
+                            ])
+                        }
+                        lastDirIDs = curDirIDs
+
+                        for (pid, st) in snap.connectionStates where st.isConnected && !lastConnectedIDs.contains(pid) {
+                            lastConnectedIDs.insert(pid)
+                            emitJSON([
+                                "event": "peer_state_connected",
+                                "peerID": pid,
+                                "state": st.displayLabel,
+                            ])
+                        }
+                    }
+
                     switch event {
                     case .incomingTrustRequest(let req):
-                        print("[REQUEST] \(req.displayName) [\(req.fingerprint)] wants to connect: \"\(req.note)\"")
-                        print("          Run: aft p2p approve \(req.fingerprint)")
+                        emitJSON([
+                            "event": "trust_request",
+                            "peerID": req.peerID,
+                            "displayName": req.displayName,
+                            "note": req.note,
+                        ])
+                        if !statusJson {
+                            print("[REQUEST] \(req.displayName) [\(req.fingerprint)] wants to connect: \"\(req.note)\"")
+                            print("          Run: aft p2p approve \(req.fingerprint)")
+                        }
+                        if autoApprove {
+                            _ = try? await manager.approveRequest(peerID: req.peerID)
+                        }
                     case .trustAutoApproved(let peer):
-                        print("[APPROVED] \(peer.displayName) [\(peer.fingerprint)] auto-approved via one-time invite.")
+                        emitJSON(["event": "trust_approved", "peerID": peer.peerID, "displayName": peer.displayName])
+                        if !statusJson {
+                            print("[APPROVED] \(peer.displayName) [\(peer.fingerprint)] auto-approved via one-time invite.")
+                        }
                     case .trustAccepted(let peer):
-                        print("[ACCEPTED] \(peer.displayName) [\(peer.fingerprint)] approved your request!")
-                    case .peerConnected(_, let displayName, let relayed):
-                        print("[CONNECTED] \(displayName) (\(relayed ? "Relayed" : "Direct"))")
-                    case .peerDisconnected(_, let displayName):
-                        print("[DISCONNECTED] \(displayName)")
-                    case .peerRevoked(_, let displayName):
-                        print("[REVOKED] \(displayName)")
+                        emitJSON(["event": "trust_accepted", "peerID": peer.peerID, "displayName": peer.displayName])
+                        if !statusJson {
+                            print("[ACCEPTED] \(peer.displayName) [\(peer.fingerprint)] approved your request!")
+                        }
+                    case .peerConnected(let pid, let displayName, let relayed):
+                        emitJSON(["event": "peer_connected", "peerID": pid, "displayName": displayName, "relayed": relayed])
+                        if !statusJson {
+                            print("[CONNECTED] \(displayName) (\(relayed ? "Relayed" : "Direct"))")
+                        }
+                    case .peerDisconnected(let pid, let displayName):
+                        lastConnectedIDs.remove(pid)
+                        emitJSON(["event": "peer_disconnected", "peerID": pid, "displayName": displayName])
+                        if !statusJson {
+                            print("[DISCONNECTED] \(displayName)")
+                        }
+                    case .peerRevoked(let pid, let displayName):
+                        lastConnectedIDs.remove(pid)
+                        emitJSON(["event": "peer_revoked", "peerID": pid, "displayName": displayName])
+                        if !statusJson {
+                            print("[REVOKED] \(displayName)")
+                        }
                     case .snapshotChanged:
                         break
                     }

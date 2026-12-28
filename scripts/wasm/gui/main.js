@@ -442,7 +442,9 @@ async function boot() {
     aftertalk_vnet_macip_tx() { return -1; },
     aftertalk_vnet_http_fetch() { return -1; },
     aftertalk_p2p_start() {},
+    aftertalk_p2p_update_config() {},
     aftertalk_p2p_stop() {},
+    aftertalk_p2p_action() {},
     aftertalk_p2p_accept_signal() {},
     aftertalk_print_job_received(_metaPtr, _metaLen, _dataPtr, _dataLen) {
       // Standalone GUI mode does not host the virtual LAN print PDF worker.

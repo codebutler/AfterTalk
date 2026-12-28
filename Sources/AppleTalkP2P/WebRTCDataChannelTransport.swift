@@ -1,0 +1,784 @@
+// WebRTCDataChannelTransport.swift
+// AppleTalkP2P
+//
+// Standard RFC-compliant WebRTC DataChannel transport backed by vendored
+// `libdatachannel` (`libjuice` ICE/STUN/TURN + `CNIOBoringSSL` DTLS 1.2 +
+// `usrsctp` SCTP + DCEP) via its pure-C API (`CLibDataChannel` / `rtc.h`).
+//
+// Protocol specifications implemented by the underlying WebRTC stack:
+// - RFC 8866 / RFC 8841: SDP Offer/Answer for SCTP-over-DTLS DataChannels
+// - RFC 8445 / RFC 5389 / RFC 5766: ICE connectivity checks, STUN & TURN relay
+// - RFC 6347 / RFC 8827: DTLS 1.2 authenticated with SDP SHA-256 certificate fingerprint
+// - RFC 4960 / RFC 8831 / RFC 8832: SCTP over DTLS + DataChannel Establishment Protocol (DCEP)
+//
+// Concurrency safety:
+// - All `libdatachannel` C callbacks look up a strong `WebRTCCallbackBox` through a
+//   lock-protected integer handle registry (`WebRTCCallbackRegistry`) rather than
+//   dereferencing raw `void*` pointers, eliminating callback use-after-free races.
+// - All `rtcDelete*` / blocking C API teardown calls execute on a dedicated serial
+//   `DispatchQueue` so Swift's cooperative thread pool is never blocked.
+
+#if !os(WASI)
+
+public import Foundation
+import Dispatch
+import Logging
+internal import CLibDataChannel
+
+private let webrtcLogger = Logger(label: "com.codebutler.aftertalk.p2p.webrtc")
+
+// MARK: - One-Time Global libdatachannel Logger Initialization
+
+private enum LibDataChannelGlobalInit {
+    private static let initialized: Bool = {
+        let level: rtcLogLevel = ProcessInfo.processInfo.environment["AFTERTALK_WEBRTC_DEBUG"] == "1"
+            ? RTC_LOG_DEBUG
+            : RTC_LOG_ERROR
+        rtcInitLogger(level, nil)
+        return true
+    }()
+
+    static func ensureInitialized() {
+        _ = initialized
+    }
+}
+
+// MARK: - Memory-Safe Handle Registry for C Callbacks
+
+/// Reference-counted callback bridge stored in ``WebRTCCallbackRegistry`` keyed by
+/// `libdatachannel` integer handles (`pc` / `dc`), preventing any raw pointer UAF.
+private final class WebRTCCallbackBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var owner: WebRTCDataChannelTransport?
+
+    init(owner: WebRTCDataChannelTransport) {
+        self.owner = owner
+    }
+
+    func detach() {
+        lock.withLock { owner = nil }
+    }
+
+    func transport() -> WebRTCDataChannelTransport? {
+        lock.withLock { owner }
+    }
+}
+
+private enum WebRTCCallbackRegistry {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var boxesByHandle: [Int32: WebRTCCallbackBox] = [:]
+
+    static func register(handle: Int32, box: WebRTCCallbackBox) {
+        guard handle >= 0 else { return }
+        lock.withLock { boxesByHandle[handle] = box }
+    }
+
+    static func unregister(handle: Int32) {
+        guard handle >= 0 else { return }
+        lock.withLock { _ = boxesByHandle.removeValue(forKey: handle) }
+    }
+
+    static func lookup(handle: Int32) -> WebRTCDataChannelTransport? {
+        let box: WebRTCCallbackBox? = lock.withLock { boxesByHandle[handle] }
+        return box?.transport()
+    }
+}
+
+// MARK: - Dedicated Non-Cooperative Queue for libdatachannel Calls
+
+/// Runs synchronous `libdatachannel` setup/teardown calls off Swift's cooperative pool.
+private let rtcOpsQueue = DispatchQueue(
+    label: "com.codebutler.aftertalk.p2p.webrtc.ops",
+    qos: .userInitiated
+)
+
+private func decodeCStringBuffer(_ buf: [CChar]) -> String {
+    let prefix = buf.prefix(while: { $0 != 0 }).map(UInt8.init(bitPattern:))
+    return String(decoding: prefix, as: UTF8.self)
+}
+
+private func runOnRTCQueue<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+    try await withCheckedThrowingContinuation { cont in
+        rtcOpsQueue.async {
+            do {
+                cont.resume(returning: try work())
+            } catch {
+                cont.resume(throwing: error)
+            }
+        }
+    }
+}
+
+private func runOnRTCQueueNonThrowing<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+    await withCheckedContinuation { (cont: CheckedContinuation<T, Never>) in
+        rtcOpsQueue.async {
+            cont.resume(returning: work())
+        }
+    }
+}
+
+// MARK: - C Callback Trampolines (Never Dereference `userPtr`)
+
+private func rtcOnStateChange(pc: Int32, state: rtcState, ptr: UnsafeMutableRawPointer?) {
+    _ = ptr
+    guard let transport = WebRTCCallbackRegistry.lookup(handle: pc) else { return }
+    Task { await transport.handlePCStateChange(state) }
+}
+
+private func rtcOnIceStateChange(pc: Int32, state: rtcIceState, ptr: UnsafeMutableRawPointer?) {
+    _ = ptr
+    guard let transport = WebRTCCallbackRegistry.lookup(handle: pc) else { return }
+    Task { await transport.handleICEStateChange(state) }
+}
+
+private func rtcOnGatheringStateChange(pc: Int32, state: rtcGatheringState, ptr: UnsafeMutableRawPointer?) {
+    _ = ptr
+    guard let transport = WebRTCCallbackRegistry.lookup(handle: pc) else { return }
+    Task { await transport.handleGatheringStateChange(state) }
+}
+
+private func rtcOnLocalDescription(pc: Int32, sdp: UnsafePointer<CChar>?, type: UnsafePointer<CChar>?, ptr: UnsafeMutableRawPointer?) {
+    _ = ptr
+    guard let sdp, let type, let transport = WebRTCCallbackRegistry.lookup(handle: pc) else { return }
+    let sdpStr = String(cString: sdp)
+    let typeStr = String(cString: type)
+    Task { await transport.handleLocalDescription(sdp: sdpStr, type: typeStr) }
+}
+
+private func rtcOnLocalCandidate(pc: Int32, cand: UnsafePointer<CChar>?, mid: UnsafePointer<CChar>?, ptr: UnsafeMutableRawPointer?) {
+    _ = ptr
+    guard let cand, let mid, let transport = WebRTCCallbackRegistry.lookup(handle: pc) else { return }
+    let candStr = String(cString: cand)
+    let midStr = String(cString: mid)
+    Task { await transport.handleLocalCandidate(candidate: candStr, mid: midStr) }
+}
+
+private func rtcOnDataChannel(pc: Int32, dc: Int32, ptr: UnsafeMutableRawPointer?) {
+    _ = ptr
+    guard let transport = WebRTCCallbackRegistry.lookup(handle: pc) else { return }
+    // Read label synchronously on the libdatachannel callback thread while handle is valid.
+    var labelBuf = [CChar](repeating: 0, count: 256)
+    let len = rtcGetDataChannelLabel(dc, &labelBuf, Int32(labelBuf.count))
+    let label = len > 0 ? decodeCStringBuffer(labelBuf) : ""
+    Task { await transport.handleIncomingDataChannel(dc: dc, label: label) }
+}
+
+private func rtcOnDCOpen(dc: Int32, ptr: UnsafeMutableRawPointer?) {
+    _ = ptr
+    guard let transport = WebRTCCallbackRegistry.lookup(handle: dc) else { return }
+    Task { await transport.handleDataChannelOpen(dc: dc) }
+}
+
+private func rtcOnDCClosed(dc: Int32, ptr: UnsafeMutableRawPointer?) {
+    _ = ptr
+    guard let transport = WebRTCCallbackRegistry.lookup(handle: dc) else { return }
+    Task { await transport.handleDataChannelClosed(dc: dc) }
+}
+
+private func rtcOnDCError(dc: Int32, error: UnsafePointer<CChar>?, ptr: UnsafeMutableRawPointer?) {
+    _ = ptr
+    let msg = error.map { String(cString: $0) } ?? "unknown error"
+    guard let transport = WebRTCCallbackRegistry.lookup(handle: dc) else { return }
+    Task { await transport.handleDataChannelError(dc: dc, message: msg) }
+}
+
+private func rtcOnDCMessage(dc: Int32, message: UnsafePointer<CChar>?, size: Int32, ptr: UnsafeMutableRawPointer?) {
+    _ = ptr
+    guard let message, let transport = WebRTCCallbackRegistry.lookup(handle: dc) else { return }
+    let data: Data
+    if size >= 0 {
+        data = Data(bytes: message, count: Int(size))
+    } else {
+        // Negative size indicates a null-terminated UTF-8 text message in libdatachannel's C API.
+        data = Data(String(cString: message).utf8)
+    }
+    Task { await transport.handleDataChannelMessage(dc: dc, data: data) }
+}
+
+// MARK: - WebRTCDataChannelTransport
+
+/// Standard WebRTC DataChannel transport conforming to ``PeerChannelLink`` for both
+/// Native ↔ Native and Native ↔ Browser (`/demo/`) P2P AppleTalk tunnels.
+///
+/// Opens two standard WebRTC DataChannels over ICE + DTLS 1.2 + SCTP/DCEP:
+/// - `"ddp"` (unordered, `maxRetransmits: 0`, binary) for AppleTalk DDP datagrams
+/// - `"ctrl"` (ordered, reliable, binary) for P2P route sync & control messages
+public actor WebRTCDataChannelTransport: PeerChannelLink {
+    /// Standard DataChannel label for unordered AppleTalk DDP datagrams.
+    public static let ddpChannelLabel = "ddp"
+    /// Standard DataChannel label for ordered reliable P2P control messages.
+    public static let ctrlChannelLabel = "ctrl"
+
+    /// Default public STUN servers used when STUN discovery is enabled.
+    public static let defaultSTUNURLs: [String] = [
+        "stun:stun.l.google.com:19302",
+        "stun:stun.cloudflare.com:3478",
+    ]
+
+    public nonisolated let peerID: String
+    public nonisolated let isRelayed: Bool
+
+    private let localPeerID: String
+    private let sessionNonce: String
+    private let turnConfig: TURNServerConfig?
+    private let enableSTUN: Bool
+    private let onTrickleCandidate: (@Sendable (String, String) -> Void)?
+
+    private var callbackBox: WebRTCCallbackBox?
+    private var pc: Int32 = -1
+    private var ddpDC: Int32 = -1
+    private var ctrlDC: Int32 = -1
+    private var extraDCs: [Int32] = []
+
+    private var ddpOpen = false
+    private var ctrlOpen = false
+    private var pcState: rtcState = RTC_NEW
+    private var gatheringComplete = false
+    private var lastLocalDescriptionSDP: String?
+    private var detectedRelayedPath = false
+    private var state: PeerConnectionState = .connecting
+    private var isClosed = false
+
+    private var pendingOutgoingDDP: [Data] = []
+    private var pendingOutgoingCtrl: [Data] = []
+    private var gatherWaiters: [CheckedContinuation<Void, Never>] = []
+    private var localDescWaiters: [CheckedContinuation<String?, Never>] = []
+
+    public nonisolated let incomingDDP: AsyncStream<Data>
+    private let ddpContinuation: AsyncStream<Data>.Continuation
+    public nonisolated let incomingControl: AsyncStream<Data>
+    private let ctrlContinuation: AsyncStream<Data>.Continuation
+
+    /// Creates a new WebRTC DataChannel transport bound to a remote peer and session nonce.
+    ///
+    /// - Parameters:
+    ///   - localPeerID: Canonical lowercase hex Ed25519 peer ID of the local node.
+    ///   - remotePeerID: Canonical lowercase hex Ed25519 peer ID of the remote peer.
+    ///   - sessionNonce: Unique signaling session nonce matching the pairwise offer/answer.
+    ///   - turnConfig: Optional RFC 5766 TURN server configuration (and optional relay-only flag).
+    ///   - enableSTUN: When `true` (default), includes public STUN servers for `srflx` gathering.
+    ///     Set to `false` in offline localhost unit tests so ICE gathering completes instantaneously.
+    ///   - onTrickleCandidate: Optional callback invoked when a trickle ICE candidate is gathered.
+    public init(
+        localPeerID: String,
+        remotePeerID: String,
+        sessionNonce: String,
+        turnConfig: TURNServerConfig? = nil,
+        enableSTUN: Bool = true,
+        onTrickleCandidate: (@Sendable (String, String) -> Void)? = nil
+    ) {
+        LibDataChannelGlobalInit.ensureInitialized()
+        self.localPeerID = localPeerID.lowercased()
+        self.peerID = remotePeerID.lowercased()
+        self.sessionNonce = sessionNonce
+        self.turnConfig = turnConfig
+        self.enableSTUN = enableSTUN
+        self.isRelayed = turnConfig?.relayOnly == true
+        self.onTrickleCandidate = onTrickleCandidate
+
+        let (ddpStream, ddpCont) = AsyncStream.makeStream(of: Data.self)
+        self.incomingDDP = ddpStream
+        self.ddpContinuation = ddpCont
+        let (ctrlStream, ctrlCont) = AsyncStream.makeStream(of: Data.self)
+        self.incomingControl = ctrlStream
+        self.ctrlContinuation = ctrlCont
+    }
+
+    // MARK: - PeerConnection Setup & Vanilla ICE SDP Offer / Answer
+
+    /// Ensures the underlying `libdatachannel` `PeerConnection` is created and wired.
+    private func ensurePeerConnection() async throws -> Int32 {
+        if pc >= 0 { return pc }
+        guard !isClosed else { throw PeerTransportError.closed }
+
+        var iceURLs: [String] = []
+        if enableSTUN && turnConfig?.relayOnly != true {
+            iceURLs.append(contentsOf: Self.defaultSTUNURLs)
+        }
+        if let turn = turnConfig, turn.isConfigured {
+            let host = turn.host.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !turn.username.isEmpty {
+                iceURLs.append("turn:\(turn.username):\(turn.password)@\(host):\(turn.port)")
+            } else {
+                iceURLs.append("turn:\(host):\(turn.port)")
+            }
+        }
+        let relayOnly = (turnConfig?.relayOnly == true)
+        let box = WebRTCCallbackBox(owner: self)
+        self.callbackBox = box
+
+        let urlsCopy = iceURLs
+        let createdPC: Int32 = try await runOnRTCQueue {
+            let cStrings: [UnsafeMutablePointer<CChar>?] = urlsCopy.map { strdup($0) }
+            defer {
+                for ptr in cStrings where ptr != nil { free(ptr) }
+            }
+            var constPtrs: [UnsafePointer<CChar>?] = cStrings.map { UnsafePointer($0) }
+
+            return constPtrs.withUnsafeMutableBufferPointer { buf -> Int32 in
+                var cfg = rtcConfiguration()
+                if !buf.isEmpty {
+                    cfg.iceServers = buf.baseAddress
+                    cfg.iceServersCount = Int32(buf.count)
+                }
+                cfg.certificateType = RTC_CERTIFICATE_ECDSA
+                cfg.iceTransportPolicy = relayOnly ? RTC_TRANSPORT_POLICY_RELAY : RTC_TRANSPORT_POLICY_ALL
+                cfg.enableIceTcp = false
+                cfg.enableIceUdpMux = false
+                cfg.disableAutoNegotiation = true
+                cfg.maxMessageSize = 262_144
+
+                let handle = rtcCreatePeerConnection(&cfg)
+                guard handle >= 0 else { return handle }
+
+                // Register BEFORE installing callbacks so no early event is missed.
+                WebRTCCallbackRegistry.register(handle: handle, box: box)
+                rtcSetStateChangeCallback(handle, rtcOnStateChange)
+                rtcSetIceStateChangeCallback(handle, rtcOnIceStateChange)
+                rtcSetGatheringStateChangeCallback(handle, rtcOnGatheringStateChange)
+                rtcSetLocalDescriptionCallback(handle, rtcOnLocalDescription)
+                rtcSetLocalCandidateCallback(handle, rtcOnLocalCandidate)
+                rtcSetDataChannelCallback(handle, rtcOnDataChannel)
+                return handle
+            }
+        }
+
+        guard createdPC >= 0 else {
+            box.detach()
+            self.callbackBox = nil
+            throw PeerTransportError.stunFailed("rtcCreatePeerConnection failed (\(createdPC))")
+        }
+        self.pc = createdPC
+        return createdPC
+    }
+
+    /// Creates the `"ddp"` (unordered) and `"ctrl"` (ordered) WebRTC DataChannels,
+    /// generates a local SDP offer, waits for ICE candidate gathering to finish (or
+    /// `gatherTimeoutMs`), and returns the complete SDP offer string ready to send over Nostr.
+    public func createOfferSDP(gatherTimeoutMs: Int = 2500) async throws -> String {
+        let handle = try await ensurePeerConnection()
+        guard let box = callbackBox else { throw PeerTransportError.closed }
+
+        gatheringComplete = false
+        lastLocalDescriptionSDP = nil
+
+        let (ddpHandle, ctrlHandle): (Int32, Int32) = try await runOnRTCQueue {
+            var ddpInit = rtcDataChannelInit()
+            ddpInit.reliability.unordered = true
+            ddpInit.reliability.unreliable = true
+            ddpInit.reliability.maxRetransmits = 0
+            let ddp = Self.ddpChannelLabel.withCString { cLabel in
+                rtcCreateDataChannelEx(handle, cLabel, &ddpInit)
+            }
+            guard ddp >= 0 else {
+                throw PeerTransportError.stunFailed("rtcCreateDataChannelEx(ddp) failed (\(ddp))")
+            }
+            WebRTCCallbackRegistry.register(handle: ddp, box: box)
+            rtcSetOpenCallback(ddp, rtcOnDCOpen)
+            rtcSetClosedCallback(ddp, rtcOnDCClosed)
+            rtcSetErrorCallback(ddp, rtcOnDCError)
+            rtcSetMessageCallback(ddp, rtcOnDCMessage)
+
+            var ctrlInit = rtcDataChannelInit()
+            ctrlInit.reliability.unordered = false
+            ctrlInit.reliability.unreliable = false
+            let ctrl = Self.ctrlChannelLabel.withCString { cLabel in
+                rtcCreateDataChannelEx(handle, cLabel, &ctrlInit)
+            }
+            guard ctrl >= 0 else {
+                WebRTCCallbackRegistry.unregister(handle: ddp)
+                _ = rtcDeleteDataChannel(ddp)
+                throw PeerTransportError.stunFailed("rtcCreateDataChannelEx(ctrl) failed (\(ctrl))")
+            }
+            WebRTCCallbackRegistry.register(handle: ctrl, box: box)
+            rtcSetOpenCallback(ctrl, rtcOnDCOpen)
+            rtcSetClosedCallback(ctrl, rtcOnDCClosed)
+            rtcSetErrorCallback(ctrl, rtcOnDCError)
+            rtcSetMessageCallback(ctrl, rtcOnDCMessage)
+
+            let res = "offer".withCString { rtcSetLocalDescription(handle, $0) }
+            guard res == RTC_ERR_SUCCESS else {
+                throw PeerTransportError.stunFailed("rtcSetLocalDescription(offer) failed (\(res))")
+            }
+            return (ddp, ctrl)
+        }
+
+        self.ddpDC = ddpHandle
+        self.ctrlDC = ctrlHandle
+
+        await waitForGatheringComplete(timeoutMs: gatherTimeoutMs)
+        return try await fetchCurrentLocalDescription(handle: handle)
+    }
+
+    /// Applies a remote peer's SDP offer, generates a local SDP answer, waits for ICE
+    /// candidate gathering (or `gatherTimeoutMs`), and returns the complete SDP answer string.
+    public func acceptOfferAndCreateAnswerSDP(_ remoteOfferSDP: String, gatherTimeoutMs: Int = 2500) async throws -> String {
+        let handle = try await ensurePeerConnection()
+        gatheringComplete = false
+        lastLocalDescriptionSDP = nil
+
+        try await runOnRTCQueue {
+            let setRemote = remoteOfferSDP.withCString { cSdp in
+                "offer".withCString { cType in
+                    rtcSetRemoteDescription(handle, cSdp, cType)
+                }
+            }
+            guard setRemote == RTC_ERR_SUCCESS else {
+                throw PeerTransportError.invalidPacket
+            }
+            let setLocal = "answer".withCString { rtcSetLocalDescription(handle, $0) }
+            guard setLocal == RTC_ERR_SUCCESS else {
+                throw PeerTransportError.stunFailed("rtcSetLocalDescription(answer) failed (\(setLocal))")
+            }
+        }
+
+        await waitForGatheringComplete(timeoutMs: gatherTimeoutMs)
+        return try await fetchCurrentLocalDescription(handle: handle)
+    }
+
+    /// Applies a remote peer's SDP answer to complete an outbound offer.
+    public func applyAnswerSDP(_ remoteAnswerSDP: String) async throws {
+        guard pc >= 0, !isClosed else { throw PeerTransportError.closed }
+        let handle = pc
+        try await runOnRTCQueue {
+            let res = remoteAnswerSDP.withCString { cSdp in
+                "answer".withCString { cType in
+                    rtcSetRemoteDescription(handle, cSdp, cType)
+                }
+            }
+            guard res == RTC_ERR_SUCCESS else {
+                throw PeerTransportError.invalidPacket
+            }
+        }
+    }
+
+    /// Adds a trickle ICE candidate received from the remote peer.
+    public func addRemoteCandidate(candidate: String, mid: String) async {
+        guard pc >= 0, !isClosed else { return }
+        let handle = pc
+        await runOnRTCQueueNonThrowing {
+            _ = candidate.withCString { cCand in
+                mid.withCString { cMid in
+                    rtcAddRemoteCandidate(handle, cCand, cMid)
+                }
+            }
+        }
+    }
+
+    // MARK: - PeerChannelLink Conformance
+
+    public func connectionState() async -> PeerConnectionState {
+        state
+    }
+
+    public func sendDDP(_ payload: Data) async throws {
+        guard !isClosed else { throw PeerTransportError.closed }
+        guard ddpOpen, ddpDC >= 0 else {
+            // Buffer a small burst of initial frames while DTLS/SCTP is finishing.
+            if pendingOutgoingDDP.count < 32 {
+                pendingOutgoingDDP.append(payload)
+                return
+            }
+            throw PeerTransportError.handshakeTimeout
+        }
+        try await sendBinary(payload, on: ddpDC)
+    }
+
+    public func sendControl(_ payload: Data) async throws {
+        guard !isClosed else { throw PeerTransportError.closed }
+        guard ctrlOpen, ctrlDC >= 0 else {
+            if pendingOutgoingCtrl.count < 64 {
+                pendingOutgoingCtrl.append(payload)
+                return
+            }
+            throw PeerTransportError.handshakeTimeout
+        }
+        try await sendBinary(payload, on: ctrlDC)
+    }
+
+    public func restartICE() async {
+        guard !isClosed, pc >= 0 else { return }
+        state = .connecting
+    }
+
+    public func close() async {
+        guard !isClosed else { return }
+        isClosed = true
+        state = .offline
+        ddpOpen = false
+        ctrlOpen = false
+        pendingOutgoingDDP.removeAll()
+        pendingOutgoingCtrl.removeAll()
+
+        let waiters = gatherWaiters
+        gatherWaiters.removeAll()
+        for w in waiters { w.resume() }
+
+        let descWaiters = localDescWaiters
+        localDescWaiters.removeAll()
+        for w in descWaiters { w.resume(returning: nil) }
+
+        let pcHandle = pc
+        let ddpHandle = ddpDC
+        let ctrlHandle = ctrlDC
+        let extras = extraDCs
+        let box = callbackBox
+        pc = -1
+        ddpDC = -1
+        ctrlDC = -1
+        extraDCs.removeAll()
+        callbackBox = nil
+
+        box?.detach()
+        if ddpHandle >= 0 { WebRTCCallbackRegistry.unregister(handle: ddpHandle) }
+        if ctrlHandle >= 0 { WebRTCCallbackRegistry.unregister(handle: ctrlHandle) }
+        for h in extras { WebRTCCallbackRegistry.unregister(handle: h) }
+        if pcHandle >= 0 { WebRTCCallbackRegistry.unregister(handle: pcHandle) }
+
+        await runOnRTCQueueNonThrowing {
+            if ddpHandle >= 0 { _ = rtcDeleteDataChannel(ddpHandle) }
+            if ctrlHandle >= 0 { _ = rtcDeleteDataChannel(ctrlHandle) }
+            for h in extras { _ = rtcDeleteDataChannel(h) }
+            if pcHandle >= 0 { _ = rtcDeletePeerConnection(pcHandle) }
+        }
+
+        ddpContinuation.finish()
+        ctrlContinuation.finish()
+    }
+
+    // MARK: - Internal C Callback Handlers
+
+    fileprivate func handlePCStateChange(_ newState: rtcState) {
+        guard !isClosed else { return }
+        pcState = newState
+        switch newState {
+        case RTC_CONNECTED:
+            refreshSelectedPairRelayStatus()
+            updateEffectiveConnectionState()
+        case RTC_CONNECTING, RTC_NEW:
+            if !state.isConnected { state = .connecting }
+        case RTC_FAILED:
+            if turnConfig?.isConfigured != true {
+                state = .natBlockedTurnNeeded
+            } else {
+                state = .offline
+            }
+        case RTC_DISCONNECTED, RTC_CLOSED:
+            state = .offline
+        default:
+            break
+        }
+    }
+
+    fileprivate func handleICEStateChange(_ iceState: rtcIceState) {
+        guard !isClosed else { return }
+        if iceState == RTC_ICE_CONNECTED || iceState == RTC_ICE_COMPLETED {
+            refreshSelectedPairRelayStatus()
+            updateEffectiveConnectionState()
+        } else if iceState == RTC_ICE_FAILED {
+            if turnConfig?.isConfigured != true {
+                state = .natBlockedTurnNeeded
+            }
+        }
+    }
+
+    fileprivate func handleGatheringStateChange(_ gatheringState: rtcGatheringState) {
+        guard !isClosed else { return }
+        if gatheringState == RTC_GATHERING_COMPLETE {
+            gatheringComplete = true
+            let waiters = gatherWaiters
+            gatherWaiters.removeAll()
+            for w in waiters { w.resume() }
+        }
+    }
+
+    fileprivate func handleLocalDescription(sdp: String, type: String) {
+        guard !isClosed else { return }
+        _ = type
+        lastLocalDescriptionSDP = sdp
+        let waiters = localDescWaiters
+        localDescWaiters.removeAll()
+        for w in waiters { w.resume(returning: sdp) }
+    }
+
+    fileprivate func handleLocalCandidate(candidate: String, mid: String) {
+        guard !isClosed else { return }
+        onTrickleCandidate?(candidate, mid)
+    }
+
+    fileprivate func handleIncomingDataChannel(dc: Int32, label: String) async {
+        guard !isClosed, let box = callbackBox else {
+            await runOnRTCQueueNonThrowing { _ = rtcDeleteDataChannel(dc) }
+            return
+        }
+        let lower = label.lowercased()
+        let isDDP = (lower == Self.ddpChannelLabel || lower == "aftertalk-l2")
+        let isCtrl = (lower == Self.ctrlChannelLabel)
+
+        if isDDP && ddpDC < 0 {
+            ddpDC = dc
+        } else if isCtrl && ctrlDC < 0 {
+            ctrlDC = dc
+        } else {
+            extraDCs.append(dc)
+        }
+
+        let alreadyOpen: Bool = await runOnRTCQueueNonThrowing {
+            WebRTCCallbackRegistry.register(handle: dc, box: box)
+            rtcSetOpenCallback(dc, rtcOnDCOpen)
+            rtcSetClosedCallback(dc, rtcOnDCClosed)
+            rtcSetErrorCallback(dc, rtcOnDCError)
+            rtcSetMessageCallback(dc, rtcOnDCMessage)
+            return rtcIsOpen(dc)
+        }
+        if alreadyOpen {
+            await handleDataChannelOpen(dc: dc)
+        }
+    }
+
+    fileprivate func handleDataChannelOpen(dc: Int32) async {
+        guard !isClosed else { return }
+        if dc == ddpDC {
+            ddpOpen = true
+            let queued = pendingOutgoingDDP
+            pendingOutgoingDDP.removeAll()
+            for pkt in queued {
+                try? await sendBinary(pkt, on: dc)
+            }
+        } else if dc == ctrlDC {
+            ctrlOpen = true
+            let queued = pendingOutgoingCtrl
+            pendingOutgoingCtrl.removeAll()
+            for msg in queued {
+                try? await sendBinary(msg, on: dc)
+            }
+        }
+        refreshSelectedPairRelayStatus()
+        updateEffectiveConnectionState()
+    }
+
+    fileprivate func handleDataChannelClosed(dc: Int32) {
+        guard !isClosed else { return }
+        if dc == ddpDC { ddpOpen = false }
+        if dc == ctrlDC { ctrlOpen = false }
+        if !ddpOpen && !ctrlOpen {
+            state = .offline
+        }
+    }
+
+    fileprivate func handleDataChannelError(dc: Int32, message: String) {
+        webrtcLogger.warning("WebRTC DataChannel \(dc) error for peer \(peerID.prefix(12)): \(message)")
+    }
+
+    fileprivate func handleDataChannelMessage(dc: Int32, data: Data) {
+        guard !isClosed else { return }
+        if dc == ddpDC {
+            ddpContinuation.yield(data)
+        } else if dc == ctrlDC {
+            ctrlContinuation.yield(data)
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func sendBinary(_ payload: Data, on dc: Int32) async throws {
+        let count = payload.count
+        let err: Int32 = try await runOnRTCQueue {
+            if count == 0 {
+                var zero: CChar = 0
+                return rtcSendMessage(dc, &zero, 0)
+            }
+            return payload.withUnsafeBytes { raw in
+                guard let base = raw.bindMemory(to: CChar.self).baseAddress else {
+                    return Int32(RTC_ERR_INVALID)
+                }
+                return rtcSendMessage(dc, base, Int32(count))
+            }
+        }
+        guard err == RTC_ERR_SUCCESS else {
+            throw PeerTransportError.closed
+        }
+    }
+
+    private func updateEffectiveConnectionState() {
+        guard !isClosed else { return }
+        // Consider connected once the primary DDP channel is open (and ctrl if offered).
+        if ddpOpen {
+            let relayed = isRelayed || detectedRelayedPath
+            state = relayed ? .connectedRelayed(latencyMs: nil) : .connectedDirect(latencyMs: nil)
+        }
+    }
+
+    private func refreshSelectedPairRelayStatus() {
+        let handle = pc
+        guard handle >= 0 else { return }
+        Task {
+            let relayed: Bool = await runOnRTCQueueNonThrowing {
+                var localBuf = [CChar](repeating: 0, count: 512)
+                var remoteBuf = [CChar](repeating: 0, count: 512)
+                let rc = rtcGetSelectedCandidatePair(
+                    handle,
+                    &localBuf, Int32(localBuf.count),
+                    &remoteBuf, Int32(remoteBuf.count)
+                )
+                guard rc >= 0 else { return false }
+                let localStr = decodeCStringBuffer(localBuf)
+                let remoteStr = decodeCStringBuffer(remoteBuf)
+                return localStr.contains("typ relay") || remoteStr.contains("typ relay")
+            }
+            self.applySelectedPairRelayStatus(relayed)
+        }
+    }
+
+    private func applySelectedPairRelayStatus(_ relayed: Bool) {
+        self.detectedRelayedPath = relayed
+        if ddpOpen {
+            state = (isRelayed || relayed) ? .connectedRelayed(latencyMs: nil) : .connectedDirect(latencyMs: nil)
+        }
+    }
+
+    private func waitForGatheringComplete(timeoutMs: Int) async {
+        if gatheringComplete || isClosed { return }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                await self.waitForGatheringSignal()
+            }
+            group.addTask {
+                try? await Task.sleep(for: .milliseconds(max(100, timeoutMs)))
+            }
+            await group.next()
+            group.cancelAll()
+        }
+    }
+
+    private func waitForGatheringSignal() async {
+        if gatheringComplete || isClosed { return }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            if gatheringComplete || isClosed {
+                cont.resume()
+            } else {
+                gatherWaiters.append(cont)
+            }
+        }
+    }
+
+    private func fetchCurrentLocalDescription(handle: Int32) async throws -> String {
+        let sdp: String? = await runOnRTCQueueNonThrowing {
+            let needed = rtcGetLocalDescription(handle, nil, 0)
+            guard needed > 0 else { return nil }
+            var buf = [CChar](repeating: 0, count: Int(needed) + 1)
+            let written = rtcGetLocalDescription(handle, &buf, Int32(buf.count))
+            guard written > 0 else { return nil }
+            return decodeCStringBuffer(buf)
+        }
+        if let sdp, !sdp.isEmpty {
+            return sdp
+        }
+        if let cached = lastLocalDescriptionSDP, !cached.isEmpty {
+            return cached
+        }
+        throw PeerTransportError.stunFailed("Local WebRTC SDP description unavailable")
+    }
+}
+
+#endif

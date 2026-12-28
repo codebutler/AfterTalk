@@ -168,8 +168,8 @@ async function waitFrames(cdp, count = 8) {
 async function main() {
   const chromePath = findChrome();
   const { server, port } = await startIsolatedServer(distDir);
-  const url = `http://127.0.0.1:${port}/?wisp=off`;
-  console.log(`==> Serving ${distDir} at ${url} (COOP/COEP enabled, ?wisp=off for deterministic offline CI)`);
+  const url = `http://127.0.0.1:${port}/?wisp=off&nonostr=1`;
+  console.log(`==> Serving ${distDir} at ${url} (COOP/COEP enabled, ?wisp=off&nonostr=1 for deterministic offline CI)`);
   console.log(`==> Launching headless Chromium: ${chromePath}`);
 
   const chrome = spawn(chromePath, [

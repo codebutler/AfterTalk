@@ -2,7 +2,7 @@
 // AppleTalkP2PTests
 //
 // Full live end-to-end integration test over REAL public Nostr relays (wss://),
-// REAL STUN discovery, REAL encrypted UDP hole-punching, REAL NBP discovery,
+// REAL STUN discovery, REAL WebRTC DataChannel (libdatachannel), REAL NBP discovery,
 // REAL AFPServerCore + REAL AFPClient file download & upload, and live revocation.
 //
 // Gated behind `AFTERTALK_LIVE_P2P_TEST=1` so offline CI remains deterministic.
@@ -18,7 +18,7 @@ import AFPServer
 @Suite("Live Real-Network P2P Integration")
 struct LiveP2PIntegrationTests {
 
-    @Test("Real Nostr relays + STUN + Encrypted UDP + NBP + AFP download/upload + ACLs + Revocation")
+    @Test("Real Nostr relays + STUN + WebRTC DataChannel + NBP + AFP download/upload + ACLs + Revocation")
     func fullLiveNostrAndAFPEndToEnd() async throws {
         guard ProcessInfo.processInfo.environment["AFTERTALK_LIVE_P2P_TEST"] == "1" else {
             return // Skipped unless explicitly opted in with AFTERTALK_LIVE_P2P_TEST=1
@@ -95,7 +95,7 @@ struct LiveP2PIntegrationTests {
         print("[LIVE] Sealed Trust Inbox over real Nostr relays: bobGotReq=\(bobGotReq)")
         #expect(bobGotReq, "Bob did not receive Alice's sealed Trust Request over real Nostr relays")
 
-        // 4. Bob approves Alice -> real pairwise ECDH offer/answer over real Nostr relays -> real EncryptedUDPPeerTransport!
+        // 4. Bob approves Alice -> real pairwise ECDH SDP offer/answer over real Nostr relays -> real WebRTCDataChannelTransport!
         _ = try await bobMgr.approveRequest(
             peerID: aliceID.peerID,
             permissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: false),
@@ -110,9 +110,9 @@ struct LiveP2PIntegrationTests {
             if aState.isConnected && bState.isConnected { break }
             try await Task.sleep(for: .milliseconds(250))
         }
-        print("[LIVE] Encrypted UDP tunnel state: Alice=\(aState.displayLabel), Bob=\(bState.displayLabel)")
-        #expect(aState.isConnected, "Alice did not reach connected state over real UDP tunnel")
-        #expect(bState.isConnected, "Bob did not reach connected state over real UDP tunnel")
+        print("[LIVE] WebRTC DataChannel tunnel state: Alice=\(aState.displayLabel), Bob=\(bState.displayLabel)")
+        #expect(aState.isConnected, "Alice did not reach connected state over real WebRTC DataChannel")
+        #expect(bState.isConnected, "Bob did not reach connected state over real WebRTC DataChannel")
 
         // 5. Start a REAL AFPServerCore on Bob backed by `bobMgr.datagramService` with DropBox (R/W) & Secret (Hidden)
         let tmpRoot = FileManager.default.temporaryDirectory.appendingPathComponent("live-p2p-afp-\(runTag)")

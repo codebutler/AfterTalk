@@ -1,0 +1,4 @@
+module CLibDataChannel {
+    header "CLibDataChannel.h"
+    export *
+}

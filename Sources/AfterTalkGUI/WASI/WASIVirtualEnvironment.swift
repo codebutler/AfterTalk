@@ -1425,6 +1425,12 @@ final class WASIVirtualEnvironment {
         let p2pTrustedPeersJSON = (p2p?.snapshot.trustedPeers ?? []).map { peer in
             "{\"peerID\":\(escape(peer.peerID)),\"displayName\":\(escape(peer.displayName)),\"fingerprint\":\(escape(peer.fingerprint))}"
         }.joined(separator: ",")
+        let p2pDirectoryPeersJSON = (p2p?.snapshot.directoryPeers ?? []).map { card in
+            "{\"peerID\":\(escape(card.peerID)),\"displayName\":\(escape(card.displayName)),\"zoneName\":\(escape(card.zoneName)),\"accessMode\":\(escape(card.accessMode)),\"fingerprint\":\(escape(card.fingerprint))}"
+        }.joined(separator: ",")
+        let p2pIncomingRequestsJSON = (p2p?.snapshot.incomingRequests ?? []).map { req in
+            "{\"peerID\":\(escape(req.peerID)),\"displayName\":\(escape(req.displayName)),\"note\":\(escape(req.note)),\"fingerprint\":\(escape(req.fingerprint))}"
+        }.joined(separator: ",")
         let savedServerNames = (appState?.savedServerStore.servers ?? []).map { escape($0.name) }.joined(separator: ",")
         return "{"
             + "\"mac\":\(escape(macStr)),"
@@ -1454,6 +1460,10 @@ final class WASIVirtualEnvironment {
             + "\"p2pVisibility\":\(escape(p2p?.visibility.rawValue ?? "")),"
             + "\"p2pTrustedPeerCount\":\((p2p?.snapshot.trustedPeers.count ?? 0)),"
             + "\"p2pTrustedPeers\":[\(p2pTrustedPeersJSON)],"
+            + "\"p2pDirectoryPeerCount\":\((p2p?.snapshot.directoryPeers.count ?? 0)),"
+            + "\"p2pDirectoryPeers\":[\(p2pDirectoryPeersJSON)],"
+            + "\"p2pIncomingRequestCount\":\((p2p?.snapshot.incomingRequests.count ?? 0)),"
+            + "\"p2pIncomingRequests\":[\(p2pIncomingRequestsJSON)],"
             + "\"p2pPeerCount\":\((p2p?.snapshot.connectionStates.count ?? 0)),"
             + "\"p2pRelayCount\":\((p2p?.snapshot.connectedRelayCount ?? 0)),"
             + "\"savedServersCount\":\((appState?.savedServerStore.servers.count ?? 0)),"

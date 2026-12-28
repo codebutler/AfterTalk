@@ -252,11 +252,15 @@ public struct PairwiseSignalMessage: Codable, Equatable, Sendable {
     public let kind: Kind
     public let fromPeerID: String
     public let sessionNonce: String
-    /// Ephemeral X25519 public key for forward-secret data-plane encryption.
+    /// Optional legacy ephemeral X25519 key (unused by standard WebRTC DTLS-SCTP).
     public let ephemeralPublicKeyHex: String?
-    /// Optional WebRTC SDP string (for browser / libdatachannel interop).
+    /// Standard WebRTC SDP string (RFC 8866 / RFC 8841 DataChannel offer or answer).
     public let sdp: String?
-    /// UDP/STUN/TURN endpoint candidates for native hole-punching.
+    /// Optional trickle ICE candidate line (`a=candidate:...`).
+    public let candidate: String?
+    /// Optional SDP media ID (`mid`) for trickle ICE candidates.
+    public let mid: String?
+    /// Optional legacy endpoint candidates list (defaults to empty for WebRTC SDP signaling).
     public let candidates: [EndpointCandidate]
     public let timestamp: Int64
 
@@ -266,6 +270,8 @@ public struct PairwiseSignalMessage: Codable, Equatable, Sendable {
         sessionNonce: String,
         ephemeralPublicKeyHex: String? = nil,
         sdp: String? = nil,
+        candidate: String? = nil,
+        mid: String? = nil,
         candidates: [EndpointCandidate] = [],
         now: Date = Date()
     ) {
@@ -274,8 +280,23 @@ public struct PairwiseSignalMessage: Codable, Equatable, Sendable {
         self.sessionNonce = sessionNonce
         self.ephemeralPublicKeyHex = ephemeralPublicKeyHex
         self.sdp = sdp
+        self.candidate = candidate
+        self.mid = mid
         self.candidates = candidates
         self.timestamp = Int64(now.timeIntervalSince1970)
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.kind = try c.decode(Kind.self, forKey: .kind)
+        self.fromPeerID = try c.decode(String.self, forKey: .fromPeerID).lowercased()
+        self.sessionNonce = try c.decode(String.self, forKey: .sessionNonce)
+        self.ephemeralPublicKeyHex = try c.decodeIfPresent(String.self, forKey: .ephemeralPublicKeyHex)
+        self.sdp = try c.decodeIfPresent(String.self, forKey: .sdp)
+        self.candidate = try c.decodeIfPresent(String.self, forKey: .candidate)
+        self.mid = try c.decodeIfPresent(String.self, forKey: .mid)
+        self.candidates = try c.decodeIfPresent([EndpointCandidate].self, forKey: .candidates) ?? []
+        self.timestamp = try c.decodeIfPresent(Int64.self, forKey: .timestamp) ?? Int64(Date().timeIntervalSince1970)
     }
 
     public func encrypt(with key: SymmetricKey) throws -> String {
