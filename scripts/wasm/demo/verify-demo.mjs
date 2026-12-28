@@ -9,232 +9,38 @@
 // Usage:
 //   node scripts/wasm/demo/verify-demo.mjs [dist-dir] [shots-dir]
 
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
 import path from 'node:path';
+import {
+  attachErrorTrackers,
+  CDPClient,
+  launchHeadlessChrome,
+  setColorScheme as setEmulatedColorScheme,
+  sleep,
+  startIsolatedServer,
+  waitFrames,
+} from './verify-harness.mjs';
 
 const distDir = path.resolve(process.argv[2] || '.build-wasm-demo/dist');
 const shotsDir = path.resolve(process.argv[3] || '/tmp/aftertalk-wasm-demo-shots');
 fs.mkdirSync(shotsDir, { recursive: true });
 
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'application/javascript; charset=utf-8',
-  '.mjs': 'application/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.wasm': 'application/wasm',
-  '.png': 'image/png',
-  '.ttf': 'font/ttf',
-  '.rom': 'application/octet-stream',
-  '.dsk': 'application/octet-stream',
-  '.hda': 'application/octet-stream',
-  '.bin': 'application/octet-stream',
-  '.img': 'application/octet-stream',
-};
-
-function findChrome() {
-  const candidates = [
-    process.env.CHROME_PATH,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    '/usr/bin/google-chrome',
-  ].filter(Boolean);
-  for (const p of candidates) {
-    if (fs.existsSync(p)) return p;
-  }
-  if (fs.existsSync('/ms-playwright')) {
-    for (const entry of fs.readdirSync('/ms-playwright')) {
-      if (entry.startsWith('chromium-')) {
-        const p = path.join('/ms-playwright', entry, 'chrome-linux', 'chrome');
-        if (fs.existsSync(p)) return p;
-      }
-    }
-  }
-  throw new Error('Could not find Chromium/Chrome binary; set CHROME_PATH');
-}
-
-function startIsolatedServer(rootDir) {
-  return new Promise((resolve, reject) => {
-    const server = http.createServer((req, res) => {
-      const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
-      const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
-      const full = path.resolve(rootDir, rel);
-      if (!full.startsWith(rootDir) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
-        res.writeHead(404);
-        res.end('Not found');
-        return;
-      }
-      const stat = fs.statSync(full);
-      const ext = path.extname(full).toLowerCase();
-      res.writeHead(200, {
-        'Content-Type': MIME[ext] || 'application/octet-stream',
-        'Content-Length': String(stat.size),
-        'Cache-Control': 'no-store',
-        'Cross-Origin-Opener-Policy': 'same-origin',
-        'Cross-Origin-Embedder-Policy': 'require-corp',
-        'Cross-Origin-Resource-Policy': 'cross-origin',
-      });
-      fs.createReadStream(full).pipe(res);
-    });
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      resolve({ server, port: server.address().port });
-    });
-  });
-}
-
-class CDPClient {
-  constructor(wsUrl) {
-    this.ws = new WebSocket(wsUrl);
-    this.nextId = 1;
-    this.pending = new Map();
-    this.handlers = new Map();
-    this.ready = new Promise((resolve, reject) => {
-      this.ws.addEventListener('open', resolve);
-      this.ws.addEventListener('error', reject);
-    });
-    this.ws.addEventListener('message', (ev) => {
-      const msg = JSON.parse(typeof ev.data === 'string' ? ev.data : ev.data.toString());
-      if (msg.id && this.pending.has(msg.id)) {
-        const { resolve, reject } = this.pending.get(msg.id);
-        this.pending.delete(msg.id);
-        if (msg.error) reject(new Error(`CDP ${msg.error.code}: ${msg.error.message}`));
-        else resolve(msg.result);
-      } else if (msg.method) {
-        const list = this.handlers.get(msg.method);
-        if (list) for (const fn of list) fn(msg.params);
-      }
-    });
-  }
-  on(method, fn) {
-    if (!this.handlers.has(method)) this.handlers.set(method, []);
-    this.handlers.get(method).push(fn);
-  }
-  send(method, params = {}) {
-    const id = this.nextId++;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-  async eval(expression) {
-    const res = await this.send('Runtime.evaluate', {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-    });
-    if (res.exceptionDetails) {
-      throw new Error(`JS exception: ${res.exceptionDetails.text} ${res.exceptionDetails.exception?.description || ''}`);
-    }
-    return res.result?.value;
-  }
-  async screenshot(filePath) {
-    const { data } = await this.send('Page.captureScreenshot', { format: 'png' });
-    fs.writeFileSync(filePath, Buffer.from(data, 'base64'));
-  }
-  async doubleClick(x, y) {
-    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, buttons: 0 });
-    await sleep(40);
-    for (let c = 1; c <= 2; c++) {
-      await this.send('Input.dispatchMouseEvent', {
-        type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: c,
-      });
-      await sleep(35);
-      await this.send('Input.dispatchMouseEvent', {
-        type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: c,
-      });
-      await sleep(50);
-    }
-  }
-  close() {
-    try { this.ws.close(); } catch {}
-  }
-}
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function waitFrames(cdp, count = 8) {
-  await cdp.eval(`new Promise(r => {
-    let n = ${count};
-    function tick() { if (--n <= 0) r(); else requestAnimationFrame(tick); }
-    requestAnimationFrame(tick);
-  })`);
-}
-
 async function main() {
-  const chromePath = findChrome();
   const { server, port } = await startIsolatedServer(distDir);
   const url = `http://127.0.0.1:${port}/?wisp=off&nonostr=1`;
   console.log(`==> Serving ${distDir} at ${url} (COOP/COEP enabled, ?wisp=off&nonostr=1 for deterministic offline CI)`);
+
+  const browser = await launchHeadlessChrome({ width: 1440, height: 900 });
+  const { chrome, chromePath, cdpPort: debugPort } = browser;
   console.log(`==> Launching headless Chromium: ${chromePath}`);
 
-  const chrome = spawn(chromePath, [
-    '--headless=new',
-    '--no-sandbox',
-    '--disable-setuid-sandbox',
-    '--disable-dev-shm-usage',
-    '--disable-gpu-sandbox',
-    '--use-gl=angle',
-    '--use-angle=swiftshader',
-    '--enable-webgl',
-    '--ignore-gpu-blocklist',
-    '--window-size=1440,900',
-    '--remote-debugging-port=0',
-    'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
-
-  let wsBrowserUrl = null;
-  let chromeStderr = '';
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`Timed out waiting for Chrome:\n${chromeStderr}`)), 20000);
-    chrome.stderr.on('data', (chunk) => {
-      const text = chunk.toString();
-      chromeStderr += text;
-      const m = text.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-      if (m && !wsBrowserUrl) {
-        wsBrowserUrl = m[1];
-        clearTimeout(timer);
-        resolve();
-      }
-    });
-    chrome.on('exit', (code) => {
-      if (!wsBrowserUrl) {
-        clearTimeout(timer);
-        reject(new Error(`Chrome exited early (${code}):\n${chromeStderr}`));
-      }
-    });
-  });
-
-  const debugPort = new URL(wsBrowserUrl).port;
-  const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json();
-  const pageTarget = targets.find((t) => t.type === 'page');
-  if (!pageTarget) throw new Error('No page target found in Chrome');
-
-  const cdp = new CDPClient(pageTarget.webSocketDebuggerUrl);
-  await cdp.ready;
+  const cdp = await browser.connectInitialPage();
 
   const consoleErrors = [];
   const consoleLogs = [];
   const pageExceptions = [];
   const failedRequests = [];
-
-  cdp.on('Runtime.consoleAPICalled', (p) => {
-    const text = (p.args || []).map((a) => a.value ?? a.description ?? a.type).join(' ');
-    consoleLogs.push(`[${p.type}] ${text}`);
-    if (p.type === 'error') consoleErrors.push(text);
-  });
-  cdp.on('Runtime.exceptionThrown', (p) => {
-    const text = p.exceptionDetails?.exception?.description || p.exceptionDetails?.text || JSON.stringify(p);
-    pageExceptions.push(text);
-  });
-  cdp.on('Network.loadingFailed', (p) => {
-    if (p.canceled) return;
-    failedRequests.push(`${p.errorText} (${p.type})`);
-  });
+  attachErrorTrackers(cdp, { consoleErrors, consoleLogs, pageExceptions, failedRequests });
 
   try {
     await cdp.send('Runtime.enable');
@@ -247,9 +53,7 @@ async function main() {
       mobile: false,
     });
     async function setColorScheme(scheme) {
-      await cdp.send('Emulation.setEmulatedMedia', {
-        features: [{ name: 'prefers-color-scheme', value: scheme }],
-      });
+      await setEmulatedColorScheme(cdp, scheme);
     }
     await setColorScheme('light');
 

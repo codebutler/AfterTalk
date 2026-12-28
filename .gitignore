@@ -24,7 +24,8 @@ finder-smb-attempt.log
 .build-wasm-demo/
 .build-release-macos/
 .cache-wasm-gui-bin/
-scripts/wasm/demo/machines/
+scripts/wasm/demo/machines/*
+!scripts/wasm/demo/machines/launcher.mjs
 scripts/wasm/**/*.rom
 scripts/wasm/**/*.dsk
 scripts/wasm/**/*.img

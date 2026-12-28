@@ -175,64 +175,81 @@ enum WASIWebSerialBridge {
         aftertalk_tashtalk_close()
     }
 
+    /// Structured `"webSerial"` status snapshot embedded in `aftertalk_demo_status_json`.
+    struct ARAPClientSnapshot: Encodable {
+        let id: String
+        let phase: String
+        let `protocol`: String
+        let user: String
+        let address: String
+        let rxBytes: UInt64
+        let txBytes: UInt64
+    }
+
+    struct StatusSnapshot: Encodable {
+        let supported: Bool
+        let arapPortOpen: Bool
+        let tashtalkPortOpen: Bool
+        let arapLabel: String
+        let tashtalkLabel: String
+        let arapRxBytes: UInt64
+        let arapTxBytes: UInt64
+        let tashtalkRxBytes: UInt64
+        let tashtalkTxBytes: UInt64
+        let rxBytes: UInt64
+        let txBytes: UInt64
+        let tashtalkFramesRx: UInt64
+        let tashtalkFramesTx: UInt64
+        let arapServerRunning: Bool
+        let arapTCPBoundAddress: WASIExplicitNull<String>
+        let arapTCPBoundPort: WASIExplicitNull<UInt16>
+        let arapStatusMessage: String
+        let arapErrorMessage: String
+        let arapClients: [ARAPClientSnapshot]
+    }
+
+    @MainActor static func statusSnapshot(appState: AppState?) -> StatusSnapshot {
+        let arap = appState?.arapService
+        let clients = (arap?.snapshot.clients ?? []).map { c in
+            ARAPClientSnapshot(
+                id: c.id,
+                phase: c.phase.rawValue,
+                protocol: c.protocolDisplay,
+                user: c.userDisplay,
+                address: c.addressDisplay,
+                rxBytes: c.rxBytes,
+                txBytes: c.txBytes
+            )
+        }
+        return StatusSnapshot(
+            supported: isSupported,
+            arapPortOpen: arapPortOpen,
+            tashtalkPortOpen: tashtalkPortOpen,
+            arapLabel: arapPortLabel,
+            tashtalkLabel: tashtalkPortLabel,
+            arapRxBytes: arapRxBytes,
+            arapTxBytes: arapTxBytes,
+            tashtalkRxBytes: tashtalkRxBytes,
+            tashtalkTxBytes: tashtalkTxBytes,
+            rxBytes: arapRxBytes &+ tashtalkRxBytes,
+            txBytes: arapTxBytes &+ tashtalkTxBytes,
+            tashtalkFramesRx: tashtalkFramesRx,
+            tashtalkFramesTx: tashtalkFramesTx,
+            arapServerRunning: arap?.isRunning ?? false,
+            arapTCPBoundAddress: WASIExplicitNull(arap?.snapshot.tcpBoundAddress),
+            arapTCPBoundPort: WASIExplicitNull(arap?.snapshot.tcpBoundPort),
+            arapStatusMessage: arap?.statusMessage ?? "",
+            arapErrorMessage: arap?.errorMessage ?? "",
+            arapClients: clients
+        )
+    }
+
     /// Formats the `"webSerial"` JSON sub-object embedded in `aftertalk_demo_status_json`.
     @MainActor static func statusJSON(appState: AppState?) -> String {
-        func escape(_ s: String) -> String {
-            var out = "\""
-            for ch in s {
-                switch ch {
-                case "\"": out += "\\\""
-                case "\\": out += "\\\\"
-                case "\n": out += "\\n"
-                case "\r": out += "\\r"
-                case "\t": out += "\\t"
-                default: out.append(ch)
-                }
-            }
-            out += "\""
-            return out
+        guard let data = try? JSONEncoder().encode(statusSnapshot(appState: appState)) else {
+            return "{}"
         }
-
-        let arap = appState?.arapService
-        let clientsJSON: [String] = (arap?.snapshot.clients ?? []).map { c in
-            "{"
-                + "\"id\":\(escape(c.id)),"
-                + "\"phase\":\(escape(c.phase.rawValue)),"
-                + "\"protocol\":\(escape(c.protocolDisplay)),"
-                + "\"user\":\(escape(c.userDisplay)),"
-                + "\"address\":\(escape(c.addressDisplay)),"
-                + "\"rxBytes\":\(c.rxBytes),"
-                + "\"txBytes\":\(c.txBytes)"
-                + "}"
-        }
-
-        let totalRx = arapRxBytes &+ tashtalkRxBytes
-        let totalTx = arapTxBytes &+ tashtalkTxBytes
-
-        let tcpBoundAddrJSON = arap?.snapshot.tcpBoundAddress.map(escape) ?? "null"
-        let tcpBoundPortJSON = arap?.snapshot.tcpBoundPort.map { String($0) } ?? "null"
-
-        return "{"
-            + "\"supported\":\(isSupported ? "true" : "false"),"
-            + "\"arapPortOpen\":\(arapPortOpen ? "true" : "false"),"
-            + "\"tashtalkPortOpen\":\(tashtalkPortOpen ? "true" : "false"),"
-            + "\"arapLabel\":\(escape(arapPortLabel)),"
-            + "\"tashtalkLabel\":\(escape(tashtalkPortLabel)),"
-            + "\"arapRxBytes\":\(arapRxBytes),"
-            + "\"arapTxBytes\":\(arapTxBytes),"
-            + "\"tashtalkRxBytes\":\(tashtalkRxBytes),"
-            + "\"tashtalkTxBytes\":\(tashtalkTxBytes),"
-            + "\"rxBytes\":\(totalRx),"
-            + "\"txBytes\":\(totalTx),"
-            + "\"tashtalkFramesRx\":\(tashtalkFramesRx),"
-            + "\"tashtalkFramesTx\":\(tashtalkFramesTx),"
-            + "\"arapServerRunning\":\((arap?.isRunning ?? false) ? "true" : "false"),"
-            + "\"arapTCPBoundAddress\":\(tcpBoundAddrJSON),"
-            + "\"arapTCPBoundPort\":\(tcpBoundPortJSON),"
-            + "\"arapStatusMessage\":\(escape(arap?.statusMessage ?? "")),"
-            + "\"arapErrorMessage\":\(escape(arap?.errorMessage ?? "")),"
-            + "\"arapClients\":[\(clientsJSON.joined(separator: ","))]"
-            + "}"
+        return String(decoding: data, as: UTF8.self)
     }
 }
 

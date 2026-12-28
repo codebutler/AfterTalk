@@ -288,6 +288,7 @@ export function showProfileNotice(
   const overlay = document.createElement('div');
   overlay.id = 'profile-lock-overlay';
   overlay.className = 'profile-lock-overlay';
+  overlay.dataset.domSurface = 'profile-lock';
   overlay.setAttribute('role', 'alertdialog');
   overlay.setAttribute('aria-modal', 'true');
   overlay.setAttribute('aria-labelledby', 'profile-lock-title');

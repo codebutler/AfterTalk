@@ -25,163 +25,24 @@
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { deriveNodeIdentity } from './p2p-crypto.mjs';
 import { startLocalNostrRelay } from './test-nostr-relay.mjs';
+import {
+  attachErrorTrackers,
+  closeTab,
+  launchHeadlessChrome,
+  openTab,
+  sleep,
+  startIsolatedServer,
+  waitFrames,
+} from './verify-harness.mjs';
 
 const distDir = path.resolve(process.argv[2] || '.build-wasm-demo/dist');
 const aftBin = path.resolve(process.argv[3] || '.build/debug/aft');
 const shotsDir = path.resolve(process.argv[4] || '/tmp/p2p-interop-shots');
 fs.mkdirSync(shotsDir, { recursive: true });
-
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'application/javascript; charset=utf-8',
-  '.mjs': 'application/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.wasm': 'application/wasm',
-  '.png': 'image/png',
-  '.ttf': 'font/ttf',
-  '.rom': 'application/octet-stream',
-  '.dsk': 'application/octet-stream',
-};
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-function findChrome() {
-  const candidates = [
-    process.env.CHROME_PATH,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    '/usr/bin/google-chrome',
-  ].filter(Boolean);
-  for (const p of candidates) {
-    if (fs.existsSync(p)) return p;
-  }
-  throw new Error('Could not find Chromium/Chrome binary; set CHROME_PATH');
-}
-
-function startStaticServer(rootDir) {
-  return new Promise((resolve, reject) => {
-    const server = http.createServer((req, res) => {
-      const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
-      const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
-      const full = path.resolve(rootDir, rel);
-      if (!full.startsWith(rootDir) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
-        res.writeHead(404);
-        res.end('Not found');
-        return;
-      }
-      const stat = fs.statSync(full);
-      const ext = path.extname(full).toLowerCase();
-      res.writeHead(200, {
-        'Content-Type': MIME[ext] || 'application/octet-stream',
-        'Content-Length': String(stat.size),
-        'Cache-Control': 'no-store',
-        'Cross-Origin-Opener-Policy': 'same-origin',
-        'Cross-Origin-Embedder-Policy': 'require-corp',
-        'Cross-Origin-Resource-Policy': 'cross-origin',
-      });
-      fs.createReadStream(full).pipe(res);
-    });
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }));
-  });
-}
-
-class CDPClient {
-  constructor(wsUrl) {
-    this.ws = new WebSocket(wsUrl);
-    this.nextId = 1;
-    this.pending = new Map();
-    this.handlers = new Map();
-    this.ready = new Promise((resolve, reject) => {
-      this.ws.addEventListener('open', resolve);
-      this.ws.addEventListener('error', reject);
-    });
-    this.ws.addEventListener('message', (ev) => {
-      const msg = JSON.parse(typeof ev.data === 'string' ? ev.data : ev.data.toString());
-      if (msg.id && this.pending.has(msg.id)) {
-        const { resolve, reject } = this.pending.get(msg.id);
-        this.pending.delete(msg.id);
-        if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
-        else resolve(msg.result);
-      } else if (msg.method) {
-        for (const fn of this.handlers.get(msg.method) || []) fn(msg.params);
-      }
-    });
-  }
-  send(method, params = {}) {
-    const id = this.nextId++;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-  on(method, fn) {
-    if (!this.handlers.has(method)) this.handlers.set(method, []);
-    this.handlers.get(method).push(fn);
-  }
-  async eval(expr, timeoutMs = 20_000) {
-    const res = await Promise.race([
-      this.send('Runtime.evaluate', {
-        expression: expr,
-        awaitPromise: true,
-        returnByValue: true,
-      }),
-      new Promise((_, reject) => setTimeout(() => reject(new Error(`CDP eval timeout (${timeoutMs}ms): ${expr.slice(0, 120)}`)), timeoutMs)),
-    ]);
-    if (res.exceptionDetails) {
-      throw new Error(`JS exception: ${res.exceptionDetails.exception?.description || res.exceptionDetails.text}`);
-    }
-    return res.result?.value;
-  }
-  async screenshot(outPath) {
-    const { data } = await this.send('Page.captureScreenshot', { format: 'png' });
-    fs.writeFileSync(outPath, Buffer.from(data, 'base64'));
-  }
-  close() {
-    try { this.ws.close(); } catch {}
-  }
-}
-
-async function waitFrames(cdp, count = 12) {
-  await cdp.eval(`new Promise((resolve) => {
-    let n = ${count};
-    const step = () => { if (--n <= 0) resolve(); else requestAnimationFrame(step); };
-    requestAnimationFrame(step);
-  })`);
-}
-
-async function openTab(cdpPort, url) {
-  const res = await fetch(`http://127.0.0.1:${cdpPort}/json/new?${encodeURIComponent(url)}`, { method: 'PUT' });
-  const target = await res.json();
-  const cdp = new CDPClient(target.webSocketDebuggerUrl);
-  await cdp.ready;
-  await cdp.send('Page.enable');
-  await cdp.send('Runtime.enable');
-  await cdp.send('Console.enable');
-  await cdp.send('Network.enable');
-  await cdp.send('Page.bringToFront');
-  await cdp.send('Emulation.setDeviceMetricsOverride', {
-    width: 1440,
-    height: 900,
-    deviceScaleFactor: 2,
-    mobile: false,
-  });
-  return { cdp, targetId: target.id };
-}
-
-async function closeTab(cdpPort, tab) {
-  if (!tab) return;
-  tab.cdp.close();
-  await fetch(`http://127.0.0.1:${cdpPort}/json/close/${tab.targetId}`, { method: 'GET' }).catch(() => {});
-}
 
 async function waitForDemoReady(cdp, timeoutMs = 45_000) {
   const deadline = Date.now() + timeoutMs;
@@ -382,8 +243,7 @@ async function main() {
   const expectedFileBody = 'Hello from Native Swift libdatachannel WebRTC DataChannel + AFPServerCore!';
   fs.writeFileSync(path.join(shareDir, 'HelloFromNative.txt'), expectedFileBody, 'utf8');
 
-  const chromeBin = findChrome();
-  const { server: staticServer, port: httpPort } = await startStaticServer(distDir);
+  const { server: staticServer, port: httpPort } = await startIsolatedServer(distDir);
   const relay = await startLocalNostrRelay({
     onEvent: (ev) => {
       const tTag = (ev.tags || []).find((t) => t[0] === 't')?.[1] || '';
@@ -395,55 +255,25 @@ async function main() {
   console.log(`==> Local Nostr relay listening on ${relay.url}`);
   console.log(`==> Demo HTTP server listening on http://127.0.0.1:${httpPort}`);
 
-  const chrome = spawn(chromeBin, [
-    '--headless=new',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-background-timer-throttling',
-    '--disable-backgrounding-occluded-windows',
-    '--disable-renderer-backgrounding',
-    '--use-gl=angle',
-    '--use-angle=swiftshader-webgl',
-    '--enable-unsafe-swiftshader',
-    '--ignore-gpu-blocklist',
-    '--window-size=1440,900',
-    'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
-
-  let cdpPort = null;
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Chrome DevTools startup timeout')), 15_000);
-    chrome.stderr.on('data', (chunk) => {
-      const m = chunk.toString().match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
-      if (m) {
-        cdpPort = Number(m[1]);
-        clearTimeout(timer);
-        resolve();
-      }
-    });
-    chrome.on('exit', (code) => {
-      clearTimeout(timer);
-      reject(new Error(`Chrome exited early with code ${code}`));
-    });
+  const { chrome, cdpPort } = await launchHeadlessChrome({
+    userDataDir,
+    width: 1440,
+    height: 900,
+    swiftshaderWebgl: true,
+    backgroundThrottlingDisabled: true,
+    timeoutMs: 15_000,
   });
 
   const consoleErrors = [];
   const pageExceptions = [];
   const failedRequests = [];
   const attachWatchers = (cdp, label) => {
-    cdp.on('Runtime.consoleAPICalled', (p) => {
-      if (p.type === 'error') {
-        const text = (p.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
-        consoleErrors.push(`[${label}] ${text}`);
-      }
-    });
-    cdp.on('Runtime.exceptionThrown', (p) => {
-      pageExceptions.push(`[${label}] ${p.exceptionDetails?.exception?.description || p.exceptionDetails?.text}`);
-    });
-    cdp.on('Network.loadingFailed', (p) => {
-      failedRequests.push(`[${label}] ${p.errorText || 'failed'}`);
+    attachErrorTrackers(cdp, {
+      label,
+      consoleErrors,
+      pageExceptions,
+      failedRequests,
+      ignoreCanceled: false,
     });
   };
 
