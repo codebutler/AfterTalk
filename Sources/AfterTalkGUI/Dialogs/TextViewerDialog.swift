@@ -66,10 +66,13 @@ struct TextViewerDialog: Screen {
         if !session.textViewerImageRGBA.isEmpty {
             SameLine(spacing: 10)
             Button("Export PNG...", size: ImVec2(110, 0)) { [self] in
+                let session = self.session
                 let stem = (session.textViewerFileName as NSString).deletingPathExtension
                 let defaultName = "\(stem.isEmpty ? "picture" : stem).png"
-                if let url = PlatformBridge.chooseSaveURL(title: "Export Image as PNG", defaultName: defaultName) {
-                    session.exportContentViewerImagePNG(to: url)
+                PlatformBridge.chooseSaveURLAsync(title: "Export Image as PNG", defaultName: defaultName) { url in
+                    if let url {
+                        session.exportContentViewerImagePNG(to: url)
+                    }
                 }
             }
         }

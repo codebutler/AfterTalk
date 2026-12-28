@@ -226,15 +226,16 @@ MainActor.assumeIsolated {
                 appState.openServerAddressModal()
             }
             NativeMenuItem("Open Disk Image...") {
-                let urls = PlatformBridge.chooseOpenURLs(
+                PlatformBridge.chooseOpenURLsAsync(
                     title: "Open Classic Mac Disk Image",
                     prompt: "Open",
                     canChooseFiles: true,
                     canChooseDirectories: false,
                     allowsMultipleSelection: false
-                )
-                if let url = urls.first {
-                    appState.openLocalDiskImage(url: url)
+                ) { urls in
+                    if let url = urls.first {
+                        appState.openLocalDiskImage(url: url)
+                    }
                 }
             }
             NativeMenu("Saved Servers") {
@@ -308,20 +309,19 @@ MainActor.assumeIsolated {
                 let selected = session.selectedItems
                 guard !selected.isEmpty else { return }
                 if selected.count == 1, let single = selected.first, !single.isDirectory {
-                    let panel = NSSavePanel()
-                    panel.nameFieldStringValue = single.name
-                    panel.canCreateDirectories = true
-                    if panel.runModal() == .OK, let url = panel.url {
-                        session.downloadItem(single, to: url)
+                    PlatformBridge.chooseSaveURLAsync(title: "Download File", defaultName: single.name) { url in
+                        if let url {
+                            session.downloadItem(single, to: url)
+                        }
                     }
                 } else {
-                    let panel = NSOpenPanel()
-                    panel.canChooseFiles = false
-                    panel.canChooseDirectories = true
-                    panel.canCreateDirectories = true
-                    panel.prompt = "Download Here"
-                    if panel.runModal() == .OK, let dirURL = panel.url {
-                        session.downloadItems(selected, to: dirURL)
+                    PlatformBridge.chooseExportDirectoryAsync(
+                        title: "Download Items",
+                        prompt: "Download Here"
+                    ) { dirURL in
+                        if let dirURL {
+                            session.downloadItems(selected, to: dirURL)
+                        }
                     }
                 }
             }
@@ -329,13 +329,17 @@ MainActor.assumeIsolated {
                 hasBrowser() && appState.focusedSession?.isTransferring == false
             }) {
                 guard let session = appState.focusedSession else { return }
-                let panel = NSOpenPanel()
-                panel.canChooseFiles = true
-                panel.canChooseDirectories = true
-                panel.allowsMultipleSelection = true
-                panel.prompt = "Upload"
-                if panel.runModal() == .OK, !panel.urls.isEmpty {
-                    session.uploadURLs(panel.urls, autoDecodeArchives: appState.autoDecodeArchivesOnUpload)
+                let autoDecode = appState.autoDecodeArchivesOnUpload
+                PlatformBridge.chooseOpenURLsAsync(
+                    title: "Upload Files",
+                    prompt: "Upload",
+                    canChooseFiles: true,
+                    canChooseDirectories: true,
+                    allowsMultipleSelection: true
+                ) { urls in
+                    if !urls.isEmpty {
+                        session.uploadURLs(urls, autoDecodeArchives: autoDecode)
+                    }
                 }
             }
             NativeMenuItem("Export as MacBinary (.bin)...", isEnabled: {
@@ -344,8 +348,10 @@ MainActor.assumeIsolated {
                 guard let session = appState.focusedSession,
                       let item = session.selectedItem,
                       !item.isDirectory else { return }
-                if let url = PlatformBridge.chooseSaveURL(title: "Export as MacBinary", defaultName: "\(item.name).bin") {
-                    session.exportAsMacBinary(item, to: url)
+                PlatformBridge.chooseSaveURLAsync(title: "Export as MacBinary", defaultName: "\(item.name).bin") { url in
+                    if let url {
+                        session.exportAsMacBinary(item, to: url)
+                    }
                 }
             }
             NativeMenuSeparator()

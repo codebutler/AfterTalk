@@ -75,6 +75,7 @@ extension BrowserSession {
                     to: localURL,
                     onBytes: onBytes
                 )
+                PlatformBridge.finalizeExportFile(at: localURL)
             } catch is CancellationError {
                 // User cancelled
             } catch {
@@ -181,6 +182,7 @@ extension BrowserSession {
                         onStatus(itemName, doneBytes, finalTotalBytes)
                     }
                 }
+                PlatformBridge.finalizeExportDirectory(at: destinationDirectoryURL)
             } catch is CancellationError {
                 // User cancelled
             } catch {
@@ -383,6 +385,16 @@ extension BrowserSession {
         uploadURLs([localURL], autoDecodeArchives: autoDecodeArchives)
     }
 
+    /// Extract a file's byte count from `FileManager.attributesOfItem(atPath:)` across
+    /// Darwin (`NSNumber`), Linux, and WASI (`UInt64` / `Int64` / `Int`).
+    nonisolated private static func fileSizeAttribute(_ attrs: [FileAttributeKey: Any]) -> Int64? {
+        if let n = attrs[.size] as? Int64 { return n }
+        if let n = attrs[.size] as? UInt64 { return Int64(clamping: n) }
+        if let n = attrs[.size] as? Int { return Int64(n) }
+        if let n = attrs[.size] as? NSNumber { return n.int64Value }
+        return nil
+    }
+
     /// Attempt to decode a local `.bin` (MacBinary) or `.hqx` (BinHex 4.0) file before AFP upload.
     /// Returns `nil` for directories, oversized files (>64 MB), or non-archive `.bin` files.
     nonisolated private static func tryDecodeLocalArchiveForUpload(_ url: URL) -> ClassicMacFile? {
@@ -393,7 +405,7 @@ extension BrowserSession {
         let ext = url.pathExtension.lowercased()
         guard ext == "bin" || ext == "macbin" || ext == "hqx" else { return nil }
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let size = (attrs[.size] as? NSNumber)?.int64Value,
+              let size = Self.fileSizeAttribute(attrs),
               size > 0, size <= 64 * 1024 * 1024,
               let raw = try? Data(contentsOf: url) else {
             return nil
@@ -554,7 +566,7 @@ extension BrowserSession {
                     total += measureLocalURLs(children, depth: depth + 1)
                 }
             } else {
-                let size = ((try? fm.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.int64Value ?? 0
+                let size = (try? fm.attributesOfItem(atPath: url.path)).flatMap(Self.fileSizeAttribute) ?? 0
                 let resSize = PlatformBridge.readXattr(url.path, name: "com.apple.ResourceFork")?.count ?? 0
                 total += size + Int64(resSize)
             }
@@ -630,7 +642,7 @@ extension BrowserSession {
             : { usedLowercasedNames.insert(name.lowercased()); return name }()
 
         let attrs = try FileManager.default.attributesOfItem(atPath: localURL.path)
-        let fileSize64 = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        let fileSize64 = Self.fileSizeAttribute(attrs) ?? 0
         guard fileSize64 >= 0, fileSize64 <= Int64(Int32.max) else {
             throw BrowserTransferError.fileTooLarge(fileSize64)
         }

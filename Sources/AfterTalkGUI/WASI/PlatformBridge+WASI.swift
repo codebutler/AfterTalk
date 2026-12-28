@@ -7,9 +7,11 @@
 
 import Foundation
 import AFPProtocol
+import AppleNetworkAssistant
 import AppleTalkCore
 import CImGui
 import SwiftImGui
+import Utilities
 
 extension PlatformBridge {
     // MARK: - Capabilities
@@ -148,6 +150,10 @@ extension PlatformBridge {
 
     nonisolated static func writeExportFile(data: Data, to url: URL) throws {
         WASIAssetRegistry.downloadFile(name: url.lastPathComponent, data: data)
+        if url.isFileURL, url.path.hasPrefix(exportVirtualPrefix) {
+            try? FileManager.default.removeItem(at: url)
+            removeExportDirIfEmpty(url.deletingLastPathComponent())
+        }
     }
 
     static func makeSoundPlaybackBackend() -> any MacSoundPlaybackBackend {
@@ -230,6 +236,36 @@ extension PlatformBridge {
         }
     }
 
+    /// Virtual path prefix for temporary WASI export targets that automatically trigger
+    /// browser `<a download>` downloads when finalized via `finalizeExportFile(at:)` or
+    /// `finalizeExportDirectory(at:)`.
+    nonisolated static let exportVirtualPrefix = "/tmp/export/"
+
+    private nonisolated static func sanitizeExportName(_ name: String) -> String {
+        let cleaned = name
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: "\0", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
+            return "download.bin"
+        }
+        return cleaned
+    }
+
+    private nonisolated static func makeVirtualExportDirectory() -> URL {
+        let dir = URL(fileURLWithPath: "\(exportVirtualPrefix)\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private nonisolated static func removeExportDirIfEmpty(_ dir: URL) {
+        guard dir.isFileURL, dir.path.hasPrefix(exportVirtualPrefix) else { return }
+        if let items = try? FileManager.default.contentsOfDirectory(atPath: dir.path), items.isEmpty {
+            try? FileManager.default.removeItem(at: dir)
+        }
+    }
+
     static func chooseOpenURLs(
         title: String,
         prompt: String? = nil,
@@ -241,24 +277,162 @@ extension PlatformBridge {
         return []
     }
 
+    static func chooseOpenURLsAsync(
+        title: String,
+        prompt: String? = nil,
+        canChooseFiles: Bool = true,
+        canChooseDirectories: Bool = false,
+        allowsMultipleSelection: Bool = false,
+        completion: @escaping @MainActor ([URL]) -> Void
+    ) {
+        _ = (title, prompt)
+        if canChooseFiles {
+            WASIBrowserFilePicker.shared.pickFiles(
+                allowsMultipleSelection: allowsMultipleSelection,
+                completion: completion
+            )
+            return
+        }
+        if canChooseDirectories {
+            guard WASIFSAccessBridge.shared.isSupported else {
+                WASIAssetRegistry.log(3, "Directory picker is not supported in this browser.")
+                completion([])
+                return
+            }
+            WASIFSAccessBridge.shared.startPickSharedDirectory(readOnly: false) { result in
+                switch result {
+                case .success(let picked?):
+                    completion([URL(fileURLWithPath: picked.handleID, isDirectory: true)])
+                case .success(nil):
+                    completion([])
+                case .failure(let error):
+                    WASIAssetRegistry.log(3, "Directory picker error: \(error)")
+                    completion([])
+                }
+            }
+            return
+        }
+        completion([])
+    }
+
     static func chooseSaveURL(title: String, defaultName: String) -> URL? {
-        _ = (title, defaultName)
-        return nil
+        _ = title
+        let dir = makeVirtualExportDirectory()
+        return dir.appendingPathComponent(sanitizeExportName(defaultName), isDirectory: false)
+    }
+
+    static func chooseSaveURLAsync(
+        title: String,
+        defaultName: String,
+        completion: @escaping @MainActor (URL?) -> Void
+    ) {
+        completion(chooseSaveURL(title: title, defaultName: defaultName))
+    }
+
+    static func chooseExportDirectoryAsync(
+        title: String,
+        prompt: String? = nil,
+        completion: @escaping @MainActor (URL?) -> Void
+    ) {
+        _ = (title, prompt)
+        completion(makeVirtualExportDirectory())
+    }
+
+    nonisolated static func finalizeExportFile(at url: URL) {
+        guard url.isFileURL, url.path.hasPrefix(exportVirtualPrefix) else { return }
+        if let data = try? Data(contentsOf: url) {
+            WASIAssetRegistry.downloadFile(name: url.lastPathComponent, data: data)
+        }
+        let parent = url.deletingLastPathComponent()
+        try? FileManager.default.removeItem(at: url)
+        // Clean up any AppleDouble sidecar written alongside the exported file on non-macOS hosts.
+        let sidecar = parent.appendingPathComponent("._\(url.lastPathComponent)", isDirectory: false)
+        try? FileManager.default.removeItem(at: sidecar)
+        removeExportDirIfEmpty(parent)
+    }
+
+    nonisolated static func finalizeExportDirectory(at url: URL) {
+        guard url.isFileURL, url.path.hasPrefix(exportVirtualPrefix) else { return }
+        let fm = FileManager.default
+        var files: [URL] = []
+
+        func collectFiles(in dir: URL) {
+            guard let children = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: nil,
+                options: []
+            ) else { return }
+            for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: child.path, isDirectory: &isDir) else { continue }
+                if isDir.boolValue {
+                    collectFiles(in: child)
+                } else if !child.lastPathComponent.hasPrefix("._") {
+                    files.append(child)
+                }
+            }
+        }
+
+        collectFiles(in: url)
+        for fileURL in files {
+            if let data = try? Data(contentsOf: fileURL) {
+                WASIAssetRegistry.downloadFile(name: fileURL.lastPathComponent, data: data)
+            }
+        }
+        try? fm.removeItem(at: url)
     }
 
     nonisolated static func decodePNG(_ data: Data) -> (rgba: [UInt8], width: Int, height: Int)? {
-        _ = data
-        return nil
+        guard let image = try? ANAPNGDecoder.decode(data) else { return nil }
+        return (rgba: image.rgba, width: image.width, height: image.height)
     }
 
     nonisolated static func decodeImage(_ data: Data) -> (rgba: [UInt8], width: Int, height: Int)? {
         decodePNG(data)
     }
 
+    nonisolated static func decodeImageAsync(_ data: Data) async -> (rgba: [UInt8], width: Int, height: Int)? {
+        guard data.count >= 4 else { return nil }
+        // Fast path: PNG signature -> instant pure-Swift decodePNG with zero JS round-trip.
+        if data.count >= 8,
+           data[data.startIndex] == 0x89,
+           data[data.startIndex + 1] == 0x50,
+           data[data.startIndex + 2] == 0x4E,
+           data[data.startIndex + 3] == 0x47,
+           data[data.startIndex + 4] == 0x0D,
+           data[data.startIndex + 5] == 0x0A,
+           data[data.startIndex + 6] == 0x1A,
+           data[data.startIndex + 7] == 0x0A {
+            return decodePNG(data)
+        }
+        // Delegate JPEG, GIF, WebP, BMP, QuickTime-embedded JPEG inside PICT, etc. to the browser's
+        // native `createImageBitmap` + 2D canvas `getImageData()` decoder.
+        return await WASIBrowserImageDecoder.shared.decode(data)
+    }
+
     @discardableResult
     nonisolated static func writePNG(rgba: [UInt8], width: Int, height: Int, to url: URL) -> Bool {
-        _ = (rgba, width, height, url)
-        return false
+        guard width > 0, height > 0, rgba.count >= width * height * 4,
+              let pngData = MacIconParser.encodePNG(
+                  rgba: Data(rgba.prefix(width * height * 4)),
+                  width: width,
+                  height: height
+              ) else {
+            return false
+        }
+        do {
+            let parent = url.deletingLastPathComponent()
+            if !parent.path.isEmpty {
+                try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+            }
+            try pngData.write(to: url)
+            if url.isFileURL, url.path.hasPrefix(exportVirtualPrefix) {
+                finalizeExportFile(at: url)
+            }
+            return true
+        } catch {
+            return false
+        }
     }
 
     nonisolated static func readXattr(_ path: String, name: String) -> Data? {

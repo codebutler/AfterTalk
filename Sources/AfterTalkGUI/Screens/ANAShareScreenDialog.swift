@@ -143,16 +143,18 @@ struct ANAShareScreenModal: Screen {
                     InputTextWithHint("##ana_share_image_path", hint: "/path/to/image.png", text: share.$imageFilePath)
                     SameLine(spacing: 6)
                     Button("Choose...", size: ImVec2(actionBtnW, 0)) { [self] in
-                        let urls = PlatformBridge.chooseOpenURLs(
+                        let share = self.share
+                        PlatformBridge.chooseOpenURLsAsync(
                             title: "Choose PNG or PPM Image to Share",
                             prompt: "Choose",
                             canChooseFiles: true,
                             canChooseDirectories: false,
                             allowsMultipleSelection: false
-                        )
-                        if let first = urls.first {
-                            share.imageFilePath = first.path
-                            share.errorMessage = ""
+                        ) { urls in
+                            if let first = urls.first {
+                                share.imageFilePath = first.path
+                                share.errorMessage = ""
+                            }
                         }
                     }
                 }

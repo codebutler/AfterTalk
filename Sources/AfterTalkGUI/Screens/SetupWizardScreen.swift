@@ -269,15 +269,17 @@ struct SetupWizardScreen: Screen {
                 InputText("##wiz_linux_mount", text: dirBinding)
                 SameLine(spacing: 8)
                 Button("Choose...##wiz_linux_dir", size: ImVec2(chooseW, 0)) { [self] in
-                    let urls = PlatformBridge.chooseOpenURLs(
+                    let wizard = self.wizard
+                    PlatformBridge.chooseOpenURLsAsync(
                         title: "Choose Default Mount Folder",
                         prompt: "Select Folder",
                         canChooseFiles: false,
                         canChooseDirectories: true,
                         allowsMultipleSelection: false
-                    )
-                    if let url = urls.first {
-                        wizard.linuxMountBaseDirectory = url.path
+                    ) { urls in
+                        if let url = urls.first {
+                            wizard.linuxMountBaseDirectory = url.path
+                        }
                     }
                 }
             }
@@ -475,17 +477,19 @@ struct SetupWizardScreen: Screen {
                 InputText("##wiz_fs_path", text: pathBinding)
                 SameLine(spacing: 8)
                 Button("Choose...##wiz_fs_choose", size: ImVec2(chooseW, 0)) { [self] in
-                    let urls = PlatformBridge.chooseOpenURLs(
+                    let wizard = self.wizard
+                    PlatformBridge.chooseOpenURLsAsync(
                         title: "Choose Folder to Share",
                         prompt: "Select Folder",
                         canChooseFiles: false,
                         canChooseDirectories: true,
                         allowsMultipleSelection: false
-                    )
-                    if let url = urls.first {
-                        wizard.draft.sharedFolderPath = url.path
-                        wizard.draft.sharedVolumeName = url.lastPathComponent.isEmpty ? "Public" : url.lastPathComponent
-                        wizard.draft.sharedFolderExists = true
+                    ) { urls in
+                        if let url = urls.first {
+                            wizard.draft.sharedFolderPath = url.path
+                            wizard.draft.sharedVolumeName = url.lastPathComponent.isEmpty ? "Public" : url.lastPathComponent
+                            wizard.draft.sharedFolderExists = true
+                        }
                     }
                 }
             }
@@ -524,15 +528,17 @@ struct SetupWizardScreen: Screen {
                 InputText("##wiz_prn_out", text: outBinding)
                 SameLine(spacing: 8)
                 Button("Choose...##wiz_prn_choose", size: ImVec2(chooseW, 0)) { [self] in
-                    let urls = PlatformBridge.chooseOpenURLs(
+                    let wizard = self.wizard
+                    PlatformBridge.chooseOpenURLsAsync(
                         title: "Choose Print Output Folder",
                         prompt: "Select Folder",
                         canChooseFiles: false,
                         canChooseDirectories: true,
                         allowsMultipleSelection: false
-                    )
-                    if let url = urls.first {
-                        wizard.draft.printOutputDirectory = url.path
+                    ) { urls in
+                        if let url = urls.first {
+                            wizard.draft.printOutputDirectory = url.path
+                        }
                     }
                 }
                 SetCursorPosX(UI.cursorPos.x + labelX)

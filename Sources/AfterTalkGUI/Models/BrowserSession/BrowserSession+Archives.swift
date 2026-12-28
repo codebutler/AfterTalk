@@ -93,6 +93,7 @@ extension BrowserSession {
                         isDirectory: false
                     )
                     try DiskImageSession.writeClassicMacFileLocally(decoded, to: outURL)
+                    PlatformBridge.finalizeExportDirectory(at: localDir)
                 }
             } catch is CancellationError {
                 // Cancelled by user
@@ -310,6 +311,7 @@ extension BrowserSession {
                             modificationDate: dirMeta.modificationDate
                         )
                     }
+                    PlatformBridge.finalizeExportDirectory(at: localParent)
                 }
             } catch is CancellationError {
                 // Cancelled

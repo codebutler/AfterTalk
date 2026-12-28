@@ -11,6 +11,7 @@ import Foundation
 import Testing
 @testable import AppleNetworkAssistant
 import AppleTalkCore
+import Utilities
 
 @Suite("ANA Share Screen Protocol, Encoder & Loopback Tests")
 struct ANAShareScreenTests {
@@ -323,6 +324,43 @@ struct ANAShareScreenTests {
         #expect(decoded.width == 80)
         #expect(decoded.height == 60)
         #expect(decoded.rgba == scaled.rgba)
+    }
+
+    @Test("Pure-Swift MacIconParser.encodePNG -> ANAPNGDecoder.decode preserves exact RGBA pixels across multi-block images")
+    func pureSwiftPNGEncodeDecodeRoundTrip() throws {
+        // 1. Small 1x1 pixel with non-trivial alpha
+        let px1: [UInt8] = [0x12, 0x34, 0x56, 0x78]
+        let png1 = try #require(MacIconParser.encodePNG(rgba: Data(px1), width: 1, height: 1))
+        let dec1 = try ANAPNGDecoder.decode(png1)
+        #expect(dec1.width == 1)
+        #expect(dec1.height == 1)
+        #expect(dec1.rgba == px1)
+
+        // 2. Large 200x160 RGBA image (128,160 scanline bytes > 65,535 -> spans multiple RFC 1951 stored blocks)
+        let w = 200
+        let h = 160
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        for y in 0..<h {
+            for x in 0..<w {
+                let off = (y * w + x) * 4
+                rgba[off] = UInt8((x * 3 + y) & 0xFF)
+                rgba[off + 1] = UInt8((y * 5 + 17) & 0xFF)
+                rgba[off + 2] = UInt8(((x ^ y) * 7) & 0xFF)
+                rgba[off + 3] = UInt8(((x + y * 2) % 256))
+            }
+        }
+        let pngLarge = try #require(MacIconParser.encodePNG(rgba: Data(rgba), width: w, height: h))
+        let decLarge = try ANAPNGDecoder.decode(pngLarge)
+        #expect(decLarge.width == w)
+        #expect(decLarge.height == h)
+        #expect(decLarge.rgba == rgba)
+
+        // 3. Invalid inputs return nil / throw cleanly
+        #expect(MacIconParser.encodePNG(rgba: Data(px1), width: 0, height: 1) == nil)
+        #expect(MacIconParser.encodePNG(rgba: Data([0x01, 0x02]), width: 1, height: 1) == nil)
+        #expect(throws: (any Error).self) {
+            _ = try ANAPNGDecoder.decode(Data([0x00, 0x01, 0x02, 0x03]))
+        }
     }
 
     // MARK: - Full UDP Loopback Integration Test (`ANAShareScreenSession` <-> `ANAMockClientAgent`)
