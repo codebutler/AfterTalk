@@ -199,7 +199,7 @@ MainActor.assumeIsolated {
             #if AFTERTALK_MAC_APP_STORE
             return nil
             #else
-            guard appState.updateService.showsUpdateUI else { return nil }
+            guard PlatformBridge.supportsSoftwareUpdates && appState.updateService.showsUpdateUI else { return nil }
             return { appState.checkForUpdates() }
             #endif
         }(),

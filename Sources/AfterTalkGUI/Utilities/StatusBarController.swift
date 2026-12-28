@@ -77,6 +77,14 @@ final class StatusBarController {
             states: serviceStates
         )
 
+        let showsCheckForUpdates: Bool = {
+            #if AFTERTALK_MAC_APP_STORE
+            return false
+            #else
+            return appState.updateService.showsUpdateUI
+            #endif
+        }()
+
         let snapshot = StatusBarMenuSnapshot(
             isCompactMode: appState.isMainWindowCompact,
             savedServers: savedServers.map {
@@ -87,7 +95,9 @@ final class StatusBarController {
             },
             visibleServices: visibleServices,
             serviceStates: serviceStates,
-            supportsHelperDaemon: appState.mountLabels.supportsHelperDaemon && PlatformBridge.supportsPrivilegedHelper
+            supportsHelperDaemon: appState.mountLabels.supportsHelperDaemon && PlatformBridge.supportsPrivilegedHelper,
+            showsCheckForUpdates: showsCheckForUpdates,
+            canCheckForUpdates: PlatformBridge.supportsSoftwareUpdates
         )
 
         let descriptors = StatusBarMenuBuilder.buildDescriptors(from: snapshot)
@@ -150,6 +160,10 @@ final class StatusBarController {
                     case .openSettings:
                         Application.activate()
                         appState.openSettingsWindow()
+                    case .checkForUpdates:
+                        guard PlatformBridge.supportsSoftwareUpdates else { return }
+                        Application.activate()
+                        appState.checkForUpdates()
                     case .quit:
                         onQuit()
                     }

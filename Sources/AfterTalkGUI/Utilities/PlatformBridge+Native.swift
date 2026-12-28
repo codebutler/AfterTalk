@@ -38,6 +38,7 @@ extension PlatformBridge {
     #else
     nonisolated static var supportsPrivilegedHelper: Bool { false }
     #endif
+    nonisolated static let supportsSoftwareUpdates: Bool = true
 
     // MARK: - Window Placement & Resources
 
