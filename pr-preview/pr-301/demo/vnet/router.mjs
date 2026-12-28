@@ -47,7 +47,8 @@ import {
 } from './codecs.mjs';
 import { DHCPServer, DHCP_CLIENT_PORT, DHCP_SERVER_PORT } from './dhcp.mjs';
 import { DNSServer, DNS_PORT } from './dns.mjs';
-import { LoopbackTCPConnection, VirtualTCPConnection } from './tcp.mjs';
+import { LoopbackTCPConnection, TCP_STATE_CLOSED, TCP_STATE_ESTABLISHED, VirtualTCPConnection } from './tcp.mjs';
+import { WISP_PRESETS, WispClient, WispUdpConntrack, validateWispUrl } from './wisp.mjs';
 
 export const DEFAULT_GATEWAY_IP = '10.0.2.1';
 export const DEFAULT_GATEWAY_MAC = '52:54:00:af:02:01';
@@ -126,6 +127,9 @@ export class VirtualTCPIPRouter {
     this._nextUdpId = 1;
     this._nextEphemeralPort = 49152;
 
+    /** Opt-in Wisp v1/v2 outbound TCP/UDP uplink (disabled by default for offline/CI determinism). */
+    this.wisp = null;
+
     this.stats = {
       ethRx: 0,
       ethTx: 0,
@@ -134,12 +138,15 @@ export class VirtualTCPIPRouter {
       icmpEchoReplies: 0,
       dhcpMessages: 0,
       dnsQueries: 0,
+      dnsForwarded: 0,
       tcpAccepted: 0,
       tcpOutbound: 0,
       udpRx: 0,
       udpTx: 0,
       macipRx: 0,
       macipTx: 0,
+      wispTcpStreams: 0,
+      wispUdpStreams: 0,
     };
   }
 
@@ -168,6 +175,7 @@ export class VirtualTCPIPRouter {
    * Cleans up all listeners, connections, timers, and switch attachment.
    */
   destroy() {
+    this.disableWisp();
     for (const conn of Array.from(this.tcpConnsById.values())) {
       conn.abort();
     }
@@ -177,6 +185,144 @@ export class VirtualTCPIPRouter {
     this.macipHosts.clear();
     this._detachSwitch?.();
     this._detachSwitch = null;
+  }
+
+  // -------------------------------------------------------------------------
+  // Opt-In Wisp v1/v2 Outbound TCP/UDP Uplink (off by default)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Enables outbound TCP/UDP internet routing via a Wisp v1/v2 WebSocket relay.
+   * Off by default so offline/CI tests never contact external relays.
+   *
+   * @param {object} opts
+   * @param {string} opts.url Wisp relay URL (`ws://`/`wss://`) or preset (`mercury`/`anura`)
+   * @param {1|2} [opts.wispVersion=1]
+   * @param {{ username: string, password: string }|null} [opts.auth=null]
+   * @param {string} [opts.dnsUpstream='1.1.1.1']
+   * @param {number} [opts.idleMs=30000]
+   * @param {number} [opts.reconnectMs=10000]
+   * @param {(url: string, subprotocols?: string[]) => object} [opts.connect]
+   * @param {{ set: Function, clear: Function }} [opts.timers]
+   * @param {() => number} [opts.now]
+   * @param {(ready: boolean) => void} [opts.onReady]
+   */
+  enableWisp(opts) {
+    const checked = validateWispUrl(opts?.url);
+    if (!checked.ok) {
+      throw new Error(checked.error);
+    }
+    this.disableWisp();
+
+    const wispVersion = opts.wispVersion ?? checked.preset?.wispVersion ?? 1;
+    const dnsUpstream = opts.dnsUpstream ?? '1.1.1.1';
+    const idleMs = opts.idleMs ?? 30_000;
+
+    const client = new WispClient({
+      url: checked.url,
+      wispVersion,
+      auth: opts.auth ?? null,
+      reconnectMs: opts.reconnectMs,
+      connect: opts.connect,
+      timers: opts.timers,
+      onReady: opts.onReady,
+    });
+
+    const udpConntrack = new WispUdpConntrack({
+      openUdpStream: (host, port) => {
+        this.stats.wispUdpStreams++;
+        return client.open('udp', host, port);
+      },
+      deliverReply: (flow, replyBytes) => {
+        if (flow.hostSockId) {
+          const sock = this.udpSockets.get(flow.hostSockId);
+          sock?.onDatagram?.({
+            srcIp: flow.dstIpStr,
+            srcPort: flow.dstPort,
+            dstIp: this.gatewayIpStr,
+            dstPort: flow.srcPort,
+            data: replyBytes.slice(),
+          });
+          return;
+        }
+        const replyPkt = encodeIpv4Packet({
+          ipv4: { proto: IPV4_PROTO_UDP, src: flow.dstIp, dest: flow.srcIp },
+          udp: { sport: flow.dstPort, dport: flow.srcPort, data: replyBytes },
+        });
+        this._transmitIpv4(replyPkt, flow.srcIp, flow.srcMac ?? null);
+      },
+      now: opts.now,
+      idleMs,
+    });
+
+    const reapMs = Math.max(1000, Math.floor(idleMs / 2));
+    const reapTimer = setInterval(() => udpConntrack.reap(), reapMs);
+    reapTimer.unref?.();
+
+    this.wisp = {
+      url: checked.url,
+      wispVersion,
+      dnsUpstream,
+      client,
+      udpConntrack,
+      reapTimer,
+      guestTcpFlows: new Set(),
+      hostTcpConns: new Set(),
+    };
+    return this.wispStatus();
+  }
+
+  /**
+   * Disables the Wisp uplink and tears down all active Wisp streams cleanly.
+   */
+  disableWisp() {
+    if (!this.wisp) return;
+    const w = this.wisp;
+    this.wisp = null;
+    clearInterval(w.reapTimer);
+    w.udpConntrack.clear();
+    for (const conn of Array.from(w.guestTcpFlows)) {
+      conn.abort();
+    }
+    for (const conn of Array.from(w.hostTcpConns)) {
+      conn.close();
+    }
+    w.client.destroy();
+  }
+
+  /**
+   * Returns JSON-safe Wisp uplink status.
+   */
+  wispStatus() {
+    if (!this.wisp) {
+      return {
+        enabled: false,
+        url: '',
+        connected: false,
+        protocolVersion: null,
+        motd: null,
+        tcpFlows: 0,
+        udpFlows: 0,
+      };
+    }
+    return {
+      enabled: true,
+      url: this.wisp.url,
+      connected: this.wisp.client.connected,
+      protocolVersion: this.wisp.client.protocolVersion,
+      motd: this.wisp.client.serverMotd,
+      tcpFlows: this.wisp.guestTcpFlows.size + this.wisp.hostTcpConns.size,
+      udpFlows: this.wisp.udpConntrack.size,
+    };
+  }
+
+  _isOnLan(ipBytes) {
+    return ((ipToUint32(ipBytes) & this.maskUint32) >>> 0) === this.networkUint32;
+  }
+
+  _isForwardableOffLan(ipBytes) {
+    if (ipBytes[0] === 0 || ipBytes[0] === 127 || ipBytes[0] >= 224) return false;
+    return !this._isOnLan(ipBytes);
   }
 
   // -------------------------------------------------------------------------
@@ -227,12 +373,79 @@ export class VirtualTCPIPRouter {
     const port = Number(dstPort) | 0;
     if (port <= 0 || port > 65535) return -1;
 
-    let ipStr = dstHost.trim();
-    if (!parseIpv4(ipStr)) {
+    const rawHost = dstHost.trim();
+    if (!rawHost) return -1;
+
+    let ipStr = rawHost;
+    let parsedIp = parseIpv4(ipStr);
+    if (!parsedIp) {
       const resolved = this.dns.resolve(ipStr);
-      if (!resolved) return -1;
-      ipStr = resolved;
+      if (resolved) {
+        ipStr = resolved;
+        parsedIp = parseIpv4(ipStr);
+      }
     }
+
+    // Off-LAN IPv4 or external hostname -> route directly through Wisp TCP uplink when enabled!
+    if ((!parsedIp || this._isForwardableOffLan(parsedIp)) && this.wisp) {
+      const id = this._nextConnId++;
+      const wispRef = this.wisp;
+      const stream = wispRef.client.open('tcp', rawHost, port);
+      this.stats.tcpOutbound++;
+      this.stats.wispTcpStreams++;
+
+      const wispConn = {
+        id,
+        localPort: 0,
+        remoteIpStr: rawHost,
+        remotePort: port,
+        state: TCP_STATE_ESTABLISHED,
+        txBytes: 0,
+        rxBytes: 0,
+        onConnect: callbacks.onConnect ?? null,
+        onData: callbacks.onData ?? null,
+        onClose: callbacks.onClose ?? null,
+        _closed: false,
+        write: (data) => {
+          if (wispConn._closed || !data?.byteLength) return;
+          wispConn.txBytes += data.byteLength;
+          stream.send(data);
+        },
+        close: () => {
+          if (wispConn._closed) return;
+          wispConn._closed = true;
+          wispConn.state = TCP_STATE_CLOSED;
+          this.tcpConnsById.delete(id);
+          wispRef.hostTcpConns.delete(wispConn);
+          stream.close();
+          queueMicrotask(() => wispConn.onClose?.(false));
+        },
+        abort: () => wispConn.close(),
+      };
+
+      stream.onData = (bytes) => {
+        if (wispConn._closed) return;
+        wispConn.rxBytes += bytes.byteLength;
+        wispConn.onData?.(bytes.slice());
+      };
+      stream.onClose = (reason) => {
+        if (wispConn._closed) return;
+        wispConn._closed = true;
+        wispConn.state = TCP_STATE_CLOSED;
+        this.tcpConnsById.delete(id);
+        wispRef.hostTcpConns.delete(wispConn);
+        wispConn.onClose?.(reason !== 0x02);
+      };
+
+      this.tcpConnsById.set(id, wispConn);
+      wispRef.hostTcpConns.add(wispConn);
+      queueMicrotask(() => {
+        if (!wispConn._closed) wispConn.onConnect?.(true);
+      });
+      return id;
+    }
+
+    if (!parsedIp) return -1;
 
     // Direct loopback into a local virtual TCP listener on 10.0.2.1 / 127.0.0.1
     if (ipStr === this.gatewayIpStr || ipStr === '127.0.0.1') {
@@ -364,12 +577,31 @@ export class VirtualTCPIPRouter {
     if (port <= 0 || port > 65535) return false;
 
     let ipStr = dstHost.trim();
-    if (!parseIpv4(ipStr)) {
+    let dstIp = parseIpv4(ipStr);
+    if (!dstIp) {
       const resolved = this.dns.resolve(ipStr);
-      if (!resolved) return false;
-      ipStr = resolved;
+      if (resolved) {
+        ipStr = resolved;
+        dstIp = parseIpv4(ipStr);
+      }
     }
-    const dstIp = parseIpv4(ipStr);
+
+    // Off-LAN host UDP datagram -> route via Wisp UDP conntrack when enabled
+    if ((!dstIp || this._isForwardableOffLan(dstIp)) && this.wisp) {
+      const payload = data instanceof Uint8Array ? data : new Uint8Array(data);
+      this.stats.udpTx++;
+      this.wisp.udpConntrack.handle({
+        srcIp: this.gatewayIpStr,
+        srcPort: sock.port,
+        dstIp: dstIp ? formatIpv4(dstIp) : ipStr,
+        dstIpStr: dstIp ? formatIpv4(dstIp) : ipStr,
+        dstPort: port,
+        hostSockId: sock.id,
+        data: payload,
+      });
+      return true;
+    }
+
     if (!dstIp) return false;
 
     const payload = data instanceof Uint8Array ? data : new Uint8Array(data);
@@ -572,7 +804,26 @@ export class VirtualTCPIPRouter {
     const isBcast = isBroadcastIp(ip.dest, this.broadcastIp);
     const isMcast = isMulticastIp(ip.dest);
 
-    // 2. Packet from a MacIP host destined to an Ethernet guest on 10.0.2.0/24
+    // 2. Off-LAN unicast TCP/UDP from Ethernet or MacIP guests -> Wisp uplink when enabled
+    if (!isForGateway && !isBcast && !isMcast && this._isForwardableOffLan(ip.dest)) {
+      if (this.wisp) {
+        if (parsed.tcp) {
+          this._handleWispGuestTcp(parsed, srcMac);
+        } else if (parsed.udp) {
+          this.wisp.udpConntrack.handle({
+            srcIp: ip.src.slice(),
+            srcPort: parsed.udp.sport,
+            dstIp: ip.dest.slice(),
+            dstPort: parsed.udp.dport,
+            srcMac: srcMac ? srcMac.slice() : null,
+            data: parsed.udp.data.slice(),
+          });
+        }
+      }
+      return;
+    }
+
+    // 2b. Packet from a MacIP host destined to an on-LAN Ethernet guest (10.0.2.0/24)
     if (!srcMac && !isForGateway && !isBcast && !isMcast) {
       this._transmitIpv4(ip.raw.slice(), ip.dest);
       return;
@@ -624,11 +875,54 @@ export class VirtualTCPIPRouter {
       return;
     }
 
-    // Local DNS Server (UDP :53)
+    // Local DNS Server (UDP :53) with optional Wisp upstream forwarding for unknown domains
     if (udp.dport === DNS_PORT && isForGateway) {
       this.stats.dnsQueries++;
       const replyPayload = this.dns.handleQuery(udp.data);
       if (replyPayload) {
+        const rcode = replyPayload[3] & 0x0f;
+        // Forward NXDOMAIN external lookups over Wisp UDP :53 when Wisp uplink is enabled
+        if (rcode === 3 && this.wisp) {
+          this.stats.dnsForwarded++;
+          const stream = this.wisp.client.open('udp', this.wisp.dnsUpstream, DNS_PORT);
+          const guestIp = ip.src.slice();
+          const guestPort = udp.sport;
+          const guestMac = srcMac ? srcMac.slice() : null;
+          let answered = false;
+          const fallbackTimer = setTimeout(() => {
+            if (answered) return;
+            answered = true;
+            stream.close();
+            const fallbackPkt = encodeIpv4Packet({
+              ipv4: { proto: IPV4_PROTO_UDP, src: this.gatewayIp, dest: guestIp },
+              udp: { sport: DNS_PORT, dport: guestPort, data: replyPayload },
+            });
+            this._transmitIpv4(fallbackPkt, guestIp, guestMac);
+          }, 3000);
+          stream.onData = (upstreamReply) => {
+            if (answered) return;
+            answered = true;
+            clearTimeout(fallbackTimer);
+            stream.close();
+            const replyPkt = encodeIpv4Packet({
+              ipv4: { proto: IPV4_PROTO_UDP, src: this.gatewayIp, dest: guestIp },
+              udp: { sport: DNS_PORT, dport: guestPort, data: upstreamReply },
+            });
+            this._transmitIpv4(replyPkt, guestIp, guestMac);
+          };
+          stream.onClose = () => {
+            if (answered) return;
+            answered = true;
+            clearTimeout(fallbackTimer);
+            const fallbackPkt = encodeIpv4Packet({
+              ipv4: { proto: IPV4_PROTO_UDP, src: this.gatewayIp, dest: guestIp },
+              udp: { sport: DNS_PORT, dport: guestPort, data: replyPayload },
+            });
+            this._transmitIpv4(fallbackPkt, guestIp, guestMac);
+          };
+          stream.send(udp.data.slice());
+          return;
+        }
         const replyPkt = encodeIpv4Packet({
           ipv4: { proto: IPV4_PROTO_UDP, src: this.gatewayIp, dest: ip.src },
           udp: { sport: DNS_PORT, dport: udp.sport, data: replyPayload },
@@ -652,6 +946,81 @@ export class VirtualTCPIPRouter {
           data: udp.data.slice(),
         });
       }
+    }
+  }
+
+  /**
+   * Terminates an off-LAN guest TCP connection (from an Ethernet or MacIP guest)
+   * and bridges it over a multiplexed Wisp TCP stream to `dstIp:dstPort`.
+   */
+  _handleWispGuestTcp(parsed, srcMac) {
+    const ip = parsed.ipv4;
+    const tcp = parsed.tcp;
+    const srcStr = formatIpv4(ip.src);
+    const dstStr = formatIpv4(ip.dest);
+    const tuple = `${srcStr}:${tcp.sport}->${dstStr}:${tcp.dport}`;
+
+    const existing = this.tcpConnsByTuple.get(tuple);
+    if (existing) {
+      if (tcp.syn && !tcp.ack) {
+        existing.abort();
+      } else {
+        existing.process(tcp, parsed.tcpData);
+        return;
+      }
+    }
+
+    if (tcp.syn && !tcp.ack && this.wisp) {
+      const wispRef = this.wisp;
+      const id = this._nextConnId++;
+      const remoteIp = ip.src.slice();
+      const targetIp = ip.dest.slice();
+      const pinnedMac = srcMac ? srcMac.slice() : null;
+      const stream = wispRef.client.open('tcp', dstStr, tcp.dport);
+      this.stats.wispTcpStreams++;
+
+      const conn = new VirtualTCPConnection({
+        id,
+        tuple,
+        localIp: targetIp,
+        localPort: tcp.dport,
+        remoteIp,
+        remotePort: tcp.sport,
+        mtu: this.mtu,
+        emitIpv4: (rawIpPkt) => this._transmitIpv4(rawIpPkt, remoteIp, pinnedMac),
+        onRelease: (c) => {
+          this.tcpConnsById.delete(c.id);
+          this.tcpConnsByTuple.delete(c.tuple);
+          wispRef.guestTcpFlows.delete(c);
+        },
+      });
+
+      conn.onData = (bytes) => stream.send(bytes);
+      conn.onClose = () => stream.close();
+      stream.onData = (bytes) => conn.write(bytes);
+      stream.onClose = () => conn.close();
+
+      this.tcpConnsById.set(id, conn);
+      this.tcpConnsByTuple.set(tuple, conn);
+      wispRef.guestTcpFlows.add(conn);
+      conn.accept(tcp);
+      return;
+    }
+
+    if (!tcp.rst) {
+      const rstPkt = encodeIpv4Packet({
+        ipv4: { proto: IPV4_PROTO_TCP, src: ip.dest, dest: ip.src },
+        tcp: {
+          sport: tcp.dport,
+          dport: tcp.sport,
+          seq: tcp.ack ? tcp.ackn : 0,
+          ackn: (tcp.seq + (tcp.syn || tcp.fin ? 1 : 0) + (parsed.tcpData?.byteLength || 0)) >>> 0,
+          winsize: 0,
+          rst: true,
+          ack: !tcp.ack,
+        },
+      });
+      this._transmitIpv4(rstPkt, ip.src, srcMac);
     }
   }
 
@@ -823,6 +1192,7 @@ export class VirtualTCPIPRouter {
         port: s.port,
         multicastGroups: Array.from(s.multicastGroups),
       })),
+      wisp: this.wispStatus(),
       stats: { ...this.stats },
     };
   }
