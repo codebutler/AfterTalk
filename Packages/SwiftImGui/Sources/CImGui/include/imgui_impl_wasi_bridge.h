@@ -52,10 +52,40 @@ typedef struct CImGui_WasiFrameHeader {
     uint32_t idxSize;       // sizeof(ImDrawIdx), always 2
 } CImGui_WasiFrameHeader;
 
+/// Describes one active visible top-level Dear ImGui root window for multi-window hosts.
+/// Fixed 4-byte-aligned 48-byte layout in WASM linear memory, ordered back-to-front by zOrder.
+typedef struct CImGui_WasiWindowDesc {
+    uint32_t id;             // Stable ImGuiWindow->ID (offset 0)
+    float x;                 // Window Pos.x in desktop logical px (offset 4)
+    float y;                 // Window Pos.y in desktop logical px (offset 8)
+    float w;                 // Window Size.x in desktop logical px (offset 12)
+    float h;                 // Window Size.y in desktop logical px (offset 16)
+    uint32_t flags;          // bit0=isPopup, bit1=isModal, bit2=isTooltip, bit3=isCollapsed, bit4=isFocused, bit5=noTaskbar (offset 20)
+    uint32_t titlePtr;       // UTF-8 clean display title (## suffix stripped) in WASM memory (offset 24)
+    uint32_t titleLen;       // Byte length of title (offset 28)
+    uint32_t listIdxOffset;  // Offset into uint32_t windowListIndices[] (offset 32)
+    uint32_t listIdxCount;   // Number of CImGui_WasiDrawListDesc indices owned by this root window (offset 36)
+    uint32_t zOrder;         // 0 = backmost, increasing toward frontmost (offset 40)
+    uint32_t reserved;       // 0 (offset 44) -> total 48 bytes
+} CImGui_WasiWindowDesc;
+
+/// Per-frame multi-window packet mapping active visible root windows to draw-list indices
+/// inside `CImGui_WasiFrameHeader.listsPtr`. Fixed 4-byte-aligned 16-byte layout.
+typedef struct CImGui_WasiWindowsHeader {
+    uint32_t windowCount;       // Number of active visible top-level root windows (offset 0)
+    uint32_t windowsPtr;        // Pointer to CImGui_WasiWindowDesc[windowCount] (offset 4)
+    uint32_t listIndicesCount;  // Total entries in windowListIndices[] (offset 8)
+    uint32_t listIndicesPtr;    // Pointer to uint32_t[listIndicesCount] (offset 12) -> total 16 bytes
+} CImGui_WasiWindowsHeader;
+
 void CImGui_WASI_Init(float width, float height, float dpiScale, bool macOSBehaviors);
 void CImGui_WASI_Shutdown(void);
 void CImGui_WASI_NewFrame(float dt, float width, float height, float dpiScale);
 const CImGui_WasiFrameHeader* CImGui_WASI_EndFrameAndBuildPacket(void);
+const CImGui_WasiWindowsHeader* CImGui_WASI_GetWindowsPacket(void);
+void CImGui_WASI_FocusWindowByID(uint32_t id);
+void CImGui_WASI_SetWindowPosByID(uint32_t id, float x, float y);
+int32_t CImGui_WASI_GetWindowNameByID(uint32_t id, char* outBuf, int32_t outCap);
 
 void CImGui_WASI_AddMousePos(float x, float y);
 void CImGui_WASI_AddMouseButton(int button, bool down);

@@ -217,9 +217,13 @@ struct MCPActivityScreen: Screen {
         let defaultSize = WASIVirtualEnvironment.isVirtualLANMode
             ? ImVec2(656, 352)
             : ImVec2(760, 400)
-        let defaultPos: ImVec2? = WASIVirtualEnvironment.isVirtualLANMode
-            ? ImVec2(18, 492)
-            : nil
+        let defaultPos: ImVec2? = if let workArea = WASIAssetRegistry.hostWorkArea {
+            ImVec2(workArea.x + 18, workArea.y + min(492, max(18, workArea.height - 370)))
+        } else if WASIVirtualEnvironment.isVirtualLANMode {
+            ImVec2(18, 492)
+        } else {
+            nil
+        }
 
         Window("MCP Activity\(AfterTalkWindowID.mcpActivity)",
                open: appState.$showMCPActivity,

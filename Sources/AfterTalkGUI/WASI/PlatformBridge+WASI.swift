@@ -28,6 +28,30 @@ extension PlatformBridge {
     // MARK: - Single-Canvas Desktop Window Placement & Bundled Browser Assets
 
     static func initialWindowPosition(for role: DesktopWindowRole, viewportWidth: Float) -> ImVec2? {
+        if let workArea = WASIAssetRegistry.hostWorkArea {
+            let originX = workArea.x
+            let originY = workArea.y
+            let availW = workArea.width
+            let availH = workArea.height
+            switch role {
+            case .mainChooser:
+                return ImVec2(originX + 18, originY + 18)
+            case .fileBrowser(let openIndex):
+                let cascade = Float(max(0, openIndex)) * 24
+                if availW >= 1260 {
+                    let x = min(originX + max(18, availW - 640), originX + 640 + cascade)
+                    return ImVec2(x, originY + 18 + cascade)
+                }
+                if availH >= 820 {
+                    return ImVec2(originX + 18 + cascade, originY + 496 + cascade)
+                }
+                return ImVec2(originX + 36 + cascade, originY + 36 + cascade)
+            case .textViewer:
+                return ImVec2(originX + 64, originY + 48)
+            case .resourceViewer:
+                return ImVec2(originX + 120, originY + 76)
+            }
+        }
         if WASIVirtualEnvironment.isVirtualLANMode {
             // In full-viewport transparent overlay mode, place AfterTalk's floating windows
             // cleanly on the left half of the desktop alongside the Classic Mac window on the right.
@@ -61,6 +85,11 @@ extension PlatformBridge {
     }
 
     static func initialBrowserWindowSize(viewportWidth: Float) -> ImVec2 {
+        if let workArea = WASIAssetRegistry.hostWorkArea {
+            let w = min(660, max(420, workArea.width - 36))
+            let h: Float = workArea.height >= 820 ? 350 : min(420, max(280, workArea.height - 72))
+            return ImVec2(w, h)
+        }
         if WASIVirtualEnvironment.isVirtualLANMode {
             return ImVec2(660, 350)
         }
