@@ -135,8 +135,16 @@ else
       hdel ":System Folder:Preferences:Users & Groups Data File" >/dev/null 2>&1 || true
       humount >/dev/null
     fi
+    # Point locally staged machines.json at ./machines/ while keeping defaultAssetBaseUrl intact
+    python3 - "$OUT/machines.json" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+data = json.loads(p.read_text())
+data["assetBaseUrl"] = "./machines/"
+p.write_text(json.dumps(data, indent=2) + "\n")
+PY
   else
-    echo "==> Note: $BASILISK_SRC not found; pass --yore-dir PATH or set DEMO_ASSET_BASE_URL to host Classic Mac ROM/disk assets."
+    echo "==> Note: $BASILISK_SRC not found; staged demo will use defaultAssetBaseUrl from machines.json."
   fi
 fi
 

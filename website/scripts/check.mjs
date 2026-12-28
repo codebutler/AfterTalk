@@ -6,6 +6,8 @@ import { visit } from 'unist-util-visit';
 import { DEFAULT_BASE, getSiteBase } from './site-base.mjs';
 
 const base = new URL(getSiteBase(), 'https://codebutler.github.io');
+const requireDemo = process.env.AFTERTALK_REQUIRE_DEMO === '1';
+const hasStagedDemo = existsSync(join('dist', 'demo', 'index.html'));
 const files = readdirSync('dist', { recursive: true });
 const pages = new Map();
 const errors = [];
@@ -53,6 +55,9 @@ for (const [file, { refs }] of pages) {
     const path = decodeURIComponent(url.pathname.slice(base.pathname.length));
     const target = path.endsWith('/') || !path ? path + 'index.html' : path;
     const id = decodeURIComponent(url.hash.slice(1));
+    if (target === 'demo/index.html' && !hasStagedDemo && !requireDemo) {
+      continue;
+    }
     if (
       !url.pathname.startsWith(base.pathname) ||
       !existsSync(join('dist', target)) ||
@@ -63,14 +68,24 @@ for (const [file, { refs }] of pages) {
   }
 }
 assert.deepEqual(errors, []);
-for (const file of [
+const requiredFiles = [
   'index.html',
   'docs/start/index.html',
   'llms.txt',
   'llms-full.txt',
   'test-matrix/index.html',
-]) {
-  assert(statSync(join('dist', file)).size > 0);
+];
+if (requireDemo || hasStagedDemo) {
+  requiredFiles.push(
+    'demo/index.html',
+    'demo/boot.js',
+    'demo/sw.js',
+    'demo/machines.json',
+    'demo/AfterTalkGUI.wasm',
+  );
+}
+for (const file of requiredFiles) {
+  assert(statSync(join('dist', file)).size > 0, `Missing or empty ${file}`);
 }
 const index = readFileSync('dist/llms.txt', 'utf8');
 const full = readFileSync('dist/llms-full.txt', 'utf8');
