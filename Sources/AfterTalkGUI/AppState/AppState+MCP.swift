@@ -459,6 +459,18 @@ extension AppState {
             dismissErrorAlert()
             return .object(["action": .string(action), "ok": .bool(true)])
 
+        case "clipboard_pull":
+            pullFocusedClipboard()
+            return .object(["action": .string(action), "ok": .bool(true)])
+
+        case "clipboard_push":
+            pushFocusedClipboard()
+            return .object(["action": .string(action), "ok": .bool(true)])
+
+        case "clipboard_type":
+            typeFocusedClipboard()
+            return .object(["action": .string(action), "ok": .bool(true)])
+
         default:
             throw AfterTalkMCPError.invalidArgument("Unknown gui_dispatch action '\(action)'.")
         }

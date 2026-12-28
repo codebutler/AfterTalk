@@ -482,6 +482,12 @@ aft timbuktu input --interface vmenet0 --user testuser --password-stdin \
 # Send a FlashNote message with optional file attachments (Service 2)
 aft timbuktu flashnote --interface vmenet0 --user testuser --password-stdin \
   --attach ./readme.txt "Quadra 800" "Check out this file from AfterTalk!"
+
+# Bidirectional clipboard sync via Timbuktu Pro Service 4 (UTF-8<->MacRoman/CR, PNG<->PICT v2)
+aft timbuktu clipboard get --interface vmenet0 "Quadra 800"
+aft timbuktu clipboard get --interface vmenet0 "Quadra 800" --out /tmp/mac-clip.png
+aft timbuktu clipboard set --interface vmenet0 "Quadra 800" "Hello from modern Mac!"
+aft timbuktu clipboard set --interface vmenet0 "Quadra 800" --file ./screenshot.png
 ```
 
 ### MacIP Gateway (`aft macip`)
@@ -593,6 +599,12 @@ aft ppc action --interface vmenet0 "Power Mac G4" quit --app SimpleText
 
 # Send any raw 4CC Apple Event with optional direct object ('----')
 aft ppc send --interface vmenet0 "Power Mac G4" SimpleText aevt oapp
+
+# Bidirectional clipboard sync over Program Linking (Standard Additions 'Jons'/'gClp' & 'pClp', Core 'pcli' fallback)
+aft ppc clipboard get --interface vmenet0 "Power Mac G4" --user eric --password-stdin
+aft ppc clipboard get eppc://192.168.1.50:3031 --type pict --out /tmp/clip.png --user eric --password-stdin
+aft ppc clipboard set --interface vmenet0 "Power Mac G4" "https://example.com" --user eric --password-stdin
+aft ppc clipboard set eppc://192.168.1.50:3031 --file ./diagram.png --user eric --password-stdin
 
 # Evaluate an AppleScript snippet against a remote Classic Mac (ADSP or eppc://)
 aft ppc eval --interface vmenet0 --host "Power Mac G4" --user eric --password-stdin --event-log \

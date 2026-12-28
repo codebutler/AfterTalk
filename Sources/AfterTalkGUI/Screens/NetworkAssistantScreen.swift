@@ -580,6 +580,17 @@ struct ANARemoteScreenView: Screen {
                         ana.requestInventory(for: m, useHelper: useHelper(for: m), targetWindow: window)
                     }
                 }
+                Separator()
+                let hasPPC = appState.matchingPPCHost(forComputerName: window.computerName) != nil
+                MenuItem("Pull Clipboard", enabled: hasPPC && !window.isClipboardBusy) { [self] in
+                    appState.pullClipboard(from: .anaKeystrokes(window: window))
+                }
+                MenuItem("Push Clipboard", enabled: hasPPC && !window.isClipboardBusy) { [self] in
+                    appState.pushClipboard(to: .anaKeystrokes(window: window))
+                }
+                MenuItem("Type Clipboard as Keystrokes", enabled: window.isControlMode && !window.isScreenLocked && !window.isClipboardBusy) { [self] in
+                    ana.typeClipboard(to: window)
+                }
             }
             SameLine(spacing: 6)
             Button("Refresh", size: ImVec2(68, 0)) { [self] in
@@ -589,6 +600,41 @@ struct ANARemoteScreenView: Screen {
             Button("Disconnect", size: ImVec2(86, 0)) { [self] in
                 ana.disconnectRemoteWindow(window)
             }
+
+            // Compact Platinum Clipboard Strip (Companion PPC Pull/Push + Universal Keystroke Fallback + Auto-Sync)
+            Spacing()
+            let ppcHost = appState.matchingPPCHost(forComputerName: window.computerName)
+            Text("Clipboard:").alignTextToFramePadding()
+            SameLine(spacing: 6)
+            BeginDisabled(ppcHost == nil || window.isClipboardBusy) { [self] in
+                Button("Pull", size: ImVec2(54, 0)) { [self] in
+                    appState.pullClipboard(from: .anaKeystrokes(window: window))
+                }
+                SameLine(spacing: 6)
+                Button("Push", size: ImVec2(54, 0)) { [self] in
+                    appState.pushClipboard(to: .anaKeystrokes(window: window))
+                }
+            }
+            SameLine(spacing: 6)
+            BeginDisabled(!window.isControlMode || window.isScreenLocked || window.isClipboardBusy) { [self] in
+                Button("Type", size: ImVec2(54, 0)) { [self] in
+                    ana.typeClipboard(to: window)
+                }
+            }
+            SameLine(spacing: 12)
+            BeginDisabled(ppcHost == nil) { [self] in
+                Checkbox("Auto-Sync", value: window.$autoSyncClipboard)
+            }
+            let clipHint = window.clipboardStatusText.isEmpty
+                ? (ppcHost != nil ? "Program Linking ready" : "Type keys fallback")
+                : window.clipboardStatusText
+            GenevaScope {
+                let clipW = UI.calcTextSize(clipHint).x
+                let clipX = max(UI.cursorPos.x + 12, PlatinumForm.windowPadX + displayW + 4 - clipW)
+                SameLine(offsetFromStartX: clipX)
+                TextDisabled(clipHint).alignTextToFramePadding()
+            }
+            appState.pollANAAutoSyncClipboard(for: window)
 
             Spacing()
 

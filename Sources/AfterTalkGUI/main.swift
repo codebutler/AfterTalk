@@ -415,6 +415,22 @@ MainActor.assumeIsolated {
             NativeMenuItem("Delete...", shortcut: backspaceShortcut, isEnabled: { hasSelection() && !UI.isWantTextInput }) {
                 appState.focusedSession?.showDeleteDialog = true
             }
+            NativeMenuSeparator()
+            NativeMenuItem("Pull Clipboard from Mac", isEnabled: {
+                appState.focusedClipboardCapability().canPull
+            }) {
+                appState.pullFocusedClipboard()
+            }
+            NativeMenuItem("Push Clipboard to Mac", isEnabled: {
+                appState.focusedClipboardCapability().canPush
+            }) {
+                appState.pushFocusedClipboard()
+            }
+            NativeMenuItem("Type Clipboard as Keystrokes", isEnabled: {
+                appState.focusedClipboardCapability().canType
+            }) {
+                appState.typeFocusedClipboard()
+            }
         }
         NativeMenu("View") {
             NativeMenuItem("as Icons", isEnabled: hasAnyFinderWindow,

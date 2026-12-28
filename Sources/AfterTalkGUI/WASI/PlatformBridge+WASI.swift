@@ -220,6 +220,27 @@ extension PlatformBridge {
         }
     }
 
+    static func readClipboardText() -> String? {
+        guard let cStr = CImGui_GetClipboardText() else { return nil }
+        let str = String(cString: cStr)
+        return str.isEmpty ? nil : str
+    }
+
+    static func readClipboardImagePNG() -> Data? {
+        nil
+    }
+
+    static func writeClipboard(text: String?, pngImage: Data?) {
+        if let text {
+            copyToClipboard(text)
+        }
+        _ = pngImage
+    }
+
+    static func clipboardChangeGeneration() -> Int {
+        readClipboardText()?.hashValue ?? 0
+    }
+
     static func postNotification(title: String, body: String) {
         _ = (title, body)
     }

@@ -6,7 +6,7 @@
 // and Mac OS 9 `eppc://` TCP 3031.
 
 #if !os(WASI)
-import Foundation
+public import Foundation
 public import MCP
 import AFPSession
 import AppleTalkCore
@@ -14,6 +14,7 @@ import AfterTalkClient
 import AppleScriptEngine
 import PPCToolbox
 import Shared
+import Utilities
 
 extension StandaloneMCPBackend {
 
@@ -491,6 +492,202 @@ extension StandaloneMCPBackend {
         case .alias(let d): return .string("alias(\(d.count) bytes)")
         case .raw(let t, let d): return .string("\(t.quotedDescription)(\(d.count) bytes)")
         }
+    }
+
+    // MARK: - Program Linking Clipboard (`ppc_clipboard_get` / `ppc_clipboard_set`)
+
+    public func ppcClipboardGet(
+        target: String,
+        portName: String?,
+        requestedType: String?,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> (payload: Value, pngData: Data?) {
+        let effectivePort = (portName?.isEmpty == false) ? portName! : "Finder"
+        let auth = Self.resolvePPCAuth(credentials)
+        let timeoutDur = Duration.milliseconds(max(1000, Int((timeoutSeconds * 1000.0).rounded())))
+        let reqType: AEFourCC?
+        switch requestedType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case nil, "", "auto": reqType = nil
+        case "text": reqType = AEConstants.typeChar
+        case "pict", "image": reqType = AEConstants.typePICT
+        case let other?:
+            throw AfterTalkMCPError.invalidArgument("Invalid requested_type '\(other)'. Expected 'auto', 'text', or 'pict'.")
+        }
+
+        let content: MacClipboardContent
+        if let (eppcHost, eppcPort) = Self.parseEPPCTarget(target, transport: transport) {
+            let portRec = try await EPPCClient.resolvePort(named: effectivePort, host: eppcHost, port: eppcPort)
+            let client = try await EPPCClient.connect(host: eppcHost, port: eppcPort)
+            defer { Task { await client.close() } }
+            try await client.startSession(targetPort: portRec, auth: auth)
+            content = try await client.getClipboard(requestedType: reqType, timeout: timeoutDur)
+        } else {
+            let tx = try resolveAppleTalkTransport(transport)
+            let opened = try await openDatagramIO(transport: tx, replySocket: 0x24)
+            defer { Task { await opened.io.close() } }
+            let parsedTarget = NBPNameParser.parse(target, defaultType: "PPCToolBox")
+            let dest = try await resolvePPCDestination(
+                target: parsedTarget.object,
+                zone: parsedTarget.zone,
+                opened: opened,
+                replySocket: 0x24
+            )
+            let ports = (try? await PPCClient.listPorts(on: dest, over: opened.io, localSocket: 0x24)) ?? []
+            let portRec = Self.matchPortRec(named: effectivePort, from: ports)
+            let conn = try await ADSPConnection.connect(
+                to: dest,
+                over: opened.io,
+                localSocket: 0x25,
+                closeIOOnTeardown: false
+            )
+            let session = try await PPCClient.startSession(over: conn, targetPort: portRec, auth: auth)
+            defer {
+                Task {
+                    await session.end()
+                    await conn.close()
+                }
+            }
+            content = try await session.getClipboard(requestedType: reqType, timeout: timeoutDur)
+        }
+        return Self.encodeClipboardPayload(content, target: target, protocolName: "ppc", portName: effectivePort)
+    }
+
+    public func ppcClipboardSet(
+        target: String,
+        portName: String?,
+        text: String?,
+        imagePath: String?,
+        imageBase64: String?,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> Value {
+        let content = try Self.buildMCPClipboardContent(text: text, imagePath: imagePath, imageBase64: imageBase64)
+        let effectivePort = (portName?.isEmpty == false) ? portName! : "Finder"
+        let auth = Self.resolvePPCAuth(credentials)
+        let timeoutDur = Duration.milliseconds(max(1000, Int((timeoutSeconds * 1000.0).rounded())))
+
+        if let (eppcHost, eppcPort) = Self.parseEPPCTarget(target, transport: transport) {
+            let portRec = try await EPPCClient.resolvePort(named: effectivePort, host: eppcHost, port: eppcPort)
+            let client = try await EPPCClient.connect(host: eppcHost, port: eppcPort)
+            defer { Task { await client.close() } }
+            try await client.startSession(targetPort: portRec, auth: auth)
+            try await client.setClipboard(content, preferImage: content.hasImage && !content.hasText, timeout: timeoutDur)
+        } else {
+            let tx = try resolveAppleTalkTransport(transport)
+            let opened = try await openDatagramIO(transport: tx, replySocket: 0x24)
+            defer { Task { await opened.io.close() } }
+            let parsedTarget = NBPNameParser.parse(target, defaultType: "PPCToolBox")
+            let dest = try await resolvePPCDestination(
+                target: parsedTarget.object,
+                zone: parsedTarget.zone,
+                opened: opened,
+                replySocket: 0x24
+            )
+            let ports = (try? await PPCClient.listPorts(on: dest, over: opened.io, localSocket: 0x24)) ?? []
+            let portRec = Self.matchPortRec(named: effectivePort, from: ports)
+            let conn = try await ADSPConnection.connect(
+                to: dest,
+                over: opened.io,
+                localSocket: 0x25,
+                closeIOOnTeardown: false
+            )
+            let session = try await PPCClient.startSession(over: conn, targetPort: portRec, auth: auth)
+            defer {
+                Task {
+                    await session.end()
+                    await conn.close()
+                }
+            }
+            try await session.setClipboard(content, preferImage: content.hasImage && !content.hasText, timeout: timeoutDur)
+        }
+        return .object([
+            "ok": .bool(true),
+            "target": .string(target),
+            "port_name": .string(effectivePort),
+            "protocol": .string("ppc"),
+            "summary": .string(content.summaryDescription),
+            "has_text": .bool(content.hasText),
+            "has_image": .bool(content.hasImage),
+        ])
+    }
+
+    // MARK: - Shared MCP Clipboard Helpers
+
+    internal static func buildMCPClipboardContent(
+        text: String?,
+        imagePath: String?,
+        imageBase64: String?
+    ) throws -> MacClipboardContent {
+        var pngData: Data?
+        var rawFlavors: [MacScrapFlavor] = []
+
+        if let imagePath, !imagePath.isEmpty {
+            let data = try Data(contentsOf: URL(fileURLWithPath: imagePath))
+            if MacPNGDecoder.looksLikePNG(data) {
+                pngData = data
+            } else if MacPICTDecoder.looksLikePICT(data) {
+                rawFlavors.append(MacScrapFlavor(type: MacScrapFlavor.typePICT, data: data))
+            } else {
+                throw AfterTalkMCPError.invalidArgument("File at '\(imagePath)' is neither a PNG nor a QuickDraw PICT image.")
+            }
+        } else if let imageBase64, !imageBase64.isEmpty {
+            guard let decoded = Data(base64Encoded: imageBase64, options: .ignoreUnknownCharacters) else {
+                throw AfterTalkMCPError.invalidArgument("image_base64 is not valid base64 data.")
+            }
+            if MacPNGDecoder.looksLikePNG(decoded) {
+                pngData = decoded
+            } else if MacPICTDecoder.looksLikePICT(decoded) {
+                rawFlavors.append(MacScrapFlavor(type: MacScrapFlavor.typePICT, data: decoded))
+            } else {
+                throw AfterTalkMCPError.invalidArgument("image_base64 payload is neither PNG nor QuickDraw PICT.")
+            }
+        }
+
+        let content = MacClipboardContent(text: text, pngImage: pngData, rawFlavors: rawFlavors)
+        guard !content.isEmpty else {
+            throw AfterTalkMCPError.invalidArgument("Provide at least one of 'text', 'image_path', or 'image_base64'.")
+        }
+        return content
+    }
+
+    internal static func encodeClipboardPayload(
+        _ content: MacClipboardContent,
+        target: String,
+        protocolName: String,
+        portName: String? = nil
+    ) -> (payload: Value, pngData: Data?) {
+        var obj: [String: Value] = [
+            "ok": .bool(true),
+            "target": .string(target),
+            "protocol": .string(protocolName),
+            "is_empty": .bool(content.isEmpty),
+            "has_text": .bool(content.hasText),
+            "has_image": .bool(content.hasImage),
+            "summary": .string(content.summaryDescription),
+            "flavors": .array(content.rawFlavors.map {
+                .object([
+                    "type": .string($0.typeCode),
+                    "bytes": .int($0.data.count),
+                ])
+            }),
+        ]
+        if let portName {
+            obj["port_name"] = .string(portName)
+        }
+        if let text = content.text {
+            obj["text"] = .string(text)
+        }
+        if let w = content.imageWidth, let h = content.imageHeight {
+            obj["image_width"] = .int(w)
+            obj["image_height"] = .int(h)
+        }
+        if let png = content.pngImage {
+            obj["png_bytes"] = .int(png.count)
+        }
+        return (.object(obj), content.pngImage)
     }
 }
 #endif
