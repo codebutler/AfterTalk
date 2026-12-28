@@ -7,14 +7,7 @@ Install AfterTalk on your Mac or Linux computer, connect your vintage Mac, and t
 
 ## 1. Download and install
 
-Download AfterTalk from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases):
-
-- **macOS 26 or later (Apple Silicon & Intel)** — Open `AfterTalk-<version>-macOS.dmg`, drag **AfterTalk** to Applications and open it. (On macOS 15+, see [Build from source](/AfterTalk/docs/install/#build-from-source).)
-- **Debian, Ubuntu & Raspberry Pi OS** — Install `aftertalk` (desktop + CLI) or `aftertalk-cli` (headless) from AfterTalk’s APT repository, or download a `.deb` from GitHub Releases. See [Linux installation](/AfterTalk/docs/install/#linux).
-- **Arch Linux & Omarchy** — Build from `packaging/arch/` with `makepkg -si` or use the self-hosted Pacman repository. See [Linux installation](/AfterTalk/docs/install/#linux).
-- **Linux AppImage or source builds** — Portable AppImage (`x86_64` / `aarch64`) and Swift 6.2+ source builds are also available.
-
-Need full repository setup commands, checksum verification, build-from-source instructions, or update options? See [Installation](/AfterTalk/docs/install/).
+Follow the [Installation guide](/AfterTalk/docs/install/) to install AfterTalk on macOS or Linux.
 
 ## 2. Finish Setup Assistant
 
@@ -36,11 +29,3 @@ Connect over Ethernet, a TashTalk USB LocalTalk adapter, LocalTalk over UDP (for
 - **Browse a vintage Mac’s files:** Turn on file sharing on the Mac, then [connect to it as a client in AfterTalk](/AfterTalk/docs/file-sharing/#as-a-client).
 - **Share a folder to the vintage Mac:** [Run AfterTalk as an AppleShare server](/AfterTalk/docs/file-sharing/#as-a-server) so your folder appears in the Mac’s Chooser.
 - **Browse modern websites or print:** Try [Retro Proxy](/AfterTalk/docs/retro-proxy/) or [Printing](/AfterTalk/docs/printing/).
-
-## Customize appearance & toolbar
-
-Open **Settings → Application → Appearance** to adjust the desktop app:
-
-- **Theme & Platinum Variation:** Pick **System**, **Light**, or **Dark** Platinum chrome, and match your OS accent color or any of the 21 classic Mac OS 9 highlight schemes.
-- **Customize Toolbar…:** Choose which service buttons stay pinned in the toolbar (`File Sharing`, `Print Server`, and `Peers` are pinned by default; other services appear automatically while running).
-- **Startup behavior:** Configure launch at login, window visibility on launch, and compact toolbar mode under **Settings → Application → General**.

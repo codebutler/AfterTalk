@@ -1,0 +1,333 @@
+// ScreenshotCapture+WebsiteDocs.swift
+// AfterTalkGUI
+//
+// Automated 2× Retina headless Metal screenshot capture sequence for the remaining
+// documentation website screens in both Light and Dark Platinum (`light/<name>.png`
+// and `dark/<name>.png`):
+//   1. settings-application  — Settings -> Application -> Appearance
+//   2. customize-toolbar     — Customize Toolbar dialog
+//   3. appleshare-activity   — AppleShare Activity monitor
+//   4. mcp-activity          — MCP Activity monitor
+//   5. netboot-activity      — NetBoot Activity monitor
+//   6. router-activity       — Router Activity monitor
+//   7. program-linking       — Program Linking browser & ports
+//   8. helper-monitor        — Helper Monitor (macOS daemon sessions)
+//   9. remote-audio          — ANA Audio Announce & Talk dialog
+//  10. remote-quit-apps      — ANA Quit Applications confirmation dialog
+//
+// Triggered via: AFTERTALK_CAPTURE_DIR=/tmp/web-shots AFTERTALK_FORCE_ACTIVE=1 AFTERTALK_WEBSITE_DOCS_CAPTURE=1
+
+import Foundation
+import AfterTalkClient
+import SwiftImGui
+import AFPServer
+import AppleTalkCore
+import AppleTalkRouter
+import AppleNetworkAssistant
+import PPCToolbox
+import RetroProxy
+
+extension ScreenshotCapture {
+    static func runWebsiteDocsCaptureSequence(appState: AppState, outputDir: URL) async {
+        let initialAppearance = appState.appearanceOverride
+        let initialMode = appState.currentAppearanceMode
+        let savedPinned = appState.pinnedToolbarServices
+
+        appState.stopDiscovery()
+        appState.bonjourBrowser.clearResults()
+        appState.slpBrowser.clearResults()
+        appState.discoveryError = ""
+        appState.showMainWindow = false
+        appState.showSettings = false
+        appState.showCustomizeToolbar = false
+        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+
+        let fm = FileManager.default
+        let lightDir = outputDir.appendingPathComponent("light", isDirectory: true)
+        let darkDir = outputDir.appendingPathComponent("dark", isDirectory: true)
+        try? fm.createDirectory(at: lightDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: darkDir, withIntermediateDirectories: true)
+
+        // Seed clean, realistic, privacy-safe sample service states for Settings & Activity windows
+        let now = Date()
+        appState.fileSharingService.serverName = "AfterTalk Server"
+        appState.fileSharingService.selectedInterface = "en0"
+        appState.fileSharingService.boundInterface = "en0"
+        appState.fileSharingService.boundAddress = "65280.1.250"
+        appState.fileSharingService.enableTCP = true
+        appState.fileSharingService.enableBonjour = true
+        appState.fileSharingService.enableSLP = true
+        appState.fileSharingService.slpActive = true
+        appState.fileSharingService.allowGuest = true
+        appState.fileSharingService.readOnly = false
+        appState.fileSharingService.tcpPort = "548"
+        appState.fileSharingService.boundTCPAddress = "192.168.1.42:548"
+        appState.fileSharingService.startedAt = now.addingTimeInterval(-5420)
+        appState.fileSharingService.volumes = [
+            SharedVolumeConfig(name: "Macintosh Files", path: "/Users/Shared/Macintosh Files"),
+            SharedVolumeConfig(name: "Classic Software", path: "/Users/Shared/Classic Software"),
+        ]
+        appState.fileSharingService.selectedVolumeIndex = 0
+        appState.fileSharingService.isRunning = true
+        appState.fileSharingService.showServerInfo = true
+        appState.fileSharingService.connectedSessions = [
+            AFPServerSessionInfo(
+                id: 1, aspSessionID: 1,
+                client: AppleTalkAddress(network: 65280, node: 226, socket: 251),
+                userName: "Akira", isLoggedIn: true, isGuest: false, openForks: 2,
+                openVolumes: ["Macintosh Files"],
+                connectedSince: now.addingTimeInterval(-1860)
+            ),
+            AFPServerSessionInfo(
+                id: 2, aspSessionID: 0,
+                client: nil,
+                clientDescription: "192.168.1.54:49182",
+                userName: "alex", isLoggedIn: true, isGuest: false, openForks: 1,
+                openVolumes: ["Classic Software"],
+                connectedSince: now.addingTimeInterval(-840)
+            ),
+            AFPServerSessionInfo(
+                id: 3, aspSessionID: 2,
+                client: AppleTalkAddress(network: 65280, node: 88, socket: 250),
+                userName: "", isLoggedIn: true, isGuest: true, openForks: 0,
+                openVolumes: ["Macintosh Files"],
+                connectedSince: now.addingTimeInterval(-245)
+            ),
+        ]
+
+        appState.retroProxyService.seedDemo(mode: .retro)
+        appState.netBootService.seedDemo(withNetBoot1: true)
+        appState.netBootService.activityFilterIndex = 0
+        appState.p2pService.seedDemo()
+        appState.routerService.seedDemo(primaryInterface: "en0")
+        let baseSnap = appState.routerService.snapshot
+        let cleanPorts = baseSnap.ports.map { port -> RouterPortSnapshot in
+            guard port.kind == .aurp else { return port }
+            return RouterPortSnapshot(
+                id: "aurp:globaltalk.example",
+                kind: port.kind,
+                interface: "globaltalk.example:387",
+                seedMode: port.seedMode,
+                isExtended: port.isExtended,
+                isActive: port.isActive,
+                isSeeded: port.isSeeded,
+                address: port.address,
+                networkRange: port.networkRange,
+                zones: port.zones,
+                defaultZone: port.defaultZone,
+                rxPackets: port.rxPackets,
+                txPackets: port.txPackets,
+                forwardedPackets: port.forwardedPackets,
+                droppedPackets: port.droppedPackets,
+                localDeliveredPackets: port.localDeliveredPackets
+            )
+        }
+        appState.routerService.snapshot = RouterSnapshot(
+            isRunning: baseSnap.isRunning,
+            startedAt: baseSnap.startedAt,
+            ports: cleanPorts,
+            routes: baseSnap.routes,
+            zones: baseSnap.zones,
+            stats: baseSnap.stats
+        )
+        appState.mcpService.seedDemo(active: true)
+
+        // Seed realistic Program Linking (PPC Toolbox) hosts, ports, and event log
+        let ppc = appState.ppcService
+        ppc.isDemoMode = true
+        ppc.transportMode = PPCTransportMode.appleTalk.rawValue
+        ppc.zone = "Studio"
+        ppc.hosts = [
+            PPCHostEntry(
+                host: PPCHost(name: "Power Mac G4", zone: "Studio", address: AppleTalkAddress(network: 65280, node: 142, socket: 249)),
+                interface: "en0"
+            ),
+            PPCHostEntry(
+                host: PPCHost(name: "Quadra 800", zone: "Studio", address: AppleTalkAddress(network: 65280, node: 88, socket: 251)),
+                interface: "en0"
+            ),
+            PPCHostEntry(
+                host: PPCHost(name: "PowerBook G3", zone: "Studio", address: AppleTalkAddress(network: 65280, node: 203, socket: 248)),
+                interface: "vmenet0"
+            ),
+        ]
+        ppc.selectedHostIndex = 0
+        ppc.ports = [
+            PortInfoRec(authRequired: true, port: PPCPortRec(name: "Finder", kind: .creatorAndType(creator: "MACS", type: "ep01"))),
+            PortInfoRec(authRequired: false, port: PPCPortRec(name: "SimpleText", kind: .creatorAndType(creator: "ttxt", type: "ep01"))),
+            PortInfoRec(authRequired: true, port: PPCPortRec(name: "Script Editor", kind: .creatorAndType(creator: "ToyS", type: "ep01"))),
+            PortInfoRec(authRequired: false, port: PPCPortRec(name: "FileMaker Pro", kind: .creatorAndType(creator: "FMP3", type: "ep01"))),
+        ]
+        ppc.selectedPortIndex = 0
+        ppc.authMode = 1
+        ppc.username = "alex"
+        ppc.password = "classic9"
+        ppc.customEventClass = "core"
+        ppc.customEventID = "getd"
+        ppc.customDirectText = ""
+        ppc.errorMessage = ""
+        ppc.statusMessage = "Connected to Power Mac G4 (65280.142.249) · 4 linkable applications."
+        ppc.eventLog = [
+            PPCEventLogEntry(timestamp: "14:22:08", target: "Finder @ Power Mac G4", summary: "getd ('core'/'getd')", reply: "OK — \"Mac OS 9.2.2\""),
+            PPCEventLogEntry(timestamp: "14:21:35", target: "Finder @ Power Mac G4", summary: "empty-trash ('fndr'/'empt')", reply: "OK ('aevt'/'ansr')"),
+            PPCEventLogEntry(timestamp: "14:19:54", target: "SimpleText @ Power Mac G4", summary: "oapp ('aevt'/'oapp')", reply: "OK ('aevt'/'ansr')"),
+        ]
+        ppc.dictionaries = [PPCBuiltinDictionaries.finder]
+        ppc.selectedSuiteIndex = 0
+        ppc.selectedDictionaryRowIndex = 0
+        ppc.selectedTabIndex = 0
+
+        // Seed realistic Helper Monitor daemon sessions and logs
+        appState.helperMonitor.isConnected = true
+        appState.helperMonitor.connectionCount = 2
+        appState.helperMonitor.selectedTabIndex = 0
+        appState.helperMonitor.errorMessage = ""
+        appState.helperMonitor.activeConnections = [
+            HelperConnectionRow(id: "dsi-01", transportType: "dsi", serverAddress: "192.168.1.50:548", connectedAt: now.addingTimeInterval(-425), isSessionOpen: true),
+            HelperConnectionRow(id: "ddp-02", transportType: "ddp", serverAddress: "en0 (200.42.250)", connectedAt: now.addingTimeInterval(-190), isSessionOpen: true),
+            HelperConnectionRow(id: "ddp-03", transportType: "ddp", serverAddress: "vmenet0 (65280.226.251)", connectedAt: now.addingTimeInterval(-64), isSessionOpen: true),
+        ]
+        appState.helperMonitor.logs = [
+            HelperLogRow(timestamp: now.addingTimeInterval(-430), level: "info", category: "xpc", message: "Accepted FSKit client connection (2 active clients)."),
+            HelperLogRow(timestamp: now.addingTimeInterval(-425), level: "info", category: "dsi", message: "Opened TCP/IP AFP session dsi-01 to 192.168.1.50:548."),
+            HelperLogRow(timestamp: now.addingTimeInterval(-195), level: "info", category: "bpf", message: "Opened /dev/bpf0 for EtherTalk Phase 2 on en0."),
+            HelperLogRow(timestamp: now.addingTimeInterval(-190), level: "info", category: "ddp", message: "Acquired AppleTalk node 200.42 on en0 (session ddp-02)."),
+            HelperLogRow(timestamp: now.addingTimeInterval(-64), level: "info", category: "ddp", message: "Opened ASP session ddp-03 to 65280.226.251 via vmenet0."),
+        ]
+
+        // Seed realistic ANA/ARD lab for Remote Audio & Quit Applications dialogs
+        let ana = appState.anaService
+        ana.seedDemoLab()
+        appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned
+
+        func captureSuite(in themeDir: URL, mode: AppearanceMode) async {
+            appState.selectAppearanceMode(mode)
+            appState.selectScheme(10)
+            await waitFrames(300)
+
+            // 1. Settings -> Application -> Appearance (French Blue sits cleanly mid-list with zero bottom clipping)
+            appState.selectScheme(7)
+            appState.selectedSettingsTab = 9
+            appState.selectedApplicationSettingsTab = 1
+            appState.showSettings = true
+            SetWindowFocus.now(AfterTalkWindowID.settings)
+            await waitFrames(350)
+            await snap("settings-application.png", in: themeDir, focusedOnly: true)
+            appState.showSettings = false
+            appState.selectScheme(10) // Restore Classic Mac OS 9 Lavender for remaining screens
+            await waitFrames(150)
+
+            // 2. Customize Toolbar dialog
+            appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned
+            appState.showCustomizeToolbar = true
+            SetWindowFocus.now(AfterTalkWindowID.customizeToolbar)
+            await waitFrames(350)
+            await snap("customize-toolbar.png", in: themeDir, focusedOnly: true)
+            appState.showCustomizeToolbar = false
+            await waitFrames(150)
+
+            // 3. AppleShare Activity
+            appState.fileSharingService.showServerInfo = true
+            appState.showAppleShareActivity = true
+            SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
+            await waitFrames(350)
+            await snap("appleshare-activity.png", in: themeDir, focusedOnly: true)
+            appState.showAppleShareActivity = false
+            await waitFrames(150)
+
+            // 4. MCP Activity
+            appState.showMCPActivity = true
+            SetWindowFocus.now(AfterTalkWindowID.mcpActivity)
+            await waitFrames(350)
+            await snap("mcp-activity.png", in: themeDir, focusedOnly: true)
+            appState.showMCPActivity = false
+            await waitFrames(150)
+
+            // 5. NetBoot Activity (re-seed after startup rescan so discoveredImages stays populated)
+            appState.netBootService.seedDemo(withNetBoot1: true)
+            appState.netBootService.activityFilterIndex = 0
+            appState.showNetBootActivity = true
+            SetWindowFocus.now(AfterTalkWindowID.netBootActivity)
+            await waitFrames(350)
+            await snap("netboot-activity.png", in: themeDir, focusedOnly: true)
+            appState.showNetBootActivity = false
+            await waitFrames(150)
+
+            // 6. Router Activity (Ports tab with Ports / Routing Table / Zones / Log tabs)
+            appState.routerService.selectedTabIndex = 0
+            appState.showRouterActivity = true
+            SetWindowFocus.now(AfterTalkWindowID.routerActivity)
+            await waitFrames(350)
+            await snap("router-activity.png", in: themeDir, focusedOnly: true)
+            appState.showRouterActivity = false
+            await waitFrames(150)
+
+            // 7. Program Linking (Hosts, Running Applications / Ports, Remote Actions, Event Log)
+            ppc.selectedTabIndex = 0
+            appState.openProgramLinkingWindow()
+            SetWindowFocus.now(AfterTalkWindowID.programLinking)
+            await waitFrames(400)
+            await snap("program-linking.png", in: themeDir, focusedOnly: true)
+            appState.showProgramLinking = false
+            await waitFrames(150)
+
+            // 8. Helper Monitor
+            appState.helperMonitor.selectedTabIndex = 0
+            appState.showHelperMonitor = true
+            SetWindowFocus.now(AfterTalkWindowID.helperMonitor)
+            await waitFrames(350)
+            await snap("helper-monitor.png", in: themeDir, focusedOnly: true)
+            appState.showHelperMonitor = false
+            await waitFrames(150)
+
+            // 9. Remote Audio (ANA Audio Announce & Talk)
+            if let first = ana.machines.first {
+                ana.audioController.seedForScreenshot(machine: first)
+                SetWindowFocus.now(ANAAudioDialog.windowID)
+                await waitFrames(350)
+                await snap("remote-audio.png", in: themeDir, focusedOnly: true)
+                ana.audioController.stop()
+                ana.audioController.isOpen = false
+                await waitFrames(150)
+
+                // 10. Remote Quit Applications confirmation dialog
+                appState.setMainWindowCompact(false, persist: false)
+                appState.selectChooserService(.remoteControl)
+                appState.showMainWindow = true
+                SetWindowFocus.now(AfterTalkWindowID.main)
+                await waitFrames(200)
+                ana.openQuitAppsModal(for: first)
+                await waitFrames(350)
+                await snap("remote-quit-apps.png", in: themeDir, focusedOnly: true)
+                NativeWindowManager.shared.dismissAllModals()
+                ana.showQuitAppsModal = false
+                appState.showMainWindow = false
+                await waitFrames(150)
+            }
+        }
+
+        await captureSuite(in: lightDir, mode: .light)
+        await captureSuite(in: darkDir, mode: .dark)
+
+        // Cleanup
+        appState.fileSharingService.isRunning = false
+        appState.fileSharingService.connectedSessions = []
+        appState.fileSharingService.boundTCPAddress = ""
+        appState.retroProxyService.clearDemo()
+        appState.netBootService.clearDemo()
+        appState.routerService.clearDemo()
+        appState.mcpService.clearDemo()
+        appState.helperMonitor.isConnected = false
+        appState.helperMonitor.activeConnections = []
+        appState.helperMonitor.logs = []
+        ana.stopAll()
+        ppc.isDemoMode = false
+        ppc.hosts = []
+        appState.pinnedToolbarServices = savedPinned
+        appState.selectAppearanceMode(initialMode)
+        appState.appearanceOverride = initialAppearance
+        appState.applyCurrentAppearance()
+        await waitFrames(150)
+        Application.quit()
+    }
+}

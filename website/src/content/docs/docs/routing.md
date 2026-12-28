@@ -45,6 +45,15 @@ Select **Non-Seed** to learn network numbers and zones from the existing router.
 
 To connect directly with another AfterTalk user without manual port forwarding or static IPs, use [Internet Peering](/AfterTalk/docs/peers/) instead.
 
+## Monitor ports, routes & zones
+
+Click **Activity…** in **Settings → Router** (or choose **Activity…** from the toolbar’s **Router** menu) to open **Router Activity**. Inspect live port status and packet counters under **Ports**, learned RTMP/AURP networks under **Routing Table**, ZIP zone mappings under **Zones**, and router lifecycle events under **Log**.
+
+![Router Activity window in AfterTalk showing active EtherTalk, LocalTalk over UDP, and AURP ports with live packet counters](/AfterTalk/gui/light/router-activity.png)
+![Router Activity window in AfterTalk showing active EtherTalk, LocalTalk over UDP, and AURP ports with live packet counters](/AfterTalk/gui/dark/router-activity.png)
+
+*Router Activity showing live ports, routes, zones, and packet counters*
+
 ## Start a router from Terminal
 
 This example joins Ethernet to LocalTalk over UDP. Replace `en0` with your Ethernet interface and use network numbers available in your setup:

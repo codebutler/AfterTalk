@@ -20,7 +20,12 @@ Program Linking lets AfterTalk send Apple events to Finder and other scriptable 
 
 1. In AfterTalk, choose **Network → Program Linking…** on macOS, or **Utilities → Program Linking…** in the toolbar.
 2. Select the Mac under **Program Linking Hosts** and sign in with the account you allowed.
-3. Select an application and open the **Scripting Dictionary (GetAETE)** tab to see its commands and their parameters.
+3. Select an application under **Linkable Applications** to send remote Finder or Apple events directly, or open the **Scripting Dictionary (GetAETE)** tab to browse its commands and parameters.
+
+![Program Linking window in AfterTalk showing discovered vintage Mac hosts, linkable applications, remote actions, and the Apple Event log](/AfterTalk/gui/light/program-linking.png)
+![Program Linking window in AfterTalk showing discovered vintage Mac hosts, linkable applications, remote actions, and the Apple Event log](/AfterTalk/gui/dark/program-linking.png)
+
+*Program Linking browser and remote Apple Event actions in AfterTalk*
 
 ## Run a script
 
