@@ -492,7 +492,7 @@ struct AFP11ServerTests {
         #expect(await send(buildLogin(version: "AFPVersion 2.1", uam: "No User Authent"), to: h21, session: s21).errorCode == 0)
         let openRW21 = await send(buildOpenVol(bitmap: 0x0021, name: "PassVol", password: "volpass"), to: h21, session: s21)
         #expect(openRW21.errorCode == 0)
-        #expect(openRW21.payload.readUInt16(at: 2) == 0x0002) // HasVolumePassword set on AFP 2.1!
+        #expect(openRW21.payload.readUInt16(at: 2) == (AFPVolumeAttributes.hasVolumePassword | AFPVolumeAttributes.supportsCatSearch)) // HasVolumePassword (0x0002) | SupportsCatSearch (0x0008) on AFP 2.1!
         #expect(await send(buildOpenVol(bitmap: 0x0021, name: "ROVol"), to: h21, session: s21).errorCode == 0)
         #expect(await send(AFPCommandBuilder.createFile(volumeID: 2, directoryID: 2, name: "A"), to: h21, session: s21).errorCode == AFPServerResultCode.volLocked.rawValue)
     }

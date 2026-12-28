@@ -351,7 +351,7 @@ extension AFPSessionHandler {
         if bitmap & 0x0002 != 0 { params.append(contentsOf: item.parentDirectoryID.bigEndianBytes) }
         if bitmap & 0x0004 != 0 { params.append(contentsOf: item.creationDate.bigEndianBytes) }
         if bitmap & 0x0008 != 0 { params.append(contentsOf: item.modificationDate.bigEndianBytes) }
-        if bitmap & 0x0010 != 0 { params.append(contentsOf: UInt32(0x8000_0000).bigEndianBytes) }
+        if bitmap & 0x0010 != 0 { params.append(contentsOf: item.backupDate.bigEndianBytes) }
         if bitmap & 0x0020 != 0 { params.append(Self.finderInfo32(item.finderInfo)) }
         var longNameAt: Int?
         var shortNameAt: Int?
