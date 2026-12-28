@@ -524,13 +524,20 @@ async function main() {
     // to connect via Guest over real EtherTalk Phase 2 -> ASP -> AFP 2.2!
     console.log('==> Connecting from System 7.5.5 Chooser to AfterTalk AFP server...');
     await macClick(380, 110, 2);
-    await sleep(2000);
+    await sleep(3200);
     await cdp.screenshot(path.join(shotsDir, '07-sys755-afp-login.png'));
     console.log('==> Captured 07-sys755-afp-login.png');
 
-    // Confirm Guest Login dialog in System 7.5.5 (click OK at guest x=512, y=300) -> Volume select dialog
-    await macClick(512, 300, 1);
-    await sleep(2200);
+    // Press Enter on Login dialog (Guest is default) -> Volume select dialog -> Enter to mount "AfterTalk Shared"!
+    await cdp.eval(`
+      (async () => {
+        const m = window.afterTalkDemo.getMachine('system-7.5.5');
+        m.sendKey('Enter', true);
+        await new Promise(r => setTimeout(r, 80));
+        m.sendKey('Enter', false);
+      })()
+    `);
+    await sleep(3200);
     await cdp.screenshot(path.join(shotsDir, '08-sys755-volume-picker.png'));
     console.log('==> Captured 08-sys755-volume-picker.png');
 
@@ -565,16 +572,35 @@ async function main() {
         '6': ['Digit6', false], '7': ['Digit7', false], '8': ['Digit8', false],
         '9': ['Digit9', false],
       };
+      const keys = [];
       for (const ch of text) {
         if (ch >= 'a' && ch <= 'z') {
-          await macKey(`Key${ch.toUpperCase()}`);
+          keys.push([`Key${ch.toUpperCase()}`, false]);
         } else if (ch >= 'A' && ch <= 'Z') {
-          await macKey(`Key${ch}`, ['ShiftLeft']);
+          keys.push([`Key${ch}`, true]);
         } else if (charMap[ch]) {
-          await macKey(charMap[ch][0], charMap[ch][1] ? ['ShiftLeft'] : []);
+          keys.push(charMap[ch]);
         }
-        await sleep(30);
       }
+      await cdp.eval(`
+        (async () => {
+          const m = window.afterTalkDemo.getMachine('system-7.5.5');
+          for (const [code, shift] of ${JSON.stringify(keys)}) {
+            if (shift) {
+              m.sendKey('ShiftLeft', true);
+              await new Promise(r => setTimeout(r, 25));
+            }
+            m.sendKey(code, true);
+            await new Promise(r => setTimeout(r, 40));
+            m.sendKey(code, false);
+            await new Promise(r => setTimeout(r, 25));
+            if (shift) {
+              m.sendKey('ShiftLeft', false);
+              await new Promise(r => setTimeout(r, 25));
+            }
+          }
+        })()
+      `);
     }
 
     // Close Chooser window (click its close box at x=98, y=73) so we see AfterTalk Shared mounted on Desktop!
