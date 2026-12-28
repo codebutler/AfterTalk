@@ -801,6 +801,9 @@
       gap: 4px;
       margin-top: 5px;
     }
+    .net-wisp-custom.hidden {
+      display: none;
+    }
     .plat-input {
       flex: 1;
       min-width: 0;
@@ -1250,7 +1253,6 @@
             <span class="net-kv-label">Node:</span>
             <strong id="net-at-node" class="net-mono">Starting…</strong>
           </span>
-          <button id="net-rescan-btn" type="button" class="plat-btn">Rescan AppleTalk</button>
         </div>
         <div class="net-sublabel">Connected Switch Ports (<span id="net-ports-count">0</span>)</div>
         <div id="net-ports-list" class="net-list-well"></div>
@@ -1295,8 +1297,9 @@
           <button id="net-wisp-off-btn" type="button" class="plat-btn is-active" data-wisp-preset="off">Off</button>
           <button id="net-wisp-mercury-btn" type="button" class="plat-btn" data-wisp-preset="mercury">Mercury</button>
           <button id="net-wisp-anura-btn" type="button" class="plat-btn" data-wisp-preset="anura">Anura</button>
+          <button id="net-wisp-custom-btn" type="button" class="plat-btn" data-wisp-preset="custom">Custom</button>
         </div>
-        <form id="net-wisp-form" class="net-wisp-custom">
+        <form id="net-wisp-form" class="net-wisp-custom hidden">
           <input id="net-wisp-url" class="plat-input" type="text" placeholder="wss://relay.example/wisp" spellcheck="false" autocomplete="off" aria-label="Custom Wisp Relay URL" />
           <button id="net-wisp-connect-btn" type="submit" class="plat-btn">Connect</button>
         </form>

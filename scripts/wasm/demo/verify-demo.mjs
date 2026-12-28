@@ -1247,8 +1247,6 @@ async function main() {
           name: row.querySelector('.net-port-name')?.textContent?.trim() || '',
           meta: row.querySelector('.net-port-meta')?.textContent?.trim() || '',
         }));
-        const rescanBtn = document.getElementById('net-rescan-btn');
-        const rr = rescanBtn ? rescanBtn.getBoundingClientRect() : null;
         return {
           visible: Boolean(pop && !pop.classList.contains('hidden')),
           trayMenuClosed: Boolean(trayMenu && trayMenu.classList.contains('hidden')),
@@ -1267,9 +1265,11 @@ async function main() {
           leases: document.getElementById('net-vnet-leases-summary')?.textContent?.trim() || '',
           listeners: document.getElementById('net-vnet-listeners')?.textContent?.trim() || '',
           wispStatus: document.getElementById('net-wisp-status')?.textContent?.trim() || '',
+          wispFormHidden: Boolean(document.getElementById('net-wisp-form')?.classList.contains('hidden')),
+          hasCustomBtn: Boolean(document.getElementById('net-wisp-custom-btn')),
           p2pStatus: document.getElementById('net-p2p-status')?.textContent?.trim() || '',
           hasDuplicateSerialRow: Boolean(document.getElementById('net-serial-status')),
-          rescanCenter: rr ? { x: Math.round(rr.left + rr.width / 2), y: Math.round(rr.top + rr.height / 2) } : null,
+          hasRescanBtn: Boolean(document.getElementById('net-rescan-btn')),
         };
       })()
     `);
@@ -1278,6 +1278,9 @@ async function main() {
     if (!netPopoverInfo.trayMenuClosed) throw new Error('Expected opening #network-popover to close #tray-menu');
     if (!netPopoverInfo.inViewport) throw new Error('Expected #network-popover to fit cleanly above system tray inside viewport');
     if (netPopoverInfo.hasDuplicateSerialRow) throw new Error('Expected duplicate #net-serial-status row to be removed from #network-popover');
+    if (netPopoverInfo.hasRescanBtn) throw new Error('Expected #net-rescan-btn to be removed from #network-popover');
+    if (!netPopoverInfo.hasCustomBtn) throw new Error('Expected #net-wisp-custom-btn in Wisp preset row');
+    if (!netPopoverInfo.wispFormHidden) throw new Error('Expected #net-wisp-form to be hidden when Off/Mercury/Anura is selected');
     if (!netPopoverInfo.node || netPopoverInfo.node === 'Starting…') {
       throw new Error(`Expected acquired AppleTalk node address in popover, got "${netPopoverInfo.node}"`);
     }
@@ -1308,11 +1311,22 @@ async function main() {
     await setColorScheme('light');
     await waitFrames(cdp, 8);
 
-    // Click "Rescan AppleTalk" and verify clean NBP trigger with zero errors
-    if (!netPopoverInfo.rescanCenter) throw new Error('#net-rescan-btn not found');
-    console.log(`==> Clicking Rescan AppleTalk at (${netPopoverInfo.rescanCenter.x}, ${netPopoverInfo.rescanCenter.y})...`);
-    await browserClick(netPopoverInfo.rescanCenter.x, netPopoverInfo.rescanCenter.y);
-    await sleep(150);
+    // Verify clicking "Custom" reveals & focuses the custom Wisp URL form, and clicking "Off" collapses it again!
+    const customToggleCheck = await cdp.eval(`
+      (function() {
+        document.getElementById('net-wisp-custom-btn')?.click();
+        const expanded = !document.getElementById('net-wisp-form')?.classList.contains('hidden');
+        const customActive = Boolean(document.getElementById('net-wisp-custom-btn')?.classList.contains('is-active'));
+        const inputFocused = document.activeElement === document.getElementById('net-wisp-url');
+        document.getElementById('net-wisp-off-btn')?.click();
+        const collapsedAfterOff = Boolean(document.getElementById('net-wisp-form')?.classList.contains('hidden'));
+        return { expanded, customActive, inputFocused, collapsedAfterOff };
+      })()
+    `);
+    console.log('==> Wisp Custom toggle check:', JSON.stringify(customToggleCheck));
+    if (!customToggleCheck.expanded || !customToggleCheck.customActive || !customToggleCheck.inputFocused || !customToggleCheck.collapsedAfterOff) {
+      throw new Error(`Wisp Custom toggle verification failed: ${JSON.stringify(customToggleCheck)}`);
+    }
 
     // Verify Escape dismisses #network-popover cleanly
     await browserKey('Escape', 'Escape', 27);

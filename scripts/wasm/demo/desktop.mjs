@@ -197,12 +197,17 @@ export async function bootDesktop(bootOptions = {}) {
 
   // Recent frame ring buffer for live EtherTalk + TCP/IP telemetry and automated verification.
   let pulseNetworkTrayActivity = () => {};
+  let scheduleDiscoveryRefresh = () => {};
   const recentFrames = [];
   const ethSwitch = new L2EthernetSwitch({
     onFrame(info) {
       recentFrames.push({ t: Math.round(performance.now()), ...info });
       if (recentFrames.length > MAX_RECENT_FRAMES) recentFrames.shift();
       pulseNetworkTrayActivity();
+    },
+    onTopologyChange(ev) {
+      if (!ev || ev.portId === 'aftertalk' || ev.portId === 'vnet-router') return;
+      scheduleDiscoveryRefresh(ev.type);
     },
   });
 
@@ -259,6 +264,11 @@ export async function bootDesktop(bootOptions = {}) {
     displayName: 'AfterTalk Browser',
     zoneName: 'AfterTalk',
     roomName: 'aftertalk-lan',
+    onEvent(ev) {
+      if (ev?.type === 'peer_connected' || ev?.type === 'peer_disconnected') {
+        scheduleDiscoveryRefresh(ev.type);
+      }
+    },
   });
   if (!savedBridgePeerId) {
     await persistence.setMeta('p2pBridgePeerId', p2pBridge.peerId);
@@ -371,10 +381,13 @@ export async function bootDesktop(bootOptions = {}) {
   let isTrayMenuOpen = false;
   let isNetworkPopoverOpen = false;
   let isSerialPopoverOpen = false;
+  let isWispCustomExpanded = false;
   let networkPopoverTimer = null;
   let serialPopoverTimer = null;
   let networkActivityClearTimer = null;
   let serialActivityClearTimer = null;
+  let discoveryRefreshDebounceTimer = null;
+  let lastDiscoveryRefreshAt = 0;
   let lastNetworkPulseAt = 0;
   let lastSerialPulseAt = 0;
   let lastSerialTrafficTotal = 0;
@@ -384,7 +397,6 @@ export async function bootDesktop(bootOptions = {}) {
   const netHeaderState = document.getElementById('net-header-state');
   const netAtLed = document.getElementById('net-at-led');
   const netAtNode = document.getElementById('net-at-node');
-  const netRescanBtn = document.getElementById('net-rescan-btn');
   const netPortsCount = document.getElementById('net-ports-count');
   const netPortsList = document.getElementById('net-ports-list');
   const netCntTotal = document.getElementById('net-cnt-total');
@@ -404,6 +416,7 @@ export async function bootDesktop(bootOptions = {}) {
   const netWispOffBtn = document.getElementById('net-wisp-off-btn');
   const netWispMercuryBtn = document.getElementById('net-wisp-mercury-btn');
   const netWispAnuraBtn = document.getElementById('net-wisp-anura-btn');
+  const netWispCustomBtn = document.getElementById('net-wisp-custom-btn');
   const netWispForm = document.getElementById('net-wisp-form');
   const netWispUrlInput = document.getElementById('net-wisp-url');
   const netWispError = document.getElementById('net-wisp-error');
@@ -903,11 +916,15 @@ export async function bootDesktop(bootOptions = {}) {
     }
     const isMercury = wisp.enabled && wisp.url === WISP_PRESETS.mercury.url;
     const isAnura = wisp.enabled && wisp.url === WISP_PRESETS.anura.url;
-    netWispOffBtn?.classList.toggle('is-active', !wisp.enabled);
-    netWispMercuryBtn?.classList.toggle('is-active', isMercury);
-    netWispAnuraBtn?.classList.toggle('is-active', isAnura);
-    if (netWispUrlInput && document.activeElement !== netWispUrlInput) {
-      netWispUrlInput.value = wisp.enabled && !isMercury && !isAnura ? wisp.url : (netWispUrlInput.value || '');
+    const isCustomActive = wisp.enabled && !isMercury && !isAnura;
+    const showCustomForm = isWispCustomExpanded || isCustomActive;
+    netWispOffBtn?.classList.toggle('is-active', !showCustomForm && !wisp.enabled);
+    netWispMercuryBtn?.classList.toggle('is-active', !showCustomForm && isMercury);
+    netWispAnuraBtn?.classList.toggle('is-active', !showCustomForm && isAnura);
+    netWispCustomBtn?.classList.toggle('is-active', showCustomForm);
+    netWispForm?.classList.toggle('hidden', !showCustomForm);
+    if (netWispUrlInput && document.activeElement !== netWispUrlInput && isCustomActive) {
+      netWispUrlInput.value = wisp.url;
     }
 
     if (netP2pStatus) netP2pStatus.textContent = formatP2PStatus(p2pSnap);
@@ -921,6 +938,7 @@ export async function bootDesktop(bootOptions = {}) {
   function closeNetworkPopover() {
     if (!isNetworkPopoverOpen) return;
     isNetworkPopoverOpen = false;
+    isWispCustomExpanded = false;
     if (networkPopoverTimer) {
       clearInterval(networkPopoverTimer);
       networkPopoverTimer = null;
@@ -1143,20 +1161,9 @@ export async function bootDesktop(bootOptions = {}) {
     renderSerialPopover();
   });
 
-  netRescanBtn?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    aftertalkHost?.triggerNBPRefresh();
-    const orig = netRescanBtn.textContent;
-    netRescanBtn.textContent = 'Rescanning…';
-    clearTimeout(netRescanBtn._resetTimer);
-    netRescanBtn._resetTimer = setTimeout(() => {
-      netRescanBtn.textContent = orig || 'Rescan AppleTalk';
-    }, 650);
-    renderNetworkPopover();
-  });
-
   netWispOffBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
+    isWispCustomExpanded = false;
     setWispError('');
     vnetRouter.disableWisp();
     void persistence.setMeta('wisp', { disabled: true });
@@ -1165,6 +1172,7 @@ export async function bootDesktop(bootOptions = {}) {
 
   netWispMercuryBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
+    isWispCustomExpanded = false;
     setWispError('');
     try {
       vnetRouter.enableWisp({ url: 'mercury', onStateChange: () => onWispStateChange() });
@@ -1177,6 +1185,7 @@ export async function bootDesktop(bootOptions = {}) {
 
   netWispAnuraBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
+    isWispCustomExpanded = false;
     setWispError('');
     try {
       vnetRouter.enableWisp({ url: 'anura', onStateChange: () => onWispStateChange() });
@@ -1185,6 +1194,14 @@ export async function bootDesktop(bootOptions = {}) {
       setWispError(String(err?.message || err));
     }
     renderNetworkPopover();
+  });
+
+  netWispCustomBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    isWispCustomExpanded = true;
+    setWispError('');
+    renderNetworkPopover();
+    netWispUrlInput?.focus();
   });
 
   netWispForm?.addEventListener('submit', (e) => {
@@ -1230,6 +1247,29 @@ export async function bootDesktop(bootOptions = {}) {
     updateSerialTrayIndicator();
   }, 1000);
 
+  // Automatic event-driven AppleTalk discovery refresh (debounced on switch port/MAC
+  // topology changes, P2P peer events, and WebSerial connects) plus a gentle 15s
+  // background poll while the page is visible.
+  let shuttingDown = false;
+  scheduleDiscoveryRefresh = (_reason, delayMs = 350) => {
+    if (shuttingDown || !aftertalkHost) return;
+    if (discoveryRefreshDebounceTimer) return;
+    const elapsed = performance.now() - lastDiscoveryRefreshAt;
+    const waitMs = Math.max(delayMs, elapsed < 1000 ? 1000 - elapsed : 0);
+    discoveryRefreshDebounceTimer = setTimeout(() => {
+      discoveryRefreshDebounceTimer = null;
+      if (shuttingDown || !aftertalkHost) return;
+      lastDiscoveryRefreshAt = performance.now();
+      aftertalkHost.triggerDiscoveryRefresh();
+    }, waitMs);
+  };
+  const discoveryPollInterval = setInterval(() => {
+    if (shuttingDown || !aftertalkHost) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    lastDiscoveryRefreshAt = performance.now();
+    aftertalkHost.triggerDiscoveryRefresh();
+  }, 15_000);
+
   // 1. Mount AfterTalk as a full-viewport transparent WebGL2 overlay so every AfterTalk
   // Platinum window (Chooser, File Browsers, Settings, Get Info) floats independently right
   // on the desktop alongside Classic Mac emulator windows and desktop icons!
@@ -1261,12 +1301,21 @@ export async function bootDesktop(bootOptions = {}) {
   });
 
   // Browser WebSerial bridge for ARAP Dial-In modems and TashTalk LocalTalk hardware
+  let prevArapPortOpen = false;
+  let prevTashTalkPortOpen = false;
   webSerial = new WebSerialBridge({
     ethSwitch,
     onArapRx: (bytes) => aftertalkHost?.receiveSerial(bytes),
     onArapDisconnect: (reason) => aftertalkHost?.notifySerialDisconnected(reason),
     onStateChange: (st) => {
       aftertalkHost?.syncTashTalkStatus(st);
+      const arapNow = Boolean(st?.arapPortOpen);
+      const tashNow = Boolean(st?.tashtalkPortOpen);
+      if (arapNow !== prevArapPortOpen || tashNow !== prevTashTalkPortOpen) {
+        prevArapPortOpen = arapNow;
+        prevTashTalkPortOpen = tashNow;
+        scheduleDiscoveryRefresh('webserial');
+      }
       updateSerialTrayIndicator();
       if (isSerialPopoverOpen) renderSerialPopover();
       if (isNetworkPopoverOpen) renderNetworkPopover();
@@ -1318,11 +1367,13 @@ export async function bootDesktop(bootOptions = {}) {
     }
   }
 
-  let shuttingDown = false;
   async function stopSessionForHandoff() {
     if (shuttingDown) return;
     shuttingDown = true;
     clearInterval(networkIndicatorInterval);
+    clearInterval(discoveryPollInterval);
+    clearTimeout(discoveryRefreshDebounceTimer);
+    discoveryRefreshDebounceTimer = null;
     closeAllTrayPopups();
 
     await persistAllEmulatorPram();
@@ -1350,6 +1401,9 @@ export async function bootDesktop(bootOptions = {}) {
   async function resetDemoPersistence({ reload = false } = {}) {
     shuttingDown = true;
     clearInterval(networkIndicatorInterval);
+    clearInterval(discoveryPollInterval);
+    clearTimeout(discoveryRefreshDebounceTimer);
+    discoveryRefreshDebounceTimer = null;
     closeAllTrayPopups();
     for (const [machineId, rec] of Array.from(machines.entries())) {
       machines.delete(machineId);
