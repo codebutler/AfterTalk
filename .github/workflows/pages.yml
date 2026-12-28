@@ -8,6 +8,10 @@ on:
       - 'website/**'
       - 'docs/screenshots/**'
       - 'docs/test-matrix/**'
+      - 'scripts/build-wasm-demo.sh'
+      - 'scripts/build-wasm-gui.sh'
+      - 'scripts/wasm/demo/**'
+      - 'scripts/wasm/gui/**'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -15,8 +19,70 @@ permissions:
   contents: read
 
 jobs:
+  build-wasm-demo:
+    name: Build browser demo (WASI)
+    runs-on: ubuntu-24.04
+    container: swift:6.4.4-noble
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install build tools
+        run: apt-get update -qq && apt-get install -y --no-install-recommends curl ca-certificates python3
+
+      - name: Cache Swift WASI SDK
+        uses: actions/cache@v4
+        with:
+          path: /root/.swiftpm/swift-sdks
+          key: ubuntu-24.04-swift-6.4.4-wasm-sdk-01e9c7af
+
+      - name: Install Swift WASI SDK
+        run: |
+          if [ ! -d /root/.swiftpm/swift-sdks/swift-6.4.4-RELEASE_wasm.artifactbundle ]; then
+            swift sdk install \
+              https://download.swift.org/swift-6.4.4-release/wasm-sdk/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE_wasm.artifactbundle.tar.gz \
+              --checksum 01e9c7af493f398d545050d5279901fff0fd9f3d0bd2fb345fd5ea862063a734
+          fi
+
+      - name: Install wasm-opt
+        run: |
+          curl -fsSL -o /tmp/binaryen.tar.gz \
+            https://github.com/WebAssembly/binaryen/releases/download/version_132/binaryen-version_132-x86_64-linux.tar.gz
+          echo "195ddc94f9bc89f45abdabb0b9eea86023d727ba90eac8b35b80f2544fc30572  /tmp/binaryen.tar.gz" | sha256sum -c -
+          tar xzf /tmp/binaryen.tar.gz -C /tmp
+          echo "/tmp/binaryen-version_132/bin" >> "$GITHUB_PATH"
+
+      - name: Cache SwiftPM WASI GUI build
+        uses: actions/cache@v4
+        with:
+          path: .build-wasm-gui
+          key: ${{ runner.os }}-swift-6.4.4-wasm-gui-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-swift-6.4.4-wasm-gui-
+
+      - name: Build and stage browser demo
+        run: |
+          scripts/build-wasm-demo.sh --release .build-wasm-demo/dist
+          test -s .build-wasm-demo/dist/AfterTalkGUI.wasm
+          test -s .build-wasm-demo/dist/index.html
+          test -s .build-wasm-demo/dist/boot.js
+          test -s .build-wasm-demo/dist/sw.js
+          test -s .build-wasm-demo/dist/machines.json
+          if find .build-wasm-demo/dist -type f \( -iname '*.rom' -o -iname '*.dsk' -o -iname '*.img' \) | grep -q .; then
+            echo "Error: ROM or disk image found in staged demo artifact!" >&2
+            exit 1
+          fi
+
+      - name: Upload browser demo artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-demo
+          path: .build-wasm-demo/dist
+          retention-days: 1
+
   build:
     if: github.event_name == 'pull_request'
+    needs: build-wasm-demo
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -28,12 +94,19 @@ jobs:
       - run: bun run build
         env:
           SITE_BASE: /AfterTalk/
+      - name: Stage browser demo into dist/demo
+        uses: actions/download-artifact@v4
+        with:
+          name: wasm-demo
+          path: website/dist/demo
       - run: bun run check
         env:
           SITE_BASE: /AfterTalk/
+          AFTERTALK_REQUIRE_DEMO: '1'
 
   deploy:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build-wasm-demo
     runs-on: ubuntu-latest
     concurrency:
       group: pages
@@ -49,10 +122,16 @@ jobs:
         working-directory: website
         env:
           SITE_BASE: /AfterTalk/
+      - name: Stage browser demo into dist/demo
+        uses: actions/download-artifact@v4
+        with:
+          name: wasm-demo
+          path: website/dist/demo
       - run: bun run check
         working-directory: website
         env:
           SITE_BASE: /AfterTalk/
+          AFTERTALK_REQUIRE_DEMO: '1'
       - name: Disable Jekyll processing on gh-pages
         run: touch website/dist/.nojekyll
       - name: Deploy website to gh-pages

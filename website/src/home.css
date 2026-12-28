@@ -131,15 +131,16 @@ p {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 18px;
+  gap: 16px 18px;
   margin: 38px 0 0 5px;
 }
-.actions .button.default {
-  min-width: 172px;
+.actions .button {
+  min-width: 152px;
   min-height: 44px;
-  padding: 10px 28px;
+  padding: 10px 24px;
   font-size: 17px;
   border-radius: 6px;
+  white-space: nowrap;
 }
 .actions .button.default::before {
   inset: -5px;

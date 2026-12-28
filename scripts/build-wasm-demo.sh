@@ -120,23 +120,35 @@ else
   if [[ -d "$BASILISK_SRC" ]]; then
     mkdir -p "$OUT/machines/basiliskii"
     echo "==> Staging Basilisk II engine, Quadra 650 ROM & System 7.5.5 disk from $BASILISK_SRC (gitignored)..."
-    for f in BasiliskII.mjs BasiliskII.wasm Quadra-650.rom System-7.5.HD.dsk Infinite-HD.dsk; do
+    for f in BasiliskII.mjs BasiliskII.wasm Quadra-650.rom; do
       if [[ -f "$BASILISK_SRC/$f" ]]; then
         cp "$BASILISK_SRC/$f" "$OUT/machines/basiliskii/$f"
       fi
     done
+    # Stage local System-7.5.HD.dsk under the current cache-busted disk filename from machines.json
+    if [[ -f "$BASILISK_SRC/System-7.5.HD.dsk" ]]; then
+      cp "$BASILISK_SRC/System-7.5.HD.dsk" "$OUT/machines/basiliskii/System-7.5-v2.HD.dsk"
+    fi
     # Remove Basilisk II ExtFS (`File System Manager`) and stale `Users & Groups Data File`
     # from the staged throwaway copy (never modifying the source image) so System 7.5.5
     # Personal File Sharing can start cleanly out of the box without hitting ExtFS PDS errors.
-    if [[ -f "$OUT/machines/basiliskii/System-7.5.HD.dsk" ]] && command -v hmount >/dev/null 2>&1 && command -v hdel >/dev/null 2>&1; then
-      echo "==> Preparing staged System-7.5.HD.dsk for live System 7.5.5 Personal File Sharing..."
-      hmount "$OUT/machines/basiliskii/System-7.5.HD.dsk" >/dev/null
+    if [[ -f "$OUT/machines/basiliskii/System-7.5-v2.HD.dsk" ]] && command -v hmount >/dev/null 2>&1 && command -v hdel >/dev/null 2>&1; then
+      echo "==> Preparing staged System-7.5-v2.HD.dsk for live System 7.5.5 Personal File Sharing..."
+      hmount "$OUT/machines/basiliskii/System-7.5-v2.HD.dsk" >/dev/null
       hdel ":System Folder:Extensions:File System Manager" >/dev/null 2>&1 || true
       hdel ":System Folder:Preferences:Users & Groups Data File" >/dev/null 2>&1 || true
       humount >/dev/null
     fi
+    # Point locally staged machines.json at ./machines/ while keeping defaultAssetBaseUrl intact
+    python3 - "$OUT/machines.json" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+data = json.loads(p.read_text())
+data["assetBaseUrl"] = "./machines/"
+p.write_text(json.dumps(data, indent=2) + "\n")
+PY
   else
-    echo "==> Note: $BASILISK_SRC not found; pass --yore-dir PATH or set DEMO_ASSET_BASE_URL to host Classic Mac ROM/disk assets."
+    echo "==> Note: $BASILISK_SRC not found; staged demo will use defaultAssetBaseUrl from machines.json."
   fi
 fi
 

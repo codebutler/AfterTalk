@@ -92,10 +92,31 @@ else
   SDK_ARGS=(--swift-sdk swift-6.4.4-RELEASE_wasm)
   [[ -n "${SWIFT_SDKS_PATH:-}" ]] && SDK_ARGS+=(--swift-sdks-path "$SWIFT_SDKS_PATH")
 
-  SDK_BASE="${SWIFT_SDKS_PATH:-$HOME/.swiftpm/swift-sdks}/swift-6.4.4-RELEASE_wasm.artifactbundle/swift-6.4.4-RELEASE_wasm/wasm32-unknown-wasip1"
+  # SwiftPM resolves its default SDK directory via getpwuid() (e.g. /root/.swiftpm/swift-sdks
+  # in Docker / GitHub Actions containers even when $HOME is overridden to /github/home).
+  SDK_REL="swift-6.4.4-RELEASE_wasm.artifactbundle/swift-6.4.4-RELEASE_wasm/wasm32-unknown-wasip1"
+  SDK_BASE=""
+  PASSWD_HOME="$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6 || true)"
+  for candidate in \
+    "${SWIFT_SDKS_PATH:-}" \
+    "${HOME:-}/.swiftpm/swift-sdks" \
+    "${PASSWD_HOME:+$PASSWD_HOME/.swiftpm/swift-sdks}" \
+    "/root/.swiftpm/swift-sdks"
+  do
+    if [[ -n "$candidate" && -d "$candidate/$SDK_REL/WASI.sdk/include/wasm32-wasip1" ]]; then
+      SDK_BASE="$candidate/$SDK_REL"
+      break
+    fi
+  done
+  if [[ -z "$SDK_BASE" ]]; then
+    echo "Error: Could not locate swift-6.4.4-RELEASE_wasm WASI.sdk headers (checked SWIFT_SDKS_PATH, \$HOME, passwd home, /root)." >&2
+    exit 1
+  fi
+
   export AFTERTALK_ENABLE_WASM_GUI=1
   export AFTERTALK_WASM_LIBC_INCLUDE="$SDK_BASE/WASI.sdk/include/wasm32-wasip1"
 
+  echo "==> Using WASI SDK at $SDK_BASE"
   echo "==> Building AfterTalkGUI.wasm ($CONFIG)..."
   swift build -c "$CONFIG" --product AfterTalkGUI \
     --scratch-path "$SCRATCH" "${SDK_ARGS[@]}" \
