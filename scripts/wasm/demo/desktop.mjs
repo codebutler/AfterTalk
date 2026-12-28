@@ -408,16 +408,6 @@ export async function bootDesktop(bootOptions = {}) {
   const netWispUrlInput = document.getElementById('net-wisp-url');
   const netWispError = document.getElementById('net-wisp-error');
   const netP2pStatus = document.getElementById('net-p2p-status');
-  const netProfileLabel = document.getElementById('net-profile-label');
-  const netResetDataBtn = document.getElementById('net-reset-data-btn');
-  const resetConfirmOverlay = document.getElementById('reset-confirm-overlay');
-  const resetConfirmCancelBtn = document.getElementById('reset-confirm-cancel-btn');
-  const resetConfirmOkBtn = document.getElementById('reset-confirm-ok-btn');
-
-  if (netProfileLabel) {
-    const modeNote = profileConfig.ephemeral ? 'ephemeral' : 'saved locally';
-    netProfileLabel.textContent = `Profile: ${profileConfig.profileId} (${modeNote})`;
-  }
 
   // WebSerial popover DOM nodes
   const serialHeaderLed = document.getElementById('serial-header-led');
@@ -1215,28 +1205,6 @@ export async function bootDesktop(bootOptions = {}) {
     renderNetworkPopover();
   });
 
-  const openResetConfirm = () => {
-    closeAllTrayPopups();
-    resetConfirmOverlay?.classList.remove('hidden');
-    resetConfirmOkBtn?.focus();
-  };
-  const closeResetConfirm = () => {
-    resetConfirmOverlay?.classList.add('hidden');
-  };
-  netResetDataBtn?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openResetConfirm();
-  });
-  resetConfirmCancelBtn?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    closeResetConfirm();
-  });
-  resetConfirmOkBtn?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    closeResetConfirm();
-    void resetDemoPersistence({ reload: true });
-  });
-
   window.addEventListener('pointerdown', (e) => {
     if (isTrayMenuOpen && !e.target.closest('#tray-menu, #tray-aftertalk-btn')) {
       closeTrayMenu();
@@ -1254,9 +1222,6 @@ export async function bootDesktop(bootOptions = {}) {
       if (isTrayMenuOpen) closeTrayMenu();
       if (isNetworkPopoverOpen) closeNetworkPopover();
       if (isSerialPopoverOpen) closeSerialPopover();
-      if (resetConfirmOverlay && !resetConfirmOverlay.classList.contains('hidden')) {
-        closeResetConfirm();
-      }
     }
   });
 
@@ -1359,7 +1324,6 @@ export async function bootDesktop(bootOptions = {}) {
     shuttingDown = true;
     clearInterval(networkIndicatorInterval);
     closeAllTrayPopups();
-    closeResetConfirm();
 
     await persistAllEmulatorPram();
 
@@ -1387,7 +1351,6 @@ export async function bootDesktop(bootOptions = {}) {
     shuttingDown = true;
     clearInterval(networkIndicatorInterval);
     closeAllTrayPopups();
-    closeResetConfirm();
     for (const [machineId, rec] of Array.from(machines.entries())) {
       machines.delete(machineId);
       rec.detachSwitch?.();
