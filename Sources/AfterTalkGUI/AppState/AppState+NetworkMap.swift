@@ -1,8 +1,8 @@
 // AppState+NetworkMap.swift
 // AfterTalkGUI
 //
-// Live multi-fabric topology collector, camera/pulse state, and contextual
-// 1-click actions connecting `NetworkMapModel` to AfterTalk's live services.
+// Live multi-fabric topology collector, camera/orientation/pulse/LED state,
+// and capability-aware actions connecting `NetworkMapModel` to AfterTalk's live services.
 
 import Foundation
 import SwiftImGui
@@ -17,11 +17,39 @@ import MacIPGateway
 import PAPProtocol
 import ARAPServer
 
-/// Mutable interactive camera, selection, and gated traffic-pulse state for `NetworkMapView`.
+/// Pixel-crisp 5x5 square transceiver LED state for a Network Map node card.
+enum NetworkMapLEDMode: Equatable {
+    /// Outgoing packet transmission (green `#22D65A`).
+    case tx
+    /// Incoming packet reception (amber `#F5A618`).
+    case rx
+}
+
+/// Active 6x6 square packet pulse traveling smoothly along an exact 90° orthogonal wire path.
+struct NetworkMapPacketPulse {
+    let path: [NetworkMapPoint]
+    let fabric: NetworkMapFabric
+    var progress: Double
+    let duration: Double
+    let destinationNodeID: String
+    let isReverse: Bool
+}
+
+/// Mutable interactive camera, orientation, focus, context menu, inspector, and
+/// zero-idle-CPU packet-pulse/LED state for `NetworkMapView`.
 @MainActor
 final class NetworkMapViewState {
+    var orientation: NetworkMapOrientation = NetworkMapOrientation.load()
     var selectedNodeID: String?
-    var hoveredNodeID: String?
+    /// True only during keyboard navigation (`Tab`, arrows); cleared immediately on mouse click.
+    var isKeyboardFocusVisible: Bool = false
+
+    // Context menu (#349) & Unified Platinum Get Info inspector modal state
+    var contextMenuNodeID: String?
+    var pendingOpenContextMenu: Bool = false
+    var contextMenuAnchor: ImVec2?
+    var inspectorNodeID: String?
+    @State var isInspectorOpen: Bool = false
 
     // Camera (world coordinate at viewport center + zoom scale)
     var zoom: Float = 1.0
@@ -30,6 +58,7 @@ final class NetworkMapViewState {
     var hasFittedOnce: Bool = false
     var hasManualCamera: Bool = false
     var lastTopologyKey: String = ""
+    var lastOrientation: NetworkMapOrientation?
     var lastViewportSize: ImVec2 = ImVec2(0, 0)
 
     // Canvas pan drag state
@@ -38,10 +67,18 @@ final class NetworkMapViewState {
     var dragStartPan: ImVec2 = ImVec2(0, 0)
     var didDragBeyondThreshold: Bool = false
 
-    // Lightweight gated traffic pulse dots (idle maps keep `activeEdgePulses` empty -> zero CPU burn)
-    private var lastEdgeCounters: [String: UInt64] = [:]
-    private(set) var activeEdgePulses: [String: Double] = [:]
-    private static let pulseDurationSeconds: Double = 0.85
+    // Live packet pulses & 5x5 transceiver LEDs (strictly 0% idle CPU when counters are quiet)
+    private var lastNodeCounters: [String: UInt64] = [:]
+    private(set) var activePulses: [NetworkMapPacketPulse] = []
+    private(set) var nodeLEDs: [String: (mode: NetworkMapLEDMode, remaining: Double)] = [:]
+    private var pendingReturnPulses: [(delay: Double, nodeID: String, fabric: NetworkMapFabric, path: [NetworkMapPoint])] = []
+    private static let ledBlinkSeconds: Double = 0.26
+    private static let pulseSpeedWorldPerSecond: Double = 260.0
+
+    /// True whenever an active pulse or LED blink needs animation frames; false at rest (0% idle CPU).
+    var hasActiveAnimations: Bool {
+        !activePulses.isEmpty || !nodeLEDs.isEmpty || !pendingReturnPulses.isEmpty
+    }
 
     /// Requests a clean auto-fit on the next render frame.
     func requestFit() {
@@ -52,52 +89,144 @@ final class NetworkMapViewState {
     /// Computes and applies an exact auto-fit camera framing `bounds` cleanly inside `viewport`.
     func fit(bounds: NetworkMapRect, in viewport: ImVec2) {
         guard viewport.x > 40, viewport.y > 40 else { return }
-        let padX: Float = 28
+        let padX: Float = 26
         let padTop: Float = 20
-        let padBottom: Float = 44 // Leave comfortable breathing room above the bottom legend/zoom chips
+        let padBottom: Float = 44 // Leave comfortable breathing room above the bottom legend & zoom controls
         let usableW = max(80, viewport.x - padX * 2)
         let usableH = max(80, viewport.y - padTop - padBottom)
         let scaleX = usableW / Float(max(1.0, bounds.width))
         let scaleY = usableH / Float(max(1.0, bounds.height))
-        let targetZoom = min(1.0, max(0.38, min(scaleX, scaleY)))
+        let targetZoom = min(1.08, max(0.36, min(scaleX, scaleY)))
 
         zoom = targetZoom
         panX = Float(bounds.midX)
-        // Shift visual center slightly up to balance the bottom legend / zoom chip strip
         let verticalBias = (padBottom - padTop) * 0.5 / targetZoom
         panY = Float(bounds.midY) + verticalBias
         hasFittedOnce = true
         lastViewportSize = viewport
     }
 
-    /// Updates traffic pulse state from live edge packet counters.
-    /// Completely no-op when counters are unchanged and no pulse is active.
-    func updateTrafficPulses(edges: [NetworkMapEdgeLayout], deltaTime: Float) {
+    /// Blinks a node's pixel-crisp 5x5 square transceiver LED (green TX or amber RX).
+    func blinkLED(nodeID: String, mode: NetworkMapLEDMode) {
+        nodeLEDs[nodeID] = (mode: mode, remaining: Self.ledBlinkSeconds)
+    }
+
+    /// Spawns a traveling 6x6 square packet pulse from Hub -> target node (and optional return reply).
+    func firePulse(toNodeID nodeID: String, layout: NetworkMapLayout, roundTrip: Bool = true) {
+        guard let rawPath = layout.wirePath(fromHubTo: nodeID), rawPath.count >= 2 else { return }
+        let targetNode = layout.nodes.first(where: { $0.id == nodeID })?.node
+        let fabric = targetNode?.fabric ?? .etherTalk
+        spawnPulse(path: rawPath, fabric: fabric, fromID: NetworkMapSnapshot.hubNodeID, toID: nodeID, reverse: false)
+        if roundTrip {
+            pendingReturnPulses.append((delay: 0.34, nodeID: nodeID, fabric: fabric, path: rawPath))
+        }
+    }
+
+    private func spawnPulse(
+        path: [NetworkMapPoint],
+        fabric: NetworkMapFabric,
+        fromID: String,
+        toID: String,
+        reverse: Bool
+    ) {
+        let orderedPath = reverse ? Array(path.reversed()) : path
+        var totalLen = 0.0
+        for i in 0..<(orderedPath.count - 1) {
+            let dx = orderedPath[i + 1].x - orderedPath[i].x
+            let dy = orderedPath[i + 1].y - orderedPath[i].y
+            totalLen += (dx * dx + dy * dy).squareRoot()
+        }
+        guard totalLen > 1.0 else { return }
+        let duration = max(0.42, min(1.35, totalLen / Self.pulseSpeedWorldPerSecond))
+        blinkLED(nodeID: fromID, mode: .tx)
+        // Bound simultaneous pulses so bursts stay buttery smooth
+        if activePulses.count >= 16 {
+            activePulses.removeFirst()
+        }
+        activePulses.append(NetworkMapPacketPulse(
+            path: orderedPath,
+            fabric: fabric,
+            progress: 0.0,
+            duration: duration,
+            destinationNodeID: toID,
+            isReverse: reverse
+        ))
+    }
+
+    /// Updates live packet pulses & transceiver LEDs from real node `packetCounter` increments.
+    /// Completely zero-work when counters are unchanged and no pulse/LED is active.
+    func updateTrafficPulses(
+        snapshot: NetworkMapSnapshot,
+        layout: NetworkMapLayout,
+        deltaTime: Float
+    ) {
         let dt = Double(min(max(deltaTime, 0.0), 0.1))
 
-        // Advance active pulses and prune finished ones
-        if !activeEdgePulses.isEmpty {
-            var next: [String: Double] = [:]
-            next.reserveCapacity(activeEdgePulses.count)
-            for (edgeID, progress) in activeEdgePulses {
-                let updated = progress + dt / Self.pulseDurationSeconds
-                if updated < 1.0 {
-                    next[edgeID] = updated
+        // 1. Advance queued return-trip pulses
+        if !pendingReturnPulses.isEmpty {
+            var remaining: [(delay: Double, nodeID: String, fabric: NetworkMapFabric, path: [NetworkMapPoint])] = []
+            for var item in pendingReturnPulses {
+                item.delay -= dt
+                if item.delay <= 0 {
+                    spawnPulse(
+                        path: item.path,
+                        fabric: item.fabric,
+                        fromID: item.nodeID,
+                        toID: NetworkMapSnapshot.hubNodeID,
+                        reverse: true
+                    )
+                } else {
+                    remaining.append(item)
                 }
             }
-            activeEdgePulses = next
+            pendingReturnPulses = remaining
         }
 
-        // Trigger a new pulse only when a link's packet counter genuinely increments
-        for edgeLayout in edges {
-            let id = edgeLayout.edge.id
-            let count = edgeLayout.edge.packetCounter
-            if let prev = lastEdgeCounters[id] {
-                if count > prev {
-                    activeEdgePulses[id] = 0.0
+        // 2. Advance active traveling pulses and blink RX LED on arrival
+        if !activePulses.isEmpty {
+            var next: [NetworkMapPacketPulse] = []
+            next.reserveCapacity(activePulses.count)
+            for var p in activePulses {
+                p.progress += dt / max(0.05, p.duration)
+                if p.progress >= 1.0 {
+                    blinkLED(nodeID: p.destinationNodeID, mode: .rx)
+                } else {
+                    next.append(p)
                 }
             }
-            lastEdgeCounters[id] = count
+            activePulses = next
+        }
+
+        // 3. Decay active 5x5 transceiver LEDs cleanly back to idle
+        if !nodeLEDs.isEmpty {
+            var nextLEDs: [String: (mode: NetworkMapLEDMode, remaining: Double)] = [:]
+            for (id, entry) in nodeLEDs {
+                let left = entry.remaining - dt
+                if left > 0 {
+                    nextLEDs[id] = (entry.mode, left)
+                }
+            }
+            nodeLEDs = nextLEDs
+        }
+
+        // 4. Spawn new pulses ONLY when real `packetCounter` increments on a device/gateway node
+        for node in snapshot.nodes where node.kind != .hub {
+            let count = node.packetCounter
+            if let prev = lastNodeCounters[node.id], count > prev {
+                if let path = layout.wirePath(fromHubTo: node.id), path.count >= 2 {
+                    let reverse = ((count - prev) & 1) == 1
+                    spawnPulse(
+                        path: path,
+                        fabric: node.fabric,
+                        fromID: reverse ? node.id : NetworkMapSnapshot.hubNodeID,
+                        toID: reverse ? NetworkMapSnapshot.hubNodeID : node.id,
+                        reverse: reverse
+                    )
+                } else {
+                    blinkLED(nodeID: node.id, mode: .rx)
+                }
+            }
+            lastNodeCounters[node.id] = count
         }
     }
 }
@@ -105,15 +234,57 @@ final class NetworkMapViewState {
 extension AppState {
     // MARK: - Live Multi-Fabric Topology Snapshot Builder
 
-    /// Builds a deduplicated, multi-fabric `NetworkMapSnapshot` from every active AfterTalk transport & service.
+    /// Resolves the Level-1 local system display name:
+    /// - Browser WASI `/demo/`: browser P2P display name (falling back to File Sharing server name / `"AfterTalk"`).
+    /// - macOS & Linux: File Sharing server name / `Host.current().localizedName` (falling back to `"AfterTalk"` only if empty).
+    func resolvedNetworkMapHubName() -> String {
+        if PlatformBridge.isBrowserHosted {
+            let p2pName = p2pService.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !p2pName.isEmpty && p2pName.caseInsensitiveCompare("AfterTalk") != .orderedSame {
+                return p2pName
+            }
+        }
+        let serverName = fileSharingService.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !serverName.isEmpty {
+            return serverName
+        }
+        let hostName = PlatformBridge.localSystemDisplayName().trimmingCharacters(in: .whitespacesAndNewlines)
+        if !hostName.isEmpty {
+            return hostName
+        }
+        return "AfterTalk"
+    }
+
+    /// Builds a deduplicated, active-only, strict 3-level `NetworkMapSnapshot` from every active AfterTalk transport & service.
     func buildNetworkMapSnapshot() -> NetworkMapSnapshot {
-        // 1. Active services running on this AfterTalk hub
+        // 1. Active services running on this local AfterTalk hub
         var activeHubServices: [String] = []
-        if fileSharingService.isRunning { activeHubServices.append("AFP") }
-        if printSharingService.isRunning { activeHubServices.append("PAP") }
+        var hubCapabilities: [NetworkMapServiceCapability] = []
+        if fileSharingService.isRunning {
+            activeHubServices.append("AFP")
+            hubCapabilities.append(.afp)
+        }
+        if printSharingService.isRunning {
+            activeHubServices.append("PAP")
+            hubCapabilities.append(.pap)
+        }
         if retroProxyService.isAnyRunning { activeHubServices.append("Proxy") }
-        if macIPGatewayService.isRunning { activeHubServices.append("MacIP") }
-        if timeServerService.isRunning { activeHubServices.append("Time") }
+        if macIPGatewayService.isRunning {
+            activeHubServices.append("MacIP")
+            hubCapabilities.append(.macIP)
+        }
+        if timeServerService.isRunning {
+            activeHubServices.append("Time")
+            hubCapabilities.append(.time)
+        }
+        if routerService.isRunning {
+            activeHubServices.append("Router")
+            hubCapabilities.append(.router)
+        }
+        if p2pService.snapshot.isRunning {
+            activeHubServices.append("P2P")
+            hubCapabilities.append(.p2p)
+        }
         if netBootService.isRunning { activeHubServices.append("NetBoot") }
         if mcpService.isListening { activeHubServices.append("MCP") }
 
@@ -137,7 +308,7 @@ extension AppState {
             return nil
         }()
 
-        // 2. Local ports (EtherTalk, TashTalk USB, LToUDP)
+        // 2. Active local ports (EtherTalk, TashTalk USB, LToUDP)
         let routerPortsByIface = Dictionary(
             routerService.snapshot.ports.map { ($0.interface.lowercased(), $0) },
             uniquingKeysWith: { first, _ in first }
@@ -158,7 +329,7 @@ extension AppState {
             switch fabric {
             case .localTalk:
                 if TashTalkConstants.isTashTalkInterface(trimmed) {
-                    label = "TashTalk USB"
+                    label = "LocalTalk (TashTalk)"
                 } else if lower.hasPrefix(LToUDPConstants.interfacePrefix) {
                     label = "LocalTalk (LToUDP)"
                 } else {
@@ -214,14 +385,22 @@ extension AppState {
             appendLocalPort(iface: rp.interface, isActive: true)
         }
 
+        // Index known AFP machineType / afpVersion hints from active client sessions by server name
+        var knownAFPMachineByName: [String: (machineType: String, afpVersions: [String])] = [:]
+        for (_, notice) in clientNoticeStates {
+            let key = notice.serverName.lowercased()
+            guard !key.isEmpty else { continue }
+            let vers = notice.afpVersionString.isEmpty ? [] : [notice.afpVersionString]
+            knownAFPMachineByName[key] = (notice.machineType, vers)
+        }
+
         // 3. AppleTalk NBP entities (Chooser AFP + Printers + full NBP browse + Network Inspector entities)
         var nbpInputs: [NetworkMapNBPEntityInput] = []
         var seenEntityKeys = Set<String>()
         let printerIDs = Set(discoveredPrinters.map(\.id))
         let afpIDs = Set(discoveredServers.map(\.id))
 
-        // Filter out AfterTalk's own locally hosted services (e.g. virtual LaserWriter / AFP server
-        // bound to our own AppleTalk node) so AfterTalk never renders itself as an external peer.
+        // Filter out AfterTalk's own locally hosted services so AfterTalk never renders itself as an external peer
         var localSelfNodeKeys = Set<String>()
         if let hubAddr = hubAddress {
             let parts = hubAddr.split(separator: ".")
@@ -265,6 +444,7 @@ extension AppState {
             let iface = entry.interface.isEmpty ? selectedInterfaceName : entry.interface
             let key = "\(iface.lowercased())|\(entry.object.lowercased())|\(entry.type.lowercased())|\(entry.network).\(entry.node).\(entry.socket)"
             guard seenEntityKeys.insert(key).inserted else { return }
+            let hint = knownAFPMachineByName[entry.object.lowercased()]
             nbpInputs.append(NetworkMapNBPEntityInput(
                 id: entry.id,
                 object: entry.object,
@@ -275,7 +455,9 @@ extension AppState {
                 socket: entry.socket,
                 interfaceName: iface,
                 isAFP: forceAFP || afpIDs.contains(entry.id) || entry.type.caseInsensitiveCompare("AFPServer") == .orderedSame,
-                isPrinter: forcePrinter || printerIDs.contains(entry.id)
+                isPrinter: forcePrinter || printerIDs.contains(entry.id),
+                machineType: hint?.machineType,
+                afpVersions: hint?.afpVersions ?? []
             ))
         }
 
@@ -286,6 +468,7 @@ extension AppState {
             let iface = ent.interface.isEmpty ? networkInspector.lastScannedInterface : ent.interface
             let key = "\(iface.lowercased())|\(ent.object.lowercased())|\(ent.type.lowercased())|\(ent.network).\(ent.node).\(ent.socket)"
             guard seenEntityKeys.insert(key).inserted else { continue }
+            let hint = knownAFPMachineByName[ent.object.lowercased()]
             nbpInputs.append(NetworkMapNBPEntityInput(
                 id: ent.id,
                 object: ent.object,
@@ -296,41 +479,71 @@ extension AppState {
                 socket: ent.socket,
                 interfaceName: iface,
                 isAFP: ent.type.caseInsensitiveCompare("AFPServer") == .orderedSame,
-                isPrinter: ClassicPrinterType.from(nbpType: ent.type) != nil
+                isPrinter: ClassicPrinterType.from(nbpType: ent.type) != nil,
+                machineType: hint?.machineType,
+                afpVersions: hint?.afpVersions ?? []
             ))
         }
 
-        // 4. TCP/IP AFP servers (Bonjour + SLP)
+        // 4. TCP/IP AFP servers (Bonjour + SLP) with probed AFP versions & UAMs
         var tcpInputs: [NetworkMapTCPServerInput] = []
         for b in bonjourServers {
             let sigHex = b.serverSignature?.map { String(format: "%02x", $0) }.joined()
+            let hint = knownAFPMachineByName[b.displayName.lowercased()]
             tcpInputs.append(NetworkMapTCPServerInput(
                 id: b.id,
                 name: b.displayName,
                 host: b.resolvedHost ?? b.serviceName,
                 port: b.port,
                 transportKind: "bonjour",
-                serverSignatureHex: sigHex
+                serverSignatureHex: sigHex,
+                machineType: hint?.machineType,
+                afpVersions: b.supportedAFPVersions,
+                supportedUAMs: b.supportedUAMs
             ))
         }
         for s in slpServers {
             let sigHex = s.serverSignature?.map { String(format: "%02x", $0) }.joined()
+            let hint = knownAFPMachineByName[s.displayName.lowercased()]
             tcpInputs.append(NetworkMapTCPServerInput(
                 id: s.id,
                 name: s.displayName,
                 host: s.host,
                 port: s.port,
                 transportKind: "slp",
-                serverSignatureHex: sigHex
+                serverSignatureHex: sigHex,
+                machineType: hint?.machineType,
+                afpVersions: s.supportedAFPVersions,
+                supportedUAMs: s.supportedUAMs
             ))
         }
 
-        // 5. Remote Control hosts (ANA/ARD, Timbuktu, Program Linking)
+        // 5. Remote Control hosts (ANA/ARD, Timbuktu, Program Linking) with OS-era metadata from ANA inventory
+        let anaMachineByID = Dictionary(uniqueKeysWithValues: anaService.machines.map { ($0.id, $0) })
         let remoteInputs: [NetworkMapRemoteHostInput] = remoteControlHosts.map { host in
             let net = host.anaEndpoint?.network ?? host.timbuktuEndpoint?.network ?? host.programLinkingEndpoint?.network
             let nd = host.anaEndpoint?.node ?? host.timbuktuEndpoint?.node ?? host.programLinkingEndpoint?.node
             let ip = host.anaEndpoint?.ipAddress ?? host.timbuktuEndpoint?.ipAddress ?? host.programLinkingEndpoint?.ipAddress
             let rawIface = host.anaEndpoint?.interface ?? host.timbuktuEndpoint?.interface ?? host.programLinkingEndpoint?.interface ?? ""
+
+            let matchedANA: ANALabMachine? = {
+                if let epID = host.anaEndpoint?.id, let direct = anaMachineByID[epID] {
+                    return direct
+                }
+                if let net, let nd {
+                    return anaService.machines.first { machine in
+                        if case .appleTalk(let addr) = machine.endpoint.transportAddress {
+                            return addr.network == net && addr.node == nd
+                        }
+                        return false
+                    }
+                }
+                return nil
+            }()
+
+            let osVersion = matchedANA?.inventory?.osVersion ?? host.anaEndpoint?.osVersion
+            let machineModel = matchedANA?.inventory?.machineModel
+
             return NetworkMapRemoteHostInput(
                 id: host.id,
                 name: host.name,
@@ -342,7 +555,10 @@ extension AppState {
                 interfaceName: rawIface.isEmpty ? selectedInterfaceName : rawIface,
                 hasANA: host.anaEndpoint != nil,
                 hasTimbuktu: host.timbuktuEndpoint != nil,
-                hasPPC: host.programLinkingEndpoint != nil
+                hasPPC: host.programLinkingEndpoint != nil,
+                osVersionBCD: nil,
+                osVersion: osVersion,
+                machineModel: machineModel
             )
         }
 
@@ -359,7 +575,7 @@ extension AppState {
             )
         }
 
-        // 7. P2P WebRTC Peers (only connected / active peers — never clutter with offline/empty ghost branches)
+        // 7. P2P WebRTC Peers (strictly connected peers only!)
         var p2pInputs: [NetworkMapP2PPeerInput] = []
         let p2pSnap = p2pService.snapshot
         if p2pSnap.isRunning {
@@ -445,7 +661,6 @@ extension AppState {
         if rSnap.isRunning {
             let routesByPort = Dictionary(grouping: rSnap.routes, by: \.portID)
 
-            // AURP tunnel ports
             for port in rSnap.ports where port.kind == .aurp && port.isActive {
                 let portRoutes = routesByPort[port.id] ?? []
                 let ranges = portRoutes.map { ($0.networkRange.start, $0.networkRange.end) }
@@ -463,7 +678,6 @@ extension AppState {
                 ))
             }
 
-            // Multi-hop RTMP routes (hops > 0) learned on non-AURP, non-P2P ports, grouped by nextHop router
             let aurpAndP2PPortIDs = Set(rSnap.ports.filter { $0.kind == .aurp || $0.kind == .p2p }.map(\.id))
             let multiHopRoutes = rSnap.routes.filter { $0.hops > 0 && !aurpAndP2PPortIDs.contains($0.portID) }
             let groupedByNextHop = Dictionary(grouping: multiHopRoutes) { route in
@@ -512,9 +726,10 @@ extension AppState {
         allZones.remove("")
 
         let input = NetworkMapInput(
-            hubName: "AfterTalk",
+            hubName: resolvedNetworkMapHubName(),
             hubAddress: hubAddress,
             activeHubServices: activeHubServices,
+            hubCapabilities: hubCapabilities,
             hubPacketCounter: hubPacketCounter,
             localPorts: localPorts,
             nbpEntities: nbpInputs,
@@ -529,7 +744,26 @@ extension AppState {
         return NetworkMapSnapshot.build(from: input)
     }
 
-    // MARK: - Network Map Contextual 1-Click Actions
+    // MARK: - Unified Platinum Get Info Inspector Modal
+
+    /// Opens the Platinum Get Info inspector floating window for a Network Map node.
+    func openNetworkMapInspector(for node: NetworkMapNode) {
+        networkMapState.selectedNodeID = node.id
+        networkMapState.inspectorNodeID = node.id
+        networkMapState.isInspectorOpen = true
+        SetWindowFocus.now(AfterTalkWindowID.networkMapInspector)
+    }
+
+    /// Closes the Network Map Get Info inspector window cleanly.
+    func closeNetworkMapInspector() {
+        networkMapState.isInspectorOpen = false
+        networkMapState.inspectorNodeID = nil
+        if case .networkMapInspector = _focusedWindow {
+            _focusedWindow = nil
+        }
+    }
+
+    // MARK: - Network Map Capability-Aware Actions (#349 Context Menu + Get Info Parity)
 
     /// Connects to an AFP server card from the Network Map (opening Login / File Browser).
     func connectNetworkMapNodeAFP(_ node: NetworkMapNode) {
@@ -648,7 +882,98 @@ extension AppState {
         openAppleTalkToolsWindow(tab: 4)
     }
 
-    /// Triggers the primary action when double-clicking a node card on the Network Map.
+    /// Opens AppleTalk Tools -> Packet Monitor filtered to the selected device or listening on the selected interface.
+    func showNetworkMapNodeInPacketMonitor(_ node: NetworkMapNode) {
+        if node.kind.isGateway {
+            packetMonitor.searchText = ""
+        } else if let addr = node.appleTalkAddress, !addr.isEmpty {
+            packetMonitor.searchText = addr
+        } else if let host = node.tcpHost, !host.isEmpty {
+            packetMonitor.searchText = host
+        } else {
+            packetMonitor.searchText = node.title
+        }
+        if let iface = node.interfaceName, !iface.isEmpty, availableInterfaces.contains(iface) {
+            resolverService.selectedInterface = iface
+        }
+        openPacketMonitorWindow()
+    }
+
+    /// Opens the matching Settings pane for a Level-2 gateway (Interface, Router, Dial-In, or P2P).
+    func openSettingsForNetworkMapGateway(_ node: NetworkMapNode) {
+        switch node.kind {
+        case .p2pPeer:
+            openP2PSettingsWindow()
+        case .routerGateway:
+            openRouterSettingsWindow()
+        case .arapGateway, .arapClient:
+            openARAPSettingsWindow()
+        case .localPort:
+            openAppleTalkSettingsWindow()
+        default:
+            openSettingsWindow()
+        }
+    }
+
+    /// Rescans remote NBP zones reachable behind a connected P2P peer.
+    func rescanP2PPeerZonesFromNetworkMap(_ node: NetworkMapNode) {
+        refreshNetworkMapDiscovery()
+        if let peerName = node.title.isEmpty ? nil : node.title {
+            p2pService.statusFeedback = "Rescanning remote zones behind \(peerName)..."
+        }
+    }
+
+    /// Pings a connected P2P peer (opens Ping pre-filled with a remote address when known, or Peers Activity).
+    func pingP2PPeerFromNetworkMap(_ node: NetworkMapNode) {
+        let snapshot = buildNetworkMapSnapshot()
+        if let childWithAddr = snapshot.nodes.first(where: { $0.parentID == node.id && $0.supportsPing }) {
+            pingNetworkMapNode(childWithAddr)
+        } else {
+            openP2PActivityWindow()
+        }
+    }
+
+    /// Disconnects a live P2P peer session from the Network Map context menu or Get Info modal.
+    func disconnectP2PPeerFromNetworkMap(_ node: NetworkMapNode) {
+        guard let peerID = node.p2pPeerID, !peerID.isEmpty else { return }
+        p2pService.disconnectPeer(peerID: peerID, displayName: node.title)
+        if networkMapState.inspectorNodeID == node.id {
+            closeNetworkMapInspector()
+        }
+        if networkMapState.selectedNodeID == node.id {
+            networkMapState.selectedNodeID = nil
+        }
+    }
+
+    /// Copies a structured plain-text summary of a Network Map node to the system clipboard.
+    func copyNetworkMapNodeInfo(_ node: NetworkMapNode) {
+        var lines: [String] = ["\(node.title) (\(node.fabric.displayName))"]
+        if let addr = node.appleTalkAddress, !addr.isEmpty {
+            lines.append("AppleTalk: \(addr)")
+        }
+        if let host = node.tcpHost, !host.isEmpty {
+            let portSuffix = (node.tcpPort != nil && node.tcpPort != 548) ? ":\(node.tcpPort!)" : ""
+            lines.append("TCP/IP: \(host)\(portSuffix)")
+        }
+        if !node.zone.isEmpty && node.zone != "*" {
+            lines.append("Zone: \(node.zone)")
+        }
+        if let iface = node.interfaceName, !iface.isEmpty {
+            lines.append("Interface: \(iface)")
+        }
+        if let ip = node.macIPAddress, !ip.isEmpty {
+            lines.append("MacIP Lease: \(ip)")
+        }
+        if let ms = node.latencyMs {
+            lines.append("Latency: \(ms) ms (\(node.isRelayed ? "Relayed" : "Direct"))")
+        }
+        if !node.services.isEmpty {
+            lines.append("Services: \(node.services.map(\.displayName).joined(separator: ", "))")
+        }
+        PlatformBridge.copyToClipboard(lines.joined(separator: "\n"))
+    }
+
+    /// Triggers the primary action when pressing `Enter` on a selected node card in the Network Map.
     func triggerPrimaryActionForNetworkMapNode(_ node: NetworkMapNode) {
         switch node.kind {
         case .hub:
@@ -659,7 +984,7 @@ extension AppState {
             openP2PActivityWindow()
         case .routerGateway:
             openRouterActivityWindow()
-        case .arapClient:
+        case .arapGateway, .arapClient:
             openARAPActivityWindow()
         case .localDevice, .remoteDevice:
             if node.supportsAFP {
@@ -675,7 +1000,7 @@ extension AppState {
             } else if node.routerPortID != nil {
                 openRouterActivityWindow()
             } else {
-                openAppleTalkToolsWindow(tab: 0)
+                openNetworkMapInspector(for: node)
             }
         }
     }

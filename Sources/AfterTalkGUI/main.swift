@@ -503,6 +503,16 @@ MainActor.assumeIsolated {
                            isChecked: { !appState.isMainWindowCompact && appState.mainWindowViewMode == .map }) {
                 appState.openNetworkMapWindow()
             }
+            NativeMenu("Network Map Layout") {
+                NativeMenuItem("Top-Down",
+                               isChecked: { appState.networkMapState.orientation == .topDown }) {
+                    appState.setNetworkMapOrientation(.topDown)
+                }
+                NativeMenuItem("Left-to-Right",
+                               isChecked: { appState.networkMapState.orientation == .leftToRight }) {
+                    appState.setNetworkMapOrientation(.leftToRight)
+                }
+            }
             NativeMenuItem("Chooser", shortcut: "2",
                            isChecked: { !appState.isMainWindowCompact && appState.mainWindowViewMode == .chooser }) {
                 appState.openChooserWindow()

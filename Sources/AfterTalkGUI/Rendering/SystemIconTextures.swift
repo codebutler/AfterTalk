@@ -57,6 +57,10 @@ final class SystemIconTextures {
     private(set) var devices32: ImTextureID = ImTextureID_Invalid
     private(set) var laserWriter32: ImTextureID = ImTextureID_Invalid
     private(set) var peers32: ImTextureID = ImTextureID_Invalid
+    private(set) var peer32: ImTextureID = ImTextureID_Invalid
+    private(set) var macSystem6_32: ImTextureID = ImTextureID_Invalid
+    private(set) var macSystem7_32: ImTextureID = ImTextureID_Invalid
+    private(set) var macOS9_32: ImTextureID = ImTextureID_Invalid
     private(set) var mcp32: ImTextureID = ImTextureID_Invalid
     private(set) var time32: ImTextureID = ImTextureID_Invalid
     private(set) var macip32: ImTextureID = ImTextureID_Invalid
@@ -118,6 +122,16 @@ final class SystemIconTextures {
     private(set) var modem16Disabled: ImTextureID = ImTextureID_Invalid
     private(set) var mcp16Disabled: ImTextureID = ImTextureID_Invalid
 
+    // Classic Mac 2x2 Dither canvas tile textures (128x128 tile of 4x4 repeating 2x2px stipple)
+    static let ditherTileSize: Int = 128
+    private(set) var ditherCanvasLight: ImTextureID = ImTextureID_Invalid
+    private(set) var ditherCanvasDark: ImTextureID = ImTextureID_Invalid
+
+    /// Returns the 128x128 Classic Mac 2x2 Dither tile texture for the active appearance.
+    func ditherCanvas(dark: Bool) -> ImTextureID {
+        dark ? ditherCanvasDark : ditherCanvasLight
+    }
+
     private var loaded = false
 
     /// RGBA pixel data stored during loading for hit testing
@@ -152,6 +166,10 @@ final class SystemIconTextures {
         devices32 = loadIcon("devices_32")
         laserWriter32 = loadIcon("laserWriter_32")
         peers32 = loadIcon("peers_32")
+        peer32 = loadIcon("peer_32")
+        macSystem6_32 = loadIcon("macSystem6_32")
+        macSystem7_32 = loadIcon("macSystem7_32")
+        macOS9_32 = loadIcon("macOS9_32")
         mcp32 = loadIcon("mcp_32")
         time32 = loadIcon("time_32")
         macip32 = loadIcon("macip_32")
@@ -225,6 +243,42 @@ final class SystemIconTextures {
             openFolder16 = transformed.withUnsafeMutableBufferPointer { ptr in
                 CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(w), Int32(h))
             }
+        }
+
+        // Classic Mac 2x2 Dither canvas background tiles (Light #E8E8EE / Dark #1F212A, ~3.2% contrast stipple)
+        ditherCanvasLight = Self.makeDitherTileTexture(
+            size: Self.ditherTileSize,
+            base: (0xE8, 0xE8, 0xEE),
+            stipple: (0xE0, 0xE0, 0xE6)
+        )
+        ditherCanvasDark = Self.makeDitherTileTexture(
+            size: Self.ditherTileSize,
+            base: (0x1F, 0x21, 0x2A),
+            stipple: (0x26, 0x28, 0x31)
+        )
+    }
+
+    /// Creates a crisp repeating 2x2 pixel checkerboard texture (4x4 period) for the Network Map canvas.
+    private static func makeDitherTileTexture(
+        size: Int,
+        base: (UInt8, UInt8, UInt8),
+        stipple: (UInt8, UInt8, UInt8)
+    ) -> ImTextureID {
+        var rgba = [UInt8](repeating: 0xFF, count: size * size * 4)
+        for y in 0..<size {
+            let cy = (y >> 1) & 1
+            for x in 0..<size {
+                let cx = (x >> 1) & 1
+                let col = (cx ^ cy) == 1 ? stipple : base
+                let idx = (y * size + x) * 4
+                rgba[idx] = col.0
+                rgba[idx + 1] = col.1
+                rgba[idx + 2] = col.2
+                rgba[idx + 3] = 0xFF
+            }
+        }
+        return rgba.withUnsafeBufferPointer { ptr in
+            CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(size), Int32(size))
         }
     }
 

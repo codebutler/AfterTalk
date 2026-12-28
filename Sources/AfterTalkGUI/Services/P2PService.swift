@@ -615,6 +615,35 @@ final class P2PService {
         }
     }
 
+    /// Disconnects a live P2P peer session without revoking trust.
+    func disconnectPeer(peerID: String, displayName: String) {
+        let label = displayName.isEmpty ? NodeIdentity.fingerprint(forPeerID: peerID) : displayName
+        if demoMode {
+            var states = snapshot.connectionStates
+            states[peerID] = .offline
+            let remainingGuests = snapshot.activeGuestPeerIDs.filter { $0 != peerID }
+            snapshot = P2PSnapshot(
+                isRunning: snapshot.isRunning, peerID: snapshot.peerID, peerCode: snapshot.peerCode,
+                fingerprint: snapshot.fingerprint, virtualNetwork: snapshot.virtualNetwork,
+                visibility: snapshot.visibility, connectedRelayCount: snapshot.connectedRelayCount,
+                trustedPeers: snapshot.trustedPeers, incomingRequests: snapshot.incomingRequests,
+                outgoingRequests: snapshot.outgoingRequests, blockedPeers: snapshot.blockedPeers,
+                directoryPeers: snapshot.directoryPeers, connectionStates: states,
+                activeAliases: snapshot.activeAliases, activeGuestPeerIDs: remainingGuests
+            )
+            setTransientFeedback("Disconnected \(label).")
+            return
+        }
+        guard let mgr = manager else { return }
+        Task { @MainActor [weak self] in
+            await mgr.disconnectPeer(peerID: peerID)
+            if let self {
+                self.setTransientFeedback("Disconnected \(label).")
+                self.snapshot = await mgr.snapshot()
+            }
+        }
+    }
+
     func revokePeer(_ peer: TrustedPeerRecord) {
         if demoMode {
             let remaining = snapshot.trustedPeers.filter { $0.peerID != peer.peerID }

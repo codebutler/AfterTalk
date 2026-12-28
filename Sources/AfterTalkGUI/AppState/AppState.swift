@@ -581,6 +581,19 @@ final class AppState {
         }
     }
 
+    /// Switches the Network Map tree orientation between `.topDown` and `.leftToRight`
+    /// and persists the choice in `UserDefaults` (`networkMapOrientation`).
+    func setNetworkMapOrientation(_ orientation: NetworkMapOrientation, persist: Bool = true) {
+        let changed = (networkMapState.orientation != orientation)
+        networkMapState.orientation = orientation
+        if persist && changed {
+            NetworkMapOrientation.save(orientation)
+        }
+        if changed {
+            networkMapState.requestFit()
+        }
+    }
+
     /// Toggles between Expanded and Zoom-Collapsed (toolbar-only) mode for the main "AfterTalk" window.
     func toggleMainWindowCompactMode() {
         if !showMainWindow {

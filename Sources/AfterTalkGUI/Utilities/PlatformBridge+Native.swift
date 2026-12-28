@@ -117,6 +117,14 @@ extension PlatformBridge {
         DSINetworkAddressHelper.localIPv4Addresses().first ?? ""
     }
 
+    static func localSystemDisplayName() -> String {
+        let raw = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if raw.lowercased().hasSuffix(".local") {
+            return String(raw.dropLast(6))
+        }
+        return raw
+    }
+
     static func makeAppleTalkDatagramIO(interface: String, replySocket: UInt8, useXPC: Bool) -> any AppleTalkDatagramIO {
         let mode: RuntimeMode
         #if os(macOS)
