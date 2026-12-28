@@ -94,6 +94,7 @@ extension ScreenshotCapture {
         if let firstSelectable = appState.chooserRows.firstIndex(where: \.isSelectable) {
             appState.selectedChooserIndex = Int32(firstSelectable)
         }
+        appState.setMainWindowViewMode(.chooser, persist: false)
         appState.syncChooserSelectionIDFromIndex()
         appState.showMainWindow = true
         SetWindowFocus.now(AfterTalkWindowID.main)

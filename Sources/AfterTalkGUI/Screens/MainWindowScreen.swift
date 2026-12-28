@@ -2,11 +2,12 @@
 // AfterTalkGUI
 //
 // Unified main "AfterTalk" Classic Mac OS 9 Platinum window consolidating the
-// 1:1 customizable top toolbar strip and the resizable Chooser body into a
-// single normal-level window with an authentic WDEF 64 titlebar Zoom Box:
+// 1:1 customizable top toolbar strip and the resizable Network Map / Chooser
+// body into a single normal-level window with an authentic WDEF 64 Zoom Box:
 // - Expanded mode (default): top toolbar strip + etched Platinum horizontal
-//   divider + full Classic Mac OS 9 Chooser (AppleShare, Printers, Remote
-//   Control, conditional AppleTalk Zones, and responsive action footer).
+//   divider + live Centered Orthogonal Bus Network Map (default) or Classic
+//   Mac OS 9 Chooser, switchable via the bottom-left `Map | Chooser` toggle
+//   or Cmd+1 / Cmd+2 without adding a second toolbar.
 // - Zoom-collapsed mode: exact-fit compact toolbar-only window (grow box
 //   hidden cleanly, overflowing 1:1 dropdown popups intact). Clicking the
 //   titlebar Zoom Box again (or Cmd+0) restores the user's exact expanded size.
@@ -68,6 +69,12 @@ struct MainWindowScreen: Screen {
             }
 
             if !isCompact {
+                KeyboardShortcut(ImGuiKey(ImGuiKey_1.rawValue), modifiers: .command) { [self] in
+                    state.setMainWindowViewMode(.map)
+                }
+                KeyboardShortcut(ImGuiKey(ImGuiKey_2.rawValue), modifiers: .command) { [self] in
+                    state.setMainWindowViewMode(.chooser)
+                }
                 if restoreSizeNow {
                     let _ = { state.pendingMainWindowSizeRestore = false }()
                 } else {
@@ -90,7 +97,12 @@ struct MainWindowScreen: Screen {
                 Separator()
                 Spacing()
 
-                ChooserBodyView(state: state)
+                switch state.mainWindowViewMode {
+                case .map:
+                    NetworkMapView(state: state)
+                case .chooser:
+                    ChooserBodyView(state: state)
+                }
             }
         }
         .styleVar(

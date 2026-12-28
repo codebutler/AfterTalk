@@ -77,6 +77,7 @@ extension ScreenshotCapture {
         // --- 1. Unified Main Window (Light Lavender) — Tab onto Server Address... button ---
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
         appState.selectAppearanceMode(.light)
+        appState.setMainWindowViewMode(.chooser, persist: false)
         appState.setMainWindowCompact(false, persist: false)
         appState.showMainWindow = true
         SetWindowFocus.now(AfterTalkWindowID.main)

@@ -292,12 +292,17 @@ async function main() {
     console.log('==> Final AfterTalk Status:', JSON.stringify(finalState.aftertalk, null, 2));
     console.log('==> Final System 7.5.5 Stats:', JSON.stringify(finalState.machine?.stats));
 
+    // Verify Main Window defaults to live Network Map mode (`mainWindowViewMode === 'map'`)
+    if (finalState.aftertalk?.mainWindowViewMode !== 'map') {
+      throw new Error(`Expected AfterTalk to default to Network Map view ('map'), got ${JSON.stringify(finalState.aftertalk?.mainWindowViewMode)}`);
+    }
+
     // Focus AfterTalk briefly and capture Light & Dark side-by-side desktop screenshots
-    // driven automatically by prefers-color-scheme!
+    // showing the live EtherTalk Network Map driven automatically by prefers-color-scheme!
     await setColorScheme('light');
     await waitFrames(cdp, 12);
     await cdp.screenshot(path.join(shotsDir, '03-both-running-light.png'));
-    console.log('==> Captured 03-both-running-light.png');
+    console.log('==> Captured 03-both-running-light.png (Live Network Map - Light)');
 
     await setColorScheme('dark');
     await waitFrames(cdp, 12);
@@ -310,7 +315,7 @@ async function main() {
       throw new Error(`Expected automatic dark theme sync, got ${JSON.stringify(darkSyncCheck)}`);
     }
     await cdp.screenshot(path.join(shotsDir, '04-both-running-dark.png'));
-    console.log('==> Captured 04-both-running-dark.png');
+    console.log('==> Captured 04-both-running-dark.png (Live Network Map - Dark)');
 
     // Interactive Classic Mac Apple Menu -> Chooser -> AppleShare live EtherTalk NBP + AFP test!
     await setColorScheme('light');
@@ -645,7 +650,26 @@ async function main() {
     if (!sawQuadraAFP) {
       throw new Error('AfterTalk Chooser did not discover Quadra 650 AFPServer!');
     }
-    console.log('==> Confirmed Quadra 650:AFPServer@* live in AfterTalk Chooser!');
+    const mapAfterQuadra = await cdp.eval(`window.afterTalkDemo.getAfterTalkStatus()?.networkMap || null`);
+    console.log('==> Live Network Map after Quadra 650 discovery:', JSON.stringify(mapAfterQuadra));
+    if (mapAfterQuadra?.viewMode !== 'map') {
+      throw new Error(`Expected Network Map to remain active ('map'), got ${JSON.stringify(mapAfterQuadra)}`);
+    }
+    if (!mapAfterQuadra?.nodeTitles?.includes('Quadra 650')) {
+      throw new Error(`Expected live Network Map to display 'Quadra 650', got ${JSON.stringify(mapAfterQuadra)}`);
+    }
+    await cdp.eval(`window.afterTalkDemo.focusWindow('aftertalk')`);
+    await setColorScheme('light');
+    await waitFrames(cdp, 14);
+    await cdp.screenshot(path.join(shotsDir, '09c2-network-map-live-light.png'));
+    console.log('==> Captured 09c2-network-map-live-light.png');
+    await setColorScheme('dark');
+    await waitFrames(cdp, 14);
+    await cdp.screenshot(path.join(shotsDir, '09c3-network-map-live-dark.png'));
+    console.log('==> Captured 09c3-network-map-live-dark.png');
+    await setColorScheme('light');
+    await waitFrames(cdp, 8);
+    console.log('==> Confirmed Quadra 650:AFPServer@* live on AfterTalk Network Map!');
 
     // Step B2: End-to-End WebMCP (`navigator.modelContext`) Verification against live Quadra 650!
     // 1. Confirm AfterTalk auto-registered its live MCP tools on startup via `registerTool(...)`.
@@ -779,10 +803,36 @@ async function main() {
     await cdp.screenshot(path.join(shotsDir, '09e-webmcp-activity-dark.png'));
     console.log('==> Captured 09e-webmcp-activity-dark.png');
 
-    // Close MCP Activity so the Chooser double-click step below hits Chooser cleanly
+    // Close MCP Activity, toggle from Network Map -> Chooser via the real bottom-left `Map | Chooser` button,
+    // and double-click "Quadra 650" directly in AfterTalk's floating Chooser window!
     await cdp.eval(`window.aftertalkMCP.callTool('gui_action', { action: 'close_window', window: 'mcp_activity' })`);
     await setColorScheme('light');
     await waitFrames(cdp, 12);
+
+    // Click the "Chooser" segment in the bottom-left `Map | Chooser` toggle of the AfterTalk window
+    const mainWinRect = await cdp.eval(`
+      (function() {
+        const rects = window.afterTalkDemo.getAfterTalkWindowRects();
+        return rects.find((r) => r.w >= 580) || rects[0] || null;
+      })()
+    `);
+    if (!mainWinRect) throw new Error('Main AfterTalk window rect not found before toggling Map -> Chooser');
+    // Window padding left = 8, Map segment = 52pt, Chooser segment = 66pt (center x ≈ x + 8 + 52 + 33 = x + 93);
+    // Platinum WDEF bottom grow gutter = 15pt + padding 6pt + half button height 11pt => y ≈ y + h - 32.
+    const chooserToggleX = Math.round(mainWinRect.x + 93);
+    const chooserToggleY = Math.round(mainWinRect.y + mainWinRect.h - 32);
+    console.log(`==> Clicking bottom-left "Chooser" toggle at (${chooserToggleX}, ${chooserToggleY})...`);
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: chooserToggleX, y: chooserToggleY, buttons: 0 });
+    await sleep(40);
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: chooserToggleX, y: chooserToggleY, button: 'left', buttons: 1, clickCount: 1 });
+    await sleep(40);
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: chooserToggleX, y: chooserToggleY, button: 'left', buttons: 0, clickCount: 1 });
+    await waitFrames(cdp, 12);
+    const toggledMode = await cdp.eval(`window.afterTalkDemo.getAfterTalkStatus()?.mainWindowViewMode`);
+    console.log('==> After clicking Chooser toggle, mainWindowViewMode =', JSON.stringify(toggledMode));
+    if (toggledMode !== 'chooser') {
+      throw new Error(`Expected clicking bottom-left Chooser segment to switch to 'chooser', got ${JSON.stringify(toggledMode)}`);
+    }
 
     // Step C: Double-click "Quadra 650" directly in AfterTalk's floating Chooser window
     // (real browser mouse events proving transparent overlay hit-test + z-order raise!).

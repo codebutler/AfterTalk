@@ -20,6 +20,7 @@
 #if os(WASI)
 
 import Foundation
+import AfterTalkClient
 import AFPProtocol
 import AFPSession
 import AppleNetworkAssistant
@@ -1544,6 +1545,8 @@ final class WASIMCPBridge {
             "hosted_server": .string(WASIVirtualEnvironment.shared.hostedServerName),
             "windows": .object([
                 "chooser": .bool(appState.showMainWindow),
+                "main_window_view": .string(appState.mainWindowViewMode.rawValue),
+                "network_map": .bool(appState.showMainWindow && !appState.isMainWindowCompact && appState.mainWindowViewMode == .map),
                 "settings": .bool(appState.showSettings),
                 "mcp_activity": .bool(appState.showMCPActivity),
                 "appletalk_tools": .bool(appState.showAppleTalkTools),
@@ -1574,7 +1577,9 @@ final class WASIMCPBridge {
         case "open_window":
             let win = (try reqString(args, "window")).lowercased()
             switch win {
-            case "chooser", "main": appState.openChooserWindow()
+            case "main": appState.openMainWindow()
+            case "network_map", "map": appState.openNetworkMapWindow()
+            case "chooser": appState.openChooserWindow()
             case "mcp_activity": appState.openMCPActivityWindow()
             case "settings": appState.openSettingsWindow()
             case "mcp_settings": appState.openMCPSettingsWindow()
@@ -1599,6 +1604,16 @@ final class WASIMCPBridge {
                 throw WASIMCPError.invalidArgument("Unknown window '\(win)'.")
             }
             return .successJSON(.object(["action": "close_window", "window": .string(win), "ok": true]))
+
+        case "set_main_view":
+            let mode = (try reqString(args, "view")).lowercased()
+            switch mode {
+            case "map": appState.openNetworkMapWindow()
+            case "chooser": appState.openChooserWindow()
+            default:
+                throw WASIMCPError.invalidArgument("Expected view 'map' or 'chooser'.")
+            }
+            return .successJSON(.object(["action": "set_main_view", "view": .string(mode), "ok": true]))
 
         case "refresh_nbp":
             WASIVirtualEnvironment.shared.triggerNBPRefresh()

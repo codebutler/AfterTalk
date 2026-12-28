@@ -5,6 +5,7 @@
 // Built with SwiftImGui (Dear ImGui + Metal + Mac OS 9 Platinum CDEF/WDEF)
 
 import Foundation
+import AfterTalkClient
 import SwiftImGui
 import CImGui
 import AFPProtocol
@@ -498,6 +499,14 @@ MainActor.assumeIsolated {
                 session.resort()
             }
             NativeMenuSeparator()
+            NativeMenuItem("Network Map", shortcut: "1",
+                           isChecked: { !appState.isMainWindowCompact && appState.mainWindowViewMode == .map }) {
+                appState.openNetworkMapWindow()
+            }
+            NativeMenuItem("Chooser", shortcut: "2",
+                           isChecked: { !appState.isMainWindowCompact && appState.mainWindowViewMode == .chooser }) {
+                appState.openChooserWindow()
+            }
             NativeMenuItem("Compact Mode (Zoom)", shortcut: "0",
                            isChecked: { appState.isMainWindowCompact }) {
                 appState.toggleMainWindowCompactMode()

@@ -8,6 +8,7 @@
 #if os(WASI)
 
 import Foundation
+import AfterTalkClient
 import AFPProtocol
 import AFPServer
 import AppleNetworkAssistant
@@ -225,6 +226,15 @@ extension WASIVirtualEnvironment {
         let isFocused: Bool
     }
 
+    private struct NetworkMapStatusSnapshot: Encodable {
+        let viewMode: String
+        let nodeCount: Int
+        let deviceCount: Int
+        let zoneCount: Int
+        let activeFabrics: [String]
+        let nodeTitles: [String]
+    }
+
     private struct DemoStatusSnapshot: Encodable {
         let mac: String
         let nodeAddress: WASIExplicitNull<String>
@@ -265,6 +275,8 @@ extension WASIVirtualEnvironment {
         let appearanceMode: Int32
         let slpServers: [SLPServerSnapshot]
         let selectedChooserService: String
+        let mainWindowViewMode: String
+        let networkMap: NetworkMapStatusSnapshot
         let webMCP: WASIExplicitNull<WebMCPSnapshot>
         let discoveredServers: [NBPServerSnapshot]
         let discoveredPrinters: [NBPServerSnapshot]
@@ -498,6 +510,16 @@ extension WASIVirtualEnvironment {
             )
         }
 
+        let mapSnap = appState?.buildNetworkMapSnapshot()
+        let networkMapStatus = NetworkMapStatusSnapshot(
+            viewMode: appState?.mainWindowViewMode.rawValue ?? "map",
+            nodeCount: mapSnap?.nodes.count ?? 0,
+            deviceCount: mapSnap?.deviceCount ?? 0,
+            zoneCount: mapSnap?.zoneCount ?? 0,
+            activeFabrics: mapSnap?.activeFabrics.map(\.rawValue) ?? [],
+            nodeTitles: mapSnap?.nodes.map(\.title) ?? []
+        )
+
         let snapshot = DemoStatusSnapshot(
             mac: macStr,
             nodeAddress: WASIExplicitNull(addrStr),
@@ -538,6 +560,8 @@ extension WASIVirtualEnvironment {
             appearanceMode: appState?.appearanceMode ?? 0,
             slpServers: slpServers,
             selectedChooserService: chooserService,
+            mainWindowViewMode: appState?.mainWindowViewMode.rawValue ?? "map",
+            networkMap: networkMapStatus,
             webMCP: WASIExplicitNull(webMCPSnap),
             discoveredServers: Self.mapNBPServers(servers),
             discoveredPrinters: Self.mapNBPServers(printers),
