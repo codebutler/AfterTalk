@@ -599,9 +599,12 @@ async function bootDesktop() {
         diskBytes,
         extraDisks,
         ramsize: spec.ramBytes || 16 * 1024 * 1024,
+        modelid: typeof spec.modelid === 'number' ? spec.modelid : null,
+        cpu: typeof spec.cpu === 'number' ? spec.cpu : null,
         screenW: macW,
         screenH: macH,
         appletalk: spec.appletalk !== false,
+        etherSeedValue: typeof spec.etherSeed === 'number' ? spec.etherSeed : undefined,
         isFocused: () => wm.activeId === winId,
         onVideoOpen: () => {
           record.state = 'running';

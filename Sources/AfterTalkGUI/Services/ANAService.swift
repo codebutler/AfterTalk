@@ -386,10 +386,11 @@ final class ANAService {
                                         fetchZoneList: fetchZones,
                                         probeTimeout: .milliseconds(350)
                                     )
+                                    let effectiveReplySocket = localAddr.socket != 0 ? localAddr.socket : ANAConstants.ddpSocket
                                     let atFound = try await ANAClient.discoverClients(
                                         io: target.io,
                                         localAddress: localAddr,
-                                        replySocket: ANAConstants.ddpSocket,
+                                        replySocket: effectiveReplySocket,
                                         router: discovery.router,
                                         zones: discovery.zones,
                                         targetZone: targetZone,
@@ -1187,7 +1188,8 @@ final class ANAService {
                         fetchZoneList: false,
                         probeTimeout: .milliseconds(350)
                     )
-                    let boundLocal = AppleTalkAddress(network: localAddr.network, node: localAddr.node, socket: localSocket)
+                    let boundSocket = localAddr.socket != 0 ? localAddr.socket : localSocket
+                    let boundLocal = AppleTalkAddress(network: localAddr.network, node: localAddr.node, socket: boundSocket)
                     session = try await ANAClient.connect(
                         to: machine.endpoint,
                         over: io,

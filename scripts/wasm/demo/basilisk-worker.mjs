@@ -74,6 +74,8 @@ async function boot({
   clipboardSAB,
   audioPort: ap,
   ramsize,
+  modelid,
+  cpu,
   screenW,
   screenH,
   extraDisks,
@@ -100,6 +102,8 @@ async function boot({
   const rom = new Uint8Array(romBytes);
   const prefs = buildBasiliskPrefs({
     ramsize,
+    modelid,
+    cpu,
     screenW,
     screenH,
     nosound: false,

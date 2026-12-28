@@ -114,11 +114,14 @@ export async function startBasiliskMachine({
   diskBytes,
   extraDisks = [],
   ramsize = 16 * 1024 * 1024,
+  modelid = null,
+  cpu = null,
   screenW: prefW = 640,
   screenH: prefH = 480,
   maxW = 1024,
   maxH = 768,
   appletalk = true,
+  etherSeedValue,
   onVideoOpen,
   onDiskActivity,
   onEtherInit,
@@ -212,10 +215,13 @@ export async function startBasiliskMachine({
       clipboardSAB,
       audioPort: audio.port,
       ramsize,
+      modelid,
+      cpu,
       screenW: prefW,
       screenH: prefH,
       extraDisks: extraPayload,
       appletalk,
+      etherSeedValue,
     },
     [romCopy, audio.port, ...extraPayload.map((d) => d.bytes)],
   );
@@ -223,6 +229,8 @@ export async function startBasiliskMachine({
   // Coalesced input + Ethernet IRQ scheduler (Infinite Mac cyclical lock protocol).
   const inputQueue = [];
   let inputFlushTimer = 0;
+  let lastSentX = -1;
+  let lastSentY = -1;
 
   const raiseEtherIrq = () => {
     if (!alive) return;
@@ -261,6 +269,10 @@ export async function startBasiliskMachine({
           x = ev.x;
           y = ev.y;
         } else if (ev.type === 'mousedown' || ev.type === 'mouseup') {
+          // BasiliskII.wasm reads mouseButtonState before mousePositionFlag in
+          // the same tick; flush any position change on its own tick first so
+          // a click at a new coordinate never triggers mousedown at the old one.
+          if (hasPos && (x !== lastSentX || y !== lastSentY)) break;
           if (button !== -1) break;
           button = ev.type === 'mousedown' ? 1 : 0;
         } else if (ev.type === 'keydown' || ev.type === 'keyup') {
@@ -275,6 +287,8 @@ export async function startBasiliskMachine({
         Atomics.store(control, INPUT.mousePositionX, x);
         Atomics.store(control, INPUT.mousePositionY, y);
         Atomics.store(control, INPUT.mousePositionFlag, 1);
+        lastSentX = x;
+        lastSentY = y;
       }
       Atomics.store(control, INPUT.mouseButtonState, button);
       if (hasKey) {

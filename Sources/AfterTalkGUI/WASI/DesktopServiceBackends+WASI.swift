@@ -106,6 +106,9 @@ extension PlatformBridge {
     ) throws -> (io: any AppleTalkDatagramIO, openSpec: String, displayIface: String) {
         _ = useHelper
         let effective = interface.isEmpty ? "wasm0" : interface
+        guard effective == "wasm0" else {
+            throw ANAClientError.transportError("Desktop app required for \(effective).")
+        }
         return (WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: localSocket), effective, effective)
     }
 

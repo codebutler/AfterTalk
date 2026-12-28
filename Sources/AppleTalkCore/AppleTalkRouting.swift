@@ -1388,7 +1388,11 @@ public enum AppleTalkZoneDiscovery {
         if let inbox {
             return await inbox.next(until: deadline)
         }
-        if io is AppleTalkSocket {
+        // Respect `deadline` on any parking `AppleTalkDatagramIO` (including `AppleTalkSocket`
+        // and multiplexed wrappers conforming to `AppleTalkSelfAddressingIO` such as WASI's
+        // `WASINodeSocketIO`) so zoneless router probes and NBP lookups exit promptly instead
+        // of parking indefinitely on an empty socket queue (*Inside AppleTalk* Ch. 7–8).
+        if io is AppleTalkSocket || io is any AppleTalkSelfAddressingIO {
             return await withTaskGroup(of: AppleTalkDatagram?.self) { group in
                 group.addTask { try? await io.readDDP() }
                 group.addTask {
