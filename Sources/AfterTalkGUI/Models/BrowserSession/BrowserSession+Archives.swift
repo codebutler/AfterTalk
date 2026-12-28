@@ -403,6 +403,430 @@ extension BrowserSession {
         }
     }
 
+    /// Export one or more AFP files and/or folders into a lossless macOS `.zip` (`__MACOSX` AppleDouble v2)
+    /// archive preserving data forks, resource forks, 32-byte FinderInfo, and timestamps.
+    ///
+    /// Works identically on macOS, Linux, and WASI `/demo/` (triggering a browser `.zip` download
+    /// via `PlatformBridge.writeExportFile`) so macOS Finder unzips exported Classic Mac apps and
+    /// documents directly with full resource forks and Type/Creator metadata intact.
+    func exportAsMacZip(_ targetItems: [AFPFileInfo], to localURL: URL) {
+        guard !targetItems.isEmpty, !isTransferring else { return }
+
+        isTransferring = true
+        operationError = ""
+        transferStatusLabel = "Exporting Mac .zip..."
+        transferFileName = targetItems.first?.name ?? ""
+        transferProgress = 0
+        transferBytesDone = 0
+        transferBytesTotal = 0
+        transferRateBytesPerSec = 0
+
+        let client = self.client
+        let volumeID = self.volumeID
+        let pairs: [(item: AFPFileInfo, parentDirID: UInt32)] = targetItems.map {
+            ($0, directoryID(for: $0))
+        }
+        let startTime = Date()
+
+        let onStatus: @Sendable (String, Int64, Int64) -> Void = { [weak self] name, done, total in
+            let elapsed = max(0.05, Date().timeIntervalSince(startTime))
+            let rate = Double(done) / elapsed
+            let frac = total > 0 ? min(1.0, Float(done) / Float(total)) : 1.0
+            Task { @MainActor in
+                self?.transferFileName = name
+                self?.transferBytesDone = done
+                self?.transferBytesTotal = total
+                self?.transferRateBytesPerSec = rate
+                self?.transferProgress = frac
+            }
+        }
+
+        transferTask = Task.detached(priority: .userInitiated) { [weak self] in
+            func measureItem(_ item: AFPFileInfo, depth: Int, visited: inout Set<UInt32>) async throws -> Int64 {
+                guard depth < Self.maxRecursionDepth else {
+                    throw BrowserTransferError.maxDepthExceeded
+                }
+                try Task.checkCancellation()
+                if item.isDirectory {
+                    guard visited.insert(item.nodeID).inserted else { return 0 }
+                    let children = try await client.enumerate(volumeID: volumeID, directoryID: item.nodeID)
+                    var sum: Int64 = 0
+                    for child in children {
+                        sum += try await measureItem(child, depth: depth + 1, visited: &visited)
+                    }
+                    return sum
+                }
+                return max(0, item.dataForkLength) + max(0, item.resourceForkLength)
+            }
+
+            func collectEntries(
+                item: AFPFileInfo,
+                parentDirID: UInt32,
+                prefix: [String],
+                depth: Int,
+                visited: inout Set<UInt32>,
+                entries: inout [MacZipEntry],
+                totalBytes: Int64,
+                doneBytes: inout Int64
+            ) async throws {
+                guard depth < Self.maxRecursionDepth else {
+                    throw BrowserTransferError.maxDepthExceeded
+                }
+                try Task.checkCancellation()
+                let safeName = DiskImageSession.safeLocalName(item.name)
+                let components = prefix + [safeName]
+
+                if item.isDirectory {
+                    guard visited.insert(item.nodeID).inserted else { return }
+                    entries.append(MacZipEntry(
+                        pathComponents: components,
+                        isDirectory: true,
+                        finderInfo: item.finderInfo,
+                        creationDate: item.creationDate,
+                        modificationDate: item.modificationDate
+                    ))
+                    let children = try await client.enumerate(volumeID: volumeID, directoryID: item.nodeID)
+                    for child in children {
+                        try await collectEntries(
+                            item: child,
+                            parentDirID: item.nodeID,
+                            prefix: components,
+                            depth: depth + 1,
+                            visited: &visited,
+                            entries: &entries,
+                            totalBytes: totalBytes,
+                            doneBytes: &doneBytes
+                        )
+                    }
+                } else {
+                    let baseDone = doneBytes
+                    let itemName = item.name
+                    onStatus(itemName, doneBytes, totalBytes)
+                    let dataFork = try await Self.readCompleteFork(
+                        client: client, volumeID: volumeID, directoryID: parentDirID,
+                        item: item, resourceFork: false,
+                        onBytes: { bytes in onStatus(itemName, baseDone + bytes, totalBytes) }
+                    )
+                    let afterDataDone = baseDone + Int64(dataFork.count)
+                    let rsrcFork = try await Self.readCompleteFork(
+                        client: client, volumeID: volumeID, directoryID: parentDirID,
+                        item: item, resourceFork: true,
+                        onBytes: { bytes in onStatus(itemName, afterDataDone + bytes, totalBytes) }
+                    )
+                    doneBytes = afterDataDone + Int64(rsrcFork.count)
+                    onStatus(itemName, doneBytes, totalBytes)
+
+                    entries.append(MacZipEntry(
+                        pathComponents: components,
+                        isDirectory: false,
+                        dataFork: dataFork,
+                        resourceFork: rsrcFork,
+                        finderInfo: item.finderInfo,
+                        creationDate: item.creationDate,
+                        modificationDate: item.modificationDate
+                    ))
+                }
+            }
+
+            do {
+                var totalBytes: Int64 = 0
+                var measureVisited: Set<UInt32> = []
+                for pair in pairs {
+                    totalBytes += try await measureItem(pair.item, depth: 0, visited: &measureVisited)
+                }
+
+                var entries: [MacZipEntry] = []
+                var collectVisited: Set<UInt32> = []
+                var doneBytes: Int64 = 0
+                for pair in pairs {
+                    try await collectEntries(
+                        item: pair.item,
+                        parentDirID: pair.parentDirID,
+                        prefix: [],
+                        depth: 0,
+                        visited: &collectVisited,
+                        entries: &entries,
+                        totalBytes: max(1, totalBytes),
+                        doneBytes: &doneBytes
+                    )
+                }
+
+                try Task.checkCancellation()
+                let zipData = try MacZipArchive.encode(entries, compress: true)
+                try PlatformBridge.writeExportFile(data: zipData, to: localURL)
+            } catch is CancellationError {
+                // Cancelled
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.operationError = error.localizedDescription
+                    self?.onError?(error.localizedDescription)
+                }
+            }
+            await MainActor.run { [weak self] in
+                self?.isTransferring = false
+                self?.transferTask = nil
+            }
+        }
+    }
+
+    /// Unpack a remote macOS `.zip` archive (reassembling `__MACOSX` AppleDouble resource forks,
+    /// 32-byte FinderInfo, and timestamps) directly onto the AFP volume or into a local directory.
+    func unpackMacZipItem(_ item: AFPFileInfo, toLocalDirectory: URL? = nil) {
+        guard !item.isDirectory, !isTransferring else { return }
+        let maxBytes = 64 * 1024 * 1024
+        guard item.dataForkLength > 0, item.dataForkLength <= Int64(maxBytes) else {
+            onError?("ZIP archive is empty or exceeds the 64 MB in-memory unpack limit.")
+            return
+        }
+
+        isTransferring = true
+        operationError = ""
+        transferStatusLabel = "Unpacking Mac .zip..."
+        transferFileName = item.name
+        transferProgress = 0
+        transferBytesDone = 0
+        transferBytesTotal = item.dataForkLength
+        transferRateBytesPerSec = 0
+
+        let client = self.client
+        let volumeID = self.volumeID
+        let sourceDirID = directoryID(for: item)
+        let targetDirID = currentDirectoryID
+        let writeToServer = !isReadOnly && toLocalDirectory == nil
+        let existingNames = Set(allItems.map { $0.name.lowercased() })
+        let startTime = Date()
+
+        let onStatus: @Sendable (String, Int64, Int64) -> Void = { [weak self] name, done, total in
+            let elapsed = max(0.05, Date().timeIntervalSince(startTime))
+            let rate = Double(done) / elapsed
+            let frac = total > 0 ? min(1.0, Float(done) / Float(total)) : 1.0
+            Task { @MainActor in
+                self?.transferFileName = name
+                self?.transferBytesDone = done
+                self?.transferBytesTotal = total
+                self?.transferRateBytesPerSec = rate
+                self?.transferProgress = frac
+            }
+        }
+
+        transferTask = Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let rawData = try await Self.readCompleteFork(
+                    client: client, volumeID: volumeID, directoryID: sourceDirID,
+                    item: item, resourceFork: false, onBytes: { done in
+                        onStatus(item.name, done, item.dataForkLength)
+                    }
+                )
+                try Task.checkCancellation()
+
+                let archive = try MacZipArchive.parse(rawData)
+                let stem = (item.name as NSString).deletingPathExtension
+                let fallbackFolderName = (stem.isEmpty ? item.name : stem) + " Folder"
+
+                let totalExtractBytes = archive.entries.reduce(Int64(0)) {
+                    $0 + Int64($1.dataFork.count + $1.resourceFork.count)
+                }
+                var doneExtract: Int64 = 0
+
+                if writeToServer {
+                    var usedRoot = existingNames
+                    try await Self.uploadMacZipArchive(
+                        archive,
+                        multiRootWrapperFolderName: fallbackFolderName,
+                        client: client,
+                        volumeID: volumeID,
+                        directoryID: targetDirID,
+                        usedRootNames: &usedRoot,
+                        totalBytes: max(1, totalExtractBytes),
+                        doneBytes: &doneExtract,
+                        onStatus: onStatus
+                    )
+                    await MainActor.run { [weak self] in self?.refresh() }
+                } else if let localParent = toLocalDirectory {
+                    try FileManager.default.createDirectory(at: localParent, withIntermediateDirectories: true)
+                    let canonicalParent = localParent.standardizedFileURL.resolvingSymlinksInPath().path
+                    let rootComponents = Set(archive.entries.compactMap(\.pathComponents.first))
+                    let wrapInFolder = rootComponents.count > 1
+                    let extractionRoot: URL
+                    if wrapInFolder {
+                        extractionRoot = try DiskImageSession.resolveSafeExtractionURL(
+                            canonicalRootPath: canonicalParent,
+                            parentURL: localParent,
+                            componentName: DiskImageSession.safeLocalName(fallbackFolderName),
+                            isDirectory: true
+                        )
+                        try FileManager.default.createDirectory(at: extractionRoot, withIntermediateDirectories: true)
+                    } else {
+                        extractionRoot = localParent
+                    }
+                    let canonicalRoot = extractionRoot.standardizedFileURL.resolvingSymlinksInPath().path
+                    var localDirMeta: [(url: URL, depth: Int, finderInfo: FinderInfo?, creationDate: Date?, modificationDate: Date?)] = []
+
+                    func resolvePathComponents(_ components: [String], isDirectory: Bool) throws -> URL {
+                        var currentURL = extractionRoot
+                        for (idx, comp) in components.enumerated() {
+                            let safe = DiskImageSession.safeLocalName(comp)
+                            let isLast = (idx == components.count - 1)
+                            currentURL = try DiskImageSession.resolveSafeExtractionURL(
+                                canonicalRootPath: canonicalRoot,
+                                parentURL: currentURL,
+                                componentName: safe,
+                                isDirectory: isLast ? isDirectory : true
+                            )
+                            if !isLast {
+                                try FileManager.default.createDirectory(at: currentURL, withIntermediateDirectories: true)
+                            }
+                        }
+                        return currentURL
+                    }
+
+                    for entry in archive.entries {
+                        try Task.checkCancellation()
+                        let url = try resolvePathComponents(entry.pathComponents, isDirectory: entry.isDirectory)
+                        if entry.isDirectory {
+                            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+                            localDirMeta.append((
+                                url: url,
+                                depth: entry.pathComponents.count,
+                                finderInfo: entry.finderInfo,
+                                creationDate: entry.creationDate,
+                                modificationDate: entry.modificationDate
+                            ))
+                        } else {
+                            let macFile = entry.toClassicMacFile()
+                            try DiskImageSession.writeClassicMacFileLocally(macFile, to: url)
+                            doneExtract += Int64(macFile.dataFork.count + macFile.resourceFork.count)
+                            onStatus(macFile.filename, doneExtract, max(1, totalExtractBytes))
+                        }
+                    }
+
+                    for dirMeta in localDirMeta.sorted(by: { $0.depth > $1.depth }) {
+                        DiskImageSession.applyLocalDirectoryMetadata(
+                            at: dirMeta.url,
+                            finderInfo: dirMeta.finderInfo,
+                            creationDate: dirMeta.creationDate,
+                            modificationDate: dirMeta.modificationDate
+                        )
+                    }
+                    PlatformBridge.finalizeExportDirectory(at: localParent)
+                }
+            } catch is CancellationError {
+                // Cancelled
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.operationError = error.localizedDescription
+                    self?.onError?(error.localizedDescription)
+                }
+            }
+            await MainActor.run { [weak self] in
+                self?.isTransferring = false
+                self?.transferTask = nil
+            }
+        }
+    }
+
+    /// Upload all entries of a parsed ``MacZipArchive`` directly onto an AFP volume, preserving
+    /// data forks, resource forks, 32-byte FinderInfo, folder hierarchy, and timestamps.
+    nonisolated static func uploadMacZipArchive(
+        _ archive: MacZipArchive,
+        multiRootWrapperFolderName: String?,
+        client: AFPClient,
+        volumeID: UInt16,
+        directoryID: UInt32,
+        usedRootNames: inout Set<String>,
+        totalBytes: Int64,
+        doneBytes: inout Int64,
+        onStatus: @escaping @Sendable (String, Int64, Int64) -> Void
+    ) async throws {
+        guard !archive.entries.isEmpty else { return }
+
+        let distinctRoots = Set(archive.entries.compactMap(\.pathComponents.first))
+        let baseDirID: UInt32
+        var usedPerDir: [UInt32: Set<String>] = [:]
+
+        if distinctRoots.count > 1, let wrapperBase = multiRootWrapperFolderName {
+            let folderName = Self.uniqueRemoteName(base: wrapperBase, usedLowercased: &usedRootNames)
+            baseDirID = try await client.createDirectory(
+                volumeID: volumeID, directoryID: directoryID, name: folderName
+            )
+            usedPerDir[baseDirID] = []
+        } else {
+            baseDirID = directoryID
+            usedPerDir[baseDirID] = usedRootNames
+        }
+
+        var dirIDMap: [[String]: UInt32] = [[]: baseDirID]
+        var dirRecordMap: [[String]: (parentID: UInt32, name: String)] = [:]
+        var dirMetadataToRestore: [(components: [String], finderInfo: FinderInfo?, creationDate: Date?, modificationDate: Date?)] = []
+
+        func ensureRemoteDir(_ components: [String]) async throws -> UInt32 {
+            if let existing = dirIDMap[components] { return existing }
+            let parentComps = Array(components.dropLast())
+            let parentID = try await ensureRemoteDir(parentComps)
+            let rawSeg = components.last ?? "Folder"
+            var used = usedPerDir[parentID] ?? []
+            let cleanName = Self.uniqueRemoteName(base: rawSeg, usedLowercased: &used)
+            usedPerDir[parentID] = used
+            let newID = try await client.createDirectory(
+                volumeID: volumeID, directoryID: parentID, name: cleanName
+            )
+            dirIDMap[components] = newID
+            dirRecordMap[components] = (parentID: parentID, name: cleanName)
+            usedPerDir[newID] = []
+            return newID
+        }
+
+        for entry in archive.entries {
+            try Task.checkCancellation()
+            if entry.isDirectory {
+                _ = try await ensureRemoteDir(entry.pathComponents)
+                if entry.finderInfo != nil || entry.creationDate != nil || entry.modificationDate != nil {
+                    dirMetadataToRestore.append((
+                        components: entry.pathComponents,
+                        finderInfo: entry.finderInfo,
+                        creationDate: entry.creationDate,
+                        modificationDate: entry.modificationDate
+                    ))
+                }
+            } else {
+                let macFile = entry.toClassicMacFile()
+                let parentID = try await ensureRemoteDir(Array(entry.pathComponents.dropLast()))
+                var used = usedPerDir[parentID] ?? []
+                let remoteName = Self.uniqueRemoteName(base: macFile.filename, usedLowercased: &used)
+                usedPerDir[parentID] = used
+                try await Self.uploadClassicMacFile(
+                    client: client,
+                    volumeID: volumeID,
+                    directoryID: parentID,
+                    file: macFile,
+                    remoteName: remoteName,
+                    totalBytes: max(1, totalBytes),
+                    doneBytes: &doneBytes,
+                    onStatus: onStatus
+                )
+            }
+        }
+
+        // Keep caller's root name set updated when uploading directly into `directoryID`.
+        if baseDirID == directoryID, let updatedRoot = usedPerDir[directoryID] {
+            usedRootNames = updatedRoot
+        }
+
+        // Restore directory FinderInfo and timestamps deepest-first AFTER writing all descendants
+        // so creating child items never clobbers parent folder modification dates.
+        for dirMeta in dirMetadataToRestore.sorted(by: { $0.components.count > $1.components.count }) {
+            guard let record = dirRecordMap[dirMeta.components] else { continue }
+            try await client.setFileDirParams(
+                volumeID: volumeID,
+                directoryID: record.parentID,
+                path: record.name,
+                finderInfo: dirMeta.finderInfo,
+                creationDate: dirMeta.creationDate,
+                modificationDate: dirMeta.modificationDate
+            )
+        }
+    }
+
     /// Download and open a remote `.dsk`/`.img`/`.smi` disk image in a read-only Platinum Disk Image browser window.
     func openDiskImageItem(_ item: AFPFileInfo, appState: AppState) {
         guard !item.isDirectory, !isTransferring else { return }

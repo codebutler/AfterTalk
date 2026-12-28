@@ -478,6 +478,16 @@ struct AfterTalkMCPTests {
         #expect((encRes.objectValue?["bytes_written"]?.intValue ?? 0) > 0)
         #expect(FileManager.default.fileExists(atPath: hqxPath))
 
+        // Re-encode to lossless macOS .zip (__MACOSX AppleDouble)
+        let zipPath = tempDir.appendingPathComponent("RetroApp.zip").path
+        let zipRes = try await backend.encodeArchive(source: archiveTarget, outputLocalPath: zipPath, format: "maczip")
+        #expect((zipRes.objectValue?["bytes_written"]?.intValue ?? 0) > 0)
+        let zipData = try Data(contentsOf: URL(fileURLWithPath: zipPath))
+        let parsedZip = try MacZipArchive.parse(zipData)
+        #expect(parsedZip.hasMacOSXMetadata)
+        #expect(parsedZip.entries.first?.finderInfo?.fileType == FourCharCode("APPL"))
+        #expect(!(parsedZip.entries.first?.resourceFork.isEmpty ?? true))
+
         await backend.shutdown()
     }
 

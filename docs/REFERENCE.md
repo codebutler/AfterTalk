@@ -69,7 +69,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 - **Program Linking / PPC Toolbox (`Sources/PPCToolbox`, `aft ppc`, `Program Linking`)** - Remote Apple Events over AppleTalk ADSP (`PPCToolBox` NBP discovery, `IPCListPorts`, `PPCStart` with Guest and Users & Groups DES authentication, `PPCWrite`/`PPCRead`/`PPCEnd`) and Mac OS 9 `eppc://` (TCP port 3031 with COBS-ZPE framing and PBKDF2-DES/HMAC-SHA1). Includes pure-Swift WASI-safe `AEDesc` / `'aevt'` binary wire codecs, live `GetAETE` (`'ascr'`/`'gdte'`) scripting dictionary inspection, built-in Finder/Required remote actions (`restart`, `shutdown`, `sleep`, `empty-trash`, `open`, `quit`), and a Platinum **Program Linking** window in AfterTalk
 - **Pure-Swift AppleScript Interpreter & Script Editor (`Sources/AppleScriptEngine`, `aft ppc eval`, `aft ppc run`, `Script Editor`, MCP `applescript_run`)** - Cross-platform, WASI-safe AppleScript lexer, parser, real-time syntax highlighter, evaluator, and live `'aete'` term resolver built on `PPCToolbox`. Supports `tell application ... [of machine ... [of zone ...]]` and `eppc://` targets, nested `'obj '` object specifiers, `whose` filter clauses (`'test'`/`'cmpd'`/`'logi'`), control flow (`if`, `repeat`, `try`/`on error`), user handlers, `delay`, `log`, and a Classic Mac OS Platinum **Script Editor** window with real-time Light & Dark Platinum syntax highlighting, **Check Syntax / Run / Stop**, **Open Dictionary…**, and **Result / Event Log** panes
 - **WebAssembly / WASI Embed, Browser App & Virtual LAN Demo** - Embeddable AppleTalk/AFP station reactor module (`AfterTalkEmbed.wasm`) plus a zero-backend browser P2P client (`scripts/wasm/web/`, see [`docs/WASM_EMBED.md`](WASM_EMBED.md)), the full AfterTalk Platinum app compiled to `wasm32-unknown-wasip1` rendering live in any WebGL2 browser (`scripts/build-wasm-gui.sh` + `scripts/wasm/gui/`), and an interactive browser desktop demo wiring AfterTalk into a pure-JS L2 learning Ethernet switch alongside live Classic Mac OS emulators (`scripts/build-wasm-demo.sh` + `scripts/wasm/demo/`).
-- **Classic Mac Archives & HFS Disk Images (`Sources/ClassicMacArchives`, `aft mac`)** - Pure-Swift, cross-platform (macOS, Linux, WASI) codecs for **MacBinary I/II/III** (`.bin`), **BinHex 4.0** (`.hqx`), **StuffIt Classic & StuffIt 5** (`.sit`, Methods 0, 1, 2, 3, 13, 15/Arsenic), and read-only **Classic HFS / Disk Copy 4.2 / Apple Partition Map** disk images (`.dsk`, `.img`, `.smi`). Integrated into Platinum Finder with auto-decode on drag/upload, context-menu decode/extract/export actions, and a read-only Platinum HFS Disk Image browser window preserving resource forks and HFS Type/Creator metadata
+- **Classic Mac Archives & HFS Disk Images (`Sources/ClassicMacArchives`, `aft mac`)** - Pure-Swift, cross-platform (macOS, Linux, WASI) codecs for **MacBinary I/II/III** (`.bin`), **BinHex 4.0** (`.hqx`), **StuffIt Classic & StuffIt 5** (`.sit`, Methods 0, 1, 2, 3, 13, 15/Arsenic), **lossless macOS `.zip` (`__MACOSX` AppleDouble v2)** archives, and read-only **Classic HFS / Disk Copy 4.2 / Apple Partition Map** disk images (`.dsk`, `.img`, `.smi`). Integrated into Platinum Finder with auto-decode/unpack on drag/upload, context-menu decode/unpack/extract/export actions (including **"Export as Mac .zip…"** for files and folders), and a read-only Platinum HFS Disk Image browser window preserving resource forks and HFS Type/Creator metadata
 - **FSKit Extension** - Native Finder volume support (macOS 26+)
 - **Linux FUSE 3 (`Sources/AFPFuse`)** - Pure-Swift `/dev/fuse` mounting via `aft afp mount` and the AfterTalk desktop app (zero `libfuse3-dev` dependency) with automatic single-flight session reconnection, volume/fork recovery, and native Linux **Settings → FUSE Mounts** status and mount management
 
@@ -719,12 +719,14 @@ Inspect, encode, decode, and extract Classic Mac files, archives (`.bin`, `.hqx`
 # Inspect format, Type/Creator, fork sizes, or archive/disk-image contents
 aft mac inspect ClassicApp.sit
 
-# Encode a local file to MacBinary (I/II/III) or BinHex 4.0
+# Encode a local file to MacBinary (I/II/III), BinHex 4.0, or lossless macOS .zip (__MACOSX AppleDouble)
 aft mac encode SimpleText --output SimpleText.bin --format macbinary --macbinary-version 3
 aft mac encode SimpleText --output SimpleText.hqx --format binhex
+aft mac encode SimpleText --output SimpleText.zip --format maczip
 
-# Decode MacBinary / BinHex or extract a StuffIt archive preserving forks & FinderInfo
+# Decode MacBinary / BinHex or extract a StuffIt / Mac .zip archive preserving forks & FinderInfo
 aft mac decode ClassicApp.sit --output-dir ./extracted
+aft mac decode ClassicApp.zip --output-dir ./extracted
 
 # Browse and extract files from Classic HFS disk images (.dsk/.img/.smi)
 aft mac diskimage list System75.dsk
@@ -780,8 +782,8 @@ When connected to an AFP server, the following commands are available:
 | `ls [-la] [path]` | List directory (`-a` show hidden, `-l` detailed) |
 | `cd [path]` | Change directory |
 | `cat <file>` | Display file contents |
-| `get <remote> [local]` | Download file |
-| `put <local> [remote]` | Upload file |
+| `get [--zip] <remote> [local]` | Download file/directory (or export as lossless Mac `.zip` with `--zip`) |
+| `put [--unzip] <local> [remote]` | Upload file (or unpack lossless Mac `.zip` onto the volume with `--unzip`) |
 | `mkdir <path>` | Create directory |
 | `rm <path>` | Delete file/directory |
 | `mv <source> <target>` | Rename/move |
@@ -929,7 +931,7 @@ All R2, Sparkle, GPG, and Sentry upload steps are gracefully gated so dry-run or
 - Read/write data and resource forks with progress display
 - Create/delete files and folders, rename, move, and copy
 - Resource fork and FinderInfo preservation (AppleDouble / extended attributes)
-- Classic Mac archive & disk image workflows: auto-decode `.bin`/`.hqx` on upload, extract `.sit` archives, export any AFP file as MacBinary III (`.bin`), and browse `.dsk`/`.img`/`.smi` HFS disk images directly in Platinum Finder
+- Classic Mac archive & disk image workflows: auto-decode `.bin`/`.hqx` and lossless `__MACOSX` `.zip` on upload, unpack `.zip` / extract `.sit` archives, export any AFP file or folder as lossless Mac `.zip` (or single files as MacBinary III `.bin`), and browse `.dsk`/`.img`/`.smi` HFS disk images directly in Platinum Finder
 - Desktop database (DTDB) icon & application mapping support
 
 ### Protocol Support
@@ -971,7 +973,7 @@ AfterTalk/
 │   ├── AppleTalkCore/         # EtherTalk/AARP/DDP/RTMP/ZIP/NBP/ATP/ADSP/LToUDP/TashTalk/AURP & packet dissector
 │   ├── AppleTalkP2P/          # Serverless P2P Trusted Peers (Trystero/Nostr, WebRTC DataChannel, remapper)
 │   ├── AppleTalkRouter/       # Built-in Phase 2 AppleTalk Internet Router (EtherTalk, LToUDP, TashTalk, ARAP, AURP, P2P)
-│   ├── ClassicMacArchives/    # MacBinary I/II/III, BinHex 4.0, StuffIt Classic/5, & HFS/DC42/APM disk images
+│   ├── ClassicMacArchives/    # MacBinary I/II/III, BinHex 4.0, StuffIt Classic/5, Mac .zip (__MACOSX), & HFS/DC42/APM disk images
 │   ├── MacIPGateway/          # MacIP IP-over-AppleTalk gateway (DDP type 22 + userspace NAT)
 │   ├── NetBootServer/         # Classic Mac NetBoot (TFTP + BSDP ProxyDHCP + NetBoot 1.0 BOOTP + AFP shadows)
 │   ├── PAPProtocol/           # AppleTalk PAP (LaserWriter, ImageWriter II/LQ, DeskWriter PCL3, StyleWriter) & LPR

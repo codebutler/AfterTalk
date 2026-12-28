@@ -87,6 +87,26 @@ struct MacCommand: AsyncParsableCommand {
                 return
             }
 
+            // 2b. Lossless macOS ZIP (.zip, optionally with __MACOSX AppleDouble sidecars)
+            if MacZipArchive.isZip(data) {
+                let archive = try MacZipArchive.parse(data)
+                let fileCount = archive.entries.filter { !$0.isDirectory }.count
+                let dirCount = archive.entries.filter(\.isDirectory).count
+                print("Format:        macOS ZIP (.zip)\(archive.hasMacOSXMetadata ? " [__MACOSX AppleDouble]" : "")")
+                print("Entries:       \(archive.entries.count) (\(fileCount) file\(fileCount == 1 ? "" : "s"), \(dirCount) folder\(dirCount == 1 ? "" : "s"))")
+                for entry in archive.entries {
+                    let path = entry.relativePath.sanitizedForDisplay()
+                    if entry.isDirectory {
+                        print("  [DIR]  \(path)/")
+                    } else {
+                        let typeStr = entry.finderInfo.map { MacCommandHelpers.formatFourCC($0.fileType) } ?? "----"
+                        let creatorStr = entry.finderInfo.map { MacCommandHelpers.formatFourCC($0.creator) } ?? "----"
+                        print("  [FILE] \(path)  \(typeStr)/\(creatorStr)  data=\(entry.dataFork.count)B  rsrc=\(entry.resourceFork.count)B")
+                    }
+                }
+                return
+            }
+
             // 3. Classic HFS disk image (.dsk, .img, .smi, Disk Copy 4.2, APM)
             if HFSVolume.isSupportedDiskImage(data) {
                 let volume = try HFSVolume.parse(data)
@@ -169,7 +189,7 @@ struct MacCommand: AsyncParsableCommand {
         @Option(name: [.short, .long], help: "Output archive file path")
         var output: String
 
-        @Option(name: [.short, .long], help: "Output container format: macbinary or binhex")
+        @Option(name: [.short, .long], help: "Output container format: macbinary, binhex, or maczip")
         var format: String
 
         @Option(name: .long, help: "MacBinary specification version when --format macbinary: 1, 2, or 3 (default: 3)")
@@ -183,8 +203,8 @@ struct MacCommand: AsyncParsableCommand {
 
         func validate() throws {
             let fmt = format.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if fmt != "macbinary" && fmt != "bin" && fmt != "binhex" && fmt != "hqx" {
-                throw ValidationError("Invalid --format '\(format)'. Expected 'macbinary' or 'binhex'.")
+            if fmt != "macbinary" && fmt != "bin" && fmt != "binhex" && fmt != "hqx" && fmt != "maczip" && fmt != "zip" {
+                throw ValidationError("Invalid --format '\(format)'. Expected 'macbinary', 'binhex', or 'maczip'.")
             }
             if MacBinaryVersion(rawValue: macbinaryVersion) == nil {
                 throw ValidationError("Invalid --macbinary-version '\(macbinaryVersion)'. Expected 1, 2, or 3.")
@@ -247,6 +267,9 @@ struct MacCommand: AsyncParsableCommand {
                 let mbVer = MacBinaryVersion(rawValue: macbinaryVersion) ?? .v3
                 encoded = MacBinary.encode(macFile, version: mbVer)
                 formatLabel = "MacBinary \(MacCommandHelpers.romanVersion(mbVer))"
+            case "maczip", "zip":
+                encoded = try MacZipArchive.encode(macFile, compress: true)
+                formatLabel = "Mac .zip (__MACOSX AppleDouble)"
             default:
                 encoded = BinHex4.encode(macFile)
                 formatLabel = "BinHex 4.0"
@@ -310,6 +333,34 @@ struct MacCommand: AsyncParsableCommand {
                             withIntermediateDirectories: true
                         )
                         let file = try archive.extract(entry)
+                        try MacCommandHelpers.writeClassicMacFile(file, to: targetURL)
+                        extractedFiles += 1
+                        print("Extracted \(entry.relativePath.sanitizedForDisplay()) (\(file.dataFork.count)B data, \(file.resourceFork.count)B rsrc)")
+                    }
+                }
+                print("Extracted \(extractedFiles) file\(extractedFiles == 1 ? "" : "s") to \(destDir.path)")
+                return
+            }
+
+            // Lossless macOS ZIP (.zip)
+            if MacZipArchive.isZip(data) {
+                let archive = try MacZipArchive.parse(data)
+                var extractedFiles = 0
+                for entry in archive.entries {
+                    let safeComponents = entry.pathComponents.map(MacCommandHelpers.sanitizePathComponent)
+                    guard !safeComponents.isEmpty else { continue }
+                    let targetURL = safeComponents.reduce(destDir) { $0.appendingPathComponent($1) }
+                    guard MacCommandHelpers.isInsideDirectory(targetURL, directory: destDir) else {
+                        throw ValidationError("Refusing to extract unsafe archive path '\(entry.relativePath)'.")
+                    }
+                    if entry.isDirectory {
+                        try FileManager.default.createDirectory(at: targetURL, withIntermediateDirectories: true)
+                    } else {
+                        try FileManager.default.createDirectory(
+                            at: targetURL.deletingLastPathComponent(),
+                            withIntermediateDirectories: true
+                        )
+                        let file = entry.toClassicMacFile()
                         try MacCommandHelpers.writeClassicMacFile(file, to: targetURL)
                         extractedFiles += 1
                         print("Extracted \(entry.relativePath.sanitizedForDisplay()) (\(file.dataFork.count)B data, \(file.resourceFork.count)B rsrc)")
