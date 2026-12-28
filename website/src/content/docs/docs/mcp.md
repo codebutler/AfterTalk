@@ -24,6 +24,15 @@ To require the desktop app’s approval and access policies (failing instead of 
 
 *Agent Setup Instructions in AfterTalk*
 
+### Monitor tool calls
+
+Click **Activity…** in **Settings → MCP** (or open it from the toolbar’s **MCP** menu) to watch AI assistant tool calls in real time — including the timestamp, client name, tool operation, and target details — or click **Clear** to reset the log.
+
+![MCP Activity window in AfterTalk listing recent AI assistant tool calls from Claude Code and Claude Desktop](/AfterTalk/gui/light/mcp-activity.png)
+![MCP Activity window in AfterTalk listing recent AI assistant tool calls from Claude Code and Claude Desktop](/AfterTalk/gui/dark/mcp-activity.png)
+
+*MCP Activity auditing recent AI assistant tool calls*
+
 > **macOS path note:** To put `aft` on your `PATH` (`/usr/local/bin/aft`) with one click, open **File → Setup Assistant…** and click **Install Command…** under **System Integration**. If `aft` is still not found (for example in GUI apps like Claude Desktop, Cursor, or VS Code that don’t inherit your shell `PATH`), replace `aft` with `/Applications/AfterTalk.app/Contents/MacOS/aft` — or click **Agent Instructions…** in **Settings → MCP** to copy snippets pre-filled with your exact executable path.
 
 ## Setup by AI assistant

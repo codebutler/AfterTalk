@@ -55,10 +55,26 @@ Push local files or folders directly to the Mac while preserving dual forks and 
 
 *Pushing files directly to a vintage Mac with Copy Items*
 
-### Audio, workstation controls & Timbuktu
+### Audio Announce & Talk (ANA & ARD 1.x)
 
-- **Announce / Talk… (ANA & ARD 1.x)** — Open **Audio Announce & Talk** for one-way broadcasts (**Announce (One-Way)**) or two-way intercom (**Talk (Two-Way)**). Select a codec (**MACE 3:1**, **8-bit PCM**, or **MACE 6:1**), pick an audio source (**Attention Chime**, **WAV File**, or **Live Microphone**), monitor **Send (TX)** and **Receive (RX)** level meters, and click **Start Announce** / **Start Talk**.
-- **Quit Applications… (ANA & ARD 1.x)** — Send a Quit Apple Event to every running application on Classic Mac OS (Finder stays open), or log out the console user on Mac OS X ARD.
+Choose **Announce / Talk…** to open **Audio Announce & Talk** for one-way broadcasts (**Announce (One-Way)**) or two-way voice intercom (**Talk (Two-Way)**). Select a codec (**MACE 3:1**, **8-bit PCM**, or **MACE 6:1**), pick an audio source (**Attention Chime**, **WAV File**, or **Live Microphone**), monitor **Send (TX)** and **Receive (RX)** level meters, and click **Start Announce** or **Start Talk**.
+
+![Audio Announce and Talk dialog in AfterTalk configured for two-way MACE 3:1 audio with a vintage Mac and live level meters](/AfterTalk/gui/light/remote-audio.png)
+![Audio Announce and Talk dialog in AfterTalk configured for two-way MACE 3:1 audio with a vintage Mac and live level meters](/AfterTalk/gui/dark/remote-audio.png)
+
+*Two-way Audio Announce & Talk with a vintage Mac*
+
+### Quit Applications (ANA & ARD 1.x)
+
+Choose **Quit Applications…** to send a Quit Apple Event to every running application on Classic Mac OS (Finder stays open), or log out the console user on Mac OS X ARD.
+
+![Quit Applications confirmation dialog in AfterTalk prompting before quitting all running applications on a remote Mac](/AfterTalk/gui/light/remote-quit-apps.png)
+![Quit Applications confirmation dialog in AfterTalk prompting before quitting all running applications on a remote Mac](/AfterTalk/gui/dark/remote-quit-apps.png)
+
+*Quit Applications confirmation alert for a remote Mac*
+
+### Workstation controls & Timbuktu
+
 - **Info… & Message… (ANA & ARD 1.x)** — Inspect remote hardware, network, running apps, and mounted volumes (**Computer Info**), or pop up an administrator alert dialog (**Send Message**).
 - **Lock Screen… / Unlock Screen (ANA & ARD 1.x)** — Engage or release the Screen Curtain with an optional custom message.
 - **Workstation management (ANA & ARD 1.x):** **Open Application…**, **Empty Trash**, **Log Out User**, **Sleep Computer…**, **Restart Computer…**, and **Shut Down Computer…**.

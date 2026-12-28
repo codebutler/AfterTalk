@@ -26,6 +26,15 @@ On the vintage Mac, open **Apple menu → Chooser → AppleShare**, select your 
 
 *Mac OS 9.2.2 mounted to a folder shared by AfterTalk*
 
+### Monitor connected clients
+
+Click **Activity…** in **Settings → AppleShare** (or choose **Activity…** from the toolbar’s **File Sharing** menu) to open **AppleShare Activity**. See every connected AppleTalk, TCP/IP, or P2P user and which volumes they have open, broadcast a server message to all connected Macs, and expand **Server Info** for bound addresses, discovery status, and uptime.
+
+![AppleShare Activity window in AfterTalk showing three connected vintage Mac sessions, the broadcast message bar, and expanded Server Info](/AfterTalk/gui/light/appleshare-activity.png)
+![AppleShare Activity window in AfterTalk showing three connected vintage Mac sessions, the broadcast message bar, and expanded Server Info](/AfterTalk/gui/dark/appleshare-activity.png)
+
+*AppleShare Activity monitoring connected classic Mac clients*
+
 ### Run from Terminal
 
 ```bash
