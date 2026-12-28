@@ -438,6 +438,9 @@ private struct BrowserDesktopScene: Scene {
             if ImGui.MenuItem("Script Editor", nil, appState.showScriptEditor, true) {
                 appState.openScriptEditorWindow()
             }
+            if ImGui.MenuItem("MCP Activity", nil, appState.showMCPActivity, true) {
+                appState.openMCPActivityWindow()
+            }
             if ImGui.MenuItem("Peers Activity", nil, appState.showP2PActivity, true) {
                 appState.openP2PActivityWindow()
             }
@@ -630,6 +633,10 @@ func wasi_gui_init(
 
         // Boot the live in-process Classic Mac AppleTalk + AFP 2.2 virtual network and open Macintosh HD!
         WASIVirtualEnvironment.shared.boot(appState: appState)
+
+        // Attach the live pure-Swift WebMCP bridge to AppState so navigator.modelContext calls
+        // dispatch straight against our live EtherTalk Phase 2 node and log to MCP Activity.
+        WASIMCPBridge.shared.attach(appState: appState)
 
         // Start the cross-platform `StatusBarController` backed by WASI `SystemTray`
         // so the browser taskbar tray icon renders the exact live AfterTalk menu.
@@ -985,6 +992,137 @@ func wasi_tray_invoke_item(_ id: Int32) -> Int32 {
     }
     _ = WASIReactorExecutor.shared.poll(budget: 1_000)
     return invoked ? 1 : 0
+}
+
+// MARK: - WebMCP (`navigator.modelContext`) C-ABI Exports
+
+/// Writes the UTF-8 JSON array of registered AfterTalk MCP tools (name, description,
+/// JSON Schema `inputSchema`, annotations) into `outPtr`.
+///
+/// Sizing convention:
+/// - Pass `outPtr == nil` or `outCap == 0` to query the exact required byte length.
+/// - Pass a buffer with `outCap >= requiredLen` to copy the JSON and receive the byte count.
+/// - Returns `-1` if uninitialized or if a non-zero `outCap` is smaller than required.
+@_expose(wasm, "aftertalk_mcp_tools_json")
+@_cdecl("aftertalk_mcp_tools_json")
+func aftertalk_mcp_tools_json(_ outPtr: UnsafeMutableRawPointer?, _ outCap: Int32) -> Int32 {
+    guard g_runtimeReady else { return -1 }
+    let data = MainActor.assumeIsolated {
+        WASIMCPBridge.shared.toolsJSONData()
+    }
+    if outPtr == nil || outCap <= 0 {
+        return Int32(data.count)
+    }
+    guard data.count <= Int(outCap), let outPtr else { return -1 }
+    data.withUnsafeBytes { src in
+        guard let base = src.baseAddress else { return }
+        outPtr.copyMemory(from: base, byteCount: data.count)
+    }
+    return Int32(data.count)
+}
+
+/// Starts an asynchronous AfterTalk MCP tool call against the live WASI virtual AppleTalk
+/// services and returns a positive `callId` handle for polling via `aftertalk_mcp_call_poll`.
+/// Returns `-1` if the runtime is uninitialized or `nameLen <= 0`.
+@_expose(wasm, "aftertalk_mcp_call_start")
+@_cdecl("aftertalk_mcp_call_start")
+func aftertalk_mcp_call_start(
+    _ namePtr: UnsafeRawPointer?,
+    _ nameLen: Int32,
+    _ argsPtr: UnsafeRawPointer?,
+    _ argsLen: Int32,
+    _ clientPtr: UnsafeRawPointer?,
+    _ clientLen: Int32
+) -> Int32 {
+    guard g_runtimeReady, nameLen > 0 else { return -1 }
+    let name = utf8String(namePtr, nameLen)
+    let argsJSON = utf8String(argsPtr, argsLen)
+    let clientName = utf8String(clientPtr, clientLen)
+    guard !name.isEmpty else { return -1 }
+    let callID = MainActor.assumeIsolated {
+        WASIMCPBridge.shared.startCall(toolName: name, argsJSON: argsJSON, clientName: clientName)
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    return callID
+}
+
+/// Polls an in-flight WebMCP tool call started with `aftertalk_mcp_call_start`.
+///
+/// Return value semantics:
+/// - `0`: call is still running asynchronously
+/// - `> 0`: call finished; when `outPtr == nil` or `outCap == 0`, returns the exact required
+///   UTF-8 JSON byte length (without consuming the result); when `outCap >= byteLen`, copies
+///   the JSON result into `outPtr`, releases the completed buffer, and returns `byteLen`
+/// - `-1`: unknown `callId` or uninitialized runtime
+/// - `-2`: non-zero `outCap` was smaller than the completed result length (result retained)
+@_expose(wasm, "aftertalk_mcp_call_poll")
+@_cdecl("aftertalk_mcp_call_poll")
+func aftertalk_mcp_call_poll(
+    _ callID: Int32,
+    _ outPtr: UnsafeMutableRawPointer?,
+    _ outCap: Int32
+) -> Int32 {
+    guard g_runtimeReady else { return -1 }
+    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    let wantsCopy = (outPtr != nil && outCap > 0)
+    let cap = Int(outCap)
+    let outcome: (code: Int32, data: Data?) = MainActor.assumeIsolated {
+        guard let state = WASIMCPBridge.shared.peekCall(id: callID) else {
+            return (-1, nil)
+        }
+        guard let data = state else {
+            return (0, nil)
+        }
+        if !wantsCopy {
+            return (Int32(data.count), nil)
+        }
+        guard data.count <= cap else {
+            return (-2, nil)
+        }
+        guard let consumed = WASIMCPBridge.shared.consumeCall(id: callID) else {
+            return (-1, nil)
+        }
+        return (Int32(consumed.count), consumed)
+    }
+    if let payload = outcome.data, let outPtr {
+        payload.withUnsafeBytes { src in
+            guard let base = src.baseAddress else { return }
+            outPtr.copyMemory(from: base, byteCount: payload.count)
+        }
+    }
+    return outcome.code
+}
+
+/// Notifies WASI whether the host browser exposed `navigator.modelContext` (WebMCP) and
+/// how many tools were registered, updating AfterTalk's **MCP Activity** window status live.
+@_expose(wasm, "aftertalk_mcp_set_browser_status")
+@_cdecl("aftertalk_mcp_set_browser_status")
+func aftertalk_mcp_set_browser_status(
+    _ available: Int32,
+    _ registeredCount: Int32,
+    _ apiVariantPtr: UnsafeRawPointer?,
+    _ apiVariantLen: Int32
+) {
+    guard g_runtimeReady else { return }
+    let variant = utf8String(apiVariantPtr, apiVariantLen)
+    MainActor.assumeIsolated {
+        g_appState?.mcpService.updateBrowserWebMCPStatus(
+            supported: available != 0,
+            registeredCount: Int(registeredCount),
+            apiVariant: variant
+        )
+    }
+}
+
+/// Opens and focuses AfterTalk's **MCP Activity** window on `@MainActor`.
+@_expose(wasm, "aftertalk_open_mcp_activity")
+@_cdecl("aftertalk_open_mcp_activity")
+func aftertalk_open_mcp_activity() {
+    guard g_runtimeReady else { return }
+    MainActor.assumeIsolated {
+        g_appState?.openMCPActivityWindow()
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
 }
 
 #endif

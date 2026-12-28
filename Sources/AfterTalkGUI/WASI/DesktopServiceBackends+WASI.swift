@@ -53,15 +53,50 @@ extension PlatformBridge {
         return WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: socket)
     }
 
+    /// Opens a live multiplexed DDP socket on `WASIVirtualEnvironment.node` (`wasm0`), ensuring
+    /// the virtual EtherTalk Phase 2 node has completed AARP address acquisition and returning
+    /// the dynamically bound socket address (honoring `replySocket == 0` dynamic allocation).
+    private nonisolated static func openWASINodeDatagramIO(
+        interface: String,
+        replySocket: UInt8
+    ) async throws -> (io: any AppleTalkDatagramIO, localAddress: AppleTalkAddress) {
+        let nodeAddr = try await WASIVirtualEnvironment.node.start()
+        let preferred: UInt8? = replySocket == 0 ? nil : replySocket
+        let io = WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: preferred)
+        try await io.open(interface: interface, promiscuous: true)
+        let localAddr: AppleTalkAddress
+        if let selfAddr = io as? any AppleTalkSelfAddressingIO,
+           let acquired = await selfAddr.acquiredLocalAddress() {
+            let effectiveSocket = acquired.socket != 0 ? acquired.socket : replySocket
+            localAddr = AppleTalkAddress(
+                network: acquired.network,
+                node: acquired.node,
+                socket: effectiveSocket
+            )
+        } else {
+            localAddr = AppleTalkAddress(
+                network: nodeAddr.network,
+                node: nodeAddr.node,
+                socket: replySocket
+            )
+        }
+        return (io, localAddr)
+    }
+
     nonisolated static func openRemoteAppleScriptDatagramIO(
         interface: String,
         useXPC: Bool,
         replySocket: UInt8
     ) async throws -> (io: any AppleTalkDatagramIO, localAddress: AppleTalkAddress) {
-        _ = (interface, useXPC, replySocket)
-        throw AppleScriptError.transportError(
-            message: "Remote AppleTalk script targets require the native desktop app; local Pure-Swift evaluation works directly in the browser."
-        )
+        _ = useXPC
+        let trimmed = interface.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effective = (trimmed.isEmpty || trimmed == "(none)") ? "wasm0" : trimmed
+        guard effective == "wasm0" else {
+            throw AppleScriptError.transportError(
+                message: "Remote AppleScript over \(effective) requires the native desktop app; AppleTalk targets on wasm0 work directly in the browser."
+            )
+        }
+        return try await openWASINodeDatagramIO(interface: effective, replySocket: replySocket)
     }
 
     nonisolated static func loadLocalANACopyItem(
@@ -143,27 +178,65 @@ extension PlatformBridge {
         useXPC: Bool,
         replySocket: UInt8
     ) async throws -> (any AppleTalkDatagramIO, AppleTalkAddress) {
-        _ = (interface, useXPC, replySocket)
-        throw PPCError.protocolError("Program Linking over AppleTalk requires the native desktop app.")
+        _ = useXPC
+        let trimmed = interface.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effective = (trimmed.isEmpty || trimmed == "(none)") ? "wasm0" : trimmed
+        guard effective == "wasm0" else {
+            throw PPCError.protocolError("Program Linking over \(effective) requires the native desktop app.")
+        }
+        let opened = try await openWASINodeDatagramIO(interface: effective, replySocket: replySocket)
+        return (opened.io, opened.localAddress)
     }
 
     nonisolated static func discoverTimbuktuAppleTalkHosts(
         interfaces: [String],
         zone: String
     ) async -> [TimbuktuEndpoint] {
-        _ = (interfaces, zone)
-        return []
+        guard interfaces.isEmpty || interfaces.contains("wasm0") else {
+            return []
+        }
+        let targetZone = zone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "*" : zone
+        do {
+            _ = try await WASIVirtualEnvironment.node.start()
+            return try await TimbuktuClient.discoverHosts(
+                on: WASIVirtualEnvironment.node,
+                zone: targetZone,
+                interface: "wasm0",
+                timeout: .seconds(1)
+            )
+        } catch {
+            return []
+        }
     }
 
     nonisolated static func makeTimbuktuTransportProvider(
         for endpoint: TimbuktuEndpoint
     ) async throws -> (any TimbuktuTransportProvider, @Sendable () async -> Void) {
-        _ = endpoint
-        throw NSError(
-            domain: "TimbuktuService",
-            code: -1,
-            userInfo: [NSLocalizedDescriptionKey: "Timbuktu remote screen requires the native desktop app."]
-        )
+        switch endpoint.address {
+        case .ip:
+            throw NSError(
+                domain: "TimbuktuService",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "Timbuktu over TCP/IP requires the native desktop app; AppleTalk Timbuktu hosts work directly in the browser."]
+            )
+        case .appleTalk(let addr):
+            let iface = endpoint.interface.isEmpty ? "wasm0" : endpoint.interface
+            guard iface == "wasm0" else {
+                throw NSError(
+                    domain: "TimbuktuService",
+                    code: -1,
+                    userInfo: [NSLocalizedDescriptionKey: "Timbuktu on \(iface) requires the native desktop app."]
+                )
+            }
+            _ = try await WASIVirtualEnvironment.node.start()
+            let provider = TimbuktuAppleTalkTransportProvider(
+                node: WASIVirtualEnvironment.node,
+                hostAddress: addr
+            )
+            // Keep the shared virtual EtherTalk Phase 2 node alive across sessions;
+            // `TimbuktuAppleTalkTransportProvider` owns and closes its per-call sockets.
+            return (provider, {})
+        }
     }
 }
 
@@ -222,16 +295,192 @@ extension ARAPSharingService {
 // MARK: - TimeServerService WASI Backend
 
 extension TimeServerService {
+    /// Starts the genuine AppleTalk ATP `TimeLordServer` (`<name>:TimeLord@<zone>`) on
+    /// `WASIVirtualEnvironment.node` (`wasm0`), registering via NBP on DDP socket 2 and
+    /// serving live Classic Mac `TL_GETTIME` requests (*Inside AppleTalk, 2nd Ed.* Ch. 7 & Ch. 9).
+    /// UDP SNTP/NTP is skipped in WASI because browsers cannot bind raw UDP sockets.
     func start(availableInterfaces: [String], useXPC: Bool = false, allowEphemeralPort: Bool = false) {
-        _ = (availableInterfaces, useXPC, allowEphemeralPort)
-        errorMessage = "Network Time Server requires the native desktop app."
+        _ = useXPC
+        guard !isRunning, !isStarting else { return }
+        errorMessage = ""
+        timeLordWarning = ""
+        sntpWarning = ""
+
+        guard enableTimeLord else {
+            errorMessage = "Enable TimeLord over AppleTalk to run Network Time Server in the browser demo."
+            return
+        }
+
+        let validInterfaces = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
+        let effectiveInterface: String
+        if !selectedInterface.isEmpty && validInterfaces.contains(selectedInterface) {
+            effectiveInterface = selectedInterface
+        } else if let first = validInterfaces.first {
+            effectiveInterface = first
+            selectedInterface = first
+        } else {
+            effectiveInterface = "wasm0"
+            selectedInterface = "wasm0"
+        }
+
+        guard effectiveInterface == "wasm0" else {
+            errorMessage = "Network Time Server on \(effectiveInterface) requires the native desktop app."
+            return
+        }
+
+        let serviceConfig = TimeServerServiceConfiguration(
+            enableTimeLord: true,
+            enableSNTP: false,
+            serverName: serverName,
+            zone: zone,
+            timeZoneMode: timeZoneMode,
+            socket: timeLordSocket,
+            sntpHost: sntpHost,
+            sntpPort: parsedSNTPPort ?? TimeServerServiceConfiguration.Defaults.sntpPort,
+            sntpStratum: sntpStratum
+        )
+        if !allowEphemeralPort {
+            autoStart = true
+        }
+        persistConfig()
+
+        isStarting = true
+        statusMessage = "Starting Network Time Server..."
+
+        let tlConfig = serviceConfig.buildTimeLordConfiguration()
+
+        serviceTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+
+            do {
+                _ = try await WASIVirtualEnvironment.node.start()
+            } catch {
+                self.isStarting = false
+                self.isRunning = false
+                self.errorMessage = PlatinumForm.friendlyError(error)
+                self.statusMessage = "Network Time Server stopped."
+                return
+            }
+
+            let server = TimeLordServer(
+                node: WASIVirtualEnvironment.node,
+                configuration: tlConfig
+            )
+            do {
+                let bound = try await server.start()
+                guard !Task.isCancelled else {
+                    await server.stop()
+                    return
+                }
+                self.timeLordServer = server
+                self.timeLordRunning = true
+                self.timeLordInterface = effectiveInterface
+                self.timeLordAddress = "\(bound.network).\(bound.node).\(bound.socket)"
+                self.sntpRunning = false
+                self.sntpBoundPort = nil
+                self.isStarting = false
+                self.isRunning = true
+                self.updateStatusSummary()
+                WASIVirtualEnvironment.shared.triggerNBPRefresh()
+            } catch {
+                await server.stop()
+                self.isStarting = false
+                self.isRunning = false
+                self.timeLordWarning = PlatinumForm.friendlyError(error)
+                self.errorMessage = self.timeLordWarning
+                self.statusMessage = "Network Time Server stopped."
+                return
+            }
+
+            while !Task.isCancelled && self.isRunning && self.timeLordServer === server {
+                let snap = await server.snapshot()
+                guard self.timeLordServer === server else { break }
+                self.applyTimeLordSnapshot(snap)
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+
+            await server.stop()
+            if self.timeLordServer === server {
+                self.timeLordServer = nil
+                self.isStarting = false
+                self.isRunning = false
+                self.timeLordRunning = false
+                self.timeLordAddress = ""
+                self.timeLordInterface = ""
+                self.sntpRunning = false
+                self.sntpBoundPort = nil
+                self.timeLordRequests = 0
+                self.sntpRequests = 0
+                self.recentSyncs = []
+                if self.errorMessage.isEmpty {
+                    self.statusMessage = "Network Time Server is off."
+                } else {
+                    self.statusMessage = "Network Time Server stopped."
+                }
+                WASIVirtualEnvironment.shared.triggerNBPRefresh()
+            }
+        }
     }
 
     func stop(persistStop: Bool = true) {
-        _ = persistStop
+        if persistStop {
+            autoStart = false
+            persistConfig()
+        }
+        guard isRunning || isStarting || timeLordServer != nil else {
+            statusMessage = "Network Time Server is off."
+            return
+        }
+        statusMessage = "Stopping Network Time Server..."
         isRunning = false
         isStarting = false
+        serviceTask?.cancel()
+        serviceTask = nil
+
+        let tl = timeLordServer
+        timeLordServer = nil
+        if let tl {
+            Task {
+                await tl.stop()
+                await MainActor.run {
+                    WASIVirtualEnvironment.shared.triggerNBPRefresh()
+                }
+            }
+        }
+
+        timeLordRunning = false
+        timeLordAddress = ""
+        timeLordInterface = ""
+        sntpRunning = false
+        sntpBoundPort = nil
+        timeLordRequests = 0
+        sntpRequests = 0
+        recentSyncs = []
         statusMessage = "Network Time Server is off."
+    }
+
+    private func applyTimeLordSnapshot(_ timeLord: TimeLordServerSnapshot) {
+        timeLordRequests = timeLord.requestsServed
+        sntpRequests = 0
+
+        var rows: [UnifiedTimeSyncRow] = []
+        rows.reserveCapacity(timeLord.recentSyncs.count)
+        for rec in timeLord.recentSyncs {
+            let client = rec.clientName.map { "\($0) (\(rec.clientAddress))" } ?? rec.clientAddress
+            let detail = rec.context.map { "ATP · \($0.rawValue)" } ?? "ATP · \(timeLord.timeZoneMode.displayName)"
+            rows.append(UnifiedTimeSyncRow(
+                id: "tl-\(rec.id)",
+                protocolLabel: "TimeLord",
+                clientLabel: client,
+                detailLabel: detail,
+                timestamp: rec.timestamp
+            ))
+        }
+        rows.sort { $0.timestamp > $1.timestamp }
+        if rows.count > 50 {
+            rows.removeLast(rows.count - 50)
+        }
+        recentSyncs = rows
     }
 }
 
@@ -678,10 +927,12 @@ extension NBPBrowseService {
                 for tuple in tuples {
                     // In shared virtual LAN demo mode, hide AfterTalk's own locally hosted
                     // AFPServer from its own Chooser AppleShare list (remote Classic Macs on
-                    // the virtual L2 switch still discover and mount AfterTalk via NBP).
+                    // the virtual L2 switch still discover and mount AfterTalk via NBP), while
+                    // preserving locally registered services like `TimeLord` for inspection.
                     if WASIVirtualEnvironment.isVirtualLANMode,
                        let selfAddr,
-                       tuple.network == selfAddr.network && tuple.node == selfAddr.node {
+                       tuple.network == selfAddr.network && tuple.node == selfAddr.node,
+                       tuple.type == "AFPServer" {
                         continue
                     }
                     let entity = DiscoveredServer(

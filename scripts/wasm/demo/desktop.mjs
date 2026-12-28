@@ -856,6 +856,13 @@ async function bootDesktop() {
     hasGhostscriptWorkerStarted() {
       return printManager.hasWorkerStarted();
     },
+    openMCPActivity() {
+      aftertalkHost?.openMCPActivity();
+      wm.focus('aftertalk');
+    },
+    getWebMCP() {
+      return aftertalkHost?.webmcp || window.aftertalkMCP || null;
+    },
     triggerNBPRefresh() {
       aftertalkHost?.triggerNBPRefresh();
     },

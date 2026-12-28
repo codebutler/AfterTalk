@@ -14,6 +14,7 @@ import AppleTalkCore
 import ClassicMacArchives
 import PAPProtocol
 import SwiftImGui
+import TimbuktuProtocol
 import Utilities
 
 // MARK: - In-Memory AFP Fork & Volume
@@ -740,6 +741,12 @@ final class WASIVirtualEnvironment {
         serverTasks.append(bootTask)
     }
 
+    /// Creates a real EtherTalk Phase 2 `AFPTransport` targeting an arbitrary AppleTalk
+    /// Server Listening Socket (SLS) on the browser virtual L2 switch.
+    func makeAFPTransport(to address: AppleTalkAddress) -> any AFPTransport {
+        WASINodeAFPTransport(node: Self.node, serverSLS: address)
+    }
+
     /// Returns a real EtherTalk Phase 2 `AFPTransport` targeting the selected AppleTalk server
     /// (either AfterTalk's own `AFPServerCore` via intranode DDP or a live Classic Mac emulator
     /// across the browser's JS L2 learning switch).
@@ -832,6 +839,54 @@ final class WASIVirtualEnvironment {
             + "\"errorMessage\":\(escape(printing?.errorMessage ?? "")),"
             + "\"jobs\":[\(printJobsJSON)]"
             + "}"
+        let mcpService = appState?.mcpService
+        let webMCPJSON: String = {
+            guard let mcp = mcpService else { return "null" }
+            let recent = mcp.recentActivity.prefix(20).map { entry in
+                "{\"clientName\":\(escape(entry.clientName)),\"operation\":\(escape(entry.operation)),\"detail\":\(escape(entry.detail)),\"succeeded\":\(entry.succeeded ? "true" : "false")}"
+            }.joined(separator: ",")
+            return "{"
+                + "\"isListening\":\(mcp.isListening ? "true" : "false"),"
+                + "\"browserSupported\":\(mcp.webMCPBrowserSupported ? "true" : "false"),"
+                + "\"apiVariant\":\(escape(mcp.webMCPAPIVariant)),"
+                + "\"registeredToolCount\":\(mcp.registeredToolCount),"
+                + "\"statusMessage\":\(escape(mcp.statusMessage)),"
+                + "\"showActivityWindow\":\((appState?.showMCPActivity ?? false) ? "true" : "false"),"
+                + "\"activityCount\":\(mcp.recentActivity.count),"
+                + "\"recentActivity\":[\(recent)]"
+                + "}"
+        }()
+        let timeServerJSON: String = {
+            guard let ts = appState?.timeServerService else { return "null" }
+            return "{"
+                + "\"isRunning\":\(ts.isRunning ? "true" : "false"),"
+                + "\"isStarting\":\(ts.isStarting ? "true" : "false"),"
+                + "\"timeLordRunning\":\(ts.timeLordRunning ? "true" : "false"),"
+                + "\"timeLordAddress\":\(escape(ts.timeLordAddress)),"
+                + "\"timeLordRequests\":\(ts.timeLordRequests),"
+                + "\"statusMessage\":\(escape(ts.statusMessage)),"
+                + "\"errorMessage\":\(escape(ts.errorMessage))"
+                + "}"
+        }()
+        let ppcJSON: String = {
+            guard let ppc = appState?.ppcService else { return "null" }
+            let hostNames = ppc.hosts.map { escape($0.name) }.joined(separator: ",")
+            return "{"
+                + "\"isScanningHosts\":\(ppc.isScanningHosts ? "true" : "false"),"
+                + "\"hosts\":[\(hostNames)],"
+                + "\"statusMessage\":\(escape(ppc.statusMessage)),"
+                + "\"errorMessage\":\(escape(ppc.errorMessage))"
+                + "}"
+        }()
+        let timbuktuJSON: String = {
+            guard let tb2 = appState?.timbuktuService else { return "null" }
+            let hostNames = tb2.hosts.map { escape($0.endpoint.name) }.joined(separator: ",")
+            return "{"
+                + "\"isDiscovering\":\(tb2.isDiscovering ? "true" : "false"),"
+                + "\"hosts\":[\(hostNames)],"
+                + "\"lastError\":\(escape(tb2.lastError))"
+                + "}"
+        }()
         return "{"
             + "\"mac\":\(escape(macStr)),"
             + "\"nodeAddress\":\(addrJSON),"
@@ -840,13 +895,17 @@ final class WASIVirtualEnvironment {
             + "\"serverName\":\(escape(hostedServerName)),"
             + "\"serverRunning\":\(serverRunning ? "true" : "false"),"
             + "\"selectedChooserService\":\(escape(chooserService)),"
+            + "\"webMCP\":\(webMCPJSON),"
             + "\"discoveredServers\":\(encodeServers(servers)),"
             + "\"discoveredPrinters\":\(encodeServers(printers)),"
             + "\"allNBPEntries\":\(encodeServers(allEntries)),"
             + "\"discoveredRemoteControl\":[\(anaMachines.joined(separator: ","))],"
             + "\"anaRemoteWindows\":[\(anaWindows.joined(separator: ","))],"
-            + "\"browserSessions\":[\(sessions.joined(separator: ","))],"
-            + "\"printServer\":\(printServerJSON)"
+            + "\"timeServer\":\(timeServerJSON),"
+            + "\"ppc\":\(ppcJSON),"
+            + "\"timbuktu\":\(timbuktuJSON),"
+            + "\"printServer\":\(printServerJSON),"
+            + "\"browserSessions\":[\(sessions.joined(separator: ","))]"
             + "}"
     }
 

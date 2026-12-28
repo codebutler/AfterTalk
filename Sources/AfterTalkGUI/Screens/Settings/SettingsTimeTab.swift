@@ -46,8 +46,9 @@ extension SettingsScreen {
             title = "Network Time Server is off."
             subtitle = "Syncs Classic Mac clocks over TimeLord (ATP) and SNTP/NTP (UDP)."
             let validTimeLord = !timeServer.enableTimeLord || !timeInterfaces.isEmpty
-            let validSNTP = !timeServer.enableSNTP || timeServer.parsedSNTPPort != nil
-            let canStart = (timeServer.enableTimeLord || timeServer.enableSNTP) && validTimeLord && validSNTP
+            let effectiveSNTP = PlatformBridge.supportsDesktopServices && timeServer.enableSNTP
+            let validSNTP = !effectiveSNTP || timeServer.parsedSNTPPort != nil
+            let canStart = (timeServer.enableTimeLord || effectiveSNTP) && validTimeLord && validSNTP
             control = .stopped(canStart: canStart) { [self] in
                 timeServer.start(
                     availableInterfaces: timeInterfaces,
@@ -140,14 +141,15 @@ extension SettingsScreen {
 
         // Group 2: Local SNTP / NTP responder (UDP 123)
         PlatinumGroupBox("SNTP / NTP Server (UDP — Mac OS 8.5–9 Date & Time)", width: width) { [self] in
-            BeginDisabled(locked) { [self] in
+            let sntpSupported = PlatformBridge.supportsDesktopServices
+            BeginDisabled(locked || !sntpSupported) { [self] in
                 let enableSNTPBinding = Binding<Bool>(
-                    get: { timeServer.enableSNTP },
+                    get: { sntpSupported && timeServer.enableSNTP },
                     set: { timeServer.enableSNTP = $0; timeServer.persistConfig() }
                 )
                 Checkbox("Enable Local SNTP / NTP Responder", value: enableSNTPBinding)
 
-                BeginDisabled(!timeServer.enableSNTP) { [self] in
+                BeginDisabled(!sntpSupported || !timeServer.enableSNTP) { [self] in
                     let portBinding = Binding<String>(
                         get: { timeServer.sntpPortText },
                         set: { timeServer.sntpPortText = $0; timeServer.persistConfig() }
@@ -161,7 +163,9 @@ extension SettingsScreen {
                 }
             }
 
-            if timeServer.sntpRunning, let boundPort = timeServer.sntpBoundPort {
+            if !sntpSupported {
+                Caption("UDP SNTP/NTP requires the native desktop app. TimeLord over AppleTalk runs live in the browser.", wrapped: true)
+            } else if timeServer.sntpRunning, let boundPort = timeServer.sntpBoundPort {
                 Caption("Listening on UDP port \(boundPort) (RFC 4330 SNTPv3/v4, Stratum 1 LOCL)")
             } else if !timeServer.sntpWarning.isEmpty {
                 Text(timeServer.sntpWarning)

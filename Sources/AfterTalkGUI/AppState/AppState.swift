@@ -587,6 +587,7 @@ final class AppState {
     /// Trigger Helper installation directly when running from `/Applications`, or move AfterTalk
     /// into `/Applications` and restart right back to the same screen to finish installing.
     func installHelperOrMoveToApplications(fromWizard: Bool) {
+        guard PlatformBridge.supportsPrivilegedHelper else { return }
         if fskitService.isRunningFromApplications {
             fskitService.registerHelperDaemon()
             return
@@ -597,6 +598,7 @@ final class AppState {
     /// Open Finder Driver (FSKit) settings directly when running from `/Applications`, or move
     /// AfterTalk into `/Applications` and restart right back to the same screen.
     func enableFinderDriverOrMoveToApplications(fromWizard: Bool) {
+        guard PlatformBridge.supportsPrivilegedHelper else { return }
         if fskitService.isRunningFromApplications {
             fskitService.openSystemExtensionSettings()
             return
@@ -606,6 +608,7 @@ final class AppState {
 
     /// Move AfterTalk.app into `/Applications` and restart right back to the current screen.
     func moveToApplicationsAndRestart(fromWizard: Bool, pendingAction: String? = nil) {
+        guard PlatformBridge.supportsPrivilegedHelper else { return }
         let defaults = UserDefaults.standard
         if fromWizard {
             defaults.set(setupWizard.currentStep.rawValue, forKey: Self.resumeSetupStepDefaultsKey)
@@ -771,7 +774,7 @@ final class AppState {
         #if !os(macOS)
         return false
         #else
-        guard mountLabels.supportsHelperDaemon else { return false }
+        guard mountLabels.supportsHelperDaemon && PlatformBridge.supportsPrivilegedHelper else { return false }
         if let iface = interface {
             let lower = iface.lowercased()
             // LToUDP, AURP, and TashTalk are direct userspace transports; never route through BPF Helper.
