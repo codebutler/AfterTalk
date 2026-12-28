@@ -876,6 +876,33 @@ final class WASIVirtualEnvironment {
         case .remoteControl: "remoteControl"
         default: "appleShare"
         }
+        let audioCtrl = appState?.anaService.audioController
+        let webAudio = WASIWebAudioBridge.shared
+        let anaAudioJSON: String = {
+            guard let audioCtrl else { return "null" }
+            return "{"
+                + "\"isOpen\":\(audioCtrl.isOpen ? "true" : "false"),"
+                + "\"isStreaming\":\(audioCtrl.isStreaming ? "true" : "false"),"
+                + "\"mode\":\(escape(audioCtrl.selectedMode.rawValue)),"
+                + "\"sourceIndex\":\(audioCtrl.sourceIndex),"
+                + "\"codec\":\(escape(audioCtrl.selectedCompression.cliName)),"
+                + "\"targetMachineName\":\(escape(audioCtrl.targetMachineName)),"
+                + "\"packetsSent\":\(audioCtrl.packetsSent),"
+                + "\"packetsReceived\":\(audioCtrl.packetsReceived),"
+                + "\"txLevel\":\(Double(Int((audioCtrl.txLevel * 1000).rounded())) / 1000.0),"
+                + "\"rxLevel\":\(Double(Int((audioCtrl.rxLevel * 1000).rounded())) / 1000.0),"
+                + "\"statusLine\":\(escape(audioCtrl.statusLine)),"
+                + "\"webAudio\":{"
+                + "\"isCapturing\":\(webAudio.isCapturing ? "true" : "false"),"
+                + "\"isPlaying\":\(webAudio.isPlaying ? "true" : "false"),"
+                + "\"rxFrames\":\(webAudio.rxFrames),"
+                + "\"rxSamples\":\(webAudio.rxSamples),"
+                + "\"txFrames\":\(webAudio.txFrames),"
+                + "\"txSamples\":\(webAudio.txSamples),"
+                + "\"lastError\":\(escape(webAudio.lastError))"
+                + "}"
+                + "}"
+        }()
         let retro = appState?.retroProxyService
         let macip = appState?.macIPGatewayService
         let p2p = appState?.p2pService
@@ -983,6 +1010,7 @@ final class WASIVirtualEnvironment {
             + "\"allNBPEntries\":\(encodeServers(allEntries)),"
             + "\"discoveredRemoteControl\":[\(anaMachines.joined(separator: ","))],"
             + "\"anaRemoteWindows\":[\(anaWindows.joined(separator: ","))],"
+            + "\"anaAudio\":\(anaAudioJSON),"
             + "\"timeServer\":\(timeServerJSON),"
             + "\"ppc\":\(ppcJSON),"
             + "\"timbuktu\":\(timbuktuJSON),"

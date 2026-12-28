@@ -872,6 +872,9 @@ async function bootDesktop() {
     getAfterTalkStats() {
       return aftertalkHost?.getStats() || null;
     },
+    getAnaAudioStats() {
+      return aftertalkHost?.getAnaAudioStats() || null;
+    },
     getAfterTalkStatus() {
       return aftertalkHost?.getStatus() || null;
     },
