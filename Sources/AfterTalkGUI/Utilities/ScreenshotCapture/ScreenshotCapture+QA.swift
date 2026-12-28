@@ -329,14 +329,9 @@ extension ScreenshotCapture {
         await snap("05-resource-browser.png", in: outputDir, focusedOnly: true)
         session.closeResourceViewer()
 
-        // 6. Text Viewer + Bondi Platinum Appearance Scheme!
+        // 6. Quick Look Text Viewer + Bondi Platinum Appearance Scheme!
         appState.selectScheme(3) // Bondi
-        session.textViewerFileName = "Read Me First"
-        session.textViewerRawData = readmeData
-        session.textViewerTotalSize = Int64(readmeData.count)
-        session.textViewerEncoding = 1 // MacRoman
-        session.decodeTextViewerContent()
-        session.showTextViewer = true
+        session.setContentViewerPlainText(readmeData, fileName: "Read Me First", encoding: 1)
         SetWindowFocus.now("###textviewer_\(session.id)")
         await waitFrames(350)
         await snap("06-text-viewer-bondi.png", in: outputDir, focusedOnly: true)

@@ -214,7 +214,7 @@ final class BrowserSession: Identifiable {
         resourceTask?.cancel()
         resourceTask = nil
 
-        destroyContentViewerTexture()
+        quickLook.close()
         destroyResourcePreviewTexture()
         resourceSoundPlayer.stop()
 
@@ -663,23 +663,19 @@ final class BrowserSession: Identifiable {
     @State var isOperationRunning: Bool = false
     @State var shouldCloseActiveModal: Bool = false
 
-    /// Content viewer (Text + SimpleText styl + Image/PICT preview)
-    @State var showTextViewer: Bool = false
-    @State var textViewerFileName: String = ""
-    @State var textViewerContent: String = ""
-    @State var textViewerEncoding: Int32 = 0  // 0 = Auto, 1 = MacRoman, 2 = UTF-8
-    @State var textViewerTotalSize: Int64 = 0
-    @State var textViewerIsTruncated: Bool = false
-    @State var textViewerIsLoading: Bool = false
-    @State var textViewerImageFitToWindow: Bool = true
-    @State var textViewerShowStyled: Bool = true
-    var textViewerItem: AFPFileInfo?
-    var textViewerRawData: Data = Data()
-    var textViewerImageTextureID: ImTextureID = ImTextureID_Invalid
-    var textViewerImageSize: ImVec2 = ImVec2(0, 0)
-    var textViewerImageRGBA: [UInt8] = []
-    var textViewerImageFormatLabel: String = ""
-    var textViewerStyledDocument: DecodedMacStyledText?
+    /// Unified Finder-style Quick Look controller (PICT, images, SimpleText, plain text, sound, archives, fallback info)
+    let quickLook = QuickLookController()
+
+    var showTextViewer: Bool {
+        get { quickLook.isOpen }
+        set {
+            if !newValue { quickLook.close() } else { quickLook.isOpen = true }
+        }
+    }
+
+    var textViewerFileName: String {
+        quickLook.fileName
+    }
 
     /// ResEdit-style Resource Viewer
     @State var showResourceViewer: Bool = false

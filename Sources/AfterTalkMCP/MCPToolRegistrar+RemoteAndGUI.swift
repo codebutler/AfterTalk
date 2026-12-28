@@ -600,10 +600,10 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "gui_dispatch",
-            description: "Dispatch a generic GUIAction onto the LOCAL host AfterTalk desktop app (open_window, focus_window, close_window, navigate, select, refresh, patch_settings, set_view, dismiss_alert). Requires AfterTalk running with MCP Bridge enabled; controls the host GUI, not a remote Classic Mac (use ppc_send_event or ana_input for a remote Mac).",
+            description: "Dispatch a generic GUIAction onto the LOCAL host AfterTalk desktop app (open_window, focus_window, close_window, navigate, select, quick_look, refresh, patch_settings, set_view, dismiss_alert). Requires AfterTalk running with MCP Bridge enabled; controls the host GUI, not a remote Classic Mac (use ppc_send_event or ana_input for a remote Mac).",
             inputSchema: objSchema(
                 properties: [
-                    "action": ["type": "string", "enum": ["open_window", "focus_window", "close_window", "navigate", "select", "refresh", "patch_settings", "set_view", "dismiss_alert"]],
+                    "action": ["type": "string", "enum": ["open_window", "focus_window", "close_window", "navigate", "select", "quick_look", "refresh", "patch_settings", "set_view", "dismiss_alert"]],
                     "params": ["type": "object"],
                 ],
                 required: ["action"]

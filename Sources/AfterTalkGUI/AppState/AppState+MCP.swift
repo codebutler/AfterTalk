@@ -114,6 +114,8 @@ extension AppState {
                 "is_loading": .bool(s.isLoading),
                 "item_count": .int(s.items.count),
                 "selected_names": .array(s.selectedItems.map { .string($0.name) }),
+                "quick_look_open": .bool(s.quickLook.isOpen),
+                "quick_look_item": s.quickLook.isOpen ? .string(s.quickLook.fileName) : .null,
                 "error": .string(s.error),
             ])
         }
@@ -126,6 +128,8 @@ extension AppState {
                 "path": .string("/" + d.pathComponents.joined(separator: "/")),
                 "item_count": .int(d.items.count),
                 "selected_count": .int(d.selectedNodeIDs.count),
+                "quick_look_open": .bool(d.quickLook.isOpen),
+                "quick_look_item": d.quickLook.isOpen ? .string(d.quickLook.fileName) : .null,
             ])
         }
 
@@ -391,6 +395,52 @@ extension AppState {
             }
             session.selectedNodeIDs = Set(matched.map(\.nodeID))
             return .object(["action": .string("select"), "selected_count": .int(matched.count), "ok": .bool(true)])
+
+        case "quick_look", "browser.quick_look":
+            if let diskSession = focusedDiskImageSession
+                ?? (activeBrowserSession == nil ? diskImageSessions.first(where: \.isOpen) : nil) {
+                if params["close"]?.boolValue == true {
+                    diskSession.closeContentViewer()
+                    return .object(["action": .string(action), "quick_look_open": .bool(false), "ok": .bool(true)])
+                }
+                if let step = params["step"]?.intValue, step != 0 {
+                    diskSession.stepQuickLookSelection(delta: step)
+                } else if let name = (params["item"] ?? params["name"])?.stringValue,
+                          let target = diskSession.quickLookOrderedItems.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                    diskSession.selectedNodeIDs = [target.nodeID]
+                    diskSession.openQuickLook(for: target)
+                } else {
+                    diskSession.toggleQuickLook()
+                }
+                return .object([
+                    "action": .string(action),
+                    "quick_look_open": .bool(diskSession.quickLook.isOpen),
+                    "quick_look_item": diskSession.quickLook.isOpen ? .string(diskSession.quickLook.fileName) : .null,
+                    "ok": .bool(true),
+                ])
+            }
+            guard let session = activeBrowserSession else {
+                throw AfterTalkMCPError.invalidArgument("No open Finder or Disk Image browser window for quick_look.")
+            }
+            if params["close"]?.boolValue == true {
+                session.closeContentViewer()
+                return .object(["action": .string(action), "quick_look_open": .bool(false), "ok": .bool(true)])
+            }
+            if let step = params["step"]?.intValue, step != 0 {
+                session.stepQuickLookSelection(delta: step)
+            } else if let name = (params["item"] ?? params["name"])?.stringValue,
+                      let target = session.quickLookOrderedItems.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                session.selectedNodeIDs = [target.nodeID]
+                session.openQuickLook(for: target)
+            } else {
+                session.toggleQuickLook()
+            }
+            return .object([
+                "action": .string(action),
+                "quick_look_open": .bool(session.quickLook.isOpen),
+                "quick_look_item": session.quickLook.isOpen ? .string(session.quickLook.fileName) : .null,
+                "ok": .bool(true),
+            ])
 
         case "set_view":
             guard let session = activeBrowserSession else {

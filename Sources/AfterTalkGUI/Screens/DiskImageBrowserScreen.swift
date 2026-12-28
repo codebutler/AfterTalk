@@ -25,6 +25,10 @@ struct DiskImageBrowserScreen: Screen {
                open: session.$isOpen,
                size: ImVec2(600, 380),
                sizeCondition: .firstUseEver) { [self] in
+            let _ = {
+                session.quickLook.didToggleThisFrame = false
+                session.syncQuickLookSelection()
+            }()
             OnWindowFocused { [self] in
                 appState?._focusedWindow = .diskImage(session)
             }
@@ -348,6 +352,9 @@ struct DiskImageBrowserScreen: Screen {
         let isMulti = selected.count > 1
 
         if !isMulti {
+            MenuItem("Quick Look", shortcut: "Space") { [self] in
+                session.openQuickLook(for: item)
+            }
             MenuItem("Open") { [self] in openItem(item) }
             if !item.isDirectory {
                 MenuItem("View Resources", enabled: item.resourceForkLength > 0) { [self] in
@@ -441,6 +448,10 @@ struct DiskImageBrowserScreen: Screen {
         KeyboardShortcut(ImGuiKey(ImGuiKey_End.rawValue), suppressWhenControlFocused: true) { [self] in navigateEdge(toStart: false) }
         KeyboardShortcut(ImGuiKey(ImGuiKey_PageUp.rawValue), suppressWhenControlFocused: true) { [self] in navigatePage(deltaPages: -1) }
         KeyboardShortcut(ImGuiKey(ImGuiKey_PageDown.rawValue), suppressWhenControlFocused: true) { [self] in navigatePage(deltaPages: 1) }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_Space.rawValue), suppressWhenControlFocused: true) { [self] in
+            guard !session.quickLook.didToggleThisFrame else { return }
+            session.toggleQuickLook()
+        }
         KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
             if let sel = session.selectedItems.first { openItem(sel) }
         }
@@ -452,7 +463,7 @@ struct DiskImageBrowserScreen: Screen {
     @UIBuilder private func handleTypeAheadIfFocused() -> Void {
         if UI.isWindowFocused() && !UI.isWantTextInput && !UI.hasVisibleNavFocus {
             let typed = UI.typedCharacters
-            if !typed.isEmpty {
+            if !typed.isEmpty && !typed.trimmingCharacters(in: .whitespaces).isEmpty {
                 let _ = {
                     let orderedItems: [AFPFileInfo] = (session.viewMode == .icon)
                         ? session.items
@@ -533,46 +544,82 @@ struct DiskImageBrowserScreen: Screen {
     }
 
     @UIBuilder private func renderContentViewerWindow() -> Void {
-        if session.showContentViewer {
-            Window("\(session.contentViewerFileName) — Contents###dimg_text_\(session.id)",
-                   open: session.$showContentViewer,
-                   size: ImVec2(520, 380),
-                   sizeCondition: .firstUseEver) { [self] in
-                OnWindowFocused { [self] in
+        let orderedItems = session.quickLookOrderedItems
+        let orderedIDs = orderedItems.map(\.nodeID)
+        let position = QuickLookSelectionStepper.position(
+            orderedIDs: orderedIDs,
+            currentID: session.quickLook.currentItem?.nodeID ?? session.selectedItems.first?.nodeID,
+            mode: .clamp
+        )
+
+        QuickLookDialog(
+            controller: session.quickLook,
+            windowID: "###dimg_text_\(session.id)",
+            ownerWindowID: "###diskimage_\(session.id)",
+            position: position,
+            iconSource: .resolver { [self] item, size in
+                session.resolvedIconTexture(for: item, size: size, selected: false)
+            },
+            actions: QuickLookHostActions(
+                onFocused: { [self] in
                     appState?._focusedWindow = .diskImageContentViewer(session)
-                }
-                KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
-                    session.closeContentViewer()
-                }
-                if session.contentViewerImageTextureID != ImTextureID_Invalid {
-                    Child("##dimg_img_preview", size: ImVec2(-1, -1)) { [self] in
-                        Image(textureID: session.contentViewerImageTextureID, size: session.contentViewerImageSize)
+                },
+                onStepSelection: { [self] delta in
+                    session.stepQuickLookSelection(delta: delta)
+                },
+                onLoadFullFile: { [self] item in
+                    session.openQuickLook(for: item, fullFile: true)
+                },
+                onOpenItem: { [self] item in
+                    if item.isDirectory {
+                        session.navigateInto(item)
+                    } else if item.resourceForkLength > 0 && item.dataForkLength == 0 {
+                        session.openResourceViewer(for: item)
+                    } else {
+                        session.openQuickLook(for: item, fullFile: true)
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                } else {
-                    Text("Encoding:").alignTextToFramePadding()
-                    SameLine(spacing: 6)
-                    let encBinding = Binding<Int32>(
-                        get: { session.contentViewerEncoding },
-                        set: {
-                            session.contentViewerEncoding = $0
-                            session.decodeContentViewerText()
+                },
+                onOpenDiskImageVolume: { [self] volume, sourceName in
+                    appState?.openDiskImage(volume: volume, sourceName: sourceName, sourceLocation: session.quickLookWherePath)
+                },
+                onArchivePrimaryAction: { [self] item, _ in
+                    let session = self.session
+                    PlatformBridge.chooseSaveURLAsync(title: "Extract File", defaultName: item.name) { url in
+                        if let url {
+                            session.extractSingleFile(item, to: url)
                         }
-                    )
-                    SetNextItemWidth(120)
-                    Combo("##dimg_enc", currentItem: encBinding, items: ["Auto", "MacRoman", "UTF-8"])
-                    Spacing()
-                    Child("##dimg_text_body", size: ImVec2(-1, -1),
-                          childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
-                        TextWrapped(session.contentViewerText)
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                },
+                onViewResources: { [self] item in
+                    session.openResourceViewer(for: item)
+                },
+                onDownloadOrExtract: { [self] item in
+                    let session = self.session
+                    if item.isDirectory {
+                        PlatformBridge.chooseExportDirectoryAsync(
+                            title: "Extract Folder",
+                            prompt: "Extract Here"
+                        ) { dirURL in
+                            if let dirURL {
+                                session.extractItems([item], to: dirURL)
+                            }
+                        }
+                    } else {
+                        PlatformBridge.chooseSaveURLAsync(title: "Extract File", defaultName: item.name) { url in
+                            if let url {
+                                session.extractSingleFile(item, to: url)
+                            }
+                        }
+                    }
+                },
+                downloadButtonTitle: "Extract...",
+                onGetInfo: nil,
+                canExtractArchive: true,
+                archivePrimaryActionLabel: { format in
+                    format == .diskImage ? "Open in Browser" : "Extract to Disk..."
                 }
-            }
-            if !session.showContentViewer {
-                let _ = { session.closeContentViewer() }()
-            }
-        }
+            )
+        )
     }
 
     @UIBuilder private func renderResourceViewerWindow() -> Void {
