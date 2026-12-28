@@ -416,6 +416,30 @@ final class NetworkMapModelTests: XCTestCase {
             XCTAssertEqual(lrHubExit.points[0].y, near.rect.midY, accuracy: 0.5)
         }
 
+        // Verify strict Level-3 column/row alignment across mixed 1-device and multi-device gateways!
+        let mixedInput = NetworkMapInput(
+            hubName: "AfterTalk",
+            localPorts: [
+                NetworkMapPortInput(id: "port:etherTalk:en0", label: "EtherTalk", fabric: .etherTalk, interfaceName: "en0"),
+                NetworkMapPortInput(id: "port:localTalk:tt0", label: "LocalTalk", fabric: .localTalk, interfaceName: "tashtalk:/dev/cu.usbserial-1"),
+            ],
+            nbpEntities: [
+                NetworkMapNBPEntityInput(id: "e1", object: "LaserWriter", type: "LaserWriter", network: 100, node: 10, socket: 129, interfaceName: "en0", isPrinter: true),
+                NetworkMapNBPEntityInput(id: "e2", object: "Quadra 800", type: "AFPServer", network: 100, node: 11, socket: 250, interfaceName: "en0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "l1", object: "Macintosh SE/30", type: "AFPServer", network: 200, node: 20, socket: 254, interfaceName: "tashtalk:/dev/cu.usbserial-1", isAFP: true),
+            ]
+        )
+        let mixedSnap = NetworkMapSnapshot.build(from: mixedInput)
+        let mixedTD = NetworkMapLayoutEngine.layout(snapshot: mixedSnap, orientation: .topDown)
+        let tdFirstDevYs = Dictionary(grouping: mixedTD.nodes.filter { $0.node.kind.isDevice }, by: { $0.node.parentID ?? "" })
+            .values
+            .compactMap { group in group.map(\.rect.minY).min() }
+        XCTAssertEqual(Set(tdFirstDevYs.map { Int($0.rounded()) }).count, 1, "Top-Down first Level-3 device cards must share exact same Y across single and stacked branches")
+
+        let mixedLR = NetworkMapLayoutEngine.layout(snapshot: mixedSnap, orientation: .leftToRight)
+        let lrDevXs = mixedLR.nodes.filter { $0.node.kind.isDevice }.map { Int($0.rect.minX.rounded()) }
+        XCTAssertEqual(Set(lrDevXs).count, 1, "Left-to-Right ALL Level-3 device cards must share exact same X across single and multi-device branches")
+
         // Verify 6+ devices on a single fabric ALSO switches to uniform 1-col left-rail in Top-Down
         let sevenEth = NetworkMapInput(
             hubName: "AfterTalk",

@@ -2456,7 +2456,7 @@ public enum NetworkMapLayoutEngine {
             case .single:
                 let dev = st.devices[0]
                 let dx = (cx - deviceSize.width * 0.5).rounded()
-                let dy = (devStartY - 4.0).rounded()
+                let dy = devStartY
                 let devRect = NetworkMapRect(x: dx, y: dy, width: deviceSize.width, height: deviceSize.height)
                 placed.append(NetworkMapNodeLayout(node: dev, rect: devRect))
 
@@ -2482,10 +2482,10 @@ public enum NetworkMapLayoutEngine {
                 ])
 
             case .hrow:
-                let subBusY = (gwY + gatewaySize.height + 16.0).rounded()
+                let subBusY = (gwY + gatewaySize.height + 15.0).rounded()
                 let rowW = Double(st.devices.count) * deviceSize.width + Double(st.devices.count - 1) * colGap
                 let startX = (cx - rowW * 0.5).rounded()
-                let devY = (devStartY + 4.0).rounded()
+                let devY = devStartY
 
                 // Stem from gateway bottom center to horizontal device bus
                 let stemEdge = fabricEdge(
@@ -2569,7 +2569,7 @@ public enum NetworkMapLayoutEngine {
                 var lastY = (gwY + gatewaySize.height).rounded()
 
                 for (idx, dev) in st.devices.enumerated() {
-                    let dy = (devStartY - 8.0 + Double(idx) * (deviceSize.height + rowGap)).rounded()
+                    let dy = (devStartY + Double(idx) * (deviceSize.height + rowGap)).rounded()
                     let midY = (dy + deviceSize.height * 0.5).rounded()
                     let devRect = NetworkMapRect(x: devX, y: dy, width: deviceSize.width, height: deviceSize.height)
                     placed.append(NetworkMapNodeLayout(node: dev, rect: devRect))
@@ -2812,7 +2812,7 @@ public enum NetworkMapLayoutEngine {
 
             case .single:
                 let dev = st.devices[0]
-                let dx = (devStartX - 4.0).rounded()
+                let dx = devStartX
                 let dy = (cy - deviceSize.height * 0.5).rounded()
                 let devRect = NetworkMapRect(x: dx, y: dy, width: deviceSize.width, height: deviceSize.height)
                 placed.append(NetworkMapNodeLayout(node: dev, rect: devRect))
@@ -2839,10 +2839,10 @@ public enum NetworkMapLayoutEngine {
                 ])
 
             case .vcol:
-                let subBusX = (gwX + gatewaySize.width + 18.0).rounded()
+                let subBusX = (gwX + gatewaySize.width + 17.0).rounded()
                 let colH = Double(st.devices.count) * deviceSize.height + Double(st.devices.count - 1) * rowGap
                 let startY = (cy - colH * 0.5).rounded()
-                let devX = (devStartX + 4.0).rounded()
+                let devX = devStartX
 
                 // Straight horizontal exit from gateway to vertical splitter bar
                 let stemEdge = fabricEdge(
