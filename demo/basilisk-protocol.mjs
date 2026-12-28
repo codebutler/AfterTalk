@@ -30,6 +30,7 @@ export const INPUT = Object.freeze({
   screenW: 21,
   screenH: 22,
   running: 23,
+  frameRequest: 24,
 });
 
 export const CONTROL_I32_LEN = 32;

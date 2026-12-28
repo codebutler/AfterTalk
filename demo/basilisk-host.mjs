@@ -108,10 +108,12 @@ function createSimpleAudioBridge() {
  * into raw Ethernet callbacks (`onNetSend` / `receiveEthernet`).
  */
 export async function startBasiliskMachine({
+  emulatorType = 'basiliskii',
   engineUrl,
   canvas,
   romBytes,
   diskBytes,
+  pramBytes = null,
   extraDisks = [],
   ramsize = 16 * 1024 * 1024,
   modelid = null,
@@ -150,6 +152,7 @@ export async function startBasiliskMachine({
 
   const clipboardSAB = new SharedArrayBuffer(CLIPBOARD_BUFFER_SIZE);
   writeClipboardBuffer(clipboardSAB, '');
+  const pramSAB = new SharedArrayBuffer(emulatorType === 'sheepshaver' ? 8192 : 256);
 
   const audio = createSimpleAudioBridge();
   const pixelBuf = new Uint8ClampedArray(framebufferByteLength(maxW, maxH));
@@ -197,6 +200,9 @@ export async function startBasiliskMachine({
   };
 
   const romCopy = romBytes.buffer.slice(romBytes.byteOffset, romBytes.byteOffset + romBytes.byteLength);
+  const pramCopy = pramBytes
+    ? pramBytes.buffer.slice(pramBytes.byteOffset, pramBytes.byteOffset + pramBytes.byteLength)
+    : null;
   const extraPayload = extraDisks.map((d) => ({
     name: d.name,
     bytes: d.bytes.buffer.slice(d.bytes.byteOffset, d.bytes.byteOffset + d.bytes.byteLength),
@@ -205,6 +211,7 @@ export async function startBasiliskMachine({
   worker.postMessage(
     {
       type: 'init',
+      emulatorType,
       engineUrl: new URL(engineUrl, document.baseURI).href,
       romBytes: romCopy,
       diskSAB,
@@ -213,6 +220,8 @@ export async function startBasiliskMachine({
       controlSAB,
       etherSAB,
       clipboardSAB,
+      pramBytes: pramCopy,
+      pramSAB,
       audioPort: audio.port,
       ramsize,
       modelid,
@@ -223,7 +232,7 @@ export async function startBasiliskMachine({
       appletalk,
       etherSeedValue,
     },
-    [romCopy, audio.port, ...extraPayload.map((d) => d.bytes)],
+    [romCopy, ...(pramCopy ? [pramCopy] : []), audio.port, ...extraPayload.map((d) => d.bytes)],
   );
 
   // Coalesced input + Ethernet IRQ scheduler (Infinite Mac cyclical lock protocol).
@@ -404,6 +413,12 @@ export async function startBasiliskMachine({
         blitCount,
         etherMac,
       };
+    },
+    getDiskBytes() {
+      return new Uint8Array(diskSAB).slice();
+    },
+    getPramBytes() {
+      return new Uint8Array(pramSAB).slice();
     },
     sendMouseMove(x, y) {
       enqueueInput({ type: 'mousemove', x, y });

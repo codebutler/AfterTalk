@@ -9,6 +9,7 @@ import {
   releaseEmulLock,
 } from './basilisk-protocol.mjs';
 import { buildBasiliskPrefs } from './basilisk-prefs.mjs';
+import { buildSheepShaverPrefs } from './sheepshaver-prefs.mjs';
 import { createEtherRingReader } from './basilisk-ether-ring.mjs';
 
 const CLIPBOARD_DECODER = new TextDecoder();
@@ -18,6 +19,7 @@ const AUDIO_BUFFER_FULL = 1 << 20;
 let control;
 let frame;
 let dirtyBits;
+let pramView = null;
 let disks = [];
 let lastDiskAct = 0;
 let audioPort = null;
@@ -64,6 +66,7 @@ self.onmessage = (e) => {
 };
 
 async function boot({
+  emulatorType = 'basiliskii',
   engineUrl,
   romBytes,
   diskSAB,
@@ -72,6 +75,8 @@ async function boot({
   controlSAB,
   etherSAB,
   clipboardSAB,
+  pramBytes,
+  pramSAB,
   audioPort: ap,
   ramsize,
   modelid,
@@ -85,6 +90,7 @@ async function boot({
   control = new Int32Array(controlSAB);
   frame = new Uint8Array(framebufferSAB);
   dirtyBits = dirtyBitmapSAB ? new Uint8Array(dirtyBitmapSAB) : null;
+  pramView = pramSAB ? new Uint8Array(pramSAB) : null;
   audioPort = ap ?? null;
   clipboardView = clipboardSAB ? new Uint8Array(clipboardSAB) : null;
   if (etherSAB) etherRead = createEtherRingReader(etherSAB).pop;
@@ -100,26 +106,48 @@ async function boot({
   Atomics.store(control, INPUT.mouseButtonState, -1);
 
   const rom = new Uint8Array(romBytes);
-  const prefs = buildBasiliskPrefs({
-    ramsize,
-    modelid,
-    cpu,
-    screenW,
-    screenH,
-    nosound: false,
-    nocdrom: true,
-    appletalk,
-    extraDisks: extraPaths,
-  });
+  const prefs =
+    emulatorType === 'sheepshaver'
+      ? buildSheepShaverPrefs({
+          ramsize,
+          screenW,
+          screenH,
+          nosound: false,
+          nocdrom: true,
+          appletalk,
+          extraDisks: extraPaths,
+        })
+      : buildBasiliskPrefs({
+          ramsize,
+          modelid,
+          cpu,
+          screenW,
+          screenH,
+          nosound: false,
+          nocdrom: true,
+          appletalk,
+          extraDisks: extraPaths,
+        });
 
+  const nvramFileName = emulatorType === 'sheepshaver' ? '.sheepshaver_nvram' : '.basilisk_ii_xpram';
+  const nvramPath = `/home/web_user/${nvramFileName}`;
   const module = {
     arguments: ['--config', 'prefs'],
     locateFile: (file) => new URL(file, engineUrl).href,
     preRun: [
       () => {
         try { module.FS.mkdir('/Shared'); } catch {}
+        try { module.FS.mkdir('/home'); } catch {}
+        try { module.FS.mkdir('/home/web_user'); } catch {}
         module.FS.createDataFile('/', 'rom', rom, true, false);
         module.FS.createDataFile('/', 'prefs', new TextEncoder().encode(prefs), true, false);
+        if (pramBytes && pramBytes.byteLength > 0) {
+          const initPram = new Uint8Array(pramBytes);
+          module.FS.createDataFile('/home/web_user', nvramFileName, initPram, true, true);
+          if (pramView && initPram.byteLength <= pramView.byteLength) {
+            pramView.set(initPram);
+          }
+        }
       },
     ],
     onExit: () => self.postMessage({ type: 'exit' }),
@@ -188,6 +216,12 @@ async function boot({
     },
 
     blit: (ptr, len) => {
+      if (pramView && module.FS) {
+        try {
+          const data = module.FS.readFile(nvramPath);
+          if (data && data.byteLength <= pramView.byteLength) pramView.set(data);
+        } catch {}
+      }
       if (!len) {
         Atomics.store(control, INPUT.frameReady, 1);
         return;
