@@ -118,7 +118,7 @@ done
 # Copy browser desktop shell, L2 learning switch, virtual TCP/IP stack (`vnet/`),
 # browser P2P fabric (`p2p-bridge.mjs`), Ghostty terminal + YoreFS, COOP/COEP SW shim,
 # and emulator harnesses
-mkdir -p "$OUT/vnet" "$OUT/vendor/ghostty"
+mkdir -p "$OUT/vnet" "$OUT/vendor/ghostty" "$OUT/vendor/busybox"
 cp scripts/wasm/demo/index.html \
    scripts/wasm/demo/boot.js \
    scripts/wasm/demo/sw.js \
@@ -128,7 +128,9 @@ cp scripts/wasm/demo/index.html \
    scripts/wasm/demo/aftertalk-host.mjs \
    scripts/wasm/demo/yorefs.mjs \
    scripts/wasm/demo/aft-cli.mjs \
-   scripts/wasm/demo/terminal-shell.mjs \
+   scripts/wasm/demo/sync-vfs-bridge.mjs \
+   scripts/wasm/demo/busybox-worker.mjs \
+   scripts/wasm/demo/busybox-shell.mjs \
    scripts/wasm/demo/terminal-host.mjs \
    scripts/wasm/demo/fs-access-bridge.mjs \
    scripts/wasm/demo/webaudio-ana.mjs \
@@ -157,6 +159,11 @@ cp scripts/wasm/demo/vendor/ghostty/ghostty.mjs \
    scripts/wasm/demo/vendor/ghostty/ghostty-vt.wasm \
    scripts/wasm/demo/vendor/ghostty/LICENSE \
    "$OUT/vendor/ghostty/"
+cp scripts/wasm/demo/vendor/busybox/sh.wasm \
+   scripts/wasm/demo/vendor/busybox/busybox.wasm \
+   scripts/wasm/demo/vendor/busybox/applets.json \
+   scripts/wasm/demo/vendor/busybox/LICENSE \
+   "$OUT/vendor/busybox/"
 cp scripts/wasm/demo/vnet/codecs.mjs \
    scripts/wasm/demo/vnet/dhcp.mjs \
    scripts/wasm/demo/vnet/dns.mjs \

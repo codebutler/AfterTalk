@@ -365,7 +365,7 @@ async function main() {
     await cdp.screenshot(helpLightShot);
     console.log(`==> Captured ${helpLightShot}`);
 
-    // 4. Clear screen, then run live `aft talk discover`, `aft afp mount`, `mount`, `ls -l`, `head`
+    // 4. Clear screen, then exercise REAL BusyBox ash + busybox.wasm + live aft CLI over YoreFS AFP mount!
     const runAndCheck = async (cmd) => {
       console.log(`==> Running: ${cmd}`);
       const res = await cdp.eval(`window.afterTalkDemo.getTerminal().runCommand(${JSON.stringify(cmd)})`);
@@ -377,10 +377,11 @@ async function main() {
 
     await runAndCheck('clear');
 
-    const discoverOut = await runAndCheck('aft talk discover');
-    console.log('==> aft talk discover output:\n' + discoverOut.trim());
-    if (!discoverOut.includes('AFPServer')) {
-      throw new Error(`Expected live AFPServer entry from 'aft talk discover', got:\n${discoverOut}`);
+    // Pipe live `aft talk discover` into real BusyBox `grep`
+    const discoverOut = await runAndCheck('aft talk discover | grep AfterTalk');
+    console.log('==> aft talk discover | grep AfterTalk output:\n' + discoverOut.trim());
+    if (!discoverOut.includes('AfterTalk') || !discoverOut.includes('AFPServer')) {
+      throw new Error(`Expected live AfterTalk AFPServer entry from 'aft talk discover | grep AfterTalk', got:\n${discoverOut}`);
     }
 
     const mountOut = await runAndCheck('aft afp mount AfterTalk "AfterTalk Shared"');
@@ -416,49 +417,63 @@ async function main() {
       throw new Error(`Expected mounted volume desktop icon to fit cleanly inside viewport, got ${JSON.stringify(volIcon.rect)}`);
     }
 
-    const mountListOut = await runAndCheck('mount');
-    console.log('==> mount output:\n' + mountListOut.trim());
-    if (!mountListOut.includes('afp://AfterTalk/AfterTalk Shared')) {
-      throw new Error(`Expected AFP mount entry in 'mount', got:\n${mountListOut}`);
+    // Real BusyBox `ls -la` over mounted AFP share
+    const lsOut = await runAndCheck('ls -la "/Volumes/AfterTalk Shared"');
+    console.log('==> ls -la /Volumes/AfterTalk Shared output:\n' + lsOut.trim());
+    if (!lsOut.includes('total')) {
+      throw new Error(`Expected real BusyBox 'ls -la' output with 'total', got:\n${lsOut}`);
     }
 
-    const lsOut = await runAndCheck('ls -l "/Volumes/AfterTalk Shared"');
-    console.log('==> ls /Volumes/AfterTalk Shared output:\n' + lsOut.trim());
-
-    // Pick a real readable text file from the mounted AFP volume (prefer ReadMe/Welcome, or create & read!)
+    // Pick a real readable file from the mounted AFP volume (or create one)
     const filesInVol = await cdp.eval(`(async () => {
       const entries = await window.afterTalkDemo.yorefs.readdir('/Volumes/AfterTalk Shared');
       return entries.map((e) => ({ name: e.name, type: e.type, size: e.size }));
     })()`);
     console.log('==> Mounted AFP root entries:', JSON.stringify(filesInVol));
     const textCandidate = filesInVol.find((e) => e.type === 'file' && /\.(txt|md)$/i.test(e.name))
-      || filesInVol.find((e) => e.type === 'file' && /read\s?me/i.test(e.name));
+      || filesInVol.find((e) => e.type === 'file' && /read\s?me/i.test(e.name))
+      || filesInVol.find((e) => e.type === 'file');
 
-    let catPath = null;
+    let targetFile = null;
     if (textCandidate) {
-      catPath = `/Volumes/AfterTalk Shared/${textCandidate.name}`;
+      targetFile = `/Volumes/AfterTalk Shared/${textCandidate.name}`;
     } else {
-      await runAndCheck('echo "Hello from Ghostty + YoreFS AFP!" > "/Volumes/AfterTalk Shared/Ghostty-Note.txt"');
-      catPath = '/Volumes/AfterTalk Shared/Ghostty-Note.txt';
+      await runAndCheck('echo "Hello from BusyBox ash + YoreFS AFP!" > "/Volumes/AfterTalk Shared/BusyBox-Note.txt"');
+      targetFile = '/Volumes/AfterTalk Shared/BusyBox-Note.txt';
     }
-    const catOut = await runAndCheck(`head -n 6 "${catPath}"`);
-    console.log(`==> cat/head of ${catPath}:\n` + catOut.trim());
-    if (!catOut.trim()) {
-      throw new Error(`Expected non-empty content from '${catPath}'`);
+
+    // Real BusyBox `wc -l` and `sha256sum` over live AFP file!
+    const wcOut = await runAndCheck(`wc -l "${targetFile}"`);
+    console.log('==> wc -l output:', wcOut.trim());
+    if (!/^\d+\s+/.test(wcOut.trim())) {
+      throw new Error(`Expected numeric line count from 'wc -l', got:\n${wcOut}`);
+    }
+
+    const shaOut = await runAndCheck(`sha256sum "${targetFile}"`);
+    console.log('==> sha256sum output:', shaOut.trim());
+    if (!/^[0-9a-f]{64}\s+/.test(shaOut.trim())) {
+      throw new Error(`Expected 64-hex SHA-256 digest from 'sha256sum', got:\n${shaOut}`);
+    }
+
+    // Real POSIX `ash` loop + glob over live `/Volumes/*/*`!
+    const loopOut = await runAndCheck('for f in /Volumes/*/*; do echo "$f"; done');
+    console.log('==> POSIX ash glob loop output:\n' + loopOut.trim());
+    if (!loopOut.includes('/Volumes/AfterTalk Shared/')) {
+      throw new Error(`Expected glob expansion over /Volumes/AfterTalk Shared/*, got:\n${loopOut}`);
     }
 
     await waitFrames(cdp, 12);
 
-    // 5. Capture Light & Dark Platinum screenshots of Ghostty Terminal with aft help, talk discover & mounted AFP volume!
+    // 5. Capture Light & Dark Platinum screenshots of Ghostty Terminal running real BusyBox ash + aft + POSIX pipes over /Volumes/...
     await setColorScheme('light');
     await waitFrames(cdp, 12);
-    const lightShot = path.join(shotsDir, 'terminal-yorefs-light.png');
+    const lightShot = path.join(shotsDir, 'terminal-busybox-light.png');
     await cdp.screenshot(lightShot);
     console.log(`==> Captured ${lightShot}`);
 
     await setColorScheme('dark');
     await waitFrames(cdp, 12);
-    const darkShot = path.join(shotsDir, 'terminal-yorefs-dark.png');
+    const darkShot = path.join(shotsDir, 'terminal-busybox-dark.png');
     await cdp.screenshot(darkShot);
     console.log(`==> Captured ${darkShot}`);
 
@@ -468,14 +483,20 @@ async function main() {
     // 6. Double-click the mounted volume desktop icon to verify it opens/navigates Terminal there
     console.log(`==> Double-clicking mounted volume desktop icon at (${volIcon.x}, ${volIcon.y})...`);
     await cdp.doubleClick(volIcon.x, volIcon.y);
-    await sleep(600);
-    const cwdAfterDblClick = await cdp.eval(`window.afterTalkDemo.getTerminal().getCwd()`);
+    const tDbl = Date.now();
+    let cwdAfterDblClick = '';
+    while (Date.now() - tDbl < 8000) {
+      cwdAfterDblClick = await cdp.eval(`window.afterTalkDemo.getTerminal().getCwd()`);
+      if (cwdAfterDblClick === '/Volumes/AfterTalk Shared') break;
+      await sleep(150);
+    }
     console.log('==> Terminal cwd after double-clicking mounted volume icon:', cwdAfterDblClick);
     if (cwdAfterDblClick !== '/Volumes/AfterTalk Shared') {
       throw new Error(`Expected double-clicking mounted volume icon to cd Terminal into '/Volumes/AfterTalk Shared', got '${cwdAfterDblClick}'`);
     }
 
     // 7. Verify clean unmount removes both mount table entry AND desktop icon
+    await runAndCheck('cd ~');
     const umountOut = await runAndCheck('umount "/Volumes/AfterTalk Shared"');
     console.log('==> umount output:', umountOut.trim());
     const remainingMounts = await cdp.eval(`window.afterTalkDemo.yorefs.listMounts().length`);
