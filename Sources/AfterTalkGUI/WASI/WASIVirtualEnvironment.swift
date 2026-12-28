@@ -768,8 +768,49 @@ final class WASIVirtualEnvironment {
         }
 
         // Upload straight into the focused browser session (or primary Macintosh HD)
-        guard let volume = primaryVolume else { return }
         let targetSession = appState.focusedSession ?? appState.browserSessions.first
+
+        // Unpack lossless macOS .zip (__MACOSX AppleDouble) archives directly onto the target AFP session
+        if appState.autoDecodeArchivesOnUpload,
+           format == .macZip,
+           MacZipArchive.containsMacOSXMetadata(data),
+           let archive = try? MacZipArchive.parse(data),
+           !archive.entries.isEmpty,
+           let targetSession,
+           !targetSession.isReadOnly {
+            let client = targetSession.client
+            let volumeID = targetSession.volumeID
+            let dirID = targetSession.currentDirectoryID
+            let existingNames = Set(targetSession.allItems.map { $0.name.lowercased() })
+            let stem = (name as NSString).deletingPathExtension
+            let wrapperName = stem.isEmpty ? nil : "\(stem) Folder"
+            let totalBytes = archive.entries.reduce(Int64(0)) {
+                $0 + Int64($1.dataFork.count + $1.resourceFork.count)
+            }
+            Task { @MainActor in
+                var used = existingNames
+                var done: Int64 = 0
+                do {
+                    try await BrowserSession.uploadMacZipArchive(
+                        archive,
+                        multiRootWrapperFolderName: wrapperName,
+                        client: client,
+                        volumeID: volumeID,
+                        directoryID: dirID,
+                        usedRootNames: &used,
+                        totalBytes: max(1, totalBytes),
+                        doneBytes: &done,
+                        onStatus: { _, _, _ in }
+                    )
+                    targetSession.refresh()
+                } catch {
+                    targetSession.onError?(error.localizedDescription)
+                }
+            }
+            return
+        }
+
+        guard let volume = primaryVolume else { return }
         let targetDirID = targetSession?.currentDirectoryID ?? 2
 
         Task { @MainActor in

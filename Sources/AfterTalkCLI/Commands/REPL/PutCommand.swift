@@ -6,25 +6,34 @@
 import ArgumentParser
 import Foundation
 import AFPProtocol
+import ClassicMacArchives
 import Shared
 import Utilities
 
 struct Put: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "put", abstract: "Upload file")
+    @Flag(name: .long, help: "Unpack a lossless macOS .zip (__MACOSX AppleDouble) archive onto the AFP volume")
+    var unzip: Bool = false
     @Argument(help: "Local file path") var localPath: String
     @Argument(help: "Remote name") var remotePath: String?
 
     func run() async throws {
         let state = REPLCommands.state
         let url = URL(fileURLWithPath: localPath)
-        // Convert local filename to Mac: replace : with / (macOS swaps these)
-        let remoteName = url.lastPathComponent.replacingOccurrences(of: ":", with: "/")
-        let targetName = remotePath ?? remoteName
 
         // Validate file exists
         guard FileManager.default.fileExists(atPath: localPath) else {
             throw CLIError.fileNotFound(localPath)
         }
+
+        if unzip {
+            try await uploadMacZip(state: state, localURL: url, remoteRootName: remotePath)
+            return
+        }
+
+        // Convert local filename to Mac: replace : with / (macOS swaps these)
+        let remoteName = url.lastPathComponent.replacingOccurrences(of: ":", with: "/")
+        let targetName = remotePath ?? remoteName
 
         // Read data fork
         let data = try Data(contentsOf: url)
@@ -100,5 +109,138 @@ struct Put: AsyncParsableCommand {
                 print("Uploaded: \(targetName) [\(REPLHelpers.formatSize(Int64(data.count)))\(rsrcInfo)]")
             }
         }
+    }
+
+    /// Unpack a lossless macOS `.zip` (`__MACOSX` AppleDouble) archive directly onto the AFP volume,
+    /// restoring data forks, resource forks, 32-byte FinderInfo, folder structure, and timestamps.
+    private func uploadMacZip(state: CLIState, localURL: URL, remoteRootName: String?) async throws {
+        let rawData = try Data(contentsOf: localURL)
+        let archive = try MacZipArchive.parse(rawData)
+        guard !archive.entries.isEmpty else {
+            print("ZIP archive '\(localURL.lastPathComponent)' is empty.")
+            return
+        }
+
+        let client = await state.afpClient
+        guard let volumeID = await state.currentVolumeID else {
+            throw ValidationError("No AFP volume is currently open.")
+        }
+        let startDirID = await state.currentDirectoryID
+
+        // If the user provided an explicit remote folder name, create/use it as the unpack target.
+        let baseDirID: UInt32
+        if let rootName = remoteRootName?.trimmingCharacters(in: .whitespacesAndNewlines), !rootName.isEmpty {
+            let existing = try? await client.getFileDirParams(volumeID: volumeID, directoryID: startDirID, path: rootName)
+            if let existing, existing.isDirectory {
+                baseDirID = existing.nodeID
+            } else {
+                baseDirID = try await client.createDirectory(volumeID: volumeID, directoryID: startDirID, name: rootName)
+            }
+        } else {
+            baseDirID = startDirID
+        }
+
+        var dirIDMap: [[String]: UInt32] = [[]: baseDirID]
+        var dirRecordMap: [[String]: (parentID: UInt32, name: String)] = [:]
+        var dirMetaToRestore: [(components: [String], finderInfo: FinderInfo?, creationDate: Date?, modificationDate: Date?)] = []
+
+        func ensureRemoteDir(_ components: [String]) async throws -> UInt32 {
+            if let existing = dirIDMap[components] { return existing }
+            let parentComps = Array(components.dropLast())
+            let parentID = try await ensureRemoteDir(parentComps)
+            let rawSeg = components.last ?? "Folder"
+            let cleanName = MacRomanCodec.sanitizeFilename(rawSeg, forHFSPlus: false)
+            let resolvedID: UInt32
+            if let info = try? await client.getFileDirParams(volumeID: volumeID, directoryID: parentID, path: cleanName),
+               info.isDirectory {
+                resolvedID = info.nodeID
+            } else {
+                resolvedID = try await client.createDirectory(volumeID: volumeID, directoryID: parentID, name: cleanName)
+            }
+            dirIDMap[components] = resolvedID
+            dirRecordMap[components] = (parentID: parentID, name: cleanName)
+            return resolvedID
+        }
+
+        let chunkSize = max(1, await client.maximumWriteSize)
+        var uploadedFiles = 0
+        var uploadedDirs = 0
+        var totalDataBytes: Int64 = 0
+        var totalRsrcBytes: Int64 = 0
+
+        for entry in archive.entries {
+            if entry.isDirectory {
+                _ = try await ensureRemoteDir(entry.pathComponents)
+                uploadedDirs += 1
+                if entry.finderInfo != nil || entry.creationDate != nil || entry.modificationDate != nil {
+                    dirMetaToRestore.append((
+                        components: entry.pathComponents,
+                        finderInfo: entry.finderInfo,
+                        creationDate: entry.creationDate,
+                        modificationDate: entry.modificationDate
+                    ))
+                }
+            } else {
+                let parentID = try await ensureRemoteDir(Array(entry.pathComponents.dropLast()))
+                let remoteFileName = MacRomanCodec.sanitizeFilename(entry.name, forHFSPlus: false)
+                try await client.createFile(volumeID: volumeID, directoryID: parentID, name: remoteFileName)
+
+                for (isRes, forkData) in [(false, entry.dataFork), (true, entry.resourceFork)] where !forkData.isEmpty {
+                    let forkRef = try await client.openFork(
+                        volumeID: volumeID,
+                        directoryID: parentID,
+                        path: remoteFileName,
+                        resourceFork: isRes,
+                        accessMode: .write
+                    )
+                    do {
+                        var offset = 0
+                        while offset < forkData.count {
+                            let end = min(offset + chunkSize, forkData.count)
+                            let chunk = forkData.subdata(in: offset..<end)
+                            _ = try await client.write(forkRefNum: forkRef, offset: Int32(offset), data: chunk)
+                            offset = end
+                        }
+                        try await client.flushFork(forkRef)
+                        try? await client.closeFork(forkRef)
+                    } catch {
+                        try? await client.closeFork(forkRef)
+                        throw error
+                    }
+                }
+
+                if entry.finderInfo != nil || entry.creationDate != nil || entry.modificationDate != nil {
+                    try await client.setFileDirParams(
+                        volumeID: volumeID,
+                        directoryID: parentID,
+                        path: remoteFileName,
+                        finderInfo: entry.finderInfo,
+                        creationDate: entry.creationDate,
+                        modificationDate: entry.modificationDate
+                    )
+                }
+
+                uploadedFiles += 1
+                totalDataBytes += Int64(entry.dataFork.count)
+                totalRsrcBytes += Int64(entry.resourceFork.count)
+            }
+        }
+
+        // Restore directory FinderInfo and dates deepest-first after child writes complete.
+        for dirMeta in dirMetaToRestore.sorted(by: { $0.components.count > $1.components.count }) {
+            guard let record = dirRecordMap[dirMeta.components] else { continue }
+            try await client.setFileDirParams(
+                volumeID: volumeID,
+                directoryID: record.parentID,
+                path: record.name,
+                finderInfo: dirMeta.finderInfo,
+                creationDate: dirMeta.creationDate,
+                modificationDate: dirMeta.modificationDate
+            )
+        }
+
+        let rsrcInfo = totalRsrcBytes > 0 ? " +\(REPLHelpers.formatSize(totalRsrcBytes)) rsrc" : ""
+        let adNote = archive.hasMacOSXMetadata ? " [__MACOSX AppleDouble restored]" : ""
+        print("Unpacked Mac .zip: \(localURL.lastPathComponent) (\(uploadedFiles) file\(uploadedFiles == 1 ? "" : "s"), \(uploadedDirs) folder\(uploadedDirs == 1 ? "" : "s"), \(REPLHelpers.formatSize(totalDataBytes))\(rsrcInfo))\(adNote)")
     }
 }
