@@ -372,8 +372,8 @@ struct MainToolbarStrip: Screen {
         }
         Separator()
         #if !AFTERTALK_MAC_APP_STORE
-        if PlatformBridge.supportsSoftwareUpdates && appState.updateService.showsUpdateUI {
-            MenuItem("Check for Updates...") {
+        if appState.updateService.showsUpdateUI {
+            MenuItem("Check for Updates...", enabled: PlatformBridge.supportsSoftwareUpdates) {
                 appState.checkForUpdates()
             }
         }

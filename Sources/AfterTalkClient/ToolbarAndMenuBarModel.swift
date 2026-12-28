@@ -195,6 +195,8 @@ public struct StatusBarMenuSnapshot: Sendable, Equatable {
     public let visibleServices: [ToolbarServiceButton]
     public let serviceStates: [ToolbarServiceButton: ToolbarServiceRuntimeState]
     public let supportsHelperDaemon: Bool
+    public let showsCheckForUpdates: Bool
+    public let canCheckForUpdates: Bool
 
     public init(
         isCompactMode: Bool = false,
@@ -202,7 +204,9 @@ public struct StatusBarMenuSnapshot: Sendable, Equatable {
         mountedVolumes: [StatusBarMenuItemRef] = [],
         visibleServices: [ToolbarServiceButton] = Array(ToolbarServiceButton.allCases.filter { ToolbarServiceButton.defaultPinned.contains($0) }),
         serviceStates: [ToolbarServiceButton: ToolbarServiceRuntimeState] = [:],
-        supportsHelperDaemon: Bool = true
+        supportsHelperDaemon: Bool = true,
+        showsCheckForUpdates: Bool = true,
+        canCheckForUpdates: Bool = true
     ) {
         self.isCompactMode = isCompactMode
         self.savedServers = savedServers
@@ -210,6 +214,8 @@ public struct StatusBarMenuSnapshot: Sendable, Equatable {
         self.visibleServices = visibleServices
         self.serviceStates = serviceStates
         self.supportsHelperDaemon = supportsHelperDaemon
+        self.showsCheckForUpdates = showsCheckForUpdates
+        self.canCheckForUpdates = canCheckForUpdates
     }
 }
 
@@ -230,6 +236,7 @@ public enum StatusBarMenuActionID: Sendable, Equatable {
     case openCustomizeToolbar
     case openSetupAssistant
     case openSettings
+    case checkForUpdates
     case quit
 }
 
@@ -305,6 +312,14 @@ public enum StatusBarMenuBuilder {
         items.append(.action(id: .openCustomizeToolbar, title: "Customize Toolbar...", isChecked: nil, isEnabled: true))
         items.append(.action(id: .openSetupAssistant, title: "Setup Assistant...", isChecked: nil, isEnabled: true))
         items.append(.action(id: .openSettings, title: "Settings...", isChecked: nil, isEnabled: true))
+        if snapshot.showsCheckForUpdates {
+            items.append(.action(
+                id: .checkForUpdates,
+                title: "Check for Updates...",
+                isChecked: nil,
+                isEnabled: snapshot.canCheckForUpdates
+            ))
+        }
         items.append(.action(id: .quit, title: "Quit AfterTalk", isChecked: nil, isEnabled: true))
 
         return items

@@ -272,6 +272,7 @@ private struct BrowserDesktopScene: Scene {
             if ImGui.MenuItem("About AfterTalk...", nil, false, true) {
                 appState.openAboutDialog()
             }
+            _ = ImGui.MenuItem("Check for Updates...", nil, false, PlatformBridge.supportsSoftwareUpdates)
             ImGui.Separator()
             if ImGui.MenuItem("Settings...", "Cmd+,", false, true) {
                 appState.openSettingsWindow()

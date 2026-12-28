@@ -67,12 +67,18 @@ final class UpdateService {
         configureSparkleIfEligible(environment: probe.environment)
     }
 
-    /// `false` on Mac App Store builds (either compile-time flag or live `_MASReceipt`)
-    /// and on platforms that do not support in-app software updates (such as WebAssembly).
+    /// `false` on Mac App Store builds (either compile-time flag or live `_MASReceipt`).
+    ///
+    /// On platforms without in-app updates (such as WebAssembly), this remains `true` so
+    /// menus and Settings can display disabled/grayed-out update controls while
+    /// ``canCheckForUpdates`` prevents any check from executing.
     var showsUpdateUI: Bool {
-        PlatformBridge.supportsSoftwareUpdates
-            && !Self.isMacAppStoreBuild
-            && detection.channel.allowsInAppUpdateChecks
+        !Self.isMacAppStoreBuild && detection.channel.allowsInAppUpdateChecks
+    }
+
+    /// `true` when this build can actively run in-app software update checks.
+    var canCheckForUpdates: Bool {
+        PlatformBridge.supportsSoftwareUpdates && showsUpdateUI
     }
 
     /// Concise channel label displayed in Settings → Application → General.
@@ -125,7 +131,7 @@ final class UpdateService {
 
     /// Updates the persisted "Check for updates automatically" preference and syncs Sparkle.
     func setAutomaticChecksEnabled(_ enabled: Bool) {
-        guard showsUpdateUI else { return }
+        guard canCheckForUpdates else { return }
         automaticChecksEnabled = enabled
         preferencesStore.automaticChecksEnabled = enabled
         #if os(macOS) && !AFTERTALK_MAC_APP_STORE && canImport(Sparkle)
@@ -138,7 +144,7 @@ final class UpdateService {
     /// Hands off to Sparkle 2 when active on a signed DMG build; otherwise opens the
     /// Platinum Update dialog and checks `latest.json`.
     func checkForUpdatesInteractive(openDialog: () -> Void) {
-        guard showsUpdateUI else { return }
+        guard canCheckForUpdates else { return }
 
         #if os(macOS) && !AFTERTALK_MAC_APP_STORE && canImport(Sparkle)
         if let sparkleController, isSparkleActive {
@@ -153,7 +159,7 @@ final class UpdateService {
 
     /// Triggers a quiet, once-per-24h background check on launch when Sparkle is not active.
     func checkOnLaunchIfNeeded(onUpdateAvailable: @escaping @MainActor () -> Void) {
-        guard showsUpdateUI, !hasCheckedOnLaunch else { return }
+        guard canCheckForUpdates, !hasCheckedOnLaunch else { return }
         hasCheckedOnLaunch = true
 
         // Sparkle runs its own scheduled background check loop when active.
@@ -168,7 +174,7 @@ final class UpdateService {
 
     /// Re-runs the manifest check from inside the Platinum Update dialog.
     func recheckInDialog() {
-        guard showsUpdateUI else { return }
+        guard canCheckForUpdates else { return }
         runManifestCheck(trigger: .manual, onUpdateAvailable: nil)
     }
 
