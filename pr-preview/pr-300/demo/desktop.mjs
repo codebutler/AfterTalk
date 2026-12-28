@@ -1,0 +1,889 @@
+// desktop.mjs
+// Browser desktop shell coordinating:
+// 1. Real `AfterTalkGUI.wasm` (WebGL2 Dear ImGui + Mac OS 9 Platinum)
+// 2. Live Classic Mac OS emulators (Basilisk II WASM Workers)
+// 3. Shared pure-JS IEEE 802.1D L2 learning Ethernet switch carrying live
+//    EtherTalk Phase 2 (AARP, DDP, NBP, ATP, ASP, AFP) frames between all nodes.
+// 4. Classic Platinum bottom taskbar with open window buttons, live clock, and
+//    persistent AfterTalk system tray icon wired directly into SwiftImGui `SystemTray`
+//    (`StatusBarController`).
+
+import { L2EthernetSwitch } from './l2-switch.mjs';
+import { startAfterTalkHost } from './aftertalk-host.mjs';
+import { startBasiliskMachine } from './basilisk-host.mjs';
+import { PrintPDFManager } from './print-pdf-manager.mjs';
+
+const MAX_RECENT_FRAMES = 200;
+
+function resolveAssetBase(manifest) {
+  const params = new URLSearchParams(location.search);
+  const override =
+    params.get('assets') ||
+    params.get('assetBase') ||
+    window.AFTERTALK_DEMO_ASSET_BASE ||
+    manifest.assetBaseUrl ||
+    manifest.defaultAssetBaseUrl ||
+    './assets/';
+  return override.endsWith('/') ? override : `${override}/`;
+}
+
+async function fetchBinaryWithProgress(url, label, onProgress) {
+  const res = await fetch(url, { mode: 'cors', credentials: 'omit' });
+  if (!res.ok) throw new Error(`Failed to fetch ${label} (${url}): HTTP ${res.status}`);
+  const total = Number(res.headers.get('Content-Length') || 0);
+  if (!res.body || !total) {
+    const buf = new Uint8Array(await res.arrayBuffer());
+    onProgress?.(label, buf.byteLength, buf.byteLength);
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let loaded = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    loaded += value.byteLength;
+    onProgress?.(label, loaded, total);
+  }
+  const out = new Uint8Array(loaded);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.byteLength;
+  }
+  return out;
+}
+
+class DesktopWindowManager {
+  constructor(stageEl) {
+    this.stageEl = stageEl;
+    this.zCounter = 10;
+    this.activeId = null;
+    this.windows = new Map();
+    this.onFocusChange = null;
+  }
+
+  register(id, el, { onClose } = {}) {
+    this.windows.set(id, { el, onClose });
+    const titlebar = el.querySelector('.mac-titlebar');
+    const closeBtn = el.querySelector('.mac-close-box');
+
+    el.addEventListener('pointerdown', () => this.focus(id));
+
+    if (closeBtn && onClose) {
+      closeBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+      closeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onClose();
+      });
+    }
+
+    if (titlebar) {
+      let dragging = false;
+      let startX = 0;
+      let startY = 0;
+      let origLeft = 0;
+      let origTop = 0;
+
+      titlebar.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || e.target.closest('.mac-close-box')) return;
+        this.focus(id);
+        dragging = true;
+        startX = e.clientX;
+        startY = e.clientY;
+        origLeft = el.offsetLeft;
+        origTop = el.offsetTop;
+        titlebar.setPointerCapture?.(e.pointerId);
+        e.preventDefault();
+      });
+
+      titlebar.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        const maxLeft = Math.max(0, this.stageEl.clientWidth - 120);
+        const maxTop = Math.max(0, this.stageEl.clientHeight - 40);
+        const left = Math.max(0, Math.min(maxLeft, origLeft + (e.clientX - startX)));
+        const top = Math.max(0, Math.min(maxTop, origTop + (e.clientY - startY)));
+        el.style.left = `${left}px`;
+        el.style.top = `${top}px`;
+      });
+
+      const endDrag = () => { dragging = false; };
+      titlebar.addEventListener('pointerup', endDrag);
+      titlebar.addEventListener('pointercancel', endDrag);
+    }
+  }
+
+  unregister(id) {
+    this.windows.delete(id);
+    if (this.activeId === id) {
+      this.activeId = null;
+      this.onFocusChange?.(null);
+    }
+  }
+
+  focus(id) {
+    const entry = this.windows.get(id);
+    if (!entry) return;
+    this.zCounter++;
+    entry.el.style.zIndex = String(this.zCounter);
+    if (this.activeId !== id) {
+      for (const [wid, w] of this.windows.entries()) {
+        w.el.classList.toggle('is-active', wid === id);
+      }
+      this.activeId = id;
+      this.onFocusChange?.(id);
+    }
+  }
+}
+
+async function bootDesktop() {
+  const stageEl = document.getElementById('desktop-stage');
+  const iconsEl = document.getElementById('desktop-icons');
+  const taskbarWindowsEl = document.getElementById('taskbar-windows');
+  const trayBtn = document.getElementById('tray-aftertalk-btn');
+  const trayMenuEl = document.getElementById('tray-menu');
+  const trayClockEl = document.getElementById('tray-clock');
+  const bootOverlay = document.getElementById('boot-overlay');
+  const bootStatus = document.getElementById('boot-status');
+  const setBootStatus = (msg) => { if (bootStatus) bootStatus.textContent = msg; };
+
+  const wm = new DesktopWindowManager(stageEl);
+
+  // Recent frame ring buffer for live EtherTalk telemetry and automated verification.
+  const recentFrames = [];
+  const ethSwitch = new L2EthernetSwitch({
+    onFrame(info) {
+      recentFrames.push({ t: Math.round(performance.now()), ...info });
+      if (recentFrames.length > MAX_RECENT_FRAMES) recentFrames.shift();
+    },
+  });
+
+  // Load machine catalog manifest
+  const manifestRes = await fetch('./machines.json');
+  if (!manifestRes.ok) throw new Error(`Failed to load machines.json (HTTP ${manifestRes.status})`);
+  const manifest = await manifestRes.json();
+  const assetBase = resolveAssetBase(manifest);
+
+  // Running Classic Mac instances: machineId -> { spec, winEl, canvas, host, detachSwitch, state }
+  const machines = new Map();
+
+  // Automatic Light/Dark mode driven strictly by browser/OS `prefers-color-scheme`.
+  const darkMediaQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
+  let currentTheme = darkMediaQuery?.matches ? 'dark' : 'light';
+  let aftertalkHost = null;
+
+  function updateThemeAwareIcons() {
+    const isDark = currentTheme === 'dark';
+    for (const img of document.querySelectorAll('img[data-light-src][data-dark-src]')) {
+      img.src = isDark ? img.dataset.darkSrc : img.dataset.lightSrc;
+    }
+  }
+
+  function applySystemTheme(isDark) {
+    currentTheme = isDark ? 'dark' : 'light';
+    document.documentElement.dataset.theme = currentTheme;
+    updateThemeAwareIcons();
+    aftertalkHost?.setSystemDarkMode(isDark);
+  }
+  applySystemTheme(currentTheme === 'dark');
+
+  darkMediaQuery?.addEventListener?.('change', (e) => {
+    applySystemTheme(Boolean(e.matches));
+  });
+
+  // Live taskbar clock (system local time)
+  function updateClock() {
+    if (!trayClockEl) return;
+    trayClockEl.textContent = new Date().toLocaleTimeString([], {
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  }
+  updateClock();
+  setInterval(updateClock, 1000);
+
+  // Taskbar open window buttons (AfterTalk + any running Classic Mac emulator windows)
+  function renderTaskbarWindows() {
+    if (!taskbarWindowsEl) return;
+    taskbarWindowsEl.innerHTML = '';
+
+    const addBtn = ({ id, title, iconUrl, darkIconUrl, pixelated, onClick }) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'taskbar-win-btn';
+      if (wm.activeId === id) btn.classList.add('is-active');
+      btn.dataset.taskbarId = id;
+      const img = document.createElement('img');
+      img.src = (currentTheme === 'dark' && darkIconUrl) ? darkIconUrl : iconUrl;
+      img.alt = '';
+      img.width = 16;
+      img.height = 16;
+      if (darkIconUrl) {
+        img.dataset.lightSrc = iconUrl;
+        img.dataset.darkSrc = darkIconUrl;
+      }
+      if (pixelated) img.classList.add('is-pixelated');
+      const label = document.createElement('span');
+      label.className = 'taskbar-win-label';
+      label.textContent = title;
+      btn.appendChild(img);
+      btn.appendChild(label);
+      btn.addEventListener('click', () => {
+        closeTrayMenu();
+        onClick();
+      });
+      taskbarWindowsEl.appendChild(btn);
+    };
+
+    addBtn({
+      id: 'aftertalk',
+      title: 'AfterTalk',
+      iconUrl: './assets/Icons/aftertalk_32.png',
+      darkIconUrl: './assets/Icons/aftertalk_32_dark.png',
+      pixelated: false,
+      onClick: () => {
+        if ((aftertalkHost?.getWindowRects()?.length || 0) === 0) {
+          aftertalkHost?.openChooser();
+        }
+        wm.focus('aftertalk');
+      },
+    });
+
+    for (const [machineId, rec] of machines.entries()) {
+      const winId = `machine-${machineId}`;
+      addBtn({
+        id: winId,
+        title: rec.spec.name,
+        iconUrl: rec.spec.icon,
+        pixelated: rec.spec.pixelatedIcon !== false,
+        onClick: () => wm.focus(winId),
+      });
+    }
+  }
+
+  // Upward Classic Platinum System Tray popup menu powered directly by SwiftImGui `SystemTray`
+  let isTrayMenuOpen = false;
+
+  function closeTrayMenu() {
+    if (!isTrayMenuOpen) return;
+    isTrayMenuOpen = false;
+    trayMenuEl?.classList.add('hidden');
+    trayBtn?.classList.remove('is-open');
+    trayBtn?.setAttribute('aria-expanded', 'false');
+  }
+
+  function renderTrayMenuList(container, items) {
+    let addedAny = false;
+    let lastWasSeparator = false;
+
+    for (const item of items) {
+      if (item.kind === 'separator' || item.isSeparator) {
+        if (!addedAny || lastWasSeparator) continue;
+        const sep = document.createElement('div');
+        sep.className = 'tray-menu-sep';
+        sep.setAttribute('role', 'separator');
+        container.appendChild(sep);
+        lastWasSeparator = true;
+        continue;
+      }
+
+      if (item.kind === 'sectionHeader') {
+        if (addedAny && !lastWasSeparator) {
+          const sep = document.createElement('div');
+          sep.className = 'tray-menu-sep';
+          sep.setAttribute('role', 'separator');
+          container.appendChild(sep);
+        }
+        const hdr = document.createElement('div');
+        hdr.className = 'tray-menu-header';
+        hdr.textContent = item.title || '';
+        container.appendChild(hdr);
+        addedAny = true;
+        lastWasSeparator = false;
+        continue;
+      }
+
+      if (item.kind === 'submenu') {
+        const host = document.createElement('div');
+        host.className = 'tray-submenu-host';
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'tray-menu-item';
+        row.setAttribute('role', 'menuitem');
+        if (!item.isEnabled) {
+          row.classList.add('is-disabled');
+          row.disabled = true;
+        }
+        row.innerHTML = `
+          <span class="tray-menu-check"></span>
+          <span class="tray-menu-label"></span>
+          <span class="tray-menu-arrow">▸</span>
+        `;
+        row.querySelector('.tray-menu-label').textContent = item.title || '';
+        row.addEventListener('click', (e) => {
+          e.stopPropagation();
+          host.classList.toggle('is-open');
+        });
+        host.appendChild(row);
+
+        const subPanel = document.createElement('div');
+        subPanel.className = 'tray-submenu-panel';
+        subPanel.setAttribute('role', 'menu');
+        renderTrayMenuList(subPanel, item.submenu || []);
+        host.appendChild(subPanel);
+        container.appendChild(host);
+        addedAny = true;
+        lastWasSeparator = false;
+        continue;
+      }
+
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'tray-menu-item';
+      row.setAttribute('role', 'menuitem');
+      if (item.id) row.dataset.trayItemId = String(item.id);
+      if (item.title) row.dataset.trayTitle = item.title;
+      if (!item.isEnabled) {
+        row.classList.add('is-disabled');
+        row.disabled = true;
+      }
+      const checkSpan = document.createElement('span');
+      checkSpan.className = 'tray-menu-check';
+      checkSpan.textContent = item.isChecked === true ? '✓' : '';
+
+      const labelSpan = document.createElement('span');
+      labelSpan.className = 'tray-menu-label';
+      labelSpan.textContent = item.title || '';
+
+      row.appendChild(checkSpan);
+      row.appendChild(labelSpan);
+
+      if (item.isEnabled && item.id > 0) {
+        row.addEventListener('click', (e) => {
+          e.stopPropagation();
+          closeTrayMenu();
+          aftertalkHost?.invokeTrayItem(item.id);
+          if (item.title !== 'Quit AfterTalk') {
+            wm.focus('aftertalk');
+          }
+        });
+      }
+      container.appendChild(row);
+      addedAny = true;
+      lastWasSeparator = false;
+    }
+  }
+
+  function openTrayMenu() {
+    if (!trayMenuEl || !aftertalkHost) return;
+    const snapshot = aftertalkHost.getTrayMenu();
+    if (snapshot?.tooltip && trayBtn) {
+      trayBtn.title = snapshot.tooltip;
+    }
+    trayMenuEl.innerHTML = '';
+    renderTrayMenuList(trayMenuEl, snapshot?.items || []);
+    trayMenuEl.classList.remove('hidden');
+    trayBtn?.classList.add('is-open');
+    trayBtn?.setAttribute('aria-expanded', 'true');
+    isTrayMenuOpen = true;
+  }
+
+  trayBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (isTrayMenuOpen) closeTrayMenu();
+    else openTrayMenu();
+  });
+
+  window.addEventListener('pointerdown', (e) => {
+    if (!isTrayMenuOpen) return;
+    if (e.target.closest('#tray-menu, #tray-aftertalk-btn')) return;
+    closeTrayMenu();
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && isTrayMenuOpen) {
+      closeTrayMenu();
+    }
+  });
+
+  // 1. Mount AfterTalk as a full-viewport transparent WebGL2 overlay so every AfterTalk
+  // Platinum window (Chooser, File Browsers, Settings, Get Info) floats independently right
+  // on the desktop alongside Classic Mac emulator windows and desktop icons!
+  const aftertalkCanvas = document.getElementById('aftertalk-canvas');
+  const printBannerEl = document.getElementById('print-banner');
+  wm.register('aftertalk', aftertalkCanvas);
+  wm.focus('aftertalk');
+
+  wm.onFocusChange = (activeId) => {
+    aftertalkHost?.setFocused(activeId === 'aftertalk');
+    renderTaskbarWindows();
+  };
+
+  const fallbackR2Base = manifest.defaultAssetBaseUrl
+    ? (manifest.defaultAssetBaseUrl.endsWith('/') ? manifest.defaultAssetBaseUrl : `${manifest.defaultAssetBaseUrl}/`)
+    : 'https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/demo/';
+
+  const printManager = new PrintPDFManager({
+    bannerEl: printBannerEl,
+    gsBaseUrl: `${assetBase}gs/`,
+    fallbackGsBaseUrl: `${fallbackR2Base}gs/`,
+    onJobStatus: (jobID, status, pdfByteCount, detail, filename) => {
+      aftertalkHost?.reportPrintJobStatus(jobID, status, pdfByteCount, detail, filename);
+    },
+    onOpenQueue: () => {
+      aftertalkHost?.openPrinters();
+      wm.focus('aftertalk');
+    },
+  });
+
+  aftertalkHost = await startAfterTalkHost({
+    canvas: aftertalkCanvas,
+    container: stageEl,
+    wasmUrl: './AfterTalkGUI.wasm',
+    assetRoot: './assets/',
+    lanMode: true,
+    transparent: true,
+    onEthTx: (frame) => ethSwitch.send('aftertalk', frame),
+    onPrintJobReceived: (meta, bytes) => {
+      void printManager.handlePrintJob(meta, bytes);
+    },
+    onPrintJobOpen: (jobID, opts) => {
+      printManager.openJob(jobID, opts);
+    },
+    onStatus: setBootStatus,
+    isFocused: () => wm.activeId === 'aftertalk',
+    onFocusRequest: () => {
+      closeTrayMenu();
+      wm.focus('aftertalk');
+    },
+  });
+  aftertalkHost.setSystemDarkMode(currentTheme === 'dark');
+  ethSwitch.attach('aftertalk', (frame) => aftertalkHost.receiveEthernet(frame));
+  renderTaskbarWindows();
+
+  // File drag & drop straight onto AfterTalk window
+  const dropHint = document.getElementById('drop-overlay');
+  let dragDepth = 0;
+  window.addEventListener('dragenter', (e) => {
+    e.preventDefault();
+    dragDepth++;
+    dropHint?.classList.add('visible');
+  });
+  window.addEventListener('dragover', (e) => e.preventDefault());
+  window.addEventListener('dragleave', (e) => {
+    e.preventDefault();
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) dropHint?.classList.remove('visible');
+  });
+  window.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    dropHint?.classList.remove('visible');
+    const files = e.dataTransfer?.files;
+    if (!files?.length) return;
+    wm.focus('aftertalk');
+    for (const file of files) {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      aftertalkHost.dropFile(file.name, buf);
+    }
+  });
+
+  // 2. Classic Mac Emulator Window Launcher
+  async function launchMachine(machineId) {
+    const spec = manifest.machines.find((m) => m.id === machineId);
+    if (!spec) throw new Error(`Unknown machine id: ${machineId}`);
+
+    if (machines.has(machineId)) {
+      wm.focus(`machine-${machineId}`);
+      return machines.get(machineId);
+    }
+
+    const winId = `machine-${machineId}`;
+    const winEl = document.createElement('div');
+    winEl.className = 'mac-window machine-window';
+    winEl.id = `window-${machineId}`;
+    winEl.dataset.machineId = machineId;
+
+    const macW = spec.screenWidth || 640;
+    const macH = spec.screenHeight || 480;
+    const offsetIdx = machines.size;
+    const rightGutter = 104;
+    const idealLeft = 692 + offsetIdx * 28;
+    const defaultLeft = Math.min(
+      Math.max(24, stageEl.clientWidth - (macW + 4) - rightGutter),
+      idealLeft,
+    );
+    const defaultTop = 18 + offsetIdx * 28;
+    winEl.style.left = `${defaultLeft}px`;
+    winEl.style.top = `${defaultTop}px`;
+    winEl.style.width = `${macW + 4}px`;
+
+    winEl.innerHTML = `
+      <div class="mac-titlebar">
+        <button class="mac-close-box" title="Power Off ${spec.name}" aria-label="Power Off"></button>
+        <div class="mac-title-stripes"></div>
+        <span class="mac-title-text">${spec.name}</span>
+        <div class="mac-title-stripes"></div>
+        <span class="mac-led" title="EtherTalk LAN Activity"></span>
+      </div>
+      <div class="mac-window-body machine-body" style="width:${macW}px;height:${macH}px;">
+        <canvas class="machine-canvas" width="${macW}" height="${macH}" tabindex="0"></canvas>
+        <div class="machine-boot-cover">
+          <div class="machine-boot-box">
+            <img src="${spec.icon}" alt="" width="32" height="32" />
+            <div class="machine-boot-title">Starting ${spec.name}…</div>
+            <div class="machine-boot-sub">Loading ROM &amp; disk image…</div>
+          </div>
+        </div>
+      </div>
+      <div class="mac-status-strip">
+        <span class="machine-hw-label">${spec.subtitle}</span>
+        <span class="machine-net-label">EtherTalk: initializing…</span>
+      </div>
+    `;
+
+    stageEl.appendChild(winEl);
+    const canvas = winEl.querySelector('.machine-canvas');
+    const bootCover = winEl.querySelector('.machine-boot-cover');
+    const bootSub = winEl.querySelector('.machine-boot-sub');
+    const netLabel = winEl.querySelector('.machine-net-label');
+    const ledEl = winEl.querySelector('.mac-led');
+
+    const record = {
+      spec,
+      winEl,
+      canvas,
+      host: null,
+      detachSwitch: null,
+      state: 'loading',
+      error: null,
+    };
+    machines.set(machineId, record);
+
+    const pulseLed = () => {
+      ledEl.classList.add('active');
+      clearTimeout(record._ledTimer);
+      record._ledTimer = setTimeout(() => ledEl.classList.remove('active'), 140);
+    };
+
+    const stopThisMachine = async () => {
+      if (!machines.has(machineId)) return;
+      machines.delete(machineId);
+      record.detachSwitch?.();
+      try { await record.host?.destroy(); } catch {}
+      wm.unregister(winId);
+      winEl.remove();
+      updateIconStates();
+      renderTaskbarWindows();
+    };
+
+    wm.register(winId, winEl, { onClose: stopThisMachine });
+    wm.focus(winId);
+    updateIconStates();
+    renderTaskbarWindows();
+
+    try {
+      const progressCb = (label, loaded, total) => {
+        if (!bootSub) return;
+        const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+        const mb = (loaded / 1048576).toFixed(1);
+        bootSub.textContent = `Loading ${label} (${mb} MB, ${pct}%)…`;
+      };
+
+      const romUrl = `${assetBase}${spec.assets.rom}`;
+      const diskUrl = `${assetBase}${spec.assets.disk}`;
+      const engineUrl = `${assetBase}${spec.assets.engineJs}`;
+
+      const [romBytes, diskBytes] = await Promise.all([
+        fetchBinaryWithProgress(romUrl, 'Quadra 650 ROM', progressCb),
+        fetchBinaryWithProgress(diskUrl, `${spec.name} HD`, progressCb),
+      ]);
+
+      // Optional extra disks (e.g. Infinite-HD.dsk if staged)
+      const extraDisks = [];
+      for (const extra of spec.assets.extraDisks || []) {
+        try {
+          const bytes = await fetchBinaryWithProgress(`${assetBase}${extra.path}`, extra.path);
+          extraDisks.push({ name: extra.name, bytes });
+        } catch (err) {
+          if (!extra.optional) throw err;
+        }
+      }
+
+      if (!machines.has(machineId)) return null; // closed while loading
+
+      if (bootSub) bootSub.textContent = 'Booting Classic Mac OS over EtherTalk Phase 2…';
+      record.state = 'booting';
+
+      const portId = machineId;
+      const host = await startBasiliskMachine({
+        engineUrl,
+        canvas,
+        romBytes,
+        diskBytes,
+        extraDisks,
+        ramsize: spec.ramBytes || 16 * 1024 * 1024,
+        modelid: typeof spec.modelid === 'number' ? spec.modelid : null,
+        cpu: typeof spec.cpu === 'number' ? spec.cpu : null,
+        screenW: macW,
+        screenH: macH,
+        appletalk: spec.appletalk !== false,
+        etherSeedValue: typeof spec.etherSeed === 'number' ? spec.etherSeed : undefined,
+        isFocused: () => wm.activeId === winId,
+        onVideoOpen: () => {
+          record.state = 'running';
+          bootCover?.classList.add('hidden');
+        },
+        onEtherInit: (mac) => {
+          if (netLabel) netLabel.textContent = `EtherTalk MAC ${mac}`;
+          aftertalkHost?.triggerNBPRefresh();
+        },
+        onNetSend: (frame) => {
+          pulseLed();
+          ethSwitch.send(portId, frame);
+        },
+        onError: (err) => {
+          record.state = 'error';
+          record.error = String(err?.message || err);
+          if (bootSub) bootSub.textContent = `Error: ${record.error}`;
+          bootCover?.classList.remove('hidden');
+        },
+        onExit: () => {
+          record.state = 'exited';
+        },
+      });
+
+      record.host = host;
+      record.detachSwitch = ethSwitch.attach(portId, (frame) => {
+        pulseLed();
+        host.receiveEthernet(frame);
+      });
+      return record;
+    } catch (err) {
+      record.state = 'error';
+      record.error = String(err?.message || err);
+      if (bootSub) bootSub.textContent = `Could not boot ${spec.name}: ${record.error}`;
+      console.error(`[AfterTalk Demo] Failed to boot ${machineId}:`, err);
+      return record;
+    }
+  }
+
+  // 3. Classic Mac Desktop Icons (right side of Platinum desktop)
+  const iconButtons = new Map();
+
+  function addDesktopIcon({ id, label, subtitle, iconUrl, darkIconUrl, pixelated, onSelect, onOpen }) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'desktop-icon';
+    btn.dataset.iconId = id;
+    btn.title = subtitle || label;
+
+    const art = document.createElement('span');
+    art.className = 'desktop-icon-art';
+    const img = document.createElement('img');
+    img.src = (currentTheme === 'dark' && darkIconUrl) ? darkIconUrl : iconUrl;
+    img.alt = '';
+    img.width = 48;
+    img.height = 48;
+    if (darkIconUrl) {
+      img.dataset.lightSrc = iconUrl;
+      img.dataset.darkSrc = darkIconUrl;
+    }
+    if (pixelated) img.classList.add('is-pixelated');
+    art.appendChild(img);
+
+    const lbl = document.createElement('span');
+    lbl.className = 'desktop-icon-label';
+    lbl.textContent = label;
+
+    btn.appendChild(art);
+    btn.appendChild(lbl);
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      closeTrayMenu();
+      for (const el of iconsEl.querySelectorAll('.desktop-icon')) {
+        el.classList.toggle('selected', el === btn);
+      }
+      onSelect?.();
+    });
+    btn.addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      closeTrayMenu();
+      onOpen();
+    });
+    btn.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        closeTrayMenu();
+        onOpen();
+      }
+    });
+    iconsEl.appendChild(btn);
+    iconButtons.set(id, btn);
+  }
+
+  function updateIconStates() {
+    for (const spec of manifest.machines) {
+      const btn = iconButtons.get(spec.id);
+      if (btn) btn.classList.toggle('running', machines.has(spec.id));
+    }
+  }
+
+  stageEl.addEventListener('click', (e) => {
+    if (e.target === stageEl) {
+      for (const el of iconsEl.querySelectorAll('.desktop-icon')) {
+        el.classList.remove('selected');
+      }
+    }
+  });
+
+  addDesktopIcon({
+    id: 'aftertalk',
+    label: 'AfterTalk',
+    subtitle: 'Double-click to open or focus AfterTalk Chooser',
+    iconUrl: './assets/Icons/app-icon.png',
+    darkIconUrl: './assets/Icons/app-icon-dark.png',
+    pixelated: false,
+    onOpen: () => {
+      aftertalkHost?.openChooser();
+      wm.focus('aftertalk');
+    },
+  });
+
+  for (const spec of manifest.machines) {
+    addDesktopIcon({
+      id: spec.id,
+      label: spec.name,
+      subtitle: `Double-click to boot ${spec.name} (${spec.subtitle}) on virtual AppleTalk LAN`,
+      iconUrl: spec.icon,
+      pixelated: spec.pixelatedIcon !== false,
+      onSelect: () => {
+        if (machines.has(spec.id)) {
+          wm.focus(`machine-${spec.id}`);
+        }
+      },
+      onOpen: () => void launchMachine(spec.id),
+    });
+  }
+
+  // Hide boot splash once AfterTalk is live
+  bootOverlay?.classList.add('hidden');
+
+  // Auto-boot any Classic Mac marked `autoStart: true` once AfterTalk's EtherTalk LAN node
+  // finishes AARP address acquisition (honor `?noautoboot=1` for debugging).
+  const noAutoBoot = /^(1|true|yes)$/i.test(
+    new URLSearchParams(location.search).get('noautoboot') || '',
+  );
+  const autoStartMachines = manifest.machines.filter((m) => m.autoStart === true);
+  if (!noAutoBoot && autoStartMachines.length > 0) {
+    (async () => {
+      const deadline = performance.now() + 8000;
+      while (performance.now() < deadline) {
+        const st = aftertalkHost?.getStatus();
+        if (st?.nodeAddress && st?.serverRunning) break;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      for (const spec of autoStartMachines) {
+        if (!machines.has(spec.id)) {
+          void launchMachine(spec.id);
+        }
+      }
+    })();
+  }
+
+  // 4. Public automation & developer API
+  window.afterTalkDemo = {
+    isReady: true,
+    crossOriginIsolated: Boolean(window.crossOriginIsolated),
+    manifest,
+    assetBase,
+    launchMachine,
+    async stopMachine(machineId) {
+      const rec = machines.get(machineId);
+      if (!rec) return;
+      machines.delete(machineId);
+      rec.detachSwitch?.();
+      await rec.host?.destroy();
+      wm.unregister(`machine-${machineId}`);
+      rec.winEl.remove();
+      updateIconStates();
+      renderTaskbarWindows();
+    },
+    focusWindow(id) {
+      wm.focus(id);
+    },
+    getTheme() {
+      return currentTheme;
+    },
+    openTrayMenu,
+    closeTrayMenu,
+    getTrayMenu() {
+      return aftertalkHost?.getTrayMenu() || { tooltip: 'AfterTalk', items: [] };
+    },
+    invokeTrayItem(id) {
+      return aftertalkHost?.invokeTrayItem(id) || false;
+    },
+    getAfterTalkStats() {
+      return aftertalkHost?.getStats() || null;
+    },
+    getAfterTalkStatus() {
+      return aftertalkHost?.getStatus() || null;
+    },
+    getAfterTalkWindowRects() {
+      return aftertalkHost?.getWindowRects() || [];
+    },
+    afterTalkHitTest(x, y) {
+      return aftertalkHost?.hitTest(x, y) || false;
+    },
+    openAfterTalkChooser() {
+      aftertalkHost?.openChooser();
+      wm.focus('aftertalk');
+    },
+    openAfterTalkPrinters() {
+      aftertalkHost?.openPrinters();
+      wm.focus('aftertalk');
+    },
+    getPrintJobs() {
+      return printManager.getJobsSummary();
+    },
+    getPrintJobPDFBase64(jobID) {
+      return printManager.getJobPDFBase64(jobID);
+    },
+    openPrintJob(jobID, opts) {
+      return printManager.openJob(jobID, opts);
+    },
+    hasGhostscriptWorkerStarted() {
+      return printManager.hasWorkerStarted();
+    },
+    triggerNBPRefresh() {
+      aftertalkHost?.triggerNBPRefresh();
+    },
+    getSwitchSnapshot() {
+      return {
+        ...ethSwitch.snapshot(),
+        recentFrames: recentFrames.slice(-60),
+      };
+    },
+    getMachine(machineId) {
+      const rec = machines.get(machineId);
+      if (!rec) return null;
+      return {
+        state: rec.state,
+        error: rec.error,
+        stats: rec.host?.getStats() || null,
+        sendMouseMove: (x, y) => rec.host?.sendMouseMove(x, y),
+        sendMouseButton: (down, x, y) => rec.host?.sendMouseButton(down, x, y),
+        sendKey: (code, down) => rec.host?.sendKey(code, down),
+      };
+    },
+  };
+}
+
+bootDesktop().catch((err) => {
+  console.error('[AfterTalk Virtual LAN Demo Error]', err);
+  const title = document.getElementById('boot-title');
+  const status = document.getElementById('boot-status');
+  if (title) title.textContent = 'AfterTalk Demo Failed to Start';
+  if (status) status.textContent = String(err?.message || err);
+});
