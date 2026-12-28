@@ -185,15 +185,17 @@ extension SettingsScreen {
             InputText("##fuse_mount_base_dir", text: mountBaseBinding)
             SameLine(spacing: 8)
             Button("Choose...", size: ImVec2(chooseW, 0)) { [self] in
-                let urls = PlatformBridge.chooseOpenURLs(
+                let fskit = self.fskit
+                PlatformBridge.chooseOpenURLsAsync(
                     title: "Choose Default Mount Folder",
                     prompt: "Select Folder",
                     canChooseFiles: false,
                     canChooseDirectories: true,
                     allowsMultipleSelection: false
-                )
-                if let url = urls.first {
-                    fskit.setLinuxMountBaseDirectory(url.path)
+                ) { urls in
+                    if let url = urls.first {
+                        fskit.setLinuxMountBaseDirectory(url.path)
+                    }
                 }
             }
             Spacing()

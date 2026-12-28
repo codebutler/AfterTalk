@@ -55,6 +55,167 @@ export const DEFAULT_GATEWAY_MAC = '52:54:00:af:02:01';
 export const DEFAULT_SUBNET_MASK = '255.255.255.0';
 
 /**
+ * Returns `true` if `ipBytes` (4-byte IPv4) falls in an RFC 1918 private,
+ * loopback, link-local, CGNAT, or unspecified range outside the virtual LAN
+ * (`10.0.2.0/24`).
+ *
+ * Matches `BrowserNetworkAddressClassifier` (`Sources/Utilities/`):
+ * - Allows `10.0.2.0/24` (in-browser virtual LAN) and multicast/public IPv4
+ * - Rejects `10.0.0.0/8` (except `10.0.2.0/24`), `172.16.0.0/12`, `192.168.0.0/16`,
+ *   `127.0.0.0/8`, `169.254.0.0/16`, `100.64.0.0/10`, and `0.0.0.0/8`
+ *
+ * @param {Uint8Array} ipBytes
+ * @returns {boolean}
+ */
+export function isPrivateOrLocalIpv4(ipBytes) {
+  if (!ipBytes || ipBytes.length < 4) return false;
+  const a = ipBytes[0];
+  const b = ipBytes[1];
+  const c = ipBytes[2];
+  // In-browser virtual LAN `10.0.2.0/24` is always allowed
+  if (a === 10 && b === 0 && c === 2) return false;
+  // RFC 1918 `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`
+  if (a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  // Loopback `127.0.0.0/8`, link-local `169.254.0.0/16`, CGNAT `100.64.0.0/10`, unspecified `0.0.0.0/8`
+  if (a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 0) return true;
+  return false;
+}
+
+/**
+ * Parses a standard RFC 4291 IPv6 literal (with optional `::` compression and
+ * IPv4-mapped `::ffff:a.b.c.d` suffix) into 16 bytes, or returns `null`.
+ * @param {string} raw
+ * @returns {Uint8Array|null}
+ */
+function parseIpv6Bytes(raw) {
+  if (!raw || !raw.includes(':')) return null;
+  const parts = raw.split('::');
+  if (parts.length > 2) return null;
+
+  const parseSegment = (seg, allowIpv4Tail) => {
+    if (!seg) return [];
+    const tokens = seg.split(':');
+    const words = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (!tok) return null;
+      if (allowIpv4Tail && i === tokens.length - 1 && tok.includes('.')) {
+        const v4 = parseIpv4(tok);
+        if (!v4) return null;
+        words.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+      } else {
+        if (tok.length > 4 || !/^[0-9a-fA-F]+$/.test(tok)) return null;
+        words.push(parseInt(tok, 16));
+      }
+    }
+    return words;
+  };
+
+  let words;
+  if (parts.length === 1) {
+    words = parseSegment(parts[0], true);
+    if (!words || words.length !== 8) return null;
+  } else {
+    const head = parseSegment(parts[0], false);
+    const tail = parseSegment(parts[1], true);
+    if (!head || !tail || head.length + tail.length > 7) return null;
+    const zeros = new Array(8 - head.length - tail.length).fill(0);
+    words = [...head, ...zeros, ...tail];
+  }
+
+  const out = new Uint8Array(16);
+  for (let i = 0; i < 8; i++) {
+    out[i * 2] = (words[i] >> 8) & 0xff;
+    out[i * 2 + 1] = words[i] & 0xff;
+  }
+  return out;
+}
+
+/**
+ * Normalizes a host/IP/URL target and returns a clear user-facing error message
+ * if it refers to a private, loopback, link-local, CGNAT, ULA, unspecified, or
+ * `.local` mDNS address outside the virtual LAN (`10.0.2.0/24` / `*.internal`),
+ * or `null` if allowed.
+ *
+ * @param {string} rawHost
+ * @returns {string|null}
+ */
+export function getPrivateTargetRejectionMessage(rawHost) {
+  const trimmed = String(rawHost ?? '').trim();
+  if (!trimmed) return null;
+
+  let s = trimmed;
+  const schemeIdx = s.indexOf('://');
+  if (schemeIdx !== -1) s = s.slice(schemeIdx + 3);
+  const pathIdx = s.search(/[/?#]/);
+  if (pathIdx !== -1) s = s.slice(0, pathIdx);
+  const atIdx = s.lastIndexOf('@');
+  if (atIdx !== -1) s = s.slice(atIdx + 1);
+
+  if (s.startsWith('[')) {
+    const closeIdx = s.indexOf(']');
+    s = closeIdx !== -1 ? s.slice(1, closeIdx) : s.slice(1);
+  } else {
+    const firstColon = s.indexOf(':');
+    if (firstColon !== -1 && s.indexOf(':', firstColon + 1) === -1) {
+      const portPart = s.slice(firstColon + 1);
+      if (/^\d+$/.test(portPart)) {
+        s = s.slice(0, firstColon);
+      }
+    }
+  }
+  const pctIdx = s.indexOf('%');
+  if (pctIdx !== -1) s = s.slice(0, pctIdx);
+  while (s.endsWith('.')) s = s.slice(0, -1);
+  const host = s.toLowerCase();
+  if (!host) return null;
+
+  // Virtual LAN `.internal` zone is always allowed
+  if (host.endsWith('.internal') && host.length > '.internal'.length) return null;
+
+  const reject = () =>
+    `Cannot connect to "${trimmed}" from the web demo. ` +
+    'Web browsers cannot access private or local network addresses outside the in-browser virtual LAN (10.0.2.0/24). ' +
+    'To connect to Macs on your home or office network, download the native AfterTalk app for macOS or Linux.';
+
+  // Loopback & mDNS `.local` hostnames
+  if (host === 'localhost' || host.endsWith('.localhost')) return reject();
+  if (host.endsWith('.local') && host.length > '.local'.length) return reject();
+
+  // IPv4 literal
+  const v4 = parseIpv4(host);
+  if (v4) {
+    return isPrivateOrLocalIpv4(v4) ? reject() : null;
+  }
+
+  // IPv6 literal (`::1`, `::`, `fe80::/10`, `fc00::/7`, `::ffff:a.b.c.d`)
+  const v6 = parseIpv6Bytes(host);
+  if (v6) {
+    let prefixZero = true;
+    for (let i = 0; i < 15; i++) {
+      if (v6[i] !== 0) { prefixZero = false; break; }
+    }
+    if (prefixZero && (v6[15] === 0 || v6[15] === 1)) return reject();
+    let isMapped = true;
+    for (let i = 0; i < 10; i++) {
+      if (v6[i] !== 0) { isMapped = false; break; }
+    }
+    if (isMapped && v6[10] === 0xff && v6[11] === 0xff) {
+      return isPrivateOrLocalIpv4(v6.subarray(12, 16)) ? reject() : null;
+    }
+    if (v6[0] === 0xfe && (v6[1] & 0xc0) === 0x80) return reject();
+    if ((v6[0] & 0xfe) === 0xfc) return reject();
+  }
+
+  return null;
+}
+
+/**
  * Pure-JS userspace IPv4/TCP/UDP/DHCP/DNS router plugged into `L2EthernetSwitch`.
  */
 export class VirtualTCPIPRouter {
@@ -147,6 +308,7 @@ export class VirtualTCPIPRouter {
       macipTx: 0,
       wispTcpStreams: 0,
       wispUdpStreams: 0,
+      wispPrivateBlocked: 0,
     };
   }
 
@@ -330,8 +492,12 @@ export class VirtualTCPIPRouter {
   }
 
   _isForwardableOffLan(ipBytes) {
-    if (ipBytes[0] === 0 || ipBytes[0] === 127 || ipBytes[0] >= 224) return false;
-    return !this._isOnLan(ipBytes);
+    if (!ipBytes || ipBytes.length < 4) return false;
+    if (this._isOnLan(ipBytes)) return false;
+    // Refuse to forward multicast/broadcast/reserved (`>= 224`) or private/loopback/
+    // link-local/CGNAT/unspecified IPv4 ranges off-LAN to a public Wisp relay.
+    if (ipBytes[0] >= 224 || isPrivateOrLocalIpv4(ipBytes)) return false;
+    return true;
   }
 
   // -------------------------------------------------------------------------
@@ -384,6 +550,15 @@ export class VirtualTCPIPRouter {
 
     const rawHost = dstHost.trim();
     if (!rawHost) return -1;
+
+    // Never forward private/local/loopback/link-local/ULA/.local targets off-LAN
+    // (whether or not a public Wisp uplink is active).
+    const blockedReason = getPrivateTargetRejectionMessage(rawHost);
+    if (blockedReason) {
+      this.stats.wispPrivateBlocked++;
+      callbacks.onError?.(new Error(blockedReason));
+      return -1;
+    }
 
     let ipStr = rawHost;
     let parsedIp = parseIpv4(ipStr);
@@ -586,6 +761,14 @@ export class VirtualTCPIPRouter {
     if (port <= 0 || port > 65535) return false;
 
     let ipStr = dstHost.trim();
+    if (!ipStr) return false;
+
+    // Refuse private/local/loopback/link-local/ULA/.local targets outside `10.0.2.0/24`.
+    if (getPrivateTargetRejectionMessage(ipStr)) {
+      this.stats.wispPrivateBlocked++;
+      return false;
+    }
+
     let dstIp = parseIpv4(ipStr);
     if (!dstIp) {
       const resolved = this.dns.resolve(ipStr);
@@ -814,19 +997,42 @@ export class VirtualTCPIPRouter {
     const isMcast = isMulticastIp(ip.dest);
 
     // 2. Off-LAN unicast TCP/UDP from Ethernet or MacIP guests -> Wisp uplink when enabled
-    if (!isForGateway && !isBcast && !isMcast && this._isForwardableOffLan(ip.dest)) {
-      if (this.wisp) {
-        if (parsed.tcp) {
-          this._handleWispGuestTcp(parsed, srcMac);
-        } else if (parsed.udp) {
-          this.wisp.udpConntrack.handle({
-            srcIp: ip.src.slice(),
-            srcPort: parsed.udp.sport,
-            dstIp: ip.dest.slice(),
-            dstPort: parsed.udp.dport,
-            srcMac: srcMac ? srcMac.slice() : null,
-            data: parsed.udp.data.slice(),
+    if (!isForGateway && !isBcast && !isMcast && !this._isOnLan(ip.dest)) {
+      if (this._isForwardableOffLan(ip.dest)) {
+        if (this.wisp) {
+          if (parsed.tcp) {
+            this._handleWispGuestTcp(parsed, srcMac);
+          } else if (parsed.udp) {
+            this.wisp.udpConntrack.handle({
+              srcIp: ip.src.slice(),
+              srcPort: parsed.udp.sport,
+              dstIp: ip.dest.slice(),
+              dstPort: parsed.udp.dport,
+              srcMac: srcMac ? srcMac.slice() : null,
+              data: parsed.udp.data.slice(),
+            });
+          }
+        }
+      } else {
+        // Private / loopback / link-local / CGNAT IP outside 10.0.2.0/24: never forward
+        // to a public Wisp relay; reply with TCP RST so Classic Mac guests fail fast.
+        if (this.wisp) {
+          this.stats.wispPrivateBlocked++;
+        }
+        if (parsed.tcp && !parsed.tcp.rst) {
+          const rstPkt = encodeIpv4Packet({
+            ipv4: { proto: IPV4_PROTO_TCP, src: ip.dest, dest: ip.src },
+            tcp: {
+              sport: parsed.tcp.dport,
+              dport: parsed.tcp.sport,
+              seq: parsed.tcp.ack ? parsed.tcp.ackn : 0,
+              ackn: (parsed.tcp.seq + (parsed.tcp.syn || parsed.tcp.fin ? 1 : 0) + (parsed.tcpData?.byteLength || 0)) >>> 0,
+              winsize: 0,
+              rst: true,
+              ack: !parsed.tcp.ack,
+            },
           });
+          this._transmitIpv4(rstPkt, ip.src, srcMac);
         }
       }
       return;

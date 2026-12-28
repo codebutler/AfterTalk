@@ -23,7 +23,16 @@ Or install manually from the signed disk image:
 
 ## Linux
 
-Choose your distribution or portable format:
+Works on **Debian**, **Ubuntu**, **Raspberry Pi OS**, and **Arch Linux** (`x86_64` & `arm64`) — automatically detects your distro and configures the signed APT or Pacman repository:
+
+```bash
+curl -fsSL https://codebutler.github.io/AfterTalk/install.sh | sh
+```
+
+For headless servers or Raspberry Pi OS Lite, pass `--cli` to install `aftertalk-cli` with zero GUI dependencies (`... | sh -s -- --cli`), or `--dry-run` to preview first.
+
+<details>
+<summary>Manual install (APT, Pacman, AppImage, Tarball)</summary>
 
 <Tabs>
 <TabItem label="Debian / Ubuntu / Pi">
@@ -51,17 +60,6 @@ For a headless Raspberry Pi or server, install `aftertalk-cli` instead (`sudo ap
 </TabItem>
 <TabItem label="Arch Linux">
 
-Build and install from [`packaging/arch/`](https://github.com/codebutler/AfterTalk/tree/main/packaging/arch) (or use `PKGBUILD-bin` for the prebuilt binary without installing Swift):
-
-```bash
-git clone https://github.com/codebutler/AfterTalk.git
-cd AfterTalk/packaging/arch
-makepkg -si
-```
-
-<details>
-<summary>Or install from the self-hosted Pacman repository</summary>
-
 Import the signing key, add `[aftertalk]` to `/etc/pacman.conf`, and install with `pacman` (`x86_64` and `aarch64`):
 
 ```bash
@@ -82,7 +80,13 @@ EOF
 sudo pacman -Syu aftertalk
 ```
 
-</details>
+Or build and install from [`packaging/arch/`](https://github.com/codebutler/AfterTalk/tree/main/packaging/arch) (use `PKGBUILD-bin` for the prebuilt binary without installing Swift):
+
+```bash
+git clone https://github.com/codebutler/AfterTalk.git
+cd AfterTalk/packaging/arch
+makepkg -si
+```
 
 </TabItem>
 <TabItem label="AppImage & Tarball">
@@ -98,6 +102,8 @@ Standalone `.tar.gz` archives (desktop and CLI-only) are also included on [GitHu
 
 </TabItem>
 </Tabs>
+
+</details>
 
 ## Updates
 

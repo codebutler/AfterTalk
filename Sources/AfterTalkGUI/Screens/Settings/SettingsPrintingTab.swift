@@ -186,7 +186,9 @@ extension SettingsScreen {
             if printing.isRunning && !printing.boundLPRAddress.isEmpty {
                 Caption("LPR active at \(printing.boundLPRAddress) (Mac OS 8.1–9 Desktop Printer Utility)")
             } else if printing.enableLPR {
-                if let port = printing.parsedLPRPort, port < 1024 {
+                if PlatformCapabilities.isBrowserHosted, let port = printing.parsedLPRPort {
+                    Caption("LPR listens on virtual TCP 10.0.2.1:\(port) (Mac OS 8.1–9 Desktop Printer Utility).", wrapped: true)
+                } else if let port = printing.parsedLPRPort, port < 1024 {
                     Caption("LPR port \(port) requires elevated privileges; use e.g. 1515 without root.", wrapped: true)
                 } else {
                     Caption("Accepts RFC 1179 LPR jobs from Mac OS 8.1–9 Desktop Printer Utility.", wrapped: true)
@@ -262,16 +264,18 @@ extension SettingsScreen {
                     InputText("##pap_out_dir", text: dirBinding)
                     SameLine(spacing: 8)
                     Button("Choose...", size: ImVec2(chooseW, 0)) { [self] in
-                        let urls = PlatformBridge.chooseOpenURLs(
+                        let printing = self.printing
+                        PlatformBridge.chooseOpenURLsAsync(
                             title: "Choose Print Output Folder",
                             prompt: "Select Folder",
                             canChooseFiles: false,
                             canChooseDirectories: true,
                             allowsMultipleSelection: false
-                        )
-                        if let url = urls.first {
-                            printing.outputDirectory = url.path
-                            printing.persistConfig()
+                        ) { urls in
+                            if let url = urls.first {
+                                printing.outputDirectory = url.path
+                                printing.persistConfig()
+                            }
                         }
                     }
                 }

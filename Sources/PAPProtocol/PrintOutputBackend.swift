@@ -598,9 +598,6 @@ public enum PrintOutputBackend {
         if printerType == .laserWriter {
             return try preparePostScript(from: fileURL)
         }
-        #if os(WASI)
-        throw PrintBackendError.unsupportedOnPlatform
-        #else
         let rawData: Data
         do {
             rawData = try Data(contentsOf: fileURL)
@@ -614,6 +611,7 @@ public enum PrintOutputBackend {
             return rawData
         }
 
+        #if !os(WASI)
         let imageExts: Set<String> = ["png", "jpg", "jpeg", "bmp", "ppm", "tif", "tiff", "gif"]
         if imageExts.contains(ext) || rawData.starts(with: Data(RasterPageEncoder.pngSignature)) {
             if let page = loadRasterImage(from: rawData, maxWidth: printerType == .imageWriterLQ ? 1440 : 576) {
@@ -634,6 +632,7 @@ public enum PrintOutputBackend {
                 }
             }
         }
+        #endif
 
         let text = String(data: rawData, encoding: .utf8)
             ?? String(decoding: rawData, as: UTF8.self)
@@ -647,7 +646,6 @@ public enum PrintOutputBackend {
         case .laserWriter:
             return wrapPlainTextAsPostScript(text, title: fileURL.lastPathComponent)
         }
-        #endif
     }
 
     /// Prepare a local file for transmission to a PostScript LaserWriter over PAP or LPR:
@@ -655,9 +653,6 @@ public enum PrintOutputBackend {
     /// - `.pdf` (or `%PDF-` magic) -> converted to PostScript Level 2 via `gs` or `pdftops`
     /// - Plain text -> wrapped in a DSC 2.0 PostScript document (*Inside AppleTalk*, Ch. 14)
     public static func preparePostScript(from fileURL: URL) throws -> Data {
-        #if os(WASI)
-        throw PrintBackendError.unsupportedOnPlatform
-        #else
         let rawData: Data
         do {
             rawData = try Data(contentsOf: fileURL)
@@ -676,9 +671,11 @@ public enum PrintOutputBackend {
         // Detect PDF header signature (`%PDF-`, ISO 32000-1 §7.5.2).
         let isPDFMagic = rawData.starts(with: Data("%PDF-".utf8))
         if ext == "pdf" || isPDFMagic {
+            #if !os(WASI)
             if let ps = convertPDFToPostScript(inputPDF: fileURL) {
                 return ps
             }
+            #endif
             throw PrintBackendError.pdfConversionUnavailable
         }
 
@@ -686,7 +683,6 @@ public enum PrintOutputBackend {
         let text = String(data: rawData, encoding: .utf8)
             ?? String(decoding: rawData, as: UTF8.self)
         return wrapPlainTextAsPostScript(text, title: fileURL.lastPathComponent)
-        #endif
     }
 
     /// Wrap plain text into a clean, multi-page DSC 2.0 PostScript document

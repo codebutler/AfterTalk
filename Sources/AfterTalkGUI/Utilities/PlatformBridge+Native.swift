@@ -33,11 +33,13 @@ extension PlatformBridge {
     nonisolated static var supportsMCP: Bool { true }
     nonisolated static var skipsSetupWizardByDefault: Bool { false }
     nonisolated static var supportsDesktopServices: Bool { true }
+    nonisolated static var supportsSNTP: Bool { true }
     #if os(macOS)
     nonisolated static var supportsPrivilegedHelper: Bool { true }
     #else
     nonisolated static var supportsPrivilegedHelper: Bool { false }
     #endif
+    nonisolated static let supportsSoftwareUpdates: Bool = true
 
     // MARK: - Window Placement & Resources
 
@@ -128,6 +130,16 @@ extension PlatformBridge {
             return built.io
         }
         return LocalAppleTalkService()
+    }
+
+    nonisolated static func validateTCPUDPAddress(_ host: String) -> String? {
+        _ = host
+        return nil
+    }
+
+    nonisolated static func validateServerSelection(_ selection: ServerSelection) -> String? {
+        _ = selection
+        return nil
     }
 
     static func makeAFPTransport(
@@ -394,6 +406,24 @@ extension PlatformBridge {
         #endif
     }
 
+    static func chooseOpenURLsAsync(
+        title: String,
+        prompt: String? = nil,
+        canChooseFiles: Bool = true,
+        canChooseDirectories: Bool = false,
+        allowsMultipleSelection: Bool = false,
+        completion: @escaping @MainActor ([URL]) -> Void
+    ) {
+        let urls = chooseOpenURLs(
+            title: title,
+            prompt: prompt,
+            canChooseFiles: canChooseFiles,
+            canChooseDirectories: canChooseDirectories,
+            allowsMultipleSelection: allowsMultipleSelection
+        )
+        completion(urls)
+    }
+
     static func chooseSaveURL(title: String, defaultName: String) -> URL? {
         #if os(macOS)
         let panel = NSSavePanel()
@@ -409,6 +439,37 @@ extension PlatformBridge {
             defaultName: defaultName
         ).first
         #endif
+    }
+
+    static func chooseSaveURLAsync(
+        title: String,
+        defaultName: String,
+        completion: @escaping @MainActor (URL?) -> Void
+    ) {
+        completion(chooseSaveURL(title: title, defaultName: defaultName))
+    }
+
+    static func chooseExportDirectoryAsync(
+        title: String,
+        prompt: String? = nil,
+        completion: @escaping @MainActor (URL?) -> Void
+    ) {
+        let urls = chooseOpenURLs(
+            title: title,
+            prompt: prompt,
+            canChooseFiles: false,
+            canChooseDirectories: true,
+            allowsMultipleSelection: false
+        )
+        completion(urls.first)
+    }
+
+    nonisolated static func finalizeExportFile(at url: URL) {
+        _ = url
+    }
+
+    nonisolated static func finalizeExportDirectory(at url: URL) {
+        _ = url
     }
 
     // MARK: - Image Codecs & Extended Attributes
@@ -477,6 +538,10 @@ extension PlatformBridge {
         #else
         return decodePNG(data)
         #endif
+    }
+
+    nonisolated static func decodeImageAsync(_ data: Data) async -> (rgba: [UInt8], width: Int, height: Int)? {
+        decodeImage(data)
     }
 
     @discardableResult

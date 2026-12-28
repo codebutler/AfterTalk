@@ -39,7 +39,7 @@ struct AfterTalkScene: Scene {
 
         #if !AFTERTALK_MAC_APP_STORE
         // Render Classic Mac OS 9 Platinum Software Update dialog if open
-        if state.showUpdateDialog {
+        if PlatformBridge.supportsSoftwareUpdates && state.showUpdateDialog {
             UpdateDialog(appState: state).render()
         }
         #endif

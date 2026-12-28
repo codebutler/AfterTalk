@@ -107,6 +107,18 @@ public struct P2PSnapshot: Equatable, Sendable {
     public var onlineTrustedCount: Int {
         trustedPeers.filter { connectionStates[$0.peerID]?.isConnected == true }.count
     }
+    /// Total currently connected peers, counting both trusted peers and active public/browser guest peers.
+    public var onlinePeerCount: Int {
+        var connectedIDs = Set(trustedPeers.compactMap { peer in
+            connectionStates[peer.peerID]?.isConnected == true ? peer.peerID : nil
+        })
+        for guestID in activeGuestPeerIDs {
+            if connectionStates[guestID]?.isConnected ?? true {
+                connectedIDs.insert(guestID)
+            }
+        }
+        return connectedIDs.count
+    }
 
     public init(
         isRunning: Bool = false,

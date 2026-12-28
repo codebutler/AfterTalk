@@ -145,6 +145,7 @@ export async function startAfterTalkHost({
   wasmUrl = './AfterTalkGUI.wasm',
   assetRoot = './assets/',
   lanMode = true,
+  autoStartP2P = true,
   transparent = true,
   fsAccessBridge = null,
   vnetRouter = null,
@@ -239,6 +240,113 @@ export async function startAfterTalkHost({
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
+    },
+    wasi_gui_pick_files(reqId, multiple) {
+      const id = reqId >>> 0;
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.multiple = multiple !== 0;
+      input.style.position = 'fixed';
+      input.style.left = '-9999px';
+      input.style.top = '-9999px';
+      input.style.opacity = '0';
+      input.style.pointerEvents = 'none';
+      document.body.appendChild(input);
+
+      let settled = false;
+      const cleanup = () => {
+        input.remove();
+      };
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        exports?.wasi_gui_file_picker_complete?.(id);
+      };
+
+      input.addEventListener('change', async () => {
+        if (settled) return;
+        settled = true;
+        const files = Array.from(input.files || []);
+        cleanup();
+        try {
+          for (const file of files) {
+            const nameBytes = encoder.encode(file.name || 'file.bin');
+            const dataBytes = new Uint8Array(await file.arrayBuffer());
+            withWasmBytes(nameBytes, (nPtr, nLen) => {
+              withWasmBytes(dataBytes, (dPtr, dLen) => {
+                exports?.wasi_gui_file_picker_add_file?.(id, nPtr, nLen, dPtr, dLen);
+              });
+            });
+          }
+        } catch (err) {
+          console.warn('[AfterTalk] Failed to read picked file:', err);
+        } finally {
+          exports?.wasi_gui_file_picker_complete?.(id);
+        }
+      }, { once: true });
+
+      input.addEventListener('cancel', () => {
+        finish();
+      }, { once: true });
+
+      try {
+        input.click();
+      } catch (err) {
+        console.warn('[AfterTalk] Browser file picker error:', err);
+        queueMicrotask(finish);
+      }
+    },
+    wasi_gui_decode_image(reqId, dataPtr, dataLen) {
+      const id = reqId >>> 0;
+      const bytes = (dataPtr && dataLen > 0)
+        ? new Uint8Array(memory.buffer, dataPtr, dataLen).slice()
+        : new Uint8Array(0);
+      const fail = () => {
+        exports?.wasi_gui_complete_image_decode?.(id, 0, 0, 0, 0);
+      };
+      if (bytes.byteLength === 0 || typeof createImageBitmap !== 'function') {
+        queueMicrotask(fail);
+        return;
+      }
+      (async () => {
+        let bmp = null;
+        try {
+          const blob = new Blob([bytes]);
+          bmp = await createImageBitmap(blob);
+          const maxDim = 4096;
+          let w = bmp.width | 0;
+          let h = bmp.height | 0;
+          if (w <= 0 || h <= 0) {
+            fail();
+            return;
+          }
+          if (w > maxDim || h > maxDim) {
+            const scale = Math.min(maxDim / w, maxDim / h);
+            w = Math.max(1, Math.round(w * scale));
+            h = Math.max(1, Math.round(h * scale));
+          }
+          const oc = typeof OffscreenCanvas !== 'undefined'
+            ? new OffscreenCanvas(w, h)
+            : Object.assign(document.createElement('canvas'), { width: w, height: h });
+          const ctx = oc.getContext('2d');
+          if (!ctx) {
+            fail();
+            return;
+          }
+          ctx.clearRect(0, 0, w, h);
+          ctx.drawImage(bmp, 0, 0, w, h);
+          const imgData = ctx.getImageData(0, 0, w, h);
+          const rgba = new Uint8Array(imgData.data.buffer, imgData.data.byteOffset, imgData.data.byteLength);
+          withWasmBytes(rgba, (rPtr, rLen) => {
+            exports?.wasi_gui_complete_image_decode?.(id, w, h, rPtr, rLen);
+          });
+        } catch {
+          fail();
+        } finally {
+          bmp?.close?.();
+        }
+      })();
     },
     wasi_gui_open_url(ptr, len) {
       const url = readUTF8(ptr, len);
@@ -665,6 +773,9 @@ export async function startAfterTalkHost({
   if (typeof exports.wasi_gui_set_lan_mode === 'function') {
     exports.wasi_gui_set_lan_mode(lanMode ? 1 : 0);
   }
+  if (typeof exports.wasi_gui_set_p2p_autostart === 'function') {
+    exports.wasi_gui_set_p2p_autostart(autoStartP2P ? 1 : 0);
+  }
 
   // Push browser P2P peer updates into WASI `P2PManager` whenever peers join/leave.
   function pushP2PSnapshot(snap) {
@@ -681,6 +792,9 @@ export async function startAfterTalkHost({
     p2pBridge.onEvent = (ev) => {
       prevHandler?.(ev);
       pushP2PSnapshot(ev?.snapshot ?? p2pBridge.snapshot());
+      if (ev?.type === 'peer_connected') {
+        queueMicrotask(() => exports.aftertalk_trigger_nbp_refresh?.());
+      }
     };
   }
 

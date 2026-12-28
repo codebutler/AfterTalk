@@ -12,6 +12,7 @@ import Logging
 import CImGui
 import SwiftImGui
 import AFPProtocol
+import AppleTalkP2P
 import ClassicMacArchives
 import Utilities
 @_spi(ExperimentalCustomExecutors) import _Concurrency
@@ -34,6 +35,22 @@ func wasi_gui_stop_audio()
 func wasi_gui_download_file(
     _ namePtr: UnsafeRawPointer?,
     _ nameLen: Int32,
+    _ dataPtr: UnsafeRawPointer?,
+    _ dataLen: Int32
+)
+
+/// Opens a browser `<input type="file">` picker (with `multiple` when `multiple != 0`).
+/// JS delivers selected file payloads asynchronously via `wasi_gui_file_picker_add_file`
+/// and finalizes (or cancels) the request via `wasi_gui_file_picker_complete`.
+@_extern(wasm, module: "aftertalk_gui", name: "wasi_gui_pick_files")
+func wasi_gui_pick_files(_ reqId: UInt32, _ multiple: Int32)
+
+/// Requests asynchronous browser-native image decoding (JPEG, GIF, WebP, BMP, etc.)
+/// via `createImageBitmap(new Blob([bytes]))` + 2D canvas `getImageData()`.
+/// JS completes the request asynchronously via `wasi_gui_complete_image_decode`.
+@_extern(wasm, module: "aftertalk_gui", name: "wasi_gui_decode_image")
+func wasi_gui_decode_image(
+    _ reqId: UInt32,
     _ dataPtr: UnsafeRawPointer?,
     _ dataLen: Int32
 )
@@ -208,6 +225,111 @@ enum WASIAssetRegistry {
     }
 }
 
+// MARK: - Async Browser `<input type="file">` Picker Bridge
+
+/// Coordinates asynchronous browser `<input type="file">` selections from `PlatformBridge.chooseOpenURLsAsync`,
+/// staging picked `File` bytes into WASI's in-memory filesystem under `/tmp/picked/<uuid>/<filename>`
+/// so every shared screen, service, and codec reads standard `URL`s without `#if os(WASI)` guards.
+@MainActor
+final class WASIBrowserFilePicker {
+    static let shared = WASIBrowserFilePicker()
+
+    private struct PendingRequest {
+        let directoryURL: URL
+        var urls: [URL]
+        let completion: @MainActor ([URL]) -> Void
+    }
+
+    private var nextReqID: UInt32 = 1
+    private var pending: [UInt32: PendingRequest] = [:]
+
+    private init() {}
+
+    func pickFiles(
+        allowsMultipleSelection: Bool,
+        completion: @escaping @MainActor ([URL]) -> Void
+    ) {
+        let reqID = nextReqID
+        nextReqID &+= 1
+        if nextReqID == 0 { nextReqID = 1 }
+        let dir = URL(fileURLWithPath: "/tmp/picked/\(UUID().uuidString)", isDirectory: true)
+        pending[reqID] = PendingRequest(directoryURL: dir, urls: [], completion: completion)
+        wasi_gui_pick_files(reqID, allowsMultipleSelection ? 1 : 0)
+    }
+
+    func addFile(reqID: UInt32, name: String, data: Data) {
+        guard var req = pending[reqID] else { return }
+        let sanitized = Self.sanitizePickedFilename(name)
+        do {
+            try FileManager.default.createDirectory(at: req.directoryURL, withIntermediateDirectories: true)
+            var dest = req.directoryURL.appendingPathComponent(sanitized, isDirectory: false)
+            if FileManager.default.fileExists(atPath: dest.path) {
+                let ext = dest.pathExtension
+                let stem = dest.deletingPathExtension().lastPathComponent
+                var suffix = 2
+                while FileManager.default.fileExists(atPath: dest.path) {
+                    let candidate = ext.isEmpty ? "\(stem)-\(suffix)" : "\(stem)-\(suffix).\(ext)"
+                    dest = req.directoryURL.appendingPathComponent(candidate, isDirectory: false)
+                    suffix += 1
+                }
+            }
+            try data.write(to: dest)
+            req.urls.append(dest)
+            pending[reqID] = req
+        } catch {
+            WASIAssetRegistry.log(3, "Failed to stage picked file '\(sanitized)': \(error)")
+        }
+    }
+
+    func complete(reqID: UInt32) {
+        guard let req = pending.removeValue(forKey: reqID) else { return }
+        req.completion(req.urls)
+    }
+
+    private static func sanitizePickedFilename(_ name: String) -> String {
+        let cleaned = name
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: "\0", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
+            return "file.bin"
+        }
+        return cleaned
+    }
+}
+
+// MARK: - Async Browser Image Decoder (`createImageBitmap` + 2D Canvas)
+
+/// Bridges non-PNG raster image decoding (JPEG, GIF, WebP, BMP, QuickTime-embedded JPEG
+/// inside PICT, etc.) to the browser's native `createImageBitmap` + `getImageData()` pipeline.
+final class WASIBrowserImageDecoder: @unchecked Sendable {
+    static let shared = WASIBrowserImageDecoder()
+
+    private var nextReqID: UInt32 = 1
+    private var pending: [UInt32: CheckedContinuation<(rgba: [UInt8], width: Int, height: Int)?, Never>] = [:]
+
+    private init() {}
+
+    func decode(_ data: Data) async -> (rgba: [UInt8], width: Int, height: Int)? {
+        guard !data.isEmpty else { return nil }
+        return await withCheckedContinuation { continuation in
+            let reqID = nextReqID
+            nextReqID &+= 1
+            if nextReqID == 0 { nextReqID = 1 }
+            pending[reqID] = continuation
+            data.withUnsafeBytes { buf in
+                wasi_gui_decode_image(reqID, buf.baseAddress, Int32(buf.count))
+            }
+        }
+    }
+
+    func complete(reqID: UInt32, result: (rgba: [UInt8], width: Int, height: Int)?) {
+        guard let continuation = pending.removeValue(forKey: reqID) else { return }
+        continuation.resume(returning: result)
+    }
+}
+
 private struct WASIBrowserLogHandler: LogHandler {
     var metadata: Logger.Metadata = [:]
     var logLevel: Logger.Level = .warning
@@ -272,6 +394,7 @@ private struct BrowserDesktopScene: Scene {
             if ImGui.MenuItem("About AfterTalk...", nil, false, true) {
                 appState.openAboutDialog()
             }
+            _ = ImGui.MenuItem("Check for Updates...", nil, false, PlatformBridge.supportsSoftwareUpdates)
             ImGui.Separator()
             if ImGui.MenuItem("Settings...", "Cmd+,", false, true) {
                 appState.openSettingsWindow()
@@ -789,6 +912,66 @@ func wasi_gui_drop_file(
     WASIAssetRegistry.pendingDroppedFiles.append((name: name, data: data))
 }
 
+/// Stages one file selected via the browser `<input type="file">` picker for `reqId`
+/// into WASI's in-memory filesystem under `/tmp/picked/<uuid>/<filename>`.
+@_expose(wasm, "wasi_gui_file_picker_add_file")
+@_cdecl("wasi_gui_file_picker_add_file")
+func wasi_gui_file_picker_add_file(
+    _ reqId: UInt32,
+    _ namePtr: UnsafeRawPointer?,
+    _ nameLen: Int32,
+    _ dataPtr: UnsafeRawPointer?,
+    _ dataLen: Int32
+) {
+    guard g_runtimeReady else { return }
+    let name = utf8String(namePtr, nameLen)
+    let data: Data = (dataPtr != nil && dataLen > 0)
+        ? Data(bytes: dataPtr!, count: Int(dataLen))
+        : Data()
+    MainActor.assumeIsolated {
+        WASIBrowserFilePicker.shared.addFile(reqID: reqId, name: name, data: data)
+    }
+}
+
+/// Finalizes an in-flight browser `<input type="file">` picker request (with 0 or more staged files)
+/// and pumps the Swift cooperative reactor so uploads, print jobs, and disk image opens start immediately.
+@_expose(wasm, "wasi_gui_file_picker_complete")
+@_cdecl("wasi_gui_file_picker_complete")
+func wasi_gui_file_picker_complete(_ reqId: UInt32) {
+    guard g_runtimeReady else { return }
+    MainActor.assumeIsolated {
+        WASIBrowserFilePicker.shared.complete(reqID: reqId)
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+}
+
+/// Completes an asynchronous browser image decode started by `wasi_gui_decode_image`,
+/// resuming the awaiting Swift continuation with `(rgba, width, height)` (or `nil` on decode
+/// failure / non-image bytes) and pumping the Swift cooperative reactor.
+@_expose(wasm, "wasi_gui_complete_image_decode")
+@_cdecl("wasi_gui_complete_image_decode")
+func wasi_gui_complete_image_decode(
+    _ reqId: UInt32,
+    _ width: Int32,
+    _ height: Int32,
+    _ rgbaPtr: UnsafeRawPointer?,
+    _ rgbaLen: Int32
+) {
+    guard g_runtimeReady else { return }
+    let w = Int(width)
+    let h = Int(height)
+    let expectedBytes = (w > 0 && h > 0 && w <= 4096 && h <= 4096) ? (w * h * 4) : 0
+    let decoded: (rgba: [UInt8], width: Int, height: Int)?
+    if expectedBytes > 0, let rgbaPtr, Int(rgbaLen) == expectedBytes {
+        let bytes = Array(UnsafeRawBufferPointer(start: rgbaPtr, count: expectedBytes))
+        decoded = (rgba: bytes, width: w, height: h)
+    } else {
+        decoded = nil
+    }
+    WASIBrowserImageDecoder.shared.complete(reqID: reqId, result: decoded)
+    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+}
+
 // MARK: - Virtual EtherTalk Phase 2 L2 Bridge Exports
 
 /// Selects whether AfterTalk boots in standalone demo mode (`0`, auto-opening `Macintosh HD`
@@ -799,6 +982,15 @@ func wasi_gui_drop_file(
 @_cdecl("wasi_gui_set_lan_mode")
 func wasi_gui_set_lan_mode(_ enabled: Int32) {
     WASIVirtualEnvironment.isVirtualLANMode = (enabled != 0)
+}
+
+/// Selects whether browser P2P peering (`P2PService` / `BrowserP2PBridge`) automatically starts
+/// on boot in virtual LAN demo mode (`1`, default) or stays off until manually started (`0`, e.g.
+/// when `?nop2p=1` is passed in the URL). Call before `wasi_gui_init`.
+@_expose(wasm, "wasi_gui_set_p2p_autostart")
+@_cdecl("wasi_gui_set_p2p_autostart")
+func wasi_gui_set_p2p_autostart(_ enabled: Int32) {
+    WASIVirtualEnvironment.autoStartP2P = (enabled != 0)
 }
 
 /// Copies AfterTalk's 6-byte synthetic locally administered Ethernet MAC (`02:af:7a:00:00:01`)
@@ -1085,7 +1277,9 @@ func aftertalk_demo_service_action(
             return true
         case "p2p":
             if startFlag != 0 {
-                appState.p2pService.start()
+                if !appState.p2pService.snapshot.isRunning && !appState.p2pService.isStarting {
+                    appState.p2pService.start()
+                }
             } else {
                 appState.p2pService.stop()
             }
@@ -1103,6 +1297,44 @@ func aftertalk_demo_service_action(
             }
             if openWindow == 1 {
                 appState.openSettingsWindow(tab: 5)
+            }
+            return true
+        case "time-sntp":
+            appState.timeServerService.enableSNTP = true
+            if startFlag != 0 {
+                appState.timeServerService.start(availableInterfaces: ["wasm0"], useXPC: false)
+            } else {
+                appState.timeServerService.stop()
+            }
+            if openWindow == 1 {
+                appState.openSettingsWindow(tab: 5)
+            }
+            return true
+        case "printing-lpr":
+            appState.printSharingService.enableLPR = true
+            if startFlag != 0 {
+                appState.printSharingService.start(availableInterfaces: ["wasm0"], useXPC: false)
+            } else {
+                appState.printSharingService.stop()
+            }
+            if openWindow == 1 {
+                appState.openSettingsWindow(tab: 3)
+            } else if openWindow == 2 {
+                appState.openPrintersWindow()
+            }
+            return true
+        case "arap-tcp":
+            appState.arapService.enableSerial = false
+            appState.arapService.enableTCP = true
+            if startFlag != 0 {
+                appState.arapService.start(attachedRouter: appState.routerService.activeRouter)
+            } else {
+                appState.arapService.stop()
+            }
+            if openWindow == 1 {
+                appState.openSettingsWindow(tab: 8)
+            } else if openWindow == 2 {
+                appState.openARAPActivityWindow()
             }
             return true
         default:

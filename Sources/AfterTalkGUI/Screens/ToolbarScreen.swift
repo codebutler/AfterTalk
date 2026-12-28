@@ -373,7 +373,7 @@ struct MainToolbarStrip: Screen {
         Separator()
         #if !AFTERTALK_MAC_APP_STORE
         if appState.updateService.showsUpdateUI {
-            MenuItem("Check for Updates...") {
+            MenuItem("Check for Updates...", enabled: PlatformBridge.supportsSoftwareUpdates) {
                 appState.checkForUpdates()
             }
         }
@@ -527,7 +527,7 @@ struct MainToolbarStrip: Screen {
                 return "Peers (\(PlatinumForm.plural(snap.pendingRequestCount, "Pending Request")))"
             }
             if snap.isRunning {
-                return "Peers (\(PlatinumForm.plural(snap.onlineTrustedCount, "Online")))"
+                return "Peers (\(PlatinumForm.plural(snap.onlinePeerCount, "Online")))"
             }
             if state.isStarting { return "Peers (Starting...)" }
             return "Peers (Stopped)"

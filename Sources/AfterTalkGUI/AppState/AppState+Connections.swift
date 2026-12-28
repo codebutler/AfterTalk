@@ -65,6 +65,10 @@ extension AppState {
     }
 
     func beginLogin(for selection: ServerSelection) {
+        if let reason = PlatformBridge.validateServerSelection(selection) {
+            showError(title: "The connection could not be made.", message: reason)
+            return
+        }
         stopAppleTalkDiscovery()
         loginProbeTask?.cancel()
         loginProbeTask = nil

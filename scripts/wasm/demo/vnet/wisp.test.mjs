@@ -22,7 +22,7 @@ import {
   parseMac,
 } from './codecs.mjs';
 import { DNS_PORT, DNS_TYPE_A, encodeDnsQuery, parseDnsResponse } from './dns.mjs';
-import { VirtualTCPIPRouter } from './router.mjs';
+import { VirtualTCPIPRouter, getPrivateTargetRejectionMessage, isPrivateOrLocalIpv4 } from './router.mjs';
 import {
   DEFAULT_WISP_PRESET,
   WISP_CLOSE,
@@ -500,6 +500,82 @@ test('VirtualTCPIPRouter routes off-LAN guest TCP/UDP, MacIP, DNS, and host conn
     });
   });
   assert.equal(hostReply, 'WISP(info.cern.ch:80):HEAD /');
+
+  router.destroy();
+});
+
+test('VirtualTCPIPRouter Wisp uplink refuses to forward private, loopback, link-local, CGNAT, ULA, and .local targets', () => {
+  const sw = new L2EthernetSwitch();
+  const router = new VirtualTCPIPRouter();
+  router.attachToSwitch(sw);
+  const guestMac = parseMac('b2:22:33:44:55:66');
+  const guestIp = parseIpv4('10.0.2.100');
+  const guestRx = [];
+  sw.attach('guest', (f) => guestRx.push(parseEthernet(f)));
+
+  const sock = makeFakeSocket();
+  router.enableWisp({
+    url: 'wss://mock-wisp.local/',
+    wispVersion: 1,
+    connect: () => sock,
+    reconnectMs: 0,
+  });
+  sock.emitOpen();
+
+  // Classifier allows virtual LAN (10.0.2.0/24, *.internal) and public hosts
+  for (const allowed of ['10.0.2.1', '10.0.2.100', 'aftertalk.internal', 'example.com', '8.8.8.8', '93.184.216.34']) {
+    assert.equal(getPrivateTargetRejectionMessage(allowed), null, `Expected allowed: ${allowed}`);
+  }
+  assert.equal(isPrivateOrLocalIpv4(parseIpv4('10.0.2.1')), false);
+  assert.equal(isPrivateOrLocalIpv4(parseIpv4('8.8.8.8')), false);
+
+  // Host connectTcp & sendUdp must refuse every private/local/loopback target even when Wisp is active
+  const blockedTargets = [
+    '192.168.1.50',
+    '10.0.0.5',
+    '172.16.0.1',
+    '127.0.0.1',
+    'localhost',
+    'mac.localhost',
+    'mac9.local',
+    '169.254.1.1',
+    '100.64.0.1',
+    '0.0.0.0',
+    '::1',
+    '[::1]:548',
+    'fe80::1',
+    'fc00::1',
+    '::ffff:192.168.1.50',
+  ];
+  const udpSock = router.openUdp({ port: 0, onDatagram: () => {} });
+  for (const target of blockedTargets) {
+    let errMsg = '';
+    const cid = router.connectTcp(target, 548, {
+      onError: (e) => { errMsg = e.message; },
+    });
+    assert.equal(cid, -1, `Expected connectTcp blocked for ${target}`);
+    assert.match(errMsg, /Cannot connect to ".*" from the web demo\./);
+    assert.match(errMsg, /10\.0\.2\.0\/24/);
+    assert.equal(router.sendUdp(udpSock, target, 3283, enc.encode('probe')), false, `Expected sendUdp blocked for ${target}`);
+  }
+
+  // Off-LAN private IPv4 TCP SYN from guest Mac must NOT open a Wisp stream and should receive TCP RST
+  for (const privIp of ['192.168.1.50', '10.0.0.5', '172.16.0.1', '169.254.1.1', '100.64.0.1']) {
+    const beforeRx = guestRx.length;
+    sw.send('guest', encodeEthernetFrame({
+      eth: { dest: router.gatewayMac, src: guestMac, ethertype: ETHERTYPE_IPV4 },
+      ipv4: { proto: IPV4_PROTO_TCP, src: guestIp, dest: parseIpv4(privIp) },
+      tcp: { sport: 46000, dport: 548, seq: 1000, ackn: 0, winsize: 8192, syn: true },
+    }));
+    assert.equal(guestRx.length, beforeRx + 1, `Expected immediate TCP RST for blocked private IP ${privIp}`);
+    assert.equal(guestRx[guestRx.length - 1].tcp.rst, true);
+  }
+
+  // Zero Wisp frames should have been transmitted for any blocked private/local target!
+  assert.equal(sock.sent.length, 0);
+  assert.equal(router.stats.wispTcpStreams, 0);
+  assert.equal(router.stats.wispUdpStreams, 0);
+  assert.ok(router.stats.wispPrivateBlocked > 0);
 
   router.destroy();
 });
