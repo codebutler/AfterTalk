@@ -38,6 +38,7 @@ extension PlatformBridge {
     #else
     nonisolated static var supportsPrivilegedHelper: Bool { false }
     #endif
+    nonisolated static let supportsSoftwareUpdates: Bool = true
 
     // MARK: - Window Placement & Resources
 
@@ -128,6 +129,16 @@ extension PlatformBridge {
             return built.io
         }
         return LocalAppleTalkService()
+    }
+
+    nonisolated static func validateTCPUDPAddress(_ host: String) -> String? {
+        _ = host
+        return nil
+    }
+
+    nonisolated static func validateServerSelection(_ selection: ServerSelection) -> String? {
+        _ = selection
+        return nil
     }
 
     static func makeAFPTransport(

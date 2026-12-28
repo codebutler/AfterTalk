@@ -1250,11 +1250,16 @@ struct AppleTalkToolsScreen: Screen {
     // MARK: - Transport & Action Helpers
 
     private func resolvedTransport(ifaceName: String) -> Result<AppleTalkToolTransportSpec, AppleTalkToolTransportError> {
-        resolver.buildTransportSpec(
+        let result = resolver.buildTransportSpec(
             interface: ifaceName,
             availableInterfaces: appState.availableInterfaces,
             useXPC: appState.shouldUseHelper(forInterface: ifaceName)
         )
+        if case .success(.aurp(let peerHost, _, _)) = result,
+           let reason = PlatformBridge.validateTCPUDPAddress(peerHost) {
+            return .failure(AppleTalkToolTransportError(message: reason))
+        }
+        return result
     }
 
     private func handleEnterShortcut(ifaceName: String) {

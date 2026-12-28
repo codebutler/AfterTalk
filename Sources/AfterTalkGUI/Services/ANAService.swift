@@ -500,6 +500,11 @@ final class ANAService {
     func addUDPWorkstation(host: String, portString: String) {
         let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedHost.isEmpty else { return }
+        if let reason = PlatformBridge.validateTCPUDPAddress(trimmedHost) {
+            errorMessage = reason
+            statusFeedback = "Cannot connect to \(trimmedHost)."
+            return
+        }
         let port = UInt16(portString.trimmingCharacters(in: .whitespacesAndNewlines)) ?? ANAConstants.udpPort
 
         statusFeedback = "Probing \(trimmedHost):\(port) via UDP 3283..."

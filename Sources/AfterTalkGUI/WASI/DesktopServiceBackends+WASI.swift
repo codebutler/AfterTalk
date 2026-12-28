@@ -158,6 +158,9 @@ extension PlatformBridge {
         port: UInt16,
         timeout: Duration
     ) async -> ANAWorkstationStatus? {
+        guard WASINetworkAddressGuard.rejectionMessage(for: host) == nil else {
+            return nil
+        }
         guard let sock = try? WASIVNetUDPSocket.open(port: 0) else { return nil }
         defer { sock.close() }
         let probe = Data([0x00, 0x16, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00])
@@ -175,6 +178,9 @@ extension PlatformBridge {
         adminName: String,
         requestTimeout: Duration
     ) async throws -> ANASession {
+        if let reason = WASINetworkAddressGuard.rejectionMessage(for: host) {
+            throw ANAClientError.transportError(reason)
+        }
         _ = (host, port, name, username, password, adminName, requestTimeout)
         throw ANAClientError.transportError("Use AppleTalk ANA discovery for Classic Mac guests in the browser demo.")
     }
@@ -195,6 +201,9 @@ extension PlatformBridge {
     /// Lists Program Linking (`eppc://`) ports on `host:port` over virtual TCP (`TCP 3031`)
     /// using the verified `PPCWire` / `EPPCHandshake` / `PPCControlMessage` framing.
     nonisolated static func listEPPCPorts(host: String, port: UInt16) async throws -> [PortInfoRec] {
+        if let reason = WASINetworkAddressGuard.rejectionMessage(for: host) {
+            throw PPCError.protocolError(reason)
+        }
         let conn = try await WASIVNetTCPConnection.connect(host: host, port: port, timeout: .seconds(4))
         defer { conn.close() }
 
@@ -231,6 +240,9 @@ extension PlatformBridge {
         targetPort: PPCPortRec,
         auth: PPCAuth
     ) async throws -> [AETEDictionary] {
+        if let reason = WASINetworkAddressGuard.rejectionMessage(for: host) {
+            throw PPCError.protocolError(reason)
+        }
         guard let reply = try await sendEPPCAppleEvent(
             host: host,
             port: port,
@@ -253,6 +265,9 @@ extension PlatformBridge {
         auth: PPCAuth,
         event: PPCToolbox.AppleEvent
     ) async throws -> PPCToolbox.AppleEvent? {
+        if let reason = WASINetworkAddressGuard.rejectionMessage(for: host) {
+            throw PPCError.protocolError(reason)
+        }
         let conn = try await WASIVNetTCPConnection.connect(host: host, port: port, timeout: .seconds(4))
         defer { conn.close() }
 
@@ -305,7 +320,14 @@ extension PlatformBridge {
         for endpoint: TimbuktuEndpoint
     ) async throws -> (any TimbuktuTransportProvider, @Sendable () async -> Void) {
         switch endpoint.address {
-        case .ip:
+        case .ip(let host, _):
+            if let reason = WASINetworkAddressGuard.rejectionMessage(for: host) {
+                throw NSError(
+                    domain: "TimbuktuService",
+                    code: -1,
+                    userInfo: [NSLocalizedDescriptionKey: reason]
+                )
+            }
             throw NSError(
                 domain: "TimbuktuService",
                 code: -1,
@@ -1520,6 +1542,15 @@ extension SLPAFPBrowser {
     /// Probes an AFP-over-TCP endpoint (`host:port`) with a real login-free DSI `GetStatus`
     /// (`FPGetSrvrInfo`) over `WASIVNetDSIFrameTransport`.
     nonisolated static func probeEndpoint(host: String, port: UInt16) async -> SLPProbeOutcome {
+        guard WASINetworkAddressGuard.rejectionMessage(for: host) == nil else {
+            return SLPProbeOutcome(
+                serverName: nil,
+                supportedUAMs: [],
+                supportedAFPVersions: [],
+                serverSignature: nil,
+                didParseServerInfo: false
+            )
+        }
         let transport = WASIVNetDSIFrameTransport(host: host, port: port)
         do {
             try await transport.connect()

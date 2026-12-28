@@ -20,6 +20,7 @@ extension PlatformBridge {
     nonisolated static var skipsSetupWizardByDefault: Bool { true }
     nonisolated static var supportsDesktopServices: Bool { false }
     nonisolated static var supportsPrivilegedHelper: Bool { false }
+    nonisolated static let supportsSoftwareUpdates: Bool = false
 
     // MARK: - Single-Canvas Desktop Window Placement & Bundled Browser Assets
 
@@ -112,6 +113,14 @@ extension PlatformBridge {
     static func makeAppleTalkDatagramIO(interface: String, replySocket: UInt8, useXPC: Bool) -> any AppleTalkDatagramIO {
         _ = (interface, useXPC)
         return WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: replySocket)
+    }
+
+    nonisolated static func validateTCPUDPAddress(_ host: String) -> String? {
+        WASINetworkAddressGuard.rejectionMessage(for: host)
+    }
+
+    nonisolated static func validateServerSelection(_ selection: ServerSelection) -> String? {
+        WASINetworkAddressGuard.rejectionMessage(for: selection)
     }
 
     static func makeAFPTransport(

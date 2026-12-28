@@ -76,6 +76,14 @@ final class StatusBarController {
             states: serviceStates
         )
 
+        let showsCheckForUpdates: Bool = {
+            #if AFTERTALK_MAC_APP_STORE
+            return false
+            #else
+            return appState.updateService.showsUpdateUI
+            #endif
+        }()
+
         let snapshot = StatusBarMenuSnapshot(
             isMainWindowVisible: appState.showMainWindow,
             savedServers: savedServers.map {
@@ -83,72 +91,47 @@ final class StatusBarController {
             },
             visibleServices: visibleServices,
             serviceStates: serviceStates,
-            supportsHelperDaemon: appState.mountLabels.supportsHelperDaemon && PlatformBridge.supportsPrivilegedHelper
+            showsCheckForUpdates: showsCheckForUpdates,
+            canCheckForUpdates: PlatformBridge.supportsSoftwareUpdates
         )
 
         let descriptors = StatusBarMenuBuilder.buildDescriptors(from: snapshot)
-        return descriptors.map {
-            Self.mapDescriptor($0, appState: appState, savedServers: savedServers, onQuit: onQuit)
-        }
-    }
+        return descriptors.map { descriptor in
+            switch descriptor {
+            case .separator:
+                return .separator
 
-    private static func mapDescriptor(
-        _ descriptor: StatusBarMenuDescriptor,
-        appState: AppState,
-        savedServers: [SavedServer],
-        onQuit: @escaping @MainActor () -> Void
-    ) -> TrayMenuItem {
-        switch descriptor {
-        case .separator:
-            return .separator
+            case .sectionHeader(let title):
+                return .sectionHeader(title: title)
 
-        case .sectionHeader(let title):
-            return .sectionHeader(title: title)
-
-        case .submenu(let title, let isEnabled, let children):
-            return .submenu(
-                title: title,
-                isEnabled: isEnabled,
-                items: children.map {
-                    Self.mapDescriptor($0, appState: appState, savedServers: savedServers, onQuit: onQuit)
-                }
-            )
-
-        case .action(let id, let title, let isChecked, let isEnabled):
-            return .action(title: title, isChecked: isChecked, isEnabled: isEnabled) {
-                switch id {
-                case .toggleMainWindow:
-                    if appState.showMainWindow {
-                        appState.hideMainWindow()
-                    } else {
+            case .action(let id, let title, let isChecked, let isEnabled):
+                return .action(title: title, isChecked: isChecked, isEnabled: isEnabled) {
+                    switch id {
+                    case .toggleMainWindow:
+                        if appState.showMainWindow {
+                            appState.hideMainWindow()
+                        } else {
+                            Application.activate()
+                            appState.openChooserWindow()
+                        }
+                    case .connectSavedServer(let index):
+                        if index < savedServers.count {
+                            Application.activate()
+                            appState.connectSavedServer(savedServers[index])
+                        }
+                    case .toggleService(let service):
+                        // Toggle background services without stealing window focus.
+                        appState.toggleService(service)
+                    case .openSettings:
                         Application.activate()
-                        appState.openChooserWindow()
-                    }
-                case .connectSavedServer(let index):
-                    if index < savedServers.count {
+                        appState.openSettingsWindow()
+                    case .checkForUpdates:
+                        guard PlatformBridge.supportsSoftwareUpdates else { return }
                         Application.activate()
-                        appState.connectSavedServer(savedServers[index])
+                        appState.checkForUpdates()
+                    case .quit:
+                        onQuit()
                     }
-                case .toggleService(let service):
-                    // Toggle background services without stealing window focus.
-                    appState.toggleService(service)
-                case .openNetworkInspector:
-                    Application.activate()
-                    appState.openNetworkInspectorWindow()
-                case .openPacketMonitor:
-                    Application.activate()
-                    appState.openPacketMonitorWindow()
-                case .openProgramLinking:
-                    Application.activate()
-                    appState.openProgramLinkingWindow()
-                case .openHelperMonitor:
-                    Application.activate()
-                    appState.openHelperMonitorWindow()
-                case .openSettings:
-                    Application.activate()
-                    appState.openSettingsWindow()
-                case .quit:
-                    onQuit()
                 }
             }
         }

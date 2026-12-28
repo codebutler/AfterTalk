@@ -193,20 +193,23 @@ public struct StatusBarMenuSnapshot: Sendable, Equatable {
     public let savedServers: [StatusBarMenuItemRef]
     public let visibleServices: [ToolbarServiceButton]
     public let serviceStates: [ToolbarServiceButton: ToolbarServiceRuntimeState]
-    public let supportsHelperDaemon: Bool
+    public let showsCheckForUpdates: Bool
+    public let canCheckForUpdates: Bool
 
     public init(
         isMainWindowVisible: Bool = true,
         savedServers: [StatusBarMenuItemRef] = [],
         visibleServices: [ToolbarServiceButton] = Array(ToolbarServiceButton.allCases.filter { ToolbarServiceButton.defaultPinned.contains($0) }),
         serviceStates: [ToolbarServiceButton: ToolbarServiceRuntimeState] = [:],
-        supportsHelperDaemon: Bool = true
+        showsCheckForUpdates: Bool = true,
+        canCheckForUpdates: Bool = true
     ) {
         self.isMainWindowVisible = isMainWindowVisible
         self.savedServers = savedServers
         self.visibleServices = visibleServices
         self.serviceStates = serviceStates
-        self.supportsHelperDaemon = supportsHelperDaemon
+        self.showsCheckForUpdates = showsCheckForUpdates
+        self.canCheckForUpdates = canCheckForUpdates
     }
 }
 
@@ -215,23 +218,19 @@ public enum StatusBarMenuActionID: Sendable, Equatable {
     case toggleMainWindow
     case connectSavedServer(index: Int)
     case toggleService(ToolbarServiceButton)
-    case openNetworkInspector
-    case openPacketMonitor
-    case openProgramLinking
-    case openHelperMonitor
     case openSettings
+    case checkForUpdates
     case quit
 }
 
 /// Pure, SwiftImGui-free representation of a menu bar item.
 public enum StatusBarMenuDescriptor: Sendable, Equatable {
     case action(id: StatusBarMenuActionID, title: String, isChecked: Bool?, isEnabled: Bool)
-    case submenu(title: String, isEnabled: Bool, items: [StatusBarMenuDescriptor])
     case sectionHeader(title: String)
     case separator
 }
 
-/// Builds the tray / menu bar structure mirroring the floating toolbar.
+/// Builds the flat section-header menu bar structure mirroring the floating toolbar.
 public enum StatusBarMenuBuilder {
     public static func buildDescriptors(from snapshot: StatusBarMenuSnapshot) -> [StatusBarMenuDescriptor] {
         var items: [StatusBarMenuDescriptor] = []
@@ -244,17 +243,17 @@ public enum StatusBarMenuBuilder {
             isEnabled: true
         ))
 
-        // Saved Servers submenu (omitted when empty)
+        // Saved Servers (omitted when empty)
         if !snapshot.savedServers.isEmpty {
-            let serverItems = snapshot.savedServers.prefix(12).enumerated().map { index, saved in
-                StatusBarMenuDescriptor.action(
+            items.append(.sectionHeader(title: "Saved Servers"))
+            for (index, saved) in snapshot.savedServers.prefix(12).enumerated() {
+                items.append(.action(
                     id: .connectSavedServer(index: index),
                     title: saved.title,
                     isChecked: nil,
                     isEnabled: true
-                )
+                ))
             }
-            items.append(.submenu(title: "Saved Servers", isEnabled: true, items: serverItems))
         }
 
         // Services (exact same visible list as the floating toolbar)
@@ -272,18 +271,17 @@ public enum StatusBarMenuBuilder {
             }
         }
 
-        // Utilities
-        items.append(.sectionHeader(title: "Utilities"))
-        items.append(.action(id: .openNetworkInspector, title: "Network Inspector...", isChecked: nil, isEnabled: true))
-        items.append(.action(id: .openPacketMonitor, title: "Packet Monitor...", isChecked: nil, isEnabled: true))
-        items.append(.action(id: .openProgramLinking, title: "Program Linking...", isChecked: nil, isEnabled: true))
-        if snapshot.supportsHelperDaemon {
-            items.append(.action(id: .openHelperMonitor, title: "Helper Monitor...", isChecked: nil, isEnabled: true))
-        }
-
         // Footer
         items.append(.separator)
         items.append(.action(id: .openSettings, title: "Settings...", isChecked: nil, isEnabled: true))
+        if snapshot.showsCheckForUpdates {
+            items.append(.action(
+                id: .checkForUpdates,
+                title: "Check for Updates...",
+                isChecked: nil,
+                isEnabled: snapshot.canCheckForUpdates
+            ))
+        }
         items.append(.action(id: .quit, title: "Quit AfterTalk", isChecked: nil, isEnabled: true))
 
         return items
