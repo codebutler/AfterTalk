@@ -91,7 +91,11 @@ access at any time.
 Choose a download from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases).
 Each release includes checksums so you can verify your download.
 
-- **macOS 26 or later (Apple Silicon & Intel)** — Open the signed disk image, drag **AfterTalk.app** to
+- **macOS 26 or later (Apple Silicon & Intel)** — Install with Homebrew (installs **AfterTalk.app** and the `aft` CLI):
+  ```sh
+  brew install --cask codebutler/tap/aftertalk
+  ```
+  Or open the signed disk image from GitHub Releases, drag **AfterTalk.app** to
   Applications and follow the **Setup Assistant**. Reopen it from the File menu anytime.
   The command-line tool is inside the app at `AfterTalk.app/Contents/MacOS/aft`.
 - **Debian and Raspberry Pi OS** — Choose `aftertalk` for the desktop or `aftertalk-cli`

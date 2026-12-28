@@ -991,3 +991,116 @@ jobs:
           done
 
           echo "Published signed Pacman repository to ${R2_PUBLIC_URL:-https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev}/arch/"
+
+  # Optional gated Homebrew Tap cask updater (codebutler/homebrew-tap).
+  # Runs only on stable tagged releases when HOMEBREW_TAP_TOKEN is configured,
+  # so releases never fail when the tap token is unset.
+  homebrew-cask:
+    name: Update Homebrew cask (optional, HOMEBREW_TAP_TOKEN gated)
+    needs: [prepare, macos-dmg, github-release]
+    if: ${{ needs.prepare.outputs.dry_run != 'true' && needs.prepare.outputs.prerelease != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Homebrew tap token
+        id: checks
+        env:
+          HAS_HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+        run: |
+          if [ "$HAS_HOMEBREW_TAP_TOKEN" != "true" ]; then
+            echo "HOMEBREW_TAP_TOKEN secret not configured; skipping Homebrew tap update."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download macOS .dmg artifact
+        if: steps.checks.outputs.enabled == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: release-macos-dmg
+          path: macos-dmg
+
+      - name: Compute macOS .dmg SHA-256
+        if: steps.checks.outputs.enabled == 'true'
+        id: checksum
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          DMG_PATH="macos-dmg/AfterTalk-${VERSION}-macOS.dmg"
+          SHA_FILE="${DMG_PATH}.sha256"
+          if [ -f "$SHA_FILE" ]; then
+            DMG_SHA256="$(awk '{ print $1; exit }' "$SHA_FILE")"
+          elif [ -f "$DMG_PATH" ]; then
+            DMG_SHA256="$(sha256sum "$DMG_PATH" | awk '{ print $1 }')"
+          else
+            echo "::error::Expected macOS DMG not found at ${DMG_PATH}"
+            ls -la macos-dmg || true
+            exit 1
+          fi
+          if ! printf '%s' "$DMG_SHA256" | grep -Eq '^[0-9a-fA-F]{64}$'; then
+            echo "::error::Invalid SHA-256 computed for ${DMG_PATH}: '${DMG_SHA256}'"
+            exit 1
+          fi
+          DMG_SHA256="$(printf '%s' "$DMG_SHA256" | tr '[:upper:]' '[:lower:]')"
+          echo "sha256=${DMG_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "Resolved SHA-256 for AfterTalk-${VERSION}-macOS.dmg: ${DMG_SHA256}"
+
+      - name: Checkout codebutler/homebrew-tap
+        if: steps.checks.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: codebutler/homebrew-tap
+          ref: main
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+
+      - name: Update Casks/aftertalk.rb and push to homebrew-tap
+        if: steps.checks.outputs.enabled == 'true'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          DMG_SHA256: ${{ steps.checksum.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p homebrew-tap/Casks
+          cat > homebrew-tap/Casks/aftertalk.rb <<EOF
+          cask "aftertalk" do
+            version "${VERSION}"
+            sha256 "${DMG_SHA256}"
+
+            url "https://github.com/codebutler/AfterTalk/releases/download/v#{version}/AfterTalk-#{version}-macOS.dmg"
+            name "AfterTalk"
+            desc "Connect vintage Macintosh computers with modern macOS and Linux"
+            homepage "https://codebutler.github.io/AfterTalk/"
+
+            livecheck do
+              url :url
+              strategy :github_latest
+            end
+
+            auto_updates true
+            depends_on macos: ">= :tahoe"
+
+            app "AfterTalk.app"
+            binary "#{appdir}/AfterTalk.app/Contents/MacOS/aft"
+
+            zap trash: [
+              "~/Library/Application Support/AfterTalk",
+              "~/Library/Caches/com.codebutler.aftertalk",
+              "~/Library/Preferences/com.codebutler.aftertalk.plist",
+            ]
+          end
+          EOF
+
+          cd homebrew-tap
+          if git diff --quiet -- Casks/aftertalk.rb && [ -z "$(git ls-files --others --exclude-standard -- Casks/aftertalk.rb)" ]; then
+            echo "Casks/aftertalk.rb is already up to date for v${VERSION}; nothing to commit."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/aftertalk.rb
+          git commit -m "chore(cask): update aftertalk to v${VERSION}"
+          git push origin HEAD:main
+          echo "Updated codebutler/homebrew-tap Casks/aftertalk.rb to v${VERSION}."
