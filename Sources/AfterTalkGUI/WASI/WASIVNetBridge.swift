@@ -92,18 +92,24 @@ func aftertalk_vnet_http_fetch(
     _ urlLen: Int32
 ) -> Int32
 
-/// Starts `BrowserP2PBridge` (`BroadcastChannel` multi-tab + WebRTC peering).
+/// Starts `BrowserP2PBridge` (Nostr relay pool + WebRTC DataChannel + optional BroadcastChannel)
+/// with JSON-encoded configuration (`displayName`, `zoneName`, `note`, `visibility`, `services`,
+/// `relays`, `trustedPeers`).
 @_extern(wasm, module: "aftertalk_gui", name: "aftertalk_p2p_start")
-func aftertalk_p2p_start(
-    _ namePtr: UnsafeRawPointer?,
-    _ nameLen: Int32,
-    _ zonePtr: UnsafeRawPointer?,
-    _ zoneLen: Int32
-)
+func aftertalk_p2p_start(_ cfgJsonPtr: UnsafeRawPointer?, _ cfgJsonLen: Int32)
+
+/// Updates live P2P configuration (`displayName`, `zoneName`, `note`, `visibility`, `services`, `relays`).
+@_extern(wasm, module: "aftertalk_gui", name: "aftertalk_p2p_update_config")
+func aftertalk_p2p_update_config(_ cfgJsonPtr: UnsafeRawPointer?, _ cfgJsonLen: Int32)
 
 /// Stops `BrowserP2PBridge` and detaches all remote peer ports.
 @_extern(wasm, module: "aftertalk_gui", name: "aftertalk_p2p_stop")
 func aftertalk_p2p_stop()
+
+/// Sends a structured JSON P2P action (`send_trust_request`, `connect_public_guest`,
+/// `approve_request`, `revoke_peer`, `connect_trusted`, `accept_public_guest`) to JS.
+@_extern(wasm, module: "aftertalk_gui", name: "aftertalk_p2p_action")
+func aftertalk_p2p_action(_ actionJsonPtr: UnsafeRawPointer?, _ actionJsonLen: Int32)
 
 /// Passes a pasted WebRTC SDP offer/answer code (`aftertalk-offer:` / `aftertalk-answer:`)
 /// to `BrowserP2PBridge`.
@@ -575,42 +581,129 @@ final class WASIVNetRegistry: @unchecked Sendable {
 // MARK: - Browser P2P Bridge Installation
 
 /// Connects `AppleTalkP2P.P2PManager` on WASI directly to `scripts/wasm/demo/p2p-bridge.mjs`
-/// (`BroadcastChannel` multi-tab peering + WebRTC SDP peering).
+/// (`NostrRelayPool` + standard browser `RTCPeerConnection` DataChannels + optional `BroadcastChannel`).
 enum WASIP2PBridge {
+    private struct IncomingIdentity: Decodable {
+        let seedHex: String
+        let peerID: String
+        let encryptionPublicKeyHex: String
+        let peerCode: String
+        let fingerprint: String
+        let defaultVirtualNetwork: UInt16
+    }
+
     private struct IncomingP2PState: Decodable {
         struct Peer: Decodable {
             let peerId: String
+            let encryptionPublicKeyHex: String?
             let displayName: String
             let zoneName: String?
             let transport: String?
+            let relayed: Bool?
+            let latencyMs: Int?
             let txFrames: Int?
             let rxFrames: Int?
+        }
+        struct DirPeer: Decodable {
+            let peerID: String
+            let encryptionPublicKeyHex: String
+            let displayName: String
+            let zoneName: String?
+            let note: String?
+            let accessMode: String?
+            let services: [String]?
+            let seenAtMs: Double?
+        }
+        struct RelayStatus: Decodable {
+            let url: String
+            let state: String
+            let lastError: String?
+            let lastConnectedAt: Double?
+            let eventsReceived: Int?
+            let eventsPublished: Int?
         }
         let broadcastChannelAvailable: Bool?
         let webrtcAvailable: Bool?
         let peers: [Peer]?
+        let directoryPeers: [DirPeer]?
+        let relayStatuses: [RelayStatus]?
+    }
+
+    private struct IncomingInboxPayload: Decodable {
+        let kind: String
+        let fromPeerID: String
+        let fromEncryptionPublicKeyHex: String
+        let displayName: String?
+        let zoneName: String?
+        let note: String?
+        let inviteToken: String?
+    }
+
+    private static func encodeConfigJSON(
+        displayName: String,
+        zoneName: String,
+        note: String,
+        visibility: String,
+        services: [String],
+        relays: [String],
+        trustedPeers: [(peerID: String, encPubHex: String, displayName: String)]? = nil
+    ) -> [UInt8] {
+        var obj: [String: Any] = [
+            "displayName": displayName,
+            "zoneName": zoneName,
+            "note": note,
+            "visibility": visibility,
+            "services": services,
+            "relays": relays,
+        ]
+        if let trustedPeers {
+            obj["trustedPeers"] = trustedPeers.map {
+                [
+                    "peerID": $0.peerID,
+                    "encryptionPublicKeyHex": $0.encPubHex,
+                    "displayName": $0.displayName,
+                ]
+            }
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: []) else {
+            return Array("{}".utf8)
+        }
+        return Array(data)
     }
 
     static func installHooks() {
         P2PManager.browserHooks = WASIP2PBridgeHooks(
-            onStart: { displayName, zoneName in
+            onStart: { displayName, zoneName, note, visibility, services, relays, trustedPeers in
                 WASIVirtualEnvironment.userStoppedP2P = false
-                let nBytes = Array(displayName.utf8)
-                let zBytes = Array(zoneName.utf8)
-                nBytes.withUnsafeBytes { nBuf in
-                    zBytes.withUnsafeBytes { zBuf in
-                        aftertalk_p2p_start(
-                            nBuf.baseAddress,
-                            Int32(nBuf.count),
-                            zBuf.baseAddress,
-                            Int32(zBuf.count)
-                        )
-                    }
+                let bytes = encodeConfigJSON(
+                    displayName: displayName,
+                    zoneName: zoneName,
+                    note: note,
+                    visibility: visibility,
+                    services: services,
+                    relays: relays,
+                    trustedPeers: trustedPeers
+                )
+                bytes.withUnsafeBytes { buf in
+                    aftertalk_p2p_start(buf.baseAddress, Int32(buf.count))
                 }
             },
             onStop: {
                 WASIVirtualEnvironment.userStoppedP2P = true
                 aftertalk_p2p_stop()
+            },
+            onUpdateConfig: { displayName, zoneName, note, visibility, services, relays in
+                let bytes = encodeConfigJSON(
+                    displayName: displayName,
+                    zoneName: zoneName,
+                    note: note,
+                    visibility: visibility,
+                    services: services,
+                    relays: relays
+                )
+                bytes.withUnsafeBytes { buf in
+                    aftertalk_p2p_update_config(buf.baseAddress, Int32(buf.count))
+                }
             },
             onAcceptSignal: { code in
                 let bytes = Array(code.utf8)
@@ -618,7 +711,27 @@ enum WASIP2PBridge {
                     aftertalk_p2p_accept_signal(buf.baseAddress, Int32(buf.count))
                 }
             },
-            onCreateOffer: { nil }
+            onActionJSON: { json in
+                let bytes = Array(json.utf8)
+                bytes.withUnsafeBytes { buf in
+                    aftertalk_p2p_action(buf.baseAddress, Int32(buf.count))
+                }
+            }
+        )
+    }
+
+    static func handleIdentityJSON(_ json: String) {
+        guard let data = json.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(IncomingIdentity.self, from: data) else {
+            return
+        }
+        NodeIdentity.configureHostIdentity(
+            seedHex: decoded.seedHex,
+            peerID: decoded.peerID,
+            encryptionPublicKeyHex: decoded.encryptionPublicKeyHex,
+            peerCode: decoded.peerCode,
+            fingerprint: decoded.fingerprint,
+            defaultVirtualNetwork: decoded.defaultVirtualNetwork
         )
     }
 
@@ -628,24 +741,73 @@ enum WASIP2PBridge {
               let mgr = P2PManager.activeInstance else {
             return
         }
-        let mapped = (decoded.peers ?? []).map { p in
+        let mappedPeers = (decoded.peers ?? []).map { p in
             WASIBrowserPeerInfo(
                 peerID: p.peerId,
+                encryptionPublicKeyHex: p.encryptionPublicKeyHex ?? "",
                 displayName: p.displayName,
                 zoneName: p.zoneName ?? "AfterTalk",
-                transport: p.transport ?? "broadcast-channel",
+                transport: p.transport ?? "webrtc",
+                relayed: p.relayed ?? false,
+                latencyMs: p.latencyMs,
                 txFrames: p.txFrames ?? 0,
                 rxFrames: p.rxFrames ?? 0
             )
         }
-        let bc = decoded.broadcastChannelAvailable ?? true
+        let mappedDir = (decoded.directoryPeers ?? []).map { d in
+            DirectoryPeerCard(
+                peerID: d.peerID,
+                encryptionPublicKeyHex: d.encryptionPublicKeyHex,
+                displayName: d.displayName,
+                zoneName: d.zoneName ?? "",
+                note: d.note ?? "",
+                accessMode: d.accessMode ?? "approval",
+                services: d.services ?? [],
+                seenAt: d.seenAtMs.map { Date(timeIntervalSince1970: $0 / 1000.0) } ?? Date()
+            )
+        }
+        let mappedRelays: [SignalingRelayStatus] = (decoded.relayStatuses ?? []).map { r in
+            let st: SignalingRelayStatus.State = SignalingRelayStatus.State(rawValue: r.state) ?? .disconnected
+            let lastConn = r.lastConnectedAt.map { Date(timeIntervalSince1970: $0 / 1000.0) }
+            return SignalingRelayStatus(
+                url: r.url,
+                state: st,
+                lastError: r.lastError,
+                lastConnectedAt: lastConn,
+                eventsReceived: r.eventsReceived ?? 0,
+                eventsPublished: r.eventsPublished ?? 0
+            )
+        }
+        let bc = decoded.broadcastChannelAvailable ?? false
         let rtc = decoded.webrtcAvailable ?? true
         Task {
             await mgr.applyBrowserBridgeUpdate(
-                peers: mapped,
+                peers: mappedPeers,
+                directoryPeers: mappedDir,
+                relayStatuses: mappedRelays,
                 broadcastChannelAvailable: bc,
                 webrtcAvailable: rtc
             )
+        }
+    }
+
+    static func handleInboxJSON(_ json: String) {
+        guard let data = json.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(IncomingInboxPayload.self, from: data),
+              let mgr = P2PManager.activeInstance else {
+            return
+        }
+        let msg = WASIIncomingInboxMessage(
+            kind: decoded.kind,
+            fromPeerID: decoded.fromPeerID,
+            fromEncryptionPublicKeyHex: decoded.fromEncryptionPublicKeyHex,
+            displayName: decoded.displayName ?? "",
+            zoneName: decoded.zoneName ?? "",
+            note: decoded.note ?? "",
+            inviteToken: decoded.inviteToken
+        )
+        Task {
+            await mgr.applyBrowserInboxMessage(msg)
         }
     }
 }
@@ -761,11 +923,26 @@ func aftertalk_vnet_on_http_fetch_done(
     _ = WASIReactorExecutor.shared.poll(budget: 2_000)
 }
 
+@_expose(wasm, "aftertalk_p2p_set_identity")
+@_cdecl("aftertalk_p2p_set_identity")
+func aftertalk_p2p_set_identity(_ jsonPtr: UnsafeRawPointer?, _ jsonLen: Int32) {
+    let json = vnetUTF8(jsonPtr, jsonLen)
+    WASIP2PBridge.handleIdentityJSON(json)
+}
+
 @_expose(wasm, "aftertalk_p2p_on_state_json")
 @_cdecl("aftertalk_p2p_on_state_json")
 func aftertalk_p2p_on_state_json(_ jsonPtr: UnsafeRawPointer?, _ jsonLen: Int32) {
     let json = vnetUTF8(jsonPtr, jsonLen)
     WASIP2PBridge.handleStateJSON(json)
+    _ = WASIReactorExecutor.shared.poll(budget: 2_000)
+}
+
+@_expose(wasm, "aftertalk_p2p_on_inbox_json")
+@_cdecl("aftertalk_p2p_on_inbox_json")
+func aftertalk_p2p_on_inbox_json(_ jsonPtr: UnsafeRawPointer?, _ jsonLen: Int32) {
+    let json = vnetUTF8(jsonPtr, jsonLen)
+    WASIP2PBridge.handleInboxJSON(json)
     _ = WASIReactorExecutor.shared.poll(budget: 2_000)
 }
 

@@ -19,6 +19,7 @@ var packageDependencies: [Package.Dependency] = [
     .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", from: "1.0.0"),
     // Upstream 0.0.3+ imports FoundationEssentials where it exists (no ICU on WASI).
     .package(url: "https://github.com/apple/swift-binary-parsing.git", exact: "0.0.4"),
+    .package(path: "Packages/CLibDataChannel"),
 ]
 
 var packageTargets: [Target] = [
@@ -111,6 +112,7 @@ var packageTargets: [Target] = [
             .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOWebSocket", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOSSL", package: "swift-nio-ssl", condition: .when(platforms: nonWASI)),
+            .product(name: "CLibDataChannel", package: "CLibDataChannel", condition: .when(platforms: nonWASI)),
         ]
     ),
 

@@ -11,7 +11,8 @@
 import { L2EthernetSwitch } from './l2-switch.mjs';
 import { VirtualTCPIPRouter } from './vnet/router.mjs';
 import { WISP_PRESETS, resolveWispBootConfig } from './vnet/wisp.mjs';
-import { BrowserP2PBridge } from './p2p-bridge.mjs';
+import { BrowserP2PBridge, DEFAULT_ICE_SERVERS } from './p2p-bridge.mjs';
+import { deriveNodeIdentity } from './p2p-crypto.mjs';
 import { startAfterTalkHost } from './aftertalk-host.mjs';
 import { startBasiliskMachine } from './basilisk-host.mjs';
 import { startSnowMachine } from './snow-host.mjs';
@@ -256,24 +257,47 @@ export async function bootDesktop(bootOptions = {}) {
     }
   }
 
-  // Browser-to-browser P2P L2/AppleTalk peering fabric (`BroadcastChannel` multi-tab + WebRTC).
-  // Persist the bridge's peerId per profile so reloads keep a consistent P2P transport ID.
+  // Browser P2P fabric: real persisted Ed25519 + X25519 + BIP-340 identity +
+  // real Nostr WebSocket relays + standard browser RTCPeerConnection DataChannels (ZERO Wisp!).
   const noP2P = /^(1|true|yes)$/i.test(urlParams.get('nop2p') || '');
-  const savedBridgePeerId = await persistence.getMeta('p2pBridgePeerId');
+  const noNostr = /^(1|true|yes)$/i.test(urlParams.get('nonostr') || '')
+    || /^(1|true|yes)$/i.test(urlParams.get('offline') || '');
+  const noBroadcastChannel = /^(1|true|yes)$/i.test(urlParams.get('nobc') || '');
+  const noIceServers = /^(1|true|yes)$/i.test(urlParams.get('noice') || '');
+  const nostrRelaysParam = (urlParams.get('nostrRelays') || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => /^wss?:\/\//i.test(s));
+  const p2pSeedParam = (urlParams.get('p2pSeed') || '').trim();
+  const savedSeedHex = await persistence.getMeta('p2pIdentitySeedHex');
+  let p2pIdentity;
+  if (/^[0-9a-fA-F]{64}$/.test(p2pSeedParam)) {
+    p2pIdentity = deriveNodeIdentity(p2pSeedParam);
+  } else if (typeof savedSeedHex === 'string' && /^[0-9a-fA-F]{64}$/.test(savedSeedHex)) {
+    p2pIdentity = deriveNodeIdentity(savedSeedHex);
+  } else {
+    p2pIdentity = deriveNodeIdentity();
+    await persistence.setMeta('p2pIdentitySeedHex', p2pIdentity.seedHex);
+  }
   const p2pBridge = new BrowserP2PBridge({
     ethSwitch,
-    peerId: typeof savedBridgePeerId === 'string' && savedBridgePeerId ? savedBridgePeerId : undefined,
+    identity: p2pIdentity,
     displayName: 'AfterTalk Browser',
     zoneName: 'AfterTalk',
     roomName: 'aftertalk-lan',
+    relays: nostrRelaysParam.length > 0 ? nostrRelaysParam : undefined,
+    nostrDisabled: noNostr,
+    BroadcastChannelImpl: noBroadcastChannel ? null : undefined,
+    iceServers: noIceServers ? [] : DEFAULT_ICE_SERVERS,
+    powDifficulty: nostrRelaysParam.length > 0 ? 8 : 12,
     onEvent(ev) {
       if (ev?.type === 'peer_connected' || ev?.type === 'peer_disconnected') {
         scheduleDiscoveryRefresh(ev.type);
       }
     },
   });
-  if (!savedBridgePeerId) {
-    await persistence.setMeta('p2pBridgePeerId', p2pBridge.peerId);
+  if (nostrRelaysParam.length > 0) {
+    p2pBridge._relaysLockedByUrl = true;
   }
 
   // Load machine catalog manifest
@@ -2260,9 +2284,20 @@ export async function bootDesktop(bootOptions = {}) {
     p2p: {
       start: (cfg) => p2pBridge.start(cfg),
       stop: () => p2pBridge.stop(),
+      updateConfig: (cfg) => p2pBridge.updateConfig(cfg),
+      handleAction: (action) => p2pBridge.handleAction(action),
+      requestDirectoryPeer: (peerID, note = '') => aftertalkHost?.requestP2PDirectoryPeer(peerID, note) || false,
+      publishPresence: () => p2pBridge.publishPresenceIfVisible(),
       createWebRTCOffer: (timeoutMs) => p2pBridge.createWebRTCOffer(timeoutMs),
       acceptWebRTCSignal: (code, timeoutMs) => p2pBridge.acceptWebRTCSignal(code, timeoutMs),
       snapshot: () => p2pBridge.snapshot(),
+      identity: {
+        peerID: p2pIdentity.peerID,
+        encryptionPublicKeyHex: p2pIdentity.encryptionPublicKeyHex,
+        peerCode: p2pIdentity.peerCode,
+        fingerprint: p2pIdentity.fingerprint,
+        defaultVirtualNetwork: p2pIdentity.defaultVirtualNetwork,
+      },
     },
     getSwitchSnapshot() {
       return {

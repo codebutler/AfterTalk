@@ -195,7 +195,7 @@ async function waitFrames(cdp, count = 8) {
 async function main() {
   const chromePath = findChrome();
   const { server, port } = await startIsolatedServer(distDir);
-  const url = `http://127.0.0.1:${port}/?ephemeral=1&wisp=off`;
+  const url = `http://127.0.0.1:${port}/?ephemeral=1&wisp=off&nonostr=1`;
   console.log(`==> Serving ${distDir} at ${url} (COOP/COEP isolated)`);
 
   const chrome = spawn(chromePath, [

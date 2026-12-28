@@ -139,6 +139,8 @@ cp scripts/wasm/demo/index.html \
    scripts/wasm/demo/webmcp-bridge.mjs \
    scripts/wasm/demo/webserial-bridge.mjs \
    scripts/wasm/demo/l2-switch.mjs \
+   scripts/wasm/demo/p2p-crypto.mjs \
+   scripts/wasm/demo/p2p-nostr.mjs \
    scripts/wasm/demo/p2p-bridge.mjs \
    scripts/wasm/demo/basilisk-protocol.mjs \
    scripts/wasm/demo/basilisk-ether-ring.mjs \

@@ -34,6 +34,8 @@ packages:
     from: "9.38.0"
   SwiftImGui:
     path: Packages/SwiftImGui
+  CLibDataChannel:
+    path: Packages/CLibDataChannel
   # Sparkle 2 in-app updater for the notarized DMG (`AfterTalk` target only — never `AfterTalkMAS`).
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle
@@ -42,6 +44,9 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "6.0"
+    SWIFT_INCLUDE_PATHS:
+      - "$(inherited)"
+      - "$(SRCROOT)/Packages/CLibDataChannel/Sources/CLibDataChannel/include"
     SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
     MACOSX_DEPLOYMENT_TARGET: "26.0"
     CODE_SIGN_STYLE: Automatic
@@ -225,6 +230,8 @@ targetTemplates:
         codeSign: true
       - package: SwiftImGui
         product: SwiftImGui
+      - package: CLibDataChannel
+        product: CLibDataChannel
       - package: swift-log
         product: Logging
       - package: swift-crypto
@@ -648,6 +655,8 @@ targets:
         product: NIOWebSocket
       - package: swift-nio-ssl
         product: NIOSSL
+      - package: CLibDataChannel
+        product: CLibDataChannel
 
   PAPProtocol:
     type: library.static

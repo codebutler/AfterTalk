@@ -240,7 +240,7 @@ async function main() {
   let tab2 = null;
 
   try {
-    const url = `http://127.0.0.1:${port}/?noautoboot=1&wisp=off`;
+    const url = `http://127.0.0.1:${port}/?noautoboot=1&wisp=off&nonostr=1`;
     console.log(`==> [1/4] Booting Tab 1 at ${url}...`);
     tab1 = await openTab(cdpPort, url);
     attachWatchers(tab1.cdp, 'Tab1');

@@ -182,7 +182,20 @@ public actor P2PManager {
 
         func set(peerID: String, networks: Set<UInt16>, ranges: [AppleTalkNetworkRange], origin: AFPSessionOrigin) {
             lock.lock()
-            entries[peerID.lowercased()] = (networks, ranges, origin)
+            let key = peerID.lowercased()
+            let existingNets = entries[key]?.networks ?? []
+            entries[key] = (existingNets.union(networks), ranges, origin)
+            lock.unlock()
+        }
+
+        func addNetwork(peerID: String, network: UInt16) {
+            guard network != 0 else { return }
+            lock.lock()
+            let key = peerID.lowercased()
+            if var cur = entries[key] {
+                cur.networks.insert(network)
+                entries[key] = cur
+            }
             lock.unlock()
         }
 
@@ -217,11 +230,23 @@ public actor P2PManager {
     private weak var attachedAFPServer: AFPServerCore?
     private var shareAudienceProvider: (@Sendable (String) -> AFPP2PAudience)?
 
+    private struct PendingWebRTC {
+        let nonce: String
+        let transport: WebRTCDataChannelTransport
+        let isOfferer: Bool
+        var localOfferSDP: String?
+        var answered: Bool
+    }
+
     private var isRunning = false
+    private var lastPresencePublishAt: Date = .distantPast
+    private var pendingPresenceReplyTask: Task<Void, Never>?
     private var directoryCards: [String: DirectoryPeerCard] = [:]
     private var activeSessions: [String: ActivePeerSession] = [:]
-    private var pendingUDPTransports: [String: (nonce: String, transport: EncryptedUDPPeerTransport)] = [:]
+    private var publicGuests: [String: (encryptionPublicKeyHex: String, displayName: String)] = [:]
+    private var pendingWebRTCTransports: [String: PendingWebRTC] = [:]
     private var subscribedTopics: Set<String> = []
+    private let enableSTUN: Bool
 
     private var eventLoopTask: Task<Void, Never>?
     private var heartbeatTask: Task<Void, Never>?
@@ -242,13 +267,15 @@ public actor P2PManager {
         trustStore: TrustStore = TrustStore(),
         config: P2PNodeConfig = P2PNodeConfig(),
         signaling: (any SignalingTransport)? = nil,
-        inMemoryPeerNetwork: InMemoryPeerNetwork? = nil
+        inMemoryPeerNetwork: InMemoryPeerNetwork? = nil,
+        enableSTUN: Bool = true
     ) {
         self.identity = identity
         self.trustStore = trustStore
         self.config = config
         self.signaling = signaling ?? NostrRelayPool(relayURLs: config.relays)
         self.inMemoryPeerNetwork = inMemoryPeerNetwork
+        self.enableSTUN = enableSTUN
         self.datagramService = P2PAppleTalkService(
             virtualNetwork: identity.defaultVirtualNetwork,
             localNode: identity.defaultVirtualNode
@@ -325,6 +352,10 @@ public actor P2PManager {
         guard !isRunning else { return }
         isRunning = true
 
+        let table = peerOriginTable
+        await datagramService.setLearnedNetworkCallback { peerID, net in
+            table.addNetwork(peerID: peerID, network: net)
+        }
         await signaling.start()
 
         // Always subscribe to our personal sealed Trust Inbox (last 7 days for offline request delivery!)
@@ -377,6 +408,8 @@ public actor P2PManager {
         stopNetworkPathMonitor()
         heartbeatTask?.cancel()
         heartbeatTask = nil
+        pendingPresenceReplyTask?.cancel()
+        pendingPresenceReplyTask = nil
         eventLoopTask?.cancel()
         eventLoopTask = nil
 
@@ -385,10 +418,11 @@ public actor P2PManager {
         for s in sessions {
             await teardownSession(s)
         }
-        for (_, pending) in pendingUDPTransports {
+        for (_, pending) in pendingWebRTCTransports {
             await pending.transport.close()
         }
-        pendingUDPTransports.removeAll()
+        pendingWebRTCTransports.removeAll()
+        publicGuests.removeAll()
         subscribedTopics.removeAll()
         await signaling.stop()
         notifCont.yield(.snapshotChanged)
@@ -514,6 +548,7 @@ public actor P2PManager {
         guard let card = directoryCards[key], card.isPublicOpen else {
             throw P2PIdentityError.invalidPeerCode("Peer is not advertising Public access.")
         }
+        publicGuests[key] = (card.encryptionPublicKeyHex, card.displayName)
         await subscribeOnce(topicTag: TrysteroTopics.pairwiseTopicHash(identity.peerID, key), since: nil)
         try await sendSealedInboxMessage(
             kind: .publicHello,
@@ -691,7 +726,7 @@ public actor P2PManager {
                 guests.append(pid)
             }
         }
-        for (pid, pending) in pendingUDPTransports where states[pid] == nil {
+        for (pid, pending) in pendingWebRTCTransports where states[pid] == nil {
             states[pid] = await pending.transport.connectionState()
         }
 
@@ -765,6 +800,19 @@ public actor P2PManager {
                 return
             }
         }
+
+        for (guestPeerID, info) in publicGuests where activeSessions[guestPeerID] == nil {
+            if event.topicTag == TrysteroTopics.pairwiseTopicHash(identity.peerID, guestPeerID) {
+                await handlePairwiseEvent(
+                    peerID: guestPeerID,
+                    encryptionPublicKeyHex: info.encryptionPublicKeyHex,
+                    displayName: info.displayName,
+                    isPublicGuest: true,
+                    content: event.content
+                )
+                return
+            }
+        }
     }
 
     private func handleDirectoryEvent(_ content: String) async {
@@ -777,10 +825,28 @@ public actor P2PManager {
         guard card.verify(minPowDifficulty: min(config.powDifficulty, 8), maxAgeSeconds: 300) else { return }
 
         let dirCard = card.toDirectoryPeerCard(seenAt: Date())
+        let isNewPeer = (directoryCards[dirCard.peerID] == nil)
         directoryCards[dirCard.peerID] = dirCard
         if directoryCards.count > Self.directoryMaxEntries {
             let sorted = directoryCards.values.sorted { $0.seenAt > $1.seenAt }
             directoryCards = Dictionary(uniqueKeysWithValues: sorted.prefix(Self.directoryMaxEntries).map { ($0.peerID, $0) })
+        }
+
+        // Ephemeral NIP-01 kind 20000 events are not retained by relays, so when a
+        // brand-new peer joins the Directory, reply once (rate-limited to 0.5s, or
+        // deferred once if we just published) so late-joining peers discover each
+        // other immediately regardless of startup ordering.
+        if isNewPeer, (config.visibility == .discoverable || config.visibility == .publicOpen) {
+            let elapsed = Date().timeIntervalSince(lastPresencePublishAt)
+            if elapsed >= 0.5 {
+                await publishPresenceIfVisible()
+            } else if pendingPresenceReplyTask == nil {
+                let delayMs = max(50, Int((0.55 - elapsed) * 1000))
+                pendingPresenceReplyTask = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(delayMs))
+                    await self?.flushPendingPresenceReply()
+                }
+            }
         }
 
         // Update lastSeen for trusted peers and initiate connection if offline
@@ -879,11 +945,13 @@ public actor P2PManager {
         case .publicHello:
             guard config.visibility == .publicOpen, !trustStore.isBlocked(msg.fromPeerID) else { return }
             let key = msg.fromPeerID.lowercased()
+            let guestName = msg.displayName.isEmpty ? "Guest" : msg.displayName
+            publicGuests[key] = (msg.fromEncryptionPublicKeyHex, guestName)
             await subscribeOnce(topicTag: TrysteroTopics.pairwiseTopicHash(identity.peerID, key), since: nil)
             await initiatePeerConnection(
                 peerID: key,
                 encryptionPublicKeyHex: msg.fromEncryptionPublicKeyHex,
-                displayName: msg.displayName.isEmpty ? "Guest" : msg.displayName,
+                displayName: guestName,
                 isPublicGuest: true
             )
             notifCont.yield(.snapshotChanged)
@@ -905,7 +973,7 @@ public actor P2PManager {
         }
 
         switch signal.kind {
-        case .offer, .answer, .candidate, .iceRestart:
+        case .offer, .iceRestart:
             if inMemoryPeerNetwork != nil {
                 if activeSessions[peerID] == nil {
                     await establishInMemorySession(
@@ -919,71 +987,75 @@ public actor P2PManager {
                 return
             }
 
-            // Real encrypted UDP transport with deterministic polite/impolite glare resolution
-            let transport: EncryptedUDPPeerTransport
-            var replaceExistingSession = false
-            if let existing = pendingUDPTransports[peerID], existing.nonce == signal.sessionNonce {
-                transport = existing.transport
-            } else if signal.kind == .offer, let existing = pendingUDPTransports[peerID] {
-                // Glare: both sides sent an offer with different nonces simultaneously.
-                // Higher peerID (initiator) wins; polite peer yields and adopts the initiator's nonce!
-                let iAmInitiator = TrysteroTopics.isInitiator(localPeerID: identity.peerID, remotePeerID: peerID)
-                if iAmInitiator {
-                    // Ignore polite peer's competing offer; re-send our own offer so they adopt ours
-                    let myCandidates = (try? await existing.transport.openAndGatherCandidates(performSTUN: false)) ?? []
-                    let reOffer = PairwiseSignalMessage(
-                        kind: .offer,
-                        fromPeerID: identity.peerID,
-                        sessionNonce: existing.nonce,
-                        ephemeralPublicKeyHex: await existing.transport.ephemeralPublicKeyHex(),
-                        candidates: myCandidates
-                    )
-                    if let enc = try? reOffer.encrypt(with: pairKey) {
-                        try? await signaling.publish(
-                            topicTag: TrysteroTopics.pairwiseTopicHash(identity.peerID, peerID),
-                            content: enc,
-                            ephemeral: true
-                        )
-                    }
-                    return
-                } else {
-                    // Polite peer yields: close stale transport and adopt the initiator's sessionNonce!
-                    await existing.transport.close()
-                    let fresh = EncryptedUDPPeerTransport(
-                        localPeerID: identity.peerID,
-                        remotePeerID: peerID,
-                        sessionNonce: signal.sessionNonce,
-                        turnConfig: config.turnServer.isConfigured ? config.turnServer : nil
-                    )
-                    pendingUDPTransports[peerID] = (signal.sessionNonce, fresh)
-                    transport = fresh
-                    replaceExistingSession = true
-                }
-            } else {
-                let fresh = EncryptedUDPPeerTransport(
-                    localPeerID: identity.peerID,
-                    remotePeerID: peerID,
-                    sessionNonce: signal.sessionNonce,
-                    turnConfig: config.turnServer.isConfigured ? config.turnServer : nil
-                )
-                pendingUDPTransports[peerID] = (signal.sessionNonce, fresh)
-                transport = fresh
-                replaceExistingSession = (activeSessions[peerID]?.sessionNonce != signal.sessionNonce)
+            guard let remoteSDP = signal.sdp, !remoteSDP.isEmpty else {
+                p2pLogger.debug("Ignoring pairwise offer without SDP from \(peerID.prefix(12))")
+                return
             }
 
-            let localCandidates = (try? await transport.openAndGatherCandidates(performSTUN: true)) ?? []
-            await transport.applyRemoteSignal(
-                ephemeralPublicKeyHex: signal.ephemeralPublicKeyHex,
-                candidates: signal.candidates
+            // Standard WebRTC glare resolution: higher peerID (impolite initiator) wins;
+            // lower peerID (polite peer) yields and answers the initiator's offer.
+            if let existing = pendingWebRTCTransports[peerID] {
+                if existing.nonce == signal.sessionNonce && existing.answered {
+                    return
+                }
+                if existing.isOfferer && !existing.answered {
+                    let iAmInitiator = TrysteroTopics.isInitiator(localPeerID: identity.peerID, remotePeerID: peerID)
+                    if iAmInitiator {
+                        if let myOffer = existing.localOfferSDP {
+                            let reOffer = PairwiseSignalMessage(
+                                kind: .offer,
+                                fromPeerID: identity.peerID,
+                                sessionNonce: existing.nonce,
+                                sdp: myOffer
+                            )
+                            if let enc = try? reOffer.encrypt(with: pairKey) {
+                                try? await signaling.publish(
+                                    topicTag: TrysteroTopics.pairwiseTopicHash(identity.peerID, peerID),
+                                    content: enc,
+                                    ephemeral: true
+                                )
+                            }
+                        }
+                        // Ignore polite peer's offer while our impolite offer is ready or still gathering ICE.
+                        return
+                    }
+                }
+                // Tear down superseded transport before answering the new offer
+                await existing.transport.close()
+                pendingWebRTCTransports.removeValue(forKey: peerID)
+                if let old = activeSessions.removeValue(forKey: peerID) {
+                    await datagramService.detachPeer(peerID: old.peerID)
+                    if let oldPort = old.routerPort, let router = attachedRouter {
+                        await router.detachPort(id: oldPort.id)
+                    }
+                }
+            }
+
+            let transport = WebRTCDataChannelTransport(
+                localPeerID: identity.peerID,
+                remotePeerID: peerID,
+                sessionNonce: signal.sessionNonce,
+                turnConfig: config.turnServer.isConfigured ? config.turnServer : nil,
+                enableSTUN: enableSTUN
+            )
+            pendingWebRTCTransports[peerID] = PendingWebRTC(
+                nonce: signal.sessionNonce,
+                transport: transport,
+                isOfferer: false,
+                localOfferSDP: nil,
+                answered: true
             )
 
-            if signal.kind == .offer || signal.kind == .iceRestart {
+            do {
+                let answerSDP = try await transport.acceptOfferAndCreateAnswerSDP(
+                    remoteSDP,
+                    gatherTimeoutMs: enableSTUN ? 2500 : 800
+                )
                 let reply = PairwiseSignalMessage(
                     kind: .answer,
                     fromPeerID: identity.peerID,
                     sessionNonce: signal.sessionNonce,
-                    ephemeralPublicKeyHex: await transport.ephemeralPublicKeyHex(),
-                    candidates: localCandidates
+                    sdp: answerSDP
                 )
                 if let enc = try? reply.encrypt(with: pairKey) {
                     try? await signaling.publish(
@@ -991,15 +1063,6 @@ public actor P2PManager {
                         content: enc,
                         ephemeral: true
                     )
-                }
-            }
-
-            if activeSessions[peerID] == nil || replaceExistingSession {
-                if let old = activeSessions.removeValue(forKey: peerID), old.sessionNonce != signal.sessionNonce {
-                    await datagramService.detachPeer(peerID: old.peerID)
-                    if let oldPort = old.routerPort, let router = attachedRouter {
-                        await router.detachPort(id: oldPort.id)
-                    }
                 }
                 await activateSession(
                     peerID: peerID,
@@ -1009,6 +1072,46 @@ public actor P2PManager {
                     sessionNonce: signal.sessionNonce,
                     link: transport
                 )
+            } catch {
+                p2pLogger.warning("Failed to answer WebRTC offer from \(peerID.prefix(12)): \(error.localizedDescription)")
+                await transport.close()
+                pendingWebRTCTransports.removeValue(forKey: peerID)
+            }
+
+        case .answer:
+            if inMemoryPeerNetwork != nil {
+                if activeSessions[peerID] == nil {
+                    await establishInMemorySession(
+                        peerID: peerID,
+                        encryptionPublicKeyHex: encryptionPublicKeyHex,
+                        displayName: displayName,
+                        isPublicGuest: isPublicGuest,
+                        sessionNonce: signal.sessionNonce
+                    )
+                }
+                return
+            }
+
+            guard let remoteSDP = signal.sdp, !remoteSDP.isEmpty,
+                  var existing = pendingWebRTCTransports[peerID],
+                  existing.nonce == signal.sessionNonce,
+                  existing.isOfferer,
+                  !existing.answered else {
+                return
+            }
+            existing.answered = true
+            pendingWebRTCTransports[peerID] = existing
+            do {
+                try await existing.transport.applyAnswerSDP(remoteSDP)
+            } catch {
+                p2pLogger.warning("Failed to apply WebRTC answer from \(peerID.prefix(12)): \(error.localizedDescription)")
+            }
+
+        case .candidate:
+            if let cand = signal.candidate, let mid = signal.mid,
+               let existing = pendingWebRTCTransports[peerID],
+               existing.nonce == signal.sessionNonce {
+                await existing.transport.addRemoteCandidate(candidate: cand, mid: mid)
             }
 
         case .bye:
@@ -1051,44 +1154,66 @@ public actor P2PManager {
             return
         }
 
-        // Real encrypted UDP hole-punching
-        let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)
-        let sessionNonce = String(nonce)
-        let transport = EncryptedUDPPeerTransport(
+        // Standard WebRTC DataChannel offer over Nostr (libdatachannel)
+        guard pendingWebRTCTransports[key] == nil else { return }
+        let sessionNonce = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16))
+        let transport = WebRTCDataChannelTransport(
             localPeerID: identity.peerID,
             remotePeerID: key,
             sessionNonce: sessionNonce,
-            turnConfig: config.turnServer.isConfigured ? config.turnServer : nil
+            turnConfig: config.turnServer.isConfigured ? config.turnServer : nil,
+            enableSTUN: enableSTUN
         )
-        pendingUDPTransports[key] = (sessionNonce, transport)
-        let candidates = (try? await transport.openAndGatherCandidates(performSTUN: true)) ?? []
+        pendingWebRTCTransports[key] = PendingWebRTC(
+            nonce: sessionNonce,
+            transport: transport,
+            isOfferer: true,
+            localOfferSDP: nil,
+            answered: false
+        )
 
-        if let theirEnc = Data(p2pHexString: encryptionPublicKeyHex),
-           let pairKey = try? identity.derivePairwiseKey(peerEncryptionPublicKey: theirEnc) {
-            let offer = PairwiseSignalMessage(
-                kind: .offer,
-                fromPeerID: identity.peerID,
-                sessionNonce: sessionNonce,
-                ephemeralPublicKeyHex: await transport.ephemeralPublicKeyHex(),
-                candidates: candidates
-            )
-            if let enc = try? offer.encrypt(with: pairKey) {
-                try? await signaling.publish(
-                    topicTag: TrysteroTopics.pairwiseTopicHash(identity.peerID, key),
-                    content: enc,
-                    ephemeral: true
+        do {
+            let offerSDP = try await transport.createOfferSDP(gatherTimeoutMs: enableSTUN ? 2500 : 800)
+            // Ensure we weren't superseded by a polite-peer yield while gathering ICE
+            guard var cur = pendingWebRTCTransports[key], cur.nonce == sessionNonce else {
+                await transport.close()
+                return
+            }
+            cur.localOfferSDP = offerSDP
+            pendingWebRTCTransports[key] = cur
+
+            if let theirEnc = Data(p2pHexString: encryptionPublicKeyHex),
+               let pairKey = try? identity.derivePairwiseKey(peerEncryptionPublicKey: theirEnc) {
+                let offer = PairwiseSignalMessage(
+                    kind: .offer,
+                    fromPeerID: identity.peerID,
+                    sessionNonce: sessionNonce,
+                    sdp: offerSDP
                 )
+                if let enc = try? offer.encrypt(with: pairKey) {
+                    try? await signaling.publish(
+                        topicTag: TrysteroTopics.pairwiseTopicHash(identity.peerID, key),
+                        content: enc,
+                        ephemeral: true
+                    )
+                }
+            }
+
+            await activateSession(
+                peerID: key,
+                encryptionPublicKeyHex: encryptionPublicKeyHex,
+                displayName: displayName,
+                isPublicGuest: isPublicGuest,
+                sessionNonce: sessionNonce,
+                link: transport
+            )
+        } catch {
+            p2pLogger.warning("Failed to create WebRTC offer for \(key.prefix(12)): \(error.localizedDescription)")
+            await transport.close()
+            if pendingWebRTCTransports[key]?.nonce == sessionNonce {
+                pendingWebRTCTransports.removeValue(forKey: key)
             }
         }
-
-        await activateSession(
-            peerID: key,
-            encryptionPublicKeyHex: encryptionPublicKeyHex,
-            displayName: displayName,
-            isPublicGuest: isPublicGuest,
-            sessionNonce: sessionNonce,
-            link: transport
-        )
     }
 
     private func establishInMemorySession(
@@ -1188,7 +1313,8 @@ public actor P2PManager {
 
     private func disconnectPeerImmediately(peerID: String) async {
         let key = peerID.lowercased()
-        if let pending = pendingUDPTransports.removeValue(forKey: key) {
+        publicGuests.removeValue(forKey: key)
+        if let pending = pendingWebRTCTransports.removeValue(forKey: key) {
             await pending.transport.close()
         }
         if let session = activeSessions.removeValue(forKey: key) {
@@ -1220,10 +1346,16 @@ public actor P2PManager {
         }
     }
 
+    private func flushPendingPresenceReply() async {
+        pendingPresenceReplyTask = nil
+        await publishPresenceIfVisible()
+    }
+
     private func publishPresenceIfVisible() async {
         guard isRunning else { return }
         // Unlisted nodes NEVER publish anything to the public Directory!
         guard config.visibility == .discoverable || config.visibility == .publicOpen else { return }
+        lastPresencePublishAt = Date()
         let mode = config.visibility == .publicOpen ? "public" : "approval"
         do {
             let card = try SignedDirectoryCard(
@@ -1315,56 +1447,98 @@ public actor P2PManager {
 #else
 
 /// Browser/WASI peer snapshot pushed from `scripts/wasm/demo/p2p-bridge.mjs`
-/// (`BroadcastChannel` multi-tab peering + WebRTC `RTCPeerConnection` data channels).
+/// (`NostrRelayPool` + `RTCPeerConnection` DataChannel + optional `BroadcastChannel`).
 public struct WASIBrowserPeerInfo: Sendable, Equatable {
     public let peerID: String
+    public let encryptionPublicKeyHex: String
     public let displayName: String
     public let zoneName: String
     public let transport: String
+    public let relayed: Bool
+    public let latencyMs: Int?
     public let txFrames: Int
     public let rxFrames: Int
 
     public init(
         peerID: String,
+        encryptionPublicKeyHex: String = "",
         displayName: String,
         zoneName: String,
         transport: String,
+        relayed: Bool = false,
+        latencyMs: Int? = nil,
         txFrames: Int = 0,
         rxFrames: Int = 0
     ) {
-        self.peerID = peerID
+        self.peerID = peerID.lowercased()
+        self.encryptionPublicKeyHex = encryptionPublicKeyHex.lowercased()
         self.displayName = displayName
         self.zoneName = zoneName
         self.transport = transport
+        self.relayed = relayed
+        self.latencyMs = latencyMs
         self.txFrames = txFrames
         self.rxFrames = rxFrames
     }
 }
 
-/// Host bridge hooks installed by `WASIVNetBridge` on WASI so `P2PManager` drives
-/// the real browser `BroadcastChannel` + WebRTC P2P fabric with zero `#if os(WASI)`
-/// inside `AfterTalkGUI/Services/P2PService.swift`.
-public struct WASIP2PBridgeHooks: Sendable {
-    public let onStart: @Sendable (String, String) -> Void
-    public let onStop: @Sendable () -> Void
-    public let onAcceptSignal: @Sendable (String) -> Void
-    public let onCreateOffer: @Sendable () -> String?
+/// Verified incoming Nostr Trust Inbox message delivered from `p2p-bridge.mjs` to WASI `P2PManager`.
+public struct WASIIncomingInboxMessage: Sendable, Equatable {
+    public let kind: String
+    public let fromPeerID: String
+    public let fromEncryptionPublicKeyHex: String
+    public let displayName: String
+    public let zoneName: String
+    public let note: String
+    public let inviteToken: String?
 
     public init(
-        onStart: @escaping @Sendable (String, String) -> Void,
-        onStop: @escaping @Sendable () -> Void,
-        onAcceptSignal: @escaping @Sendable (String) -> Void,
-        onCreateOffer: @escaping @Sendable () -> String?
+        kind: String,
+        fromPeerID: String,
+        fromEncryptionPublicKeyHex: String,
+        displayName: String,
+        zoneName: String,
+        note: String = "",
+        inviteToken: String? = nil
     ) {
-        self.onStart = onStart
-        self.onStop = onStop
-        self.onAcceptSignal = onAcceptSignal
-        self.onCreateOffer = onCreateOffer
+        self.kind = kind
+        self.fromPeerID = fromPeerID.lowercased()
+        self.fromEncryptionPublicKeyHex = fromEncryptionPublicKeyHex.lowercased()
+        self.displayName = displayName
+        self.zoneName = zoneName
+        self.note = note
+        self.inviteToken = inviteToken
     }
 }
 
-/// Browser/WASI `P2PManager` actor exposing the same trust store, relay status,
-/// invite links, and live snapshot API for the Platinum Peers UI and browser WebRTC bridge.
+/// Host bridge hooks installed by `WASIVNetBridge` on WASI so `P2PManager` drives
+/// the real browser Nostr + WebRTC P2P fabric with zero `#if os(WASI)`
+/// inside `AfterTalkGUI/Services/P2PService.swift`.
+public struct WASIP2PBridgeHooks: Sendable {
+    public let onStart: @Sendable (String, String, String, String, [String], [String], [(peerID: String, encPubHex: String, displayName: String)]) -> Void
+    public let onStop: @Sendable () -> Void
+    public let onUpdateConfig: @Sendable (String, String, String, String, [String], [String]) -> Void
+    public let onAcceptSignal: @Sendable (String) -> Void
+    public let onActionJSON: @Sendable (String) -> Void
+
+    public init(
+        onStart: @escaping @Sendable (String, String, String, String, [String], [String], [(peerID: String, encPubHex: String, displayName: String)]) -> Void,
+        onStop: @escaping @Sendable () -> Void,
+        onUpdateConfig: @escaping @Sendable (String, String, String, String, [String], [String]) -> Void,
+        onAcceptSignal: @escaping @Sendable (String) -> Void,
+        onActionJSON: @escaping @Sendable (String) -> Void
+    ) {
+        self.onStart = onStart
+        self.onStop = onStop
+        self.onUpdateConfig = onUpdateConfig
+        self.onAcceptSignal = onAcceptSignal
+        self.onActionJSON = onActionJSON
+    }
+}
+
+/// Browser/WASI `P2PManager` actor exposing the same trust store, real Nostr relay status,
+/// verified Directory cards, sealed Trust Inbox, invite links, and live WebRTC peer snapshot
+/// API for the Platinum Peers UI.
 public actor P2PManager {
     public nonisolated(unsafe) static var browserHooks: WASIP2PBridgeHooks?
     public nonisolated(unsafe) static weak var activeInstance: P2PManager?
@@ -1374,6 +1548,8 @@ public actor P2PManager {
     private var config: P2PNodeConfig
     private var isRunning = false
     private var browserPeers: [String: WASIBrowserPeerInfo] = [:]
+    private var nostrDirectoryCards: [String: DirectoryPeerCard] = [:]
+    private var nostrRelayStatuses: [SignalingRelayStatus] = []
     private var broadcastChannelReady = true
     private var webrtcReady = true
     private let notifContinuation: AsyncStream<P2PNotificationEvent>.Continuation
@@ -1391,33 +1567,89 @@ public actor P2PManager {
 
     public func updateConfig(_ mutate: @Sendable (inout P2PNodeConfig) -> Void) {
         mutate(&config)
+        if isRunning {
+            Self.browserHooks?.onUpdateConfig(
+                config.displayName,
+                config.zoneName,
+                config.note,
+                config.visibility.rawValue,
+                config.advertisedServices,
+                config.relays
+            )
+        }
+        notifContinuation.yield(.snapshotChanged)
     }
 
     public func setVisibility(_ visibility: PeerVisibility) {
         config.visibility = visibility
+        if isRunning {
+            Self.browserHooks?.onUpdateConfig(
+                config.displayName,
+                config.zoneName,
+                config.note,
+                config.visibility.rawValue,
+                config.advertisedServices,
+                config.relays
+            )
+        }
+        notifContinuation.yield(.snapshotChanged)
     }
 
     public func start() {
         isRunning = true
-        Self.browserHooks?.onStart(config.displayName, config.zoneName)
+        let trusted = trustStore.trustedPeers.map {
+            (peerID: $0.peerID, encPubHex: $0.encryptionPublicKeyHex, displayName: $0.displayName)
+        }
+        Self.browserHooks?.onStart(
+            config.displayName,
+            config.zoneName,
+            config.note,
+            config.visibility.rawValue,
+            config.advertisedServices,
+            config.relays,
+            trusted
+        )
         notifContinuation.yield(.snapshotChanged)
     }
 
     public func stop() {
         isRunning = false
         browserPeers.removeAll()
+        nostrDirectoryCards.removeAll()
+        nostrRelayStatuses = nostrRelayStatuses.map {
+            SignalingRelayStatus(
+                url: $0.url,
+                state: .disconnected,
+                lastError: nil,
+                lastConnectedAt: $0.lastConnectedAt,
+                eventsReceived: $0.eventsReceived,
+                eventsPublished: $0.eventsPublished
+            )
+        }
         Self.browserHooks?.onStop()
         notifContinuation.yield(.snapshotChanged)
     }
 
-    /// Updates live browser P2P peer list pushed from `p2p-bridge.mjs` via `aftertalk_p2p_on_event`.
+    /// Updates live browser P2P peer list, Nostr relay statuses, and verified Directory cards
+    /// pushed from `p2p-bridge.mjs` via `aftertalk_p2p_on_state_json`.
     public func applyBrowserBridgeUpdate(
         peers: [WASIBrowserPeerInfo],
+        directoryPeers: [DirectoryPeerCard] = [],
+        relayStatuses: [SignalingRelayStatus] = [],
         broadcastChannelAvailable: Bool,
         webrtcAvailable: Bool
     ) {
         self.broadcastChannelReady = broadcastChannelAvailable
         self.webrtcReady = webrtcAvailable
+        if !relayStatuses.isEmpty {
+            self.nostrRelayStatuses = relayStatuses
+        }
+
+        var nextDir: [String: DirectoryPeerCard] = [:]
+        for card in directoryPeers where card.peerID != identity.peerID && !trustStore.isBlocked(card.peerID) {
+            nextDir[card.peerID] = card
+        }
+        self.nostrDirectoryCards = nextDir
 
         let previousIDs = Set(browserPeers.keys)
         var nextMap: [String: WASIBrowserPeerInfo] = [:]
@@ -1427,7 +1659,7 @@ public actor P2PManager {
                 notifContinuation.yield(.peerConnected(
                     peerID: p.peerID,
                     displayName: p.displayName,
-                    relayed: false
+                    relayed: p.relayed
                 ))
             }
         }
@@ -1437,6 +1669,87 @@ public actor P2PManager {
         }
         browserPeers = nextMap
         notifContinuation.yield(.snapshotChanged)
+    }
+
+    /// Processes a verified, unsealed incoming Nostr Trust Inbox message pushed from JS.
+    public func applyBrowserInboxMessage(_ msg: WASIIncomingInboxMessage) {
+        guard isRunning, msg.fromPeerID != identity.peerID else { return }
+        switch msg.kind {
+        case "trust_request":
+            let outcome = trustStore.recordIncomingRequest(
+                peerID: msg.fromPeerID,
+                encryptionPublicKeyHex: msg.fromEncryptionPublicKeyHex,
+                displayName: msg.displayName,
+                zoneName: msg.zoneName,
+                note: msg.note,
+                inviteToken: msg.inviteToken,
+                privacyPolicy: config.privacyPolicy
+            )
+            switch outcome {
+            case .queued(let req):
+                notifContinuation.yield(.incomingTrustRequest(req))
+                notifContinuation.yield(.snapshotChanged)
+            case .autoApprovedByInvite(let peer):
+                emitAction([
+                    "action": "approve_request",
+                    "peerID": peer.peerID,
+                    "encryptionPublicKeyHex": peer.encryptionPublicKeyHex,
+                    "displayName": peer.displayName,
+                ])
+                notifContinuation.yield(.trustAutoApproved(peer))
+                notifContinuation.yield(.snapshotChanged)
+            case .alreadyTrusted(let peer):
+                emitAction([
+                    "action": "approve_request",
+                    "peerID": peer.peerID,
+                    "encryptionPublicKeyHex": peer.encryptionPublicKeyHex,
+                    "displayName": peer.displayName,
+                ])
+            case .ignored:
+                break
+            }
+
+        case "trust_accepted":
+            if let peer = trustStore.markOutgoingAccepted(
+                peerID: msg.fromPeerID,
+                encryptionPublicKeyHex: msg.fromEncryptionPublicKeyHex,
+                displayName: msg.displayName,
+                zoneName: msg.zoneName
+            ) {
+                emitAction([
+                    "action": "connect_trusted",
+                    "peerID": peer.peerID,
+                    "encryptionPublicKeyHex": peer.encryptionPublicKeyHex,
+                    "displayName": peer.displayName,
+                ])
+                notifContinuation.yield(.trustAccepted(peer))
+                notifContinuation.yield(.snapshotChanged)
+            }
+
+        case "trust_revoked":
+            if let existing = trustStore.trustedPeer(for: msg.fromPeerID) {
+                emitAction([
+                    "action": "disconnect_peer",
+                    "peerID": existing.peerID,
+                ])
+                notifContinuation.yield(.peerRevoked(peerID: existing.peerID, displayName: existing.displayName))
+                notifContinuation.yield(.snapshotChanged)
+            }
+
+        case "public_hello":
+            guard config.visibility == .publicOpen, !trustStore.isBlocked(msg.fromPeerID) else { return }
+            emitAction([
+                "action": "accept_public_guest",
+                "peerID": msg.fromPeerID,
+                "encryptionPublicKeyHex": msg.fromEncryptionPublicKeyHex,
+                "displayName": msg.displayName.isEmpty ? "Guest" : msg.displayName,
+                "zoneName": msg.zoneName,
+            ])
+            notifContinuation.yield(.snapshotChanged)
+
+        default:
+            break
+        }
     }
 
     public func attachRouter(_ router: AppleTalkRouter?) {}
@@ -1459,15 +1772,29 @@ public actor P2PManager {
         encryptionPublicKeyHex: String,
         displayName: String,
         zoneName: String,
-        note: String = ""
+        note: String = "",
+        inviteToken: String? = nil
     ) throws -> PendingTrustRequest {
         let req = trustStore.recordOutgoingRequest(
             peerID: peerID,
             encryptionPublicKeyHex: encryptionPublicKeyHex,
             displayName: displayName,
             zoneName: zoneName,
-            note: note
+            note: note,
+            inviteToken: inviteToken
         )
+        var payload: [String: String] = [
+            "action": "send_trust_request",
+            "peerID": req.peerID,
+            "encryptionPublicKeyHex": req.encryptionPublicKeyHex,
+            "displayName": req.displayName,
+            "zoneName": req.zoneName,
+            "note": note,
+        ]
+        if let inviteToken, !inviteToken.isEmpty {
+            payload["inviteToken"] = inviteToken
+        }
+        emitAction(payload)
         notifContinuation.yield(.snapshotChanged)
         return req
     }
@@ -1475,24 +1802,59 @@ public actor P2PManager {
     public func sendTrustRequest(peerReference: String, note: String = "") throws -> PendingTrustRequest {
         let trimmed = peerReference.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            throw P2PIdentityError.unavailableOnWASI("Enter a peer code, invite URI, or WebRTC offer/answer code.")
+            throw P2PIdentityError.invalidPeerCode("Enter an AfterTalk peer code (aft1...) or invite link.")
         }
         if trimmed.hasPrefix("aftertalk-offer:") || trimmed.hasPrefix("aftertalk-answer:") {
             Self.browserHooks?.onAcceptSignal(trimmed)
+            let req = trustStore.recordOutgoingRequest(
+                peerID: trimmed,
+                encryptionPublicKeyHex: trimmed,
+                displayName: "WebRTC Peer",
+                zoneName: config.zoneName,
+                note: note
+            )
+            notifContinuation.yield(.snapshotChanged)
+            return req
         }
-        let req = trustStore.recordOutgoingRequest(
-            peerID: trimmed,
-            encryptionPublicKeyHex: trimmed,
-            displayName: trimmed.hasPrefix("aftertalk-") ? "WebRTC Peer" : NodeIdentity.fingerprint(forPeerID: trimmed),
-            zoneName: config.zoneName,
-            note: note
+
+        let parsed = try NodeIdentity.parsePeerReference(trimmed)
+        guard parsed.peerID != identity.peerID else {
+            throw P2PIdentityError.invalidPeerCode("Cannot add your own peer code.")
+        }
+        let card = nostrDirectoryCards[parsed.peerID]
+        let encPubHex: String
+        if let enc = parsed.encryptionPublicKey {
+            encPubHex = enc.p2pHexString
+        } else if let card {
+            encPubHex = card.encryptionPublicKeyHex
+        } else {
+            throw P2PIdentityError.invalidPeerCode("Peer code must include encryption key (use full aft1... code or Directory entry).")
+        }
+        let name = parsed.displayNameHint ?? card?.displayName ?? NodeIdentity.fingerprint(forPeerID: parsed.peerID)
+        let zone = card?.zoneName ?? ""
+        return try sendTrustRequest(
+            peerID: parsed.peerID,
+            encryptionPublicKeyHex: encPubHex,
+            displayName: name,
+            zoneName: zone,
+            note: note,
+            inviteToken: parsed.inviteToken
         )
-        notifContinuation.yield(.snapshotChanged)
-        return req
     }
 
     public func connectPublicGuest(peerID: String) throws {
-        _ = peerID
+        let key = peerID.lowercased()
+        guard let card = nostrDirectoryCards[key], card.isPublicOpen else {
+            throw P2PIdentityError.invalidPeerCode("Peer is not advertising Public access.")
+        }
+        emitAction([
+            "action": "connect_public_guest",
+            "peerID": key,
+            "encryptionPublicKeyHex": card.encryptionPublicKeyHex,
+            "displayName": card.displayName,
+            "zoneName": card.zoneName,
+        ])
+        notifContinuation.yield(.snapshotChanged)
     }
 
     public func approveRequest(
@@ -1505,7 +1867,15 @@ public actor P2PManager {
             permissions: permissions,
             shareOverrides: shareOverrides
         )
-        if let peer { notifContinuation.yield(.trustAccepted(peer)) }
+        if let peer {
+            emitAction([
+                "action": "approve_request",
+                "peerID": peer.peerID,
+                "encryptionPublicKeyHex": peer.encryptionPublicKeyHex,
+                "displayName": peer.displayName,
+            ])
+            notifContinuation.yield(.trustAccepted(peer))
+        }
         return peer
     }
 
@@ -1520,12 +1890,24 @@ public actor P2PManager {
     }
 
     public func revokePeer(peerID: String) {
+        let existing = trustStore.trustedPeer(for: peerID)
         trustStore.removeTrustedPeer(peerID: peerID)
+        emitAction([
+            "action": "revoke_peer",
+            "peerID": peerID.lowercased(),
+            "encryptionPublicKeyHex": existing?.encryptionPublicKeyHex ?? "",
+        ])
         notifContinuation.yield(.snapshotChanged)
     }
 
     public func blockPeer(peerID: String, displayName: String = "") {
+        let existing = trustStore.trustedPeer(for: peerID)
         trustStore.blockPeer(peerID: peerID, displayName: displayName)
+        emitAction([
+            "action": "revoke_peer",
+            "peerID": peerID.lowercased(),
+            "encryptionPublicKeyHex": existing?.encryptionPublicKeyHex ?? "",
+        ])
         notifContinuation.yield(.snapshotChanged)
     }
 
@@ -1539,51 +1921,61 @@ public actor P2PManager {
         notifContinuation.yield(.snapshotChanged)
     }
 
+    private func emitAction(_ dict: [String: String]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict, options: []),
+              let json = String(data: data, encoding: .utf8) else {
+            return
+        }
+        Self.browserHooks?.onActionJSON(json)
+    }
+
     public func snapshot() -> P2PSnapshot {
-        var relays: [SignalingRelayStatus] = []
+        // Use real Nostr relay statuses reported by `p2p-nostr.mjs`; fall back to disconnected config list before first update.
+        let effectiveNostrRelays: [SignalingRelayStatus] = nostrRelayStatuses.isEmpty
+            ? config.relays.map { SignalingRelayStatus(url: $0, state: .disconnected) }
+            : nostrRelayStatuses
+        let connectedNostrCount = isRunning
+            ? effectiveNostrRelays.filter { $0.state == .connected }.count
+            : 0
+
+        var relays: [SignalingRelayStatus] = effectiveNostrRelays
         if broadcastChannelReady {
             relays.append(SignalingRelayStatus(
                 url: "broadcast-channel://aftertalk-lan",
                 state: isRunning ? .connected : .disconnected,
                 lastConnectedAt: isRunning ? Date() : nil,
-                eventsReceived: browserPeers.values.reduce(0) { $0 + $1.rxFrames },
-                eventsPublished: browserPeers.values.reduce(0) { $0 + $1.txFrames }
-            ))
-        }
-        if webrtcReady {
-            relays.append(SignalingRelayStatus(
-                url: "webrtc://yorenet-p2p (STUN/TURN)",
-                state: isRunning ? .connected : .disconnected,
-                lastConnectedAt: isRunning ? Date() : nil
-            ))
-        }
-        for url in config.relays {
-            relays.append(SignalingRelayStatus(
-                url: url,
-                state: isRunning ? .connected : .disconnected,
-                lastConnectedAt: isRunning ? Date() : nil
+                eventsReceived: browserPeers.values.filter { $0.transport == "broadcast-channel" }.reduce(0) { $0 + $1.rxFrames },
+                eventsPublished: browserPeers.values.filter { $0.transport == "broadcast-channel" }.reduce(0) { $0 + $1.txFrames }
             ))
         }
 
         var connStates: [String: PeerConnectionState] = [:]
         var guestPeerIDs: [String] = []
-        var dirCards: [DirectoryPeerCard] = []
+        var mergedDir: [String: DirectoryPeerCard] = nostrDirectoryCards
         let trustedIDs = Set(trustStore.trustedPeers.map(\.peerID))
 
         for peer in browserPeers.values {
-            connStates[peer.peerID] = .connectedDirect(latencyMs: 1)
+            connStates[peer.peerID] = peer.relayed
+                ? .connectedRelayed(latencyMs: peer.latencyMs)
+                : .connectedDirect(latencyMs: peer.latencyMs ?? (peer.transport == "broadcast-channel" ? 1 : nil))
             if !trustedIDs.contains(peer.peerID) {
                 guestPeerIDs.append(peer.peerID)
             }
-            dirCards.append(DirectoryPeerCard(
-                peerID: peer.peerID,
-                encryptionPublicKeyHex: peer.peerID,
-                displayName: peer.displayName,
-                zoneName: peer.zoneName,
-                note: peer.transport == "webrtc" ? "WebRTC DataChannel Peer" : "Same-Browser Tab Peer",
-                accessMode: "public",
-                services: ["AppleShare", "EtherTalk L2"]
-            ))
+            if mergedDir[peer.peerID] == nil {
+                mergedDir[peer.peerID] = DirectoryPeerCard(
+                    peerID: peer.peerID,
+                    encryptionPublicKeyHex: peer.encryptionPublicKeyHex.isEmpty ? peer.peerID : peer.encryptionPublicKeyHex,
+                    displayName: peer.displayName,
+                    zoneName: peer.zoneName,
+                    note: peer.transport == "webrtc" ? "WebRTC DataChannel Peer" : "Same-Browser Tab Peer",
+                    accessMode: "public",
+                    services: ["AppleShare"]
+                )
+            }
+        }
+
+        let sortedDir = mergedDir.values.sorted {
+            $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
         }
 
         return P2PSnapshot(
@@ -1593,13 +1985,13 @@ public actor P2PManager {
             fingerprint: identity.fingerprint,
             virtualNetwork: identity.defaultVirtualNetwork,
             visibility: config.visibility,
-            connectedRelayCount: isRunning ? relays.filter { $0.state == .connected }.count : 0,
+            connectedRelayCount: connectedNostrCount,
             relayStatuses: relays,
             trustedPeers: trustStore.trustedPeers,
             incomingRequests: trustStore.incomingRequests,
             outgoingRequests: trustStore.outgoingRequests,
             blockedPeers: trustStore.blockedPeers,
-            directoryPeers: dirCards,
+            directoryPeers: sortedDir,
             connectionStates: connStates,
             activeAliases: [:],
             activeGuestPeerIDs: guestPeerIDs

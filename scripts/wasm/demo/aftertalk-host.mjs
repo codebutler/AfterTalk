@@ -629,16 +629,36 @@ export async function startAfterTalkHost({
       return 0;
     },
 
-    // --- Browser P2P Fabric Host Bridge (`BrowserP2PBridge`) ---
-    aftertalk_p2p_start(namePtr, nameLen, zonePtr, zoneLen) {
+    // --- Browser P2P Fabric Host Bridge (`BrowserP2PBridge` + `NostrRelayPool`) ---
+    aftertalk_p2p_start(cfgPtr, cfgLen) {
       if (!p2pBridge) return;
-      const displayName = readUTF8(namePtr, nameLen);
-      const zoneName = readUTF8(zonePtr, zoneLen);
-      queueMicrotask(() => p2pBridge.start({ displayName, zoneName }));
+      const raw = readUTF8(cfgPtr, cfgLen);
+      let cfg = {};
+      try { cfg = raw ? JSON.parse(raw) : {}; } catch { cfg = {}; }
+      queueMicrotask(() => p2pBridge.start(cfg));
+    },
+    aftertalk_p2p_update_config(cfgPtr, cfgLen) {
+      if (!p2pBridge) return;
+      const raw = readUTF8(cfgPtr, cfgLen);
+      let cfg = {};
+      try { cfg = raw ? JSON.parse(raw) : {}; } catch { cfg = {}; }
+      queueMicrotask(() => p2pBridge.updateConfig(cfg));
     },
     aftertalk_p2p_stop() {
       if (!p2pBridge) return;
       queueMicrotask(() => p2pBridge.stop());
+    },
+    aftertalk_p2p_action(actionPtr, actionLen) {
+      if (!p2pBridge) return;
+      const raw = readUTF8(actionPtr, actionLen);
+      let action = null;
+      try { action = raw ? JSON.parse(raw) : null; } catch { action = null; }
+      if (!action) return;
+      queueMicrotask(() => {
+        p2pBridge.handleAction(action).catch((err) => {
+          console.warn('[AfterTalk P2P] Action error:', err);
+        });
+      });
     },
     aftertalk_p2p_accept_signal(codePtr, codeLen) {
       if (!p2pBridge) return;
@@ -840,14 +860,36 @@ export async function startAfterTalkHost({
   if (typeof exports.wasi_gui_set_p2p_autostart === 'function') {
     exports.wasi_gui_set_p2p_autostart(autoStartP2P ? 1 : 0);
   }
+  if (p2pBridge?.identity && typeof exports.aftertalk_p2p_set_identity === 'function') {
+    const idPayload = encoder.encode(JSON.stringify({
+      seedHex: p2pBridge.identity.seedHex,
+      peerID: p2pBridge.identity.peerID,
+      encryptionPublicKeyHex: p2pBridge.identity.encryptionPublicKeyHex,
+      peerCode: p2pBridge.identity.peerCode,
+      fingerprint: p2pBridge.identity.fingerprint,
+      defaultVirtualNetwork: p2pBridge.identity.defaultVirtualNetwork,
+    }));
+    withWasmBytes(idPayload, (ptr, len) => {
+      exports.aftertalk_p2p_set_identity(ptr, len);
+    });
+  }
 
-  // Push browser P2P peer updates into WASI `P2PManager` whenever peers join/leave.
+  // Push browser P2P state & inbox updates into WASI `P2PManager`.
   function pushP2PSnapshot(snap) {
     if (!exports?.aftertalk_p2p_on_state_json || !snap) return;
     const jsonBytes = encoder.encode(JSON.stringify(snap));
     queueMicrotask(() => {
       withWasmBytes(jsonBytes, (ptr, len) => {
         exports.aftertalk_p2p_on_state_json(ptr, len);
+      });
+    });
+  }
+  function pushP2PInboxMessage(msg) {
+    if (!exports?.aftertalk_p2p_on_inbox_json || !msg) return;
+    const jsonBytes = encoder.encode(JSON.stringify(msg));
+    queueMicrotask(() => {
+      withWasmBytes(jsonBytes, (ptr, len) => {
+        exports.aftertalk_p2p_on_inbox_json(ptr, len);
       });
     });
   }
@@ -859,6 +901,11 @@ export async function startAfterTalkHost({
       if (ev?.type === 'peer_connected') {
         queueMicrotask(() => exports.aftertalk_trigger_nbp_refresh?.());
       }
+    };
+    const prevInbox = p2pBridge.onInboxMessage;
+    p2pBridge.onInboxMessage = (msg) => {
+      prevInbox?.(msg);
+      pushP2PInboxMessage(msg);
     };
   }
 
@@ -1329,6 +1376,16 @@ export async function startAfterTalkHost({
       const bytes = encoder.encode(String(serviceName || ''));
       return withWasmBytes(bytes, (ptr, len) => {
         return exports.aftertalk_demo_service_action(ptr, len, start ? 1 : 0, Number(openWindow) || 0) !== 0;
+      });
+    },
+    requestP2PDirectoryPeer(peerID, note = '') {
+      if (typeof exports?.aftertalk_p2p_request_directory_peer !== 'function') return false;
+      const idBytes = encoder.encode(String(peerID || ''));
+      const noteBytes = encoder.encode(String(note || ''));
+      return withWasmBytes(idBytes, (idPtr, idLen) => {
+        return withWasmBytes(noteBytes, (nPtr, nLen) => {
+          return exports.aftertalk_p2p_request_directory_peer(idPtr, idLen, nPtr, nLen) !== 0;
+        });
       });
     },
     getStatus() {
