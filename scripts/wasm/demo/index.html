@@ -451,8 +451,7 @@
       right: 6px;
       bottom: 38px;
       min-width: 228px;
-      max-height: calc(100vh - 50px);
-      overflow-y: auto;
+      overflow: visible;
       padding: 3px 0;
       background: var(--menu-bg);
       color: var(--win-text);
@@ -523,12 +522,20 @@
     .tray-submenu-host {
       position: relative;
     }
+    .tray-submenu-host:hover > .tray-menu-item:not(.is-disabled),
+    .tray-submenu-host.is-open > .tray-menu-item:not(.is-disabled) {
+      background: var(--accent-bg);
+      color: var(--accent-fg);
+    }
     .tray-submenu-panel {
       display: none;
       position: absolute;
       right: 100%;
-      bottom: -3px;
+      top: -4px;
+      margin-right: -1px;
       min-width: 184px;
+      max-height: calc(100vh - 60px);
+      overflow-y: auto;
       padding: 3px 0;
       background: var(--menu-bg);
       color: var(--win-text);

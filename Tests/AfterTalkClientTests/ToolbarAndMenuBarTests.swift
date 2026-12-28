@@ -152,6 +152,7 @@ final class ToolbarAndMenuBarTests: XCTestCase {
         let allTitles = items.compactMap { item -> String? in
             switch item {
             case .action(_, let title, _, _): return title
+            case .submenu(let title, _, _): return title
             case .sectionHeader(let title): return title
             case .separator: return nil
             }
@@ -159,6 +160,7 @@ final class ToolbarAndMenuBarTests: XCTestCase {
         for removed in [
             "Chooser...",
             "Server Address...",
+            "Saved Servers",
             "Mounted Volumes",
             "Mounted Volumes...",
             "Compact Mode",
@@ -169,7 +171,7 @@ final class ToolbarAndMenuBarTests: XCTestCase {
         ] {
             XCTAssertFalse(
                 allTitles.contains(where: { $0.contains(removed) }),
-                "Removed tray menu item \"\(removed)\" should not appear in descriptors"
+                "Removed or empty tray menu item \"\(removed)\" should not appear in descriptors"
             )
         }
 
@@ -182,7 +184,7 @@ final class ToolbarAndMenuBarTests: XCTestCase {
         ])
     }
 
-    func testStatusBarMenuIncludesSavedServersAllTenServicesUncheckedShowAfterTalkAndHidesHelperOnLinux() {
+    func testStatusBarMenuIncludesSavedServersSubmenuAllTenServicesUncheckedShowAfterTalkAndHidesHelperOnLinux() {
         let allStates = Dictionary(
             uniqueKeysWithValues: ToolbarServiceButton.allCases.map {
                 ($0, ToolbarServiceRuntimeState(isRunning: $0 == .mcp, canToggle: true))
@@ -204,14 +206,21 @@ final class ToolbarAndMenuBarTests: XCTestCase {
             if case .sectionHeader(let title) = item { return title }
             return nil
         }
-        XCTAssertEqual(headers, ["Saved Servers", "Services", "Utilities"])
+        XCTAssertEqual(headers, ["Services", "Utilities"])
 
         // Show AfterTalk is unchecked when main window is hidden
         XCTAssertEqual(items[0], .action(id: .toggleMainWindow, title: "Show AfterTalk", isChecked: false, isEnabled: true))
 
-        // Direct 1-click saved server items (flat, no nested submenu)
-        XCTAssertTrue(items.contains(.action(id: .connectSavedServer(index: 0), title: "Quadra 800", isChecked: nil, isEnabled: true)))
-        XCTAssertTrue(items.contains(.action(id: .connectSavedServer(index: 1), title: "PowerMac G4", isChecked: nil, isEnabled: true)))
+        // Saved Servers appears as a submenu directly below Show AfterTalk (not a flat section header)
+        XCTAssertEqual(items[1], .submenu(
+            title: "Saved Servers",
+            isEnabled: true,
+            items: [
+                .action(id: .connectSavedServer(index: 0), title: "Quadra 800", isChecked: nil, isEnabled: true),
+                .action(id: .connectSavedServer(index: 1), title: "PowerMac G4", isChecked: nil, isEnabled: true),
+            ]
+        ))
+        XCTAssertFalse(items.contains(.action(id: .connectSavedServer(index: 0), title: "Quadra 800", isChecked: nil, isEnabled: true)))
 
         // All 10 services present in canonical order
         let serviceActions = items.compactMap { item -> ToolbarServiceButton? in

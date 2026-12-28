@@ -226,11 +226,12 @@ public enum StatusBarMenuActionID: Sendable, Equatable {
 /// Pure, SwiftImGui-free representation of a menu bar item.
 public enum StatusBarMenuDescriptor: Sendable, Equatable {
     case action(id: StatusBarMenuActionID, title: String, isChecked: Bool?, isEnabled: Bool)
+    case submenu(title: String, isEnabled: Bool, items: [StatusBarMenuDescriptor])
     case sectionHeader(title: String)
     case separator
 }
 
-/// Builds the flat section-header menu bar structure mirroring the floating toolbar.
+/// Builds the tray / menu bar structure mirroring the floating toolbar.
 public enum StatusBarMenuBuilder {
     public static func buildDescriptors(from snapshot: StatusBarMenuSnapshot) -> [StatusBarMenuDescriptor] {
         var items: [StatusBarMenuDescriptor] = []
@@ -243,17 +244,17 @@ public enum StatusBarMenuBuilder {
             isEnabled: true
         ))
 
-        // Saved Servers (omitted when empty)
+        // Saved Servers submenu (omitted when empty)
         if !snapshot.savedServers.isEmpty {
-            items.append(.sectionHeader(title: "Saved Servers"))
-            for (index, saved) in snapshot.savedServers.prefix(12).enumerated() {
-                items.append(.action(
+            let serverItems = snapshot.savedServers.prefix(12).enumerated().map { index, saved in
+                StatusBarMenuDescriptor.action(
                     id: .connectSavedServer(index: index),
                     title: saved.title,
                     isChecked: nil,
                     isEnabled: true
-                ))
+                )
             }
+            items.append(.submenu(title: "Saved Servers", isEnabled: true, items: serverItems))
         }
 
         // Services (exact same visible list as the floating toolbar)

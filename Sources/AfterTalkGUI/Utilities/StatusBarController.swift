@@ -87,50 +87,68 @@ final class StatusBarController {
         )
 
         let descriptors = StatusBarMenuBuilder.buildDescriptors(from: snapshot)
-        return descriptors.map { descriptor in
-            switch descriptor {
-            case .separator:
-                return .separator
+        return descriptors.map {
+            Self.mapDescriptor($0, appState: appState, savedServers: savedServers, onQuit: onQuit)
+        }
+    }
 
-            case .sectionHeader(let title):
-                return .sectionHeader(title: title)
+    private static func mapDescriptor(
+        _ descriptor: StatusBarMenuDescriptor,
+        appState: AppState,
+        savedServers: [SavedServer],
+        onQuit: @escaping @MainActor () -> Void
+    ) -> TrayMenuItem {
+        switch descriptor {
+        case .separator:
+            return .separator
 
-            case .action(let id, let title, let isChecked, let isEnabled):
-                return .action(title: title, isChecked: isChecked, isEnabled: isEnabled) {
-                    switch id {
-                    case .toggleMainWindow:
-                        if appState.showMainWindow {
-                            appState.hideMainWindow()
-                        } else {
-                            Application.activate()
-                            appState.openChooserWindow()
-                        }
-                    case .connectSavedServer(let index):
-                        if index < savedServers.count {
-                            Application.activate()
-                            appState.connectSavedServer(savedServers[index])
-                        }
-                    case .toggleService(let service):
-                        // Toggle background services without stealing window focus.
-                        appState.toggleService(service)
-                    case .openNetworkInspector:
+        case .sectionHeader(let title):
+            return .sectionHeader(title: title)
+
+        case .submenu(let title, let isEnabled, let children):
+            return .submenu(
+                title: title,
+                isEnabled: isEnabled,
+                items: children.map {
+                    Self.mapDescriptor($0, appState: appState, savedServers: savedServers, onQuit: onQuit)
+                }
+            )
+
+        case .action(let id, let title, let isChecked, let isEnabled):
+            return .action(title: title, isChecked: isChecked, isEnabled: isEnabled) {
+                switch id {
+                case .toggleMainWindow:
+                    if appState.showMainWindow {
+                        appState.hideMainWindow()
+                    } else {
                         Application.activate()
-                        appState.openNetworkInspectorWindow()
-                    case .openPacketMonitor:
-                        Application.activate()
-                        appState.openPacketMonitorWindow()
-                    case .openProgramLinking:
-                        Application.activate()
-                        appState.openProgramLinkingWindow()
-                    case .openHelperMonitor:
-                        Application.activate()
-                        appState.openHelperMonitorWindow()
-                    case .openSettings:
-                        Application.activate()
-                        appState.openSettingsWindow()
-                    case .quit:
-                        onQuit()
+                        appState.openChooserWindow()
                     }
+                case .connectSavedServer(let index):
+                    if index < savedServers.count {
+                        Application.activate()
+                        appState.connectSavedServer(savedServers[index])
+                    }
+                case .toggleService(let service):
+                    // Toggle background services without stealing window focus.
+                    appState.toggleService(service)
+                case .openNetworkInspector:
+                    Application.activate()
+                    appState.openNetworkInspectorWindow()
+                case .openPacketMonitor:
+                    Application.activate()
+                    appState.openPacketMonitorWindow()
+                case .openProgramLinking:
+                    Application.activate()
+                    appState.openProgramLinkingWindow()
+                case .openHelperMonitor:
+                    Application.activate()
+                    appState.openHelperMonitorWindow()
+                case .openSettings:
+                    Application.activate()
+                    appState.openSettingsWindow()
+                case .quit:
+                    onQuit()
                 }
             }
         }

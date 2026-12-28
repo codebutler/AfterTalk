@@ -1140,12 +1140,15 @@ async function main() {
         (function() {
           const menu = document.getElementById('tray-menu');
           const visible = Boolean(menu && !menu.classList.contains('hidden'));
-          const items = Array.from(menu?.querySelectorAll('.tray-menu-item, .tray-menu-header') || []).map((el) => {
+          const menuRect = menu ? menu.getBoundingClientRect() : null;
+          const topEls = Array.from(menu?.querySelectorAll(':scope > .tray-menu-item, :scope > .tray-menu-header, :scope > .tray-submenu-host > .tray-menu-item') || []);
+          const items = topEls.map((el) => {
             const isHeader = el.classList.contains('tray-menu-header');
+            const isSubmenu = el.getAttribute('aria-haspopup') === 'menu';
             const labelEl = el.querySelector('.tray-menu-label');
             const checkEl = el.querySelector('.tray-menu-check');
             return {
-              role: isHeader ? 'header' : 'item',
+              role: isHeader ? 'header' : (isSubmenu ? 'submenu' : 'item'),
               title: (labelEl ? labelEl.textContent : el.textContent).trim(),
               id: Number(el.dataset.trayItemId || 0),
               disabled: Boolean(el.disabled),
@@ -1153,6 +1156,12 @@ async function main() {
               checkMark: checkEl ? checkEl.textContent.trim() : '',
             };
           });
+          const subPanel = menu?.querySelector('.tray-submenu-panel[data-tray-submenu="Saved Servers"]');
+          const subRect = subPanel ? subPanel.getBoundingClientRect() : null;
+          const savedSubItems = Array.from(subPanel?.querySelectorAll('.tray-menu-item') || []).map((el) => ({
+            title: (el.querySelector('.tray-menu-label')?.textContent || el.textContent).trim(),
+            id: Number(el.dataset.trayItemId || 0),
+          }));
           const centerOf = (title) => {
             const el = menu?.querySelector(\`[data-tray-title="\${title}"]\`);
             if (!el) return null;
@@ -1162,7 +1171,17 @@ async function main() {
           return {
             visible,
             items,
+            savedServersSubmenu: {
+              open: Boolean(subPanel && subRect && subRect.width > 0 && subRect.height > 0),
+              inViewportLeftOfMenu: Boolean(
+                subRect && menuRect && subRect.width > 80 && subRect.height > 20
+                && subRect.left >= 0 && subRect.right <= menuRect.left + 2
+                && subRect.top >= 0 && subRect.bottom <= window.innerHeight
+              ),
+              items: savedSubItems,
+            },
             showAfterTalkCenter: centerOf('Show AfterTalk'),
+            savedServersCenter: centerOf('Saved Servers'),
             settingsCenter: centerOf('Settings...'),
           };
         })()
@@ -1173,7 +1192,7 @@ async function main() {
     console.log('==> Live WASI StatusBarController tray menu (checked):', JSON.stringify(trayMenuInfo));
     if (!trayMenuInfo.visible) throw new Error('Expected #tray-menu to open when clicking #tray-aftertalk-btn');
     const trayTitles = trayMenuInfo.items.map((i) => i.title);
-    for (const required of ['Show AfterTalk', 'Network Inspector...', 'Settings...', 'Quit AfterTalk']) {
+    for (const required of ['Show AfterTalk', 'Saved Servers', 'Network Inspector...', 'Settings...', 'Quit AfterTalk']) {
       if (!trayTitles.some((t) => t.includes(required))) {
         throw new Error(`Expected live StatusBarController tray menu item "${required}", got: ${JSON.stringify(trayTitles)}`);
       }
@@ -1196,6 +1215,13 @@ async function main() {
     if (!showItemChecked || showItemChecked.title !== 'Show AfterTalk' || showItemChecked.checked !== 'true' || showItemChecked.checkMark !== '✓') {
       throw new Error(`Expected first tray item "Show AfterTalk" to be checked with ✓, got: ${JSON.stringify(showItemChecked)}`);
     }
+    const savedServersItem = trayMenuInfo.items[1];
+    if (!savedServersItem || savedServersItem.role !== 'submenu' || savedServersItem.title !== 'Saved Servers') {
+      throw new Error(`Expected second tray item to be "Saved Servers" submenu, got: ${JSON.stringify(savedServersItem)}`);
+    }
+    if (!trayMenuInfo.savedServersSubmenu.items.some((i) => i.title.includes('Quadra 650') && i.id > 0)) {
+      throw new Error(`Expected "Quadra 650" inside Saved Servers submenu, got: ${JSON.stringify(trayMenuInfo.savedServersSubmenu.items)}`);
+    }
     await cdp.screenshot(path.join(shotsDir, '13-tray-menu-light.png'));
     console.log('==> Captured 13-tray-menu-light.png');
 
@@ -1203,6 +1229,26 @@ async function main() {
     await waitFrames(cdp, 10);
     await cdp.screenshot(path.join(shotsDir, '14-tray-menu-dark.png'));
     console.log('==> Captured 14-tray-menu-dark.png');
+
+    // Click "Saved Servers" to open the Platinum cascading flyout submenu and capture Light & Dark screenshots!
+    await setColorScheme('light');
+    await waitFrames(cdp, 6);
+    if (!trayMenuInfo.savedServersCenter) throw new Error('Saved Servers submenu item not found in tray menu');
+    console.log(`==> Opening "Saved Servers" submenu at (${trayMenuInfo.savedServersCenter.x}, ${trayMenuInfo.savedServersCenter.y})...`);
+    await browserClick(trayMenuInfo.savedServersCenter.x, trayMenuInfo.savedServersCenter.y);
+    await sleep(150);
+    const submenuInfo = await inspectTrayMenu();
+    console.log('==> Open Saved Servers submenu state:', JSON.stringify(submenuInfo.savedServersSubmenu));
+    if (!submenuInfo.savedServersSubmenu.open || !submenuInfo.savedServersSubmenu.inViewportLeftOfMenu) {
+      throw new Error(`Expected Saved Servers submenu flyout to be visible to the left of #tray-menu, got: ${JSON.stringify(submenuInfo.savedServersSubmenu)}`);
+    }
+    await cdp.screenshot(path.join(shotsDir, '13b-tray-saved-servers-submenu-light.png'));
+    console.log('==> Captured 13b-tray-saved-servers-submenu-light.png');
+
+    await setColorScheme('dark');
+    await waitFrames(cdp, 10);
+    await cdp.screenshot(path.join(shotsDir, '14a-tray-saved-servers-submenu-dark.png'));
+    console.log('==> Captured 14a-tray-saved-servers-submenu-dark.png');
 
     // Toggle "Show AfterTalk" OFF to hide the main AfterTalk window and clear the checkmark!
     await setColorScheme('light');
