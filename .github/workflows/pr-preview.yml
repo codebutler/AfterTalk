@@ -166,6 +166,9 @@ jobs:
         )
       )
     runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     env:
       SITE_BASE: /AfterTalk/pr-preview/pr-${{ github.event.pull_request.number }}/
     steps:
