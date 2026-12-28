@@ -373,3 +373,41 @@ test('YoreFS AFP backend enforces read-only mounts and supports multi-chunk bina
   );
   await yorefs.unmount('/Volumes/Macintosh HD');
 });
+
+test('YoreFS stores registered mount credentials separately from listMounts() and clears them on unmount', async () => {
+  const mock = createMockAFPMCP({
+    'Private Share': {
+      '/Secret.txt': { type: 'file', data: 'top secret' },
+    },
+  });
+  const wasi = createWasiShim();
+  const yorefs = new YoreFS({ rootBackend: createWasiVfsBackend(wasi) });
+
+  const rec = await mountAFPVolume(yorefs, {
+    callMCPTool: mock.callMCPTool,
+    server: 'Quadra 650',
+    volume: 'Private Share',
+    username: 'alice',
+    password: 'hunter2-secret-password',
+    isGuest: false,
+  });
+
+  // Public mount records must never serialize passwords
+  const serialized = JSON.stringify(yorefs.listMounts());
+  assert.equal(serialized.includes('hunter2-secret-password'), false);
+  assert.equal(rec.meta.hasRegisteredCredentials, true);
+
+  // Internal credential lookup returns exact credentials for opening in AfterTalk Finder
+  assert.deepEqual(yorefs.getMountCredentials('/Volumes/Private Share'), {
+    username: 'alice',
+    password: 'hunter2-secret-password',
+    isGuest: false,
+  });
+
+  await yorefs.unmount('/Volumes/Private Share');
+  assert.deepEqual(yorefs.getMountCredentials('/Volumes/Private Share'), {
+    username: '',
+    password: '',
+    isGuest: true,
+  });
+});

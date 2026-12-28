@@ -504,6 +504,7 @@ export class YoreFS {
     this.rootBackend = rootBackend;
     this.home = normalizePath(home);
     this._mounts = new Map(); // normalized mountPath -> MountRecord
+    this._mountCredentials = new Map(); // normalized mountPath -> { username, password, isGuest } (never serialized)
     this._listeners = new Set();
     if (typeof onMountChange === 'function') {
       this._listeners.add(onMountChange);
@@ -538,25 +539,47 @@ export class YoreFS {
       throw makeFsError('EEXIST', `A volume is already mounted at '${norm}'.`);
     }
 
+    const { credentials, ...publicMeta } = meta || {};
+    const hasRegisteredCredentials = Boolean(
+      credentials && !credentials.isGuest && credentials.username,
+    );
     const record = {
       path: norm,
       backend,
       mountedAt: Date.now(),
       meta: {
-        kind: meta.kind || backend.kind || 'custom',
-        server: meta.server || backend.serverName || '',
-        address: meta.address || backend.address || '',
-        volume: meta.volume || backend.volumeName || basename(norm),
-        sourceURL: meta.sourceURL || backend.name || norm,
-        readOnly: Boolean(meta.readOnly ?? backend.readOnly),
-        totalBytes: Number(meta.totalBytes ?? backend.totalBytes ?? 0),
-        freeBytes: Number(meta.freeBytes ?? backend.freeBytes ?? 0),
-        ...meta,
+        kind: publicMeta.kind || backend.kind || 'custom',
+        server: publicMeta.server || backend.serverName || '',
+        address: publicMeta.address || backend.address || '',
+        volume: publicMeta.volume || backend.volumeName || basename(norm),
+        sourceURL: publicMeta.sourceURL || backend.name || norm,
+        readOnly: Boolean(publicMeta.readOnly ?? backend.readOnly),
+        totalBytes: Number(publicMeta.totalBytes ?? backend.totalBytes ?? 0),
+        freeBytes: Number(publicMeta.freeBytes ?? backend.freeBytes ?? 0),
+        hasRegisteredCredentials,
+        ...publicMeta,
       },
     };
     this._mounts.set(norm, record);
+    if (credentials) {
+      this._mountCredentials.set(norm, {
+        username: String(credentials.username || ''),
+        password: String(credentials.password || ''),
+        isGuest: credentials.isGuest !== false,
+      });
+    }
     this._notifyMounts();
     return this._publicMountRecord(record);
+  }
+
+  /**
+   * Returns non-serialized credentials captured when mounting `mountPath` (for
+   * opening the same mounted AFP share in AfterTalk's Platinum Finder window).
+   */
+  getMountCredentials(mountPath) {
+    const norm = normalizePath(mountPath);
+    const creds = this._mountCredentials.get(norm);
+    return creds ? { ...creds } : { username: '', password: '', isGuest: true };
   }
 
   /**
@@ -567,6 +590,7 @@ export class YoreFS {
     const rec = this._mounts.get(norm);
     if (!rec) return false;
     this._mounts.delete(norm);
+    this._mountCredentials.delete(norm);
     try {
       await rec.backend.dispose?.();
     } catch {}
@@ -960,6 +984,11 @@ export async function mountAFPVolume(
       readOnly: backend.readOnly,
       totalBytes: backend.totalBytes,
       freeBytes: backend.freeBytes,
+      credentials: {
+        username: String(username || ''),
+        password: String(password || ''),
+        isGuest: isGuest !== false && !username,
+      },
     });
   } catch (err) {
     await backend.dispose?.().catch(() => {});

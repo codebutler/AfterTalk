@@ -506,13 +506,10 @@
     }
 
     /* Authentic Classic Mac OS 9 Platinum Upward System Tray Popup Menu */
-    #tray-menu {
+    #tray-menu,
+    #desktop-context-menu {
       position: fixed;
-      right: 6px;
-      bottom: 38px;
-      min-width: 228px;
-      max-height: calc(100vh - 50px);
-      overflow-y: auto;
+      min-width: 176px;
       padding: 3px 0;
       background: var(--menu-bg);
       color: var(--win-text);
@@ -521,9 +518,18 @@
         inset 1px 1px 0 var(--win-hi),
         inset -1px -1px 0 var(--win-lo),
         2px 2px 0 rgba(0, 0, 0, 0.35);
+      z-index: 1320;
+    }
+    #tray-menu {
+      right: 6px;
+      bottom: 38px;
+      min-width: 228px;
+      max-height: calc(100vh - 50px);
+      overflow-y: auto;
       z-index: 1300;
     }
-    #tray-menu.hidden {
+    #tray-menu.hidden,
+    #desktop-context-menu.hidden {
       display: none;
     }
     .tray-menu-sep {
@@ -1302,6 +1308,7 @@
   </footer>
 
   <div id="tray-menu" class="hidden" role="menu" aria-label="AfterTalk Menu"></div>
+  <div id="desktop-context-menu" class="hidden" role="menu" aria-label="Volume Actions"></div>
 
   <section id="network-popover" class="hidden" role="dialog" aria-label="Virtual Network Status">
     <div class="net-pop-header">

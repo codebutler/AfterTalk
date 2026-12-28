@@ -499,10 +499,12 @@ private struct YoreFSMountSnapshot: Decodable {
     let path: String
     let volume: String
     let server: String
+    let address: String?
     let sourceURL: String?
     let readOnly: Bool?
     let totalBytes: UInt64?
     let freeBytes: UInt64?
+    let hasRegisteredCredentials: Bool?
 }
 
 @MainActor
@@ -519,11 +521,14 @@ final class FSKitMountService {
     @State var linuxFuseStatus: LinuxFuseStatusInfo = .unavailable
     @State var linuxMountBaseDirectory: String = "/Volumes"
     @State var isMounting: Bool = false
-    @State var statusMessage: String = "Volumes mount into YoreFS (/Volumes/) and open in Terminal."
+    @State var statusMessage: String = "Volumes mount into YoreFS (/Volumes/) and open in AfterTalk Finder."
     @State var errorMessage: String = ""
 
     private var nextReqID: UInt32 = 1
     private var activeReqID: UInt32? = nil
+    private var mountAddresses: [String: String] = [:]
+    private var mountNeedsHostCredentials: Set<String> = []
+    private var guiMountCredentials: [String: (username: String, password: String)] = [:]
 
     init() {}
     var resolvedLinuxMountBaseDirectory: String { "/Volumes" }
@@ -581,6 +586,13 @@ final class FSKitMountService {
         errorMessage = ""
         statusMessage = "Mounting \"\(volumeName)\" into /Volumes/..."
 
+        let credKey = "\(selection.name.lowercased())|\(volumeName.lowercased())"
+        if !isGuest && !username.isEmpty {
+            guiMountCredentials[credKey] = (username: username, password: password)
+        } else {
+            guiMountCredentials.removeValue(forKey: credKey)
+        }
+
         let payload = YoreFSMountRequestPayload(
             server: targetSpec,
             serverName: selection.name,
@@ -603,11 +615,51 @@ final class FSKitMountService {
     func unmountVolume(_ entry: MountedVolumeEntry) {
         errorMessage = ""
         statusMessage = "Unmounting \"\(entry.name)\"..."
+        guiMountCredentials.removeValue(forKey: "\(entry.serverHost.lowercased())|\(entry.name.lowercased())")
         WASIAssetRegistry.requestYoreFSUnmount(mountPath: entry.mountPoint.path)
     }
 
     func revealInFinder(_ entry: MountedVolumeEntry) {
-        WASIAssetRegistry.requestYoreFSReveal(mountPath: entry.mountPoint.path)
+        let mountPath = entry.mountPoint.path
+        let credKey = "\(entry.serverHost.lowercased())|\(entry.name.lowercased())"
+        let cachedCreds = guiMountCredentials[credKey]
+
+        if let appState = WASIVirtualEnvironment.shared.boundAppState {
+            // Focus immediately if a Platinum Finder window for this mounted share is already open.
+            if let existing = WASIVirtualEnvironment.shared.findOpenBrowserSession(
+                host: entry.serverHost,
+                volume: entry.name,
+                appState: appState
+            ) {
+                WASIVirtualEnvironment.shared.focusBrowserSession(existing, appState: appState)
+                return
+            }
+
+            // If this share was mounted from Ghostty Terminal with registered credentials that
+            // only the JS YoreFS host holds, round-trip via `aftertalk_yorefs_reveal` so the
+            // host forwards the credentials into `wasi_gui_open_mounted_volume`.
+            if mountNeedsHostCredentials.contains(mountPath),
+               cachedCreds == nil,
+               WASIVirtualEnvironment.isVirtualLANMode {
+                WASIAssetRegistry.requestYoreFSReveal(mountPath: mountPath)
+                return
+            }
+
+            let targetHost = (mountAddresses[mountPath]?.isEmpty == false)
+                ? mountAddresses[mountPath]!
+                : entry.serverHost
+            WASIVirtualEnvironment.shared.openMountedVolume(
+                host: targetHost,
+                volume: entry.name,
+                username: cachedCreds?.username ?? "",
+                password: cachedCreds?.password ?? "",
+                isReadOnly: entry.isReadOnly,
+                appState: appState
+            )
+            return
+        }
+
+        WASIAssetRegistry.requestYoreFSReveal(mountPath: mountPath)
     }
 
     func stopAllManagedMounts() {
@@ -616,14 +668,25 @@ final class FSKitMountService {
         }
         mountedVolumes = []
         selectedMountID = nil
+        mountAddresses.removeAll()
+        mountNeedsHostCredentials.removeAll()
+        guiMountCredentials.removeAll()
     }
 
     func applySyncedMounts(jsonData: Data) {
         guard let decoded = try? JSONDecoder().decode([YoreFSMountSnapshot].self, from: jsonData) else {
             return
         }
+        var nextAddresses: [String: String] = [:]
+        var nextNeedsCreds: Set<String> = []
         mountedVolumes = decoded.map { item in
-            MountedVolumeEntry(
+            if let addr = item.address, !addr.isEmpty {
+                nextAddresses[item.path] = addr
+            }
+            if item.hasRegisteredCredentials == true {
+                nextNeedsCreds.insert(item.path)
+            }
+            return MountedVolumeEntry(
                 id: item.path,
                 name: item.volume.isEmpty ? URL(fileURLWithPath: item.path).lastPathComponent : item.volume,
                 sourceURL: item.sourceURL ?? item.path,
@@ -634,6 +697,8 @@ final class FSKitMountService {
                 freeBytes: item.freeBytes ?? 0
             )
         }
+        mountAddresses = nextAddresses
+        mountNeedsHostCredentials = nextNeedsCreds
         if let selected = selectedMountID, !mountedVolumes.contains(where: { $0.id == selected }) {
             selectedMountID = mountedVolumes.first?.id
         } else if selectedMountID == nil {
@@ -641,7 +706,7 @@ final class FSKitMountService {
         }
         if !isMounting {
             statusMessage = mountedVolumes.isEmpty
-                ? "Volumes mount into YoreFS (/Volumes/) and open in Terminal."
+                ? "Volumes mount into YoreFS (/Volumes/) and open in AfterTalk Finder."
                 : "\(mountedVolumes.count) volume\(mountedVolumes.count == 1 ? "" : "s") mounted in YoreFS."
         }
     }

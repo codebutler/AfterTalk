@@ -152,6 +152,7 @@ export async function bootDesktop(bootOptions = {}) {
   const taskbarWindowsEl = document.getElementById('taskbar-windows');
   const trayBtn = document.getElementById('tray-aftertalk-btn');
   const trayMenuEl = document.getElementById('tray-menu');
+  const desktopContextMenuEl = document.getElementById('desktop-context-menu');
   const trayNetworkBtn = document.getElementById('tray-network-btn');
   const trayNetworkDot = document.getElementById('tray-network-dot');
   const networkPopoverEl = document.getElementById('network-popover');
@@ -399,6 +400,7 @@ export async function bootDesktop(bootOptions = {}) {
 
   // Upward Classic Platinum System Tray popups (AfterTalk menu, Virtual Network Status, WebSerial)
   let isTrayMenuOpen = false;
+  let isDesktopContextMenuOpen = false;
   let isNetworkPopoverOpen = false;
   let isSerialPopoverOpen = false;
   let isWispCustomExpanded = false;
@@ -990,8 +992,19 @@ export async function bootDesktop(bootOptions = {}) {
     trayBtn?.setAttribute('aria-expanded', 'false');
   }
 
+  function closeDesktopContextMenu() {
+    if (!isDesktopContextMenuOpen) return;
+    isDesktopContextMenuOpen = false;
+    desktopContextMenuEl?.classList.add('hidden');
+    if (desktopContextMenuEl) {
+      desktopContextMenuEl.innerHTML = '';
+      delete desktopContextMenuEl.dataset.mountPath;
+    }
+  }
+
   function closeAllTrayPopups() {
     closeTrayMenu();
+    closeDesktopContextMenu();
     closeNetworkPopover();
     closeSerialPopover();
   }
@@ -1256,6 +1269,9 @@ export async function bootDesktop(bootOptions = {}) {
     if (isTrayMenuOpen && !e.target.closest('#tray-menu, #tray-aftertalk-btn')) {
       closeTrayMenu();
     }
+    if (isDesktopContextMenuOpen && !e.target.closest('#desktop-context-menu')) {
+      closeDesktopContextMenu();
+    }
     if (isNetworkPopoverOpen && !e.target.closest('#network-popover, #tray-network-btn')) {
       closeNetworkPopover();
     }
@@ -1267,10 +1283,13 @@ export async function bootDesktop(bootOptions = {}) {
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (isTrayMenuOpen) closeTrayMenu();
+      if (isDesktopContextMenuOpen) closeDesktopContextMenu();
       if (isNetworkPopoverOpen) closeNetworkPopover();
       if (isSerialPopoverOpen) closeSerialPopover();
     }
   });
+
+  window.addEventListener('resize', closeDesktopContextMenu);
 
   const networkIndicatorInterval = setInterval(() => {
     updateNetworkTrayIndicator();
@@ -1354,6 +1373,93 @@ export async function bootDesktop(bootOptions = {}) {
       if (isNetworkPopoverOpen) renderNetworkPopover();
     },
   });
+  function openMountedVolumeInFinder(mountOrPath) {
+    if (!aftertalkHost) return false;
+    const rec = typeof mountOrPath === 'string'
+      ? (yorefs?.listMounts()?.find((m) => m.path === mountOrPath) || { path: mountOrPath })
+      : (mountOrPath || {});
+    const mountPath = rec.path || '';
+    const creds = mountPath && yorefs?.getMountCredentials
+      ? yorefs.getMountCredentials(mountPath)
+      : { username: '', password: '', isGuest: true };
+    const host = rec.server || rec.address || '';
+    const volume = rec.volume || (mountPath ? mountPath.split('/').filter(Boolean).pop() : '') || '';
+    const ok = aftertalkHost.openMountedVolume({
+      host,
+      volume,
+      user: creds.isGuest ? '' : creds.username,
+      password: creds.isGuest ? '' : creds.password,
+      mountPoint: mountPath,
+    });
+    wm.focus('aftertalk');
+    return ok;
+  }
+
+  function openVolumeContextMenu(mountRecord, clientX, clientY) {
+    if (!desktopContextMenuEl || !mountRecord) return;
+    closeAllTrayPopups();
+    desktopContextMenuEl.innerHTML = '';
+    desktopContextMenuEl.dataset.mountPath = mountRecord.path;
+
+    const addAction = ({ id, label, bold = false, onClick }) => {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'tray-menu-item';
+      row.setAttribute('role', 'menuitem');
+      row.dataset.action = id;
+      const checkSpan = document.createElement('span');
+      checkSpan.className = 'tray-menu-check';
+      const labelSpan = document.createElement('span');
+      labelSpan.className = 'tray-menu-label';
+      labelSpan.textContent = label;
+      if (bold) labelSpan.style.fontWeight = '700';
+      row.appendChild(checkSpan);
+      row.appendChild(labelSpan);
+      row.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeDesktopContextMenu();
+        void onClick();
+      });
+      desktopContextMenuEl.appendChild(row);
+    };
+
+    addAction({
+      id: 'open',
+      label: 'Open',
+      bold: true,
+      onClick: () => openMountedVolumeInFinder(mountRecord),
+    });
+    addAction({
+      id: 'open-terminal',
+      label: 'Open in Terminal',
+      onClick: async () => {
+        const term = await openTerminalWindow();
+        await term?.openAtPath(mountRecord.path);
+      },
+    });
+    const sep = document.createElement('div');
+    sep.className = 'tray-menu-sep';
+    sep.setAttribute('role', 'separator');
+    desktopContextMenuEl.appendChild(sep);
+    addAction({
+      id: 'eject',
+      label: 'Eject',
+      onClick: async () => {
+        await yorefs?.unmount(mountRecord.path);
+      },
+    });
+
+    desktopContextMenuEl.classList.remove('hidden');
+    const menuRect = desktopContextMenuEl.getBoundingClientRect();
+    const maxLeft = Math.max(6, window.innerWidth - menuRect.width - 6);
+    const maxTop = Math.max(6, window.innerHeight - 40 - menuRect.height);
+    const left = Math.max(6, Math.min(maxLeft, Math.round(clientX)));
+    const top = Math.max(6, Math.min(maxTop, Math.round(clientY)));
+    desktopContextMenuEl.style.left = `${left}px`;
+    desktopContextMenuEl.style.top = `${top}px`;
+    isDesktopContextMenuOpen = true;
+  }
+
   aftertalkHost = await startAfterTalkHost({
     canvas: aftertalkCanvas,
     container: stageEl,
@@ -1391,8 +1497,7 @@ export async function bootDesktop(bootOptions = {}) {
         });
         aftertalkHost?.completeYoreFSMount(reqId, true, `Mounted "${rec.volume}" at ${rec.path}`);
         if (req.reveal) {
-          const term = await openTerminalWindow();
-          await term?.openAtPath(rec.path);
+          openMountedVolumeInFinder(rec);
         }
       } catch (err) {
         aftertalkHost?.completeYoreFSMount(reqId, false, String(err?.message || err));
@@ -1402,9 +1507,8 @@ export async function bootDesktop(bootOptions = {}) {
       if (!yorefs) return;
       await yorefs.unmount(mountPath);
     },
-    onYoreFSReveal: async (mountPath) => {
-      const term = await openTerminalWindow();
-      await term?.openAtPath(mountPath);
+    onYoreFSReveal: (mountPath) => {
+      openMountedVolumeInFinder(mountPath);
     },
     onStatus: setBootStatus,
     isFocused: () => wm.activeId === 'aftertalk',
@@ -2038,17 +2142,20 @@ export async function bootDesktop(bootOptions = {}) {
   }
 
   // Dynamic Classic Mac desktop icons for mounted YoreFS / AFP volumes (`/Volumes/<VolumeName>`).
-  const mountedVolumeIcons = new Map(); // mountPath -> HTMLButtonElement
+  const mountedVolumeIcons = new Map(); // mountPath -> { btn: HTMLButtonElement, mount: object }
 
   syncMountedVolumeIcons = (mounts) => {
     const activePaths = new Set((mounts || []).map((m) => m.path));
 
     // Remove icons for unmounted volumes
-    for (const [mountPath, btn] of Array.from(mountedVolumeIcons.entries())) {
+    for (const [mountPath, rec] of Array.from(mountedVolumeIcons.entries())) {
       if (!activePaths.has(mountPath)) {
-        btn.remove();
+        rec.btn.remove();
         mountedVolumeIcons.delete(mountPath);
         iconButtons.delete(`mount:${mountPath}`);
+        if (isDesktopContextMenuOpen && desktopContextMenuEl?.dataset.mountPath === mountPath) {
+          closeDesktopContextMenu();
+        }
       }
     }
 
@@ -2058,32 +2165,42 @@ export async function bootDesktop(bootOptions = {}) {
       const label = m.volume || m.path.split('/').filter(Boolean).pop() || 'Volume';
       const sourceDesc = m.server ? `afp://${m.server}/${label}` : m.path;
       const modeDesc = m.readOnly ? 'read-only' : 'read/write';
-      const tooltip = `${sourceDesc} (${modeDesc}) — Double-click to browse ${m.path} in Terminal`;
+      const tooltip = `${sourceDesc} (${modeDesc}) — Double-click to open in AfterTalk Finder`;
 
       if (existing) {
-        existing.title = tooltip;
-        const lbl = existing.querySelector('.desktop-icon-label');
+        existing.mount = m;
+        existing.btn.title = tooltip;
+        const lbl = existing.btn.querySelector('.desktop-icon-label');
         if (lbl) lbl.textContent = label;
         continue;
       }
 
       const iconId = `mount:${m.path}`;
+      const holder = { btn: null, mount: m };
       addDesktopIcon({
         id: iconId,
         label,
         subtitle: tooltip,
         iconUrl: './assets/Icons/volume_32.png',
         pixelated: true,
-        onOpen: async () => {
-          const term = await openTerminalWindow();
-          await term?.openAtPath(m.path);
+        onOpen: () => {
+          openMountedVolumeInFinder(holder.mount);
         },
       });
       const btn = iconButtons.get(iconId);
       if (btn) {
+        holder.btn = btn;
         btn.classList.add('desktop-volume-icon');
         btn.dataset.mountPath = m.path;
-        mountedVolumeIcons.set(m.path, btn);
+        btn.addEventListener('contextmenu', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          for (const el of iconsEl.querySelectorAll('.desktop-icon')) {
+            el.classList.toggle('selected', el === btn);
+          }
+          openVolumeContextMenu(holder.mount, e.clientX, e.clientY);
+        });
+        mountedVolumeIcons.set(m.path, holder);
       }
     }
   };
@@ -2178,6 +2295,14 @@ export async function bootDesktop(bootOptions = {}) {
     openAfterTalkPrinters() {
       aftertalkHost?.openPrinters();
       wm.focus('aftertalk');
+    },
+    openMountedVolume(opts) {
+      if (typeof opts === 'string') {
+        return openMountedVolumeInFinder(opts);
+      }
+      const ok = aftertalkHost?.openMountedVolume(opts || {}) || false;
+      wm.focus('aftertalk');
+      return ok;
     },
     openTerminal: openTerminalWindow,
     closeTerminal: closeTerminalWindow,

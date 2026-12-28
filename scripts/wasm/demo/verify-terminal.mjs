@@ -10,8 +10,13 @@
 //   4. Live `aft help`, `aft talk discover`, `aft afp mount AfterTalk "AfterTalk Shared"`,
 //      `mount`, `ls "/Volumes/AfterTalk Shared"`, and `cat` of a mounted AFP file all
 //      succeed end-to-end over real EtherTalk Phase 2 + AFP inside WASI!
-//   5. Mounting updates AfterTalk's live `Mounted Volumes` state and `umount` cleans up.
-//   6. Captures Light & Dark Platinum 2x Retina screenshots for visual QA & PR attachment.
+//   5. Double-clicking the mounted volume desktop icon opens/focuses AfterTalk's
+//      Platinum Finder / File Browser window showing the live share contents (without
+//      creating duplicates on a second double-click), and right-clicking offers the
+//      Platinum context menu (Open, Open in Terminal, Eject).
+//   6. `cd "/Volumes/AfterTalk Shared"` and `umount` work cleanly in Terminal and
+//      remove the desktop icon.
+//   7. Captures Light & Dark Platinum 2x Retina screenshots for visual QA & PR attachment.
 //
 // Usage:
 //   node scripts/wasm/demo/verify-terminal.mjs [dist-dir] [shots-dir]
@@ -148,6 +153,18 @@ class CDPClient {
       });
       await sleep(50);
     }
+  }
+  async rightClick(x, y) {
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, buttons: 0 });
+    await sleep(40);
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed', x, y, button: 'right', buttons: 2, clickCount: 1,
+    });
+    await sleep(35);
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased', x, y, button: 'right', buttons: 0, clickCount: 1,
+    });
+    await sleep(60);
   }
   async typeLine(text) {
     for (const ch of text) {
@@ -465,17 +482,123 @@ async function main() {
     await setColorScheme('light');
     await waitFrames(cdp, 6);
 
-    // 6. Double-click the mounted volume desktop icon to verify it opens/navigates Terminal there
+    // 6. Double-click the mounted volume desktop icon -> opens AfterTalk Platinum Finder window!
+    const preOpenSessions = await cdp.eval(`window.afterTalkDemo.getAfterTalkStatus()?.browserSessions || []`);
+    console.log('==> Browser sessions before double-clicking mounted volume icon:', JSON.stringify(preOpenSessions));
+    const cwdBeforeDblClick = await cdp.eval(`window.afterTalkDemo.getTerminal().getCwd()`);
+
     console.log(`==> Double-clicking mounted volume desktop icon at (${volIcon.x}, ${volIcon.y})...`);
     await cdp.doubleClick(volIcon.x, volIcon.y);
-    await sleep(600);
+
+    // Wait for AfterTalk's Platinum Finder / File Browser window to open & load the live AFP volume
+    const tFinder = Date.now();
+    let openedSession = null;
+    while (Date.now() - tFinder < 20000) {
+      const st = await cdp.eval(`window.afterTalkDemo.getAfterTalkStatus()`);
+      const detail = (st?.browserSessionDetails || []).find(
+        (s) => s.volumeName === 'AfterTalk Shared' && s.itemCount > 0,
+      );
+      if (detail) {
+        openedSession = {
+          sessions: st.browserSessions || [],
+          detail,
+        };
+        break;
+      }
+      await sleep(150);
+    }
+    console.log('==> Opened AfterTalk Platinum Finder session:', JSON.stringify(openedSession));
+    if (!openedSession) {
+      const diag = await cdp.eval(`window.afterTalkDemo.getAfterTalkStatus()`);
+      throw new Error(
+        `Expected double-clicking mounted volume icon to open AfterTalk Finder for 'AfterTalk Shared', got browserSessions=${JSON.stringify(diag?.browserSessions)} details=${JSON.stringify(diag?.browserSessionDetails)}`,
+      );
+    }
+    if (!openedSession.detail.items.includes('Read Me First')) {
+      throw new Error(
+        `Expected opened Platinum Finder window to list live AFP share items including 'Read Me First', got ${JSON.stringify(openedSession.detail.items)}`,
+      );
+    }
     const cwdAfterDblClick = await cdp.eval(`window.afterTalkDemo.getTerminal().getCwd()`);
-    console.log('==> Terminal cwd after double-clicking mounted volume icon:', cwdAfterDblClick);
-    if (cwdAfterDblClick !== '/Volumes/AfterTalk Shared') {
-      throw new Error(`Expected double-clicking mounted volume icon to cd Terminal into '/Volumes/AfterTalk Shared', got '${cwdAfterDblClick}'`);
+    if (cwdAfterDblClick !== cwdBeforeDblClick) {
+      throw new Error(
+        `Expected double-clicking mounted volume icon to open AfterTalk Finder instead of navigating Terminal (cwd changed from '${cwdBeforeDblClick}' to '${cwdAfterDblClick}')`,
+      );
     }
 
-    // 7. Verify clean unmount removes both mount table entry AND desktop icon
+    // Capture Light & Dark Platinum screenshots showing mounted volume desktop icon + opened AfterTalk Finder window!
+    await setColorScheme('light');
+    await waitFrames(cdp, 12);
+    const finderLightShot = path.join(shotsDir, 'desktop-mount-finder-light.png');
+    await cdp.screenshot(finderLightShot);
+    console.log(`==> Captured ${finderLightShot}`);
+
+    await setColorScheme('dark');
+    await waitFrames(cdp, 12);
+    const finderDarkShot = path.join(shotsDir, 'desktop-mount-finder-dark.png');
+    await cdp.screenshot(finderDarkShot);
+    console.log(`==> Captured ${finderDarkShot}`);
+
+    await setColorScheme('light');
+    await waitFrames(cdp, 6);
+
+    // Double-click the mounted volume desktop icon a second time -> focuses existing Finder window (no duplicate!)
+    console.log('==> Double-clicking mounted volume icon a second time to verify focus reuse (no duplicate)...');
+    await cdp.doubleClick(volIcon.x, volIcon.y);
+    await sleep(500);
+    const sessionsAfterSecondDblClick = await cdp.eval(
+      `window.afterTalkDemo.getAfterTalkStatus()?.browserSessions || []`,
+    );
+    const matchingCount = sessionsAfterSecondDblClick.filter((n) => n === 'AfterTalk Shared').length;
+    if (matchingCount !== 1) {
+      throw new Error(
+        `Expected second double-click to focus existing Finder window (count=1), got ${JSON.stringify(sessionsAfterSecondDblClick)}`,
+      );
+    }
+    console.log('==> Confirmed second double-click focuses existing Platinum Finder window cleanly!');
+
+    // 7. Right-click the mounted volume desktop icon -> verify Platinum context menu (Open, Open in Terminal, Eject)
+    console.log(`==> Right-clicking mounted volume desktop icon at (${volIcon.x}, ${volIcon.y})...`);
+    await cdp.rightClick(volIcon.x, volIcon.y);
+    const ctxMenuInfo = await cdp.eval(`(function() {
+      const menu = document.getElementById('desktop-context-menu');
+      if (!menu || menu.classList.contains('hidden')) return null;
+      const items = Array.from(menu.querySelectorAll('[role="menuitem"]')).map((el) => ({
+        action: el.dataset.action,
+        label: el.textContent.trim(),
+      }));
+      return { mountPath: menu.dataset.mountPath, items };
+    })()`);
+    console.log('==> Desktop volume context menu:', JSON.stringify(ctxMenuInfo));
+    if (!ctxMenuInfo) {
+      throw new Error('Expected Platinum #desktop-context-menu on right-clicking mounted volume desktop icon');
+    }
+    const labels = ctxMenuInfo.items.map((i) => i.label);
+    for (const expected of ['Open', 'Open in Terminal', 'Eject']) {
+      if (!labels.includes(expected)) {
+        throw new Error(`Expected context menu item '${expected}', got ${JSON.stringify(labels)}`);
+      }
+    }
+
+    // Choose "Open in Terminal" from the context menu and verify Terminal navigates into /Volumes/AfterTalk Shared
+    await cdp.eval(`document.querySelector('#desktop-context-menu [data-action="open-terminal"]')?.click()`);
+    await sleep(600);
+    const cwdAfterCtxOpenTerm = await cdp.eval(`window.afterTalkDemo.getTerminal().getCwd()`);
+    console.log('==> Terminal cwd after context menu "Open in Terminal":', cwdAfterCtxOpenTerm);
+    if (cwdAfterCtxOpenTerm !== '/Volumes/AfterTalk Shared') {
+      throw new Error(`Expected 'Open in Terminal' to cd into '/Volumes/AfterTalk Shared', got '${cwdAfterCtxOpenTerm}'`);
+    }
+
+    // Also verify explicit `cd "/Volumes/AfterTalk Shared"` and clean `umount` in Terminal
+    await runAndCheck('cd ~');
+    await runAndCheck('cd "/Volumes/AfterTalk Shared"');
+    const cwdAfterManualCd = await cdp.eval(`window.afterTalkDemo.getTerminal().getCwd()`);
+    if (cwdAfterManualCd !== '/Volumes/AfterTalk Shared') {
+      throw new Error(`Expected manual cd into '/Volumes/AfterTalk Shared', got '${cwdAfterManualCd}'`);
+    }
+    await runAndCheck('cd ~');
+
+    // 8. Verify clean unmount removes both mount table entry AND desktop icon
     const umountOut = await runAndCheck('umount "/Volumes/AfterTalk Shared"');
     console.log('==> umount output:', umountOut.trim());
     const remainingMounts = await cdp.eval(`window.afterTalkDemo.yorefs.listMounts().length`);
