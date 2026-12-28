@@ -217,6 +217,9 @@ export class VirtualTCPIPRouter {
     const wispVersion = opts.wispVersion ?? checked.preset?.wispVersion ?? 1;
     const dnsUpstream = opts.dnsUpstream ?? '1.1.1.1';
     const idleMs = opts.idleMs ?? 30_000;
+    const presetId = checked.preset?.id
+      ?? Object.values(WISP_PRESETS).find((p) => p.url === checked.url)?.id
+      ?? null;
 
     const client = new WispClient({
       url: checked.url,
@@ -226,6 +229,7 @@ export class VirtualTCPIPRouter {
       connect: opts.connect,
       timers: opts.timers,
       onReady: opts.onReady,
+      onStateChange: opts.onStateChange,
     });
 
     const udpConntrack = new WispUdpConntrack({
@@ -261,6 +265,7 @@ export class VirtualTCPIPRouter {
 
     this.wisp = {
       url: checked.url,
+      presetId,
       wispVersion,
       dnsUpstream,
       client,
@@ -297,7 +302,9 @@ export class VirtualTCPIPRouter {
     if (!this.wisp) {
       return {
         enabled: false,
+        state: 'off',
         url: '',
+        presetId: null,
         connected: false,
         protocolVersion: null,
         motd: null,
@@ -307,7 +314,9 @@ export class VirtualTCPIPRouter {
     }
     return {
       enabled: true,
+      state: this.wisp.client.connectionState,
       url: this.wisp.url,
+      presetId: this.wisp.presetId,
       connected: this.wisp.client.connected,
       protocolVersion: this.wisp.client.protocolVersion,
       motd: this.wisp.client.serverMotd,

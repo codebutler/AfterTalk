@@ -752,7 +752,7 @@ export async function startAfterTalkHost({
     // (or uncovered stage space hitting an AfterTalk window), never when covered by
     // a higher z-index Classic Mac emulator window, bottom taskbar, or open tray menu.
     const coveredByChrome = target && typeof target.closest === 'function'
-      && Boolean(target.closest('.machine-window, #taskbar, #tray-menu, #network-popover, #print-banner'));
+      && Boolean(target.closest('.machine-window, #taskbar, #tray-menu, #network-popover, #serial-popover, #print-banner'));
     if (hit && !coveredByChrome) {
       exports.wasi_gui_mouse_pos(x, y);
     } else {
@@ -813,7 +813,7 @@ export async function startAfterTalkHost({
   const isDomTextInputFocused = (e) => {
     const el = document.activeElement || e?.target;
     if (!el || typeof el.closest !== 'function') return false;
-    if (el.closest('#network-popover, #tray-menu')) return true;
+    if (el.closest('#network-popover, #serial-popover, #tray-menu')) return true;
     const tag = el.tagName;
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
   };
