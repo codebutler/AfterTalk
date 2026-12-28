@@ -230,6 +230,7 @@ async function main() {
     pageExceptions.push(text);
   });
   cdp.on('Network.loadingFailed', (p) => {
+    if (p.canceled) return;
     failedRequests.push(`${p.errorText} (${p.type})`);
   });
 
@@ -302,7 +303,7 @@ async function main() {
         })()
       `);
       if (probe?.error) throw new Error(`Demo splash error: ${probe.error}`);
-      if (probe?.ready && probe.status?.nodeAddress && probe.status?.serverRunning && probe.stats?.frameCount >= 20) {
+      if (probe?.ready && probe.status?.nodeAddress && probe.status?.serverRunning && probe.status?.printServer?.isRunning && probe.stats?.frameCount >= 20) {
         atStatus = probe;
         break;
       }
@@ -336,6 +337,8 @@ async function main() {
           hitInside,
           hitEmpty,
           discoveredServers: status?.discoveredServers || [],
+          printServer: status?.printServer || null,
+          gsStartedAtBoot: window.afterTalkDemo.hasGhostscriptWorkerStarted(),
         };
       })()
     `);
@@ -350,6 +353,12 @@ async function main() {
     if (overlayCheck.hitEmpty) throw new Error('Expected afterTalkHitTest on empty desktop to be false');
     if (overlayCheck.discoveredServers.some((s) => s.object === 'AfterTalk')) {
       throw new Error('AfterTalk must NOT list its own server in its own AppleShare Chooser list');
+    }
+    if (!overlayCheck.printServer?.isRunning || overlayCheck.printServer?.printerName !== 'AfterTalk LaserWriter') {
+      throw new Error(`Expected AfterTalk LaserWriter virtual print server auto-started, got ${JSON.stringify(overlayCheck.printServer)}`);
+    }
+    if (overlayCheck.gsStartedAtBoot) {
+      throw new Error('Expected Ghostscript WASM worker to be lazy-loaded (not started at boot)');
     }
 
     await setColorScheme('light');
@@ -493,7 +502,7 @@ async function main() {
       `);
     }
 
-    // Focus System 7.5.5 window, wait briefly for Startup Items ("Infinite HD") to finish opening,
+    // Focus System 7.5.5 window, wait briefly for Startup Items ("Stickies") to finish opening,
     // then pull down Apple Menu -> Chooser
     await cdp.eval(`window.afterTalkDemo.focusWindow('machine-system-7.5.5')`);
     await sleep(3000);
@@ -520,10 +529,19 @@ async function main() {
     await cdp.screenshot(path.join(shotsDir, '06-sys755-chooser-appleshare.png'));
     console.log('==> Captured 06-sys755-chooser-appleshare.png');
 
-    // Now select "AfterTalk" in System 7.5.5's Chooser list (guest x=380, y=110) and double-click it
-    // to connect via Guest over real EtherTalk Phase 2 -> ASP -> AFP 2.2!
+    // Now select "AfterTalk" in System 7.5.5's Chooser list (guest x=380, y=110) and click OK
+    // via Enter (immune to double-click timing under load) to connect via Guest over real EtherTalk!
     console.log('==> Connecting from System 7.5.5 Chooser to AfterTalk AFP server...');
-    await macClick(380, 110, 2);
+    await macClick(380, 110, 1);
+    await sleep(300);
+    await cdp.eval(`
+      (async () => {
+        const m = window.afterTalkDemo.getMachine('system-7.5.5');
+        m.sendKey('Enter', true);
+        await new Promise(r => setTimeout(r, 80));
+        m.sendKey('Enter', false);
+      })()
+    `);
     await sleep(3200);
     await cdp.screenshot(path.join(shotsDir, '07-sys755-afp-login.png'));
     console.log('==> Captured 07-sys755-afp-login.png');
@@ -603,11 +621,113 @@ async function main() {
       `);
     }
 
-    // Close Chooser window (click its close box at x=98, y=73) so we see AfterTalk Shared mounted on Desktop!
+    // Before closing Chooser, select LaserWriter 8 -> AfterTalk LaserWriter via live EtherTalk NBP!
+    console.log('==> Selecting LaserWriter 8 -> AfterTalk LaserWriter in System 7.5.5 Chooser...');
+    await macClick(245, 222, 1);
+    await sleep(3000);
+    await macClick(390, 110, 1);
+    await sleep(1500);
+    await cdp.screenshot(path.join(shotsDir, '08b-sys755-chooser-laserwriter8.png'));
+    console.log('==> Captured 08b-sys755-chooser-laserwriter8.png');
+
+    // Close Chooser window (click its close box at x=98, y=73) and dismiss any
+    // "You have changed your current printer" alert so we see AfterTalk Shared mounted on Desktop!
     await macClick(98, 73, 1);
+    await sleep(1200);
+    await macKey('Enter');
     await sleep(1200);
     await cdp.screenshot(path.join(shotsDir, '09-sys755-mounted-desktop.png'));
     console.log('==> Captured 09-sys755-mounted-desktop.png');
+
+    // Step A2: Print the Stickies note via LaserWriter 8 -> AfterTalk LaserWriter (PAP -> Ghostscript WASM -> PDF)!
+    console.log('==> Printing Stickies note from System 7.5.5 to AfterTalk LaserWriter (PAP -> Ghostscript WASM -> PDF)...');
+    await macClick(120, 100, 1);
+    await sleep(600);
+    await macKey('KeyP', ['MetaLeft']);
+    await sleep(2200);
+    await cdp.screenshot(path.join(shotsDir, '09a-sys755-print-dialog.png'));
+    console.log('==> Captured 09a-sys755-print-dialog.png');
+    await macKey('Enter');
+    await sleep(1000);
+
+    // Open AfterTalk Printing Activity and wait for Ghostscript WASM conversion to finish
+    await cdp.eval(`window.afterTalkDemo.openAfterTalkPrinters()`);
+    await waitFrames(cdp, 12);
+
+    const printWaitStart = Date.now();
+    let readyPrintJob = null;
+    while (Date.now() - printWaitStart < 60000) {
+      const pJobs = await cdp.eval(`window.afterTalkDemo.getPrintJobs()`);
+      if (pJobs?.length > 0) {
+        if (pJobs[0].status === 'ready') {
+          readyPrintJob = pJobs[0];
+          break;
+        }
+        if (pJobs[0].status === 'error') {
+          throw new Error(`Virtual Print Server PDF conversion failed: ${pJobs[0].error}`);
+        }
+      }
+      await sleep(1000);
+    }
+    if (!readyPrintJob) {
+      throw new Error('Timed out waiting for System 7.5.5 LaserWriter 8 print job to convert to PDF');
+    }
+    const pdfB64 = await cdp.eval(`window.afterTalkDemo.getPrintJobPDFBase64(${JSON.stringify(readyPrintJob.jobID)})`);
+    const pdfBytes = Buffer.from(pdfB64 || '', 'base64');
+    const pdfHeader = pdfBytes.subarray(0, 8).toString('ascii');
+    const pdfOutPath = path.join(shotsDir, readyPrintJob.filename);
+    fs.writeFileSync(pdfOutPath, pdfBytes);
+    const printBannerState = await cdp.eval(`({
+      visible: Boolean(document.getElementById('print-banner') && !document.getElementById('print-banner').classList.contains('hidden')),
+      text: document.getElementById('print-banner')?.textContent?.trim() || '',
+      gsStarted: window.afterTalkDemo.hasGhostscriptWorkerStarted(),
+    })`);
+    console.log('==> Live Print Job converted:', JSON.stringify(readyPrintJob), 'pdfHeader:', JSON.stringify(pdfHeader), 'banner:', JSON.stringify(printBannerState));
+    if (!readyPrintJob.filename.endsWith('.pdf')) {
+      throw new Error(`Expected .pdf print filename, got ${readyPrintJob.filename}`);
+    }
+    if (!pdfHeader.startsWith('%PDF-') || pdfBytes.byteLength < 500) {
+      throw new Error(`Expected valid %PDF- output, got ${pdfBytes.byteLength}B header=${JSON.stringify(pdfHeader)}`);
+    }
+    if (!readyPrintJob.autoDownloadTriggered) {
+      throw new Error('Expected automatic browser .pdf download to trigger');
+    }
+    if (!printBannerState.visible || !printBannerState.text.includes('.pdf')) {
+      throw new Error(`Expected Platinum print notification banner with .pdf filename, got ${JSON.stringify(printBannerState)}`);
+    }
+    if (!printBannerState.gsStarted) {
+      throw new Error('Expected Ghostscript WASM worker to have started for PostScript conversion');
+    }
+
+    await setColorScheme('light');
+    await waitFrames(cdp, 15);
+    await cdp.screenshot(path.join(shotsDir, '16-print-server-light.png'));
+    console.log('==> Captured 16-print-server-light.png');
+
+    await setColorScheme('dark');
+    await waitFrames(cdp, 15);
+    await cdp.screenshot(path.join(shotsDir, '17-print-server-dark.png'));
+    console.log('==> Captured 17-print-server-dark.png');
+
+    // Return to Light mode, dismiss the print banner, close Printing Activity, and click Finder
+    // desktop inside System 7.5.5 so Finder (not Stickies) is frontmost before Step B.
+    await setColorScheme('light');
+    await cdp.eval(`document.querySelector('#print-banner .print-banner-close')?.click();`);
+    await waitFrames(cdp, 6);
+    const printerRects = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
+    const pWin = printerRects.find((r) => r.w >= 700) || printerRects[printerRects.length - 1];
+    if (pWin) {
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pWin.x + 12, y: pWin.y + 11, buttons: 0 });
+      await sleep(40);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pWin.x + 12, y: pWin.y + 11, button: 'left', buttons: 1, clickCount: 1 });
+      await sleep(40);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pWin.x + 12, y: pWin.y + 11, button: 'left', buttons: 0, clickCount: 1 });
+      await sleep(120);
+    }
+    await cdp.eval(`window.afterTalkDemo.openAfterTalkChooser(); window.afterTalkDemo.focusWindow('machine-system-7.5.5');`);
+    await waitFrames(cdp, 8);
+    await macClick(560, 350, 1);
+    await sleep(400);
 
     // Step B: If System 7.5.5 ("Quadra 650") is not already advertising AFPServer (older local Yore disk),
     // turn on Personal File Sharing via Control Panels -> Sharing Setup. On `System-7.5-v2.HD.dsk`,
@@ -822,8 +942,8 @@ async function main() {
     await cdp.screenshot(path.join(shotsDir, '10a-aftertalk-login-modal.png'));
     console.log('==> Captured 10a-aftertalk-login-modal.png');
 
-    // Type Registered User credentials ("Eric" / "classic") into AfterTalk's Connect to Server modal
-    // and press Enter to authenticate over live ASP/AFP 2.1 to System 7.5.5 (Quadra 650)!
+    // Type Registered User credentials ("Eric" / "classic") or select Guest (for pre-shared R2 image)
+    // into AfterTalk's Connect to Server modal and press Enter to authenticate over live ASP/AFP 2.1!
     async function browserType(text) {
       for (const ch of text) {
         await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', text: ch, unmodifiedText: ch, key: ch });
@@ -847,15 +967,19 @@ async function main() {
       await waitFrames(cdp, 8);
       await browserKey('Enter', 'Enter', 13);
     } else {
-      console.log('==> Logging into Quadra 650 as Guest over live ASP/AFP 2.1...');
-      // Click the "Guest" radio button inside the Connect to Server modal (logical x=100, y=138), then Connect button (x=435, y=288)
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 100, y: 138, buttons: 0 });
-      await sleep(40);
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 100, y: 138, button: 'left', buttons: 1, clickCount: 1 });
-      await sleep(40);
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 100, y: 138, button: 'left', buttons: 0, clickCount: 1 });
+      console.log('==> Logging into pre-shared Quadra 650 as Guest over live ASP/AFP 2.1...');
+      // Click the "Guest" radio button inside Connect to Server modal (x=92, y=140), then Connect (x=436, y=290)
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 92, y: 140, buttons: 0 });
+      await sleep(50);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 92, y: 140, button: 'left', buttons: 1, clickCount: 1 });
+      await sleep(50);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 92, y: 140, button: 'left', buttons: 0, clickCount: 1 });
       await waitFrames(cdp, 10);
-      await browserKey('Enter', 'Enter', 13);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 436, y: 290, buttons: 0 });
+      await sleep(50);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 436, y: 290, button: 'left', buttons: 1, clickCount: 1 });
+      await sleep(50);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 436, y: 290, button: 'left', buttons: 0, clickCount: 1 });
     }
     await sleep(2500);
     await waitFrames(cdp, 20);
@@ -1097,6 +1221,12 @@ async function main() {
     }
     if ((afterChooser.rects || []).length < 2) {
       failures.push(`Expected >= 2 independent floating AfterTalk windows (Chooser + File Browser), got ${(afterChooser.rects || []).length}`);
+    }
+    const recordedPDFJob = (afterChooser.aftertalk?.printServer?.jobs || []).find(
+      (j) => j.format === 'PDF' && Boolean(j.outputPath),
+    );
+    if (!recordedPDFJob) {
+      failures.push(`Expected AfterTalk PrintSharingService to record a completed PDF job with outputPath, got ${JSON.stringify(afterChooser.aftertalk?.printServer)}`);
     }
 
     if (failures.length > 0) {

@@ -144,6 +144,8 @@ export async function startAfterTalkHost({
   lanMode = true,
   transparent = true,
   onEthTx,
+  onPrintJobReceived,
+  onPrintJobOpen,
   onStatus,
   isFocused = () => true,
   onFocusRequest,
@@ -247,6 +249,26 @@ export async function startAfterTalkHost({
       // never re-enters WASM synchronously inside an import call.
       const copy = new Uint8Array(memory.buffer, framePtr, frameLen).slice();
       queueMicrotask(() => onEthTx(copy));
+    },
+    aftertalk_print_job_received(metaPtr, metaLen, dataPtr, dataLen) {
+      if (!onPrintJobReceived) return;
+      const metaText = readUTF8(metaPtr, metaLen);
+      const dataCopy = dataPtr && dataLen > 0
+        ? new Uint8Array(memory.buffer, dataPtr, dataLen).slice()
+        : new Uint8Array(0);
+      let meta = {};
+      try {
+        meta = metaText ? JSON.parse(metaText) : {};
+      } catch (err) {
+        console.warn('[AfterTalk] Invalid print job metadata JSON:', err);
+      }
+      queueMicrotask(() => onPrintJobReceived(meta, dataCopy));
+    },
+    aftertalk_print_job_open(jobIDPtr, jobIDLen, download) {
+      if (!onPrintJobOpen) return;
+      const jobID = readUTF8(jobIDPtr, jobIDLen);
+      if (!jobID) return;
+      queueMicrotask(() => onPrintJobOpen(jobID, { download: download !== 0 }));
     },
   };
 
@@ -373,7 +395,7 @@ export async function startAfterTalkHost({
     // (or uncovered stage space hitting an AfterTalk window), never when covered by
     // a higher z-index Classic Mac emulator window, bottom taskbar, or open tray menu.
     const coveredByChrome = target && typeof target.closest === 'function'
-      && Boolean(target.closest('.machine-window, #taskbar, #tray-menu'));
+      && Boolean(target.closest('.machine-window, #taskbar, #tray-menu, #print-banner'));
     if (hit && !coveredByChrome) {
       exports.wasi_gui_mouse_pos(x, y);
     } else {
@@ -505,6 +527,31 @@ export async function startAfterTalkHost({
     },
     openChooser() {
       exports.aftertalk_open_chooser?.();
+    },
+    openPrinters() {
+      exports.aftertalk_open_printers?.();
+    },
+    reportPrintJobStatus(jobID, status, pdfByteCount, detail, filename) {
+      if (typeof exports.aftertalk_print_job_status !== 'function') return;
+      const idBytes = encoder.encode(String(jobID || ''));
+      const detailBytes = encoder.encode(String(detail || ''));
+      const nameBytes = encoder.encode(String(filename || ''));
+      withWasmBytes(idBytes, (idPtr, idLen) => {
+        withWasmBytes(detailBytes, (dPtr, dLen) => {
+          withWasmBytes(nameBytes, (fPtr, fLen) => {
+            exports.aftertalk_print_job_status(
+              idPtr,
+              idLen,
+              Number(status) | 0,
+              Number(pdfByteCount) | 0,
+              dPtr,
+              dLen,
+              fPtr,
+              fLen,
+            );
+          });
+        });
+      });
     },
     openMCPActivity() {
       exports.aftertalk_open_mcp_activity?.();

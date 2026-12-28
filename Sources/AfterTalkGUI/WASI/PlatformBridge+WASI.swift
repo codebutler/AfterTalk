@@ -162,12 +162,33 @@ extension PlatformBridge {
         _ = (title, body)
     }
 
+    /// Virtual path prefix assigned to browser-cached PDF print outputs so
+    /// `PrintSharingService.openSelectedJob()` and `revealSelectedJob()` dispatch
+    /// cleanly to the browser host without introducing `#if os(WASI)` into shared services.
+    nonisolated static let printJobVirtualPrefix = "/aftertalk-print-jobs/"
+
+    /// Extracts the `UUID` job identifier from a virtual print job path
+    /// (`/aftertalk-print-jobs/<jobID>/<filename>.pdf`).
+    private nonisolated static func extractPrintJobID(from url: URL) -> String? {
+        guard url.isFileURL, url.path.hasPrefix(printJobVirtualPrefix) else { return nil }
+        let remainder = url.path.dropFirst(printJobVirtualPrefix.count)
+        let jobID = remainder.split(separator: "/").first.map(String.init)
+        guard let jobID, !jobID.isEmpty else { return nil }
+        return jobID
+    }
+
     static func openURL(_ url: URL) {
+        if let jobID = extractPrintJobID(from: url) {
+            WASIAssetRegistry.openPrintJobPDF(jobID: jobID, download: false)
+            return
+        }
         WASIAssetRegistry.openURL(url.absoluteString)
     }
 
     static func revealInFileManager(_ url: URL) {
-        _ = url
+        if let jobID = extractPrintJobID(from: url) {
+            WASIAssetRegistry.openPrintJobPDF(jobID: jobID, download: true)
+        }
     }
 
     static func chooseOpenURLs(
