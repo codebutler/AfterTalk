@@ -187,8 +187,12 @@ struct AppleShareActivityScreen: Screen {
                         rightLabel: "Read-Only:", rightValue: sharing.readOnly ? "On" : "Off",
                         leftRightX: leftLabelRightX, rightRightX: rightLabelRightX
                     )
+                    let tmCount = sharing.volumes.filter { $0.isTimeMachineTarget && !sharing.effectiveReadOnly(for: $0) }.count
                     if !sharing.boundTCPAddress.isEmpty {
-                        let bonjourText = sharing.enableBonjour ? "On" : "Off"
+                        let bonjourText: String = {
+                            guard sharing.enableBonjour else { return "Off" }
+                            return tmCount > 0 ? "On (+Time Machine)" : "On"
+                        }()
                         let slpText: String = {
                             guard sharing.enableSLP else { return "Off" }
                             return sharing.slpActive ? "On" : "Unavailable"

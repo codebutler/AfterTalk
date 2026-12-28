@@ -1885,7 +1885,9 @@ extension FileSharingService {
             name: vol.name,
             volumeID: vid,
             rootPath: URL(fileURLWithPath: vol.path),
-            readOnly: effectiveReadOnly
+            readOnly: effectiveReadOnly,
+            isTimeMachineTarget: vol.isTimeMachineTarget && !effectiveReadOnly,
+            quotaMegabytes: vol.quotaMegabytes
         )
         let access = AFPVolumeAccess(
             guestAllowed: guestAllowed,
@@ -1923,7 +1925,9 @@ extension FileSharingService {
                 name: vol.name,
                 volumeID: nextVolID,
                 rootPath: URL(fileURLWithPath: vol.path),
-                readOnly: effectiveRO
+                readOnly: effectiveRO,
+                isTimeMachineTarget: vol.isTimeMachineTarget && !effectiveRO,
+                quotaMegabytes: vol.quotaMegabytes
             ))
             volumeAccess[nextVolID] = AFPVolumeAccess(
                 guestAllowed: allowGuest,

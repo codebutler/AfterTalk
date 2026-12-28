@@ -734,6 +734,12 @@ struct AFPCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "Read-only mode (no writes allowed)")
         var readOnly: Bool = false
 
+        @Flag(name: .long, help: "Advertise shared volume(s) as native Time Machine AFP target(s) via Bonjour (_adisk._tcp)")
+        var timeMachine: Bool = false
+
+        @Option(name: .long, help: "Optional maximum size cap per volume in megabytes (enforced on writes and reported in FPGetVolParms)")
+        var quotaMB: UInt64?
+
         @Option(name: .long, help: "Optional username for authenticated AFP login (enables password UAMs and FPChangePassword)")
         var authUser: String?
 
@@ -774,6 +780,12 @@ struct AFPCommand: AsyncParsableCommand {
             if noGuest && authUser == nil {
                 throw ValidationError("--no-guest requires --auth-user to be set.")
             }
+            if timeMachine && readOnly {
+                throw ValidationError("--time-machine cannot be combined with --read-only.")
+            }
+            if let quotaMB, quotaMB == 0 {
+                throw ValidationError("--quota-mb must be a positive integer.")
+            }
         }
 
         func run() async throws {
@@ -811,12 +823,16 @@ struct AFPCommand: AsyncParsableCommand {
                     name: volumeName,
                     volumeID: volumeID,
                     rootPath: url,
-                    readOnly: readOnly
+                    readOnly: readOnly,
+                    isTimeMachineTarget: timeMachine,
+                    quotaMegabytes: quotaMB
                 )
                 volumes.append(vol)
                 volumeID += 1
 
-                logger.info("Volume: \(volumeName) -> \(url.path)")
+                let quotaDesc = quotaMB.map { ", quota=\($0) MB" } ?? ""
+                let tmDesc = timeMachine ? ", Time Machine" : ""
+                logger.info("Volume: \(volumeName) -> \(url.path)\(tmDesc)\(quotaDesc)")
             }
 
             let authPassword = authPass ?? ProcessInfo.processInfo.environment["AFTERTALK_SERVER_PASSWORD"] ?? ""
@@ -827,9 +843,13 @@ struct AFPCommand: AsyncParsableCommand {
             )
 
             let isTCPOnly = tcpOnly || transport.lowercased() == "tcp"
-            let enableTCP = tcp || isTCPOnly
+            // Time Machine over AFP requires AFP-over-TCP (DSI) + Bonjour (_adisk._tcp).
+            let enableTCP = tcp || isTCPOnly || timeMachine
             let enableAppleTalk = !isTCPOnly
             let effectiveTCPPort = tcpPort ?? port
+            if timeMachine && noBonjour {
+                logger.warning("--time-machine set with --no-bonjour: _adisk._tcp Bonjour discovery is disabled.")
+            }
 
             let useTashTalk = enableAppleTalk && (
                 serialDevice != nil

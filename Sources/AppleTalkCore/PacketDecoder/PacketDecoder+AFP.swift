@@ -251,9 +251,9 @@ extension AppleTalkPacketDecoder {
         case 66: return "FPEnumerateExt"
         case 67: return "FPCatSearchExt"
         case 68: return "FPEnumerateExt2"
-        case 76: return "FPSyncDir"
-        case 77: return "FPSyncFork"
-        case 78: return "FPZzzzz"
+        case 78: return "FPSyncDir"
+        case 79: return "FPSyncFork"
+        case 122: return "FPZzzzz"
         default: return nil
         }
     }

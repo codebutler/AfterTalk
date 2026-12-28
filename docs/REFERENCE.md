@@ -677,6 +677,12 @@ aft afp serve --transport ethertalk --interface vmenet0 --tcp \
 aft afp serve --tcp-only --tcp-port 548 \
   --name "AfterTalk" --volume /path/to/share:Share
 
+# Native Time Machine AFP backup target for Mac OS X 10.5–10.7 (advertises _adisk._tcp + _afpovertcp._tcp,
+# enforces optional --quota-mb size cap via FPGetVolParms / kFPDiskFull, and commits FPSyncDir / FPSyncFork)
+aft afp serve --tcp-only --time-machine --quota-mb 512000 \
+  --name "AfterTalk Time Capsule" --volume /path/to/backups:"Time Machine Backups" \
+  --auth-user backup --auth-pass secret --no-guest
+
 # Zero-privilege LToUDP (239.192.76.84:1954)
 aft afp serve --ltoudp --name "AfterTalk" --volume /path/to/share:Share
 
