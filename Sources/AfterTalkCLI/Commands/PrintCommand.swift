@@ -21,7 +21,7 @@ struct PrintCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "print",
         abstract: "AppleTalk & LPR Printing (PAP: LaserWriter, ImageWriter II/LQ, DeskWriter, StyleWriter; RFC 1179 LPR)",
-        subcommands: [List.self, Discover.self, Status.self, Send.self, Serve.self, CUPS.self]
+        subcommands: [List.self, Discover.self, Status.self, Send.self, Utility.self, Serve.self, CUPS.self]
     )
 
     @OptionGroup var root: AFTCommand

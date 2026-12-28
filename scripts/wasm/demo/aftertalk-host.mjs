@@ -1371,6 +1371,9 @@ export async function startAfterTalkHost({
     openPrinters() {
       exports.aftertalk_open_printers?.();
     },
+    openLaserWriterUtility() {
+      exports.aftertalk_open_laserwriter_utility?.();
+    },
     reportPrintJobStatus(jobID, status, pdfByteCount, detail, filename) {
       if (typeof exports.aftertalk_print_job_status !== 'function') return;
       const idBytes = encoder.encode(String(jobID || ''));

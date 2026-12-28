@@ -1,0 +1,572 @@
+// LaserWriterUtilityService.swift
+// AfterTalkGUI
+//
+// State & bidirectional PAP execution controller for the Classic Mac Platinum
+// LaserWriter Utility window (`LaserWriterUtilityScreen`):
+// - Discovered PostScript printer selection (AppleTalk NBP `LaserWriter` + local virtual LaserWriter)
+// - Diagnostics query (`product`, `version`, `revision`, `languagelevel`, `pagecount`,
+//   `vmstatus`, `dostartpage`, `printername`, live PAP `SendStatus`)
+// - Installed font enumeration (`%%?BeginFontListQuery` / `FontDirectory`) + search filter
+// - Startup page toggle (`exitserver` + `setdostartpage`)
+// - AppleTalk NBP printer rename (`exitserver` + `setprintername`, 31-byte MacRoman validation)
+// - Type 1 (`.pfa` / `.pfb`) & Classic Mac `'LWFN'` font downloader (RAM or printer disk)
+// - Interactive PostScript `executive` console runner over PAP
+//
+// Zero `#if os(WASI)` guards: uses `PlatformBridge.makeAppleTalkDatagramIO` and
+// `PlatformBridge.chooseOpenURLsAsync` so native macOS/Linux and browser WASI `/demo/`
+// execute the exact same live AppleTalk PAP protocol engine.
+
+import Foundation
+import SwiftImGui
+import AppleTalkCore
+import PAPProtocol
+import Shared
+import Utilities
+
+/// A selectable PostScript printer target shown in the LaserWriter Utility picker.
+struct LaserWriterTargetPrinter: Equatable, Identifiable {
+    let id: String
+    let name: String
+    let nbpType: String
+    let zone: String
+    let address: AppleTalkAddress
+    let interface: String
+    let isLocalVirtual: Bool
+
+    var addressString: String {
+        "\(address.network).\(address.node).\(address.socket)"
+    }
+
+    var pickerLabel: String {
+        if zone != "*" && !zone.isEmpty {
+            return "\(name) (\(addressString) · \(zone))"
+        }
+        return "\(name) (\(addressString))"
+    }
+}
+
+@MainActor
+final class LaserWriterUtilityService {
+    /// Starter PostScript diagnostic snippet displayed in the PostScript Console tab.
+    static let defaultConsoleSnippet = """
+    statusdict begin
+      product ==
+      pagecount ==
+    end
+    vmstatus == == ==
+    flush
+    """
+
+    // MARK: - Printer Selection State
+
+    @State var selectedPrinterIndex: Int32 = 0
+    var selectedPrinterID: String?
+
+    // MARK: - Diagnostics & Fonts State
+
+    var diagnostics: LaserWriterDiagnostics?
+    var fonts: [String] = []
+    @State var fontSearchFilter: String = ""
+    @State var selectedFontIndex: Int32 = -1
+    /// `0` = Printer RAM (`exitserver`), `1` = Printer Disk (`%disk0%fonts/`).
+    @State var fontDestinationIndex: Int32 = 0
+    @State var doStartPageToggle: Bool = false
+
+    // MARK: - Rename Modal State
+
+    @State var triggerRenameModal: Bool = false
+    @State var renameDraft: String = ""
+    @State var renamePasswordDraft: String = "0"
+    var renameError: String = ""
+
+    // MARK: - Tabs & PostScript Console State
+
+    /// `0` = Installed Fonts, `1` = PostScript Console.
+    @State var selectedTab: Int32 = 0
+    @State var consoleInput: String = LaserWriterUtilityService.defaultConsoleSnippet
+    @State var consoleOutput: String = ""
+    var consoleHasError: Bool = false
+
+    // MARK: - Execution & Status State
+
+    var isBusy: Bool = false
+    var statusMessage: String = "Select a PostScript printer and click Refresh."
+    var errorMessage: String = ""
+    var activePrinterAddress: String = ""
+
+    private var activeTask: Task<Void, Never>?
+
+    /// Cancel any in-flight PAP query/admin operation when the window closes or resets.
+    func stop() {
+        activeTask?.cancel()
+        activeTask = nil
+        isBusy = false
+    }
+
+    /// Build the ordered list of selectable AppleTalk PostScript printers from live NBP
+    /// discovery plus any locally hosted virtual LaserWriter running in `PrintSharingService`.
+    func availablePrinters(from appState: AppState) -> [LaserWriterTargetPrinter] {
+        var result: [LaserWriterTargetPrinter] = []
+        var seenAddresses = Set<String>()
+
+        for server in appState.discoveredPrinters {
+            let kind = ClassicPrinterType.from(nbpType: server.type)
+            guard kind == .laserWriter || server.type.caseInsensitiveCompare("LaserWriter") == .orderedSame else {
+                continue
+            }
+            let addr = AppleTalkAddress(network: server.network, node: server.node, socket: server.socket)
+            let iface = server.interface.isEmpty ? appState.selectedInterfaceName : server.interface
+            let addrKey = "\(addr.network).\(addr.node).\(addr.socket)|\(iface)"
+            guard seenAddresses.insert(addrKey).inserted else { continue }
+            result.append(LaserWriterTargetPrinter(
+                id: "nbp:\(server.id)",
+                name: server.displayName,
+                nbpType: server.type,
+                zone: server.zone,
+                address: addr,
+                interface: iface,
+                isLocalVirtual: false
+            ))
+        }
+
+        // Also include AfterTalk's locally hosted virtual LaserWriter when running (for WASI /demo/
+        // and self-test workflows even before NBP discovery completes).
+        let printing = appState.printSharingService
+        if printing.isRunning && printing.enableLaserWriter,
+           let parsedAddr = try? AppleTalkAddressParser.parse(printing.boundAddress) {
+            let iface = printing.boundInterface.isEmpty ? appState.selectedInterfaceName : printing.boundInterface
+            let addrKey = "\(parsedAddr.network).\(parsedAddr.node).\(parsedAddr.socket)|\(iface)"
+            if seenAddresses.insert(addrKey).inserted {
+                let name = printing.printerName.trimmingCharacters(in: .whitespacesAndNewlines)
+                result.append(LaserWriterTargetPrinter(
+                    id: "local:\(addrKey)",
+                    name: name.isEmpty ? PrintServerServiceConfiguration.Defaults.printerName : name,
+                    nbpType: PAPConstants.nbpType,
+                    zone: printing.zone,
+                    address: parsedAddr,
+                    interface: iface,
+                    isLocalVirtual: true
+                ))
+            }
+        }
+
+        return result
+    }
+
+    /// Resolve the currently selected printer, reconciling `selectedPrinterIndex` and `selectedPrinterID`.
+    func resolveSelectedPrinter(from printers: [LaserWriterTargetPrinter]) -> LaserWriterTargetPrinter? {
+        guard !printers.isEmpty else {
+            selectedPrinterIndex = 0
+            selectedPrinterID = nil
+            return nil
+        }
+        if let targetID = selectedPrinterID,
+           let idx = printers.firstIndex(where: { $0.id == targetID }) {
+            selectedPrinterIndex = Int32(idx)
+            return printers[idx]
+        }
+        let clamped = max(0, min(printers.count - 1, Int(selectedPrinterIndex)))
+        selectedPrinterIndex = Int32(clamped)
+        selectedPrinterID = printers[clamped].id
+        return printers[clamped]
+    }
+
+    /// Select a specific printer from Chooser or Printing Activity and immediately query it.
+    func selectPrinter(_ server: DiscoveredServer, appState: AppState) {
+        let addr = AppleTalkAddress(network: server.network, node: server.node, socket: server.socket)
+        let printers = availablePrinters(from: appState)
+        if let idx = printers.firstIndex(where: { $0.address == addr }) {
+            selectedPrinterIndex = Int32(idx)
+            selectedPrinterID = printers[idx].id
+        } else {
+            selectedPrinterID = "nbp:\(server.id)"
+        }
+        refreshAll(appState: appState)
+    }
+
+    /// Filtered fonts matching the user's case-insensitive search substring.
+    var filteredFonts: [String] {
+        let query = fontSearchFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !query.isEmpty else { return fonts }
+        return fonts.filter { $0.lowercased().contains(query) }
+    }
+
+    /// Selected font download destination (`.ram` or `.disk`).
+    var selectedFontDestination: PostScriptFontDestination {
+        fontDestinationIndex == 1 ? .disk : .ram
+    }
+
+    // MARK: - PAP Operations
+
+    /// Query both full PostScript diagnostics and installed fonts over PAP.
+    func refreshAll(appState: AppState) {
+        let printers = availablePrinters(from: appState)
+        guard let target = resolveSelectedPrinter(from: printers) else {
+            errorMessage = ""
+            statusMessage = "No AppleTalk PostScript printers found."
+            return
+        }
+        guard !target.interface.isEmpty else {
+            errorMessage = "No active network interface is available."
+            statusMessage = "Select an AppleTalk interface in Settings."
+            return
+        }
+
+        let useXPC = appState.shouldUseHelper(forInterface: target.interface)
+        activeTask?.cancel()
+        isBusy = true
+        errorMessage = ""
+        activePrinterAddress = target.addressString
+        statusMessage = "Querying \(target.name) over PAP..."
+
+        activeTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let (diag, fontList) = try await Self.runPAPSession(
+                    target: target,
+                    useXPC: useXPC,
+                    replySocket: 0x26
+                ) { utility in
+                    let diag = try await utility.queryDiagnostics()
+                    let fonts = (try? await utility.listFonts()) ?? []
+                    return (diag, fonts)
+                }
+                guard !Task.isCancelled else { return }
+                self.diagnostics = diag
+                self.fonts = fontList
+                self.doStartPageToggle = diag.doStartPage ?? false
+                self.selectedFontIndex = -1
+                self.isBusy = false
+                self.errorMessage = ""
+                let displayName = (diag.printerName?.isEmpty == false) ? diag.printerName! : target.name
+                self.statusMessage = "Queried \(displayName) (\(fontList.count) fonts)."
+            } catch is CancellationError {
+                self.isBusy = false
+            } catch {
+                self.isBusy = false
+                self.errorMessage = PlatinumForm.friendlyError(error)
+                self.statusMessage = "Query failed."
+            }
+        }
+    }
+
+    /// Toggle the printer's persistent power-on startup page (`setdostartpage`) over PAP.
+    func setStartupPage(enabled: Bool, appState: AppState) {
+        let printers = availablePrinters(from: appState)
+        guard let target = resolveSelectedPrinter(from: printers) else { return }
+        guard !target.interface.isEmpty else {
+            errorMessage = "No active network interface is available."
+            return
+        }
+
+        let useXPC = appState.shouldUseHelper(forInterface: target.interface)
+        let pw = UInt32(renamePasswordDraft.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        activeTask?.cancel()
+        isBusy = true
+        errorMessage = ""
+        statusMessage = enabled ? "Enabling startup page on \(target.name)..." : "Disabling startup page on \(target.name)..."
+
+        activeTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let confirmed = try await Self.runPAPSession(
+                    target: target,
+                    useXPC: useXPC,
+                    replySocket: 0x27
+                ) { utility in
+                    try await utility.setStartupPage(enabled: enabled, password: pw)
+                }
+                guard !Task.isCancelled else { return }
+                self.doStartPageToggle = confirmed
+                if var diag = self.diagnostics {
+                    diag.doStartPage = confirmed
+                    self.diagnostics = diag
+                }
+                self.isBusy = false
+                self.statusMessage = "Startup page \(confirmed ? "enabled" : "disabled") on \(target.name)."
+            } catch is CancellationError {
+                self.isBusy = false
+            } catch {
+                self.isBusy = false
+                self.doStartPageToggle = self.diagnostics?.doStartPage ?? !enabled
+                self.errorMessage = PlatinumForm.friendlyError(error)
+                self.statusMessage = "Could not update startup page."
+            }
+        }
+    }
+
+    /// Open the Classic Mac Platinum Rename Printer modal prefilled with the selected printer's name.
+    func beginRename(appState: AppState) {
+        let printers = availablePrinters(from: appState)
+        guard let target = resolveSelectedPrinter(from: printers) else { return }
+        renameDraft = diagnostics?.printerName ?? target.name
+        renameError = ""
+        triggerRenameModal = true
+    }
+
+    /// Validate and execute `statusdict/setprintername` over PAP.
+    func submitRename(appState: AppState) -> Bool {
+        let candidate = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            _ = try LaserWriterPostScriptBuilder.validateNBPPrinterName(candidate)
+        } catch {
+            renameError = PlatinumForm.friendlyError(error)
+            return false
+        }
+
+        let printers = availablePrinters(from: appState)
+        guard let target = resolveSelectedPrinter(from: printers) else {
+            renameError = "No printer selected."
+            return false
+        }
+        guard !target.interface.isEmpty else {
+            renameError = "No active network interface is available."
+            return false
+        }
+
+        let useXPC = appState.shouldUseHelper(forInterface: target.interface)
+        let pw = UInt32(renamePasswordDraft.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        renameError = ""
+        activeTask?.cancel()
+        isBusy = true
+        errorMessage = ""
+        statusMessage = "Renaming \(target.name) to \"\(candidate)\"..."
+
+        activeTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await Self.runPAPSession(
+                    target: target,
+                    useXPC: useXPC,
+                    replySocket: 0x28
+                ) { utility in
+                    try await utility.renamePrinter(to: candidate, password: pw)
+                }
+                guard !Task.isCancelled else { return }
+                if var diag = self.diagnostics {
+                    diag.printerName = candidate
+                    self.diagnostics = diag
+                }
+                self.isBusy = false
+                self.statusMessage = "Renamed printer to \"\(candidate)\"."
+            } catch is CancellationError {
+                self.isBusy = false
+            } catch {
+                self.isBusy = false
+                self.errorMessage = PlatinumForm.friendlyError(error)
+                self.statusMessage = "Rename failed."
+            }
+        }
+        return true
+    }
+
+    /// Prompt the user to choose a `.pfa`, `.pfb`, or Classic Mac `'LWFN'` / MacBinary font file
+    /// and download it to the selected printer's RAM or attached font disk over PAP.
+    func promptAndDownloadFont(appState: AppState) {
+        let printers = availablePrinters(from: appState)
+        guard let target = resolveSelectedPrinter(from: printers) else { return }
+
+        PlatformBridge.chooseOpenURLsAsync(
+            title: "Download PostScript Font to \(target.name)",
+            prompt: "Download",
+            canChooseFiles: true,
+            canChooseDirectories: false,
+            allowsMultipleSelection: false
+        ) { [weak self, weak appState] urls in
+            guard let self, let appState, let url = urls.first else { return }
+            self.downloadFont(from: url, target: target, appState: appState)
+        }
+    }
+
+    /// Convert and download a local font file to `target` over PAP.
+    func downloadFont(from url: URL, target: LaserWriterTargetPrinter, appState: AppState) {
+        let font: ConvertedPostScriptFont
+        do {
+            font = try PostScriptFontConverter.convertFile(at: url)
+        } catch {
+            errorMessage = PlatinumForm.friendlyError(error)
+            statusMessage = "Could not unpack font file."
+            return
+        }
+
+        let destination = selectedFontDestination
+        let useXPC = appState.shouldUseHelper(forInterface: target.interface)
+        let pw = UInt32(renamePasswordDraft.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        let fontLabel = font.fontName ?? url.lastPathComponent
+
+        activeTask?.cancel()
+        isBusy = true
+        errorMessage = ""
+        statusMessage = "Downloading \(fontLabel) to \(destination.displayName)..."
+
+        activeTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let updatedFonts = try await Self.runPAPSession(
+                    target: target,
+                    useXPC: useXPC,
+                    replySocket: 0x29
+                ) { utility in
+                    _ = try await utility.downloadFont(
+                        font,
+                        destination: destination,
+                        password: pw,
+                        progress: { [weak self] sent, total in
+                            let pct = total > 0 ? Int((Double(sent) / Double(total) * 100.0).rounded()) : 100
+                            Task { @MainActor [weak self] in
+                                self?.statusMessage = "Downloading \(fontLabel)... \(pct)%"
+                            }
+                        }
+                    )
+                    return try? await utility.listFonts()
+                }
+                guard !Task.isCancelled else { return }
+                if let updatedFonts, !updatedFonts.isEmpty {
+                    self.fonts = updatedFonts
+                } else if let name = font.fontName, !self.fonts.contains(name) {
+                    self.fonts.append(name)
+                    self.fonts.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+                }
+                self.isBusy = false
+                self.statusMessage = "Downloaded \(fontLabel) (\(font.sourceFormat.displayName)) to \(destination.displayName)."
+            } catch is CancellationError {
+                self.isBusy = false
+            } catch {
+                self.isBusy = false
+                self.errorMessage = PlatinumForm.friendlyError(error)
+                self.statusMessage = "Font download failed."
+            }
+        }
+    }
+
+    /// Execute the current PostScript Console snippet over PAP and capture `%stdout`/`%stderr`.
+    func runConsoleSnippet(appState: AppState) {
+        let printers = availablePrinters(from: appState)
+        guard let target = resolveSelectedPrinter(from: printers) else {
+            errorMessage = "Select a PostScript printer first."
+            return
+        }
+        let script = consoleInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !script.isEmpty else {
+            errorMessage = "Enter a PostScript expression to execute."
+            return
+        }
+        guard !target.interface.isEmpty else {
+            errorMessage = "No active network interface is available."
+            return
+        }
+
+        let useXPC = appState.shouldUseHelper(forInterface: target.interface)
+        activeTask?.cancel()
+        isBusy = true
+        errorMessage = ""
+        consoleHasError = false
+        statusMessage = "Running PostScript snippet on \(target.name)..."
+
+        activeTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let exec = try await Self.runPAPSession(
+                    target: target,
+                    useXPC: useXPC,
+                    replySocket: 0x2A
+                ) { utility in
+                    try await utility.execute(script)
+                }
+                guard !Task.isCancelled else { return }
+                var combined = ""
+                if !exec.stdout.isEmpty {
+                    combined += exec.stdout
+                }
+                if !exec.stderr.isEmpty {
+                    if !combined.isEmpty { combined += "\n" }
+                    combined += exec.stderr
+                }
+                self.consoleOutput = combined.isEmpty ? "(no output)" : combined
+                self.consoleHasError = exec.hasPostScriptError
+                self.isBusy = false
+                self.statusMessage = exec.hasPostScriptError
+                    ? "PostScript error returned by \(target.name)."
+                    : "Executed snippet on \(target.name)."
+            } catch is CancellationError {
+                self.isBusy = false
+            } catch {
+                self.isBusy = false
+                self.consoleHasError = true
+                self.errorMessage = PlatinumForm.friendlyError(error)
+                self.statusMessage = "PostScript execution failed."
+            }
+        }
+    }
+
+    /// Seed realistic LaserWriter diagnostics & 35 resident PostScript fonts for offline
+    /// headless screenshot capture QA.
+    func seedDemoState(printerName: String = "LaserWriter 16/600 PS", address: String = "65280.128.251") {
+        let profile = PostScriptPrinterProfile.laserWriter16_600PS
+        diagnostics = LaserWriterDiagnostics(
+            product: profile.product,
+            version: profile.version,
+            revision: profile.revision,
+            languageLevel: profile.languageLevel,
+            pageCount: 14_826,
+            vmTotalBytes: 16_777_216,
+            vmUsedBytes: 4_194_304,
+            vmSaveLevel: 0,
+            doStartPage: false,
+            printerName: printerName,
+            papStatus: "status: idle",
+            rawOutput: ""
+        )
+        fonts = profile.fonts
+        doStartPageToggle = false
+        activePrinterAddress = address
+        consoleOutput = "(LaserWriter 16/600 PS)\n14826\n16777216\n4194304\n0"
+        consoleHasError = false
+        errorMessage = ""
+        statusMessage = "Queried \(printerName) (\(profile.fonts.count) fonts)."
+    }
+
+    // MARK: - Shared PAP Transport Session Helper
+
+    private nonisolated static func runPAPSession<T: Sendable>(
+        target: LaserWriterTargetPrinter,
+        useXPC: Bool,
+        replySocket: UInt8,
+        operation: @Sendable (LaserWriterUtility) async throws -> T
+    ) async throws -> T {
+        let io = await MainActor.run {
+            PlatformBridge.makeAppleTalkDatagramIO(
+                interface: target.interface,
+                replySocket: replySocket,
+                useXPC: useXPC
+            )
+        }
+        try await io.open(interface: target.interface, promiscuous: true)
+        do {
+            let effectiveSocket: UInt8
+            if let selfAddr = io as? any AppleTalkSelfAddressingIO,
+               let acquired = await selfAddr.acquiredLocalAddress(),
+               acquired.socket != 0 {
+                effectiveSocket = acquired.socket
+            } else {
+                _ = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                    interface: target.interface,
+                    io: io,
+                    replySocket: replySocket,
+                    fetchZoneList: false,
+                    probeTimeout: .milliseconds(300)
+                )
+                effectiveSocket = replySocket
+            }
+
+            let client = PAPClient(io: io, localSocket: effectiveSocket)
+            let utility = LaserWriterUtility(client: client, sls: target.address)
+            let result = try await operation(utility)
+            await io.close()
+            return result
+        } catch {
+            await io.close()
+            throw error
+        }
+    }
+}

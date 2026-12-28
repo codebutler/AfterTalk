@@ -571,6 +571,9 @@ private struct BrowserDesktopScene: Scene {
             if ImGui.MenuItem("Script Editor", nil, appState.showScriptEditor, true) {
                 appState.openScriptEditorWindow()
             }
+            if ImGui.MenuItem("LaserWriter Utility", nil, appState.showLaserWriterUtility, true) {
+                appState.openLaserWriterUtilityWindow()
+            }
             if ImGui.MenuItem("MCP Activity", nil, appState.showMCPActivity, true) {
                 appState.openMCPActivityWindow()
             }

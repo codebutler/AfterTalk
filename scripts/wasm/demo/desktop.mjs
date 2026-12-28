@@ -972,6 +972,10 @@ export async function bootDesktop(bootOptions = {}) {
     setAppearanceMode(mode) {
       aftertalkHost?.setAppearanceMode(mode);
     },
+    openLaserWriterUtility() {
+      aftertalkHost?.openLaserWriterUtility();
+      wm.focus('aftertalk');
+    },
     getMachine: (machineId) => machineLauncher.getMachineApi(machineId),
   };
 }

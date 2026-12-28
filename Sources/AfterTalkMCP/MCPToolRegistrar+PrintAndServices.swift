@@ -62,6 +62,35 @@ extension MCPToolRegistrar {
                 color: args["color"]?.boolValue ?? false
             ))
         }
+
+        await ctx.add(Tool(
+            name: "print_utility",
+            description: "Run LaserWriter Utility diagnostics and administration over AppleTalk PAP: info (product/PS version/page count/VM/startup page/status), fonts (list installed ROM/disk fonts), startup_page (query or enable/disable), rename (NBP name up to 31 MacRoman bytes), download_font (.pfa/.pfb/Classic Mac LWFN to RAM or disk), or exec (PostScript console snippet).",
+            inputSchema: objSchema(
+                properties: [
+                    "printer": ["type": "string", "description": "LaserWriter NBP name or AppleTalk net.node.socket address."],
+                    "action": ["type": "string", "enum": ["info", "fonts", "startup_page", "rename", "download_font", "exec"]],
+                    "params": ["type": "object", "description": "Action parameters: startup_page {enabled?, password?}, rename {new_name, password?}, download_font {local_path, destination?: 'ram'|'disk', password?}, exec {postscript}."],
+                    "transport": transportSchema(),
+                    "zone": ["type": "string"],
+                ],
+                required: ["printer", "action"]
+            ),
+            annotations: [.openWorld]
+        ), isMutating: { args in
+            let action = args["action"]?.stringValue?.lowercased() ?? ""
+            if action == "info" || action == "fonts" { return false }
+            if action == "startup_page", args["params"]?.objectValue?["enabled"] == nil { return false }
+            return true
+        }) { args, _ in
+            MCPValueCodec.result(try await backend.laserWriterUtility(
+                printer: try reqString(args, "printer"),
+                action: try reqString(args, "action"),
+                params: args["params"]?.objectValue,
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                zone: args["zone"]?.stringValue
+            ))
+        }
     }
 
     static func registerServices(_ ctx: Context) async {

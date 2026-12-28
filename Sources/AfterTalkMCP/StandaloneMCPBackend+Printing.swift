@@ -200,6 +200,157 @@ extension StandaloneMCPBackend {
             throw error
         }
     }
+
+    public func laserWriterUtility(
+        printer: String,
+        action: String,
+        params: [String: Value]?,
+        transport: TransportSpec?,
+        zone: String?
+    ) async throws -> Value {
+        let lowerAction = action.lowercased()
+        let password = UInt32(max(0, params?["password"]?.intValue ?? 0))
+
+        // Validate local inputs before opening AppleTalk transport.
+        var preparedFont: ConvertedPostScriptFont?
+        var fontDest: PostScriptFontDestination = .ram
+        if lowerAction == "rename" {
+            guard let newName = params?["new_name"]?.stringValue else {
+                throw AfterTalkMCPError.invalidArgument("rename requires params.new_name.")
+            }
+            _ = try LaserWriterPostScriptBuilder.validateNBPPrinterName(newName)
+        } else if lowerAction == "download_font" {
+            guard let rawPath = params?["local_path"]?.stringValue, !rawPath.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("download_font requires params.local_path.")
+            }
+            if let destStr = params?["destination"]?.stringValue?.lowercased() {
+                guard let parsed = PostScriptFontDestination(rawValue: destStr) else {
+                    throw AfterTalkMCPError.invalidArgument("Unknown font destination '\(destStr)'. Expected 'ram' or 'disk'.")
+                }
+                fontDest = parsed
+            }
+            let expanded = MCPPathNormalizer.expandLocalPath(rawPath)
+            preparedFont = try PostScriptFontConverter.convertFile(at: URL(fileURLWithPath: expanded))
+        } else if lowerAction == "exec" {
+            guard let ps = params?["postscript"]?.stringValue, !ps.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("exec requires non-empty params.postscript.")
+            }
+        }
+
+        let tx = try resolveAppleTalkTransport(transport)
+        let replySocket: UInt8 = 0x22
+        let opened = try await openDatagramIO(transport: tx, replySocket: replySocket)
+
+        do {
+            let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                interface: opened.interface,
+                io: opened.io,
+                replySocket: replySocket,
+                fetchZoneList: false,
+                probeTimeout: .milliseconds(350)
+            )
+            let resolved = try await PAPPrinterResolver.resolve(
+                target: printer,
+                zone: zone ?? "*",
+                nbpTypes: [PAPConstants.nbpType],
+                io: opened.io,
+                localAddress: localAddr,
+                replySocket: replySocket,
+                router: discovery.router
+            )
+            let client = PAPClient(io: opened.io, localSocket: replySocket)
+            let utility = LaserWriterUtility(client: client, sls: resolved.address)
+            let addressStr = "\(resolved.address.network).\(resolved.address.node).\(resolved.address.socket)"
+
+            let resultValue: Value
+            switch lowerAction {
+            case "info":
+                let diag = try await utility.queryDiagnostics()
+                resultValue = .object([
+                    "printer": .string(resolved.name),
+                    "address": .string(addressStr),
+                    "diagnostics": MCPValueCodec.encodeValue(diag),
+                ])
+
+            case "fonts":
+                let fonts = try await utility.listFonts()
+                resultValue = .object([
+                    "printer": .string(resolved.name),
+                    "address": .string(addressStr),
+                    "count": .int(fonts.count),
+                    "fonts": .array(fonts.map { .string($0) }),
+                ])
+
+            case "startup_page":
+                if let enabled = params?["enabled"]?.boolValue {
+                    let confirmed = try await utility.setStartupPage(enabled: enabled, password: password)
+                    resultValue = .object([
+                        "printer": .string(resolved.name),
+                        "address": .string(addressStr),
+                        "do_start_page": .bool(confirmed),
+                        "updated": .bool(true),
+                    ])
+                } else {
+                    let current = try await utility.queryStartupPage()
+                    resultValue = .object([
+                        "printer": .string(resolved.name),
+                        "address": .string(addressStr),
+                        "do_start_page": current.map { .bool($0) } ?? .null,
+                        "updated": .bool(false),
+                    ])
+                }
+
+            case "rename":
+                let newName = params?["new_name"]?.stringValue ?? ""
+                try await utility.renamePrinter(to: newName, password: password)
+                resultValue = .object([
+                    "old_name": .string(resolved.name),
+                    "new_name": .string(newName),
+                    "address": .string(addressStr),
+                    "renamed": .bool(true),
+                ])
+
+            case "download_font":
+                guard let font = preparedFont else {
+                    throw AfterTalkMCPError.invalidArgument("Failed to prepare font payload.")
+                }
+                let exec = try await utility.downloadFont(font, destination: fontDest, password: password)
+                resultValue = .object([
+                    "printer": .string(resolved.name),
+                    "address": .string(addressStr),
+                    "font_name": font.fontName.map { .string($0) } ?? .null,
+                    "source_format": .string(font.sourceFormat.rawValue),
+                    "destination": .string(fontDest.rawValue),
+                    "bytes_sent": .int(font.byteCount),
+                    "stdout": .string(exec.stdout),
+                    "stderr": .string(exec.stderr),
+                    "completed": .bool(true),
+                ])
+
+            case "exec":
+                let ps = params?["postscript"]?.stringValue ?? ""
+                let exec = try await utility.execute(ps)
+                resultValue = .object([
+                    "printer": .string(resolved.name),
+                    "address": .string(addressStr),
+                    "stdout": .string(exec.stdout),
+                    "stderr": .string(exec.stderr),
+                    "has_postscript_error": .bool(exec.hasPostScriptError),
+                ])
+
+            default:
+                throw AfterTalkMCPError.invalidArgument(
+                    "Unknown print_utility action '\(action)'. Expected: info, fonts, startup_page, rename, download_font, exec."
+                )
+            }
+
+            await opened.io.close()
+            return resultValue
+        } catch {
+            await opened.io.close()
+            throw error
+        }
+    }
 }
 #endif
 import AFPSession

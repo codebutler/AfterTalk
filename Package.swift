@@ -116,11 +116,12 @@ var packageTargets: [Target] = [
         ]
     ),
 
-    // PAP (Printer Access Protocol), RFC 1179 LPR, and PostScript DSC 2.0 client/server
+    // PAP (Printer Access Protocol), RFC 1179 LPR, PostScript DSC 2.0, and LaserWriter Utility
     .target(
         name: "PAPProtocol",
         dependencies: [
             "AppleTalkCore",
+            "ClassicMacArchives",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -442,7 +443,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "PAPProtocolTests",
         dependencies: [
-            "PAPProtocol", "AppleTalkCore", "Utilities",
+            "PAPProtocol", "AppleTalkCore", "ClassicMacArchives", "Utilities",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ]

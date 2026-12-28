@@ -332,6 +332,22 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         )
     }
 
+    func laserWriterUtility(
+        printer: String,
+        action: String,
+        params: [String: Value]?,
+        transport: TransportSpec?,
+        zone: String?
+    ) async throws -> Value {
+        try await standalone.laserWriterUtility(
+            printer: printer,
+            action: action,
+            params: params,
+            transport: transport,
+            zone: zone
+        )
+    }
+
     // MARK: - Live P2P Trusted Peers Wiring (`appState.p2pService` + Standalone Fallback)
 
     func p2pStatus(includeDirectory: Bool, query: String?, accessFilter: String?) async throws -> Value {

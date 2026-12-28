@@ -348,6 +348,9 @@ struct MainToolbarStrip: Screen {
         MenuItem("Script Editor...") {
             appState.openScriptEditorWindow()
         }
+        MenuItem("LaserWriter Utility...") {
+            appState.openLaserWriterUtilityWindow()
+        }
         if labels.supportsHelperDaemon && PlatformBridge.supportsPrivilegedHelper {
             MenuItem("Helper Monitor...") {
                 appState.openHelperMonitorWindow()
@@ -400,6 +403,9 @@ struct MainToolbarStrip: Screen {
         case .printing:
             MenuItem("Printing Activity...") {
                 appState.openPrintersWindow()
+            }
+            MenuItem("LaserWriter Utility...") {
+                appState.openLaserWriterUtilityWindow()
             }
             Separator()
             MenuItem("Printing Settings...") {

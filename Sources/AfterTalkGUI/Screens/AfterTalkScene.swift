@@ -70,6 +70,12 @@ struct AfterTalkScene: Scene {
         if state.showPrinters {
             PrintingActivityScreen(appState: state).render()
         }
+        if state.showLaserWriterUtility {
+            LaserWriterUtilityScreen(appState: state).render()
+            if !state.showLaserWriterUtility {
+                state.laserWriterUtility.stop()
+            }
+        }
         if state.showAppleTalkTools {
             AppleTalkToolsScreen(appState: state).render()
             if !state.showAppleTalkTools {

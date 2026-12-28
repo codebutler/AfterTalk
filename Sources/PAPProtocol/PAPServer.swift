@@ -468,7 +468,10 @@ public actor PAPServer {
 
     public let configuration: PAPServerConfiguration
     private let mode: Mode
-    private let queryResponder: PostScriptQueryResponder
+    private var virtualLaserWriter: VirtualLaserWriterState
+    private var queryResponder: PostScriptQueryResponder {
+        PostScriptQueryResponder(profile: virtualLaserWriter.effectiveProfile)
+    }
     private let onJobReceived: (@Sendable (PAPReceivedJob) async -> Void)?
 
     private var arbitration: PAPArbitrationStateMachine
@@ -497,7 +500,10 @@ public actor PAPServer {
     ) {
         self.mode = .node(node)
         self.configuration = configuration
-        self.queryResponder = PostScriptQueryResponder(profile: configuration.printerProfile)
+        self.virtualLaserWriter = VirtualLaserWriterState(
+            profile: configuration.printerProfile,
+            printerName: configuration.printerName
+        )
         self.onJobReceived = onJobReceived
         self.arbitration = PAPArbitrationStateMachine(maxConcurrentJobs: configuration.maxConcurrentJobs)
     }
@@ -513,7 +519,10 @@ public actor PAPServer {
     ) {
         self.mode = .standalone(io: io, interface: interface, preferredAddress: localAddress, ownsIO: ownsIO)
         self.configuration = configuration
-        self.queryResponder = PostScriptQueryResponder(profile: configuration.printerProfile)
+        self.virtualLaserWriter = VirtualLaserWriterState(
+            profile: configuration.printerProfile,
+            printerName: configuration.printerName
+        )
         self.onJobReceived = onJobReceived
         self.arbitration = PAPArbitrationStateMachine(maxConcurrentJobs: configuration.maxConcurrentJobs)
     }
@@ -529,7 +538,10 @@ public actor PAPServer {
     ) {
         self.mode = .multiplexed(slsIO: multiplexedSLSIO, slsAddress: slsAddress, sharedMux: sharedMux)
         self.configuration = configuration
-        self.queryResponder = PostScriptQueryResponder(profile: configuration.printerProfile)
+        self.virtualLaserWriter = VirtualLaserWriterState(
+            profile: configuration.printerProfile,
+            printerName: configuration.printerName
+        )
         self.onJobReceived = onJobReceived
         self.arbitration = PAPArbitrationStateMachine(maxConcurrentJobs: configuration.maxConcurrentJobs)
     }
@@ -1136,6 +1148,7 @@ public actor PAPServer {
                     if handleDSCQueries,
                        !receivedEOF,
                        !accumulated.isEmpty,
+                       !virtualLaserWriter.isUtilityPayload(accumulated),
                        queryResponder.isQueryDocument(accumulated) {
                         if startsWithQueryHeader(accumulated) {
                             if endsWithPostScriptEOF(accumulated) {
@@ -1158,7 +1171,12 @@ public actor PAPServer {
                     }
                 }
 
-                if handleDSCQueries && !accumulated.isEmpty && queryResponder.isQueryDocument(accumulated) {
+                if handleDSCQueries && !accumulated.isEmpty && virtualLaserWriter.isUtilityPayload(accumulated) {
+                    let reply = virtualLaserWriter.handleUtilityPayload(accumulated)
+                    try await connection.writeAll(reply, eof: true)
+                    answeredInteractiveQuery = true
+                    continue
+                } else if handleDSCQueries && !accumulated.isEmpty && queryResponder.isQueryDocument(accumulated) {
                     let reply = queryResponder.respond(to: accumulated)
                     try await connection.writeAll(reply, eof: true)
                     answeredInteractiveQuery = true
@@ -1173,6 +1191,9 @@ public actor PAPServer {
                     await connection.waitForPeerClose(timeout: .milliseconds(500))
 
                     let metadata = handleDSCQueries ? PostScriptMetadata.parse(accumulated) : PostScriptMetadata()
+                    if handleDSCQueries {
+                        virtualLaserWriter.recordPrintedPages(metadata.pages ?? 1)
+                    }
                     let job = PAPReceivedJob(
                         id: jobID,
                         data: accumulated,

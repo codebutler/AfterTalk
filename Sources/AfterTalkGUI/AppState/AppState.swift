@@ -83,6 +83,7 @@ final class AppState {
     }
     @State var showAppleShareActivity: Bool = false
     @State var showPrinters: Bool = false
+    @State var showLaserWriterUtility: Bool = false
     @State var showMountedVolumes: Bool = false
     @State var showAppleTalkTools: Bool = false
     @State var showRouterActivity: Bool = false
@@ -128,6 +129,7 @@ final class AppState {
     let fskitService = FSKitMountService()
     let fileSharingService = FileSharingService()
     let printSharingService = PrintSharingService()
+    let laserWriterUtility = LaserWriterUtilityService()
     let macIPGatewayService = MacIPGatewayService()
     let timeServerService = TimeServerService()
     let netBootService = NetBootSharingService()
