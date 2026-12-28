@@ -131,6 +131,16 @@ extension PlatformBridge {
         return LocalAppleTalkService()
     }
 
+    nonisolated static func validateTCPUDPAddress(_ host: String) -> String? {
+        _ = host
+        return nil
+    }
+
+    nonisolated static func validateServerSelection(_ selection: ServerSelection) -> String? {
+        _ = selection
+        return nil
+    }
+
     static func makeAFPTransport(
         for selection: ServerSelection,
         localNode: UInt8,

@@ -577,6 +577,15 @@ final class ScriptEditorService {
             }
         }
 
+        if let resolvedHost,
+           resolvedHost.lowercased().hasPrefix("eppc://"),
+           let reason = PlatformBridge.validateTCPUDPAddress(resolvedHost) {
+            errorMessage = reason
+            statusMessage = "Connection blocked."
+            selectedBottomTab = 0
+            return
+        }
+
         let shouldUseXPC = useHelper(resolvedInterface)
         let ifaceCopy = resolvedInterface
 
