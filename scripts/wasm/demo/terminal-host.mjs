@@ -10,7 +10,7 @@
 // - Strict keyboard event isolation so focused Terminal keystrokes never leak to ImGui or emulators
 
 import { FitAddon, Terminal, init } from './vendor/ghostty/ghostty.mjs';
-import { AfterTalkShell } from './terminal-shell.mjs';
+import { BusyBoxShell } from './busybox-shell.mjs';
 
 const MONO_FONT_STACK = '"Monaco", "Menlo", "SF Mono", "JetBrains Mono", "Consolas", "Liberation Mono", monospace';
 const TERMINAL_FONT_SIZE = 12;
@@ -185,7 +185,7 @@ export async function createGhosttyTerminalHost({
     term.write(out.subarray(0, j));
   }
 
-  const shell = new AfterTalkShell({
+  const shell = new BusyBoxShell({
     yorefs,
     write: writeToGhostty,
     callMCPTool,
@@ -194,6 +194,11 @@ export async function createGhosttyTerminalHost({
     getVNetSnapshot,
     onCwdChange,
     initialCwd,
+    winsize: { cols: term.cols || 80, rows: term.rows || 24 },
+  });
+
+  term.onResize?.(({ cols, rows }) => {
+    shell.resize(cols, rows);
   });
 
   // ghostty-web INVERTS xterm's custom-key-handler contract:
@@ -250,8 +255,8 @@ export async function createGhosttyTerminalHost({
   surfaceEl.addEventListener('keydown', stopKeyLeak);
   surfaceEl.addEventListener('keyup', stopKeyLeak);
 
-  // Print the 1-line welcome banner + initial prompt
-  shell.start();
+  // Boot real BusyBox `ash` (`sh.wasm`) worker and print the 1-line welcome banner + prompt
+  await shell.start();
 
   function getScreenText() {
     const active = term.buffer?.active;
@@ -286,8 +291,7 @@ export async function createGhosttyTerminalHost({
     },
     async openAtPath(absPath) {
       const quoted = `"${String(absPath).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-      await shell.runInteractiveCommand(`cd ${quoted}`);
-      await shell.runInteractiveCommand('ls -la');
+      await shell.runInteractiveCommand(`cd ${quoted} && ls -la`);
       term.focus();
     },
     getScreenText,
@@ -303,6 +307,7 @@ export async function createGhosttyTerminalHost({
     dispose() {
       surfaceEl.removeEventListener('keydown', stopKeyLeak);
       surfaceEl.removeEventListener('keyup', stopKeyLeak);
+      try { shell.dispose(); } catch {}
       try { resizeObserver.disconnect(); } catch {}
       try { fitAddon.dispose(); } catch {}
       try { term.dispose(); } catch {}

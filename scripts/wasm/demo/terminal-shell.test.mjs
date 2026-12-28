@@ -3,12 +3,20 @@ import assert from 'node:assert/strict';
 
 import { createWasiShim } from '../gui/wasi-shim.js';
 import { YoreFS, createWasiVfsBackend, normalizePath } from './yorefs.mjs';
+import { BusyBoxShell, WELCOME_BANNER } from './busybox-shell.mjs';
 import {
-  AfterTalkShell,
-  WELCOME_BANNER,
-  parsePipeline,
-  tokenizeCommandLine,
-} from './terminal-shell.mjs';
+  OP,
+  createSab,
+  decodeRequest,
+  decodeSpawn,
+  decodeSpawnPipeline,
+  decodeSpawnRedirect,
+  encodeRequest,
+  encodeSpawn,
+  encodeSpawnPipeline,
+  encodeSpawnRedirect,
+  viewsOf,
+} from './sync-vfs-bridge.mjs';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -18,8 +26,25 @@ function createDemoMCPHarness() {
   const sessions = new Map();
   const files = new Map([
     ['/', { type: 'dir' }],
-    ['/ReadMe.txt', { type: 'file', data: enc.encode('Hello from AfterTalk Shared!\nLine two.\n'), fileType: 'TEXT', creator: 'ttxt' }],
+    [
+      '/ReadMe.txt',
+      {
+        type: 'file',
+        data: enc.encode('Hello from AfterTalk Shared!\nLine two.\nLine three.\n'),
+        fileType: 'TEXT',
+        creator: 'ttxt',
+      },
+    ],
     ['/Notes', { type: 'dir' }],
+    [
+      '/Notes/AppleTalk.txt',
+      {
+        type: 'file',
+        data: enc.encode('EtherTalk Phase 2\nAFP 2.1\n'),
+        fileType: 'TEXT',
+        creator: 'ttxt',
+      },
+    ],
   ]);
 
   const ok = (obj) => ({ content: [{ type: 'text', text: JSON.stringify(obj) }], isError: false });
@@ -45,7 +70,12 @@ function createDemoMCPHarness() {
           interface: 'wasm0',
           resolved: { name: args.target, type: 'AFPServer', zone: '*', address: '65280.75.250' },
           ping: { transmitted: 3, received: 3, avg_rtt_ms: 1.4 },
-          afp: { server_name: args.target, machine_type: 'Macintosh', afp_versions: ['AFPVersion 2.1'], uams: ['No User Authent'] },
+          afp: {
+            server_name: args.target,
+            machine_type: 'Macintosh',
+            afp_versions: ['AFPVersion 2.1'],
+            uams: ['No User Authent'],
+          },
         });
 
       case 'ana_discover':
@@ -64,7 +94,11 @@ function createDemoMCPHarness() {
 
       case 'afp_connect': {
         const sid = `afp-${nextSid++}`;
-        sessions.set(sid, { server: args.server || 'AfterTalk', volume: args.volume || 'AfterTalk Shared', readOnly: Boolean(args.read_only) });
+        sessions.set(sid, {
+          server: args.server || 'AfterTalk',
+          volume: args.volume || 'AfterTalk Shared',
+          readOnly: Boolean(args.read_only),
+        });
         return ok({
           session_id: sid,
           server_name: args.server || 'AfterTalk',
@@ -178,175 +212,249 @@ function createDemoMCPHarness() {
   return { callMCPTool, sessions, files };
 }
 
-test('shell tokenizer and pipeline parser handle quotes, escapes, pipes, and redirection', () => {
-  const toks = tokenizeCommandLine(`aft afp mount "Quadra 650" 'Macintosh HD' | grep Mounted > ~/out.txt`);
-  assert.deepEqual(
-    toks.map((t) => `${t.kind}:${t.value}`),
-    [
-      'word:aft',
-      'word:afp',
-      'word:mount',
-      'word:Quadra 650',
-      'word:Macintosh HD',
-      'pipe:|',
-      'word:grep',
-      'word:Mounted',
-      'redir_out:>',
-      'word:~/out.txt',
-    ],
-  );
+test('SAB futex codecs round-trip VFS, spawn, pipeline, and redirect frames accurately', () => {
+  const sab = createSab(4096);
+  const v = viewsOf(sab);
 
-  const parsed = parsePipeline(`echo "hello world" >> /tmp/log.txt`);
-  assert.equal(parsed.stages.length, 1);
-  assert.deepEqual(parsed.stages[0].argv, ['echo', 'hello world']);
-  assert.deepEqual(parsed.redirect, { mode: 'append', target: '/tmp/log.txt' });
+  // VFS write request
+  const payload = enc.encode('hello-vfs');
+  encodeRequest(v, OP.WRITE, { path: '/tmp/test.txt', offset: 12, argLen: payload.length, data: payload });
+  const req = decodeRequest(v);
+  assert.equal(req.op, OP.WRITE);
+  assert.equal(req.path, '/tmp/test.txt');
+  assert.equal(req.offset, 12);
+  assert.equal(dec.decode(req.writeData), 'hello-vfs');
 
-  assert.throws(() => tokenizeCommandLine('echo "unterminated'), /Unterminated double quote/);
-  assert.throws(() => parsePipeline('| grep foo'), /unexpected token/);
+  // Spawn request (`cwd\0arg0\0arg1\0`)
+  const spawnBuf = enc.encode('/home/aftertalk\0grep\0-i\0aftertalk\0');
+  encodeSpawn(v, spawnBuf, 3);
+  const sp = decodeSpawn(v);
+  assert.equal(sp.cwd, '/home/aftertalk');
+  assert.deepEqual(sp.argv, ['grep', '-i', 'aftertalk']);
+
+  // Pipeline request (`cwd\0[nstages:i32][argc:i32]args...`)
+  const cwdB = enc.encode('/tmp\0');
+  const s1a = enc.encode('aft\0talk\0discover\0');
+  const s2a = enc.encode('grep\0AFPServer\0');
+  const pBuf = new Uint8Array(cwdB.length + 4 + 4 + s1a.length + 4 + s2a.length);
+  const dv = new DataView(pBuf.buffer);
+  let off = 0;
+  pBuf.set(cwdB, off); off += cwdB.length;
+  dv.setInt32(off, 2, true); off += 4;
+  dv.setInt32(off, 3, true); off += 4;
+  pBuf.set(s1a, off); off += s1a.length;
+  dv.setInt32(off, 2, true); off += 4;
+  pBuf.set(s2a, off);
+  encodeSpawnPipeline(v, pBuf, 2);
+  const pl = decodeSpawnPipeline(v);
+  assert.equal(pl.cwd, '/tmp');
+  assert.deepEqual(pl.stages, [['aft', 'talk', 'discover'], ['grep', 'AFPServer']]);
+
+  // Redirect request
+  const rCwd = enc.encode('/home/aftertalk\0');
+  const rArg = enc.encode('cat\0');
+  const rPath = enc.encode('out.txt\0');
+  const rBuf = new Uint8Array(rCwd.length + 8 + rArg.length + 8 + rPath.length);
+  const rdv = new DataView(rBuf.buffer);
+  let roff = 0;
+  rBuf.set(rCwd, roff); roff += rCwd.length;
+  rdv.setInt32(roff, 1, true); roff += 4;
+  rdv.setInt32(roff, 1, true); roff += 4;
+  rBuf.set(rArg, roff); roff += rArg.length;
+  rdv.setInt32(roff, 1, true); roff += 4; // fd 1
+  rdv.setInt32(roff, 0, true); roff += 4; // op 0 (>)
+  rBuf.set(rPath, roff);
+  encodeSpawnRedirect(v, rBuf, 1, 1);
+  const rd = decodeSpawnRedirect(v);
+  assert.equal(rd.cwd, '/home/aftertalk');
+  assert.deepEqual(rd.argv, ['cat']);
+  assert.deepEqual(rd.redirs, [{ fd: 1, op: 0, path: 'out.txt' }]);
 });
 
-test('AfterTalkShell prints 1-line welcome banner and runs aft help, talk discover, pipes, and AFP mount end-to-end', async () => {
+test('BusyBox ash + busybox.wasm runs real POSIX pipelines, globs, redirects, awk/wc/grep/sha256sum, and live aft + AFP mounts', async () => {
   const wasi = createWasiShim();
   const yorefs = new YoreFS({ rootBackend: createWasiVfsBackend(wasi) });
   const mcp = createDemoMCPHarness();
   let output = '';
 
-  const shell = new AfterTalkShell({
+  const shell = new BusyBoxShell({
     yorefs,
-    write: (s) => { output += s; },
+    write: (chunk) => {
+      output += typeof chunk === 'string' ? chunk : dec.decode(chunk);
+    },
     callMCPTool: mcp.callMCPTool,
-    getStatus: () => ({ mac: '02:af:00:00:00:01', nodeAddress: '65280.42', serverName: 'AfterTalk', serverRunning: true }),
-    getSwitchSnapshot: () => ({ ports: ['aftertalk', 'system-7.5.5'], stats: { totalFrames: 42, aarpFrames: 4, nbpFrames: 12, atpFrames: 8, aspAfpFrames: 18 } }),
+    getStatus: () => ({
+      mac: '02:af:00:00:00:01',
+      nodeAddress: '65280.42',
+      serverName: 'AfterTalk',
+      serverRunning: true,
+    }),
+    getSwitchSnapshot: () => ({
+      ports: ['aftertalk', 'system-7.5.5'],
+      stats: { totalFrames: 42, aarpFrames: 4, nbpFrames: 12, atpFrames: 8, aspAfpFrames: 18 },
+    }),
     getVNetSnapshot: () => ({ gatewayIp: '10.0.2.1', dhcpLeases: [], wisp: { enabled: false } }),
   });
 
-  // 1-line welcome banner
-  shell.start();
-  const bannerLines = WELCOME_BANNER.split('\n');
-  assert.equal(bannerLines.length, 1);
-  assert.match(WELCOME_BANNER, /aft help/);
-  assert.ok(output.includes(WELCOME_BANNER));
+  try {
+    await shell.start();
+    assert.equal(WELCOME_BANNER.split('\n').length, 1);
+    assert.match(WELCOME_BANNER, /aft help/);
+    assert.ok(output.includes(WELCOME_BANNER));
+    assert.equal(shell.cwd, '/home/aftertalk');
 
-  // Both `aft help` and `aft --help` work
-  const h1 = await shell.executeLine('aft help', { printOutput: false });
-  assert.equal(h1.exitCode, 0);
-  assert.match(h1.stdout, /AppleTalk & AFP/);
-  assert.match(h1.stdout, /talk/);
-  assert.match(h1.stdout, /afp/);
+    // Real POSIX ash arithmetic, variables, and subshells
+    const math = await shell.executeLine('x=6; y=7; echo $((x * y))', { printOutput: false });
+    assert.equal(math.exitCode, 0);
+    assert.equal(math.stdout.trim(), '42');
 
-  const h2 = await shell.executeLine('aft --help', { printOutput: false });
-  assert.equal(h2.exitCode, 0);
-  assert.match(h2.stdout, /AppleTalk & AFP/);
+    // `aft help` & `aft --help`
+    const h1 = await shell.executeLine('aft help', { printOutput: false });
+    assert.equal(h1.exitCode, 0);
+    assert.match(h1.stdout, /AppleTalk & AFP/);
 
-  // Live discovery + pipeline filtering (`aft talk discover | grep AFPServer`)
-  const disc = await shell.executeLine('aft talk discover | grep AFPServer', { printOutput: false });
-  assert.equal(disc.exitCode, 0);
-  assert.match(disc.stdout, /Quadra 650/);
-  assert.match(disc.stdout, /AfterTalk/);
-  assert.doesNotMatch(disc.stdout, /LaserWriter/);
+    // Real BusyBox `grep` + `awk` piped directly from live `aft talk discover`!
+    const piped = await shell.executeLine(
+      "aft talk discover | grep AFPServer | awk '{print $1}' | sort",
+      { printOutput: false },
+    );
+    assert.equal(piped.exitCode, 0);
+    assert.match(piped.stdout, /AfterTalk/);
+    assert.match(piped.stdout, /Quadra/);
+    assert.doesNotMatch(piped.stdout, /LaserWriter/);
 
-  // Probe, ANA, PPC, Status
-  const probe = await shell.executeLine('aft talk probe "Quadra 650"', { printOutput: false });
-  assert.equal(probe.exitCode, 0);
-  assert.match(probe.stdout, /AFPVersion 2\.1/);
+    // Command substitution $(aft ...) + redirection into local WASI VFS
+    const subst = await shell.executeLine(
+      'node=$(aft status | grep "AppleTalk Node"); echo "GOT:$node"',
+      { printOutput: false },
+    );
+    assert.equal(subst.exitCode, 0);
+    assert.match(subst.stdout, /GOT:.*65280\.42/);
 
-  const ana = await shell.executeLine('aft ana discover', { printOutput: false });
-  assert.equal(ana.exitCode, 0);
-  assert.match(ana.stdout, /Quadra 650/);
+    // Mount AFP volume into YoreFS
+    const mounted = await shell.executeLine(
+      'aft afp mount AfterTalk "AfterTalk Shared"',
+      { printOutput: false },
+    );
+    assert.equal(mounted.exitCode, 0);
+    assert.match(mounted.stdout, /\/Volumes\/AfterTalk Shared/);
 
-  const ppc = await shell.executeLine('aft ppc list "Quadra 650"', { printOutput: false });
-  assert.equal(ppc.exitCode, 0);
-  assert.match(ppc.stdout, /Finder/);
+    const mountList = await shell.executeLine('mount', { printOutput: false });
+    assert.equal(mountList.exitCode, 0);
+    assert.match(mountList.stdout, /afp:\/\/AfterTalk\/AfterTalk Shared/);
 
-  const status = await shell.executeLine('aft status', { printOutput: false });
-  assert.equal(status.exitCode, 0);
-  assert.match(status.stdout, /65280\.42/);
+    // Real BusyBox `ls -la`, `wc -l`, `sha256sum` over live mounted AFP share!
+    const lsVol = await shell.executeLine('ls -la "/Volumes/AfterTalk Shared"', { printOutput: false });
+    assert.equal(lsVol.exitCode, 0);
+    assert.match(lsVol.stdout, /ReadMe\.txt/);
+    assert.match(lsVol.stdout, /Notes/);
 
-  // Mount AFP volume into YoreFS and browse/read/write/copy/unmount
-  const mounted = await shell.executeLine('aft afp mount AfterTalk "AfterTalk Shared"', { printOutput: false });
-  assert.equal(mounted.exitCode, 0);
-  assert.match(mounted.stdout, /\/Volumes\/AfterTalk Shared/);
+    const wcRes = await shell.executeLine('wc -l "/Volumes/AfterTalk Shared/ReadMe.txt"', { printOutput: false });
+    assert.equal(wcRes.exitCode, 0);
+    assert.match(wcRes.stdout.trim(), /^3\b/);
 
-  const mountList = await shell.executeLine('mount', { printOutput: false });
-  assert.equal(mountList.exitCode, 0);
-  assert.match(mountList.stdout, /afp:\/\/AfterTalk\/AfterTalk Shared/);
+    const shaRes = await shell.executeLine('sha256sum "/Volumes/AfterTalk Shared/ReadMe.txt"', { printOutput: false });
+    assert.equal(shaRes.exitCode, 0);
+    assert.match(shaRes.stdout.trim(), /^[0-9a-f]{64}\s+/);
 
-  const lsVol = await shell.executeLine('ls "/Volumes/AfterTalk Shared"', { printOutput: false });
-  assert.equal(lsVol.exitCode, 0);
-  assert.match(lsVol.stdout, /ReadMe\.txt/);
+    // Real POSIX `ash` glob + `for` loop across `/Volumes/*/*`!
+    const loopRes = await shell.executeLine(
+      'for f in /Volumes/*/*; do echo "ITEM:$f"; done',
+      { printOutput: false },
+    );
+    assert.equal(loopRes.exitCode, 0);
+    assert.match(loopRes.stdout, /ITEM:\/Volumes\/AfterTalk Shared\/ReadMe\.txt/);
+    assert.match(loopRes.stdout, /ITEM:\/Volumes\/AfterTalk Shared\/Notes/);
 
-  const catVol = await shell.executeLine('cat "/Volumes/AfterTalk Shared/ReadMe.txt"', { printOutput: false });
-  assert.equal(catVol.exitCode, 0);
-  assert.match(catVol.stdout, /Hello from AfterTalk Shared!/);
+    // Redirect `aft afp cat` output to local file + read back with BusyBox `cat` & `sed`
+    const redirAft = await shell.executeLine(
+      'aft afp cat AfterTalk "AfterTalk Shared" /ReadMe.txt > /home/aftertalk/out.txt && sed -n "1p" /home/aftertalk/out.txt',
+      { printOutput: false },
+    );
+    assert.equal(redirAft.exitCode, 0);
+    assert.equal(redirAft.stdout.trim(), 'Hello from AfterTalk Shared!');
 
-  // Redirection into mounted AFP volume + `head` + `tail` + `stat`
-  const redir = await shell.executeLine('echo "Saved via Ghostty" > "/Volumes/AfterTalk Shared/terminal.txt"', { printOutput: false });
-  assert.equal(redir.exitCode, 0);
-  const catNew = await shell.executeLine('cat "/Volumes/AfterTalk Shared/terminal.txt"', { printOutput: false });
-  assert.equal(catNew.stdout.trim(), 'Saved via Ghostty');
+    // Write directly into mounted AFP volume via shell redirection & read back
+    const writeAfp = await shell.executeLine(
+      'echo "Saved via BusyBox ash" > "/Volumes/AfterTalk Shared/busybox.txt" && cat "/Volumes/AfterTalk Shared/busybox.txt"',
+      { printOutput: false },
+    );
+    assert.equal(writeAfp.exitCode, 0);
+    assert.equal(writeAfp.stdout.trim(), 'Saved via BusyBox ash');
 
-  // `aft afp get` downloads directly into persisted YoreFS
-  const getRes = await shell.executeLine('aft afp get AfterTalk "AfterTalk Shared" /ReadMe.txt ~/downloaded.txt', { printOutput: false });
-  assert.equal(getRes.exitCode, 0);
-  assert.match(await yorefs.readText('/home/aftertalk/downloaded.txt'), /Hello from AfterTalk Shared!/);
+    // Live `$PWD` tracking across `cd` into mounted volume
+    const cdRes = await shell.executeLine('cd "/Volumes/AfterTalk Shared" && pwd', { printOutput: false });
+    assert.equal(cdRes.exitCode, 0);
+    assert.equal(cdRes.stdout.trim(), '/Volumes/AfterTalk Shared');
+    assert.equal(shell.cwd, '/Volumes/AfterTalk Shared');
 
-  // `aft afp put` uploads from YoreFS to AFP
-  await shell.executeLine('echo "Upload body" > ~/local-upload.txt', { printOutput: false });
-  const putRes = await shell.executeLine('aft afp put ~/local-upload.txt AfterTalk "AfterTalk Shared" /uploaded.txt', { printOutput: false });
-  assert.equal(putRes.exitCode, 0);
-  assert.equal(
-    (await shell.executeLine('cat "/Volumes/AfterTalk Shared/uploaded.txt"', { printOutput: false })).stdout.trim(),
-    'Upload body',
-  );
+    // `/dev/null` redirection
+    const devNull = await shell.executeLine('ls /no/such/path 2>/dev/null; echo ok', { printOutput: false });
+    assert.equal(devNull.exitCode, 0);
+    assert.equal(devNull.stdout.trim(), 'ok');
+    assert.equal(devNull.stderr.trim(), '');
 
-  // Classic Mac CR-only + MacRoman 0xA5 bullet decodes cleanly for display
-  await yorefs.writeFile('/home/aftertalk/classic.txt', new Uint8Array([
-    0x4c, 0x69, 0x6e, 0x65, 0x20, 0x31, 0x0d, // "Line 1\r"
-    0xa5, 0x20, 0x4d, 0x61, 0x63, 0x0d,       // "• Mac\r"
-  ]));
-  const classicOut = await shell.executeLine('cat ~/classic.txt', { printOutput: false });
-  assert.equal(classicOut.exitCode, 0);
-  assert.equal(classicOut.stdout, 'Line 1\n• Mac\n');
-
-  // `cd` into mounted volume + `umount` safely returns cwd to home
-  await shell.executeLine('cd "/Volumes/AfterTalk Shared"', { printOutput: false });
-  assert.equal((await shell.executeLine('pwd', { printOutput: false })).stdout.trim(), '/Volumes/AfterTalk Shared');
-  const umountRes = await shell.executeLine('umount "/Volumes/AfterTalk Shared"', { printOutput: false });
-  assert.equal(umountRes.exitCode, 0);
-  assert.equal(shell.cwd, '/home/aftertalk');
-  assert.equal(yorefs.listMounts().length, 0);
+    // Return home & unmount cleanly
+    await shell.executeLine('cd ~', { printOutput: false });
+    assert.equal(shell.cwd, '/home/aftertalk');
+    const umountRes = await shell.executeLine('umount "/Volumes/AfterTalk Shared"', { printOutput: false });
+    assert.equal(umountRes.exitCode, 0);
+    assert.equal(yorefs.listMounts().length, 0);
+  } finally {
+    shell.dispose();
+  }
 });
 
-test('AfterTalkShell supports interactive line editing, history, Ctrl-C, and Tab completion', async () => {
+test('BusyBoxShell supports interactive line editing, history, Ctrl-C, and Tab completion', async () => {
   const wasi = createWasiShim();
   const yorefs = new YoreFS({ rootBackend: createWasiVfsBackend(wasi) });
-  await yorefs.writeFile('/home/aftertalk/appletalk-notes.txt', 'note');
+  await yorefs.writeFile('/home/aftertalk/appletalk-notes.txt', 'note\n');
 
   let out = '';
-  const shell = new AfterTalkShell({
+  const shell = new BusyBoxShell({
     yorefs,
-    write: (s) => { out += s; },
+    write: (chunk) => {
+      out += typeof chunk === 'string' ? chunk : dec.decode(chunk);
+    },
   });
-  shell.start();
 
-  // Type "echp" -> Backspace -> "o hi" -> Enter
-  shell.handleInput('echp\x7fo hi\r');
-  await new Promise((r) => setTimeout(r, 15));
-  assert.ok(out.includes('hi\r\n'));
+  try {
+    await shell.start();
 
-  // Up arrow recalls "echo hi", Ctrl-C cancels it cleanly
-  shell.handleInput('\x1b[A');
-  assert.equal(shell.line, 'echo hi');
-  shell.handleInput('\x03');
-  assert.equal(shell.line, '');
+    // Type "echp" -> Backspace -> "o hi" -> Enter
+    shell.handleInput('echp\x7fo hi\r');
+    const t0 = Date.now();
+    while (!out.includes('hi\n') && !out.includes('hi\r\n') && Date.now() - t0 < 5000) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.match(out, /hi[\r\n]/);
 
-  // Tab-complete `aft af` -> `aft afp `
-  shell.handleInput('aft af\t');
-  await new Promise((r) => setTimeout(r, 15));
-  assert.equal(shell.line, 'aft afp ');
+    // Wait briefly for ash to return to prompt
+    while (!shell._atPrompt && Date.now() - t0 < 5000) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
 
-  // Tab-complete file path `cat apple` -> `cat appletalk-notes.txt `
-  shell.handleInput('\x03cat apple\t');
-  await new Promise((r) => setTimeout(r, 15));
-  assert.equal(shell.line, 'cat appletalk-notes.txt ');
+    // Up arrow recalls "echo hi", Ctrl-C clears line cleanly
+    shell.handleInput('\x1b[A');
+    assert.equal(shell.line, 'echo hi');
+    shell.handleInput('\x03');
+    assert.equal(shell.line, '');
+
+    // Tab-complete `aft af` -> `aft afp `
+    shell.handleInput('aft af\t');
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(shell.line, 'aft afp ');
+
+    // Tab-complete BusyBox applet `sha256` -> `sha256sum `
+    shell.handleInput('\x03sha256\t');
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(shell.line, 'sha256sum ');
+
+    // Tab-complete file path `cat apple` -> `cat appletalk-notes.txt `
+    shell.handleInput('\x03cat apple\t');
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(shell.line, 'cat appletalk-notes.txt ');
+  } finally {
+    shell.dispose();
+  }
 });
