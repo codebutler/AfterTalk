@@ -1388,9 +1388,11 @@ func aftertalk_demo_service_action(
                 appState.p2pService.stop()
             }
             if openWindow == 1 {
-                appState.openP2PSettingsWindow()
+                appState.openP2PSettingsWindow(tab: 0)
             } else if openWindow == 2 {
                 appState.openP2PActivityWindow()
+            } else if openWindow == 3 {
+                appState.openP2PSettingsWindow(tab: 2)
             }
             return true
         case "time":
@@ -1444,6 +1446,29 @@ func aftertalk_demo_service_action(
         default:
             return false
         }
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    return ok ? 1 : 0
+}
+
+@_expose(wasm, "aftertalk_p2p_request_directory_peer")
+@_cdecl("aftertalk_p2p_request_directory_peer")
+func aftertalk_p2p_request_directory_peer(
+    _ peerIDPtr: UnsafeRawPointer?,
+    _ peerIDLen: Int32,
+    _ notePtr: UnsafeRawPointer?,
+    _ noteLen: Int32
+) -> Int32 {
+    guard g_runtimeReady else { return 0 }
+    let peerID = utf8String(peerIDPtr, peerIDLen).lowercased()
+    let note = utf8String(notePtr, noteLen)
+    let ok: Bool = MainActor.assumeIsolated {
+        guard let appState = g_appState,
+              let card = appState.p2pService.snapshot.directoryPeers.first(where: { $0.peerID.lowercased() == peerID }) else {
+            return false
+        }
+        appState.p2pService.requestDirectoryPeer(card, customNote: note)
+        return true
     }
     _ = WASIReactorExecutor.shared.poll(budget: 4_000)
     return ok ? 1 : 0

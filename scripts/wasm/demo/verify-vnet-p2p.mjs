@@ -16,6 +16,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { startLocalNostrRelay } from './test-nostr-relay.mjs';
 
 const distDir = path.resolve(process.argv[2] || '.build-wasm-demo/dist');
 const shotsDir = path.resolve(process.argv[3] || '/tmp/aftertalk-vnet-shots');
@@ -172,6 +173,7 @@ async function openTab(cdpPort, url) {
 async function main() {
   const chromeBin = findChrome();
   const { server, port } = await startServer(distDir);
+  const nostrRelay = await startLocalNostrRelay();
   const userDataDir = fs.mkdtempSync('/tmp/aftertalk-vnet-chrome-');
 
   const chrome = spawn(chromeBin, [
@@ -231,8 +233,9 @@ async function main() {
   let tabB = null;
 
   try {
-    const tabAUrl = `http://127.0.0.1:${port}/?noautoboot=1&profile=peer-a&ephemeral=1`;
-    const tabBUrl = `http://127.0.0.1:${port}/?noautoboot=1&profile=peer-b&ephemeral=1`;
+    const relayParam = encodeURIComponent(nostrRelay.url);
+    const tabAUrl = `http://127.0.0.1:${port}/?noautoboot=1&profile=peer-a&ephemeral=1&nostrRelays=${relayParam}&noice=1`;
+    const tabBUrl = `http://127.0.0.1:${port}/?noautoboot=1&profile=peer-b&ephemeral=1&nostrRelays=${relayParam}&noice=1`;
     console.log(`==> Opening Tab A at ${tabAUrl}...`);
     tabA = await openTab(cdpPort, tabAUrl);
     attachWatchers(tabA.cdp, 'TabA');
@@ -703,7 +706,7 @@ async function main() {
     }
 
     // 4c. Verify `?nop2p=1` opt-out URL parameter keeps P2P stopped at boot!
-    const noP2PUrl = `http://127.0.0.1:${port}/?noautoboot=1&nop2p=1&profile=peer-nop2p&ephemeral=1`;
+    const noP2PUrl = `http://127.0.0.1:${port}/?noautoboot=1&nop2p=1&nonostr=1&profile=peer-nop2p&ephemeral=1`;
     const tabNoP2P = await openTab(cdpPort, noP2PUrl);
     attachWatchers(tabNoP2P.cdp, 'TabNoP2P');
     try {
@@ -722,6 +725,28 @@ async function main() {
       await fetch(`http://127.0.0.1:${cdpPort}/json/close/${tabNoP2P.targetId}`, { method: 'GET' }).catch(() => {});
     }
     await tabA.cdp.send('Page.bringToFront');
+
+    // Verify Browser <-> Browser Nostr Directory discovery & automatic WebRTC peering (Wisp OFF)!
+    const nostrDirCheck = await tabA.cdp.eval(`(async () => {
+      const deadline = Date.now() + 8000;
+      let st = null;
+      while (Date.now() < deadline) {
+        st = window.afterTalkDemo.getAfterTalkStatus();
+        if (st.p2pRelayCount >= 1 && st.p2pDirectoryPeerCount >= 1) break;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      return {
+        wispEnabled: window.afterTalkDemo.wisp.status().enabled,
+        p2pRelayCount: st?.p2pRelayCount ?? 0,
+        p2pDirectoryPeerCount: st?.p2pDirectoryPeerCount ?? 0,
+        p2pFingerprint: st?.p2pFingerprint ?? '',
+        p2pPeerCode: st?.p2pPeerCode ?? '',
+      };
+    })()`);
+    console.log('==> Live Browser <-> Browser Nostr Directory (Wisp OFF):', JSON.stringify(nostrDirCheck));
+    if (nostrDirCheck.wispEnabled !== false || nostrDirCheck.p2pRelayCount < 1 || nostrDirCheck.p2pDirectoryPeerCount < 1 || !nostrDirCheck.p2pPeerCode.startsWith('aft1')) {
+      throw new Error(`Browser <-> Browser Nostr Directory check failed: ${JSON.stringify(nostrDirCheck)}`);
+    }
 
     // Verify real browser WebRTC SDP offer -> answer round-trip between Tab A and Tab B!
     const offerCode = await tabA.cdp.eval(`window.afterTalkDemo.p2p.createWebRTCOffer(1500)`);
@@ -815,6 +840,7 @@ async function main() {
     tabA?.cdp?.close();
     chrome.kill('SIGTERM');
     server.close();
+    await nostrRelay.close().catch(() => {});
     try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
   }
 }

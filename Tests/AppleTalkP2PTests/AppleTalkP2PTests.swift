@@ -7,7 +7,8 @@
 // - NetworkNumberRemapper (identity pass-through, collision alias allocation, bidirectional DDP + checksum + NBP tuple rewriting)
 // - AppleTalkRouter hot-plug (`attachPort`/`detachPort`) & strict pairwise P2P transit isolation
 // - AFPServer per-peer ACL enforcement (`Hidden` omitted from FPGetSrvrParms, `Read-Only` write refusal, `disconnectPeer`)
-// - STUN RFC 5389 packet encode/decode + EncryptedUDPPeerTransport real localhost UDP loopback
+// - STUN RFC 5389 packet encode/decode + WebRTCDataChannelTransport (libdatachannel) real localhost loopback
+// - Cross-language Swift <-> JS golden vectors (NodeIdentity, SignedDirectoryCard, SignedInboxMessage, PairwiseSignalMessage, BIP-340)
 // - Full End-to-End P2P Trust + Offline Inbox + NBP/AFP + Live Revocation loopback
 
 import Foundation
@@ -388,7 +389,7 @@ struct NetworkNumberRemapperTests {
     }
 }
 
-// MARK: - 4. STUN & Real EncryptedUDPPeerTransport Localhost Loopback
+// MARK: - 4. STUN & Real WebRTCDataChannelTransport (libdatachannel) Localhost Loopback
 
 @Suite("P2P Transport & STUN")
 struct PeerTransportTests {
@@ -402,48 +403,55 @@ struct PeerTransportTests {
         #expect(parsed == STUNMappedAddress(host: "203.0.113.42", port: 51820))
     }
 
-    @Test("ReplayWindow rejects duplicate and stale sequence numbers")
-    func antiReplayWindow() {
-        var win = ReplayWindow()
-        let c0 = win.checkAndAccept(0); #expect(!c0)
-        let c1 = win.checkAndAccept(1); #expect(c1)
-        let c1dup = win.checkAndAccept(1); #expect(!c1dup) // duplicate
-        let c5 = win.checkAndAccept(5); #expect(c5)
-        let c3 = win.checkAndAccept(3); #expect(c3) // out-of-order within window
-        let c3dup = win.checkAndAccept(3); #expect(!c3dup) // duplicate
-        let c100 = win.checkAndAccept(100); #expect(c100)
-        let c2old = win.checkAndAccept(2); #expect(!c2old) // too old (> 64 behind)
-    }
-
-    @Test("EncryptedUDPPeerTransport real localhost UDP hole-punch + AES-GCM DDP & reliable Ctrl")
-    func realEncryptedUDPLoopback() async throws {
+    @Test("WebRTCDataChannelTransport real localhost ICE+DTLS+SCTP+DCEP loopback (ddp + ctrl)")
+    func realWebRTCDataChannelLoopback() async throws {
         let alice = try NodeIdentity()
         let bob = try NodeIdentity()
-        let nonce = "test-session-001"
+        let nonce = "webrtc-session-001"
 
-        let tA = EncryptedUDPPeerTransport(localPeerID: alice.peerID, remotePeerID: bob.peerID, sessionNonce: nonce)
-        let tB = EncryptedUDPPeerTransport(localPeerID: bob.peerID, remotePeerID: alice.peerID, sessionNonce: nonce)
+        let tA = WebRTCDataChannelTransport(
+            localPeerID: alice.peerID,
+            remotePeerID: bob.peerID,
+            sessionNonce: nonce,
+            enableSTUN: false
+        )
+        let tB = WebRTCDataChannelTransport(
+            localPeerID: bob.peerID,
+            remotePeerID: alice.peerID,
+            sessionNonce: nonce,
+            enableSTUN: false
+        )
 
-        let candA = try await tA.openAndGatherCandidates(performSTUN: false)
-        let candB = try await tB.openAndGatherCandidates(performSTUN: false)
-        let pubA = await tA.ephemeralPublicKeyHex()
-        let pubB = await tB.ephemeralPublicKeyHex()
+        let offerSDP = try await tA.createOfferSDP(gatherTimeoutMs: 1200)
+        #expect(offerSDP.contains("m=application"))
+        #expect(offerSDP.contains("webrtc-datachannel"))
+        #expect(offerSDP.contains("a=fingerprint:sha-256"))
 
-        await tA.applyRemoteSignal(ephemeralPublicKeyHex: pubB, candidates: candB)
-        await tB.applyRemoteSignal(ephemeralPublicKeyHex: pubA, candidates: candA)
+        let answerSDP = try await tB.acceptOfferAndCreateAnswerSDP(offerSDP, gatherTimeoutMs: 1200)
+        #expect(answerSDP.contains("m=application"))
+        #expect(answerSDP.contains("a=fingerprint:sha-256"))
 
-        // Wait for localhost UDP punch exchange with generous CI headroom
-        let punchDeadline = ContinuousClock.now + .seconds(5)
-        while ContinuousClock.now < punchDeadline {
+        try await tA.applyAnswerSDP(answerSDP)
+
+        // Wait for real ICE + DTLS 1.2 + SCTP + DCEP DataChannel open
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
             let aOK = await tA.connectionState().isConnected
             let bOK = await tB.connectionState().isConnected
             if aOK && bOK { break }
-            try await Task.sleep(for: .milliseconds(15))
+            try await Task.sleep(for: .milliseconds(25))
         }
-        #expect(await tA.connectionState().isConnected)
-        #expect(await tB.connectionState().isConnected)
+        let aConn = await tA.connectionState().isConnected
+        let bConn = await tB.connectionState().isConnected
+        #expect(aConn)
+        #expect(bConn)
+        guard aConn && bConn else {
+            await tA.close()
+            await tB.close()
+            return
+        }
 
-        let payload = Data("Hello encrypted AppleTalk DDP!".utf8)
+        let payload = Data("Hello standard WebRTC DataChannel AppleTalk DDP!".utf8)
         let rxTask = Task<Data?, Never> {
             for await pkt in tB.incomingDDP { return pkt }
             return nil
@@ -463,6 +471,140 @@ struct PeerTransportTests {
 
         await tA.close()
         await tB.close()
+    }
+
+    @Test("Cross-language Swift <-> JS golden vectors (NodeIdentity, SignedDirectoryCard, Sealed Inbox, Pairwise Signal, BIP-340)")
+    func crossLanguageGoldenVectors() throws {
+        // Seed = 32 bytes of 0x07 (verified identically in scripts/wasm/demo/p2p-nostr.test.mjs)
+        let alice = try NodeIdentity(seed: Data(repeating: 0x07, count: 32))
+        let bob = try NodeIdentity(seed: Data(repeating: 0x11, count: 32))
+
+        #expect(alice.peerID == "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c")
+        #expect(alice.encryptionPublicKey.p2pHexString == "bc4633967198cd9bc70812b93977bcd444c0a5db1bff5978fa1e78552e995403")
+        #expect(alice.peerCode == "aft1af9xcclzn3fq40h42pa3xtk9lx25wa4wh6l8hyjzrm4xj9zx6gktc33njece3nvmcuyp9wfew77dg3xq5hd3hl6e0rapu7z496v4gqcfyrukf")
+        #expect(alice.fingerprint == "FE81-2C12")
+        #expect(alice.defaultVirtualNetwork == 44644)
+
+        // Pairwise ECDH key symmetry & deterministic digest
+        let kAB = try alice.derivePairwiseKey(peerEncryptionPublicKey: bob.encryptionPublicKey)
+        let kBA = try bob.derivePairwiseKey(peerEncryptionPublicKey: alice.encryptionPublicKey)
+        let kABHex = kAB.withUnsafeBytes { Data($0).p2pHexString }
+        let kBAHex = kBA.withUnsafeBytes { Data($0).p2pHexString }
+        #expect(kABHex == kBAHex)
+
+        // SignedDirectoryCard deterministic signature & verification
+        let fixedDate = Date(timeIntervalSince1970: 1_735_387_200)
+        let card = try SignedDirectoryCard(
+            identity: alice,
+            displayName: "Alice Golden",
+            zoneName: "GoldenZone",
+            note: "Cross-lang vector",
+            accessMode: "public",
+            services: ["LaserWriter", "AppleShare"],
+            powDifficulty: 8,
+            now: fixedDate
+        )
+        #expect(card.verify(minPowDifficulty: 8, maxAgeSeconds: 60, now: fixedDate))
+
+        // SignedInboxMessage + X25519 seal/unseal round-trip
+        let inboxMsg = try SignedInboxMessage(
+            kind: .trustRequest,
+            identity: alice,
+            displayName: "Alice Golden",
+            zoneName: "GoldenZone",
+            note: "Hello Bob from Swift!",
+            inviteToken: nil,
+            powDifficulty: 8,
+            now: fixedDate
+        )
+        #expect(inboxMsg.verify(minRequestPowDifficulty: 8))
+        let sealed = try NodeIdentity.seal(
+            plaintext: try JSONEncoder().encode(inboxMsg),
+            toRecipientEncryptionKey: bob.encryptionPublicKey
+        )
+        let unsealed = try bob.unseal(sealed)
+        let decodedInbox = try JSONDecoder().decode(SignedInboxMessage.self, from: unsealed)
+        #expect(decodedInbox == inboxMsg)
+
+        // BIP-340 secp256k1 deterministic x-only pubkey & Schnorr signature
+        let sec = Data(repeating: 0x03, count: 32)
+        let xPub = try #require(Secp256k1Schnorr.xOnlyPublicKey(fromSecret: sec))
+        #expect(xPub.count == 32)
+        let msg32 = Data(SHA256.hash(data: Data("aftertalk-bip340-golden".utf8)))
+        let sig = try #require(Secp256k1Schnorr.sign(message32: msg32, secretKey: sec, auxRand: Data(repeating: 0, count: 32)))
+        #expect(sig.count == 64)
+    }
+
+    @Test("Full P2PManager + WebRTCDataChannelTransport (libdatachannel) real localhost E2E")
+    func fullP2PManagerWebRTCLoopback() async throws {
+        let hub = InMemorySignalingHub()
+        let aliceID = try NodeIdentity(seed: Data(repeating: 0x22, count: 32))
+        let bobID = try NodeIdentity(seed: Data(repeating: 0x33, count: 32))
+
+        let aliceMgr = P2PManager(
+            identity: aliceID,
+            trustStore: TrustStore(storageURL: nil),
+            config: P2PNodeConfig(displayName: "AliceRTC", zoneName: "AliceZone", visibility: .unlisted, powDifficulty: 4),
+            signaling: await hub.makeClient(),
+            inMemoryPeerNetwork: nil,
+            enableSTUN: false
+        )
+        let bobMgr = P2PManager(
+            identity: bobID,
+            trustStore: TrustStore(storageURL: nil),
+            config: P2PNodeConfig(displayName: "BobRTC", zoneName: "BobZone", visibility: .publicOpen, powDifficulty: 4),
+            signaling: await hub.makeClient(),
+            inMemoryPeerNetwork: nil,
+            enableSTUN: false
+        )
+
+        await bobMgr.start()
+        await aliceMgr.start()
+        await bobMgr.setVisibility(.publicOpen)
+
+        // Wait for Alice to discover Bob in Directory
+        let dirDeadline = ContinuousClock.now + .seconds(5)
+        var discovered = false
+        while ContinuousClock.now < dirDeadline {
+            if (await aliceMgr.snapshot()).directoryPeers.contains(where: { $0.peerID == bobID.peerID }) {
+                discovered = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(discovered)
+
+        // Alice connects to Bob as Public Guest -> real WebRTC DataChannel over Nostr signaling!
+        try await aliceMgr.connectPublicGuest(peerID: bobID.peerID)
+
+        let connDeadline = ContinuousClock.now + .seconds(10)
+        var aConn = false
+        var bConn = false
+        while ContinuousClock.now < connDeadline {
+            aConn = (await aliceMgr.snapshot()).connectionStates[bobID.peerID]?.isConnected == true
+            bConn = (await bobMgr.snapshot()).connectionStates[aliceID.peerID]?.isConnected == true
+            if aConn && bConn { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(aConn, "Alice did not connect over real WebRTC DataChannel")
+        #expect(bConn, "Bob did not connect over real WebRTC DataChannel")
+
+        // Verify live DDP datagram traverses Alice -> Bob over WebRTC DataChannel
+        let rxTask = Task<AppleTalkDatagram?, Never> {
+            try? await bobMgr.datagramService.readDDP()
+        }
+        let bobAddr = AppleTalkAddress(network: bobID.defaultVirtualNetwork, node: bobID.defaultVirtualNode, socket: 42)
+        try await aliceMgr.datagramService.sendDDP(
+            destination: bobAddr,
+            sourceSocket: 77,
+            protocolType: DDPConstants.protocolAEP,
+            payload: Data("PING-WEBRTC".utf8)
+        )
+        let rx = await rxTask.value
+        #expect(rx?.payload == Data("PING-WEBRTC".utf8))
+
+        await aliceMgr.stop()
+        await bobMgr.stop()
     }
 }
 

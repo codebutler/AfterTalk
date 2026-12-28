@@ -168,7 +168,7 @@ async function waitFrames(cdp, count = 8) {
 async function main() {
   const chromePath = findChrome();
   const { server, port } = await startIsolatedServer(distDir);
-  const url = `http://127.0.0.1:${port}/`;
+  const url = `http://127.0.0.1:${port}/?nonostr=1`;
   console.log(`==> Serving ${distDir} at ${url} (COOP/COEP enabled)`);
   console.log(`==> Launching headless Chromium: ${chromePath}`);
 

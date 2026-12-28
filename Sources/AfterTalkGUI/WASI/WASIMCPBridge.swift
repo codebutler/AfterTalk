@@ -894,7 +894,8 @@ final class WASIMCPBridge {
 
         let includeHidden = args["include_hidden"]?.boolValue ?? false
         let normalizedPath = Self.normalizeAFPPath(path)
-        let listing = try await managed.session.listDirectory(normalizedPath.isEmpty ? nil : normalizedPath)
+        let relPath = Self.afpRelativePath(normalizedPath)
+        let listing = try await managed.session.listDirectory(relPath.isEmpty ? nil : relPath)
         let filtered = listing.items.filter { item in
             if includeHidden { return true }
             return !item.isSystemFolder && !(item.finderInfo?.finderFlags.contains(.isInvisible) ?? false)
@@ -921,7 +922,8 @@ final class WASIMCPBridge {
         }
 
         let normalizedPath = Self.normalizeAFPPath(path)
-        let info = try await managed.session.getFileInfo(normalizedPath.isEmpty ? "/" : normalizedPath)
+        let relPath = Self.afpRelativePath(normalizedPath)
+        let info = try await managed.session.getFileInfo(relPath)
         return .successJSON(.object([
             "session_id": ephemeral ? .null : .string(managed.id),
             "server_name": .string(managed.serverName),
@@ -941,7 +943,8 @@ final class WASIMCPBridge {
         }
 
         let normalizedPath = Self.normalizeAFPPath(path)
-        guard !normalizedPath.isEmpty && normalizedPath != "/" else {
+        let relPath = Self.afpRelativePath(normalizedPath)
+        guard !relPath.isEmpty else {
             throw WASIMCPError.invalidArgument("Provide a file path to read.")
         }
 
@@ -950,12 +953,12 @@ final class WASIMCPBridge {
         let offset = max(0, args["offset"]?.intValue ?? 0)
         let requestedLen = args["length"]?.intValue
 
-        let info = try await managed.session.getFileInfo(normalizedPath)
+        let info = try await managed.session.getFileInfo(relPath)
         let rawBytes: Data
         if fork == "resource" {
-            rawBytes = try await managed.session.downloadResourceFork(normalizedPath)
+            rawBytes = try await managed.session.downloadResourceFork(relPath)
         } else {
-            let downloaded = try await managed.session.download(normalizedPath)
+            let downloaded = try await managed.session.download(relPath)
             rawBytes = downloaded.dataFork
         }
 
@@ -1782,6 +1785,14 @@ final class WASIMCPBridge {
             return "/" + converted
         }
         return trimmed.hasPrefix("/") ? trimmed : ("/" + trimmed)
+    }
+
+    /// Strips any leading slash so AFP `FPGetFileDirParms` / `FPOpenFork` / `FPEnumerate`
+    /// receive a genuine volume-relative AFP path (Inside AppleTalk Ch. 13: a leading
+    /// separator byte on a non-empty path is a literal character or parent-dir escape,
+    /// not a POSIX root prefix).
+    private static func afpRelativePath(_ slashPath: String) -> String {
+        String(slashPath.drop(while: { $0 == "/" }))
     }
 
     private static func encodeAFPFileInfo(_ item: AFPFileInfo) -> WASIJSONValue {

@@ -399,9 +399,16 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     private var pendingDatagrams: [AppleTalkDatagram] = []
     private var readWaiters: [CheckedContinuation<AppleTalkDatagram?, Never>] = []
     private var isOpen = true
+    private var onLearnedPeerNetwork: (@Sendable (String, UInt16) -> Void)?
 
     public init(virtualNetwork: UInt16, localNode: UInt8 = 1) {
         self.localAddress = AppleTalkAddress(network: virtualNetwork, node: localNode, socket: 0)
+    }
+
+    /// Installs a callback fired whenever a P2P peer's inbound DDP header reveals a new
+    /// source AppleTalk network (e.g. a browser peer's startup network `65280..65534`).
+    public func setLearnedNetworkCallback(_ callback: (@Sendable (String, UInt16) -> Void)?) {
+        self.onLearnedPeerNetwork = callback
     }
 
     public func acquiredLocalAddress() async -> AppleTalkAddress? {
@@ -576,8 +583,11 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         guard P2PPacketPolicyFilter.shouldAcceptInbound(parsed, policy: peer.policy) else { return }
         let rewritten = peer.remapper.rewriteIngress(parsed)
         if rewritten.source.network != 0 {
-            peer.knownNetworks.insert(rewritten.source.network)
+            let inserted = peer.knownNetworks.insert(rewritten.source.network).inserted
             peers[peerID] = peer
+            if inserted {
+                onLearnedPeerNetwork?(peerID, rewritten.source.network)
+            }
         }
         let dgram = AppleTalkDatagram(
             sourceNet: rewritten.source.network,
