@@ -102,7 +102,7 @@ final class StatusBarController {
                             appState.hideMainWindow()
                         } else {
                             Application.activate()
-                            appState.openChooserWindow()
+                            appState.openMainWindow()
                         }
                     case .connectSavedServer(let index):
                         if index < savedServers.count {

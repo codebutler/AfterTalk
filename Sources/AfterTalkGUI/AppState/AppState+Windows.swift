@@ -235,8 +235,15 @@ extension AppState {
     }
 
     /// Show (or bring to front) the unified AfterTalk main window in its current expanded/compact mode.
-    func openMainWindow(compact: Bool? = nil, preferFinderDestination: Bool = false) {
+    func openMainWindow(
+        compact: Bool? = nil,
+        viewMode: MainWindowViewMode? = nil,
+        preferFinderDestination: Bool = false
+    ) {
         preferFinderDestinationOnNextConnect = preferFinderDestination
+        if let viewMode {
+            setMainWindowViewMode(viewMode)
+        }
         showMainWindow = true
         if let compact {
             if isMainWindowCompact != compact {
@@ -280,7 +287,12 @@ extension AppState {
 
     /// Show (or bring to front) the unified AfterTalk main window expanded to Chooser view.
     func openChooserWindow(preferFinderDestination: Bool = false) {
-        openMainWindow(compact: false, preferFinderDestination: preferFinderDestination)
+        openMainWindow(compact: false, viewMode: .chooser, preferFinderDestination: preferFinderDestination)
+    }
+
+    /// Show (or bring to front) the unified AfterTalk main window expanded to the live Network Map view.
+    func openNetworkMapWindow() {
+        openMainWindow(compact: false, viewMode: .map)
     }
 
     func selectSettingsPane(_ tab: Int32) {

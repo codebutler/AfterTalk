@@ -914,6 +914,10 @@ struct ChooserBodyView: Screen {
     // MARK: - Responsive Footer
 
     @UIBuilder private func renderFooter(rows: [ChooserServerRow]) -> Void {
+        // Fixed bottom-left `Map | Chooser` toggle in the exact same position as `NetworkMapView`
+        MainWindowViewModeToggle(state: state)
+        SameLine(spacing: 10)
+
         switch state.selectedChooserService {
         case .appleShare:
             let enabled = canConnectServer(rows: rows)
@@ -952,13 +956,13 @@ struct ChooserBodyView: Screen {
             let hasScreenControl = (selectedANA != nil || selectedTB != nil)
             let hasActions = (selectedANA != nil || selectedTB != nil || selected?.programLinkingEndpoint != nil)
             let leadingButtons: [DialogButton] = [
-                DialogButton("Add IP...", minWidth: 82) { [self] in
+                DialogButton("Add IP...", minWidth: 74) { [self] in
                     ana.connectIPProtocol = 0
                     ana.connectIPHostDraft = ""
                     ana.connectIPPortDraft = "3283"
                     ana.showConnectIPModal = true
                 },
-                DialogButton("Refresh", minWidth: 78, enabled: !state.isDiscoveringRemoteControl) { [self] in
+                DialogButton("Refresh", minWidth: 68, enabled: !state.isDiscoveringRemoteControl) { [self] in
                     state.refreshRemoteControlHosts()
                 },
             ]
@@ -967,30 +971,30 @@ struct ChooserBodyView: Screen {
                 DialogButtonBar(
                     leading: leadingButtons,
                     trailing: [
-                        DialogButton("Control...", minWidth: 78, enabled: false) {},
-                        DialogButton("Observe...", minWidth: 82, enabled: false) {},
-                        DialogButton("Program Linking...", minWidth: 132, enabled: true, isDefault: true) { [self] in
+                        DialogButton("Control...", minWidth: 74, enabled: false) {},
+                        DialogButton("Observe...", minWidth: 78, enabled: false) {},
+                        DialogButton("Program Linking...", minWidth: 128, enabled: true, isDefault: true) { [self] in
                             state.openProgramLinkingWindow(for: ppcEP)
                         },
                     ],
-                    spacing: 8,
-                    minGroupGap: 12
+                    spacing: 6,
+                    minGroupGap: 8
                 )
             } else {
                 DialogButtonBar(
                     leading: leadingButtons,
                     trailing: [
-                        DialogButton("Actions...", minWidth: 84, enabled: hasActions) {
+                        DialogButton("Actions...", minWidth: 78, enabled: hasActions) {
                             OpenPopup.now("##chooser_ana_actions")
                         },
-                        DialogButton("Control...", minWidth: 82, enabled: hasScreenControl) { [self] in
+                        DialogButton("Control...", minWidth: 76, enabled: hasScreenControl) { [self] in
                             if let m = selectedANA {
                                 ana.openRemoteScreen(for: m, controlMode: true, useHelper: useHelper(for: m))
                             } else if let tbEntry = selectedTB {
                                 tb.promptAndOpenRemoteScreen(for: tbEntry, controlMode: true)
                             }
                         },
-                        DialogButton("Observe...", minWidth: 86, enabled: hasScreenControl, isDefault: hasScreenControl) { [self] in
+                        DialogButton("Observe...", minWidth: 80, enabled: hasScreenControl, isDefault: hasScreenControl) { [self] in
                             if let m = selectedANA {
                                 ana.openRemoteScreen(for: m, controlMode: false, useHelper: useHelper(for: m))
                             } else if let tbEntry = selectedTB {
@@ -998,8 +1002,8 @@ struct ChooserBodyView: Screen {
                             }
                         },
                     ],
-                    spacing: 8,
-                    minGroupGap: 12
+                    spacing: 6,
+                    minGroupGap: 8
                 )
             }
         }

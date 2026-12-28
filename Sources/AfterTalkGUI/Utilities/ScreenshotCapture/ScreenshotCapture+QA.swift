@@ -171,6 +171,7 @@ extension ScreenshotCapture {
         } else {
             appState.selectedChooserIndex = -1
         }
+        appState.setMainWindowViewMode(.chooser, persist: false)
         appState.syncChooserSelectionIDFromIndex()
         appState.showMainWindow = true
         await waitFrames(350)

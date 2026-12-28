@@ -44,8 +44,12 @@ final class AppState {
 
     // MARK: - Window Visibility State
 
-    /// Unified main "AfterTalk" window visibility (houses top toolbar strip + collapsible Chooser body).
+    /// Unified main "AfterTalk" window visibility (houses top toolbar strip + collapsible Map/Chooser body).
     @State var showMainWindow: Bool = true
+    /// Active expanded body view mode inside the main window (`.map` default, or `.chooser`; persisted).
+    @State var mainWindowViewMode: MainWindowViewMode = .map
+    /// Live camera, selection, and traffic-pulse state for the interactive Network Map view.
+    let networkMapState = NetworkMapViewState()
     /// Whether the unified main "AfterTalk" window is Zoom-collapsed to toolbar-only mode (persisted).
     @State var isMainWindowCompact: Bool = false
     /// Saved expanded window dimensions restored whenever un-zooming from compact toolbar mode.
@@ -363,6 +367,7 @@ final class AppState {
         if storedW >= 580 && storedH >= 380 {
             mainWindowExpandedSize = ImVec2(storedW.rounded(), storedH.rounded())
         }
+        mainWindowViewMode = MainWindowViewMode.load(from: defaults)
         pinnedToolbarServices = ToolbarServiceButton.loadPinned(from: defaults)
         loginItemState = PlatformBridge.loginItemState()
         telemetryEnabled = UserDefaultsTelemetryPreferencesStore(defaults: defaults).isTelemetryEnabled
@@ -561,6 +566,18 @@ final class AppState {
         SetWindowCollapsed.now(AfterTalkWindowID.main, collapsed: false)
         if persist && changed {
             UserDefaults.standard.set(compact, forKey: Self.mainWindowCompactModeDefaultsKey)
+        }
+    }
+
+    /// Switches the expanded main "AfterTalk" window between the live Network Map and classic Chooser.
+    func setMainWindowViewMode(_ mode: MainWindowViewMode, persist: Bool = true) {
+        let changed = (mainWindowViewMode != mode)
+        mainWindowViewMode = mode
+        if persist && changed {
+            MainWindowViewMode.save(mode)
+        }
+        if showMainWindow && !isMainWindowCompact {
+            ensureChooserDiscoveryActive()
         }
     }
 

@@ -60,7 +60,9 @@ extension AppState {
     func buildMCPStateTree() -> MCP.Value {
         let focusedName: String = {
             switch _focusedWindow {
-            case .mainWindow: return isMainWindowCompact ? "toolbar" : "chooser"
+            case .mainWindow:
+                if isMainWindowCompact { return "toolbar" }
+                return mainWindowViewMode == .map ? "network_map" : "chooser"
             case .customizeToolbar: return "customize_toolbar"
             case .serverAddress: return "server_address"
             case .login: return "login"
@@ -127,13 +129,17 @@ extension AppState {
             ])
         }
 
+        let mapSnapshot = buildNetworkMapSnapshot()
+
         return .object([
             "focused": .string(focusedName),
             "windows": .object([
                 "main_window": .bool(showMainWindow),
+                "main_window_view": .string(mainWindowViewMode.rawValue),
                 "compact_mode": .bool(isMainWindowCompact),
                 "toolbar": .bool(showMainWindow),
                 "customize_toolbar": .bool(showCustomizeToolbar),
+                "network_map": .bool(showMainWindow && !isMainWindowCompact && mainWindowViewMode == .map),
                 "chooser": .bool(isChooserBodyVisible),
                 "setup_wizard": .bool(showSetupWizard),
                 "about": .bool(showAbout),
@@ -160,6 +166,14 @@ extension AppState {
                 "timbuktu_remote_windows": .int(timbuktuService.remoteWindows.filter(\.isOpen).count),
                 "browsers": .array(browserValues),
                 "disk_images": .array(diskImageValues),
+            ]),
+            "network_map": .object([
+                "view_mode": .string(mainWindowViewMode.rawValue),
+                "node_count": .int(mapSnapshot.nodes.count),
+                "device_count": .int(mapSnapshot.deviceCount),
+                "zone_count": .int(mapSnapshot.zoneCount),
+                "active_fabrics": .array(mapSnapshot.activeFabrics.map { .string($0.rawValue) }),
+                "selected_node_id": networkMapState.selectedNodeID.map { .string($0) } ?? .null,
             ]),
             "chooser": .object([
                 "service": .string({
@@ -242,6 +256,7 @@ extension AppState {
     func focusWindowByMCPName(_ name: String) {
         switch name.lowercased() {
         case "main", "main_window", "aftertalk": openMainWindow()
+        case "network_map", "map": openNetworkMapWindow()
         case "toolbar": openMainWindow(compact: true)
         case "customize_toolbar": openCustomizeToolbarDialog()
         case "chooser": openChooserWindow()
@@ -405,6 +420,14 @@ extension AppState {
                 toggleMainWindowCompactMode()
             }
             return .object(["action": .string(action), "compact_mode": .bool(isMainWindowCompact), "ok": .bool(true)])
+
+        case "set_main_view", "main_window.set_view":
+            let raw = (params["view"] ?? params["mode"])?.stringValue?.lowercased() ?? "map"
+            guard let mode = MainWindowViewMode(rawValue: raw) else {
+                throw AfterTalkMCPError.invalidArgument("Invalid main window view '\(raw)'. Expected 'map' or 'chooser'.")
+            }
+            openMainWindow(compact: false, viewMode: mode)
+            return .object(["action": .string(action), "view": .string(mode.rawValue), "ok": .bool(true)])
 
         case "patch_settings", "settings.set":
             if let compact = params["compact_mode"]?.boolValue {

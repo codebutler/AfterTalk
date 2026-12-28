@@ -130,6 +130,7 @@ extension ScreenshotCapture {
             await waitFrames(250)
 
             // 1. Expanded Main Window — AppleShare + AppleTalk Zones
+            appState.setMainWindowViewMode(.chooser, persist: false)
             appState.selectChooserService(.appleShare)
             appState.setMainWindowCompact(false, persist: false)
             appState.showMainWindow = true

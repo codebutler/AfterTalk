@@ -591,8 +591,8 @@ private struct BrowserDesktopScene: Scene {
         }
 
         if ImGui.BeginMenu("Window", true) {
-            if ImGui.MenuItem("AfterTalk Chooser", nil, appState.showMainWindow, true) {
-                appState.openChooserWindow()
+            if ImGui.MenuItem("AfterTalk", nil, appState.showMainWindow, true) {
+                appState.openMainWindow()
             }
             if ImGui.MenuItem("Settings", nil, appState.showSettings, true) {
                 appState.openSettingsWindow()
@@ -1324,7 +1324,7 @@ func aftertalk_hit_test(_ x: Float, _ y: Float) -> Int32 {
 func aftertalk_open_chooser() {
     guard wasiRuntimeReady else { return }
     MainActor.assumeIsolated {
-        wasiAppState?.openChooserWindow()
+        wasiAppState?.openMainWindow(compact: false)
     }
     _ = WASIReactorExecutor.shared.poll(budget: 1_000)
 }
