@@ -48,15 +48,19 @@ extension SettingsScreen {
                 Spacing()
                 Dummy(size: ImVec2(0, 0))
                 SameLine(offsetFromStartX: boxInnerWidth - actionBtnW)
-                Button("Open System Settings...", size: ImVec2(actionBtnW, 0)) { [self] in
-                    fskit.openSystemExtensionSettings()
+                BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) { [self] in
+                    Button("Open System Settings...", size: ImVec2(actionBtnW, 0)) { [self] in
+                        fskit.openSystemExtensionSettings()
+                    }
                 }
             } else if fskit.extensionStatus == .notInstalled && !fskit.isRunningFromApplications {
                 Spacing()
                 Dummy(size: ImVec2(0, 0))
                 SameLine(offsetFromStartX: boxInnerWidth - actionBtnW)
-                Button("Enable Driver...", size: ImVec2(actionBtnW, 0)) { [self] in
-                    appState.enableFinderDriverOrMoveToApplications(fromWizard: false)
+                BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) { [self] in
+                    Button("Enable Driver...", size: ImVec2(actionBtnW, 0)) { [self] in
+                        appState.enableFinderDriverOrMoveToApplications(fromWizard: false)
+                    }
                 }
             }
         }
@@ -78,22 +82,28 @@ extension SettingsScreen {
                 Spacing()
                 Dummy(size: ImVec2(0, 0))
                 SameLine(offsetFromStartX: boxInnerWidth - actionBtnW)
-                Button("Install Helper", size: ImVec2(actionBtnW, 0)) { [self] in
-                    appState.installHelperOrMoveToApplications(fromWizard: false)
+                BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) { [self] in
+                    Button("Install Helper", size: ImVec2(actionBtnW, 0)) { [self] in
+                        appState.installHelperOrMoveToApplications(fromWizard: false)
+                    }
                 }
             } else if fskit.helperStatus == .requiresApproval {
                 Spacing()
                 Dummy(size: ImVec2(0, 0))
                 SameLine(offsetFromStartX: boxInnerWidth - actionBtnW)
-                Button("Open System Settings...", size: ImVec2(actionBtnW, 0)) { [self] in
-                    fskit.openSystemExtensionSettings()
+                BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) { [self] in
+                    Button("Open System Settings...", size: ImVec2(actionBtnW, 0)) { [self] in
+                        fskit.openSystemExtensionSettings()
+                    }
                 }
             } else if fskit.helperStatus == .enabled {
                 Spacing()
                 Dummy(size: ImVec2(0, 0))
                 SameLine(offsetFromStartX: boxInnerWidth - actionBtnW)
-                Button("Helper Monitor...", size: ImVec2(actionBtnW, 0)) { [self] in
-                    appState.openHelperMonitorWindow()
+                BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) { [self] in
+                    Button("Helper Monitor...", size: ImVec2(actionBtnW, 0)) { [self] in
+                        appState.openHelperMonitorWindow()
+                    }
                 }
             }
         }
@@ -213,6 +223,9 @@ extension SettingsScreen {
 
 
     private var extensionStatusCopy: String {
+        if !PlatformBridge.supportsPrivilegedHelper {
+            return "Not Available"
+        }
         switch fskit.extensionStatus {
         case .checking: return "Checking..."
         case .enabled: return "Enabled"
@@ -224,6 +237,11 @@ extension SettingsScreen {
     }
 
     private var extensionGuidanceCopy: String? {
+        if !PlatformBridge.supportsPrivilegedHelper {
+            return PlatformBridge.isBrowserHosted
+                ? "Not available in the browser demo."
+                : "Native Finder mounting requires macOS 15.4 or later."
+        }
         switch fskit.extensionStatus {
         case .disabled:
             return "Enable AfterTalk in System Settings → Login Items & Extensions."
@@ -241,6 +259,9 @@ extension SettingsScreen {
     }
 
     private var helperStatusCopy: String {
+        if !PlatformBridge.supportsPrivilegedHelper {
+            return "Not Available"
+        }
         switch fskit.helperStatus {
         case .checking: return "Checking..."
         case .enabled: return "Enabled"
@@ -252,6 +273,11 @@ extension SettingsScreen {
     }
 
     private var helperGuidanceCopy: String? {
+        if !PlatformBridge.supportsPrivilegedHelper {
+            return PlatformBridge.isBrowserHosted
+                ? "Not available in the browser demo."
+                : "AfterTalk Helper is only available in the macOS desktop app."
+        }
         switch fskit.helperStatus {
         case .requiresApproval:
             return "Approve AfterTalk Helper in System Settings → Login Items & Extensions."

@@ -413,7 +413,7 @@ extension AppState {
     }
 
     func openHelperMonitorWindow() {
-        guard mountLabels.supportsHelperDaemon else { return }
+        guard mountLabels.supportsHelperDaemon && PlatformBridge.supportsPrivilegedHelper else { return }
         showHelperMonitor = true
         helperMonitor.connectAndRefresh()
         SetWindowFocus.now(AfterTalkWindowID.helperMonitor)
