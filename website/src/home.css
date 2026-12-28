@@ -176,8 +176,24 @@ figcaption {
 }
 .shot img {
   box-shadow:
-    0 15px 32px #0e101c33,
-    0 3px 6px #0e101c42;
+    0 15px 32px rgba(14, 16, 28, 0.2),
+    0 3px 6px rgba(14, 16, 28, 0.26),
+    0 0 0 1px rgba(0, 0, 0, 0.14);
+  transition:
+    transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 180ms ease;
+}
+.shot img:hover,
+.shot img:focus-visible {
+  transform: translateY(-3px);
+  box-shadow:
+    0 22px 44px rgba(14, 16, 28, 0.34),
+    0 6px 16px rgba(14, 16, 28, 0.26),
+    0 0 0 1px var(--blue);
+}
+.shot img:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 4px;
 }
 [data-zoom] {
   width: 100%;
@@ -330,12 +346,15 @@ figcaption {
     0 16px 34px rgba(0, 0, 0, 0.65),
     0 0 0 1px var(--blue);
 }
+:root[data-theme='dark'] .shot img,
 :root[data-theme='dark'] .composite-front {
   box-shadow:
     0 18px 40px rgba(0, 0, 0, 0.68),
     0 4px 14px rgba(0, 0, 0, 0.52),
     0 0 0 1px rgba(255, 255, 255, 0.16);
 }
+:root[data-theme='dark'] .shot img:hover,
+:root[data-theme='dark'] .shot img:focus-visible,
 :root[data-theme='dark'] .composite-front:hover,
 :root[data-theme='dark'] .composite-front:focus-visible {
   box-shadow:
@@ -355,12 +374,15 @@ figcaption {
       0 16px 34px rgba(0, 0, 0, 0.65),
       0 0 0 1px var(--blue);
   }
+  :root:not([data-theme='light']) .shot img,
   :root:not([data-theme='light']) .composite-front {
     box-shadow:
       0 18px 40px rgba(0, 0, 0, 0.68),
       0 4px 14px rgba(0, 0, 0, 0.52),
       0 0 0 1px rgba(255, 255, 255, 0.16);
   }
+  :root:not([data-theme='light']) .shot img:hover,
+  :root:not([data-theme='light']) .shot img:focus-visible,
   :root:not([data-theme='light']) .composite-front:hover,
   :root:not([data-theme='light']) .composite-front:focus-visible {
     box-shadow:
@@ -370,9 +392,12 @@ figcaption {
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .shot img,
   .composite-window {
     transition: none;
   }
+  .shot img:hover,
+  .shot img:focus-visible,
   .composite-back:hover,
   .composite-back:focus-visible,
   .composite-front:hover,
