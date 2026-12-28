@@ -977,7 +977,7 @@ export async function startAfterTalkHost({
     // (or uncovered stage space hitting an AfterTalk window), never when covered by
     // a higher z-index Classic Mac emulator window, bottom taskbar, or open tray menu.
     const coveredByChrome = target && typeof target.closest === 'function'
-      && Boolean(target.closest('.machine-window, .terminal-window, #taskbar, #tray-menu, #network-popover, #serial-popover, #print-banner'));
+      && Boolean(target.closest('.machine-window, .terminal-window, #taskbar, #tray-menu, #desktop-context-menu, #network-popover, #serial-popover, #print-banner'));
     if (hit && !coveredByChrome) {
       exports.wasi_gui_mouse_pos(x, y);
     } else {
@@ -1038,7 +1038,7 @@ export async function startAfterTalkHost({
   const isDomTextInputFocused = (e) => {
     const el = document.activeElement || e?.target;
     if (!el || typeof el.closest !== 'function') return false;
-    if (el.closest('#network-popover, #serial-popover, #tray-menu, .terminal-window')) return true;
+    if (el.closest('#network-popover, #serial-popover, #tray-menu, #desktop-context-menu, .terminal-window')) return true;
     const tag = el.tagName;
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
   };
@@ -1169,10 +1169,12 @@ export async function startAfterTalkHost({
         path: String(m.path || ''),
         volume: String(m.volume || ''),
         server: String(m.server || ''),
+        address: String(m.address || ''),
         sourceURL: String(m.sourceURL || m.path || ''),
         readOnly: Boolean(m.readOnly),
         totalBytes: Number(m.totalBytes || 0),
         freeBytes: Number(m.freeBytes || 0),
+        hasRegisteredCredentials: Boolean(m.meta?.hasRegisteredCredentials),
       }));
       const jsonBytes = encoder.encode(JSON.stringify(payload));
       withWasmBytes(jsonBytes, (ptr, len) => {
@@ -1185,6 +1187,34 @@ export async function startAfterTalkHost({
       withWasmBytes(msgBytes, (ptr, len) => {
         exports.aftertalk_yorefs_mount_complete(reqId >>> 0, succeeded ? 1 : 0, ptr, len);
       });
+    },
+    openMountedVolume({ host = '', volume = '', user = '', password = '', mountPoint = '' } = {}) {
+      if (typeof exports?.wasi_gui_open_mounted_volume !== 'function') return false;
+      const effectiveVolume = String(
+        volume || (mountPoint ? String(mountPoint).split('/').filter(Boolean).pop() : '') || '',
+      );
+      const hostBytes = encoder.encode(String(host || ''));
+      const volBytes = encoder.encode(effectiveVolume);
+      const userBytes = encoder.encode(String(user || ''));
+      const passBytes = encoder.encode(String(password || ''));
+      return withWasmBytes(hostBytes, (hPtr, hLen) =>
+        withWasmBytes(volBytes, (vPtr, vLen) =>
+          withWasmBytes(userBytes, (uPtr, uLen) =>
+            withWasmBytes(passBytes, (pPtr, pLen) =>
+              exports.wasi_gui_open_mounted_volume(
+                hPtr,
+                hLen,
+                vPtr,
+                vLen,
+                uPtr,
+                uLen,
+                pPtr,
+                pLen,
+              ) !== 0,
+            ),
+          ),
+        ),
+      );
     },
     setFocused(focused) {
       exports.wasi_gui_set_focused(focused ? 1 : 0);
