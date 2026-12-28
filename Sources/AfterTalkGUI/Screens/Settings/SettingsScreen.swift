@@ -316,7 +316,7 @@ struct SettingsScreen: Screen {
         switch pane {
         case .appleTalk: return icons.appleTalk16
         case .finder: return appState.mountUIPlatform == .linux ? icons.volume16 : icons.finder16
-        case .appearance: return icons.application16
+        case .appearance: return icons.controls16
         case .appleShare: return icons.appleShare16
         case .printing: return icons.laserWriter16
         case .macIP: return icons.macip16
