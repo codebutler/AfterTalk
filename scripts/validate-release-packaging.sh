@@ -42,7 +42,7 @@ with open(sys.argv[1], "r", encoding="utf-8") as f:
     doc = yaml.safe_load(f)
 assert isinstance(doc, dict), "Workflow YAML must parse to a mapping"
 jobs = doc.get("jobs", {})
-for req_job in ("prepare", "macos-dmg", "linux-packages", "wasm-embed", "github-release", "apt-repo", "arch-repo"):
+for req_job in ("prepare", "macos-dmg", "linux-packages", "wasm-embed", "github-release", "apt-repo", "arch-repo", "homebrew-cask"):
     assert req_job in jobs, f"Missing required job: {req_job}"
 runners = [item["runner"] for item in jobs["linux-packages"]["strategy"]["matrix"]["include"]]
 assert "ubuntu-24.04" in runners and "ubuntu-24.04-arm" in runners, f"Unexpected Linux runners: {runners}"
@@ -77,7 +77,7 @@ elif command -v ruby >/dev/null 2>&1; then
     doc = YAML.safe_load(File.read(path), aliases: true)
     raise "Workflow YAML must parse to a Hash" unless doc.is_a?(Hash)
     jobs = doc["jobs"] || {}
-    %w[prepare macos-dmg linux-packages wasm-embed github-release apt-repo arch-repo].each do |j|
+    %w[prepare macos-dmg linux-packages wasm-embed github-release apt-repo arch-repo homebrew-cask].each do |j|
       raise "Missing required job: #{j}" unless jobs.key?(j)
     end
     runners = jobs["linux-packages"]["strategy"]["matrix"]["include"].map { |i| i["runner"] }

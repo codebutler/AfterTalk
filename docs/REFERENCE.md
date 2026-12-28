@@ -820,22 +820,42 @@ By default, `aft update` and the Platinum Update dialog read `https://pub-742393
    - Xcode: `xcodegen generate && xcodebuild -project AfterTalk.xcodeproj -scheme AfterTalkMAS -configuration Release build`
    - SwiftPM: `AFTERTALK_MAC_APP_STORE=1 swift build -c release`
 
-### Homebrew Cask (`auto_updates true`)
+### Homebrew Tap (`codebutler/homebrew-tap`)
 
-Because the notarized macOS DMG embeds Sparkle 2, a Homebrew Cask for AfterTalk should declare `auto_updates true` so `brew upgrade` does not fight Sparkle's in-app updates:
+Install on macOS 26+ (Apple Silicon & Intel) with Homebrew:
+
+```bash
+brew install --cask codebutler/tap/aftertalk
+```
+
+Stable tagged releases automatically update [`codebutler/homebrew-tap`](https://github.com/codebutler/homebrew-tap) (`Casks/aftertalk.rb`) via the optional `homebrew-cask` job in `.github/workflows/release.yml` when the `HOMEBREW_TAP_TOKEN` secret is configured. Because the notarized macOS DMG embeds Sparkle 2, the cask declares `auto_updates true` so `brew upgrade` does not fight Sparkle's in-app updates:
 
 ```ruby
 cask "aftertalk" do
-  version "1.3.0"
+  version "1.0.1"
   sha256 "..."
+
   url "https://github.com/codebutler/AfterTalk/releases/download/v#{version}/AfterTalk-#{version}-macOS.dmg"
   name "AfterTalk"
-  desc "Classic Mac OS AppleTalk, AFP, and PAP toolkit"
-  homepage "https://github.com/codebutler/AfterTalk"
+  desc "Connect vintage Macintosh computers with modern macOS and Linux"
+  homepage "https://codebutler.github.io/AfterTalk/"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
   auto_updates true
   depends_on macos: ">= :tahoe"
+
   app "AfterTalk.app"
   binary "#{appdir}/AfterTalk.app/Contents/MacOS/aft"
+
+  zap trash: [
+    "~/Library/Application Support/AfterTalk",
+    "~/Library/Caches/com.codebutler.aftertalk",
+    "~/Library/Preferences/com.codebutler.aftertalk.plist",
+  ]
 end
 ```
 
