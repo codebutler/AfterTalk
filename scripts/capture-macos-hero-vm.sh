@@ -5,13 +5,13 @@
 # developer's daily-driver desktop).
 #
 # Usage (inside macOS 27 UTM VM at repo root):
-#   ./scripts/capture-macos-hero-vm.sh [--skip-build] [--mount-path <mounted-volume-dir>]
+#   ./scripts/capture-macos-hero-vm.sh [--skip-build] [--mount-path <mounted-volume-dir>] [--app <AfterTalk.app>]
 #
 # Produces pixel-aligned 2720x1530 (1360x765 @ 2x) Retina hero composites matching
 # docs/screenshots/aftertalk-linux{,-dark}.png, plus standalone window-only Finder PNGs
 # for the website documentation:
-#   - docs/screenshots/aftertalk-action.png              (Light mode, focused Finder + sidebar)
-#   - docs/screenshots/aftertalk-action-dark.png         (Dark mode, focused Finder + sidebar)
+#   - docs/screenshots/aftertalk-action.png              (Light mode, AfterTalk menu bar + focused Finder)
+#   - docs/screenshots/aftertalk-action-dark.png         (Dark mode, AfterTalk menu bar + focused Finder)
 #   - website/public/gui/light/macos-finder-mounted.png  (Light standalone Finder window)
 #   - website/public/gui/dark/macos-finder-mounted.png   (Dark standalone Finder window)
 #
@@ -31,14 +31,20 @@ fi
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SKIP_BUILD=0
 CUSTOM_MOUNT_PATH=""
+AFTERTALK_APP_PATH=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --skip-build) SKIP_BUILD=1; shift ;;
     --mount-path) CUSTOM_MOUNT_PATH="$2"; shift 2 ;;
-    -h|--help) sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --app) AFTERTALK_APP_PATH="$2"; shift 2 ;;
+    -h|--help) sed -n '3,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
+
+if [[ -z "$AFTERTALK_APP_PATH" && -d "/tmp/AfterTalk.app" ]]; then
+  AFTERTALK_APP_PATH="/tmp/AfterTalk.app"
+fi
 
 WORK_DIR="$(mktemp -d /tmp/aftertalk-macos-hero.XXXXXX)"
 ATTACHED_DEV=""
@@ -52,6 +58,10 @@ ORIG_FOLDERS_FIRST="$(defaults read com.apple.finder _FXSortFoldersFirst 2>/dev/
 
 cleanup() {
   kill "$CAFF_PID" >/dev/null 2>&1 || true
+  if [[ -n "$AFTERTALK_APP_PATH" ]]; then
+    osascript -e 'tell application "AfterTalk" to quit' >/dev/null 2>&1 || true
+    pkill -f "${AFTERTALK_APP_PATH}/Contents/MacOS/AfterTalk" >/dev/null 2>&1 || true
+  fi
   osascript -e 'tell application "Finder" to close (every Finder window whose name is "PowerMac G4 HD")' >/dev/null 2>&1 || true
   if [[ -n "$ATTACHED_DEV" ]]; then
     hdiutil detach -force "$ATTACHED_DEV" >/dev/null 2>&1 || true
@@ -115,6 +125,65 @@ AFTERTALK_CAPTURE_DIR="$WORK_DIR/mac-dark" \
 AFTERTALK_ALIGNED_HERO=1 \
 AFTERTALK_APPEARANCE=dark \
   "$GUI_BIN" >"$WORK_DIR/gui-dark.log" 2>&1
+
+# Capture genuine Light & Dark macOS 27 menu bars with AfterTalk active ("AfterTalk File Edit
+# View Network Window" on the left + AfterTalk's Horizontal Mirror Sleek menubar_36 NSStatusItem
+# on the right) BEFORE mounting PowerMacG4HD.dmg so the top desktop strip is spotless.
+capture_aftertalk_menubars() {
+  local app_path="$1"
+  echo "==> Capturing live AfterTalk macOS menu bar (Light & Dark) from ${app_path}..."
+  mkdir -p "$WORK_DIR/app-home"
+  xattr -dr com.apple.quarantine "$app_path" >/dev/null 2>&1 || true
+  osascript <<'APPLESCRIPT' >/dev/null 2>&1 || true
+tell application "System Events"
+  if exists process "Terminal" then set visible of process "Terminal" to false
+end tell
+try
+  tell application "Finder" to close every window
+end try
+APPLESCRIPT
+
+  open -n --env "HOME=$WORK_DIR/app-home" --env AFTERTALK_NO_TELEMETRY=1 "$app_path"
+  for _ in $(seq 1 20); do
+    if osascript -e 'tell application "System Events" to exists process "AfterTalk"' 2>/dev/null | grep -q true; then
+      break
+    fi
+    sleep 1
+  done
+  sleep 3
+
+  for mode in light dark; do
+    local dark_bool="false"
+    [[ "$mode" == "dark" ]] && dark_bool="true"
+    osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to ${dark_bool}"
+    sleep 4
+    osascript <<'APPLESCRIPT' >/dev/null 2>&1 || true
+tell application "System Events"
+  if exists process "Terminal" then set visible of process "Terminal" to false
+  if exists process "AfterTalk" then
+    set frontmost of process "AfterTalk" to true
+    try
+      repeat with w in windows of process "AfterTalk"
+        set position of w to {160, 260}
+      end repeat
+    end try
+  end if
+end tell
+APPLESCRIPT
+    sleep 1
+    screencapture -x "$WORK_DIR/menubar-${mode}.png"
+  done
+
+  osascript -e 'tell application "AfterTalk" to quit' >/dev/null 2>&1 || true
+  sleep 0.5
+  pkill -f "${app_path}/Contents/MacOS/AfterTalk" >/dev/null 2>&1 || true
+}
+
+if [[ -n "$AFTERTALK_APP_PATH" && -d "$AFTERTALK_APP_PATH" ]]; then
+  capture_aftertalk_menubars "$AFTERTALK_APP_PATH"
+else
+  echo "==> Note: --app <AfterTalk.app> not provided; reusing existing 54px AfterTalk menu bar strip."
+fi
 
 # Mount a real local HFS+ disk image volume named "PowerMac G4 HD" (unless --mount-path
 # points to an already-mounted FSKit / AFP volume) so Finder's sidebar clearly contrasts
@@ -381,9 +450,33 @@ func composite(mode: String, outPath: String) {
     let drawH = CGFloat(rawWall.height) * scale
     ctx.draw(rawWall, in: CGRect(x: (CGFloat(W) - drawW) / 2.0, y: (CGFloat(H) - drawH) / 2.0, width: drawW, height: drawH))
 
-    let menuSource = loadImage("\(repoRoot)/docs/screenshots/aftertalk-action\(mode == "dark" ? "-dark" : "").png")
-    if let menuBar = menuSource.cropping(to: CGRect(x: 0, y: 0, width: W, height: 52)) {
-        ctx.draw(menuBar, in: CGRect(x: 0, y: H - 52, width: W, height: 52))
+    let menuBarH = 54
+    let liveMenuPath = "\(workDir)/menubar-\(mode).png"
+    if FileManager.default.fileExists(atPath: liveMenuPath) {
+        // Stitch 1:1 unscaled 2x Retina left ("AfterTalk File Edit View Network Window") and
+        // right (Horizontal Mirror AfterTalk NSStatusItem + Spotlight + Control Center + clock)
+        // menu bar ends from the live VM capture, stretching only the empty center strip if
+        // the VM display width differs from 2720px.
+        let liveMenu = loadImage(liveMenuPath)
+        let lw = liveMenu.width
+        let leftW = min(1000, lw / 2)
+        let rightW = min(900, lw - leftW)
+        let centerSrcW = max(1, lw - leftW - rightW)
+        let centerDstW = max(0, W - leftW - rightW)
+        if let leftPart = liveMenu.cropping(to: CGRect(x: 0, y: 0, width: leftW, height: menuBarH)) {
+            ctx.draw(leftPart, in: CGRect(x: 0, y: H - menuBarH, width: leftW, height: menuBarH))
+        }
+        if centerDstW > 0, let centerPart = liveMenu.cropping(to: CGRect(x: leftW, y: 0, width: centerSrcW, height: menuBarH)) {
+            ctx.draw(centerPart, in: CGRect(x: leftW, y: H - menuBarH, width: centerDstW, height: menuBarH))
+        }
+        if let rightPart = liveMenu.cropping(to: CGRect(x: lw - rightW, y: 0, width: rightW, height: menuBarH)) {
+            ctx.draw(rightPart, in: CGRect(x: W - rightW, y: H - menuBarH, width: rightW, height: menuBarH))
+        }
+    } else {
+        let menuSource = loadImage("\(repoRoot)/docs/screenshots/aftertalk-action\(mode == "dark" ? "-dark" : "").png")
+        if let menuBar = menuSource.cropping(to: CGRect(x: 0, y: 0, width: W, height: menuBarH)) {
+            ctx.draw(menuBar, in: CGRect(x: 0, y: H - menuBarH, width: W, height: menuBarH))
+        }
     }
 
     let shotDir = "\(workDir)/mac-\(mode)"
