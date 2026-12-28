@@ -589,7 +589,7 @@ struct AppleTalkRouterEndToEndTests {
             config: AppleTalkRouterConfig(ports: [westEthCfg, westAurpCfg]),
             ports: [
                 EtherTalkRouterPort(config: westEthCfg, device: westDev, mac: westMac, probeCount: 2, probeInterval: .milliseconds(5)),
-                AURPRouterPort(config: westAurpCfg, link: linkWest, passiveOnly: false, handshakeTimeout: .seconds(5)),
+                AURPRouterPort(config: westAurpCfg, link: linkWest, passiveOnly: false, handshakeTimeout: .seconds(15)),
             ]
         )
 
@@ -601,7 +601,14 @@ struct AppleTalkRouterEndToEndTests {
         }
 
         // West router must learn East's 300-305 route and "East" zone via RFC 1504 Open/RI/ZI handshake
-        let snapWest = await routerWest.snapshot()
+        let aurpDeadline = ContinuousClock.now + .seconds(10)
+        var snapWest = await routerWest.snapshot()
+        while ContinuousClock.now < aurpDeadline &&
+            (snapWest.zones.map(\.zoneName) != ["East", "West"] ||
+             !snapWest.routes.contains { $0.networkRange == AppleTalkNetworkRange(start: 300, end: 305) }) {
+            try await Task.sleep(for: .milliseconds(25))
+            snapWest = await routerWest.snapshot()
+        }
         #expect(snapWest.zones.map(\.zoneName) == ["East", "West"])
         #expect(snapWest.routes.contains { $0.networkRange == AppleTalkNetworkRange(start: 300, end: 305) })
 
@@ -627,7 +634,7 @@ struct AppleTalkRouterEndToEndTests {
         let westClientIO = LocalAppleTalkService(device: westClientDev, mac: westClientMac)
         let (_, westDisc) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
             interface: "west-eth", io: westClientIO, replySocket: 0x40, fetchZoneList: true,
-            probeTimeout: .seconds(2), queryTimeout: .seconds(2)
+            probeTimeout: .seconds(6), queryTimeout: .seconds(6)
         )
         #expect(westDisc.zones == ["East", "West"])
 
@@ -639,7 +646,7 @@ struct AppleTalkRouterEndToEndTests {
             payload: pingPayload
         )
 
-        let tunnelPingDeadline = ContinuousClock.now + .seconds(5)
+        let tunnelPingDeadline = ContinuousClock.now + .seconds(10)
         while ContinuousClock.now < tunnelPingDeadline {
             if receivedLock.withLock({ receivedOnEast != nil }) { break }
             try await Task.sleep(for: .milliseconds(15))

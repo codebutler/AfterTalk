@@ -797,12 +797,20 @@ public actor ANAMockClientAgent {
                 await sendStatus(.unsupportedVersion, forOpcode: ANAOpcodes.authChallenge, to: peer)
                 return
             }
-            let challenge = ANACrypto.hash32(Data([
-                UInt8.random(in: 0...255), UInt8.random(in: 0...255),
-                UInt8.random(in: 0...255), UInt8.random(in: 0...255),
-            ]))
             let ver: UInt16 = (config.authProfile == .classicANA3) ? 1 : 100
-            session.pendingClassicChallenge = challenge
+            // Reuse an already-pending unauthenticated challenge so UDP/DDP retransmissions
+            // of `0x7D01` under load remain idempotent (matching `.dhex` above) and cannot
+            // overwrite the challenge while the client's `0x7D00` login is in flight.
+            let challenge: UInt32
+            if !session.authenticated, let existing = session.pendingClassicChallenge {
+                challenge = existing
+            } else {
+                challenge = ANACrypto.hash32(Data([
+                    UInt8.random(in: 0...255), UInt8.random(in: 0...255),
+                    UInt8.random(in: 0...255), UInt8.random(in: 0...255),
+                ]))
+                session.pendingClassicChallenge = challenge
+            }
             session.pendingClassicVersion = ver
             peers[peer] = session
             let body = ANAWireCodec.encodeAuthChallengeReply(.classic(version: ver, challenge: challenge))
@@ -864,6 +872,7 @@ public actor ANAMockClientAgent {
         }
 
         session.authenticated = true
+        session.pendingClassicChallenge = nil
         peers[peer] = session
         log.successfulAuthCount += 1
 

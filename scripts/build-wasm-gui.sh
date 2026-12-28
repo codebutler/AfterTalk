@@ -78,12 +78,12 @@ if [[ "$USE_DOCKER" == "1" ]]; then
           --checksum 01e9c7af493f398d545050d5279901fff0fd9f3d0bd2fb345fd5ea862063a734
       fi
       SDK=/root/.swiftpm/swift-sdks/swift-6.4.4-RELEASE_wasm.artifactbundle/swift-6.4.4-RELEASE_wasm/wasm32-unknown-wasip1
-      swift build -c '$CONFIG' --product AfterTalkGUI \
+      swift build -c '$CONFIG' --disable-index-store --product AfterTalkGUI \
         --swift-sdk swift-6.4.4-RELEASE_wasm \
         --scratch-path /wasm-build/gui-libs \
         -Xlinker -L -Xlinker \"\$SDK/swift.xctoolchain/usr/lib/swift/wasi\" \
         $STRIP_FLAG
-      BIN=\$(swift build -c '$CONFIG' --product AfterTalkGUI \
+      BIN=\$(swift build -c '$CONFIG' --disable-index-store --product AfterTalkGUI \
         --swift-sdk swift-6.4.4-RELEASE_wasm \
         --scratch-path /wasm-build/gui-libs --show-bin-path)/AfterTalkGUI.wasm
       cp \"\$BIN\" '/work/$OUT/AfterTalkGUI.raw.wasm'
@@ -118,11 +118,11 @@ else
 
   echo "==> Using WASI SDK at $SDK_BASE"
   echo "==> Building AfterTalkGUI.wasm ($CONFIG)..."
-  swift build -c "$CONFIG" --product AfterTalkGUI \
+  swift build -c "$CONFIG" --disable-index-store --product AfterTalkGUI \
     --scratch-path "$SCRATCH" "${SDK_ARGS[@]}" \
     -Xlinker -L -Xlinker "$SDK_BASE/swift.xctoolchain/usr/lib/swift/wasi" \
     "${EXTRA_LINKER_ARGS[@]}"
-  BIN="$(swift build -c "$CONFIG" --product AfterTalkGUI --scratch-path "$SCRATCH" "${SDK_ARGS[@]}" --show-bin-path)/AfterTalkGUI.wasm"
+  BIN="$(swift build -c "$CONFIG" --disable-index-store --product AfterTalkGUI --scratch-path "$SCRATCH" "${SDK_ARGS[@]}" --show-bin-path)/AfterTalkGUI.wasm"
   cp "$BIN" "$OUT/AfterTalkGUI.raw.wasm"
 fi
 

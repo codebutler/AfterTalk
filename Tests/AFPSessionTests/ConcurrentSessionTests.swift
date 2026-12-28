@@ -528,7 +528,10 @@ struct ConcurrentSessionTests {
         let a = alpha.address
 
         // 1. Nobody answers AARP for the claimed (unused) address: refused.
-        let unused = AppleTalkAddress(network: a.network, node: 200, socket: 0)
+        // Pick a node guaranteed distinct from Alpha's randomly-acquired node so Alpha
+        // never drops the frame as a self-echo (1-in-253 random collision flake).
+        let unusedNode: UInt8 = (a.node == 200) ? 201 : 200
+        let unused = AppleTalkAddress(network: a.network, node: unusedNode, socket: 0)
         lan.forward(Self.openSessFrame(from: macD, claiming: unused, to: a, tid: 0x1001), from: macD)
         let refusal1Deadline = ContinuousClock.now + .seconds(10)
         while lastAtD.last == nil && ContinuousClock.now < refusal1Deadline {
@@ -799,10 +802,11 @@ struct ConcurrentSessionTests {
             if bytes.count >= 50, Array(bytes[6..<12]) == alphaMac, bytes[17...21].elementsEqual([0, 0, 0, 0x80, 0xF3]),
                bytes[29] == 1, bytes[49] >= 100 { aarpRequests.record(.timedOut) }
         }
-        // One forging MAC, ten OpenSess claiming ten unused addresses.
+        // One forging MAC, ten OpenSess claiming ten unused addresses (avoiding Alpha's random node).
         let macF: [UInt8] = [0xB2, 0, 0, 0, 0xF0, 0x01]
-        for i in 0..<10 {
-            lan.forward(Self.openSessFrame(from: macF, claiming: AppleTalkAddress(network: a.network, node: UInt8(100 + i), socket: 0),
+        let unusedSingleNodes = (UInt8(100)...UInt8(140)).filter { $0 != a.node }.prefix(10)
+        for (i, node) in unusedSingleNodes.enumerated() {
+            lan.forward(Self.openSessFrame(from: macF, claiming: AppleTalkAddress(network: a.network, node: node, socket: 0),
                                            to: a, tid: UInt16(0x3000 + i)), from: macF)
         }
         let verifyDeadline = ContinuousClock.now + .seconds(10)
@@ -813,11 +817,12 @@ struct ConcurrentSessionTests {
         #expect(aarpRequests.losses.count == 1, "one forging MAC caused \(aarpRequests.losses.count) verifications")
 
         // Twenty forging MACs, each claiming an unused address, while C connects.
+        let floodNodes = Array((UInt8(110)...UInt8(160)).filter { $0 != a.node }.prefix(20))
         let flood = Task {
             for round in 0..<3 {
-                for i in 0..<20 {
+                for (i, node) in floodNodes.enumerated() {
                     let mac: [UInt8] = [0xB2, 0, 0, 1, UInt8(round), UInt8(i)]
-                    lan.forward(Self.openSessFrame(from: mac, claiming: AppleTalkAddress(network: a.network, node: UInt8(110 + i), socket: 0),
+                    lan.forward(Self.openSessFrame(from: mac, claiming: AppleTalkAddress(network: a.network, node: node, socket: 0),
                                                    to: a, tid: UInt16(0x4000 + round * 32 + i)), from: mac)
                 }
                 try? await Task.sleep(for: .milliseconds(300))

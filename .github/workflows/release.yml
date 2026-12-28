@@ -82,7 +82,7 @@ jobs:
       - name: Ensure XcodeGen is installed
         run: |
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           fi
           xcodegen --version
           swift --version
@@ -380,7 +380,7 @@ jobs:
         run: |
           apt-get update -qq
           apt-get install -y --no-install-recommends \
-            ca-certificates curl cmake ninja-build pkg-config dpkg-dev binutils zsync \
+            ca-certificates curl cmake ninja-build pkg-config dpkg-dev binutils zsync zstd \
             libgl1-mesa-dri libegl-mesa0 libgl-dev libgles2-mesa-dev \
             libwayland-dev wayland-protocols libxkbcommon-dev \
             libx11-dev libxext-dev libxrandr-dev libxi-dev libxfixes-dev libxcursor-dev \
@@ -518,20 +518,47 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install build tools
+        run: apt-get update -qq && apt-get install -y --no-install-recommends curl ca-certificates zstd
+
+      - name: Cache Swift WASI SDK
+        uses: actions/cache@v4
+        with:
+          path: /root/.swiftpm/swift-sdks
+          key: ubuntu-24.04-swift-6.4.4-wasm-sdk-01e9c7af
+
       - name: Install the wasm SDK
         run: |
-          swift sdk install \
-            https://download.swift.org/swift-6.4.4-release/wasm-sdk/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE_wasm.artifactbundle.tar.gz \
-            --checksum 01e9c7af493f398d545050d5279901fff0fd9f3d0bd2fb345fd5ea862063a734
+          if [ ! -d /root/.swiftpm/swift-sdks/swift-6.4.4-RELEASE_wasm.artifactbundle ]; then
+            swift sdk install \
+              https://download.swift.org/swift-6.4.4-release/wasm-sdk/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE_wasm.artifactbundle.tar.gz \
+              --checksum 01e9c7af493f398d545050d5279901fff0fd9f3d0bd2fb345fd5ea862063a734
+          fi
+
+      - name: Cache wasm-opt (binaryen)
+        uses: actions/cache@v4
+        with:
+          path: /tmp/binaryen-version_132
+          key: ubuntu-24.04-binaryen-132-x86_64
 
       - name: Install wasm-opt (binaryen)
         run: |
-          apt-get update && apt-get install -y --no-install-recommends curl ca-certificates
-          curl -fsSL -o binaryen.tar.gz \
-            https://github.com/WebAssembly/binaryen/releases/download/version_132/binaryen-version_132-x86_64-linux.tar.gz
-          echo "195ddc94f9bc89f45abdabb0b9eea86023d727ba90eac8b35b80f2544fc30572  binaryen.tar.gz" | sha256sum -c -
-          tar xzf binaryen.tar.gz
-          echo "$PWD/binaryen-version_132/bin" >> "$GITHUB_PATH"
+          if [ ! -x /tmp/binaryen-version_132/bin/wasm-opt ]; then
+            curl -fsSL -o /tmp/binaryen.tar.gz \
+              https://github.com/WebAssembly/binaryen/releases/download/version_132/binaryen-version_132-x86_64-linux.tar.gz
+            echo "195ddc94f9bc89f45abdabb0b9eea86023d727ba90eac8b35b80f2544fc30572  /tmp/binaryen.tar.gz" | sha256sum -c -
+            tar xzf /tmp/binaryen.tar.gz -C /tmp
+            rm -f /tmp/binaryen.tar.gz
+          fi
+          echo "/tmp/binaryen-version_132/bin" >> "$GITHUB_PATH"
+
+      - name: Cache SwiftPM WASI embed build
+        uses: actions/cache@v4
+        with:
+          path: .build-wasm
+          key: ${{ runner.os }}-swift-6.4.4-wasm-embed-v1-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-swift-6.4.4-wasm-embed-v1-
 
       - name: Build, shrink, verify, and version AfterTalkEmbed.wasm
         run: |
