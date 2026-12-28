@@ -961,6 +961,30 @@ final class WASIVirtualEnvironment {
         appState.appleTalkBrowsingMode = 1
         WASIWebSerialBridge.configureDefaults(appState: appState)
 
+        // Initialize or migrate uncustomized P2P display names synchronously before the first
+        // frame renders so Settings -> Peers and the public Nostr Peers Directory immediately
+        // show a unique deterministic retro handle (e.g., "Cobalt Quadra A7F2") instead of
+        // "localhost" or the legacy shared "AfterTalk Browser" default, while preserving any
+        // custom user-edited display name.
+        let p2p = appState.p2pService
+        let hadPersistedP2P = UserDefaults.standard.data(forKey: "AfterTalkGUI.P2PPreferences.v1") != nil
+        let resolvedFingerprint: String = {
+            if let fp = p2p.identity?.fingerprint, !fp.isEmpty { return fp }
+            if !p2p.snapshot.fingerprint.isEmpty { return p2p.snapshot.fingerprint }
+            if let id = try? NodeIdentity.loadOrCreate(), !id.fingerprint.isEmpty { return id.fingerprint }
+            return ""
+        }()
+        let trimmedP2PName = p2p.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedP2PName.isEmpty
+            || trimmedP2PName.lowercased() == "localhost"
+            || trimmedP2PName == "AfterTalk Browser"
+        {
+            p2p.displayName = NodeIdentity.defaultBrowserDisplayName(fingerprint: resolvedFingerprint)
+            if hadPersistedP2P {
+                p2p.persistPreferences()
+            }
+        }
+
         let bootTask = Task { @MainActor [weak self, weak appState] in
             guard let self, let appState else { return }
             let restoredFromDisk = await volume.loadFromDisk()
@@ -1107,12 +1131,7 @@ final class WASIVirtualEnvironment {
                 //     creates or accepts a WebRTC offer/answer code).
                 if Self.isVirtualLANMode && Self.autoStartP2P && !Self.userStoppedP2P {
                     let p2p = appState.p2pService
-                    let hasPersistedP2P = UserDefaults.standard.data(forKey: "AfterTalkGUI.P2PPreferences.v1") != nil
-                    if !hasPersistedP2P {
-                        let trimmedName = p2p.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if trimmedName.isEmpty || trimmedName.lowercased() == "localhost" {
-                            p2p.displayName = "AfterTalk Browser"
-                        }
+                    if !hadPersistedP2P {
                         p2p.zoneName = "AfterTalk"
                         if let pubIdx = PeerVisibility.allCases.firstIndex(of: .publicOpen) {
                             p2p.visibilityIndex = Int32(pubIdx)

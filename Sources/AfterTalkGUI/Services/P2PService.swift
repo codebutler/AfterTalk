@@ -177,8 +177,13 @@ final class P2PService {
             password: turnPassword,
             relayOnly: turnRelayOnly
         )
+        #if os(WASI)
+        let fallbackDisplayName = identity?.defaultBrowserDisplayName ?? "AfterTalk Mac"
+        #else
+        let fallbackDisplayName = "AfterTalk Mac"
+        #endif
         return P2PNodeConfig(
-            displayName: displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "AfterTalk Mac" : displayName,
+            displayName: displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallbackDisplayName : displayName,
             zoneName: zoneName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "AfterTalk" : zoneName,
             note: note,
             visibility: visibility,
