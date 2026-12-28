@@ -35,7 +35,7 @@ public enum MCPServiceConfigParser {
 
     public struct ParsedAFPServerConfig: Sendable {
         public let config: AFPServerConfig
-        public let volumes: [(localPath: String, name: String, readOnly: Bool)]
+        public let volumes: [(localPath: String, name: String, readOnly: Bool, isTimeMachineTarget: Bool, quotaMegabytes: UInt64?)]
         public let primaryAuthUser: String?
         public let primaryAuthPassword: String
         public let allowChangePassword: Bool
@@ -52,8 +52,10 @@ public enum MCPServiceConfigParser {
     ) throws -> ParsedAFPServerConfig {
         let serverName = cfg["server_name"]?.stringValue ?? AFPServerConfig.Defaults.serverName
         let defaultReadOnly = cfg["read_only"]?.boolValue ?? false
+        let defaultTimeMachine = cfg["time_machine"]?.boolValue ?? false
+        let defaultQuotaMB: UInt64? = cfg["quota_mb"]?.intValue.flatMap { $0 > 0 ? UInt64($0) : nil }
 
-        var parsedVolumes: [(localPath: String, name: String, readOnly: Bool)] = []
+        var parsedVolumes: [(localPath: String, name: String, readOnly: Bool, isTimeMachineTarget: Bool, quotaMegabytes: UInt64?)] = []
         if let volArray = cfg["volumes"]?.arrayValue {
             for v in volArray {
                 guard let obj = v.objectValue,
@@ -61,15 +63,25 @@ public enum MCPServiceConfigParser {
                       let volName = obj["name"]?.stringValue else {
                     throw AfterTalkMCPError.invalidArgument("Each volume entry requires 'local_path' and 'name'.")
                 }
+                let volReadOnly = obj["read_only"]?.boolValue ?? defaultReadOnly
+                let volTimeMachine = (obj["time_machine"]?.boolValue ?? defaultTimeMachine) && !volReadOnly
+                let volQuotaMB: UInt64?
+                if let qVal = obj["quota_mb"]?.intValue {
+                    volQuotaMB = qVal > 0 ? UInt64(qVal) : nil
+                } else {
+                    volQuotaMB = defaultQuotaMB
+                }
                 parsedVolumes.append((
                     localPath: MCPPathNormalizer.expandLocalPath(localPath),
                     name: volName,
-                    readOnly: obj["read_only"]?.boolValue ?? defaultReadOnly
+                    readOnly: volReadOnly,
+                    isTimeMachineTarget: volTimeMachine,
+                    quotaMegabytes: volQuotaMB
                 ))
             }
         }
         if requireVolumes && parsedVolumes.isEmpty {
-            throw AfterTalkMCPError.invalidArgument("afp_server requires config.volumes: [{local_path, name, read_only?}].")
+            throw AfterTalkMCPError.invalidArgument("afp_server requires config.volumes: [{local_path, name, read_only?, time_machine?, quota_mb?}].")
         }
 
         let transportSpec = decodeTransport(cfg["transport"])

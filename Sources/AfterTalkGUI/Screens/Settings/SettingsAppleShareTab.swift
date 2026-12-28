@@ -147,7 +147,7 @@ extension SettingsScreen {
                         set: { sharing.enableSLP = $0; sharing.persistConfig() }
                     )
                     Checkbox("Advertise via Bonjour", value: bonjourBinding)
-                        .tooltip("For Mac OS X 10.2+ Finder discovery.")
+                        .tooltip("For Mac OS X 10.2+ Finder & Time Machine (_adisk._tcp) discovery.")
                     SameLine(spacing: 18)
                     Checkbox("Advertise via SLP", value: slpBinding)
                         .tooltip("For Mac OS 8.5–9 Network Browser discovery.")
@@ -158,20 +158,22 @@ extension SettingsScreen {
         Spacing()
 
         let shareErrorReserve: Float = sharing.errorMessage.isEmpty ? 0 : 24
-        // Shared Folders box chrome + button row (~64) + Spacing (8) + Access box (~83) + software links (~21)
-        let foldersTableH = max(96, (UI.contentRegionAvail.y - 176 - shareErrorReserve).rounded(.down))
+        // Shared Folders box chrome + button row + selected-folder Time Machine/quota row (~96)
+        // + Spacing (8) + Access box (~86) + software links (~24)
+        let foldersTableH = max(72, (UI.contentRegionAvail.y - 224 - shareErrorReserve).rounded(.down))
 
         PlatinumGroupBox("Shared Folders", width: width) { [self] in
             ListFontScope { [self] in
                 Table(
                     "##shared_folders_table",
-                    columns: 3,
+                    columns: 4,
                     flags: PlatinumForm.tableFlags,
                     outerSize: ImVec2(boxInnerWidth, foldersTableH)
                 ) { [self] in
-                    TableSetupColumn("Folder", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
-                    TableSetupColumn("Path", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.40)
-                    TableSetupColumn("Peer Access", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
+                    TableSetupColumn("Folder", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.26)
+                    TableSetupColumn("Path", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                    TableSetupColumn("Time Machine", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.20)
+                    TableSetupColumn("Peer Access", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.20)
                     TableSetupScrollFreeze(cols: 0, rows: 1)
                     TableHeadersRow()
 
@@ -179,6 +181,7 @@ extension SettingsScreen {
                         TableNextRow()
                         TableNextColumn()
                         TextDisabled("No folders added. Click Add... to share a folder.")
+                        TableNextColumn()
                         TableNextColumn()
                         TableNextColumn()
                     } else {
@@ -189,6 +192,22 @@ extension SettingsScreen {
                             let overrideCount = appState.p2pService.snapshot.trustedPeers.filter { $0.shareOverrides[v.name] != nil }.count
                             let isGlobalRO = sharing.readOnly
                             let isFolderRO = v.isReadOnly
+                            let effectiveRO = isGlobalRO || isFolderRO
+                            let tmDisplay: (label: String, tooltip: String?) = {
+                                if v.isTimeMachineTarget {
+                                    if effectiveRO {
+                                        return ("Off (RO)", "Time Machine targets require read-write access.")
+                                    }
+                                    if let cap = v.quotaDisplayLabel {
+                                        return ("On (\(cap))", "Advertised via Bonjour _adisk._tcp with a \(cap) size cap.")
+                                    }
+                                    return ("On", "Advertised via Bonjour _adisk._tcp for Mac OS X 10.5–10.7 Time Machine.")
+                                }
+                                if let cap = v.quotaDisplayLabel {
+                                    return ("Cap: \(cap)", "Maximum volume size cap of \(cap) enforced on writes.")
+                                }
+                                return ("Off", nil)
+                            }()
                             let audienceDisplay: (label: String, tooltip: String?) = {
                                 switch v.p2pAudience {
                                 case .localLANOnly:
@@ -260,6 +279,16 @@ extension SettingsScreen {
                                 .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
                             TableNextColumn()
+                            if let tmTip = tmDisplay.tooltip {
+                                Text(tmDisplay.label)
+                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                                    .tooltip(tmTip)
+                            } else {
+                                Text(tmDisplay.label)
+                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                            }
+
+                            TableNextColumn()
                             if let tip = audienceDisplay.tooltip {
                                 Text(p2pSummary)
                                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
@@ -321,6 +350,50 @@ extension SettingsScreen {
                         appState.p2pService.showFolderEditModal = true
                     }
                 }
+            }
+
+            Spacing()
+
+            // Selected-folder Time Machine target & optional Max Size (GB) quota controls
+            let selectedVol: SharedVolumeConfig? = hasSelectedVolume ? sharing.volumes[Int(sharing.selectedVolumeIndex)] : nil
+            let effectiveSelectedRO = sharing.readOnly || (selectedVol?.isReadOnly ?? false)
+            let selectedTMBinding = Binding<Bool>(
+                get: {
+                    guard let v = selectedVol, !effectiveSelectedRO else { return false }
+                    return v.isTimeMachineTarget
+                },
+                set: { newVal in
+                    guard hasSelectedVolume else { return }
+                    sharing.updateVolume(at: Int(sharing.selectedVolumeIndex), isTimeMachineTarget: newVal)
+                }
+            )
+            let selectedQuotaGBBinding = Binding<String>(
+                get: { selectedVol?.quotaGigabytesText ?? "" },
+                set: { raw in
+                    guard hasSelectedVolume else { return }
+                    let filtered = String(raw.filter(\.isNumber).prefix(6))
+                    let mb = SharedVolumeConfig.quotaMegabytes(fromGigabytesText: filtered)
+                    if mb != sharing.volumes[Int(sharing.selectedVolumeIndex)].quotaMegabytes {
+                        sharing.updateVolume(at: Int(sharing.selectedVolumeIndex), quotaMegabytes: .some(mb))
+                    }
+                }
+            )
+            BeginDisabled(!hasSelectedVolume || sharing.isStarting || effectiveSelectedRO) {
+                Checkbox("Time Machine Target", value: selectedTMBinding)
+                    .tooltip(
+                        effectiveSelectedRO
+                            ? "Time Machine targets require read-write access."
+                            : "Advertise the selected folder via Bonjour (_adisk._tcp) for Mac OS X 10.5–10.7 Time Machine backups.",
+                        allowWhenDisabled: true
+                    )
+            }
+            SameLine(spacing: 18)
+            BeginDisabled(!hasSelectedVolume || sharing.isStarting) {
+                Text("Max Size (GB):").alignTextToFramePadding()
+                SameLine(spacing: 6)
+                SetNextItemWidth(76)
+                InputTextWithHint("##fs_vol_quota_gb", hint: "Unlimited", text: selectedQuotaGBBinding)
+                    .tooltip("Optional maximum volume size cap in GB reported in FPGetVolParms and enforced on writes (blank = unlimited).", allowWhenDisabled: true)
             }
 
             renderFolderEditModal()
@@ -393,7 +466,7 @@ extension SettingsScreen {
                 let vol = sharing.volumes[idx]
                 let modalW: Float = 420
                 let lblX = PlatinumForm.labelColumnX(
-                    labels: ["Volume Name:", "Path:", "Peer Access:"],
+                    labels: ["Volume Name:", "Path:", "Time Machine:", "Max Size (GB):", "Peer Access:"],
                     startX: PlatinumForm.windowPadX,
                     gap: 10
                 )
@@ -411,6 +484,24 @@ extension SettingsScreen {
                     set: { val in
                         guard val != sharing.volumes[idx].isReadOnly else { return }
                         sharing.updateVolume(at: idx, isReadOnly: val)
+                    }
+                )
+                let modalEffectiveRO = sharing.readOnly || vol.isReadOnly
+                let folderTMBinding = Binding<Bool>(
+                    get: { !modalEffectiveRO && sharing.volumes[idx].isTimeMachineTarget },
+                    set: { val in
+                        guard val != sharing.volumes[idx].isTimeMachineTarget else { return }
+                        sharing.updateVolume(at: idx, isTimeMachineTarget: val)
+                    }
+                )
+                let folderQuotaGBBinding = Binding<String>(
+                    get: { sharing.volumes[idx].quotaGigabytesText },
+                    set: { raw in
+                        let filtered = String(raw.filter(\.isNumber).prefix(6))
+                        let mb = SharedVolumeConfig.quotaMegabytes(fromGigabytesText: filtered)
+                        if mb != sharing.volumes[idx].quotaMegabytes {
+                            sharing.updateVolume(at: idx, quotaMegabytes: .some(mb))
+                        }
                     }
                 )
                 let audienceBinding = Binding<Int32>(
@@ -444,6 +535,27 @@ extension SettingsScreen {
                     BeginDisabled(sharing.isStarting) {
                         Checkbox("Read-only", value: folderROBinding)
                     }
+                }
+
+                Text("Time Machine:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: lblX)
+                BeginDisabled(sharing.isStarting || modalEffectiveRO) {
+                    Checkbox("Time Machine Target (_adisk._tcp)", value: folderTMBinding)
+                        .tooltip(
+                            modalEffectiveRO
+                                ? "Time Machine targets require read-write access."
+                                : "Advertise this volume via Bonjour _adisk._tcp for Mac OS X 10.5–10.7 Time Machine.",
+                            allowWhenDisabled: true
+                        )
+                }
+
+                BeginDisabled(sharing.isStarting) {
+                    Text("Max Size (GB):").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: lblX)
+                    SetNextItemWidth(96)
+                    InputTextWithHint("##fs_modal_quota_gb", hint: "Unlimited", text: folderQuotaGBBinding)
+                    SameLine(spacing: 8)
+                    TextDisabled("(blank = unlimited)").alignTextToFramePadding()
                 }
 
                 BeginDisabled(sharing.isStarting) {

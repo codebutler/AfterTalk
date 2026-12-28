@@ -34,9 +34,9 @@ extension ScreenshotCapture {
         appState.fileSharingService.tcpPort = "548"
         appState.fileSharingService.volumes = [
             SharedVolumeConfig(name: "Macintosh Files", path: "/Users/eric/Shared/Macintosh Files"),
-            SharedVolumeConfig(name: "Classic Software", path: "/Users/eric/Shared/Classic Software"),
+            SharedVolumeConfig(name: "Time Machine Backups", path: "/Users/eric/Shared/Time Machine", isTimeMachineTarget: true, quotaMegabytes: 512_000),
         ]
-        appState.fileSharingService.selectedVolumeIndex = 0
+        appState.fileSharingService.selectedVolumeIndex = 1
         appState.fileSharingService.isRunning = true
         appState.fileSharingService.boundTCPAddress = "192.168.1.42:548"
         appState.fileSharingService.connectedSessions = [

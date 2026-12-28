@@ -152,10 +152,18 @@ extension GUIMCPBackend {
                         svc.serverName = parsed.config.serverName
                     }
                     if !parsed.volumes.isEmpty {
-                        svc.volumes = parsed.volumes.map { SharedVolumeConfig(name: $0.name, path: $0.localPath) }
+                        svc.volumes = parsed.volumes.map {
+                            SharedVolumeConfig(
+                                name: $0.name,
+                                path: $0.localPath,
+                                isReadOnly: $0.readOnly,
+                                isTimeMachineTarget: $0.isTimeMachineTarget,
+                                quotaMegabytes: $0.quotaMegabytes
+                            )
+                        }
                         svc.selectedVolumeIndex = 0
                         if cfg["read_only"] == nil {
-                            svc.readOnly = parsed.volumes.contains(where: \.readOnly)
+                            svc.readOnly = parsed.volumes.allSatisfy(\.readOnly)
                         }
                     }
                     enableAT = parsed.config.enableAppleTalk

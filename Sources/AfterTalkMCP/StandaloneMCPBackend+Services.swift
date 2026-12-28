@@ -110,7 +110,9 @@ extension StandaloneMCPBackend {
                     name: vol.name,
                     volumeID: UInt16(idx + 1),
                     rootPath: URL(fileURLWithPath: vol.localPath),
-                    readOnly: vol.readOnly
+                    readOnly: vol.readOnly,
+                    isTimeMachineTarget: vol.isTimeMachineTarget,
+                    quotaMegabytes: vol.quotaMegabytes
                 )
             }
             let server = try await AFPServerCore(config: parsed.config, volumes: volumes)
@@ -510,6 +512,8 @@ extension StandaloneMCPBackend {
                     "volume_id": .int(Int(v.volumeID)),
                     "name": .string(v.name),
                     "is_read_only": .bool(v.isReadOnly),
+                    "time_machine": .bool(v.isTimeMachineTarget),
+                    "quota_mb": v.quotaMegabytes.map { .int(Int(clamping: $0)) } ?? .null,
                     "p2p_audience": .string(v.access.p2pAudience.rawValue),
                 ])
             }
@@ -528,9 +532,18 @@ extension StandaloneMCPBackend {
             let fallbackName = URL(fileURLWithPath: localPath).lastPathComponent
             let name = rawName.isEmpty ? (fallbackName.isEmpty ? "Shared" : fallbackName) : rawName
             let readOnly = p["read_only"]?.boolValue ?? false
+            let timeMachine = (p["time_machine"]?.boolValue ?? false) && !readOnly
+            let quotaMB: UInt64? = p["quota_mb"]?.intValue.flatMap { $0 > 0 ? UInt64($0) : nil }
             let audience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:)) ?? .localLANOnly
             let vid = await server.allocateVolumeID()
-            let vol = LocalFilesystemVolume(name: name, volumeID: vid, rootPath: URL(fileURLWithPath: localPath), readOnly: readOnly)
+            let vol = LocalFilesystemVolume(
+                name: name,
+                volumeID: vid,
+                rootPath: URL(fileURLWithPath: localPath),
+                readOnly: readOnly,
+                isTimeMachineTarget: timeMachine,
+                quotaMegabytes: quotaMB
+            )
             let allowGuest = await server.config.allowGuest
             let access = AFPVolumeAccess(guestAllowed: allowGuest, guestReadOnly: readOnly, p2pAudience: audience)
             await server.addVolume(vol, access: access)
@@ -539,6 +552,8 @@ extension StandaloneMCPBackend {
                 "volume_id": .int(Int(vid)),
                 "name": .string(name),
                 "is_read_only": .bool(readOnly),
+                "time_machine": .bool(timeMachine),
+                "quota_mb": quotaMB.map { .int(Int(clamping: $0)) } ?? .null,
                 "p2p_audience": .string(audience.rawValue),
                 "ok": .bool(true),
             ])
@@ -574,6 +589,17 @@ extension StandaloneMCPBackend {
             let newName = p["new_name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
             let effectiveName = (newName?.isEmpty == false) ? newName : nil
             let newReadOnly = p["read_only"]?.boolValue
+            let newTimeMachine = p["time_machine"]?.boolValue
+            let newQuotaMB: UInt64??
+            if p.keys.contains("quota_mb") {
+                if let q = p["quota_mb"]?.intValue, q > 0 {
+                    newQuotaMB = .some(UInt64(q))
+                } else {
+                    newQuotaMB = .some(nil)
+                }
+            } else {
+                newQuotaMB = nil
+            }
             let newAudience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:))
             var access = snap.access
             if let newReadOnly { access.guestReadOnly = newReadOnly }
@@ -582,7 +608,9 @@ extension StandaloneMCPBackend {
                 volumeID: snap.volumeID,
                 name: effectiveName,
                 isReadOnly: newReadOnly,
-                access: access
+                access: access,
+                isTimeMachineTarget: newTimeMachine,
+                quotaMegabytes: newQuotaMB
             )
             return .object([
                 "service_id": .string(serviceID),

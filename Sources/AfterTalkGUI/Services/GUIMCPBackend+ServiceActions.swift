@@ -275,6 +275,8 @@ extension GUIMCPBackend {
                         "volume_id": .int(Int(v.volumeID)),
                         "name": .string(v.name),
                         "is_read_only": .bool(v.isReadOnly),
+                        "time_machine": .bool(v.isTimeMachineTarget),
+                        "quota_mb": v.quotaMegabytes.map { .int(Int(clamping: $0)) } ?? .null,
                         "p2p_audience": .string(v.access.p2pAudience.rawValue),
                     ])
                 }
@@ -287,12 +289,16 @@ extension GUIMCPBackend {
                 }
                 let name = p["name"]?.stringValue ?? ""
                 let readOnly = p["read_only"]?.boolValue ?? false
+                let timeMachine = (p["time_machine"]?.boolValue ?? false) && !readOnly
+                let quotaMB: UInt64? = p["quota_mb"]?.intValue.flatMap { $0 > 0 ? UInt64($0) : nil }
                 let audience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:)) ?? .localLANOnly
                 guard let added = await appState.fileSharingService.addVolumeLive(
                     name: name,
                     path: localPath,
                     isReadOnly: readOnly,
-                    p2pAudience: audience
+                    p2pAudience: audience,
+                    isTimeMachineTarget: timeMachine,
+                    quotaMegabytes: quotaMB
                 ) else {
                     throw AfterTalkMCPError.invalidArgument("Could not add folder (missing directory or duplicate path): \(localPath)")
                 }
@@ -301,6 +307,8 @@ extension GUIMCPBackend {
                     "volume_id": added.volumeID.map { .int(Int($0)) } ?? .null,
                     "name": .string(added.volume.name),
                     "is_read_only": .bool(added.volume.isReadOnly),
+                    "time_machine": .bool(added.volume.isTimeMachineTarget),
+                    "quota_mb": added.volume.quotaMegabytes.map { .int(Int(clamping: $0)) } ?? .null,
                     "p2p_audience": .string(added.volume.p2pAudience.rawValue),
                     "ok": .bool(true),
                 ])
@@ -322,13 +330,26 @@ extension GUIMCPBackend {
                 }
                 let newName = p["new_name"]?.stringValue
                 let readOnly = p["read_only"]?.boolValue
+                let timeMachine = p["time_machine"]?.boolValue
+                let quotaMB: UInt64??
+                if p.keys.contains("quota_mb") {
+                    if let q = p["quota_mb"]?.intValue, q > 0 {
+                        quotaMB = .some(UInt64(q))
+                    } else {
+                        quotaMB = .some(nil)
+                    }
+                } else {
+                    quotaMB = nil
+                }
                 let audience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:))
                 let updated = await appState.fileSharingService.updateVolumeLive(
                     volumeID: vid,
                     name: name,
                     newName: newName,
                     isReadOnly: readOnly,
-                    p2pAudience: audience
+                    p2pAudience: audience,
+                    isTimeMachineTarget: timeMachine,
+                    quotaMegabytes: quotaMB
                 )
                 return .object(["service_id": .string(serviceID), "updated": .bool(updated), "ok": .bool(updated)])
 

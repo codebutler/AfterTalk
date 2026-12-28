@@ -4,9 +4,9 @@
 // Configuration types for the AFP server.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 public import AppleTalkCore
 import Utilities
@@ -420,6 +420,86 @@ public enum AFPP2PAudience: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// Persisted per-share volume configuration shared across frontends (`AfterTalkGUI`,
+/// `AfterTalkCLI`, `AfterTalkMCP`), including native Time Machine AFP target status
+/// (`_adisk._tcp.`) and optional volume quota cap in megabytes.
+public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable {
+    /// Megabytes per gigabyte (`1024 MiB = 1 GiB`, matching binary AFP/Time Machine byte math).
+    public static let megabytesPerGigabyte: UInt64 = 1024
+
+    public let id: UUID
+    public var name: String
+    public var path: String
+    public var p2pAudience: AFPP2PAudience
+    public var isReadOnly: Bool
+    /// When `true` (and volume is writable), advertise this share via Bonjour `_adisk._tcp.`.
+    public var isTimeMachineTarget: Bool
+    /// Optional volume size cap in megabytes (`nil` = unlimited).
+    public var quotaMegabytes: UInt64?
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        path: String,
+        p2pAudience: AFPP2PAudience = .localLANOnly,
+        isReadOnly: Bool = false,
+        isTimeMachineTarget: Bool = false,
+        quotaMegabytes: UInt64? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.path = path
+        self.p2pAudience = p2pAudience
+        self.isReadOnly = isReadOnly
+        self.isTimeMachineTarget = isTimeMachineTarget
+        self.quotaMegabytes = (quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        path = try c.decode(String.self, forKey: .path)
+        p2pAudience = try c.decodeIfPresent(AFPP2PAudience.self, forKey: .p2pAudience) ?? .localLANOnly
+        isReadOnly = try c.decodeIfPresent(Bool.self, forKey: .isReadOnly) ?? false
+        isTimeMachineTarget = try c.decodeIfPresent(Bool.self, forKey: .isTimeMachineTarget) ?? false
+        let decodedQuota = try c.decodeIfPresent(UInt64.self, forKey: .quotaMegabytes)
+        quotaMegabytes = (decodedQuota ?? 0) > 0 ? decodedQuota : nil
+    }
+
+    /// Editable gigabytes string for Settings → AppleShare `Max Size (GB)` input fields.
+    /// Empty string represents unlimited (`quotaMegabytes == nil`).
+    public var quotaGigabytesText: String {
+        guard let mb = quotaMegabytes, mb > 0 else { return "" }
+        let gb = max(1, (mb + Self.megabytesPerGigabyte / 2) / Self.megabytesPerGigabyte)
+        return "\(gb)"
+    }
+
+    /// Concise human-readable quota label (e.g., `"500 GB"`, `"1.5 GB"`, or `"512 MB"`),
+    /// or `nil` when unlimited. Pure integer arithmetic (100% WASI-safe).
+    public var quotaDisplayLabel: String? {
+        guard let mb = quotaMegabytes, mb > 0 else { return nil }
+        if mb >= Self.megabytesPerGigabyte && mb % Self.megabytesPerGigabyte == 0 {
+            return "\(mb / Self.megabytesPerGigabyte) GB"
+        }
+        if mb >= Self.megabytesPerGigabyte {
+            let tenths = (mb &* 10 &+ Self.megabytesPerGigabyte / 2) / Self.megabytesPerGigabyte
+            let whole = tenths / 10
+            let frac = tenths % 10
+            return frac == 0 ? "\(whole) GB" : "\(whole).\(frac) GB"
+        }
+        return "\(mb) MB"
+    }
+
+    /// Parse a user-entered gigabytes string (empty or `0` → `nil` = unlimited) into megabytes.
+    public static func quotaMegabytes(fromGigabytesText text: String) -> UInt64? {
+        let digits = text.filter(\.isNumber)
+        guard !digits.isEmpty, let gb = UInt64(digits), gb > 0 else { return nil }
+        let (mb, overflow) = gb.multipliedReportingOverflow(by: megabytesPerGigabyte)
+        return overflow ? UInt64.max : mb
+    }
+}
+
 /// Who may open a volume, and how.
 public struct AFPVolumeAccess: Sendable, Equatable {
     /// Guests may open the volume (on local LAN).
@@ -511,6 +591,44 @@ public enum AFPServerFlags {
     public static let supportsReconnect: UInt16 = 1 << 7
     public static let supportsOpenDirectory: UInt16 = 1 << 8
     public static let supportsUTF8ServerName: UInt16 = 1 << 9
+}
+
+/// `FPGetVolParms` / `FPOpenVol` Volume Attributes bitmap (`VOLPBIT_ATTR_*`).
+///
+/// Authoritative references:
+/// - *Inside AppleTalk, Second Edition* (1990), Ch. 13, pp. 13-102–13-103 (bit 0 `ReadOnly`)
+/// - *AppleTalk Filing Protocol Version 2.1*, p. 8 (bits 1–4)
+/// - *Apple Filing Protocol Reference* (AFP 3.0–3.2, `FPGetVolParms` Volume Attributes; bits 5–13)
+/// - Netatalk `include/atalk/volume.h` (`VOLPBIT_ATTR_*`)
+public enum AFPVolumeAttributes {
+    /// Bit 0 (`0x0001`): Volume is read-only (`kReadOnly`).
+    public static let readOnly: UInt16 = 1 << 0
+    /// Bit 1 (`0x0002`): Volume requires a volume password (`kHasVolumePassword`).
+    public static let hasVolumePassword: UInt16 = 1 << 1
+    /// Bit 2 (`0x0004`): Volume supports persistent file IDs (`kSupportsFileIDs`).
+    public static let supportsFileIDs: UInt16 = 1 << 2
+    /// Bit 3 (`0x0008`): Volume supports `FPCatSearch` (`kSupportsCatSearch`).
+    public static let supportsCatSearch: UInt16 = 1 << 3
+    /// Bit 4 (`0x0010`): Volume supports blank access privileges (`kSupportsBlankAccessPrivs`).
+    public static let supportsBlankAccessPrivs: UInt16 = 1 << 4
+    /// Bit 5 (`0x0020`): Volume supports AFP 3.0+ UNIX privileges (`kSupportsUnixPrivs`).
+    public static let supportsUnixPrivs: UInt16 = 1 << 5
+    /// Bit 6 (`0x0040`): Volume supports AFP 3.0+ UTF-8 names (`kSupportsUTF8Names`).
+    public static let supportsUTF8Names: UInt16 = 1 << 6
+    /// Bit 7 (`0x0080`): Volume does not support network user IDs (`kNoNetworkUserIDs`).
+    public static let noNetworkUserIDs: UInt16 = 1 << 7
+    /// Bit 8 (`0x0100`): Default POSIX privileges inherited from parent (`kDefaultPrivsFromParent`).
+    public static let defaultPrivsFromParent: UInt16 = 1 << 8
+    /// Bit 9 (`0x0200`): Volume does not implement `FPExchangeFiles` (`kNoExchangeFiles`).
+    public static let noExchangeFiles: UInt16 = 1 << 9
+    /// Bit 10 (`0x0400`): Volume supports AFP 3.2 extended attributes (`kSupportsExtAttrs`).
+    public static let supportsExtAttrs: UInt16 = 1 << 10
+    /// Bit 11 (`0x0800`): Volume supports AFP 3.2 ACLs / UUIDs (`kSupportsACLs`).
+    public static let supportsACLs: UInt16 = 1 << 11
+    /// Bit 12 (`0x1000`): Volume names are case-sensitive (`kCaseSensitive`).
+    public static let caseSensitive: UInt16 = 1 << 12
+    /// Bit 13 (`0x2000`): Volume supports AFP 3.2+ Time Machine lock stealing (`kSupportsTMLockSteal`).
+    public static let supportsTMLockSteal: UInt16 = 1 << 13
 }
 
 /// The user authentication methods this server implements.

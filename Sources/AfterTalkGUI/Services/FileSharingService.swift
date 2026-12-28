@@ -13,36 +13,7 @@ import AppleTalkCore
 import AppleTalkP2P
 import SwiftImGui
 
-struct SharedVolumeConfig: Identifiable, Codable, Equatable {
-    let id: UUID
-    var name: String
-    var path: String
-    var p2pAudience: AFPP2PAudience
-    var isReadOnly: Bool
-
-    init(
-        id: UUID = UUID(),
-        name: String,
-        path: String,
-        p2pAudience: AFPP2PAudience = .localLANOnly,
-        isReadOnly: Bool = false
-    ) {
-        self.id = id
-        self.name = name
-        self.path = path
-        self.p2pAudience = p2pAudience
-        self.isReadOnly = isReadOnly
-    }
-
-    init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(UUID.self, forKey: .id)
-        name = try c.decode(String.self, forKey: .name)
-        path = try c.decode(String.self, forKey: .path)
-        p2pAudience = try c.decodeIfPresent(AFPP2PAudience.self, forKey: .p2pAudience) ?? .localLANOnly
-        isReadOnly = try c.decodeIfPresent(Bool.self, forKey: .isReadOnly) ?? false
-    }
-}
+typealias SharedVolumeConfig = AFPSharedVolumeConfig
 
 /// Thread-safe live metadata table backing `P2PManager.makeAFPAccessResolver` so live
 /// shared-folder adds, removes, renames, read-only toggles, and P2P audience edits take
@@ -252,7 +223,9 @@ final class FileSharingService {
         name: String,
         path: String,
         isReadOnly: Bool = false,
-        p2pAudience: AFPP2PAudience = .localLANOnly
+        p2pAudience: AFPP2PAudience = .localLANOnly,
+        isTimeMachineTarget: Bool = false,
+        quotaMegabytes: UInt64? = nil
     ) async -> (volume: SharedVolumeConfig, volumeID: UInt16?)? {
         guard validateSharedFolderPath(path) else {
             errorMessage = "Folder does not exist: \(path)"
@@ -265,7 +238,9 @@ final class FileSharingService {
             name: resolvedName.isEmpty ? "Shared" : resolvedName,
             path: path,
             p2pAudience: p2pAudience,
-            isReadOnly: isReadOnly
+            isReadOnly: isReadOnly,
+            isTimeMachineTarget: isTimeMachineTarget && !isReadOnly,
+            quotaMegabytes: quotaMegabytes
         )
         errorMessage = ""
         volumes.append(vol)
@@ -360,18 +335,25 @@ final class FileSharingService {
         return true
     }
 
-    /// Update a shared folder's name, per-folder read-only flag, and/or P2P audience.
-    /// Persists config and forwards the live update directly to the running `AFPServerCore`.
+    /// Update a shared folder's name, per-folder read-only flag, P2P audience, Time Machine
+    /// target toggle, and/or volume quota. Persists config and forwards the live update directly
+    /// to the running `AFPServerCore`.
     func updateVolume(
         at index: Int,
         name: String? = nil,
         isReadOnly: Bool? = nil,
-        p2pAudience: AFPP2PAudience? = nil
+        p2pAudience: AFPP2PAudience? = nil,
+        isTimeMachineTarget: Bool? = nil,
+        quotaMegabytes: UInt64?? = nil
     ) {
         guard index >= 0, index < volumes.count else { return }
         if let name { volumes[index].name = name }
         if let isReadOnly { volumes[index].isReadOnly = isReadOnly }
         if let p2pAudience { volumes[index].p2pAudience = p2pAudience }
+        if let isTimeMachineTarget { volumes[index].isTimeMachineTarget = isTimeMachineTarget }
+        if let quotaMegabytes {
+            volumes[index].quotaMegabytes = (quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil
+        }
         let updated = volumes[index]
         persistConfig()
 
@@ -392,12 +374,16 @@ final class FileSharingService {
             guestReadOnly: effectiveRO,
             p2pAudience: updated.p2pAudience
         )
+        let effectiveTM = updated.isTimeMachineTarget && !effectiveRO
+        let quotaUpdate: UInt64?? = quotaMegabytes != nil ? .some(updated.quotaMegabytes) : nil
         Task { @MainActor in
             await core.updateVolume(
                 volumeID: vid,
                 name: effectiveName,
                 isReadOnly: effectiveRO,
-                access: access
+                access: access,
+                isTimeMachineTarget: effectiveTM,
+                quotaMegabytes: quotaUpdate
             )
         }
     }
@@ -409,7 +395,9 @@ final class FileSharingService {
         name: String? = nil,
         newName: String? = nil,
         isReadOnly: Bool? = nil,
-        p2pAudience: AFPP2PAudience? = nil
+        p2pAudience: AFPP2PAudience? = nil,
+        isTimeMachineTarget: Bool? = nil,
+        quotaMegabytes: UInt64?? = nil
     ) async -> Bool {
         let matchIndex: Int? = {
             if let vid = volumeID, let uuid = liveVolumeIDs.first(where: { $0.value == vid })?.key {
@@ -427,6 +415,10 @@ final class FileSharingService {
         }
         if let isReadOnly { volumes[idx].isReadOnly = isReadOnly }
         if let p2pAudience { volumes[idx].p2pAudience = p2pAudience }
+        if let isTimeMachineTarget { volumes[idx].isTimeMachineTarget = isTimeMachineTarget }
+        if let quotaMegabytes {
+            volumes[idx].quotaMegabytes = (quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil
+        }
         let updated = volumes[idx]
         persistConfig()
 
@@ -445,11 +437,15 @@ final class FileSharingService {
             guestReadOnly: effectiveRO,
             p2pAudience: updated.p2pAudience
         )
+        let effectiveTM = updated.isTimeMachineTarget && !effectiveRO
+        let quotaUpdate: UInt64?? = quotaMegabytes != nil ? .some(updated.quotaMegabytes) : nil
         return await core.updateVolume(
             volumeID: vid,
             name: updated.name,
             isReadOnly: effectiveRO,
-            access: access
+            access: access,
+            isTimeMachineTarget: effectiveTM,
+            quotaMegabytes: quotaUpdate
         )
     }
 
@@ -468,7 +464,9 @@ final class FileSharingService {
                     guestAllowed: allowGuest,
                     guestReadOnly: effectiveRO,
                     p2pAudience: vol.p2pAudience
-                )
+                ),
+                isTimeMachineTarget: vol.isTimeMachineTarget && !effectiveRO,
+                quotaMegabytes: vol.quotaMegabytes
             )
         }
     }

@@ -661,10 +661,26 @@ extension AFPSessionHandler {
     }
 
     /// `FPSyncFork` (`0x4F` / `79`; *Apple Filing Protocol Reference*, AFP 3.2+):
-    /// flush buffered writes for an open fork (`cmd(1) | pad(1) | forkRef(2)`).
+    /// durably commit buffered writes and metadata for an open fork to stable storage
+    /// (`cmd(1) | pad(1) | forkRef(2)`).
+    ///
+    /// Required by Mac OS X 10.5–10.7 Time Machine (`fcntl(F_FULLFSYNC)` on macOS,
+    /// `fsync()` on Linux) to guarantee sparsebundle band durability.
     func handleSyncFork(_ payload: Data) async -> AFPServerResponse {
         guard isAFP3 else { return r(.callNotSupported) }
-        return await handleFlushFork(payload)
+        guard payload.count >= 4 else { return r(.paramErr) }
+        let forkRef = payload.readUInt16(at: 2)
+        logger.debug("SyncFork: ref=\(forkRef)")
+        guard let (fork, _) = await openForkEntry(forkRef) else {
+            return r(.paramErr)
+        }
+        do {
+            try await fork.handle.sync()
+            return .success()
+        } catch {
+            logger.error("SyncFork failed: \(error)")
+            return failure(error)
+        }
     }
 
     /// Handle `FPByteRangeLockExt` (`0x3B` / `59`; *Apple Filing Protocol Reference*, AFP 3.0+).
