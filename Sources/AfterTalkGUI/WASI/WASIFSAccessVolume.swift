@@ -985,4 +985,54 @@ actor WASIFSAccessVolume: AFPServerVolume {
     }
 }
 
+// MARK: - File System Access WASM Host Imports & C-ABI Export
+
+/// Returns `1` if the host browser exposes the File System Access API (`window.showDirectoryPicker`),
+/// or `0` otherwise (e.g. Firefox/Safari where in-memory drag-and-drop sharing is used).
+@_extern(wasm, module: "aftertalk_gui", name: "wasi_fs_is_supported")
+func wasi_fs_is_supported() -> Int32
+
+/// Dispatches an asynchronous File System Access directory/file operation to
+/// `scripts/wasm/demo/fs-access-bridge.mjs`; JS completes the request asynchronously via
+/// `wasi_fs_complete`.
+@_extern(wasm, module: "aftertalk_gui", name: "wasi_fs_request")
+func wasi_fs_request(
+    _ reqId: UInt32,
+    _ opPtr: UnsafeRawPointer?,
+    _ opLen: Int32,
+    _ jsonPtr: UnsafeRawPointer?,
+    _ jsonLen: Int32,
+    _ payloadPtr: UnsafeRawPointer?,
+    _ payloadLen: Int32
+)
+
+/// Delivers the asynchronous result of a `wasi_fs_request` call from
+/// `scripts/wasm/demo/fs-access-bridge.mjs`, resumes the awaiting Swift continuation,
+/// and pumps `WASIReactorExecutor` so AFP replies leave without waiting for the next rAF.
+@_expose(wasm, "wasi_fs_complete")
+@_cdecl("wasi_fs_complete")
+func wasi_fs_complete(
+    _ reqId: UInt32,
+    _ statusCode: Int32,
+    _ jsonPtr: UnsafeRawPointer?,
+    _ jsonLen: Int32,
+    _ payloadPtr: UnsafeRawPointer?,
+    _ payloadLen: Int32
+) {
+    guard wasiRuntimeReady else { return }
+    let jsonData: Data = (jsonPtr != nil && jsonLen > 0)
+        ? Data(bytes: jsonPtr!, count: Int(jsonLen))
+        : Data()
+    let payloadData: Data = (payloadPtr != nil && payloadLen > 0)
+        ? Data(bytes: payloadPtr!, count: Int(payloadLen))
+        : Data()
+    WASIFSAccessBridge.shared.completeRequest(
+        reqID: reqId,
+        statusCode: statusCode,
+        json: jsonData,
+        payload: payloadData
+    )
+    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+}
+
 #endif

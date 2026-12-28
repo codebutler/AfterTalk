@@ -9,14 +9,84 @@
 import Foundation
 import AFPProtocol
 import AFPServer
-import AppleNetworkAssistant
 import AppleTalkCore
 import AppleTalkP2P
 import ClassicMacArchives
 import PAPProtocol
 import SwiftImGui
-import TimbuktuProtocol
 import Utilities
+
+// MARK: - Virtual EtherTalk Phase 2 L2 Bridge Host Import & C-ABI Exports
+
+/// Transmits one raw IEEE 802.3 / Ethernet II frame (without FCS, 14–1514 bytes)
+/// from AfterTalk's virtual EtherTalk Phase 2 NIC onto the browser's JS L2 learning
+/// Ethernet switch (*Inside AppleTalk, 2nd Ed.* Ch. 3, pp. 3-3–3-12).
+@_extern(wasm, module: "aftertalk_gui", name: "aftertalk_eth_tx")
+func aftertalk_eth_tx(
+    _ framePtr: UnsafeRawPointer?,
+    _ frameLen: Int32
+)
+
+/// Selects whether AfterTalk boots in standalone demo mode (`0`, auto-opening `Macintosh HD`
+/// alongside Chooser) or shared browser virtual LAN mode (`1`, hosting the `"AfterTalk"` AFP
+/// server over EtherTalk Phase 2 and keeping the Chooser front-and-center for live Classic Macs).
+/// Call before `wasi_gui_init`.
+@_expose(wasm, "wasi_gui_set_lan_mode")
+@_cdecl("wasi_gui_set_lan_mode")
+func wasi_gui_set_lan_mode(_ enabled: Int32) {
+    WASIVirtualEnvironment.isVirtualLANMode = (enabled != 0)
+}
+
+/// Selects whether browser P2P peering (`P2PService` / `BrowserP2PBridge`) automatically starts
+/// on boot in virtual LAN demo mode (`1`, default) or stays off until manually started (`0`, e.g.
+/// when `?nop2p=1` is passed in the URL). Call before `wasi_gui_init`.
+@_expose(wasm, "wasi_gui_set_p2p_autostart")
+@_cdecl("wasi_gui_set_p2p_autostart")
+func wasi_gui_set_p2p_autostart(_ enabled: Int32) {
+    WASIVirtualEnvironment.autoStartP2P = (enabled != 0)
+}
+
+/// Copies AfterTalk's 6-byte synthetic locally administered Ethernet MAC (`02:af:7a:xx:yy:zz`)
+/// into `outPtr` and returns `6`.
+@_expose(wasm, "aftertalk_eth_mac")
+@_cdecl("aftertalk_eth_mac")
+func aftertalk_eth_mac(_ outPtr: UnsafeMutableRawPointer?) -> Int32 {
+    guard let outPtr else { return 0 }
+    let mac = WASIVirtualEnvironment.virtualMAC
+    mac.withUnsafeBytes { src in
+        guard let base = src.baseAddress else { return }
+        outPtr.copyMemory(from: base, byteCount: mac.count)
+    }
+    return Int32(mac.count)
+}
+
+/// Delivers one raw IEEE 802.3 / Ethernet II frame (without FCS, 14–1514 bytes) from the
+/// browser's JS L2 learning switch into AfterTalk's `QueuedFrameDevice` (`RawFrameDevice`)
+/// and pumps pending Swift concurrency tasks so AARP, NBP, AEP, and ASP/AFP replies leave promptly.
+@_expose(wasm, "aftertalk_eth_rx")
+@_cdecl("aftertalk_eth_rx")
+func aftertalk_eth_rx(_ framePtr: UnsafeRawPointer?, _ frameLen: Int32) {
+    guard wasiRuntimeReady, let framePtr, frameLen >= 14, frameLen <= 1518 else { return }
+    let frame = Data(bytes: framePtr, count: Int(frameLen))
+    WASIVirtualEnvironment.receiveEthernetFrame(frame)
+    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+}
+
+/// Requests an immediate NBP `=:=@*` discovery pass across the virtual EtherTalk Phase 2 LAN.
+@_expose(wasm, "aftertalk_trigger_nbp_refresh")
+@_cdecl("aftertalk_trigger_nbp_refresh")
+func aftertalk_trigger_nbp_refresh() {
+    guard wasiRuntimeReady else { return }
+    MainActor.assumeIsolated {
+        WASIVirtualEnvironment.shared.triggerNBPRefresh()
+        if let appState = wasiAppState,
+           appState.selectedChooserService == .remoteControl,
+           !appState.isDiscoveringRemoteControl {
+            appState.refreshRemoteControlHosts()
+        }
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+}
 
 // MARK: - In-Memory AFP Fork & Volume
 
@@ -814,88 +884,21 @@ final class WASIVirtualEnvironment {
         return AppleTalkNode(device: frameDevice, mac: virtualMAC, limits: limits)
     }()
 
-    private var serverCore: AFPServerCore?
-    private var serverSocket: AppleTalkSocket?
-    private var dsiTCPServer: WASIVNetDSIServer?
-    private var slpResponder: WASISLPResponder?
+    var serverCore: AFPServerCore?
+    var serverSocket: AppleTalkSocket?
+    var dsiTCPServer: WASIVNetDSIServer?
+    var slpResponder: WASISLPResponder?
     private var serverTasks: [Task<Void, Never>] = []
     private(set) weak var boundAppState: AppState?
-    private var pendingMountedVolumeOpens: Set<String> = []
+    var pendingMountedVolumeOpens: Set<String> = []
     private(set) var primaryVolume: InMemoryAFPVolume?
     private var booted = false
-    private(set) var serverRunning = false
-    private(set) var dsiTCPRunning = false
-    private(set) var hostedServerName: String = "AfterTalk"
-    private(set) var nbpRefreshToken: UInt64 = 0
+    var serverRunning = false
+    var dsiTCPRunning = false
+    var hostedServerName: String = "AfterTalk"
+    var nbpRefreshToken: UInt64 = 0
 
     private init() {}
-
-    /// Opens a fresh DDP socket (preferring classic AFP SLS socket 250) on `Self.node`.
-    /// Because `ASPServer.stop()` closes its `AppleTalkDatagramIO`, each server start must
-    /// open a new socket rather than reusing a previously closed one.
-    func openServerSocket() async throws -> AppleTalkSocket {
-        let sock: AppleTalkSocket
-        do {
-            sock = try await Self.node.openSocket(250, capacity: 256)
-        } catch AppleTalkNodeError.socketInUse {
-            sock = try await Self.node.openSocket(nil, capacity: 256)
-        }
-        serverSocket = sock
-        return sock
-    }
-
-    func clearServerSocketIfCurrent(_ sock: AppleTalkSocket) {
-        if serverSocket === sock {
-            serverSocket = nil
-        }
-    }
-
-    var activeServerSocketNumber: UInt8 {
-        serverSocket?.number ?? 250
-    }
-
-    func syncActiveServerCore(_ core: AFPServerCore?, serverName: String) {
-        serverCore = core
-        hostedServerName = serverName
-    }
-
-    func markServerRunning(_ running: Bool) {
-        serverRunning = running
-    }
-
-    /// Starts (or replaces) the virtual TCP/IP DSI (`10.0.2.1:<port>`) and SLPv1/v2 (`UDP :427`)
-    /// frontends for `core` in virtual LAN demo mode.
-    func startVirtualTCPServices(core: AFPServerCore, serverName: String, tcpPort: UInt16 = 548) async -> (dsiRunning: Bool, slpRunning: Bool) {
-        await stopVirtualTCPServices()
-        guard Self.isVirtualLANMode else { return (false, false) }
-        var dsiOk = false
-        var slpOk = false
-        let dsiServer = WASIVNetDSIServer(core: core, port: tcpPort)
-        if (try? await dsiServer.start()) != nil {
-            self.dsiTCPServer = dsiServer
-            self.dsiTCPRunning = true
-            dsiOk = true
-        }
-        let slp = WASISLPResponder(serverName: serverName, host: "10.0.2.1", afpPort: tcpPort)
-        if (try? await slp.start()) != nil {
-            self.slpResponder = slp
-            slpOk = true
-        }
-        return (dsiOk, slpOk)
-    }
-
-    /// Stops any active virtual TCP/IP DSI and SLPv1/v2 responders.
-    func stopVirtualTCPServices() async {
-        if let dsi = dsiTCPServer {
-            await dsi.stop()
-            dsiTCPServer = nil
-        }
-        dsiTCPRunning = false
-        if let slp = slpResponder {
-            await slp.stop()
-            slpResponder = nil
-        }
-    }
 
     /// Delivers a raw Ethernet frame from the browser L2 switch into `frameDevice` (and the
     /// optional WASI ARAP router bridge tap when active).
@@ -903,11 +906,6 @@ final class WASIVirtualEnvironment {
         ethRxCount &+= 1
         frameDevice.deliver(frame)
         routerFrameTap?.deliver(frame)
-    }
-
-    /// Triggers an immediate NBP `=:=@*` broadcast pass in `NBPBrowseService`.
-    func triggerNBPRefresh() {
-        nbpRefreshToken &+= 1
     }
 
     /// Boots the real EtherTalk Phase 2 `AppleTalkNode` (`QueuedFrameDevice`), starts AfterTalk's
@@ -1271,250 +1269,6 @@ final class WASIVirtualEnvironment {
         WASINodeSocketIO(node: node, preferredSocket: preferredSocket)
     }
 
-    /// Serializes a JSON diagnostic snapshot for the browser desktop shell and automated tests.
-    func statusJSON(appState: AppState?) -> String {
-        func escape(_ s: String) -> String {
-            var out = "\""
-            for ch in s {
-                switch ch {
-                case "\"": out += "\\\""
-                case "\\": out += "\\\\"
-                case "\n": out += "\\n"
-                case "\r": out += "\\r"
-                case "\t": out += "\\t"
-                default: out.append(ch)
-                }
-            }
-            out += "\""
-            return out
-        }
-        func encodeServers(_ list: [DiscoveredServer]) -> String {
-            "[" + list.map { s in
-                "{\"object\":\(escape(s.object)),\"type\":\(escape(s.type)),\"zone\":\(escape(s.zone)),\"network\":\(s.network),\"node\":\(s.node),\"socket\":\(s.socket)}"
-            }.joined(separator: ",") + "]"
-        }
-        let macStr = Self.virtualMAC.map { String(format: "%02x", $0) }.joined(separator: ":")
-        let addrJSON: String = {
-            if let a = Self.node.address {
-                return escape("\(a.network).\(a.node)")
-            }
-            return "null"
-        }()
-        let servers = appState?.discoveredServers ?? []
-        let printers = appState?.discoveredPrinters ?? []
-        let allEntries = appState?.nbpBrowser.allEntries ?? []
-        let sessions = (appState?.browserSessions.filter(\.isOpen) ?? []).map { escape($0.volumeName) }
-        let sessionDetails = (appState?.browserSessions.filter(\.isOpen) ?? []).map { s in
-            let itemNames = s.items.map { escape($0.name) }.joined(separator: ",")
-            let isFocused = (appState?._focusedSession === s)
-            return "{"
-                + "\"volumeName\":\(escape(s.volumeName)),"
-                + "\"serverName\":\(escape(s.serverName)),"
-                + "\"currentPath\":\(escape(s.currentPath)),"
-                + "\"itemCount\":\(s.items.count),"
-                + "\"items\":[\(itemNames)],"
-                + "\"isFocused\":\(isFocused ? "true" : "false")"
-                + "}"
-        }
-        let anaMachines = (appState?.anaService.machines ?? []).map { m in
-            "{\"name\":\(escape(m.endpoint.name)),\"zone\":\(escape(m.endpoint.zone)),\"address\":\(escape(m.endpoint.addressString)),\"statusText\":\(escape(m.statusText)),\"isScreenLocked\":\(m.isScreenLocked ? "true" : "false")}"
-        }
-        let anaWindows = (appState?.anaService.remoteWindows ?? []).map { w in
-            "{\"computerName\":\(escape(w.computerName)),\"isOpen\":\(w.isOpen ? "true" : "false"),\"isControlMode\":\(w.isControlMode ? "true" : "false"),\"frameCount\":\(w.frameCount),\"screenWidth\":\(w.screenWidth),\"screenHeight\":\(w.screenHeight),\"statusText\":\(escape(w.statusText))}"
-        }
-        let chooserService: String = switch appState?.selectedChooserService {
-        case .printers: "printers"
-        case .remoteControl: "remoteControl"
-        default: "appleShare"
-        }
-        let sharedVolumes = (appState?.fileSharingService.volumes ?? []).map { vol in
-            let vid = appState?.fileSharingService.liveVolumeIDs[vol.id] ?? 0
-            return "{\"name\":\(escape(vol.name)),\"path\":\(escape(vol.path)),\"volumeID\":\(vid),\"isReadOnly\":\(vol.isReadOnly ? "true" : "false"),\"p2pAudience\":\(escape(vol.p2pAudience.rawValue))}"
-        }
-        let audioCtrl = appState?.anaService.audioController
-        let webAudio = WASIWebAudioBridge.shared
-        let anaAudioJSON: String = {
-            guard let audioCtrl else { return "null" }
-            return "{"
-                + "\"isOpen\":\(audioCtrl.isOpen ? "true" : "false"),"
-                + "\"isStreaming\":\(audioCtrl.isStreaming ? "true" : "false"),"
-                + "\"mode\":\(escape(audioCtrl.selectedMode.rawValue)),"
-                + "\"sourceIndex\":\(audioCtrl.sourceIndex),"
-                + "\"codec\":\(escape(audioCtrl.selectedCompression.cliName)),"
-                + "\"targetMachineName\":\(escape(audioCtrl.targetMachineName)),"
-                + "\"packetsSent\":\(audioCtrl.packetsSent),"
-                + "\"packetsReceived\":\(audioCtrl.packetsReceived),"
-                + "\"txLevel\":\(Double(Int((audioCtrl.txLevel * 1000).rounded())) / 1000.0),"
-                + "\"rxLevel\":\(Double(Int((audioCtrl.rxLevel * 1000).rounded())) / 1000.0),"
-                + "\"statusLine\":\(escape(audioCtrl.statusLine)),"
-                + "\"webAudio\":{"
-                + "\"isCapturing\":\(webAudio.isCapturing ? "true" : "false"),"
-                + "\"isPlaying\":\(webAudio.isPlaying ? "true" : "false"),"
-                + "\"rxFrames\":\(webAudio.rxFrames),"
-                + "\"rxSamples\":\(webAudio.rxSamples),"
-                + "\"txFrames\":\(webAudio.txFrames),"
-                + "\"txSamples\":\(webAudio.txSamples),"
-                + "\"lastError\":\(escape(webAudio.lastError))"
-                + "}"
-                + "}"
-        }()
-        let retro = appState?.retroProxyService
-        let macip = appState?.macIPGatewayService
-        let p2p = appState?.p2pService
-        let slpServers = (appState?.slpBrowser.servers ?? []).map { s in
-            "{\"name\":\(escape(s.displayName)),\"host\":\(escape(s.host)),\"port\":\(s.port)}"
-        }
-        let printing = appState?.printSharingService
-        let printJobsJSON = (printing?.receivedJobs ?? []).map { j in
-            let outPathJSON = j.outputPath.map(escape) ?? "null"
-            return "{"
-                + "\"id\":\(escape(j.id.uuidString)),"
-                + "\"title\":\(escape(j.title)),"
-                + "\"fromAddress\":\(escape(j.fromAddress)),"
-                + "\"byteCount\":\(j.byteCount),"
-                + "\"format\":\(escape(j.format)),"
-                + "\"detail\":\(escape(j.detail)),"
-                + "\"outputPath\":\(outPathJSON),"
-                + "\"printerType\":\(escape(j.printerType.rawValue))"
-                + "}"
-        }.joined(separator: ",")
-        let printServerJSON = "{"
-            + "\"isRunning\":\((printing?.isRunning ?? false) ? "true" : "false"),"
-            + "\"isStarting\":\((printing?.isStarting ?? false) ? "true" : "false"),"
-            + "\"printerName\":\(escape(printing?.printerName ?? "")),"
-            + "\"boundAddress\":\(escape(printing?.boundAddress ?? "")),"
-            + "\"enableLPR\":\((printing?.enableLPR ?? false) ? "true" : "false"),"
-            + "\"boundLPRAddress\":\(escape(printing?.boundLPRAddress ?? "")),"
-            + "\"boundLPRPort\":\(printing?.boundLPRPort ?? 0),"
-            + "\"statusMessage\":\(escape(printing?.statusMessage ?? "")),"
-            + "\"errorMessage\":\(escape(printing?.errorMessage ?? "")),"
-            + "\"jobs\":[\(printJobsJSON)]"
-            + "}"
-        let mcpService = appState?.mcpService
-        let webMCPJSON: String = {
-            guard let mcp = mcpService else { return "null" }
-            let recent = mcp.recentActivity.prefix(20).map { entry in
-                "{\"clientName\":\(escape(entry.clientName)),\"operation\":\(escape(entry.operation)),\"detail\":\(escape(entry.detail)),\"succeeded\":\(entry.succeeded ? "true" : "false")}"
-            }.joined(separator: ",")
-            return "{"
-                + "\"isListening\":\(mcp.isListening ? "true" : "false"),"
-                + "\"browserSupported\":\(mcp.webMCPBrowserSupported ? "true" : "false"),"
-                + "\"apiVariant\":\(escape(mcp.webMCPAPIVariant)),"
-                + "\"registeredToolCount\":\(mcp.registeredToolCount),"
-                + "\"statusMessage\":\(escape(mcp.statusMessage)),"
-                + "\"showActivityWindow\":\((appState?.showMCPActivity ?? false) ? "true" : "false"),"
-                + "\"activityCount\":\(mcp.recentActivity.count),"
-                + "\"recentActivity\":[\(recent)]"
-                + "}"
-        }()
-        let timeServerJSON: String = {
-            guard let ts = appState?.timeServerService else { return "null" }
-            return "{"
-                + "\"isRunning\":\(ts.isRunning ? "true" : "false"),"
-                + "\"isStarting\":\(ts.isStarting ? "true" : "false"),"
-                + "\"timeLordRunning\":\(ts.timeLordRunning ? "true" : "false"),"
-                + "\"timeLordAddress\":\(escape(ts.timeLordAddress)),"
-                + "\"timeLordRequests\":\(ts.timeLordRequests),"
-                + "\"sntpRunning\":\(ts.sntpRunning ? "true" : "false"),"
-                + "\"sntpBoundPort\":\(ts.sntpBoundPort.map { String($0) } ?? "null"),"
-                + "\"sntpRequests\":\(ts.sntpRequests),"
-                + "\"statusMessage\":\(escape(ts.statusMessage)),"
-                + "\"errorMessage\":\(escape(ts.errorMessage))"
-                + "}"
-        }()
-        let ppcJSON: String = {
-            guard let ppc = appState?.ppcService else { return "null" }
-            let hostNames = ppc.hosts.map { escape($0.name) }.joined(separator: ",")
-            return "{"
-                + "\"isScanningHosts\":\(ppc.isScanningHosts ? "true" : "false"),"
-                + "\"hosts\":[\(hostNames)],"
-                + "\"statusMessage\":\(escape(ppc.statusMessage)),"
-                + "\"errorMessage\":\(escape(ppc.errorMessage))"
-                + "}"
-        }()
-        let timbuktuJSON: String = {
-            guard let tb2 = appState?.timbuktuService else { return "null" }
-            let hostNames = tb2.hosts.map { escape($0.endpoint.name) }.joined(separator: ",")
-            return "{"
-                + "\"isDiscovering\":\(tb2.isDiscovering ? "true" : "false"),"
-                + "\"hosts\":[\(hostNames)],"
-                + "\"lastError\":\(escape(tb2.lastError))"
-                + "}"
-        }()
-        let p2pTrustedPeersJSON = (p2p?.snapshot.trustedPeers ?? []).map { peer in
-            "{\"peerID\":\(escape(peer.peerID)),\"displayName\":\(escape(peer.displayName)),\"fingerprint\":\(escape(peer.fingerprint))}"
-        }.joined(separator: ",")
-        let p2pDirectoryPeersJSON = (p2p?.snapshot.directoryPeers ?? []).map { card in
-            "{\"peerID\":\(escape(card.peerID)),\"displayName\":\(escape(card.displayName)),\"zoneName\":\(escape(card.zoneName)),\"accessMode\":\(escape(card.accessMode)),\"fingerprint\":\(escape(card.fingerprint))}"
-        }.joined(separator: ",")
-        let p2pIncomingRequestsJSON = (p2p?.snapshot.incomingRequests ?? []).map { req in
-            "{\"peerID\":\(escape(req.peerID)),\"displayName\":\(escape(req.displayName)),\"note\":\(escape(req.note)),\"fingerprint\":\(escape(req.fingerprint))}"
-        }.joined(separator: ",")
-        let savedServerNames = (appState?.savedServerStore.servers ?? []).map { escape($0.name) }.joined(separator: ",")
-        return "{"
-            + "\"mac\":\(escape(macStr)),"
-            + "\"nodeAddress\":\(addrJSON),"
-            + "\"ethTxCount\":\(Self.ethTxCount),"
-            + "\"ethRxCount\":\(Self.ethRxCount),"
-            + "\"serverName\":\(escape(hostedServerName)),"
-            + "\"serverRunning\":\(serverRunning ? "true" : "false"),"
-            + "\"fsAccessSupported\":\(WASIFSAccessBridge.shared.isSupported ? "true" : "false"),"
-            + "\"sharedVolumes\":[\(sharedVolumes.joined(separator: ","))],"
-            + "\"dsiTCPRunning\":\(dsiTCPRunning ? "true" : "false"),"
-            + "\"retroProxyRunning\":\((retro?.isHTTPRunning ?? false) ? "true" : "false"),"
-            + "\"retroProxyPort\":\(retro?.httpBoundPort ?? 0),"
-            + "\"retroProxyRequests\":\(retro?.httpTotalRequests ?? 0),"
-            + "\"retroProxyError\":\(escape(retro?.httpErrorMessage ?? "")),"
-            + "\"macIPRunning\":\((macip?.isRunning ?? false) ? "true" : "false"),"
-            + "\"macIPGatewayIP\":\(escape(macip?.gatewayIPDisplay ?? "")),"
-            + "\"macIPLeases\":\(macip?.leases.count ?? 0),"
-            + "\"macIPError\":\(escape(macip?.errorMessage ?? "")),"
-            + "\"p2pRunning\":\((p2p?.snapshot.isRunning ?? false) ? "true" : "false"),"
-            + "\"p2pPeerID\":\(escape(p2p?.snapshot.peerID ?? p2p?.identity?.peerID ?? "")),"
-            + "\"p2pPeerCode\":\(escape(p2p?.snapshot.peerCode ?? p2p?.identity?.peerCode ?? "")),"
-            + "\"p2pFingerprint\":\(escape(p2p?.snapshot.fingerprint ?? p2p?.identity?.fingerprint ?? "")),"
-            + "\"p2pVirtualNetwork\":\(p2p?.snapshot.virtualNetwork ?? p2p?.identity?.defaultVirtualNetwork ?? 0),"
-            + "\"p2pDisplayName\":\(escape(p2p?.displayName ?? "")),"
-            + "\"p2pZoneName\":\(escape(p2p?.zoneName ?? "")),"
-            + "\"p2pVisibility\":\(escape(p2p?.visibility.rawValue ?? "")),"
-            + "\"p2pTrustedPeerCount\":\((p2p?.snapshot.trustedPeers.count ?? 0)),"
-            + "\"p2pTrustedPeers\":[\(p2pTrustedPeersJSON)],"
-            + "\"p2pDirectoryPeerCount\":\((p2p?.snapshot.directoryPeers.count ?? 0)),"
-            + "\"p2pDirectoryPeers\":[\(p2pDirectoryPeersJSON)],"
-            + "\"p2pIncomingRequestCount\":\((p2p?.snapshot.incomingRequests.count ?? 0)),"
-            + "\"p2pIncomingRequests\":[\(p2pIncomingRequestsJSON)],"
-            + "\"p2pPeerCount\":\((p2p?.snapshot.connectionStates.count ?? 0)),"
-            + "\"p2pRelayCount\":\((p2p?.snapshot.connectedRelayCount ?? 0)),"
-            + "\"savedServersCount\":\((appState?.savedServerStore.servers.count ?? 0)),"
-            + "\"savedServerNames\":[\(savedServerNames)],"
-            + "\"currentSchemeIndex\":\(appState?.currentSchemeIndex ?? 0),"
-            + "\"appearanceMode\":\(appState?.appearanceMode ?? 0),"
-            + "\"slpServers\":[\(slpServers.joined(separator: ","))],"
-            + "\"selectedChooserService\":\(escape(chooserService)),"
-            + "\"webMCP\":\(webMCPJSON),"
-            + "\"discoveredServers\":\(encodeServers(servers)),"
-            + "\"discoveredPrinters\":\(encodeServers(printers)),"
-            + "\"allNBPEntries\":\(encodeServers(allEntries)),"
-            + "\"discoveredRemoteControl\":[\(anaMachines.joined(separator: ","))],"
-            + "\"anaRemoteWindows\":[\(anaWindows.joined(separator: ","))],"
-            + "\"anaAudio\":\(anaAudioJSON),"
-            + "\"timeServer\":\(timeServerJSON),"
-            + "\"ppc\":\(ppcJSON),"
-            + "\"timbuktu\":\(timbuktuJSON),"
-            + "\"printServer\":\(printServerJSON),"
-            + "\"browserSessions\":[\(sessions.joined(separator: ","))],"
-            + "\"browserSessionDetails\":[\(sessionDetails.joined(separator: ","))],"
-            + "\"showServerAddressModal\":\((appState?.showServerAddressModal ?? false) ? "true" : "false"),"
-            + "\"addressDraftHost\":\(escape(appState?.addressDraftHost ?? "")),"
-            + "\"addressDraftError\":\(escape(appState?.addressDraftError ?? "")),"
-            + "\"loginServerName\":\(appState?.loginServer.map { escape($0.name) } ?? "null"),"
-            + "\"showErrorAlert\":\((appState?.showErrorAlert ?? false) ? "true" : "false"),"
-            + "\"errorAlertTitle\":\(escape(appState?.errorAlertTitle ?? "")),"
-            + "\"connectionError\":\(escape(appState?.connectionError ?? "")),"
-            + "\"webSerial\":\(WASIWebSerialBridge.statusJSON(appState: appState))"
-            + "}"
-    }
-
     /// Handles a file dragged & dropped onto the browser canvas (or selected via Upload button).
     func handleDroppedFile(name: String, data: Data, appState: AppState) {
         let format = ClassicMacArchiveFormat.detect(filename: name)
@@ -1599,322 +1353,6 @@ final class WASIVirtualEnvironment {
                 session.onError?("Download failed: \(error.localizedDescription)")
             }
         }
-    }
-
-    // MARK: - Open / Focus Mounted AFP Volume in Platinum Finder
-
-    /// Returns an already-open `BrowserSession` matching `(host, volume)` (preferring a window
-    /// currently positioned at the volume root `directoryID == 2`), or `nil` if none is open.
-    func findOpenBrowserSession(
-        host: String,
-        volume: String,
-        appState: AppState
-    ) -> BrowserSession? {
-        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedVol = volume.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        let matches = appState.browserSessions.filter { session in
-            guard session.isOpen else { return false }
-            if !trimmedVol.isEmpty && !AppleTalkNameCodec.equalsCaseInsensitive(session.volumeName, trimmedVol) {
-                return false
-            }
-            return sessionMatchesHost(session, host: trimmedHost, appState: appState)
-        }
-        return matches.first(where: { $0.currentDirectoryID == 2 }) ?? matches.first
-    }
-
-    /// Brings an existing `BrowserSession` window to the front inside AfterTalk's Platinum desktop.
-    func focusBrowserSession(_ session: BrowserSession, appState: AppState) {
-        session.isOpen = true
-        appState._focusedSession = session
-        appState._focusedWindow = .browser(session)
-        SetWindowFocus.now("###browser_\(session.id)")
-    }
-
-    /// Opens (or focuses if already open) AfterTalk's Classic Mac OS 9 Platinum Finder / File Browser
-    /// window for a mounted AFP share over the live EtherTalk Phase 2 or virtual TCP/IP DSI transport.
-    func openMountedVolume(
-        host: String,
-        volume: String,
-        username: String = "",
-        password: String = "",
-        isReadOnly: Bool? = nil,
-        appState: AppState
-    ) {
-        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedVolume = volume.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        // 1. Focus an already-open Finder window for this (server, volume) if one exists.
-        if let existing = findOpenBrowserSession(host: trimmedHost, volume: trimmedVolume, appState: appState) {
-            focusBrowserSession(existing, appState: appState)
-            return
-        }
-
-        // 2. Deduplicate rapid repeated double-clicks while the async AFP open is in flight.
-        let dedupKey = "\(trimmedHost.lowercased())|\(trimmedVolume.lowercased())"
-        guard !pendingMountedVolumeOpens.contains(dedupKey) else { return }
-        pendingMountedVolumeOpens.insert(dedupKey)
-
-        // Inherit read-only state from the synced YoreFS mount entry if not explicitly specified.
-        let matchedMount = appState.fskitService.mountedVolumes.first { entry in
-            AppleTalkNameCodec.equalsCaseInsensitive(entry.name, trimmedVolume)
-                && (trimmedHost.isEmpty || AppleTalkNameCodec.equalsCaseInsensitive(entry.serverHost, trimmedHost))
-        }
-        let effectiveReadOnly = isReadOnly ?? matchedMount?.isReadOnly ?? false
-
-        Task { @MainActor [weak self, weak appState] in
-            guard let self, let appState else { return }
-            defer { self.pendingMountedVolumeOpens.remove(dedupKey) }
-
-            do {
-                let resolved = try await self.resolveMountedAFPTarget(host: trimmedHost, appState: appState)
-
-                // Re-check against the resolved friendly server name in case it was already open
-                // under its NBP name while `host` was an AppleTalk address or IP.
-                if let existing = self.findOpenBrowserSession(
-                    host: resolved.serverName,
-                    volume: trimmedVolume,
-                    appState: appState
-                ) {
-                    self.focusBrowserSession(existing, appState: appState)
-                    return
-                }
-
-                let client = AFPClient(transport: resolved.transport)
-                await client.setReadOnly(effectiveReadOnly)
-                do {
-                    try await client.connect()
-                    if !trimmedUser.isEmpty {
-                        try await client.login(username: trimmedUser, password: password)
-                    } else {
-                        try await client.loginGuest()
-                    }
-
-                    let finalVolumeName: String
-                    if !trimmedVolume.isEmpty {
-                        finalVolumeName = trimmedVolume
-                    } else {
-                        let vols = try await client.getVolumes()
-                        guard let first = vols.first else {
-                            throw NSError(
-                                domain: "AfterTalk.WASIMount",
-                                code: -1,
-                                userInfo: [
-                                    NSLocalizedDescriptionKey: "No AFP volumes are available on '\(resolved.serverName)'.",
-                                ]
-                            )
-                        }
-                        finalVolumeName = first.name
-                    }
-
-                    let openedVolID = try await client.openVolume(name: finalVolumeName)
-                    let session = BrowserSession(
-                        client: client,
-                        volumeID: openedVolID,
-                        volumeName: finalVolumeName,
-                        serverName: resolved.serverName,
-                        ownsVolume: true,
-                        isReadOnly: effectiveReadOnly
-                    )
-                    session.onError = { [weak appState] msg in
-                        appState?.showError(title: "The operation could not be completed.", message: msg)
-                    }
-                    try await session.loadDirectory()
-
-                    // Final duplicate guard before appending in case another flow opened the same share.
-                    if let existing = self.findOpenBrowserSession(
-                        host: resolved.serverName,
-                        volume: finalVolumeName,
-                        appState: appState
-                    ) {
-                        await session.close(closeVolume: true)
-                        await client.disconnect()
-                        self.focusBrowserSession(existing, appState: appState)
-                        return
-                    }
-
-                    appState.browserSessions.append(session)
-                    self.focusBrowserSession(session, appState: appState)
-                } catch {
-                    await client.disconnect()
-                    throw error
-                }
-            } catch {
-                let displayVol = trimmedVolume.isEmpty ? (trimmedHost.isEmpty ? self.hostedServerName : trimmedHost) : trimmedVolume
-                WASIAssetRegistry.log(3, "Failed to open mounted volume '\(displayVol)': \(error)")
-                appState.showError(
-                    title: "The volume \"\(displayVol)\" could not be opened.",
-                    message: error.localizedDescription
-                )
-            }
-        }
-    }
-
-    private func sessionMatchesHost(_ session: BrowserSession, host: String, appState: AppState) -> Bool {
-        if host.isEmpty { return true }
-        if AppleTalkNameCodec.equalsCaseInsensitive(session.serverName, host) {
-            return true
-        }
-        // Strip optional `:type@zone` suffix if caller passed a full NBP entity string.
-        let nbpObject: String = {
-            var base = host
-            if let atIdx = base.firstIndex(of: "@") { base = String(base[..<atIdx]) }
-            if let colonIdx = base.firstIndex(of: ":") { base = String(base[..<colonIdx]) }
-            return base
-        }()
-        if !nbpObject.isEmpty && AppleTalkNameCodec.equalsCaseInsensitive(session.serverName, nbpObject) {
-            return true
-        }
-        // Treat localhost / 10.0.2.1 / local AppleTalk address as matching our hosted server name.
-        if AppleTalkNameCodec.equalsCaseInsensitive(session.serverName, hostedServerName) {
-            let lower = host.lowercased()
-            if lower == "localhost" || lower == "10.0.2.1" || lower == "10.0.2.1:548" || lower == "aftertalk.internal" {
-                return true
-            }
-            if let localAddr = Self.node.address {
-                let netNode = "\(localAddr.network).\(localAddr.node)"
-                if lower == netNode || lower == "\(netNode).\(activeServerSocketNumber)" {
-                    return true
-                }
-            }
-        }
-        // Match numeric AppleTalk `net.node` or `net.node.sock` against cached NBP entries.
-        let parts = host.split(separator: ".")
-        if (parts.count == 2 || parts.count == 3),
-           let net = UInt16(parts[0]),
-           let nodeNum = UInt8(parts[1]) {
-            let sockOpt = parts.count == 3 ? UInt8(parts[2]) : nil
-            if let hit = appState.nbpBrowser.allEntries.first(where: {
-                $0.network == net && $0.node == nodeNum && (sockOpt == nil || $0.socket == sockOpt)
-            }) {
-                if AppleTalkNameCodec.equalsCaseInsensitive(session.serverName, hit.object) {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
-    /// Resolves a mounted share's `host` specification (NBP name, `object:type@zone`, numeric
-    /// AppleTalk `net.node[.sock]`, or virtual TCP/IP `host[:port]`) into a display server name
-    /// and live `AFPTransport`, reusing the exact same transport factory as Chooser / `WASIMCPBridge`.
-    private func resolveMountedAFPTarget(
-        host: String,
-        appState: AppState
-    ) async throws -> (serverName: String, transport: any AFPTransport) {
-        var spec = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        if spec.lowercased().hasPrefix("afp://") {
-            spec = String(spec.dropFirst(6))
-            if let slashIdx = spec.firstIndex(of: "/") {
-                spec = String(spec[..<slashIdx])
-            }
-        }
-
-        // 1. Empty host or explicit self-host -> connect directly to our hosted AFPServerCore over EtherTalk.
-        if spec.isEmpty
-            || AppleTalkNameCodec.equalsCaseInsensitive(spec, hostedServerName)
-            || spec.caseInsensitiveCompare("localhost") == .orderedSame {
-            let localAddr = try await Self.node.start()
-            let sls = AppleTalkAddress(network: localAddr.network, node: localAddr.node, socket: activeServerSocketNumber)
-            return (hostedServerName, makeAFPTransport(to: sls))
-        }
-
-        // 2. Numeric AppleTalk address (`net.node` or `net.node.socket`).
-        let dotParts = spec.split(separator: ".")
-        if (dotParts.count == 2 || dotParts.count == 3),
-           let net = UInt16(dotParts[0]),
-           let nodeNum = UInt8(dotParts[1]) {
-            let sock = dotParts.count == 3 ? (UInt8(dotParts[2]) ?? 250) : 250
-            let addr = AppleTalkAddress(network: net, node: nodeNum, socket: sock)
-            let friendlyName: String = {
-                if let localAddr = Self.node.address,
-                   localAddr.network == net && localAddr.node == nodeNum {
-                    return hostedServerName
-                }
-                if let hit = appState.nbpBrowser.allEntries.first(where: {
-                    $0.network == net && $0.node == nodeNum && $0.type.caseInsensitiveCompare("AFPServer") == .orderedSame
-                }) ?? appState.nbpBrowser.allEntries.first(where: {
-                    $0.network == net && $0.node == nodeNum
-                }) {
-                    return hit.object
-                }
-                return spec
-            }()
-            return (friendlyName, makeAFPTransport(to: addr))
-        }
-
-        // 3. IPv4 address (`a.b.c.d` or `a.b.c.d:port`) or `aftertalk.internal` -> virtual TCP/IP DSI.
-        let (tcpHost, tcpPort): (String, UInt16) = {
-            if let colonIdx = spec.lastIndex(of: ":"),
-               !spec.contains("@"),
-               let parsedPort = UInt16(spec[spec.index(after: colonIdx)...]) {
-                return (String(spec[..<colonIdx]), parsedPort)
-            }
-            return (spec, 548)
-        }()
-        let ipv4Parts = tcpHost.split(separator: ".")
-        let isIPv4 = ipv4Parts.count == 4 && ipv4Parts.allSatisfy { UInt8($0) != nil }
-        if isIPv4 || tcpHost.caseInsensitiveCompare("aftertalk.internal") == .orderedSame {
-            let displayName = (tcpHost == "10.0.2.1" || tcpHost.caseInsensitiveCompare("aftertalk.internal") == .orderedSame)
-                ? hostedServerName
-                : tcpHost
-            let selection = ServerSelection(name: displayName, transport: .tcp(host: tcpHost, port: tcpPort))
-            if let transport = makeTransport(for: selection) {
-                return (displayName, transport)
-            }
-        }
-
-        // 4. Parse optional `object:type@zone` NBP syntax.
-        var objQuery = spec
-        var typeQuery = "AFPServer"
-        var zoneQuery = "*"
-        if let atIdx = objQuery.firstIndex(of: "@") {
-            zoneQuery = String(objQuery[objQuery.index(after: atIdx)...])
-            objQuery = String(objQuery[..<atIdx])
-        }
-        if let colonIdx = objQuery.firstIndex(of: ":") {
-            typeQuery = String(objQuery[objQuery.index(after: colonIdx)...])
-            objQuery = String(objQuery[..<colonIdx])
-        }
-
-        if AppleTalkNameCodec.equalsCaseInsensitive(objQuery, hostedServerName) {
-            let localAddr = try await Self.node.start()
-            let sls = AppleTalkAddress(network: localAddr.network, node: localAddr.node, socket: activeServerSocketNumber)
-            return (hostedServerName, makeAFPTransport(to: sls))
-        }
-
-        // 5. Cached NBP entries (instant for already-discovered Classic Macs on the L2 switch).
-        if let hit = appState.nbpBrowser.allEntries.first(where: {
-            AppleTalkNameCodec.equalsCaseInsensitive($0.object, objQuery)
-                && (typeQuery == "=" || AppleTalkNameCodec.equalsCaseInsensitive($0.type, typeQuery))
-        }) {
-            let addr = AppleTalkAddress(network: hit.network, node: hit.node, socket: hit.socket)
-            return (hit.object, makeAFPTransport(to: addr))
-        }
-
-        // 6. Live EtherTalk Phase 2 NBP lookup across the browser L2 switch.
-        _ = try await Self.node.start()
-        let tuples = try await Self.node.lookup(
-            object: objQuery,
-            type: typeQuery,
-            zone: zoneQuery,
-            timeout: .milliseconds(1800),
-            interval: .milliseconds(400),
-            limit: 16
-        )
-        if let first = tuples.first {
-            let addr = AppleTalkAddress(network: first.network, node: first.node, socket: first.socket)
-            return (first.object, makeAFPTransport(to: addr))
-        }
-
-        throw NSError(
-            domain: "AfterTalk.WASIMount",
-            code: -1,
-            userInfo: [
-                NSLocalizedDescriptionKey: "Could not resolve AFP server '\(spec)' on the virtual AppleTalk LAN.",
-            ]
-        )
     }
 
     // MARK: - Initial Session & Sample Classic Mac Content

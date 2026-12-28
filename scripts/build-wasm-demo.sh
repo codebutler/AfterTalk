@@ -115,64 +115,41 @@ for app_icon in website/public/app-icon.png website/public/app-icon-dark.png; do
   fi
 done
 
-# Copy browser desktop shell, L2 learning switch, virtual TCP/IP stack (`vnet/`),
-# browser P2P fabric (`p2p-bridge.mjs`), Ghostty terminal + YoreFS, COOP/COEP SW shim,
-# and emulator harnesses
-mkdir -p "$OUT/vnet" "$OUT/vendor/ghostty" "$OUT/vendor/busybox"
-cp scripts/wasm/demo/index.html \
-   scripts/wasm/demo/boot.js \
-   scripts/wasm/demo/sw.js \
-   scripts/wasm/demo/profile-lock.mjs \
-   scripts/wasm/demo/persistence.mjs \
-   scripts/wasm/demo/desktop.mjs \
-   scripts/wasm/demo/aftertalk-host.mjs \
-   scripts/wasm/demo/yorefs.mjs \
-   scripts/wasm/demo/aft-cli.mjs \
-   scripts/wasm/demo/sync-vfs-bridge.mjs \
-   scripts/wasm/demo/busybox-worker.mjs \
-   scripts/wasm/demo/busybox-shell.mjs \
-   scripts/wasm/demo/terminal-host.mjs \
-   scripts/wasm/demo/fs-access-bridge.mjs \
-   scripts/wasm/demo/webaudio-ana.mjs \
-   scripts/wasm/demo/gs-worker.mjs \
-   scripts/wasm/demo/print-pdf-manager.mjs \
-   scripts/wasm/demo/webmcp-bridge.mjs \
-   scripts/wasm/demo/webserial-bridge.mjs \
-   scripts/wasm/demo/l2-switch.mjs \
-   scripts/wasm/demo/p2p-crypto.mjs \
-   scripts/wasm/demo/p2p-nostr.mjs \
-   scripts/wasm/demo/p2p-bridge.mjs \
-   scripts/wasm/demo/basilisk-protocol.mjs \
-   scripts/wasm/demo/basilisk-ether-ring.mjs \
-   scripts/wasm/demo/basilisk-prefs.mjs \
-   scripts/wasm/demo/sheepshaver-prefs.mjs \
-   scripts/wasm/demo/basilisk-keymap.mjs \
-   scripts/wasm/demo/basilisk-worker.mjs \
-   scripts/wasm/demo/basilisk-host.mjs \
-   scripts/wasm/demo/snow-worker.mjs \
-   scripts/wasm/demo/snow-host.mjs \
-   scripts/wasm/demo/happy-mac-32.png \
-   scripts/wasm/demo/system6-32.png \
-   scripts/wasm/demo/macos9-32.png \
-   scripts/wasm/demo/terminal-32.png \
-   scripts/wasm/demo/machines.json \
-   "$OUT/"
-cp scripts/wasm/demo/vendor/ghostty/ghostty.mjs \
-   scripts/wasm/demo/vendor/ghostty/ghostty-vt.wasm \
-   scripts/wasm/demo/vendor/ghostty/LICENSE \
-   "$OUT/vendor/ghostty/"
-cp scripts/wasm/demo/vendor/busybox/sh.wasm \
-   scripts/wasm/demo/vendor/busybox/busybox.wasm \
-   scripts/wasm/demo/vendor/busybox/applets.json \
-   scripts/wasm/demo/vendor/busybox/LICENSE \
-   "$OUT/vendor/busybox/"
-cp scripts/wasm/demo/vnet/codecs.mjs \
-   scripts/wasm/demo/vnet/dhcp.mjs \
-   scripts/wasm/demo/vnet/dns.mjs \
-   scripts/wasm/demo/vnet/tcp.mjs \
-   scripts/wasm/demo/vnet/wisp.mjs \
-   scripts/wasm/demo/vnet/router.mjs \
-   "$OUT/vnet/"
+# Stage browser desktop shell, UI modules (`ui/`), stylesheets (`styles/`), emulator
+# launchers (`machines/`), virtual TCP/IP stack (`vnet/`), and vendored WASM assets
+# (`vendor/`) recursively while excluding unit tests, verification harnesses, and
+# scratch/OS files so adding a new demo module never requires editing this script.
+python3 - "scripts/wasm/demo" "$OUT" <<'PY'
+import fnmatch, pathlib, shutil, sys
+
+src_root = pathlib.Path(sys.argv[1])
+dst_root = pathlib.Path(sys.argv[2])
+
+EXCLUDE_FILES = (
+    "*.test.mjs",
+    "*.test.js",
+    "verify-*.mjs",
+    "test-*.mjs",
+    ".DS_Store",
+    "*.log",
+    "*.tmp",
+    "*.bak",
+    "*~",
+)
+EXCLUDE_DIRS = ("__pycache__", ".git")
+
+for src in sorted(src_root.rglob("*")):
+    rel = src.relative_to(src_root)
+    if any(part in EXCLUDE_DIRS for part in rel.parts):
+        continue
+    if src.is_dir():
+        continue
+    if any(fnmatch.fnmatch(src.name, pat) for pat in EXCLUDE_FILES):
+        continue
+    dst = dst_root / rel
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+PY
 
 # Optionally rewrite assetBaseUrl for remote R2 / CDN hosting
 if [[ -n "$ASSET_BASE_URL" ]]; then
