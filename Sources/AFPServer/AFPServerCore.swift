@@ -435,13 +435,10 @@ final class AFPServerSharedState: @unchecked Sendable {
             if let access { liveVolumes[idx].access = access }
             return liveVolumes[idx]
         }
-        #if !os(WASI)
-        // Propagate name & read-only updates to LocalFilesystemVolume so toggling read-only
-        // true -> false also clears LocalFilesystemVolume's internal write guard and volume attributes.
-        if let local = updated?.volume as? LocalFilesystemVolume {
-            local.updateMetadata(name: name, isReadOnly: isReadOnly)
-        }
-        #endif
+        // Propagate name & read-only updates to volumes supporting live metadata mutation
+        // (LocalFilesystemVolume on native, WASIFSAccessVolume in WebAssembly) so toggling
+        // read-only true -> false also clears the volume's internal write guard and attributes.
+        updated?.volume.updateVolumeMetadata(name: name, isReadOnly: isReadOnly)
         return updated
     }
 

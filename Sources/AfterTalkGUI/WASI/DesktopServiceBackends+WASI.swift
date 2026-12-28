@@ -313,6 +313,16 @@ extension ANAAudioController {
 // MARK: - FileSharingService WASI Backend
 
 extension FileSharingService {
+    func validateSharedFolderPath(_ path: String) -> Bool {
+        if path.hasPrefix("memory://") {
+            return WASIVirtualEnvironment.shared.primaryVolume != nil
+        }
+        if path.hasPrefix("fsa://") {
+            return WASIFSAccessBridge.shared.hasHandle(path)
+        }
+        return false
+    }
+
     func attachLocalFilesystemVolume(
         core: AFPServerCore,
         vol: SharedVolumeConfig,
@@ -320,7 +330,25 @@ extension FileSharingService {
         effectiveReadOnly: Bool,
         guestAllowed: Bool
     ) async -> UInt16 {
-        _ = (core, vol, effectiveReadOnly, guestAllowed)
+        let access = AFPVolumeAccess(
+            guestAllowed: guestAllowed,
+            guestReadOnly: effectiveReadOnly,
+            p2pAudience: vol.p2pAudience
+        )
+        if vol.path.hasPrefix("fsa://") {
+            let fsaVol = WASIFSAccessVolume(
+                name: vol.name,
+                volumeID: vid,
+                handleID: vol.path,
+                readOnly: effectiveReadOnly
+            )
+            await core.addVolume(fsaVol, access: access)
+            return vid
+        }
+        if vol.path.hasPrefix("memory://"), let memVol = WASIVirtualEnvironment.shared.primaryVolume {
+            await core.addVolume(memVol, access: access)
+            return memVol.volumeID
+        }
         return vid
     }
 
@@ -335,8 +363,136 @@ extension FileSharingService {
         name: String,
         allowEphemeralPort: Bool
     ) {
-        _ = (interfaceName, useAppleTalk, useXPC, parsedTCPPort, users, net, node, name, allowEphemeralPort)
-        errorMessage = "Hosting local filesystem AppleShare volumes requires the native desktop app."
+        _ = (interfaceName, useAppleTalk, useXPC, parsedTCPPort, net, node, allowEphemeralPort)
+
+        var serverVolumes: [any AFPServerVolume] = []
+        var volumeAccess: [UInt16: AFPVolumeAccess] = [:]
+        var volMetaByID: [UInt16: (name: String, defaultAudience: AFPP2PAudience, isReadOnly: Bool)] = [:]
+        var assignedIDs: [UUID: UInt16] = [:]
+        var nextVolID: UInt16 = 2
+
+        for vol in volumes {
+            guard validateSharedFolderPath(vol.path) else {
+                errorMessage = "Folder is no longer accessible: \(vol.path)"
+                return
+            }
+            let effectiveRO = effectiveReadOnly(for: vol)
+            if vol.path.hasPrefix("memory://"), let memVol = WASIVirtualEnvironment.shared.primaryVolume {
+                let vid = memVol.volumeID
+                serverVolumes.append(memVol)
+                volumeAccess[vid] = AFPVolumeAccess(
+                    guestAllowed: allowGuest,
+                    guestReadOnly: effectiveRO,
+                    p2pAudience: vol.p2pAudience
+                )
+                volMetaByID[vid] = (vol.name, vol.p2pAudience, effectiveRO)
+                assignedIDs[vol.id] = vid
+            } else if vol.path.hasPrefix("fsa://") {
+                let vid = nextVolID
+                nextVolID += 1
+                let fsaVol = WASIFSAccessVolume(
+                    name: vol.name,
+                    volumeID: vid,
+                    handleID: vol.path,
+                    readOnly: effectiveRO
+                )
+                serverVolumes.append(fsaVol)
+                volumeAccess[vid] = AFPVolumeAccess(
+                    guestAllowed: allowGuest,
+                    guestReadOnly: effectiveRO,
+                    p2pAudience: vol.p2pAudience
+                )
+                volMetaByID[vid] = (vol.name, vol.p2pAudience, effectiveRO)
+                assignedIDs[vol.id] = vid
+            }
+        }
+
+        guard !serverVolumes.isEmpty else {
+            errorMessage = "Add at least one folder to share before starting AppleShare."
+            return
+        }
+
+        liveVolumeIDs = assignedIDs
+        liveVolumeMeta.reset(volMetaByID)
+        isStarting = true
+        statusMessage = "Starting \"\(name)\" on wasm0..."
+
+        serverTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var boundSock: AppleTalkSocket?
+            do {
+                let nodeAddr = try await WASIVirtualEnvironment.node.start()
+                let sock = try await WASIVirtualEnvironment.shared.openServerSocket()
+                boundSock = sock
+
+                var afpConfig = AFPServerConfig(
+                    serverName: name,
+                    interface: "wasm0",
+                    localNode: nodeAddr.node,
+                    network: nodeAddr.network,
+                    supportedUAMs: AFPServerUAM.allNames,
+                    allowGuest: self.allowGuest,
+                    users: users
+                )
+                afpConfig.machineType = "Macintosh"
+                afpConfig.enableAppleTalk = true
+                afpConfig.enableTCP = false
+                afpConfig.loginMessage = self.loginMessage
+                afpConfig.volumeAccess = volumeAccess
+
+                let core = try await AFPServerCore(
+                    config: afpConfig,
+                    volumes: serverVolumes,
+                    ioFactory: { sock }
+                )
+                await core.setSessionObserver { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self, let activeCore = self.serverCore else { return }
+                        let sessions = await activeCore.sessions()
+                        self.connectedSessions = sessions
+                        self.connectedClients = sessions.count
+                    }
+                }
+                self.serverCore = core
+                WASIVirtualEnvironment.shared.syncActiveServerCore(core, serverName: name)
+                self.startedAt = Date()
+                self.boundInterface = "wasm0"
+                self.boundAddress = "\(nodeAddr.network).\(nodeAddr.node).\(sock.number)"
+                self.connectedSessions = []
+                self.connectedClients = 0
+
+                try? sock.registerNBPName(object: name, type: "AFPServer", zone: "*")
+
+                let watcher = Task { @MainActor [weak self] in
+                    await core.waitUntilListening()
+                    guard let self, self.serverCore != nil else { return }
+                    self.isStarting = false
+                    self.isRunning = true
+                    self.statusMessage = "Sharing \"\(name)\" on wasm0"
+                    WASIVirtualEnvironment.shared.markServerRunning(true)
+                }
+
+                try await core.start()
+                watcher.cancel()
+            } catch is CancellationError {
+                // Normal stop
+            } catch {
+                self.errorMessage = error.localizedDescription
+            }
+
+            if let boundSock {
+                WASIVirtualEnvironment.shared.clearServerSocketIfCurrent(boundSock)
+            }
+            self.serverCore = nil
+            self.liveVolumeIDs.removeAll()
+            self.liveVolumeMeta.reset([:])
+            self.isStarting = false
+            self.isRunning = false
+            self.connectedSessions = []
+            self.connectedClients = 0
+            self.statusMessage = "AppleShare is off."
+            WASIVirtualEnvironment.shared.markServerRunning(false)
+        }
     }
 }
 

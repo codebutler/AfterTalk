@@ -198,6 +198,9 @@ public protocol AFPServerVolume: Sendable {
     /// The volume's own Desktop database storage; nil uses the server's
     /// in-memory one.
     var desktopDatabase: (any AFPDesktopDatabase)? { get }
+    /// Optional live metadata update hook invoked by ``AFPServerCore/updateVolume``
+    /// when a running volume is renamed or toggled read-only.
+    func updateVolumeMetadata(name: String?, isReadOnly: Bool?)
 }
 
 extension AFPServerVolume {
@@ -215,6 +218,8 @@ extension AFPServerVolume {
     public func flush() async throws {}
 
     public var desktopDatabase: (any AFPDesktopDatabase)? { nil }
+
+    public func updateVolumeMetadata(name: String?, isReadOnly: Bool?) {}
 }
 
 #if !os(WASI) // FileHandle, URL resource values: a wasm embedder supplies its own volume
@@ -306,6 +311,10 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     public nonisolated func updateMetadata(name: String? = nil, isReadOnly: Bool? = nil) {
         if let name { metadata.name = name }
         if let isReadOnly { metadata.isReadOnly = isReadOnly }
+    }
+
+    public nonisolated func updateVolumeMetadata(name: String?, isReadOnly: Bool?) {
+        updateMetadata(name: name, isReadOnly: isReadOnly)
     }
 
     public func getVolumeInfo() async throws -> VolumeInfo {

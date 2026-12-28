@@ -169,6 +169,32 @@ extension PlatformBridge {
         _ = url
     }
 
+    static var supportsSharedFolderPicker: Bool {
+        WASIFSAccessBridge.shared.isSupported
+    }
+
+    static func pickSharedFolders(
+        readOnly: Bool,
+        completion: @escaping @MainActor ([(name: String, path: String, readOnly: Bool)]) -> Void
+    ) {
+        guard WASIFSAccessBridge.shared.isSupported else {
+            completion([])
+            return
+        }
+        WASIFSAccessBridge.shared.startPickSharedDirectory(readOnly: readOnly) { result in
+            switch result {
+            case .success(let picked?):
+                completion([(name: picked.name, path: picked.handleID, readOnly: picked.readOnly)])
+            case .success(nil):
+                // User cancelled showDirectoryPicker()
+                completion([])
+            case .failure(let error):
+                WASIAssetRegistry.log(3, "File System Access folder picker error: \(error)")
+                completion([])
+            }
+        }
+    }
+
     static func chooseOpenURLs(
         title: String,
         prompt: String? = nil,

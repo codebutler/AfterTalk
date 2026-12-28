@@ -279,17 +279,27 @@ extension SettingsScreen {
             Spacing()
 
             let canRemoveSelected = hasSelectedVolume && (!sharing.isRunning || sharing.volumes.count > 1)
+            let canAddFolder = PlatformBridge.supportsSharedFolderPicker
             BeginDisabled(sharing.isStarting) { [self] in
-                Button("Add...", size: ImVec2(76, 0)) { [self] in
-                    let urls = PlatformBridge.chooseOpenURLs(
-                        title: "Share Folder",
-                        prompt: "Share Folder",
-                        canChooseFiles: false,
-                        canChooseDirectories: true,
-                        allowsMultipleSelection: true
-                    )
-                    for url in urls {
-                        sharing.addVolume(url: url)
+                BeginDisabled(!canAddFolder) { [self] in
+                    if !canAddFolder {
+                        Button("Add...", size: ImVec2(76, 0)) {}
+                            .tooltip(
+                                "Sharing local folders requires a Chromium browser with the File System Access API. Drag and drop files onto the window to share them in AfterTalk Shared.",
+                                allowWhenDisabled: true
+                            )
+                    } else {
+                        Button("Add...", size: ImVec2(76, 0)) { [self] in
+                            PlatformBridge.pickSharedFolders(readOnly: sharing.readOnly) { picked in
+                                for folder in picked {
+                                    sharing.addVolume(
+                                        name: folder.name,
+                                        path: folder.path,
+                                        isReadOnly: folder.readOnly
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 SameLine(spacing: 8)
