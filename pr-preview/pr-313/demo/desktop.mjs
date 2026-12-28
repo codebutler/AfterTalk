@@ -709,6 +709,9 @@ async function bootDesktop() {
         row.type = 'button';
         row.className = 'tray-menu-item';
         row.setAttribute('role', 'menuitem');
+        row.setAttribute('aria-haspopup', 'menu');
+        row.setAttribute('aria-expanded', 'false');
+        if (item.title) row.dataset.trayTitle = item.title;
         if (!item.isEnabled) {
           row.classList.add('is-disabled');
           row.disabled = true;
@@ -721,13 +724,15 @@ async function bootDesktop() {
         row.querySelector('.tray-menu-label').textContent = item.title || '';
         row.addEventListener('click', (e) => {
           e.stopPropagation();
-          host.classList.toggle('is-open');
+          const nowOpen = host.classList.toggle('is-open');
+          row.setAttribute('aria-expanded', nowOpen ? 'true' : 'false');
         });
         host.appendChild(row);
 
         const subPanel = document.createElement('div');
         subPanel.className = 'tray-submenu-panel';
         subPanel.setAttribute('role', 'menu');
+        if (item.title) subPanel.dataset.traySubmenu = item.title;
         renderTrayMenuList(subPanel, item.submenu || []);
         host.appendChild(subPanel);
         container.appendChild(host);
