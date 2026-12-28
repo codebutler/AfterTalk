@@ -148,6 +148,9 @@ async function bootDesktop() {
   const taskbarWindowsEl = document.getElementById('taskbar-windows');
   const trayBtn = document.getElementById('tray-aftertalk-btn');
   const trayMenuEl = document.getElementById('tray-menu');
+  const trayNetworkBtn = document.getElementById('tray-network-btn');
+  const trayNetworkDot = document.getElementById('tray-network-dot');
+  const networkPopoverEl = document.getElementById('network-popover');
   const trayClockEl = document.getElementById('tray-clock');
   const bootOverlay = document.getElementById('boot-overlay');
   const bootStatus = document.getElementById('boot-status');
@@ -156,11 +159,13 @@ async function bootDesktop() {
   const wm = new DesktopWindowManager(stageEl);
 
   // Recent frame ring buffer for live EtherTalk + TCP/IP telemetry and automated verification.
+  let pulseNetworkTrayActivity = () => {};
   const recentFrames = [];
   const ethSwitch = new L2EthernetSwitch({
     onFrame(info) {
       recentFrames.push({ t: Math.round(performance.now()), ...info });
       if (recentFrames.length > MAX_RECENT_FRAMES) recentFrames.shift();
+      pulseNetworkTrayActivity();
     },
   });
 
@@ -265,7 +270,7 @@ async function bootDesktop() {
       btn.appendChild(img);
       btn.appendChild(label);
       btn.addEventListener('click', () => {
-        closeTrayMenu();
+        closeAllTrayPopups();
         onClick();
       });
       taskbarWindowsEl.appendChild(btn);
@@ -297,8 +302,356 @@ async function bootDesktop() {
     }
   }
 
-  // Upward Classic Platinum System Tray popup menu powered directly by SwiftImGui `SystemTray`
+  // Upward Classic Platinum System Tray popups (AfterTalk menu + Virtual Network Status)
   let isTrayMenuOpen = false;
+  let isNetworkPopoverOpen = false;
+  let networkPopoverTimer = null;
+  let networkActivityClearTimer = null;
+  let lastNetworkPulseAt = 0;
+
+  // Network popover DOM nodes
+  const netHeaderLed = document.getElementById('net-header-led');
+  const netHeaderState = document.getElementById('net-header-state');
+  const netAtLed = document.getElementById('net-at-led');
+  const netAtNode = document.getElementById('net-at-node');
+  const netRescanBtn = document.getElementById('net-rescan-btn');
+  const netPortsCount = document.getElementById('net-ports-count');
+  const netPortsList = document.getElementById('net-ports-list');
+  const netCntTotal = document.getElementById('net-cnt-total');
+  const netCntAarp = document.getElementById('net-cnt-aarp');
+  const netCntNbp = document.getElementById('net-cnt-nbp');
+  const netCntAtp = document.getElementById('net-cnt-atp');
+  const netCntAsp = document.getElementById('net-cnt-asp');
+  const netCntPap = document.getElementById('net-cnt-pap');
+  const netVnetCidr = document.getElementById('net-vnet-cidr');
+  const netVnetGateway = document.getElementById('net-vnet-gateway');
+  const netVnetLeasesSummary = document.getElementById('net-vnet-leases-summary');
+  const netVnetLeasesList = document.getElementById('net-vnet-leases-list');
+  const netVnetListeners = document.getElementById('net-vnet-listeners');
+  const netWispLed = document.getElementById('net-wisp-led');
+  const netWispStatus = document.getElementById('net-wisp-status');
+  const netWispDetail = document.getElementById('net-wisp-detail');
+  const netWispOffBtn = document.getElementById('net-wisp-off-btn');
+  const netWispMercuryBtn = document.getElementById('net-wisp-mercury-btn');
+  const netWispAnuraBtn = document.getElementById('net-wisp-anura-btn');
+  const netWispForm = document.getElementById('net-wisp-form');
+  const netWispUrlInput = document.getElementById('net-wisp-url');
+  const netWispError = document.getElementById('net-wisp-error');
+  const netP2pStatus = document.getElementById('net-p2p-status');
+  const netSerialStatus = document.getElementById('net-serial-status');
+
+  const WELL_KNOWN_TCP_PORTS = {
+    407: 'Timbuktu',
+    515: 'LPR',
+    548: 'AFP',
+    1417: 'Timbuktu',
+    1984: 'Proxy',
+    3031: 'ePPC',
+    8080: 'Proxy',
+  };
+  const WELL_KNOWN_UDP_PORTS = {
+    123: 'SNTP',
+    427: 'SLP',
+    3283: 'ANA',
+    5353: 'mDNS',
+  };
+
+  let webSerial = null;
+
+  pulseNetworkTrayActivity = () => {
+    if (!trayNetworkDot) return;
+    const now = performance.now();
+    if (now - lastNetworkPulseAt < 180) return;
+    lastNetworkPulseAt = now;
+    trayNetworkDot.classList.add('is-activity');
+    clearTimeout(networkActivityClearTimer);
+    networkActivityClearTimer = setTimeout(() => {
+      trayNetworkDot.classList.remove('is-activity');
+    }, 150);
+  };
+
+  function resolveSwitchPortLabel(portId) {
+    if (portId === 'aftertalk') return 'AfterTalk';
+    if (portId === 'vnet-router') return 'Virtual Router';
+    if (portId === 'tashtalk-webserial') return 'TashTalk LocalTalk';
+    if (portId.startsWith('p2p:')) {
+      const peer = p2pBridge.peers.get(portId.slice(4));
+      return peer?.displayName ? `${peer.displayName} (P2P)` : 'P2P Peer';
+    }
+    const spec = manifest.machines.find((m) => m.id === portId);
+    if (spec) return spec.name;
+    return portId;
+  }
+
+  function resolveSwitchPortMac(portId, macTable, atStatus, vnetSnap) {
+    if (portId === 'vnet-router') return vnetSnap?.gatewayMac || '—';
+    for (const [mac, pid] of Object.entries(macTable || {})) {
+      if (pid === portId) return mac;
+    }
+    if (portId === 'aftertalk' && atStatus?.mac) return atStatus.mac;
+    return '—';
+  }
+
+  function formatVirtualListeners(vnetSnap) {
+    const labels = [];
+    const seen = new Set();
+    const tcpList = [...(vnetSnap?.tcpListeners || [])].sort((a, b) => a.port - b.port);
+    for (const l of tcpList) {
+      const key = `tcp:${l.port}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const name = WELL_KNOWN_TCP_PORTS[l.port] || 'TCP';
+      labels.push(`${name} :${l.port}`);
+    }
+    const udpList = [...(vnetSnap?.udpSockets || [])]
+      .filter((s) => s.port > 0 && s.port < 49152)
+      .sort((a, b) => a.port - b.port);
+    for (const s of udpList) {
+      const key = `udp:${s.port}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const name = WELL_KNOWN_UDP_PORTS[s.port] || 'UDP';
+      labels.push(`${name} :${s.port}`);
+    }
+    return labels.length > 0 ? labels.join(', ') : 'None';
+  }
+
+  function formatP2PStatus(p2pSnap) {
+    if (!p2pSnap?.running) return 'Offline';
+    const count = p2pSnap.peers?.length || 0;
+    if (count === 0) return 'Listening (0 peers)';
+    return `${count} peer${count === 1 ? '' : 's'} connected`;
+  }
+
+  function formatWebSerialStatus(serialSnap) {
+    const active = [];
+    if (serialSnap?.arapPortOpen) {
+      active.push(`ARAP (${serialSnap.arapBaudRate || 57600} bps)`);
+    }
+    if (serialSnap?.tashtalkPortOpen) {
+      const baud = serialSnap.tashtalkBaudRate || 1000000;
+      const baudLabel = baud >= 1000000 ? `${baud / 1000000} Mbps` : `${baud} bps`;
+      active.push(`TashTalk (${baudLabel})`);
+    }
+    return active.length > 0 ? active.join(' • ') : 'Idle';
+  }
+
+  function updateNetworkTrayIndicator() {
+    const atStatus = aftertalkHost?.getStatus() || null;
+    const swSnap = ethSwitch.snapshot();
+    const wisp = vnetRouter.wispStatus();
+    const nodeAddr = atStatus?.nodeAddress || null;
+    const isOnline = Boolean(nodeAddr);
+
+    if (trayNetworkDot) {
+      trayNetworkDot.classList.toggle('is-online', isOnline && !wisp.enabled);
+      trayNetworkDot.classList.toggle('is-wisp-connecting', wisp.enabled && !wisp.connected);
+      trayNetworkDot.classList.toggle('is-wisp-connected', wisp.enabled && wisp.connected);
+    }
+
+    if (trayNetworkBtn) {
+      const portCount = swSnap.ports.length;
+      const frameCount = swSnap.stats.totalFrames;
+      const parts = [
+        `AppleTalk LAN: ${nodeAddr || 'Starting…'}`,
+        `${portCount} port${portCount === 1 ? '' : 's'}`,
+        `${frameCount} frame${frameCount === 1 ? '' : 's'}`,
+      ];
+      if (wisp.enabled) {
+        parts.push(`Wisp: ${wisp.connected ? 'Connected' : 'Connecting…'}`);
+      }
+      trayNetworkBtn.title = parts.join(' • ');
+    }
+  }
+
+  function setWispError(message) {
+    if (!netWispError) return;
+    if (message) {
+      netWispError.textContent = message;
+      netWispError.classList.remove('hidden');
+    } else {
+      netWispError.textContent = '';
+      netWispError.classList.add('hidden');
+    }
+  }
+
+  function renderNetworkPopover() {
+    updateNetworkTrayIndicator();
+    if (!isNetworkPopoverOpen) return;
+
+    const atStatus = aftertalkHost?.getStatus() || null;
+    const swSnap = ethSwitch.snapshot();
+    const vnetSnap = vnetRouter.snapshot();
+    const wisp = vnetSnap.wisp || vnetRouter.wispStatus();
+    const p2pSnap = p2pBridge.snapshot();
+    const serialSnap = webSerial?.getStatus() || null;
+
+    const nodeAddr = atStatus?.nodeAddress || null;
+    const isOnline = Boolean(nodeAddr);
+
+    if (netHeaderLed) {
+      netHeaderLed.classList.toggle('is-online', isOnline && !wisp.connected);
+      netHeaderLed.classList.toggle('is-wisp', Boolean(wisp.enabled && wisp.connected));
+      netHeaderLed.classList.toggle('is-connecting', Boolean(wisp.enabled && !wisp.connected));
+    }
+    if (netHeaderState) {
+      if (wisp.enabled && wisp.connected) netHeaderState.textContent = 'LAN + Wisp';
+      else if (wisp.enabled) netHeaderState.textContent = 'LAN • Wisp…';
+      else netHeaderState.textContent = isOnline ? 'Online' : 'Starting…';
+    }
+
+    if (netAtLed) {
+      netAtLed.classList.toggle('is-online', isOnline);
+    }
+    if (netAtNode) {
+      netAtNode.textContent = nodeAddr || 'Starting…';
+    }
+
+    if (netPortsCount) {
+      netPortsCount.textContent = String(swSnap.ports.length);
+    }
+    if (netPortsList) {
+      netPortsList.innerHTML = '';
+      if (swSnap.ports.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'net-empty';
+        empty.textContent = 'No connected ports';
+        netPortsList.appendChild(empty);
+      } else {
+        // Order: AfterTalk first, then Classic Mac machines, then Virtual Router & bridges
+        const sortedPorts = [...swSnap.ports].sort((a, b) => {
+          const rank = (id) => {
+            if (id === 'aftertalk') return 0;
+            if (manifest.machines.some((m) => m.id === id)) return 1;
+            if (id === 'vnet-router') return 2;
+            return 3;
+          };
+          return rank(a) - rank(b) || a.localeCompare(b);
+        });
+        for (const portId of sortedPorts) {
+          const row = document.createElement('div');
+          row.className = 'net-port-row';
+          row.dataset.portId = portId;
+
+          const nameSpan = document.createElement('span');
+          nameSpan.className = 'net-port-name';
+          nameSpan.textContent = resolveSwitchPortLabel(portId);
+
+          const mac = resolveSwitchPortMac(portId, swSnap.macTable, atStatus, vnetSnap);
+          const tx = swSnap.stats.perPortTx?.[portId] || 0;
+          const rx = swSnap.stats.perPortRx?.[portId] || 0;
+          const metaSpan = document.createElement('span');
+          metaSpan.className = 'net-port-meta';
+          metaSpan.textContent = `${mac} · ${tx + rx}`;
+          metaSpan.title = `MAC ${mac} (TX ${tx}, RX ${rx})`;
+
+          row.appendChild(nameSpan);
+          row.appendChild(metaSpan);
+          netPortsList.appendChild(row);
+        }
+      }
+    }
+
+    if (netCntTotal) netCntTotal.textContent = String(swSnap.stats.totalFrames || 0);
+    if (netCntAarp) netCntAarp.textContent = String(swSnap.stats.aarpFrames || 0);
+    if (netCntNbp) netCntNbp.textContent = String(swSnap.stats.nbpFrames || 0);
+    if (netCntAtp) netCntAtp.textContent = String(swSnap.stats.atpFrames || 0);
+    if (netCntAsp) netCntAsp.textContent = String(swSnap.stats.aspAfpFrames || 0);
+    if (netCntPap) netCntPap.textContent = String(swSnap.stats.papFrames || 0);
+
+    if (netVnetCidr) netVnetCidr.textContent = `${vnetSnap.gatewayIp}/24`;
+    if (netVnetGateway) netVnetGateway.textContent = `${vnetSnap.gatewayIp} (${vnetSnap.gatewayMac})`;
+
+    const leases = vnetSnap.dhcpLeases || [];
+    if (netVnetLeasesSummary) {
+      netVnetLeasesSummary.textContent = leases.length === 0
+        ? '0 active (10.0.2.100–199)'
+        : `${leases.length} active`;
+    }
+    if (netVnetLeasesList) {
+      if (leases.length === 0) {
+        netVnetLeasesList.classList.add('hidden');
+        netVnetLeasesList.innerHTML = '';
+      } else {
+        netVnetLeasesList.classList.remove('hidden');
+        netVnetLeasesList.innerHTML = '';
+        for (const lease of leases) {
+          const row = document.createElement('div');
+          row.className = 'net-port-row';
+          const left = document.createElement('span');
+          left.className = 'net-port-name net-mono';
+          left.textContent = lease.ip;
+          const right = document.createElement('span');
+          right.className = 'net-port-meta';
+          right.textContent = lease.hostname ? `${lease.hostname} · ${lease.mac}` : lease.mac;
+          row.appendChild(left);
+          row.appendChild(right);
+          netVnetLeasesList.appendChild(row);
+        }
+      }
+    }
+    if (netVnetListeners) {
+      netVnetListeners.textContent = formatVirtualListeners(vnetSnap);
+    }
+
+    if (netWispLed) {
+      netWispLed.classList.toggle('is-wisp', Boolean(wisp.enabled && wisp.connected));
+      netWispLed.classList.toggle('is-connecting', Boolean(wisp.enabled && !wisp.connected));
+    }
+    if (netWispStatus) {
+      if (!wisp.enabled) netWispStatus.textContent = 'Off';
+      else netWispStatus.textContent = wisp.connected ? 'Connected' : 'Connecting…';
+    }
+    if (netWispDetail) {
+      if (!wisp.enabled) {
+        netWispDetail.textContent = '';
+      } else {
+        try {
+          const host = new URL(wisp.url).host;
+          const ver = wisp.protocolVersion ? `v${wisp.protocolVersion} ` : '';
+          netWispDetail.textContent = `${ver}${host}`;
+        } catch {
+          netWispDetail.textContent = wisp.url;
+        }
+      }
+    }
+    const isMercury = wisp.enabled && wisp.url === WISP_PRESETS.mercury.url;
+    const isAnura = wisp.enabled && wisp.url === WISP_PRESETS.anura.url;
+    netWispOffBtn?.classList.toggle('is-active', !wisp.enabled);
+    netWispMercuryBtn?.classList.toggle('is-active', isMercury);
+    netWispAnuraBtn?.classList.toggle('is-active', isAnura);
+    if (netWispUrlInput && document.activeElement !== netWispUrlInput) {
+      netWispUrlInput.value = wisp.enabled && !isMercury && !isAnura ? wisp.url : (netWispUrlInput.value || '');
+    }
+
+    if (netP2pStatus) netP2pStatus.textContent = formatP2PStatus(p2pSnap);
+    if (netSerialStatus) netSerialStatus.textContent = formatWebSerialStatus(serialSnap);
+  }
+
+  function closeNetworkPopover() {
+    if (!isNetworkPopoverOpen) return;
+    isNetworkPopoverOpen = false;
+    if (networkPopoverTimer) {
+      clearInterval(networkPopoverTimer);
+      networkPopoverTimer = null;
+    }
+    networkPopoverEl?.classList.add('hidden');
+    trayNetworkBtn?.classList.remove('is-open');
+    trayNetworkBtn?.setAttribute('aria-expanded', 'false');
+    setWispError('');
+  }
+
+  function openNetworkPopover() {
+    if (!networkPopoverEl) return;
+    closeTrayMenu();
+    isNetworkPopoverOpen = true;
+    networkPopoverEl.classList.remove('hidden');
+    trayNetworkBtn?.classList.add('is-open');
+    trayNetworkBtn?.setAttribute('aria-expanded', 'true');
+    renderNetworkPopover();
+    if (networkPopoverTimer) clearInterval(networkPopoverTimer);
+    networkPopoverTimer = setInterval(renderNetworkPopover, 500);
+  }
 
   function closeTrayMenu() {
     if (!isTrayMenuOpen) return;
@@ -306,6 +659,11 @@ async function bootDesktop() {
     trayMenuEl?.classList.add('hidden');
     trayBtn?.classList.remove('is-open');
     trayBtn?.setAttribute('aria-expanded', 'false');
+  }
+
+  function closeAllTrayPopups() {
+    closeTrayMenu();
+    closeNetworkPopover();
   }
 
   function renderTrayMenuList(container, items) {
@@ -412,6 +770,7 @@ async function bootDesktop() {
 
   function openTrayMenu() {
     if (!trayMenuEl || !aftertalkHost) return;
+    closeNetworkPopover();
     const snapshot = aftertalkHost.getTrayMenu();
     if (snapshot?.tooltip && trayBtn) {
       trayBtn.title = snapshot.tooltip;
@@ -430,17 +789,87 @@ async function bootDesktop() {
     else openTrayMenu();
   });
 
+  trayNetworkBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (isNetworkPopoverOpen) closeNetworkPopover();
+    else openNetworkPopover();
+  });
+
+  netRescanBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    aftertalkHost?.triggerNBPRefresh();
+    const orig = netRescanBtn.textContent;
+    netRescanBtn.textContent = 'Rescanning…';
+    clearTimeout(netRescanBtn._resetTimer);
+    netRescanBtn._resetTimer = setTimeout(() => {
+      netRescanBtn.textContent = orig || 'Rescan AppleTalk';
+    }, 650);
+    renderNetworkPopover();
+  });
+
+  netWispOffBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setWispError('');
+    vnetRouter.disableWisp();
+    renderNetworkPopover();
+  });
+
+  netWispMercuryBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setWispError('');
+    try {
+      vnetRouter.enableWisp({ url: 'mercury' });
+    } catch (err) {
+      setWispError(String(err?.message || err));
+    }
+    renderNetworkPopover();
+  });
+
+  netWispAnuraBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setWispError('');
+    try {
+      vnetRouter.enableWisp({ url: 'anura' });
+    } catch (err) {
+      setWispError(String(err?.message || err));
+    }
+    renderNetworkPopover();
+  });
+
+  netWispForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const raw = netWispUrlInput?.value?.trim() || '';
+    if (!raw) {
+      setWispError('Enter a Wisp relay URL (ws:// or wss://).');
+      return;
+    }
+    setWispError('');
+    try {
+      vnetRouter.enableWisp({ url: raw });
+    } catch (err) {
+      setWispError(String(err?.message || err));
+    }
+    renderNetworkPopover();
+  });
+
   window.addEventListener('pointerdown', (e) => {
-    if (!isTrayMenuOpen) return;
-    if (e.target.closest('#tray-menu, #tray-aftertalk-btn')) return;
-    closeTrayMenu();
+    if (isTrayMenuOpen && !e.target.closest('#tray-menu, #tray-aftertalk-btn')) {
+      closeTrayMenu();
+    }
+    if (isNetworkPopoverOpen && !e.target.closest('#network-popover, #tray-network-btn')) {
+      closeNetworkPopover();
+    }
   });
 
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && isTrayMenuOpen) {
-      closeTrayMenu();
+    if (e.key === 'Escape') {
+      if (isTrayMenuOpen) closeTrayMenu();
+      if (isNetworkPopoverOpen) closeNetworkPopover();
     }
   });
+
+  setInterval(updateNetworkTrayIndicator, 1000);
 
   // 1. Mount AfterTalk as a full-viewport transparent WebGL2 overlay so every AfterTalk
   // Platinum window (Chooser, File Browsers, Settings, Get Info) floats independently right
@@ -473,11 +902,14 @@ async function bootDesktop() {
   });
 
   // Browser WebSerial bridge for ARAP Dial-In modems and TashTalk LocalTalk hardware
-  const webSerial = new WebSerialBridge({
+  webSerial = new WebSerialBridge({
     ethSwitch,
     onArapRx: (bytes) => aftertalkHost?.receiveSerial(bytes),
     onArapDisconnect: (reason) => aftertalkHost?.notifySerialDisconnected(reason),
-    onStateChange: (st) => aftertalkHost?.syncTashTalkStatus(st),
+    onStateChange: (st) => {
+      aftertalkHost?.syncTashTalkStatus(st);
+      if (isNetworkPopoverOpen) renderNetworkPopover();
+    },
   });
   aftertalkHost = await startAfterTalkHost({
     canvas: aftertalkCanvas,
@@ -499,7 +931,7 @@ async function bootDesktop() {
     onStatus: setBootStatus,
     isFocused: () => wm.activeId === 'aftertalk',
     onFocusRequest: () => {
-      closeTrayMenu();
+      closeAllTrayPopups();
       wm.focus('aftertalk');
     },
   });
@@ -507,6 +939,7 @@ async function bootDesktop() {
   aftertalkHost.setSystemDarkMode(currentTheme === 'dark');
   ethSwitch.attach('aftertalk', (frame) => aftertalkHost.receiveEthernet(frame));
   renderTaskbarWindows();
+  updateNetworkTrayIndicator();
 
   // File drag & drop straight onto AfterTalk window
   const dropHint = document.getElementById('drop-overlay');
@@ -797,7 +1230,7 @@ async function bootDesktop() {
     btn.appendChild(lbl);
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      closeTrayMenu();
+      closeAllTrayPopups();
       for (const el of iconsEl.querySelectorAll('.desktop-icon')) {
         el.classList.toggle('selected', el === btn);
       }
@@ -805,13 +1238,13 @@ async function bootDesktop() {
     });
     btn.addEventListener('dblclick', (e) => {
       e.stopPropagation();
-      closeTrayMenu();
+      closeAllTrayPopups();
       onOpen();
     });
     btn.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        closeTrayMenu();
+        closeAllTrayPopups();
         onOpen();
       }
     });
@@ -914,6 +1347,8 @@ async function bootDesktop() {
     },
     openTrayMenu,
     closeTrayMenu,
+    openNetworkPopover,
+    closeNetworkPopover,
     getTrayMenu() {
       return aftertalkHost?.getTrayMenu() || { tooltip: 'AfterTalk', items: [] };
     },
