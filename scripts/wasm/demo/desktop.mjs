@@ -767,6 +767,9 @@ export async function bootDesktop(bootOptions = {}) {
         row.type = 'button';
         row.className = 'tray-menu-item';
         row.setAttribute('role', 'menuitem');
+        row.setAttribute('aria-haspopup', 'menu');
+        row.setAttribute('aria-expanded', 'false');
+        if (item.title) row.dataset.trayTitle = item.title;
         if (!item.isEnabled) {
           row.classList.add('is-disabled');
           row.disabled = true;
@@ -779,13 +782,15 @@ export async function bootDesktop(bootOptions = {}) {
         row.querySelector('.tray-menu-label').textContent = item.title || '';
         row.addEventListener('click', (e) => {
           e.stopPropagation();
-          host.classList.toggle('is-open');
+          const nowOpen = host.classList.toggle('is-open');
+          row.setAttribute('aria-expanded', nowOpen ? 'true' : 'false');
         });
         host.appendChild(row);
 
         const subPanel = document.createElement('div');
         subPanel.className = 'tray-submenu-panel';
         subPanel.setAttribute('role', 'menu');
+        if (item.title) subPanel.dataset.traySubmenu = item.title;
         renderTrayMenuList(subPanel, item.submenu || []);
         host.appendChild(subPanel);
         container.appendChild(host);
@@ -797,7 +802,11 @@ export async function bootDesktop(bootOptions = {}) {
       const row = document.createElement('button');
       row.type = 'button';
       row.className = 'tray-menu-item';
-      row.setAttribute('role', 'menuitem');
+      row.setAttribute('role', typeof item.isChecked === 'boolean' ? 'menuitemcheckbox' : 'menuitem');
+      if (typeof item.isChecked === 'boolean') {
+        row.setAttribute('aria-checked', item.isChecked ? 'true' : 'false');
+        row.dataset.trayChecked = item.isChecked ? 'true' : 'false';
+      }
       if (item.id) row.dataset.trayItemId = String(item.id);
       if (item.title) row.dataset.trayTitle = item.title;
       if (!item.isEnabled) {
@@ -820,7 +829,8 @@ export async function bootDesktop(bootOptions = {}) {
           e.stopPropagation();
           closeTrayMenu();
           aftertalkHost?.invokeTrayItem(item.id);
-          if (item.title !== 'Quit AfterTalk') {
+          const isHidingAfterTalk = item.title === 'Show AfterTalk' && item.isChecked === true;
+          if (item.title !== 'Quit AfterTalk' && !isHidingAfterTalk) {
             wm.focus('aftertalk');
           }
         });

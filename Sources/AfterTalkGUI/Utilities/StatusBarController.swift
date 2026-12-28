@@ -70,34 +70,19 @@ final class StatusBarController {
         onQuit: @escaping @MainActor () -> Void
     ) -> [TrayMenuItem] {
         let savedServers = Array(appState.savedServerStore.servers.prefix(12))
-        let mountedVolumes = Array(appState.fskitService.mountedVolumes.prefix(8))
         let serviceStates = appState.allToolbarServiceStates
         let visibleServices = ToolbarServiceButton.visibleServices(
             pinned: appState.pinnedToolbarServices,
             states: serviceStates
         )
 
-        let showsCheckForUpdates: Bool = {
-            #if AFTERTALK_MAC_APP_STORE
-            return false
-            #else
-            return appState.updateService.showsUpdateUI
-            #endif
-        }()
-
         let snapshot = StatusBarMenuSnapshot(
-            isCompactMode: appState.isMainWindowCompact,
+            isMainWindowVisible: appState.showMainWindow,
             savedServers: savedServers.map {
                 StatusBarMenuItemRef(id: $0.key, title: PlatinumForm.formatSavedServer($0))
             },
-            mountedVolumes: mountedVolumes.map {
-                StatusBarMenuItemRef(id: $0.id, title: $0.name)
-            },
             visibleServices: visibleServices,
-            serviceStates: serviceStates,
-            supportsHelperDaemon: appState.mountLabels.supportsHelperDaemon && PlatformBridge.supportsPrivilegedHelper,
-            showsCheckForUpdates: showsCheckForUpdates,
-            canCheckForUpdates: PlatformBridge.supportsSoftwareUpdates
+            serviceStates: serviceStates
         )
 
         let descriptors = StatusBarMenuBuilder.buildDescriptors(from: snapshot)
@@ -112,58 +97,24 @@ final class StatusBarController {
             case .action(let id, let title, let isChecked, let isEnabled):
                 return .action(title: title, isChecked: isChecked, isEnabled: isEnabled) {
                     switch id {
-                    case .openChooser:
-                        Application.activate()
-                        appState.openChooserWindow()
-                    case .openServerAddress:
-                        Application.activate()
-                        appState.openServerAddressModal()
-                    case .toggleCompactMode:
-                        Application.activate()
-                        appState.toggleMainWindowCompactMode()
+                    case .toggleMainWindow:
+                        if appState.showMainWindow {
+                            appState.hideMainWindow()
+                        } else {
+                            Application.activate()
+                            appState.openChooserWindow()
+                        }
                     case .connectSavedServer(let index):
                         if index < savedServers.count {
                             Application.activate()
                             appState.connectSavedServer(savedServers[index])
                         }
-                    case .openMountedVolumes:
-                        Application.activate()
-                        appState.openMountedVolumesWindow()
-                    case .revealMountedVolume(let index):
-                        if index < mountedVolumes.count {
-                            appState.fskitService.revealInFinder(mountedVolumes[index])
-                        }
                     case .toggleService(let service):
                         // Toggle background services without stealing window focus.
                         appState.toggleService(service)
-                    case .openNetworkInspector:
-                        Application.activate()
-                        appState.openNetworkInspectorWindow()
-                    case .openPacketMonitor:
-                        Application.activate()
-                        appState.openPacketMonitorWindow()
-                    case .openProgramLinking:
-                        Application.activate()
-                        appState.openProgramLinkingWindow()
-                    case .openHelperMonitor:
-                        Application.activate()
-                        appState.openHelperMonitorWindow()
-                    case .bringAllToFront:
-                        Application.activate()
-                        Application.bringAllWindowsToFront()
-                    case .openCustomizeToolbar:
-                        Application.activate()
-                        appState.openCustomizeToolbarDialog()
-                    case .openSetupAssistant:
-                        Application.activate()
-                        appState.openSetupWizard()
                     case .openSettings:
                         Application.activate()
                         appState.openSettingsWindow()
-                    case .checkForUpdates:
-                        guard PlatformBridge.supportsSoftwareUpdates else { return }
-                        Application.activate()
-                        appState.checkForUpdates()
                     case .quit:
                         onQuit()
                     }
