@@ -158,7 +158,7 @@ async function main() {
     await cdp.screenshot(helpLightShot);
     console.log(`==> Captured ${helpLightShot}`);
 
-    // 4. Clear screen, then exercise REAL BusyBox ash + busybox.wasm + live aft CLI over YoreFS AFP mount!
+    // 4. Clear screen, then verify ~/Shared VFS xattrs & live bidirectional sync with AFP!
     const runAndCheck = async (cmd) => {
       console.log(`==> Running: ${cmd}`);
       const res = await cdp.eval(`window.afterTalkDemo.getTerminal().runCommand(${JSON.stringify(cmd)})`);
@@ -167,6 +167,63 @@ async function main() {
       }
       return res.stdout;
     };
+
+    await runAndCheck('clear');
+
+    // 4a. Verify `find /` shows clean `/home/aftertalk/Shared/...` and ZERO `shared-volume/forks/*` or `manifest.json`
+    const findOut = await runAndCheck('find /');
+    console.log('==> find / output:\n' + findOut.trim());
+    if (!findOut.includes('/home/aftertalk/Shared/Read Me First')) {
+      throw new Error(`Expected '/home/aftertalk/Shared/Read Me First' in find / output, got:\n${findOut}`);
+    }
+    if (findOut.includes('shared-volume') || findOut.includes('manifest.json') || findOut.includes('.rsrc')) {
+      throw new Error(`Found legacy opaque shared-volume/manifest.json artifacts in VFS:\n${findOut}`);
+    }
+
+    // 4b. Verify `xattr -l` on seeded Classic Mac file shows FinderInfo & ResourceFork
+    const xattrLongOut = await runAndCheck('xattr -l ~/Shared/"Read Me First"');
+    console.log('==> xattr -l ~/Shared/"Read Me First" output:\n' + xattrLongOut.trim());
+    if (!xattrLongOut.includes('com.apple.FinderInfo') || !xattrLongOut.includes('TEXTttxt')) {
+      throw new Error(`Expected com.apple.FinderInfo (TEXTttxt) in xattr -l output, got:\n${xattrLongOut}`);
+    }
+    if (!xattrLongOut.includes('com.apple.ResourceFork')) {
+      throw new Error(`Expected com.apple.ResourceFork in xattr -l output, got:\n${xattrLongOut}`);
+    }
+
+    // Verify BusyBox piping with xattr
+    const xattrPipeOut = await runAndCheck('xattr ~/Shared/"Read Me First" | grep FinderInfo');
+    if (xattrPipeOut.trim() !== 'com.apple.FinderInfo') {
+      throw new Error(`Expected piped 'xattr | grep FinderInfo' output 'com.apple.FinderInfo', got:\n${xattrPipeOut}`);
+    }
+
+    // Capture Light & Dark Retina screenshots of Terminal showing clean `find /home/aftertalk` & `xattr -l ~/Shared/...`!
+    await setColorScheme('light');
+    await waitFrames(cdp, 12);
+    const xattrLightShot = path.join(shotsDir, 'terminal-xattr-light.png');
+    await cdp.screenshot(xattrLightShot);
+    console.log(`==> Captured ${xattrLightShot}`);
+
+    await setColorScheme('dark');
+    await waitFrames(cdp, 12);
+    const xattrDarkShot = path.join(shotsDir, 'terminal-xattr-dark.png');
+    await cdp.screenshot(xattrDarkShot);
+    console.log(`==> Captured ${xattrDarkShot}`);
+
+    await setColorScheme('light');
+    await waitFrames(cdp, 6);
+
+    // 4c. Live bidirectional sync: writing ~/Shared/from-term.txt immediately appears over live AFP!
+    await runAndCheck('echo "from terminal" > ~/Shared/from-term.txt');
+    const liveAfpLs = await runAndCheck('aft afp ls AfterTalk "AfterTalk Shared"');
+    console.log('==> Live aft afp ls after echo > ~/Shared/from-term.txt:\n' + liveAfpLs.trim());
+    if (!liveAfpLs.includes('from-term.txt')) {
+      throw new Error(`Expected 'from-term.txt' immediately visible over live AFP, got:\n${liveAfpLs}`);
+    }
+    const liveAfpCat = await runAndCheck('aft afp cat AfterTalk "AfterTalk Shared" /from-term.txt');
+    if (liveAfpCat.trim() !== 'from terminal') {
+      throw new Error(`Expected 'from terminal' over live AFP cat, got:\n${liveAfpCat}`);
+    }
+    await runAndCheck('rm ~/Shared/from-term.txt');
 
     await runAndCheck('clear');
 
