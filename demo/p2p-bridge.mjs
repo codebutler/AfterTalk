@@ -164,7 +164,7 @@ export class BrowserP2PBridge {
     if (cfg.roomName) this.roomName = cfg.roomName;
 
     if (this.running) {
-      this._broadcastHello();
+      this._broadcastHello(true);
       this._emitEvent({ type: 'state', snapshot: this.snapshot() });
       return true;
     }
@@ -174,8 +174,8 @@ export class BrowserP2PBridge {
       const channelName = `aftertalk-demo-p2p-v1:${this.roomName}`;
       this._channel = new this._BroadcastChannel(channelName);
       this._channel.onmessage = (ev) => this._handleBroadcastMessage(ev?.data);
-      this._broadcastHello();
-      this._heartbeatTimer = setInterval(() => this._broadcastHello(), 3000);
+      this._broadcastHello(true);
+      this._heartbeatTimer = setInterval(() => this._broadcastHello(false), 3000);
       this._pruneTimer = setInterval(() => this._pruneStaleTabPeers(), 5000);
     }
 
@@ -387,7 +387,10 @@ export class BrowserP2PBridge {
 
     dc.onclose = () => {
       const remoteId = pending.remotePeerId || `rtc-${pending.id.slice(0, 8)}`;
-      this._removePeer(remoteId);
+      const peer = this.peers.get(remoteId);
+      if (peer && peer.transport === 'webrtc') {
+        this._removePeer(remoteId);
+      }
     };
   }
 
@@ -414,7 +417,7 @@ export class BrowserP2PBridge {
   // Same-Browser Multi-Tab BroadcastChannel Transport
   // -------------------------------------------------------------------------
 
-  _broadcastHello() {
+  _broadcastHello(initial = false) {
     if (!this.running || !this._channel) return;
     try {
       this._channel.postMessage({
@@ -422,6 +425,7 @@ export class BrowserP2PBridge {
         peerId: this.peerId,
         displayName: this.displayName,
         zoneName: this.zoneName,
+        initial: Boolean(initial),
         ts: Date.now(),
       });
     } catch {}
@@ -452,7 +456,7 @@ export class BrowserP2PBridge {
       peer.zoneName = msg.zoneName || peer.zoneName;
       peer.lastSeen = Date.now();
 
-      if (msg.type === 'hello' && isNew && this._channel) {
+      if (msg.type === 'hello' && (isNew || msg.initial) && this._channel) {
         try {
           this._channel.postMessage({
             type: 'hello-ack',
