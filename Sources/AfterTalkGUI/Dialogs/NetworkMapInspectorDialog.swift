@@ -17,9 +17,9 @@ struct NetworkMapInspectorDialog: Screen {
 
     private let contentWidth: Float = 456
 
-    private struct ActionItem {
+    private struct ActionItem: Sendable {
         let label: String
-        let action: () -> Void
+        let action: @MainActor @Sendable () -> Void
     }
 
     @UIBuilder var body: Void {

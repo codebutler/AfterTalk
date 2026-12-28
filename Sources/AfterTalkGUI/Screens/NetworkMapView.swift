@@ -418,15 +418,9 @@ struct NetworkMapView: Screen {
             maxY: origin.y + viewportSize.y
         )
 
-        // Compute bottom-right orientation toggle + `- | Fit | +` zoom pill and bottom-left legend chip
+        // Compute bottom-right orientation toggle + crisp pixel-icon zoom controls inside canvas
         let zoomButtons = zoomButtonRects(in: viewportRect)
         let orientButtons = orientationButtonRects(leftOf: zoomButtons)
-        let legendFabrics = snapshot.activeFabrics.isEmpty ? [NetworkMapFabric.etherTalk] : snapshot.activeFabrics
-        let legendRect = computeLegendRect(
-            fabrics: legendFabrics,
-            in: viewportRect,
-            rightLimitX: orientButtons.container.minX - 10
-        )
 
         // Precompute exact screen rects for every node card + every mini service icon inside it
         let screenNodes: [RenderedNodeInfo] = layout.nodes.map { item in
@@ -467,8 +461,6 @@ struct NetworkMapView: Screen {
                         layout: layout,
                         screenNodes: screenNodes,
                         selectedNodeID: selectedNodeID,
-                        legendFabrics: legendFabrics,
-                        legendRect: legendRect,
                         orientButtons: orientButtons,
                         zoomButtons: zoomButtons,
                         isDark: isDark,
@@ -485,7 +477,6 @@ struct NetworkMapView: Screen {
             .onMouseDown { [self] in
                 handleViewportMouseDown(
                     screenNodes: screenNodes,
-                    legendRect: legendRect,
                     orientButtons: orientButtons,
                     zoomButtons: zoomButtons
                 )
@@ -494,7 +485,6 @@ struct NetworkMapView: Screen {
                 handleViewportTap(
                     viewportRect: viewportRect,
                     screenNodes: screenNodes,
-                    legendRect: legendRect,
                     orientButtons: orientButtons,
                     zoomButtons: zoomButtons,
                     bounds: layout.bounds
@@ -504,7 +494,6 @@ struct NetworkMapView: Screen {
                 handleViewportDoubleTap(
                     viewportRect: viewportRect,
                     screenNodes: screenNodes,
-                    legendRect: legendRect,
                     orientButtons: orientButtons,
                     zoomButtons: zoomButtons,
                     bounds: layout.bounds
@@ -513,7 +502,6 @@ struct NetworkMapView: Screen {
             .onRightClick { [self] in
                 handleViewportRightClick(
                     screenNodes: screenNodes,
-                    legendRect: legendRect,
                     orientButtons: orientButtons,
                     zoomButtons: zoomButtons
                 )
@@ -718,17 +706,15 @@ struct NetworkMapView: Screen {
 
     private func zoomButtonRects(in rect: ScreenRect) -> ZoomButtonRects {
         let btnH: Float = 22
-        let minusW: Float = 24
-        let fitW: Float = 32
-        let plusW: Float = 24
-        let totalW = minusW + fitW + plusW
+        let btnW: Float = 26
+        let totalW = btnW * 3
         let x0 = (rect.maxX - 10 - totalW).rounded(.down)
         let y0 = (rect.maxY - 10 - btnH).rounded(.down)
         return ZoomButtonRects(
             container: ScreenRect(minX: x0, minY: y0, maxX: x0 + totalW, maxY: y0 + btnH),
-            zoomOut: ScreenRect(minX: x0, minY: y0, maxX: x0 + minusW, maxY: y0 + btnH),
-            fit: ScreenRect(minX: x0 + minusW, minY: y0, maxX: x0 + minusW + fitW, maxY: y0 + btnH),
-            zoomIn: ScreenRect(minX: x0 + minusW + fitW, minY: y0, maxX: x0 + totalW, maxY: y0 + btnH)
+            zoomOut: ScreenRect(minX: x0, minY: y0, maxX: x0 + btnW, maxY: y0 + btnH),
+            fit: ScreenRect(minX: x0 + btnW, minY: y0, maxX: x0 + btnW * 2, maxY: y0 + btnH),
+            zoomIn: ScreenRect(minX: x0 + btnW * 2, minY: y0, maxX: x0 + totalW, maxY: y0 + btnH)
         )
     }
 
@@ -743,29 +729,6 @@ struct NetworkMapView: Screen {
             topDown: ScreenRect(minX: x0, minY: y0, maxX: x0 + segW, maxY: y0 + btnH),
             leftToRight: ScreenRect(minX: x0 + segW, minY: y0, maxX: x0 + totalW, maxY: y0 + btnH)
         )
-    }
-
-    private func computeLegendRect(
-        fabrics: [NetworkMapFabric],
-        in rect: ScreenRect,
-        rightLimitX: Float
-    ) -> ScreenRect {
-        let font = AppFonts.geneva ?? AppFonts.charcoalSmall
-        let swatchW: Float = 13
-        let swatchGap: Float = 5
-        let itemGap: Float = 10
-        var totalW: Float = 16
-        for (i, fab) in fabrics.enumerated() {
-            let lblW = UI.calcTextSize(fab.legendLabel, font: font).x.rounded(.up)
-            totalW += swatchW + swatchGap + lblW
-            if i + 1 < fabrics.count { totalW += itemGap }
-        }
-        let maxAllowedW = max(90, rightLimitX - (rect.minX + 10))
-        let chipW = min(totalW, maxAllowedW).rounded(.up)
-        let chipH: Float = 22
-        let x0 = (rect.minX + 10).rounded(.down)
-        let y0 = (rect.maxY - 10 - chipH).rounded(.down)
-        return ScreenRect(minX: x0, minY: y0, maxX: x0 + chipW, maxY: y0 + chipH)
     }
 
     private func worldToScreen(_ pt: NetworkMapPoint, viewport: ScreenRect) -> ImVec2 {
@@ -891,15 +854,13 @@ struct NetworkMapView: Screen {
 
     private func handleViewportMouseDown(
         screenNodes: [RenderedNodeInfo],
-        legendRect: ScreenRect,
         orientButtons: OrientationButtonRects,
         zoomButtons: ZoomButtonRects
     ) {
         let mouse = UI.mousePos
         mapState.didDragBeyondThreshold = false
         if zoomButtons.container.contains(mouse)
-            || orientButtons.container.contains(mouse)
-            || legendRect.contains(mouse) {
+            || orientButtons.container.contains(mouse) {
             mapState.isDraggingPan = false
             return
         }
@@ -915,7 +876,6 @@ struct NetworkMapView: Screen {
     private func handleViewportTap(
         viewportRect: ScreenRect,
         screenNodes: [RenderedNodeInfo],
-        legendRect: ScreenRect,
         orientButtons: OrientationButtonRects,
         zoomButtons: ZoomButtonRects,
         bounds: NetworkMapRect
@@ -951,9 +911,6 @@ struct NetworkMapView: Screen {
             mapState.hasManualCamera = true
             return
         }
-        if legendRect.contains(mouse) {
-            return
-        }
         if let hit = hitTestNode(at: mouse, screenNodes: screenNodes) {
             mapState.selectedNodeID = hit.id
         } else {
@@ -964,7 +921,6 @@ struct NetworkMapView: Screen {
     private func handleViewportDoubleTap(
         viewportRect: ScreenRect,
         screenNodes: [RenderedNodeInfo],
-        legendRect: ScreenRect,
         orientButtons: OrientationButtonRects,
         zoomButtons: ZoomButtonRects,
         bounds: NetworkMapRect
@@ -972,8 +928,7 @@ struct NetworkMapView: Screen {
         let mouse = UI.mousePos
         mapState.isKeyboardFocusVisible = false
         if zoomButtons.container.contains(mouse)
-            || orientButtons.container.contains(mouse)
-            || legendRect.contains(mouse) {
+            || orientButtons.container.contains(mouse) {
             return
         }
         if let hit = hitTestNode(at: mouse, screenNodes: screenNodes) {
@@ -987,15 +942,13 @@ struct NetworkMapView: Screen {
 
     private func handleViewportRightClick(
         screenNodes: [RenderedNodeInfo],
-        legendRect: ScreenRect,
         orientButtons: OrientationButtonRects,
         zoomButtons: ZoomButtonRects
     ) {
         let mouse = UI.mousePos
         mapState.isKeyboardFocusVisible = false
         if zoomButtons.container.contains(mouse)
-            || orientButtons.container.contains(mouse)
-            || legendRect.contains(mouse) {
+            || orientButtons.container.contains(mouse) {
             return
         }
         if let hit = hitTestNode(at: mouse, screenNodes: screenNodes) {
@@ -1085,8 +1038,6 @@ struct NetworkMapView: Screen {
         layout: NetworkMapLayout,
         screenNodes: [RenderedNodeInfo],
         selectedNodeID: String?,
-        legendFabrics: [NetworkMapFabric],
-        legendRect: ScreenRect,
         orientButtons: OrientationButtonRects,
         zoomButtons: ZoomButtonRects,
         isDark: Bool,
@@ -1158,16 +1109,13 @@ struct NetworkMapView: Screen {
             )
         }
 
-        // 6. Floating bottom-left transport color legend chip (inside canvas)
-        drawLegendChip(dl: dl, fabrics: legendFabrics, rect: legendRect, isDark: isDark)
-
-        // 7. Compact Platinum orientation toggle (`Top-Down` | `Left-to-Right`) right beside `- | Fit | +`
+        // 6. Compact Platinum orientation toggle (`Top-Down` | `Left-to-Right`) beside zoom strip
         drawOrientationControls(dl: dl, buttons: orientButtons, isDark: isDark)
 
-        // 8. Floating bottom-right `- | Fit | +` zoom controls (inside canvas)
+        // 7. Crisp pixel-icon zoom controls (`Zoom Out` | `Fit to Window` | `Zoom In`) inside canvas
         drawZoomControls(dl: dl, buttons: zoomButtons, isDark: isDark)
 
-        // 9. Instant Classic Mac Platinum tooltip when hovering a mini service icon or orientation button
+        // 8. Instant Classic Mac Platinum tooltip for service icons, orientation, and zoom buttons
         drawHoverTooltipIfNeeded(
             dl: dl,
             canvasRect: rect,
@@ -1175,7 +1123,6 @@ struct NetworkMapView: Screen {
             screenNodes: screenNodes,
             orientButtons: orientButtons,
             zoomButtons: zoomButtons,
-            legendRect: legendRect,
             isDark: isDark
         )
 
@@ -1589,43 +1536,12 @@ struct NetworkMapView: Screen {
         CImGui_DrawListAddRectFilled(dl, x + 2, y + 2, x + 3, y + 3, glint)
     }
 
-    // MARK: - Floating Legend, Compact Orientation Toggle & Zoom Controls
+    // MARK: - Compact Orientation Toggle & Pixel-Icon Zoom Controls
 
-    private func drawLegendChip(
-        dl: UnsafeMutablePointer<ImDrawList>,
-        fabrics: [NetworkMapFabric],
-        rect: ScreenRect,
-        isDark: Bool
-    ) {
-        let fillCol: ImU32 = isDark ? IM_COL32(0x28, 0x2A, 0x32, 0xF0) : IM_COL32(0xEC, 0xEC, 0xEE, 0xF0)
-        let borderCol: ImU32 = isDark ? IM_COL32(0x55, 0x5A, 0x6E, 0xFF) : IM_COL32(0x77, 0x77, 0x77, 0xFF)
-        let textCol: ImU32 = isDark ? IM_COL32(0xEC, 0xEE, 0xF4, 0xFF) : IM_COL32(0x11, 0x11, 0x11, 0xFF)
-
-        CImGui_DrawListAddRectFilled(dl, rect.minX, rect.minY, rect.maxX, rect.maxY, fillCol)
-        drawBorderRect(dl: dl, rect: rect, color: borderCol)
-
-        CImGui_DrawListPushClipRect(dl, rect.minX + 3, rect.minY + 2, rect.maxX - 3, rect.maxY - 2, true)
-        let font = AppFonts.geneva ?? AppFonts.charcoalSmall
-        let fontSize: Float = 12.0
-        let midY = ((rect.minY + rect.maxY) * 0.5).rounded()
-        let textY = (rect.minY + (rect.height - fontSize) * 0.5).rounded()
-
-        var cursorX = (rect.minX + 8).rounded()
-        for fab in fabrics {
-            let col = fabricColor(fab, dark: isDark)
-            if fab.isDashed {
-                CImGui_DrawListAddRectFilled(dl, cursorX, midY - 1, cursorX + 5, midY + 1, col)
-                CImGui_DrawListAddRectFilled(dl, cursorX + 8, midY - 1, cursorX + 13, midY + 1, col)
-            } else {
-                CImGui_DrawListAddRectFilled(dl, cursorX, midY - 1, cursorX + 13, midY + 1, col)
-            }
-            cursorX += 18
-            fab.legendLabel.withCString { cstr in
-                CImGui_DrawListAddText(dl, font, fontSize, cursorX, textY, textCol, cstr)
-            }
-            cursorX += UI.calcTextSize(fab.legendLabel, font: font).x.rounded(.up) + 10
-        }
-        CImGui_DrawListPopClipRect(dl)
+    private enum ZoomIconKind {
+        case zoomOut
+        case fit
+        case zoomIn
     }
 
     private func drawOrientationControls(
@@ -1668,9 +1584,9 @@ struct NetworkMapView: Screen {
             }
             CImGui_DrawListAddLine(dl, r.maxX - 0.5, r.minY, r.maxX - 0.5, r.maxY, borderCol, 1.0)
 
-            // Crisp pixel-art mini tree icon (12x12)
+            // Crisp integer-pixel-snapped mini tree icon (12x12)
             let cx = ((r.minX + r.maxX) * 0.5).rounded()
-            let cy = ((r.minY + r.maxY) * 0.5).rounded() + (isSelected ? 0.5 : 0.0)
+            let cy = ((r.minY + r.maxY) * 0.5).rounded() + (isSelected ? 1.0 : 0.0)
             if orient == .topDown {
                 // Top node box
                 CImGui_DrawListAddRectFilled(dl, cx - 3, cy - 6, cx + 3, cy - 3, glyphCol)
@@ -1702,20 +1618,18 @@ struct NetworkMapView: Screen {
         buttons: ZoomButtonRects,
         isDark: Bool
     ) {
-        let items: [(ScreenRect, String, Bool)] = [
-            (buttons.zoomOut, "-", true),
-            (buttons.fit, "Fit", false),
-            (buttons.zoomIn, "+", false),
+        let items: [(ScreenRect, ZoomIconKind, Bool)] = [
+            (buttons.zoomOut, .zoomOut, true),
+            (buttons.fit, .fit, false),
+            (buttons.zoomIn, .zoomIn, false),
         ]
-        let font = AppFonts.geneva ?? AppFonts.charcoalSmall
-        let fontSize: Float = 12.0
         let borderCol: ImU32 = isDark ? IM_COL32(0x55, 0x5A, 0x6E, 0xFF) : IM_COL32(0x77, 0x77, 0x77, 0xFF)
-        let textCol: ImU32 = isDark ? IM_COL32(0xEC, 0xEE, 0xF4, 0xFF) : IM_COL32(0x11, 0x11, 0x11, 0xFF)
+        let glyphCol: ImU32 = isDark ? IM_COL32(0xEC, 0xEE, 0xF4, 0xFF) : IM_COL32(0x11, 0x11, 0x11, 0xFF)
         let fillCol: ImU32 = isDark ? IM_COL32(0x28, 0x2A, 0x32, 0xF0) : IM_COL32(0xEC, 0xEC, 0xEE, 0xF0)
         let hiCol: ImU32 = isDark ? IM_COL32(0x46, 0x48, 0x54, 0xFF) : IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
         let shCol: ImU32 = isDark ? IM_COL32(0x16, 0x18, 0x1E, 0xFF) : IM_COL32(0xAA, 0xAA, 0xB2, 0xFF)
 
-        for (r, label, isFirst) in items {
+        for (r, kind, isFirst) in items {
             CImGui_DrawListAddRectFilled(dl, r.minX, r.minY, r.maxX, r.maxY, fillCol)
             CImGui_DrawListAddLine(dl, r.minX + 1, r.minY + 1.5, r.maxX - 1, r.minY + 1.5, hiCol, 1.0)
             CImGui_DrawListAddLine(dl, r.minX + 1, r.maxY - 1.5, r.maxX - 1, r.maxY - 1.5, shCol, 1.0)
@@ -1726,16 +1640,47 @@ struct NetworkMapView: Screen {
             }
             CImGui_DrawListAddLine(dl, r.maxX - 0.5, r.minY, r.maxX - 0.5, r.maxY, borderCol, 1.0)
 
-            let ts = UI.calcTextSize(label, font: font)
-            let tx = (r.minX + (r.width - ts.x) * 0.5).rounded()
-            let ty = (r.minY + (r.height - ts.y) * 0.5).rounded()
-            label.withCString { cstr in
-                CImGui_DrawListAddText(dl, font, fontSize, tx, ty, textCol, cstr)
+            // Crisp 12x12 integer-pixel-snapped icon centered in the Platinum button
+            let ix = ((r.minX + r.maxX) * 0.5 - 6.0).rounded()
+            let iy = ((r.minY + r.maxY) * 0.5 - 6.0).rounded()
+
+            switch kind {
+            case .zoomOut, .zoomIn:
+                // 9x9 stepped circular lens ring (center at (4, 4), 100% crisp integer pixels)
+                CImGui_DrawListAddRectFilled(dl, ix + 2, iy + 0, ix + 7, iy + 1, glyphCol) // top
+                CImGui_DrawListAddRectFilled(dl, ix + 2, iy + 8, ix + 7, iy + 9, glyphCol) // bottom
+                CImGui_DrawListAddRectFilled(dl, ix + 0, iy + 2, ix + 1, iy + 7, glyphCol) // left
+                CImGui_DrawListAddRectFilled(dl, ix + 8, iy + 2, ix + 9, iy + 7, glyphCol) // right
+                CImGui_DrawListAddRectFilled(dl, ix + 1, iy + 1, ix + 2, iy + 2, glyphCol) // TL corner
+                CImGui_DrawListAddRectFilled(dl, ix + 7, iy + 1, ix + 8, iy + 2, glyphCol) // TR corner
+                CImGui_DrawListAddRectFilled(dl, ix + 1, iy + 7, ix + 2, iy + 8, glyphCol) // BL corner
+                CImGui_DrawListAddRectFilled(dl, ix + 7, iy + 7, ix + 8, iy + 8, glyphCol) // BR corner
+                // Crisp 45-degree stepped magnifying glass handle
+                CImGui_DrawListAddRectFilled(dl, ix + 8, iy + 8, ix + 10, iy + 10, glyphCol)
+                CImGui_DrawListAddRectFilled(dl, ix + 9, iy + 9, ix + 11, iy + 11, glyphCol)
+                CImGui_DrawListAddRectFilled(dl, ix + 10, iy + 10, ix + 12, iy + 12, glyphCol)
+                // Centered '-' bar inside lens (and vertical stem for '+')
+                CImGui_DrawListAddRectFilled(dl, ix + 2, iy + 4, ix + 7, iy + 5, glyphCol)
+                if kind == .zoomIn {
+                    CImGui_DrawListAddRectFilled(dl, ix + 4, iy + 2, ix + 5, iy + 7, glyphCol)
+                }
+
+            case .fit:
+                // 4-corner frame brackets (4px arms) + centered 2x2 focus square
+                CImGui_DrawListAddRectFilled(dl, ix + 0, iy + 0, ix + 4, iy + 1, glyphCol)  // TL horiz
+                CImGui_DrawListAddRectFilled(dl, ix + 0, iy + 0, ix + 1, iy + 4, glyphCol)  // TL vert
+                CImGui_DrawListAddRectFilled(dl, ix + 8, iy + 0, ix + 12, iy + 1, glyphCol) // TR horiz
+                CImGui_DrawListAddRectFilled(dl, ix + 11, iy + 0, ix + 12, iy + 4, glyphCol) // TR vert
+                CImGui_DrawListAddRectFilled(dl, ix + 0, iy + 11, ix + 4, iy + 12, glyphCol) // BL horiz
+                CImGui_DrawListAddRectFilled(dl, ix + 0, iy + 8, ix + 1, iy + 12, glyphCol)  // BL vert
+                CImGui_DrawListAddRectFilled(dl, ix + 8, iy + 11, ix + 12, iy + 12, glyphCol) // BR horiz
+                CImGui_DrawListAddRectFilled(dl, ix + 11, iy + 8, ix + 12, iy + 12, glyphCol) // BR vert
+                CImGui_DrawListAddRectFilled(dl, ix + 5, iy + 5, ix + 7, iy + 7, glyphCol)   // center 2x2
             }
         }
     }
 
-    // MARK: - Instant Classic Mac Platinum Tooltip (Service Icons & Orientation Toggle)
+    // MARK: - Instant Classic Mac Platinum Tooltip (Service Icons, Orientation & Zoom Controls)
 
     private func drawHoverTooltipIfNeeded(
         dl: UnsafeMutablePointer<ImDrawList>,
@@ -1744,7 +1689,6 @@ struct NetworkMapView: Screen {
         screenNodes: [RenderedNodeInfo],
         orientButtons: OrientationButtonRects,
         zoomButtons: ZoomButtonRects,
-        legendRect: ScreenRect,
         isDark: Bool
     ) {
         let mouse = UI.mousePos
@@ -1758,7 +1702,7 @@ struct NetworkMapView: Screen {
                 bounds: canvasRect,
                 icon: ImTextureID_Invalid,
                 title: "Top-Down Layout",
-                subtitle: "Hierarchical top-down 3-level tree",
+                subtitle: "Switch layout orientation (Top-Down tree)",
                 isDark: isDark
             )
             return
@@ -1770,13 +1714,47 @@ struct NetworkMapView: Screen {
                 bounds: canvasRect,
                 icon: ImTextureID_Invalid,
                 title: "Left-to-Right Layout",
-                subtitle: "Horizontal left-to-right 3-level tree",
+                subtitle: "Switch layout orientation (Left-to-Right tree)",
                 isDark: isDark
             )
             return
         }
 
-        if zoomButtons.container.contains(mouse) || legendRect.contains(mouse) {
+        // Zoom control tooltips
+        if zoomButtons.zoomOut.contains(mouse) {
+            drawPlatinumTooltip(
+                dl: dl,
+                anchor: zoomButtons.zoomOut,
+                bounds: canvasRect,
+                icon: ImTextureID_Invalid,
+                title: "Zoom Out (-)",
+                subtitle: "Zoom out on the Network Map",
+                isDark: isDark
+            )
+            return
+        }
+        if zoomButtons.fit.contains(mouse) {
+            drawPlatinumTooltip(
+                dl: dl,
+                anchor: zoomButtons.fit,
+                bounds: canvasRect,
+                icon: ImTextureID_Invalid,
+                title: "Fit to Window (0)",
+                subtitle: "Center and fit all nodes in view",
+                isDark: isDark
+            )
+            return
+        }
+        if zoomButtons.zoomIn.contains(mouse) {
+            drawPlatinumTooltip(
+                dl: dl,
+                anchor: zoomButtons.zoomIn,
+                bounds: canvasRect,
+                icon: ImTextureID_Invalid,
+                title: "Zoom In (+)",
+                subtitle: "Zoom in on the Network Map",
+                isDark: isDark
+            )
             return
         }
 
