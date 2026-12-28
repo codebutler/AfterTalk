@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "defaultAssetBaseUrl": "https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/demo/",
+  "machines": [
+    {
+      "id": "system-7.5.5",
+      "name": "System 7.5.5",
+      "subtitle": "Macintosh Quadra 650 (68040)",
+      "emulator": "basiliskii",
+      "icon": "./assets/Icons/finder_32.png",
+      "pixelatedIcon": true,
+      "autoStart": true,
+      "etherSeed": 19660875,
+      "screenWidth": 640,
+      "screenHeight": 480,
+      "ramBytes": 16777216,
+      "appletalk": true,
+      "assets": {
+        "engineJs": "basiliskii/BasiliskII.mjs",
+        "engineWasm": "basiliskii/BasiliskII.wasm",
+        "rom": "basiliskii/Quadra-650.rom",
+        "disk": "basiliskii/System-7.5-v2.HD.dsk",
+        "extraDisks": []
+      }
+    },
+    {
+      "id": "mac-os-8.1",
+      "name": "Mac OS 8.1",
+      "subtitle": "Macintosh Quadra 650 (68040 · ANA)",
+      "emulator": "basiliskii",
+      "icon": "./assets/Icons/monitor_32.png",
+      "pixelatedIcon": true,
+      "autoStart": false,
+      "etherSeed": 19660881,
+      "modelid": 14,
+      "cpu": 4,
+      "screenWidth": 640,
+      "screenHeight": 480,
+      "ramBytes": 33554432,
+      "appletalk": true,
+      "assets": {
+        "engineJs": "basiliskii/BasiliskII.mjs",
+        "engineWasm": "basiliskii/BasiliskII.wasm",
+        "rom": "basiliskii/Quadra-650.rom",
+        "disk": "basiliskii/MacOS-8.1-v1.HD.dsk",
+        "extraDisks": []
+      }
+    }
+  ]
+}
