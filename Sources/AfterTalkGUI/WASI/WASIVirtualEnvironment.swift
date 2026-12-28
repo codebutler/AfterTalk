@@ -819,6 +819,8 @@ final class WASIVirtualEnvironment {
     private var dsiTCPServer: WASIVNetDSIServer?
     private var slpResponder: WASISLPResponder?
     private var serverTasks: [Task<Void, Never>] = []
+    private(set) weak var boundAppState: AppState?
+    private var pendingMountedVolumeOpens: Set<String> = []
     private(set) var primaryVolume: InMemoryAFPVolume?
     private var booted = false
     private(set) var serverRunning = false
@@ -912,6 +914,7 @@ final class WASIVirtualEnvironment {
     /// live writable `AFPServerCore` (`Macintosh HD`) on DDP socket 250, registers its NBP name,
     /// and starts live `NBPBrowseService` discovery across the browser virtual LAN.
     func boot(appState: AppState) {
+        boundAppState = appState
         guard !booted else { return }
         booted = true
 
@@ -1282,6 +1285,18 @@ final class WASIVirtualEnvironment {
         let printers = appState?.discoveredPrinters ?? []
         let allEntries = appState?.nbpBrowser.allEntries ?? []
         let sessions = (appState?.browserSessions.filter(\.isOpen) ?? []).map { escape($0.volumeName) }
+        let sessionDetails = (appState?.browserSessions.filter(\.isOpen) ?? []).map { s in
+            let itemNames = s.items.map { escape($0.name) }.joined(separator: ",")
+            let isFocused = (appState?._focusedSession === s)
+            return "{"
+                + "\"volumeName\":\(escape(s.volumeName)),"
+                + "\"serverName\":\(escape(s.serverName)),"
+                + "\"currentPath\":\(escape(s.currentPath)),"
+                + "\"itemCount\":\(s.items.count),"
+                + "\"items\":[\(itemNames)],"
+                + "\"isFocused\":\(isFocused ? "true" : "false")"
+                + "}"
+        }
         let anaMachines = (appState?.anaService.machines ?? []).map { m in
             "{\"name\":\(escape(m.endpoint.name)),\"zone\":\(escape(m.endpoint.zone)),\"address\":\(escape(m.endpoint.addressString)),\"statusText\":\(escape(m.statusText)),\"isScreenLocked\":\(m.isScreenLocked ? "true" : "false")}"
         }
@@ -1469,6 +1484,7 @@ final class WASIVirtualEnvironment {
             + "\"timbuktu\":\(timbuktuJSON),"
             + "\"printServer\":\(printServerJSON),"
             + "\"browserSessions\":[\(sessions.joined(separator: ","))],"
+            + "\"browserSessionDetails\":[\(sessionDetails.joined(separator: ","))],"
             + "\"showServerAddressModal\":\((appState?.showServerAddressModal ?? false) ? "true" : "false"),"
             + "\"addressDraftHost\":\(escape(appState?.addressDraftHost ?? "")),"
             + "\"addressDraftError\":\(escape(appState?.addressDraftError ?? "")),"
@@ -1564,6 +1580,322 @@ final class WASIVirtualEnvironment {
                 session.onError?("Download failed: \(error.localizedDescription)")
             }
         }
+    }
+
+    // MARK: - Open / Focus Mounted AFP Volume in Platinum Finder
+
+    /// Returns an already-open `BrowserSession` matching `(host, volume)` (preferring a window
+    /// currently positioned at the volume root `directoryID == 2`), or `nil` if none is open.
+    func findOpenBrowserSession(
+        host: String,
+        volume: String,
+        appState: AppState
+    ) -> BrowserSession? {
+        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedVol = volume.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let matches = appState.browserSessions.filter { session in
+            guard session.isOpen else { return false }
+            if !trimmedVol.isEmpty && !AppleTalkNameCodec.equalsCaseInsensitive(session.volumeName, trimmedVol) {
+                return false
+            }
+            return sessionMatchesHost(session, host: trimmedHost, appState: appState)
+        }
+        return matches.first(where: { $0.currentDirectoryID == 2 }) ?? matches.first
+    }
+
+    /// Brings an existing `BrowserSession` window to the front inside AfterTalk's Platinum desktop.
+    func focusBrowserSession(_ session: BrowserSession, appState: AppState) {
+        session.isOpen = true
+        appState._focusedSession = session
+        appState._focusedWindow = .browser(session)
+        SetWindowFocus.now("###browser_\(session.id)")
+    }
+
+    /// Opens (or focuses if already open) AfterTalk's Classic Mac OS 9 Platinum Finder / File Browser
+    /// window for a mounted AFP share over the live EtherTalk Phase 2 or virtual TCP/IP DSI transport.
+    func openMountedVolume(
+        host: String,
+        volume: String,
+        username: String = "",
+        password: String = "",
+        isReadOnly: Bool? = nil,
+        appState: AppState
+    ) {
+        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedVolume = volume.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // 1. Focus an already-open Finder window for this (server, volume) if one exists.
+        if let existing = findOpenBrowserSession(host: trimmedHost, volume: trimmedVolume, appState: appState) {
+            focusBrowserSession(existing, appState: appState)
+            return
+        }
+
+        // 2. Deduplicate rapid repeated double-clicks while the async AFP open is in flight.
+        let dedupKey = "\(trimmedHost.lowercased())|\(trimmedVolume.lowercased())"
+        guard !pendingMountedVolumeOpens.contains(dedupKey) else { return }
+        pendingMountedVolumeOpens.insert(dedupKey)
+
+        // Inherit read-only state from the synced YoreFS mount entry if not explicitly specified.
+        let matchedMount = appState.fskitService.mountedVolumes.first { entry in
+            AppleTalkNameCodec.equalsCaseInsensitive(entry.name, trimmedVolume)
+                && (trimmedHost.isEmpty || AppleTalkNameCodec.equalsCaseInsensitive(entry.serverHost, trimmedHost))
+        }
+        let effectiveReadOnly = isReadOnly ?? matchedMount?.isReadOnly ?? false
+
+        Task { @MainActor [weak self, weak appState] in
+            guard let self, let appState else { return }
+            defer { self.pendingMountedVolumeOpens.remove(dedupKey) }
+
+            do {
+                let resolved = try await self.resolveMountedAFPTarget(host: trimmedHost, appState: appState)
+
+                // Re-check against the resolved friendly server name in case it was already open
+                // under its NBP name while `host` was an AppleTalk address or IP.
+                if let existing = self.findOpenBrowserSession(
+                    host: resolved.serverName,
+                    volume: trimmedVolume,
+                    appState: appState
+                ) {
+                    self.focusBrowserSession(existing, appState: appState)
+                    return
+                }
+
+                let client = AFPClient(transport: resolved.transport)
+                await client.setReadOnly(effectiveReadOnly)
+                do {
+                    try await client.connect()
+                    if !trimmedUser.isEmpty {
+                        try await client.login(username: trimmedUser, password: password)
+                    } else {
+                        try await client.loginGuest()
+                    }
+
+                    let finalVolumeName: String
+                    if !trimmedVolume.isEmpty {
+                        finalVolumeName = trimmedVolume
+                    } else {
+                        let vols = try await client.getVolumes()
+                        guard let first = vols.first else {
+                            throw NSError(
+                                domain: "AfterTalk.WASIMount",
+                                code: -1,
+                                userInfo: [
+                                    NSLocalizedDescriptionKey: "No AFP volumes are available on '\(resolved.serverName)'.",
+                                ]
+                            )
+                        }
+                        finalVolumeName = first.name
+                    }
+
+                    let openedVolID = try await client.openVolume(name: finalVolumeName)
+                    let session = BrowserSession(
+                        client: client,
+                        volumeID: openedVolID,
+                        volumeName: finalVolumeName,
+                        serverName: resolved.serverName,
+                        ownsVolume: true,
+                        isReadOnly: effectiveReadOnly
+                    )
+                    session.onError = { [weak appState] msg in
+                        appState?.showError(title: "The operation could not be completed.", message: msg)
+                    }
+                    try await session.loadDirectory()
+
+                    // Final duplicate guard before appending in case another flow opened the same share.
+                    if let existing = self.findOpenBrowserSession(
+                        host: resolved.serverName,
+                        volume: finalVolumeName,
+                        appState: appState
+                    ) {
+                        await session.close(closeVolume: true)
+                        await client.disconnect()
+                        self.focusBrowserSession(existing, appState: appState)
+                        return
+                    }
+
+                    appState.browserSessions.append(session)
+                    self.focusBrowserSession(session, appState: appState)
+                } catch {
+                    await client.disconnect()
+                    throw error
+                }
+            } catch {
+                let displayVol = trimmedVolume.isEmpty ? (trimmedHost.isEmpty ? self.hostedServerName : trimmedHost) : trimmedVolume
+                WASIAssetRegistry.log(3, "Failed to open mounted volume '\(displayVol)': \(error)")
+                appState.showError(
+                    title: "The volume \"\(displayVol)\" could not be opened.",
+                    message: error.localizedDescription
+                )
+            }
+        }
+    }
+
+    private func sessionMatchesHost(_ session: BrowserSession, host: String, appState: AppState) -> Bool {
+        if host.isEmpty { return true }
+        if AppleTalkNameCodec.equalsCaseInsensitive(session.serverName, host) {
+            return true
+        }
+        // Strip optional `:type@zone` suffix if caller passed a full NBP entity string.
+        let nbpObject: String = {
+            var base = host
+            if let atIdx = base.firstIndex(of: "@") { base = String(base[..<atIdx]) }
+            if let colonIdx = base.firstIndex(of: ":") { base = String(base[..<colonIdx]) }
+            return base
+        }()
+        if !nbpObject.isEmpty && AppleTalkNameCodec.equalsCaseInsensitive(session.serverName, nbpObject) {
+            return true
+        }
+        // Treat localhost / 10.0.2.1 / local AppleTalk address as matching our hosted server name.
+        if AppleTalkNameCodec.equalsCaseInsensitive(session.serverName, hostedServerName) {
+            let lower = host.lowercased()
+            if lower == "localhost" || lower == "10.0.2.1" || lower == "10.0.2.1:548" || lower == "aftertalk.internal" {
+                return true
+            }
+            if let localAddr = Self.node.address {
+                let netNode = "\(localAddr.network).\(localAddr.node)"
+                if lower == netNode || lower == "\(netNode).\(activeServerSocketNumber)" {
+                    return true
+                }
+            }
+        }
+        // Match numeric AppleTalk `net.node` or `net.node.sock` against cached NBP entries.
+        let parts = host.split(separator: ".")
+        if (parts.count == 2 || parts.count == 3),
+           let net = UInt16(parts[0]),
+           let nodeNum = UInt8(parts[1]) {
+            let sockOpt = parts.count == 3 ? UInt8(parts[2]) : nil
+            if let hit = appState.nbpBrowser.allEntries.first(where: {
+                $0.network == net && $0.node == nodeNum && (sockOpt == nil || $0.socket == sockOpt)
+            }) {
+                if AppleTalkNameCodec.equalsCaseInsensitive(session.serverName, hit.object) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /// Resolves a mounted share's `host` specification (NBP name, `object:type@zone`, numeric
+    /// AppleTalk `net.node[.sock]`, or virtual TCP/IP `host[:port]`) into a display server name
+    /// and live `AFPTransport`, reusing the exact same transport factory as Chooser / `WASIMCPBridge`.
+    private func resolveMountedAFPTarget(
+        host: String,
+        appState: AppState
+    ) async throws -> (serverName: String, transport: any AFPTransport) {
+        var spec = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        if spec.lowercased().hasPrefix("afp://") {
+            spec = String(spec.dropFirst(6))
+            if let slashIdx = spec.firstIndex(of: "/") {
+                spec = String(spec[..<slashIdx])
+            }
+        }
+
+        // 1. Empty host or explicit self-host -> connect directly to our hosted AFPServerCore over EtherTalk.
+        if spec.isEmpty
+            || AppleTalkNameCodec.equalsCaseInsensitive(spec, hostedServerName)
+            || spec.caseInsensitiveCompare("localhost") == .orderedSame {
+            let localAddr = try await Self.node.start()
+            let sls = AppleTalkAddress(network: localAddr.network, node: localAddr.node, socket: activeServerSocketNumber)
+            return (hostedServerName, makeAFPTransport(to: sls))
+        }
+
+        // 2. Numeric AppleTalk address (`net.node` or `net.node.socket`).
+        let dotParts = spec.split(separator: ".")
+        if (dotParts.count == 2 || dotParts.count == 3),
+           let net = UInt16(dotParts[0]),
+           let nodeNum = UInt8(dotParts[1]) {
+            let sock = dotParts.count == 3 ? (UInt8(dotParts[2]) ?? 250) : 250
+            let addr = AppleTalkAddress(network: net, node: nodeNum, socket: sock)
+            let friendlyName: String = {
+                if let localAddr = Self.node.address,
+                   localAddr.network == net && localAddr.node == nodeNum {
+                    return hostedServerName
+                }
+                if let hit = appState.nbpBrowser.allEntries.first(where: {
+                    $0.network == net && $0.node == nodeNum && $0.type.caseInsensitiveCompare("AFPServer") == .orderedSame
+                }) ?? appState.nbpBrowser.allEntries.first(where: {
+                    $0.network == net && $0.node == nodeNum
+                }) {
+                    return hit.object
+                }
+                return spec
+            }()
+            return (friendlyName, makeAFPTransport(to: addr))
+        }
+
+        // 3. IPv4 address (`a.b.c.d` or `a.b.c.d:port`) or `aftertalk.internal` -> virtual TCP/IP DSI.
+        let (tcpHost, tcpPort): (String, UInt16) = {
+            if let colonIdx = spec.lastIndex(of: ":"),
+               !spec.contains("@"),
+               let parsedPort = UInt16(spec[spec.index(after: colonIdx)...]) {
+                return (String(spec[..<colonIdx]), parsedPort)
+            }
+            return (spec, 548)
+        }()
+        let ipv4Parts = tcpHost.split(separator: ".")
+        let isIPv4 = ipv4Parts.count == 4 && ipv4Parts.allSatisfy { UInt8($0) != nil }
+        if isIPv4 || tcpHost.caseInsensitiveCompare("aftertalk.internal") == .orderedSame {
+            let displayName = (tcpHost == "10.0.2.1" || tcpHost.caseInsensitiveCompare("aftertalk.internal") == .orderedSame)
+                ? hostedServerName
+                : tcpHost
+            let selection = ServerSelection(name: displayName, transport: .tcp(host: tcpHost, port: tcpPort))
+            if let transport = makeTransport(for: selection) {
+                return (displayName, transport)
+            }
+        }
+
+        // 4. Parse optional `object:type@zone` NBP syntax.
+        var objQuery = spec
+        var typeQuery = "AFPServer"
+        var zoneQuery = "*"
+        if let atIdx = objQuery.firstIndex(of: "@") {
+            zoneQuery = String(objQuery[objQuery.index(after: atIdx)...])
+            objQuery = String(objQuery[..<atIdx])
+        }
+        if let colonIdx = objQuery.firstIndex(of: ":") {
+            typeQuery = String(objQuery[objQuery.index(after: colonIdx)...])
+            objQuery = String(objQuery[..<colonIdx])
+        }
+
+        if AppleTalkNameCodec.equalsCaseInsensitive(objQuery, hostedServerName) {
+            let localAddr = try await Self.node.start()
+            let sls = AppleTalkAddress(network: localAddr.network, node: localAddr.node, socket: activeServerSocketNumber)
+            return (hostedServerName, makeAFPTransport(to: sls))
+        }
+
+        // 5. Cached NBP entries (instant for already-discovered Classic Macs on the L2 switch).
+        if let hit = appState.nbpBrowser.allEntries.first(where: {
+            AppleTalkNameCodec.equalsCaseInsensitive($0.object, objQuery)
+                && (typeQuery == "=" || AppleTalkNameCodec.equalsCaseInsensitive($0.type, typeQuery))
+        }) {
+            let addr = AppleTalkAddress(network: hit.network, node: hit.node, socket: hit.socket)
+            return (hit.object, makeAFPTransport(to: addr))
+        }
+
+        // 6. Live EtherTalk Phase 2 NBP lookup across the browser L2 switch.
+        _ = try await Self.node.start()
+        let tuples = try await Self.node.lookup(
+            object: objQuery,
+            type: typeQuery,
+            zone: zoneQuery,
+            timeout: .milliseconds(1800),
+            interval: .milliseconds(400),
+            limit: 16
+        )
+        if let first = tuples.first {
+            let addr = AppleTalkAddress(network: first.network, node: first.node, socket: first.socket)
+            return (first.object, makeAFPTransport(to: addr))
+        }
+
+        throw NSError(
+            domain: "AfterTalk.WASIMount",
+            code: -1,
+            userInfo: [
+                NSLocalizedDescriptionKey: "Could not resolve AFP server '\(spec)' on the virtual AppleTalk LAN.",
+            ]
+        )
     }
 
     // MARK: - Initial Session & Sample Classic Mac Content

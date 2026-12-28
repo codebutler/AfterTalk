@@ -442,12 +442,30 @@ async function boot() {
     aftertalk_vnet_macip_tx() { return -1; },
     aftertalk_vnet_http_fetch() { return -1; },
     aftertalk_p2p_start() {},
+    aftertalk_p2p_update_config() {},
     aftertalk_p2p_stop() {},
+    aftertalk_p2p_action() {},
     aftertalk_p2p_accept_signal() {},
     aftertalk_print_job_received(_metaPtr, _metaLen, _dataPtr, _dataLen) {
       // Standalone GUI mode does not host the virtual LAN print PDF worker.
     },
     aftertalk_print_job_open(_jobIDPtr, _jobIDLen, _download) {
+      // Standalone GUI mode no-op.
+    },
+    aftertalk_yorefs_mount(reqId, _jsonPtr, _jsonLen) {
+      const id = reqId >>> 0;
+      queueMicrotask(() => {
+        if (typeof exports?.aftertalk_yorefs_mount_complete !== 'function') return;
+        const msg = encoder.encode('YoreFS volume mounting is available in the virtual LAN demo.');
+        withWasmBytes(msg, (mPtr, mLen) => {
+          exports.aftertalk_yorefs_mount_complete(id, 0, mPtr, mLen);
+        });
+      });
+    },
+    aftertalk_yorefs_unmount(_pathPtr, _pathLen) {
+      // Standalone GUI mode no-op.
+    },
+    aftertalk_yorefs_reveal(_pathPtr, _pathLen) {
       // Standalone GUI mode no-op.
     },
     aftertalk_serial_is_supported() {
@@ -696,6 +714,34 @@ async function boot() {
     },
     dropFile(name, bytes) {
       deliverDroppedFile(name, bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+    },
+    openMountedVolume({ host = '', volume = '', user = '', password = '', mountPoint = '' } = {}) {
+      if (typeof exports?.wasi_gui_open_mounted_volume !== 'function') return false;
+      const effectiveVolume = String(
+        volume || (mountPoint ? String(mountPoint).split('/').filter(Boolean).pop() : '') || '',
+      );
+      const hostBytes = encoder.encode(String(host || ''));
+      const volBytes = encoder.encode(effectiveVolume);
+      const userBytes = encoder.encode(String(user || ''));
+      const passBytes = encoder.encode(String(password || ''));
+      return withWasmBytes(hostBytes, (hPtr, hLen) =>
+        withWasmBytes(volBytes, (vPtr, vLen) =>
+          withWasmBytes(userBytes, (uPtr, uLen) =>
+            withWasmBytes(passBytes, (pPtr, pLen) =>
+              exports.wasi_gui_open_mounted_volume(
+                hPtr,
+                hLen,
+                vPtr,
+                vLen,
+                uPtr,
+                uLen,
+                pPtr,
+                pLen,
+              ) !== 0,
+            ),
+          ),
+        ),
+      );
     },
     getStats() {
       return {

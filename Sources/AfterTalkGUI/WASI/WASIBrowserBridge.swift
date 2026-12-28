@@ -142,8 +142,8 @@ func aftertalk_yorefs_unmount(
     _ pathLen: Int32
 )
 
-/// Requests that the browser host reveal a mounted YoreFS volume by opening/focusing the
-/// Ghostty Terminal window at `path`.
+/// Requests that the browser host reveal a mounted YoreFS volume by focusing AfterTalk
+/// and opening/focusing its Platinum Finder window for the volume at `path`.
 @_extern(wasm, module: "aftertalk_gui", name: "aftertalk_yorefs_reveal")
 func aftertalk_yorefs_reveal(
     _ pathPtr: UnsafeRawPointer?,
@@ -1691,5 +1691,47 @@ func aftertalk_yorefs_mount_complete(
         )
     }
     _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+}
+/// Opens or focuses AfterTalk's Classic Mac OS 9 Platinum Finder / File Browser window
+/// for a mounted AFP share (invoked when double-clicking a mounted volume desktop icon
+/// on `/demo/` or choosing Open from its Platinum context menu).
+///
+/// If an open `BrowserSession` already matches `(host, volume)`, it is immediately brought
+/// to the front; otherwise an asynchronous AFP session is established over the live virtual
+/// EtherTalk Phase 2 or TCP/IP DSI transport and opened directly at the volume's root.
+///
+/// Returns `1` if the request was dispatched, or `0` if the runtime is uninitialized or both
+/// `host` and `volume` are empty.
+@_expose(wasm, "wasi_gui_open_mounted_volume")
+@_cdecl("wasi_gui_open_mounted_volume")
+func wasi_gui_open_mounted_volume(
+    _ hostPtr: UnsafeRawPointer?,
+    _ hostLen: Int32,
+    _ volumePtr: UnsafeRawPointer?,
+    _ volumeLen: Int32,
+    _ userPtr: UnsafeRawPointer?,
+    _ userLen: Int32,
+    _ passPtr: UnsafeRawPointer?,
+    _ passLen: Int32
+) -> Int32 {
+    guard g_runtimeReady else { return 0 }
+    let host = utf8String(hostPtr, hostLen)
+    let volume = utf8String(volumePtr, volumeLen)
+    let user = utf8String(userPtr, userLen)
+    let pass = utf8String(passPtr, passLen)
+    guard !host.isEmpty || !volume.isEmpty else { return 0 }
+    let dispatched: Bool = MainActor.assumeIsolated {
+        guard let appState = g_appState else { return false }
+        WASIVirtualEnvironment.shared.openMountedVolume(
+            host: host,
+            volume: volume,
+            username: user,
+            password: pass,
+            appState: appState
+        )
+        return true
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    return dispatched ? 1 : 0
 }
 #endif
