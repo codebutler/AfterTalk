@@ -176,3 +176,104 @@ test('delivered frames are isolated copies and protocol classification identifie
   assert.equal(nbpInfo.ddpType, 2);
   assert.equal(nbpInfo.nbpFunc, 3);
 });
+
+function makeEtherTalkATP(dst, src, {
+  dstSocket = 128,
+  srcSocket = 129,
+  ctrl = 0x60, // TReq+XO
+  bitmapOrSeq = 0x01,
+  tid = 1,
+  userBytes = [0, 0, 0, 0],
+  body = [],
+} = {}) {
+  const ddpLen = 13 + 8 + body.length;
+  const llcLen = 8 + ddpLen;
+  const f = new Uint8Array(Math.max(60, 14 + llcLen));
+  f.set(dst, 0);
+  f.set(src, 6);
+  f[12] = (llcLen >> 8) & 0xff;
+  f[13] = llcLen & 0xff;
+  // LLC/SNAP: AA AA 03 08 00 07 80 9B
+  f.set([0xaa, 0xaa, 0x03, 0x08, 0x00, 0x07, 0x80, 0x9b], 14);
+  // Long DDP header (13 bytes at offset 22..34)
+  f[22] = (ddpLen >> 8) & 0x03;
+  f[23] = ddpLen & 0xff;
+  f[32] = dstSocket;
+  f[33] = srcSocket;
+  f[34] = 3; // ATP
+  // ATP header (8 bytes at offset 35..42)
+  f[35] = ctrl;
+  f[36] = bitmapOrSeq;
+  f[37] = (tid >> 8) & 0xff;
+  f[38] = tid & 0xff;
+  f.set(userBytes, 39);
+  if (body.length > 0) f.set(body, 43);
+  return f;
+}
+
+test('classifies ASP/AFP and PAP over ATP frames and tracks aspAfpFrames / papFrames counters', () => {
+  const sw = new L2EthernetSwitch();
+  sw.attach('aftertalk', () => {});
+  sw.attach('sys75', () => {});
+
+  // ASP GetStatus (TReq, u0=3, u1..u3=0, empty body)
+  const aspGetStatus = makeEtherTalkATP(MAC_SYS75, MAC_AFTERTALK, {
+    ctrl: 0x40, bitmapOrSeq: 0xff, userBytes: [3, 0, 0, 0],
+  });
+  assert.equal(classifyFrame(aspGetStatus).atpSubProto, 'asp');
+  sw.send('aftertalk', aspGetStatus);
+
+  // ASP OpenSess (TReq+XO, u0=4, u1=WSS, u2..u3=0x0100, empty body)
+  const aspOpenSess = makeEtherTalkATP(MAC_SYS75, MAC_AFTERTALK, {
+    ctrl: 0x60, bitmapOrSeq: 0x01, userBytes: [4, 130, 0x01, 0x00],
+  });
+  assert.equal(classifyFrame(aspOpenSess).atpSubProto, 'asp');
+  sw.send('aftertalk', aspOpenSess);
+
+  // ASP Command carrying AFP FPLogin (TReq+XO, u0=2, body non-empty)
+  const aspCmd = makeEtherTalkATP(MAC_SYS75, MAC_AFTERTALK, {
+    ctrl: 0x60, bitmapOrSeq: 0xff, userBytes: [2, 1, 0, 1], body: [18, 0, 0, 0],
+  });
+  assert.equal(classifyFrame(aspCmd).atpSubProto, 'asp');
+  sw.send('aftertalk', aspCmd);
+
+  // ASP Command OK reply (TResp+EOM, CmdResult=0, non-empty body)
+  const aspReply = makeEtherTalkATP(MAC_AFTERTALK, MAC_SYS75, {
+    ctrl: 0x90, bitmapOrSeq: 0, userBytes: [0, 0, 0, 0], body: [0x01, 0x02, 0x03],
+  });
+  assert.equal(classifyFrame(aspReply).atpSubProto, 'asp');
+  sw.send('sys75', aspReply);
+
+  // PAP SendStatus (TReq, u0=0, u1=8, u2..u3=0, empty body)
+  const papSendStatus = makeEtherTalkATP(MAC_AFTERTALK, MAC_SYS75, {
+    ctrl: 0x40, bitmapOrSeq: 0x01, userBytes: [0, 8, 0, 0],
+  });
+  assert.equal(classifyFrame(papSendStatus).atpSubProto, 'pap');
+  sw.send('sys75', papSendStatus);
+
+  // PAP OpenConn (TReq+XO, u0=ConnID, u1=1, u2..u3=0, body=[Rw, Quantum=4, Wait=0])
+  const papOpenConn = makeEtherTalkATP(MAC_AFTERTALK, MAC_SYS75, {
+    ctrl: 0x60, bitmapOrSeq: 0x01, userBytes: [42, 1, 0, 0], body: [131, 4, 0, 0],
+  });
+  assert.equal(classifyFrame(papOpenConn).atpSubProto, 'pap');
+  sw.send('sys75', papOpenConn);
+
+  // PAP Data (TResp+EOM, u0=ConnID, u1=4, u2=1 EOF, u3=0, payload)
+  const papData = makeEtherTalkATP(MAC_AFTERTALK, MAC_SYS75, {
+    ctrl: 0x90, bitmapOrSeq: 0, userBytes: [42, 4, 1, 0], body: [0x25, 0x21, 0x50, 0x53],
+  });
+  assert.equal(classifyFrame(papData).atpSubProto, 'pap');
+  sw.send('sys75', papData);
+
+  // ZIP-over-ATP on socket 6 must NOT be misclassified as ASP or PAP
+  const zipAtp = makeEtherTalkATP(MAC_SYS75, MAC_AFTERTALK, {
+    dstSocket: 6, srcSocket: 132, ctrl: 0x40, bitmapOrSeq: 0x01, userBytes: [8, 0, 0, 1],
+  });
+  assert.equal(classifyFrame(zipAtp).atpSubProto, null);
+  sw.send('aftertalk', zipAtp);
+
+  const snap = sw.snapshot();
+  assert.equal(snap.stats.atpFrames, 8);
+  assert.equal(snap.stats.aspAfpFrames, 4);
+  assert.equal(snap.stats.papFrames, 3);
+});
