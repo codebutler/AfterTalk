@@ -916,26 +916,58 @@
       gap: 5px;
       font-size: 11px;
     }
+    .plat-select-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+    }
     .plat-select {
+      appearance: none;
+      -webkit-appearance: none;
       height: 22px;
-      padding: 0 5px;
+      padding: 0 24px 0 8px;
       font: inherit;
       font-size: 11px;
+      font-weight: 600;
       color: var(--win-text);
-      background: var(--field-bg);
+      background: var(--win-bg);
       border: 1px solid var(--win-border);
-      box-shadow: inset 1px 1px 0 var(--win-lo), 1px 1px 0 var(--win-hi);
+      box-shadow: inset 1px 1px 0 var(--win-hi), inset -1px -1px 0 var(--win-lo);
+      border-radius: 0;
       outline: none;
       cursor: pointer;
     }
-    .plat-select:focus {
+    .plat-select:active:not(:disabled) {
+      background: var(--taskbar-active-bg);
+      box-shadow: inset 1px 1px 0 var(--win-lo), inset -1px -1px 0 var(--win-hi);
+    }
+    .plat-select:focus-visible {
       outline: 2px solid var(--accent-bg);
       outline-offset: 0;
     }
     .plat-select:disabled {
       color: var(--win-muted);
-      background: var(--well-bg);
+      background: var(--win-bg);
+      opacity: 0.65;
       cursor: default;
+    }
+    .plat-select-arrows {
+      position: absolute;
+      right: 1px;
+      top: 2px;
+      bottom: 2px;
+      width: 17px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-left: 1px solid var(--win-lo);
+      box-shadow: inset 1px 0 0 var(--win-hi);
+      color: var(--win-text);
+      pointer-events: none;
+    }
+    .plat-select:disabled + .plat-select-arrows {
+      color: var(--win-muted);
+      opacity: 0.65;
     }
     .serial-note {
       font-size: 11px;
@@ -1418,12 +1450,26 @@
         <div class="serial-controls-row">
           <label class="serial-baud-group" for="serial-arap-baud">
             <span class="net-kv-label">Baud:</span>
-            <select id="serial-arap-baud" class="plat-select" aria-label="ARAP Baud Rate">
-              <option value="57600" selected>57600</option>
-              <option value="115200">115200</option>
-              <option value="38400">38400</option>
-              <option value="19200">19200</option>
-            </select>
+            <span class="plat-select-wrap">
+              <select id="serial-arap-baud" class="plat-select" aria-label="ARAP Baud Rate">
+                <option value="57600" selected>57600</option>
+                <option value="115200">115200</option>
+                <option value="38400">38400</option>
+                <option value="19200">19200</option>
+              </select>
+              <span class="plat-select-arrows" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="7" height="10" viewBox="0 0 7 10">
+                  <g fill="currentColor" shape-rendering="crispEdges">
+                    <rect x="3" y="1" width="1" height="1"/>
+                    <rect x="2" y="2" width="3" height="1"/>
+                    <rect x="1" y="3" width="5" height="1"/>
+                    <rect x="1" y="6" width="5" height="1"/>
+                    <rect x="2" y="7" width="3" height="1"/>
+                    <rect x="3" y="8" width="1" height="1"/>
+                  </g>
+                </svg>
+              </span>
+            </span>
           </label>
           <button id="serial-arap-btn" type="button" class="plat-btn">Connect Serial Port…</button>
         </div>
