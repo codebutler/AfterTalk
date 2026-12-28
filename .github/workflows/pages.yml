@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, closed]
     paths:
       - 'website/**'
       - 'docs/screenshots/**'
@@ -18,9 +19,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-wasm-demo:
     name: Build browser demo (WASI)
+    if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     container: swift:6.4.4-noble
     timeout-minutes: 25
