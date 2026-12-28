@@ -333,7 +333,7 @@ jobs:
       - name: Check Swift and glibc versions
         run: |
           swift --version
-          ldd --version | head -n 1
+          ldd --version | sed -n '1p'
       - name: Install Linux GUI, FUSE3 & packaging dependencies
         run: |
           apt-get update -qq
@@ -446,7 +446,7 @@ jobs:
           for deb in dist/linux/*.deb; do
             echo "=== ${deb} ==="
             dpkg-deb --info "$deb"
-            dpkg-deb --contents "$deb" | head -n 40
+            dpkg-deb --contents "$deb" | sed -n '1,40p'
           done
 
       - name: Upload Linux release artifacts (${{ matrix.arch }})
