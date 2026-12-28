@@ -93,9 +93,7 @@ extension AppState {
     func closeCurrentWindow() {
         switch _focusedWindow {
         case .mainWindow:
-            stopDiscovery()
-            showMainWindow = false
-            _focusedWindow = nil
+            hideMainWindow()
         case .customizeToolbar:
             showCustomizeToolbar = false
             _focusedWindow = nil
@@ -221,8 +219,7 @@ extension AppState {
             } else if loginServer != nil {
                 cancelLogin()
             } else if showMainWindow {
-                stopDiscovery()
-                showMainWindow = false
+                hideMainWindow()
             }
         }
     }
@@ -269,6 +266,15 @@ extension AppState {
             && !anaService.isDemoMode
             && !ppcService.isDemoMode {
             refreshRemoteControlHosts()
+        }
+    }
+
+    /// Hide/close the main AfterTalk window and stop active Chooser discovery.
+    func hideMainWindow() {
+        stopDiscovery()
+        showMainWindow = false
+        if case .mainWindow = _focusedWindow {
+            _focusedWindow = nil
         }
     }
 

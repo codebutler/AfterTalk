@@ -739,7 +739,11 @@ async function bootDesktop() {
       const row = document.createElement('button');
       row.type = 'button';
       row.className = 'tray-menu-item';
-      row.setAttribute('role', 'menuitem');
+      row.setAttribute('role', typeof item.isChecked === 'boolean' ? 'menuitemcheckbox' : 'menuitem');
+      if (typeof item.isChecked === 'boolean') {
+        row.setAttribute('aria-checked', item.isChecked ? 'true' : 'false');
+        row.dataset.trayChecked = item.isChecked ? 'true' : 'false';
+      }
       if (item.id) row.dataset.trayItemId = String(item.id);
       if (item.title) row.dataset.trayTitle = item.title;
       if (!item.isEnabled) {
@@ -762,7 +766,8 @@ async function bootDesktop() {
           e.stopPropagation();
           closeTrayMenu();
           aftertalkHost?.invokeTrayItem(item.id);
-          if (item.title !== 'Quit AfterTalk') {
+          const isHidingAfterTalk = item.title === 'Show AfterTalk' && item.isChecked === true;
+          if (item.title !== 'Quit AfterTalk' && !isHidingAfterTalk) {
             wm.focus('aftertalk');
           }
         });

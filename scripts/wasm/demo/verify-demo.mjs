@@ -1135,35 +1135,66 @@ async function main() {
     await browserClick(trayBtnPos.x, trayBtnPos.y);
     await sleep(150);
 
-    const trayMenuInfo = await cdp.eval(`
-      (function() {
-        const menu = document.getElementById('tray-menu');
-        const visible = Boolean(menu && !menu.classList.contains('hidden'));
-        const items = Array.from(menu?.querySelectorAll('.tray-menu-item, .tray-menu-header') || []).map((el) => ({
-          role: el.classList.contains('tray-menu-header') ? 'header' : 'item',
-          title: el.textContent.trim(),
-          id: Number(el.dataset.trayItemId || 0),
-          disabled: Boolean(el.disabled),
-        }));
-        const settingsEl = menu?.querySelector('[data-tray-title="Settings..."]');
-        const settingsRect = settingsEl ? settingsEl.getBoundingClientRect() : null;
-        return {
-          visible,
-          items,
-          settingsCenter: settingsRect ? {
-            x: Math.round(settingsRect.left + settingsRect.width / 2),
-            y: Math.round(settingsRect.top + settingsRect.height / 2),
-          } : null,
-        };
-      })()
-    `);
-    console.log('==> Live WASI StatusBarController tray menu:', JSON.stringify(trayMenuInfo));
+    async function inspectTrayMenu() {
+      return cdp.eval(`
+        (function() {
+          const menu = document.getElementById('tray-menu');
+          const visible = Boolean(menu && !menu.classList.contains('hidden'));
+          const items = Array.from(menu?.querySelectorAll('.tray-menu-item, .tray-menu-header') || []).map((el) => {
+            const isHeader = el.classList.contains('tray-menu-header');
+            const labelEl = el.querySelector('.tray-menu-label');
+            const checkEl = el.querySelector('.tray-menu-check');
+            return {
+              role: isHeader ? 'header' : 'item',
+              title: (labelEl ? labelEl.textContent : el.textContent).trim(),
+              id: Number(el.dataset.trayItemId || 0),
+              disabled: Boolean(el.disabled),
+              checked: el.dataset.trayChecked ?? null,
+              checkMark: checkEl ? checkEl.textContent.trim() : '',
+            };
+          });
+          const centerOf = (title) => {
+            const el = menu?.querySelector(\`[data-tray-title="\${title}"]\`);
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+          };
+          return {
+            visible,
+            items,
+            showAfterTalkCenter: centerOf('Show AfterTalk'),
+            settingsCenter: centerOf('Settings...'),
+          };
+        })()
+      `);
+    }
+
+    const trayMenuInfo = await inspectTrayMenu();
+    console.log('==> Live WASI StatusBarController tray menu (checked):', JSON.stringify(trayMenuInfo));
     if (!trayMenuInfo.visible) throw new Error('Expected #tray-menu to open when clicking #tray-aftertalk-btn');
     const trayTitles = trayMenuInfo.items.map((i) => i.title);
-    for (const required of ['Chooser...', 'Network Inspector...', 'Settings...', 'Quit AfterTalk']) {
+    for (const required of ['Show AfterTalk', 'Network Inspector...', 'Settings...', 'Quit AfterTalk']) {
       if (!trayTitles.some((t) => t.includes(required))) {
         throw new Error(`Expected live StatusBarController tray menu item "${required}", got: ${JSON.stringify(trayTitles)}`);
       }
+    }
+    for (const removed of [
+      'Chooser...',
+      'Server Address...',
+      'Mounted Volumes',
+      'Mounted Volumes...',
+      'Compact Mode',
+      'Customize Toolbar...',
+      'Setup Assistant...',
+      'Bring All to Front',
+    ]) {
+      if (trayTitles.includes(removed)) {
+        throw new Error(`Expected removed tray menu item "${removed}" to be absent, got: ${JSON.stringify(trayTitles)}`);
+      }
+    }
+    const showItemChecked = trayMenuInfo.items[0];
+    if (!showItemChecked || showItemChecked.title !== 'Show AfterTalk' || showItemChecked.checked !== 'true' || showItemChecked.checkMark !== '✓') {
+      throw new Error(`Expected first tray item "Show AfterTalk" to be checked with ✓, got: ${JSON.stringify(showItemChecked)}`);
     }
     await cdp.screenshot(path.join(shotsDir, '13-tray-menu-light.png'));
     console.log('==> Captured 13-tray-menu-light.png');
@@ -1173,13 +1204,62 @@ async function main() {
     await cdp.screenshot(path.join(shotsDir, '14-tray-menu-dark.png'));
     console.log('==> Captured 14-tray-menu-dark.png');
 
-    // Invoke real Swift `StatusBarController` item ("Settings...") by clicking it in the upward popup menu!
+    // Toggle "Show AfterTalk" OFF to hide the main AfterTalk window and clear the checkmark!
     await setColorScheme('light');
     await waitFrames(cdp, 6);
+    const rectsBeforeHide = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
+    if (!trayMenuInfo.showAfterTalkCenter) throw new Error('Show AfterTalk item not found in tray menu');
+    console.log(`==> Clicking "Show AfterTalk" (hide) at (${trayMenuInfo.showAfterTalkCenter.x}, ${trayMenuInfo.showAfterTalkCenter.y})...`);
+    await browserClick(trayMenuInfo.showAfterTalkCenter.x, trayMenuInfo.showAfterTalkCenter.y);
+    await waitFrames(cdp, 15);
+    const rectsAfterHide = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
+    console.log('==> Window rects before/after hiding via Show AfterTalk:', rectsBeforeHide.length, '->', rectsAfterHide.length);
+    if (rectsAfterHide.length >= rectsBeforeHide.length) {
+      throw new Error(`Expected clicking "Show AfterTalk" while checked to hide the main window (${rectsBeforeHide.length} -> ${rectsAfterHide.length})`);
+    }
+
+    // Re-open the tray menu and verify "Show AfterTalk" is now unchecked in Light & Dark modes!
+    await browserClick(trayBtnPos.x, trayBtnPos.y);
+    await sleep(150);
+    const trayMenuUnchecked = await inspectTrayMenu();
+    console.log('==> Live WASI StatusBarController tray menu (unchecked):', JSON.stringify(trayMenuUnchecked));
+    const showItemUnchecked = trayMenuUnchecked.items[0];
+    if (!showItemUnchecked || showItemUnchecked.title !== 'Show AfterTalk' || showItemUnchecked.checked !== 'false' || showItemUnchecked.checkMark !== '') {
+      throw new Error(`Expected "Show AfterTalk" to be unchecked with no checkmark after hiding, got: ${JSON.stringify(showItemUnchecked)}`);
+    }
+    await cdp.screenshot(path.join(shotsDir, '14b-tray-menu-unchecked-light.png'));
+    console.log('==> Captured 14b-tray-menu-unchecked-light.png');
+
+    await setColorScheme('dark');
+    await waitFrames(cdp, 10);
+    await cdp.screenshot(path.join(shotsDir, '14c-tray-menu-unchecked-dark.png'));
+    console.log('==> Captured 14c-tray-menu-unchecked-dark.png');
+
+    // Toggle "Show AfterTalk" back ON to restore the main AfterTalk window and checkmark!
+    await setColorScheme('light');
+    await waitFrames(cdp, 6);
+    if (!trayMenuUnchecked.showAfterTalkCenter) throw new Error('Show AfterTalk item not found in unchecked tray menu');
+    console.log(`==> Clicking "Show AfterTalk" (show) at (${trayMenuUnchecked.showAfterTalkCenter.x}, ${trayMenuUnchecked.showAfterTalkCenter.y})...`);
+    await browserClick(trayMenuUnchecked.showAfterTalkCenter.x, trayMenuUnchecked.showAfterTalkCenter.y);
+    await waitFrames(cdp, 15);
+    const rectsAfterShow = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
+    console.log('==> Window rects after restoring via Show AfterTalk:', rectsAfterHide.length, '->', rectsAfterShow.length);
+    if (rectsAfterShow.length < rectsBeforeHide.length) {
+      throw new Error(`Expected clicking "Show AfterTalk" while unchecked to restore the main window (${rectsAfterHide.length} -> ${rectsAfterShow.length})`);
+    }
+
+    // Re-open the tray menu, confirm checkmark restored, and click "Settings..."!
+    await browserClick(trayBtnPos.x, trayBtnPos.y);
+    await sleep(150);
+    const trayMenuRestored = await inspectTrayMenu();
+    const showItemRestored = trayMenuRestored.items[0];
+    if (!showItemRestored || showItemRestored.checked !== 'true' || showItemRestored.checkMark !== '✓') {
+      throw new Error(`Expected "Show AfterTalk" checkmark to be restored after showing, got: ${JSON.stringify(showItemRestored)}`);
+    }
     const rectsBeforeSettings = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
-    if (!trayMenuInfo.settingsCenter) throw new Error('Settings... item not found in tray menu');
-    console.log(`==> Clicking "Settings..." in live StatusBarController tray menu at (${trayMenuInfo.settingsCenter.x}, ${trayMenuInfo.settingsCenter.y})...`);
-    await browserClick(trayMenuInfo.settingsCenter.x, trayMenuInfo.settingsCenter.y);
+    if (!trayMenuRestored.settingsCenter) throw new Error('Settings... item not found in tray menu');
+    console.log(`==> Clicking "Settings..." in live StatusBarController tray menu at (${trayMenuRestored.settingsCenter.x}, ${trayMenuRestored.settingsCenter.y})...`);
+    await browserClick(trayMenuRestored.settingsCenter.x, trayMenuRestored.settingsCenter.y);
     await waitFrames(cdp, 20);
     const rectsAfterSettings = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
     console.log('==> Window rects before/after clicking Settings... in tray menu:', rectsBeforeSettings.length, '->', rectsAfterSettings.length);

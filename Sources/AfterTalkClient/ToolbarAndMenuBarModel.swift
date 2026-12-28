@@ -176,7 +176,7 @@ public struct ToolbarServiceRuntimeState: Sendable, Equatable {
 
 // MARK: - Menu Bar Icon Menu Model
 
-/// Pure item reference used by `StatusBarMenuSnapshot` (saved server or mounted volume).
+/// Pure item reference used by `StatusBarMenuSnapshot` (e.g. a saved server).
 public struct StatusBarMenuItemRef: Sendable, Equatable {
     public let id: String
     public let title: String
@@ -189,24 +189,21 @@ public struct StatusBarMenuItemRef: Sendable, Equatable {
 
 /// Pure snapshot of live GUI state needed to construct the menu bar icon menu.
 public struct StatusBarMenuSnapshot: Sendable, Equatable {
-    public let isCompactMode: Bool
+    public let isMainWindowVisible: Bool
     public let savedServers: [StatusBarMenuItemRef]
-    public let mountedVolumes: [StatusBarMenuItemRef]
     public let visibleServices: [ToolbarServiceButton]
     public let serviceStates: [ToolbarServiceButton: ToolbarServiceRuntimeState]
     public let supportsHelperDaemon: Bool
 
     public init(
-        isCompactMode: Bool = false,
+        isMainWindowVisible: Bool = true,
         savedServers: [StatusBarMenuItemRef] = [],
-        mountedVolumes: [StatusBarMenuItemRef] = [],
         visibleServices: [ToolbarServiceButton] = Array(ToolbarServiceButton.allCases.filter { ToolbarServiceButton.defaultPinned.contains($0) }),
         serviceStates: [ToolbarServiceButton: ToolbarServiceRuntimeState] = [:],
         supportsHelperDaemon: Bool = true
     ) {
-        self.isCompactMode = isCompactMode
+        self.isMainWindowVisible = isMainWindowVisible
         self.savedServers = savedServers
-        self.mountedVolumes = mountedVolumes
         self.visibleServices = visibleServices
         self.serviceStates = serviceStates
         self.supportsHelperDaemon = supportsHelperDaemon
@@ -215,20 +212,13 @@ public struct StatusBarMenuSnapshot: Sendable, Equatable {
 
 /// Action identifier emitted by `StatusBarMenuBuilder` and mapped to closures by `StatusBarController`.
 public enum StatusBarMenuActionID: Sendable, Equatable {
-    case openChooser
-    case openServerAddress
-    case toggleCompactMode
+    case toggleMainWindow
     case connectSavedServer(index: Int)
-    case openMountedVolumes
-    case revealMountedVolume(index: Int)
     case toggleService(ToolbarServiceButton)
     case openNetworkInspector
     case openPacketMonitor
     case openProgramLinking
     case openHelperMonitor
-    case bringAllToFront
-    case openCustomizeToolbar
-    case openSetupAssistant
     case openSettings
     case quit
 }
@@ -245,10 +235,13 @@ public enum StatusBarMenuBuilder {
     public static func buildDescriptors(from snapshot: StatusBarMenuSnapshot) -> [StatusBarMenuDescriptor] {
         var items: [StatusBarMenuDescriptor] = []
 
-        // Top quick items
-        items.append(.action(id: .openChooser, title: "Chooser...", isChecked: nil, isEnabled: true))
-        items.append(.action(id: .openServerAddress, title: "Server Address...", isChecked: nil, isEnabled: true))
-        items.append(.action(id: .toggleCompactMode, title: "Compact Mode", isChecked: snapshot.isCompactMode, isEnabled: true))
+        // Top window visibility toggle
+        items.append(.action(
+            id: .toggleMainWindow,
+            title: "Show AfterTalk",
+            isChecked: snapshot.isMainWindowVisible,
+            isEnabled: true
+        ))
 
         // Saved Servers (omitted when empty)
         if !snapshot.savedServers.isEmpty {
@@ -261,18 +254,6 @@ public enum StatusBarMenuBuilder {
                     isEnabled: true
                 ))
             }
-        }
-
-        // Mounted Volumes
-        items.append(.sectionHeader(title: "Mounted Volumes"))
-        items.append(.action(id: .openMountedVolumes, title: "Mounted Volumes...", isChecked: nil, isEnabled: true))
-        for (index, volume) in snapshot.mountedVolumes.prefix(8).enumerated() {
-            items.append(.action(
-                id: .revealMountedVolume(index: index),
-                title: volume.title,
-                isChecked: nil,
-                isEnabled: true
-            ))
         }
 
         // Services (exact same visible list as the floating toolbar)
@@ -298,12 +279,9 @@ public enum StatusBarMenuBuilder {
         if snapshot.supportsHelperDaemon {
             items.append(.action(id: .openHelperMonitor, title: "Helper Monitor...", isChecked: nil, isEnabled: true))
         }
-        items.append(.action(id: .bringAllToFront, title: "Bring All to Front", isChecked: nil, isEnabled: true))
 
         // Footer
         items.append(.separator)
-        items.append(.action(id: .openCustomizeToolbar, title: "Customize Toolbar...", isChecked: nil, isEnabled: true))
-        items.append(.action(id: .openSetupAssistant, title: "Setup Assistant...", isChecked: nil, isEnabled: true))
         items.append(.action(id: .openSettings, title: "Settings...", isChecked: nil, isEnabled: true))
         items.append(.action(id: .quit, title: "Quit AfterTalk", isChecked: nil, isEnabled: true))
 
