@@ -49,7 +49,7 @@ extension SettingsScreen {
 
         renderPaneHeader(
             id: "application",
-            icon: SystemIconTextures.shared.application32,
+            icon: SystemIconTextures.shared.controls32,
             title: "Application",
             subtitle: "\(activeMode.label) Platinum · \(schemeName)\(loginPart)",
             width: width

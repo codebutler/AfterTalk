@@ -40,6 +40,7 @@ final class SystemIconTextures {
     private(set) var folder32: ImTextureID = ImTextureID_Invalid
     private(set) var document32: ImTextureID = ImTextureID_Invalid
     private(set) var application32: ImTextureID = ImTextureID_Invalid
+    private(set) var controls32: ImTextureID = ImTextureID_Invalid
     private(set) var deskAccessory32: ImTextureID = ImTextureID_Invalid
     private(set) var suitcase32: ImTextureID = ImTextureID_Invalid
     private(set) var extension32: ImTextureID = ImTextureID_Invalid
@@ -80,6 +81,7 @@ final class SystemIconTextures {
     private(set) var folder16: ImTextureID = ImTextureID_Invalid
     private(set) var document16: ImTextureID = ImTextureID_Invalid
     private(set) var application16: ImTextureID = ImTextureID_Invalid
+    private(set) var controls16: ImTextureID = ImTextureID_Invalid
     private(set) var deskAccessory16: ImTextureID = ImTextureID_Invalid
     private(set) var suitcase16: ImTextureID = ImTextureID_Invalid
     private(set) var extension16: ImTextureID = ImTextureID_Invalid
@@ -134,6 +136,7 @@ final class SystemIconTextures {
         folder32 = loadIcon("folder_32")
         document32 = loadIcon("document_32")
         application32 = loadIcon("application_32")
+        controls32 = loadIcon("controls_32")
         deskAccessory32 = loadIcon("deskAccessory_32")
         suitcase32 = loadIcon("suitcase_32")
         extension32 = loadIcon("extension_32")
@@ -180,6 +183,7 @@ final class SystemIconTextures {
         folder16 = loadIcon("folder_16")
         document16 = loadIcon("document_16")
         application16 = loadIcon("application_16")
+        controls16 = loadIcon("controls_16")
         deskAccessory16 = loadIcon("deskAccessory_16")
         suitcase16 = loadIcon("suitcase_16")
         extension16 = loadIcon("extension_16")
