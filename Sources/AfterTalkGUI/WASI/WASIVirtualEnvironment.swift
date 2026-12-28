@@ -720,6 +720,12 @@ final class WASIVirtualEnvironment {
         serverTasks.append(bootTask)
     }
 
+    /// Creates a real EtherTalk Phase 2 `AFPTransport` targeting an arbitrary AppleTalk
+    /// Server Listening Socket (SLS) on the browser virtual L2 switch.
+    func makeAFPTransport(to address: AppleTalkAddress) -> any AFPTransport {
+        WASINodeAFPTransport(node: Self.node, serverSLS: address)
+    }
+
     /// Returns a real EtherTalk Phase 2 `AFPTransport` targeting the selected AppleTalk server
     /// (either AfterTalk's own `AFPServerCore` via intranode DDP or a live Classic Mac emulator
     /// across the browser's JS L2 learning switch).
@@ -789,6 +795,23 @@ final class WASIVirtualEnvironment {
         case .remoteControl: "remoteControl"
         default: "appleShare"
         }
+        let mcpService = appState?.mcpService
+        let webMCPJSON: String = {
+            guard let mcp = mcpService else { return "null" }
+            let recent = mcp.recentActivity.prefix(20).map { entry in
+                "{\"clientName\":\(escape(entry.clientName)),\"operation\":\(escape(entry.operation)),\"detail\":\(escape(entry.detail)),\"succeeded\":\(entry.succeeded ? "true" : "false")}"
+            }.joined(separator: ",")
+            return "{"
+                + "\"isListening\":\(mcp.isListening ? "true" : "false"),"
+                + "\"browserSupported\":\(mcp.webMCPBrowserSupported ? "true" : "false"),"
+                + "\"apiVariant\":\(escape(mcp.webMCPAPIVariant)),"
+                + "\"registeredToolCount\":\(mcp.registeredToolCount),"
+                + "\"statusMessage\":\(escape(mcp.statusMessage)),"
+                + "\"showActivityWindow\":\((appState?.showMCPActivity ?? false) ? "true" : "false"),"
+                + "\"activityCount\":\(mcp.recentActivity.count),"
+                + "\"recentActivity\":[\(recent)]"
+                + "}"
+        }()
         let timeServerJSON: String = {
             guard let ts = appState?.timeServerService else { return "null" }
             return "{"
@@ -828,6 +851,7 @@ final class WASIVirtualEnvironment {
             + "\"serverName\":\(escape(hostedServerName)),"
             + "\"serverRunning\":\(serverRunning ? "true" : "false"),"
             + "\"selectedChooserService\":\(escape(chooserService)),"
+            + "\"webMCP\":\(webMCPJSON),"
             + "\"discoveredServers\":\(encodeServers(servers)),"
             + "\"discoveredPrinters\":\(encodeServers(printers)),"
             + "\"allNBPEntries\":\(encodeServers(allEntries)),"

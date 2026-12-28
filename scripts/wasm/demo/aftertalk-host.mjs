@@ -4,6 +4,7 @@
 
 import { createWasiShim } from './wasi-shim.js';
 import { WebGL2ImGuiRenderer } from './webgl-imgui.js';
+import { installWebMCPBridge } from './webmcp-bridge.mjs';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -146,6 +147,7 @@ export async function startAfterTalkHost({
   onStatus,
   isFocused = () => true,
   onFocusRequest,
+  enableWebMCP = true,
 }) {
   const renderer = new WebGL2ImGuiRenderer(canvas, { transparent });
   const audioPlayer = new BrowserAudioPlayer();
@@ -480,7 +482,7 @@ export async function startAfterTalkHost({
   }
   requestAnimationFrame(tick);
 
-  return {
+  const host = {
     receiveEthernet(frame) {
       if (!exports?.aftertalk_eth_rx || !frame || frame.byteLength < 14) return;
       withWasmBytes(frame, (ptr, len) => {
@@ -503,6 +505,106 @@ export async function startAfterTalkHost({
     },
     openChooser() {
       exports.aftertalk_open_chooser?.();
+    },
+    openMCPActivity() {
+      exports.aftertalk_open_mcp_activity?.();
+    },
+    listMCPTools() {
+      if (typeof exports.aftertalk_mcp_tools_json !== 'function') return [];
+      const needed = exports.aftertalk_mcp_tools_json(0, 0);
+      if (needed <= 0) return [];
+      const ptr = exports.wasi_gui_alloc(needed);
+      try {
+        const n = exports.aftertalk_mcp_tools_json(ptr, needed);
+        if (n <= 0) return [];
+        return JSON.parse(readUTF8(ptr, n));
+      } catch {
+        return [];
+      } finally {
+        exports.wasi_gui_free(ptr);
+      }
+    },
+    setWebMCPBrowserStatus({ available, registeredCount, apiVariant = '' }) {
+      if (typeof exports.aftertalk_mcp_set_browser_status !== 'function') return;
+      const variantBytes = encoder.encode(String(apiVariant || ''));
+      withWasmBytes(variantBytes, (vPtr, vLen) => {
+        exports.aftertalk_mcp_set_browser_status(
+          available ? 1 : 0,
+          Number(registeredCount) || 0,
+          vPtr,
+          vLen,
+        );
+      });
+    },
+    callMCPTool(name, args = {}, { clientName = 'WebMCP', timeoutMs = 30000 } = {}) {
+      if (typeof exports.aftertalk_mcp_call_start !== 'function'
+          || typeof exports.aftertalk_mcp_call_poll !== 'function') {
+        return Promise.resolve({
+          content: [{ type: 'text', text: JSON.stringify({ error: 'WASI MCP bridge exports unavailable.' }) }],
+          isError: true,
+        });
+      }
+      const nameBytes = encoder.encode(String(name || ''));
+      const argsBytes = encoder.encode(JSON.stringify(args ?? {}));
+      const clientBytes = encoder.encode(String(clientName || 'WebMCP'));
+      const callId = withWasmBytes(nameBytes, (nPtr, nLen) =>
+        withWasmBytes(argsBytes, (aPtr, aLen) =>
+          withWasmBytes(clientBytes, (cPtr, cLen) =>
+            exports.aftertalk_mcp_call_start(nPtr, nLen, aPtr, aLen, cPtr, cLen),
+          ),
+        ),
+      );
+      if (callId <= 0) {
+        return Promise.resolve({
+          content: [{ type: 'text', text: JSON.stringify({ error: `Failed to start MCP tool '${name}'.` }) }],
+          isError: true,
+        });
+      }
+
+      const deadline = performance.now() + Math.max(500, timeoutMs);
+      return new Promise((resolve) => {
+        function pollOnce() {
+          const byteLen = exports.aftertalk_mcp_call_poll(callId, 0, 0);
+          if (byteLen > 0) {
+            const outPtr = exports.wasi_gui_alloc(byteLen);
+            try {
+              const written = exports.aftertalk_mcp_call_poll(callId, outPtr, byteLen);
+              if (written > 0) {
+                resolve(JSON.parse(readUTF8(outPtr, written)));
+              } else {
+                resolve({
+                  content: [{ type: 'text', text: JSON.stringify({ error: `Failed to read MCP result (${written}).` }) }],
+                  isError: true,
+                });
+              }
+            } catch (err) {
+              resolve({
+                content: [{ type: 'text', text: JSON.stringify({ error: String(err?.message || err) }) }],
+                isError: true,
+              });
+            } finally {
+              exports.wasi_gui_free(outPtr);
+            }
+            return;
+          }
+          if (byteLen < 0) {
+            resolve({
+              content: [{ type: 'text', text: JSON.stringify({ error: `Unknown MCP call id ${callId}.` }) }],
+              isError: true,
+            });
+            return;
+          }
+          if (performance.now() >= deadline) {
+            resolve({
+              content: [{ type: 'text', text: JSON.stringify({ error: `MCP tool '${name}' timed out after ${timeoutMs}ms.` }) }],
+              isError: true,
+            });
+            return;
+          }
+          setTimeout(pollOnce, 16);
+        }
+        pollOnce();
+      });
     },
     getTrayMenu() {
       if (typeof exports.wasi_tray_get_menu_json !== 'function') {
@@ -576,5 +678,15 @@ export async function startAfterTalkHost({
         ...renderer.stats,
       };
     },
+    webmcp: null,
   };
+
+  if (enableWebMCP) {
+    host.webmcp = installWebMCPBridge({
+      host,
+      onLog: (msg) => console.log('[AfterTalk WebMCP]', msg),
+    });
+  }
+
+  return host;
 }

@@ -250,6 +250,35 @@ async function main() {
     }
     await setColorScheme('light');
 
+    // Inject a browser WebMCP (`navigator.modelContext`) harness before document load
+    // so AfterTalk's startup auto-registration is captured cleanly for end-to-end verification.
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `
+        (function() {
+          const capturedTools = new Map();
+          window.__webmcpCapturedTools = capturedTools;
+          const modelContext = {
+            registerTool(tool) {
+              capturedTools.set(tool.name, tool);
+              return { unregister() { capturedTools.delete(tool.name); } };
+            },
+            unregisterTool(name) {
+              capturedTools.delete(name);
+            },
+          };
+          try {
+            Object.defineProperty(navigator, 'modelContext', {
+              value: modelContext,
+              configurable: true,
+              enumerable: true,
+            });
+          } catch {
+            navigator.modelContext = modelContext;
+          }
+        })();
+      `,
+    });
+
     await cdp.send('Page.navigate', { url });
 
     // 1. Wait for AfterTalkGUI.wasm to boot and acquire its EtherTalk Phase 2 address
@@ -512,14 +541,8 @@ async function main() {
     await cdp.screenshot(path.join(shotsDir, '08-sys755-volume-picker.png'));
     console.log('==> Captured 08-sys755-volume-picker.png');
 
-    await cdp.eval(`
-      (async () => {
-        const m = window.afterTalkDemo.getMachine('system-7.5.5');
-        m.sendKey('Enter', true);
-        await new Promise(r => setTimeout(r, 80));
-        m.sendKey('Enter', false);
-      })()
-    `);
+    // Confirm mounting "AfterTalk Shared" in System 7.5.5's volume picker (click OK at guest x=490, y=333)
+    await macClick(490, 333, 1);
     await sleep(2500);
     async function macKey(code, modifiers = []) {
       await cdp.eval(`
@@ -586,43 +609,54 @@ async function main() {
     await cdp.screenshot(path.join(shotsDir, '09-sys755-mounted-desktop.png'));
     console.log('==> Captured 09-sys755-mounted-desktop.png');
 
-    // Step B: Turn on Personal File Sharing in System 7.5.5 ("Quadra 650")!
-    // Open Control Panels from Apple Menu (item y=124), select "Sharing Setup", and open it (Cmd+O).
-    console.log('==> Opening Control Panels -> Sharing Setup inside System 7.5.5...');
-    await macDrag(18, 10, 48, 124, 350);
-    await sleep(1800);
-    await macType('sha');
-    await sleep(350);
-    await macKey('KeyO', ['MetaLeft']);
-    await sleep(2200);
-    await cdp.screenshot(path.join(shotsDir, '09b-sharing-setup.png'));
-    console.log('==> Captured 09b-sharing-setup.png');
+    // Step B: If System 7.5.5 ("Quadra 650") is not already advertising AFPServer (older local Yore disk),
+    // turn on Personal File Sharing via Control Panels -> Sharing Setup. On `System-7.5-v2.HD.dsk`,
+    // Personal File Sharing ("Quadra 650") is already running at boot with Guest access enabled.
+    const preCheckQuadra = await cdp.eval(`
+      (window.afterTalkDemo.getAfterTalkStatus()?.discoveredServers || []).some(
+        (s) => s.object === 'Quadra 650' && s.type === 'AFPServer',
+      )
+    `);
+    let quadraUsesRegisteredLogin = false;
+    if (!preCheckQuadra) {
+      quadraUsesRegisteredLogin = true;
+      console.log('==> Opening Control Panels -> Sharing Setup inside System 7.5.5...');
+      await macDrag(18, 10, 48, 124, 350);
+      await sleep(1800);
+      await macType('sha');
+      await sleep(350);
+      await macKey('KeyO', ['MetaLeft']);
+      await sleep(2200);
+      await cdp.screenshot(path.join(shotsDir, '09b-sharing-setup.png'));
+      console.log('==> Captured 09b-sharing-setup.png');
 
-    // Fill Owner Name ("Eric"), Tab, Owner Password ("classic" -> avoids empty-password alert!),
-    // Tab, Macintosh Name ("Quadra 650")
-    await macType('Eric');
-    await sleep(150);
-    await macKey('Tab');
-    await sleep(150);
-    await macType('classic');
-    await sleep(150);
-    await macKey('Tab');
-    await sleep(150);
-    await macType('Quadra 650');
-    await sleep(300);
+      // Fill Owner Name ("Eric"), Tab, Owner Password ("classic"), Tab, Macintosh Name ("Quadra 650")
+      await macType('Eric');
+      await sleep(150);
+      await macKey('Tab');
+      await sleep(150);
+      await macType('classic');
+      await sleep(150);
+      await macKey('Tab');
+      await sleep(150);
+      await macType('Quadra 650');
+      await sleep(300);
 
-    // Click "Start" under File Sharing (guest x=210, y=206)!
-    console.log('==> Clicking Start under File Sharing in System 7.5.5 Sharing Setup...');
-    await macClick(210, 206, 1);
-    await sleep(8000);
-    await cdp.screenshot(path.join(shotsDir, '09c-sharing-started.png'));
-    console.log('==> Captured 09c-sharing-started.png');
+      // Click "Start" under File Sharing (guest x=210, y=206)!
+      console.log('==> Clicking Start under File Sharing in System 7.5.5 Sharing Setup...');
+      await macClick(210, 206, 1);
+      await sleep(8000);
+      await cdp.screenshot(path.join(shotsDir, '09c-sharing-started.png'));
+      console.log('==> Captured 09c-sharing-started.png');
 
-    // Close Sharing Setup (Cmd+W), then close Control Panels (Cmd+W) so System 7.5.5 desktop is clean
-    await macKey('KeyW', ['MetaLeft']);
-    await sleep(600);
-    await macKey('KeyW', ['MetaLeft']);
-    await sleep(600);
+      // Close Sharing Setup (Cmd+W), then close Control Panels (Cmd+W) so System 7.5.5 desktop is clean
+      await macKey('KeyW', ['MetaLeft']);
+      await sleep(600);
+      await macKey('KeyW', ['MetaLeft']);
+      await sleep(600);
+    } else {
+      console.log('==> Quadra 650:AFPServer@* already running at boot (System-7.5-v2.HD.dsk); skipping Sharing Setup.');
+    }
 
     // Trigger AfterTalk NBP refresh and wait until Quadra 650 appears in AfterTalk's Chooser!
     await cdp.eval(`window.afterTalkDemo.triggerNBPRefresh()`);
@@ -640,6 +674,143 @@ async function main() {
       throw new Error('AfterTalk Chooser did not discover Quadra 650 AFPServer!');
     }
     console.log('==> Confirmed Quadra 650:AFPServer@* live in AfterTalk Chooser!');
+
+    // Step B2: End-to-End WebMCP (`navigator.modelContext`) Verification against live Quadra 650!
+    // 1. Confirm AfterTalk auto-registered its live MCP tools on startup via `registerTool(...)`.
+    const webmcpStartup = await cdp.eval(`
+      (function() {
+        const captured = Array.from(window.__webmcpCapturedTools?.keys() || []);
+        const status = window.afterTalkDemo.getAfterTalkStatus()?.webMCP || null;
+        const bridgeStatus = window.aftertalkMCP?.status?.() || null;
+        return { captured, status, bridgeStatus };
+      })()
+    `);
+    console.log('==> WebMCP startup registration:', JSON.stringify(webmcpStartup));
+    for (const requiredTool of ['talk_discover', 'talk_probe', 'afp_connect', 'afp_ls', 'ana_discover', 'ana_screenshot', 'gui_state', 'gui_action']) {
+      if (!webmcpStartup.captured.includes(requiredTool)) {
+        throw new Error(`Expected WebMCP tool '${requiredTool}' to be registered via navigator.modelContext.registerTool, got: ${JSON.stringify(webmcpStartup.captured)}`);
+      }
+    }
+    if (!webmcpStartup.status?.browserSupported || !String(webmcpStartup.status?.statusMessage || '').includes('WebMCP active')) {
+      throw new Error(`Expected AfterTalk MCP Activity status to report 'WebMCP active', got: ${JSON.stringify(webmcpStartup.status)}`);
+    }
+
+    // 2. Invoke registered WebMCP tools directly through the captured `execute(args, client)` callbacks!
+    const webmcpRun = await cdp.eval(`
+      (async function() {
+        const tools = window.__webmcpCapturedTools;
+        const agent = { name: 'WebMCP Agent' };
+
+        const discoverRes = await tools.get('talk_discover').execute({ nbp_type: 'AFPServer' }, agent);
+        const discoverData = JSON.parse(discoverRes.content[0].text);
+
+        const probeRes = await tools.get('talk_probe').execute({ target: 'Quadra 650', ping_count: 2 }, agent);
+        const probeData = JSON.parse(probeRes.content[0].text);
+
+        let connectRes = await tools.get('afp_connect').execute({
+          server: 'Quadra 650',
+          volume: 'Macintosh HD',
+          credentials: ${quadraUsesRegisteredLogin ? `{ mode: 'password', username: 'Eric', password: 'classic' }` : `{ mode: 'guest' }`},
+        }, agent);
+        let connectData = JSON.parse(connectRes.content[0].text);
+        if (connectRes.isError) {
+          connectRes = await tools.get('afp_connect').execute({
+            server: 'Quadra 650',
+            volume: 'Macintosh HD',
+            credentials: ${quadraUsesRegisteredLogin ? `{ mode: 'guest' }` : `{ mode: 'password', username: 'Eric', password: 'classic' }`},
+          }, agent);
+          connectData = JSON.parse(connectRes.content[0].text);
+        }
+
+        const lsRes = await tools.get('afp_ls').execute({
+          session_id: connectData.session_id,
+          volume: 'Macintosh HD',
+          path: '/',
+        }, agent);
+        const lsData = JSON.parse(lsRes.content[0].text);
+
+        const disconnectRes = await tools.get('afp_disconnect').execute({
+          session_id: connectData.session_id,
+        }, agent);
+        const disconnectData = JSON.parse(disconnectRes.content[0].text);
+
+        const openActRes = await tools.get('gui_action').execute({
+          action: 'open_window',
+          window: 'mcp_activity',
+        }, agent);
+
+        const finalWebMCP = window.afterTalkDemo.getAfterTalkStatus()?.webMCP || null;
+        return {
+          discoverError: discoverRes.isError,
+          discoverData,
+          probeError: probeRes.isError,
+          probeData,
+          connectError: connectRes.isError,
+          connectData,
+          lsError: lsRes.isError,
+          lsData,
+          disconnectError: disconnectRes.isError,
+          disconnectData,
+          openActError: openActRes.isError,
+          finalWebMCP,
+        };
+      })()
+    `);
+    console.log('==> Live WebMCP tool execution results:', JSON.stringify({
+      discoveredCount: webmcpRun.discoverData?.count,
+      discoveredEntities: (webmcpRun.discoverData?.entities || []).map((e) => e.nbp_name),
+      probePing: webmcpRun.probeData?.ping,
+      probeAFP: webmcpRun.probeData?.afp?.server_name,
+      connectedSession: webmcpRun.connectData?.session_id,
+      connectedVolumes: (webmcpRun.connectData?.volumes || []).map((v) => v.name),
+      macHDEntries: (webmcpRun.lsData?.entries || []).map((e) => e.name),
+      activityCount: webmcpRun.finalWebMCP?.activityCount,
+      statusMessage: webmcpRun.finalWebMCP?.statusMessage,
+    }));
+
+    if (webmcpRun.discoverError) throw new Error(`WebMCP talk_discover failed: ${JSON.stringify(webmcpRun.discoverData)}`);
+    const sawQuadraViaWebMCP = (webmcpRun.discoverData?.entities || []).some(
+      (e) => e.object === 'Quadra 650' && e.type === 'AFPServer',
+    );
+    if (!sawQuadraViaWebMCP) {
+      throw new Error(`WebMCP talk_discover did not return Quadra 650:AFPServer@*: ${JSON.stringify(webmcpRun.discoverData)}`);
+    }
+    if (webmcpRun.probeError) {
+      throw new Error(`WebMCP talk_probe failed: ${JSON.stringify(webmcpRun.probeData)}`);
+    }
+    if (webmcpRun.connectError || !webmcpRun.connectData?.session_id) {
+      throw new Error(`WebMCP afp_connect failed: ${JSON.stringify(webmcpRun.connectData)}`);
+    }
+    if (webmcpRun.lsError || !(webmcpRun.lsData?.entries?.length > 0)) {
+      throw new Error(`WebMCP afp_ls on Quadra 650 Macintosh HD failed: ${JSON.stringify(webmcpRun.lsData)}`);
+    }
+    if (webmcpRun.disconnectError) {
+      throw new Error(`WebMCP afp_disconnect failed: ${JSON.stringify(webmcpRun.disconnectData)}`);
+    }
+    if (!webmcpRun.finalWebMCP?.showActivityWindow) {
+      throw new Error('WebMCP gui_action did not open MCP Activity window');
+    }
+    if ((webmcpRun.finalWebMCP?.activityCount || 0) < 5) {
+      throw new Error(`Expected >= 5 live WebMCP activity entries, got ${webmcpRun.finalWebMCP?.activityCount}`);
+    }
+
+    // Bring AfterTalk to front so MCP Activity (positioned cleanly below Chooser on the left)
+    // is 100% unobstructed alongside System 7.5.5, then capture Light & Dark Platinum screenshots!
+    await cdp.eval(`window.afterTalkDemo.focusWindow('aftertalk')`);
+    await setColorScheme('light');
+    await waitFrames(cdp, 16);
+    await cdp.screenshot(path.join(shotsDir, '09d-webmcp-activity-light.png'));
+    console.log('==> Captured 09d-webmcp-activity-light.png');
+
+    await setColorScheme('dark');
+    await waitFrames(cdp, 16);
+    await cdp.screenshot(path.join(shotsDir, '09e-webmcp-activity-dark.png'));
+    console.log('==> Captured 09e-webmcp-activity-dark.png');
+
+    // Close MCP Activity so the Chooser double-click step below hits Chooser cleanly
+    await cdp.eval(`window.aftertalkMCP.callTool('gui_action', { action: 'close_window', window: 'mcp_activity' })`);
+    await setColorScheme('light');
+    await waitFrames(cdp, 12);
 
     // Step C: Double-click "Quadra 650" directly in AfterTalk's floating Chooser window
     // (real browser mouse events proving transparent overlay hit-test + z-order raise!).
@@ -668,12 +839,24 @@ async function main() {
       await sleep(60);
     }
 
-    console.log('==> Logging into Quadra 650 as Eric over live ASP/AFP 2.1...');
-    await browserType('Eric');
-    await browserKey('Tab', 'Tab', 9);
-    await browserType('classic');
-    await waitFrames(cdp, 8);
-    await browserKey('Enter', 'Enter', 13);
+    if (quadraUsesRegisteredLogin) {
+      console.log('==> Logging into Quadra 650 as Eric over live ASP/AFP 2.1...');
+      await browserType('Eric');
+      await browserKey('Tab', 'Tab', 9);
+      await browserType('classic');
+      await waitFrames(cdp, 8);
+      await browserKey('Enter', 'Enter', 13);
+    } else {
+      console.log('==> Logging into Quadra 650 as Guest over live ASP/AFP 2.1...');
+      // Click the "Guest" radio button inside the Connect to Server modal (logical x=100, y=138), then Connect button (x=435, y=288)
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 100, y: 138, buttons: 0 });
+      await sleep(40);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 100, y: 138, button: 'left', buttons: 1, clickCount: 1 });
+      await sleep(40);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 100, y: 138, button: 'left', buttons: 0, clickCount: 1 });
+      await waitFrames(cdp, 10);
+      await browserKey('Enter', 'Enter', 13);
+    }
     await sleep(2500);
     await waitFrames(cdp, 20);
     await cdp.screenshot(path.join(shotsDir, '10b-aftertalk-volume-picker.png'));
