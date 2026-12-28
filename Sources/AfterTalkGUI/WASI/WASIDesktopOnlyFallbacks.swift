@@ -14,38 +14,148 @@ import CImGui
 import NetBootServer
 import SwiftImGui
 
-// MARK: - MCP Bridge Fallback
+// MARK: - Browser WebMCP Bridge & Platinum UI
 
+/// Recent WebMCP tool call entry rendered in AfterTalk's Classic Mac OS 9 Platinum
+/// **MCP Activity** window (`MCPActivityScreen`).
+struct WASIMCPActivityEntry: Equatable, Identifiable, Sendable {
+    let id: UUID
+    let timestamp: Date
+    let clientName: String
+    let operation: String
+    let detail: String
+    let succeeded: Bool
+
+    init(
+        id: UUID = UUID(),
+        timestamp: Date = Date(),
+        clientName: String,
+        operation: String,
+        detail: String,
+        succeeded: Bool
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.clientName = clientName
+        self.operation = operation
+        self.detail = detail
+        self.succeeded = succeeded
+    }
+}
+
+/// MainActor observable controller backing AfterTalk's live WebMCP (`navigator.modelContext`)
+/// bridge inside WebAssembly. Mirrors native `MCPBridgeService`'s observable properties so
+/// shared `SettingsScreen`, `ToolbarScreen`, and `AppState` code needs zero `#if os(WASI)` guards.
 @MainActor
 final class MCPBridgeService {
-    @State var isEnabled: Bool = false
+    static let maxActivityEntries = 200
+
+    @State var isEnabled: Bool = true
     @State var enableLocalHTTP: Bool = false
     @State var httpPort: String = "8748"
     @State var readOnly: Bool = false
 
-    @State var isListening: Bool = false
+    @State var isListening: Bool = true
     @State var isHTTPListening: Bool = false
     @State var boundHTTPPort: Int = 0
-    @State var socketPath: String = ""
-    @State var statusMessage: String = "MCP Server is only available in the desktop app."
+    @State var socketPath: String = "navigator.modelContext"
+    @State var statusMessage: String = "WebMCP ready (awaiting browser support)"
     @State var errorMessage: String = ""
     @State var pendingApprovals: [String] = []
     @State var approvedClients: [String] = []
+    @State var recentActivity: [WASIMCPActivityEntry] = []
     @State var socketPathCopied: Bool = false
+
+    @State var webMCPBrowserSupported: Bool = false
+    @State var webMCPAPIVariant: String = ""
+    @State var registeredToolCount: Int = 0
+
     var isDemoSeeded = false
 
-    init() {}
+    init() {
+        registeredToolCount = WASIMCPBridge.shared.toolDescriptors.count
+        updateStatusLine()
+    }
+
     func loadPersistedConfig() {}
     func persistConfig() {}
-    func startIfEnabled(appState: AppState) { _ = appState }
-    func start(appState: AppState, persistStart: Bool = true) {
-        _ = (appState, persistStart)
-        statusMessage = "MCP Server requires the native desktop app (macOS/Linux)."
+
+    func startIfEnabled(appState: AppState) {
+        WASIMCPBridge.shared.attach(appState: appState)
+        isListening = isEnabled
+        updateStatusLine()
     }
-    func stop(persistStop: Bool = true) { _ = persistStop }
-    func restartIfRunning() {}
+
+    func start(appState: AppState, persistStart: Bool = true) {
+        _ = persistStart
+        WASIMCPBridge.shared.attach(appState: appState)
+        isEnabled = true
+        isListening = true
+        errorMessage = ""
+        updateStatusLine()
+    }
+
+    func stop(persistStop: Bool = true) {
+        _ = persistStop
+        isEnabled = false
+        isListening = false
+        updateStatusLine()
+    }
+
+    func restartIfRunning() {
+        updateStatusLine()
+    }
+
     func refreshApprovalSnapshot() async {}
-    func clearActivity() {}
+
+    func updateBrowserWebMCPStatus(supported: Bool, registeredCount: Int, apiVariant: String) {
+        webMCPBrowserSupported = supported
+        if registeredCount > 0 {
+            registeredToolCount = registeredCount
+        } else {
+            registeredToolCount = WASIMCPBridge.shared.toolDescriptors.count
+        }
+        webMCPAPIVariant = apiVariant
+        updateStatusLine()
+    }
+
+    func updateStatusLine() {
+        guard isListening else {
+            statusMessage = "WebMCP is off."
+            return
+        }
+        let toolCount = registeredToolCount > 0
+            ? registeredToolCount
+            : WASIMCPBridge.shared.toolDescriptors.count
+        if webMCPBrowserSupported {
+            statusMessage = "WebMCP active (\(toolCount) tools registered)"
+        } else {
+            statusMessage = "WebMCP ready (awaiting browser support)"
+        }
+    }
+
+    func recordActivity(
+        clientName: String,
+        operation: String,
+        detail: String,
+        succeeded: Bool
+    ) {
+        let entry = WASIMCPActivityEntry(
+            clientName: clientName,
+            operation: operation,
+            detail: detail,
+            succeeded: succeeded
+        )
+        recentActivity.insert(entry, at: 0)
+        if recentActivity.count > Self.maxActivityEntries {
+            recentActivity.removeLast(recentActivity.count - Self.maxActivityEntries)
+        }
+    }
+
+    func clearActivity() {
+        recentActivity.removeAll()
+    }
+
     func copySocketPath() {}
 }
 
@@ -82,39 +192,234 @@ extension AppState {
     }
 }
 
+/// Classic Mac OS 9 Platinum live **MCP Activity** window for browser WebMCP
+/// (`navigator.modelContext`), matching native `MCPActivityScreen`'s exact layout:
+/// beveled `ServiceHeaderBar` + 4-column Geneva tool-call audit log + classic footer bar.
 @MainActor
 struct MCPActivityScreen: Screen {
     let appState: AppState
 
+    private var mcp: MCPBridgeService { appState.mcpService }
+
+    private static let timeFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm:ss"
+        return df
+    }()
+
+    private let windowFlags = ImGuiWindowFlags(
+        ImGuiWindowFlags_NoScrollbar.rawValue |
+        ImGuiWindowFlags_NoScrollWithMouse.rawValue
+    )
+
     @UIBuilder var body: Void {
+        let defaultSize = WASIVirtualEnvironment.isVirtualLANMode
+            ? ImVec2(656, 352)
+            : ImVec2(760, 400)
+        let defaultPos: ImVec2? = WASIVirtualEnvironment.isVirtualLANMode
+            ? ImVec2(18, 492)
+            : nil
+
         Window("MCP Activity\(AfterTalkWindowID.mcpActivity)",
                open: appState.$showMCPActivity,
-               size: ImVec2(520, 220),
-               sizeCondition: .firstUseEver) { [self] in
+               size: defaultSize,
+               sizeCondition: .firstUseEver,
+               position: defaultPos,
+               positionCondition: .firstUseEver,
+               minSize: ImVec2(520, 260),
+               maxSize: ImVec2(1400, 1000),
+               flags: windowFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .mcpActivity }
-            Text("Model Context Protocol (MCP) Server")
-            Spacing()
-            TextWrapped("The local Unix socket and HTTP MCP server requires the native macOS or Linux AfterTalk desktop app.")
+
+            ContentRegion { [self] avail in
+                let headerTitle = mcp.statusMessage
+                let headerSubtitle: String
+                let headerControl: ServiceHeaderControl
+                let roPrefix = mcp.readOnly ? "Read-Only · " : ""
+
+                if !mcp.isListening {
+                    headerSubtitle = "Start WebMCP here or in Settings → MCP to accept browser AI agent tool calls."
+                    headerControl = .stopped(canStart: true) { [self] in
+                        mcp.start(appState: appState)
+                    }
+                } else if mcp.webMCPBrowserSupported {
+                    let apiLabel = mcp.webMCPAPIVariant.isEmpty
+                        ? "navigator.modelContext"
+                        : "navigator.modelContext.\(mcp.webMCPAPIVariant)"
+                    headerSubtitle = "\(roPrefix)\(apiLabel) · Live EtherTalk Phase 2 & AFP 2.2 bridge"
+                    headerControl = .running { [self] in mcp.stop() }
+                } else {
+                    let toolCount = max(mcp.registeredToolCount, WASIMCPBridge.shared.toolDescriptors.count)
+                    headerSubtitle = "\(roPrefix)Requires browser navigator.modelContext · \(toolCount) tools ready via window.aftertalkMCP"
+                    headerControl = .running { [self] in mcp.stop() }
+                }
+
+                ServiceHeaderBar(
+                    id: "mcp_act",
+                    icon: SystemIconTextures.shared.mcp32,
+                    title: headerTitle,
+                    subtitle: headerSubtitle,
+                    width: avail.x,
+                    secondaryAction: ServiceHeaderAction("Settings...", tooltip: "Open MCP Settings") { [self] in
+                        appState.openMCPSettingsWindow()
+                    },
+                    serviceControl: headerControl
+                )
+            }
+
+            ContentRegion { [self] avail in
+                let tableW = max(240, avail.x)
+                let clearW: Float = 68
+                let footerReserve: Float = 30
+                let tableH = max(100, avail.y - footerReserve)
+
+                ListFontScope {
+                    Table(
+                        "##mcp_activity_log",
+                        columns: 4,
+                        flags: PlatinumForm.tableFlags,
+                        outerSize: ImVec2(tableW, tableH)
+                    ) {
+                        TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 58)
+                        TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 102)
+                        TableSetupColumn("Tool", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 112)
+                        TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
+                        TableSetupScrollFreeze(cols: 0, rows: 1)
+                        TableHeadersRow()
+
+                        let entries = mcp.recentActivity
+                        if entries.isEmpty {
+                            TableNextRow()
+                            TableNextColumn()
+                            TextDisabled("No WebMCP tool calls recorded yet.")
+                            TableNextColumn()
+                            TableNextColumn()
+                            TableNextColumn()
+                        } else {
+                            ForEachIndex(0..<entries.count) { i in
+                                let entry = entries[i]
+                                TableNextRow()
+
+                                TableNextColumn()
+                                Text(Self.timeFormatter.string(from: entry.timestamp))
+
+                                TableNextColumn()
+                                Text(entry.clientName)
+
+                                TableNextColumn()
+                                if entry.succeeded {
+                                    Text(entry.operation)
+                                } else {
+                                    Text(entry.operation)
+                                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                                }
+
+                                TableNextColumn()
+                                Text(entry.detail).tooltip(entry.detail)
+                            }
+                        }
+                    }
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
+                }
+
+                Spacing()
+                let footerOriginX = UI.cursorPos.x
+                let summaryText = mcp.recentActivity.isEmpty
+                    ? "No WebMCP tool calls recorded yet."
+                    : "Showing \(PlatinumForm.plural(mcp.recentActivity.count, "recent tool call"))."
+                Caption(summaryText).alignTextToFramePadding()
+                SameLine(spacing: 0)
+                SetCursorPosX(max(footerOriginX + 200, footerOriginX + tableW - clearW))
+                BeginDisabled(mcp.recentActivity.isEmpty) { [self] in
+                    Button("Clear##mcp_log_clear", size: ImVec2(clearW, 0)) {
+                        mcp.clearActivity()
+                    }
+                }
+            }
         }
     }
 }
 
 extension SettingsScreen {
     @UIBuilder func renderMCPHeader(width: Float) -> Void {
+        let mcp = appState.mcpService
+        let subtitle: String
+        let control: SettingsServiceControl
+
+        if !mcp.isListening {
+            subtitle = "Turn on WebMCP to expose AfterTalk's live AppleTalk & AFP tools via navigator.modelContext."
+            control = .stopped(canStart: true) { [self] in mcp.start(appState: appState) }
+        } else if mcp.webMCPBrowserSupported {
+            subtitle = "Browser navigator.modelContext connected · Live Classic Mac LAN tools active."
+            control = .running { mcp.stop() }
+        } else {
+            subtitle = "Awaiting browser navigator.modelContext support · Tools ready via window.aftertalkMCP."
+            control = .running { mcp.stop() }
+        }
+
         renderPaneHeader(
             id: "mcp",
             icon: SystemIconTextures.shared.mcp32,
-            title: "MCP Server (Desktop Only)",
-            subtitle: "Requires the native macOS or Linux AfterTalk app for local AI agent bridges.",
+            title: mcp.statusMessage,
+            subtitle: subtitle,
             width: width,
-            monitor: nil,
-            serviceControl: nil
+            monitor: SettingsMonitorAction("Activity...", tooltip: "Open MCP Activity") { [self] in
+                appState.openMCPActivityWindow()
+            },
+            serviceControl: control
         )
     }
 
     @UIBuilder func renderMCPBody(width: Float) -> Void {
-        PlatinumGroupBox("Model Context Protocol (MCP)", width: width) {
-            TextWrapped("Local Unix domain socket and localhost HTTP MCP server endpoints are available when running AfterTalk natively on macOS or Linux.")
+        let mcp = appState.mcpService
+        let boxInnerWidth: Float = width - 20
+
+        PlatinumGroupBox("Browser WebMCP (navigator.modelContext)", width: width) {
+            let readOnlyBinding = Binding<Bool>(
+                get: { mcp.readOnly },
+                set: { newValue in
+                    guard newValue != mcp.readOnly else { return }
+                    mcp.readOnly = newValue
+                    mcp.updateStatusLine()
+                }
+            )
+            Checkbox("Read-Only Mode (disable AFP writes, deletes, and ANA remote input)", value: readOnlyBinding)
+            Spacing()
+            Caption("Exposes AfterTalk's live EtherTalk Phase 2, AFP 2.2, Apple Network Assistant, and AppleScript tools to browser AI agents with zero local server required.")
+        }
+
+        Spacing()
+
+        let tools = WASIMCPBridge.shared.toolDescriptors
+        let tableH = max(140, (UI.contentRegionAvail.y - 28).rounded(.down))
+        PlatinumGroupBox("Registered Tools (\(tools.count))", width: width) {
+            ListFontScope {
+                Table(
+                    "##wasi_mcp_tools_table",
+                    columns: 2,
+                    flags: PlatinumForm.tableFlags,
+                    outerSize: ImVec2(boxInnerWidth, tableH)
+                ) {
+                    TableSetupColumn("Tool", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 160)
+                    TableSetupColumn("Description", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
+
+                    ForEachIndex(0..<tools.count) { i in
+                        let tool = tools[i]
+                        TableNextRow()
+                        TableNextColumn()
+                        Text(tool.name)
+                        TableNextColumn()
+                        Text(tool.description).tooltip(tool.description)
+                    }
+                }
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
+            }
         }
     }
 }

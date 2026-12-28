@@ -30,6 +30,7 @@ final class ANAAudioController {
 
     var platformRuntime: AnyObject?
     var streamTask: Task<Void, Never>?
+    private var streamGeneration: UInt64 = 0
 
     var selectedMode: ANAAudioMode {
         modeIndex == 1 ? .talk : .announce
@@ -115,6 +116,8 @@ final class ANAAudioController {
         }
 
         stop()
+        streamGeneration &+= 1
+        let gen = streamGeneration
         isStreaming = true
         packetsSent = 0
         packetsReceived = 0
@@ -166,13 +169,19 @@ final class ANAAudioController {
                         self.statusLine = "Attention chime sent (\(stats.packetsSent) pkts)."
                     }
                 } catch is CancellationError {
-                    self.statusLine = "Stopped."
+                    if self.streamGeneration == gen {
+                        self.statusLine = "Stopped."
+                    }
                 } catch {
-                    self.statusLine = PlatinumForm.friendlyError(error)
+                    if self.streamGeneration == gen {
+                        self.statusLine = PlatinumForm.friendlyError(error)
+                    }
                 }
-                self.isStreaming = false
-                self.txLevel = 0
-                self.rxLevel = 0
+                if self.streamGeneration == gen {
+                    self.isStreaming = false
+                    self.txLevel = 0
+                    self.rxLevel = 0
+                }
             }
         } else {
             statusLine = "Starting Two-Way Talk with \(machine.endpoint.name)..."
@@ -187,19 +196,26 @@ final class ANAAudioController {
                         machineName: machine.endpoint.name
                     )
                 } catch is CancellationError {
-                    self.statusLine = "Talk stopped."
+                    if self.streamGeneration == gen {
+                        self.statusLine = "Talk stopped."
+                    }
                 } catch {
-                    self.statusLine = PlatinumForm.friendlyError(error)
+                    if self.streamGeneration == gen {
+                        self.statusLine = PlatinumForm.friendlyError(error)
+                    }
                 }
-                self.isStreaming = false
-                self.txLevel = 0
-                self.rxLevel = 0
+                if self.streamGeneration == gen {
+                    self.isStreaming = false
+                    self.txLevel = 0
+                    self.rxLevel = 0
+                }
             }
         }
     }
 
     /// Stop any active audio stream and release host audio devices.
     func stop() {
+        streamGeneration &+= 1
         streamTask?.cancel()
         streamTask = nil
         stopNativeAudioDevices()
@@ -213,6 +229,8 @@ final class ANAAudioController {
 
     private func startDemoPreview(for machine: ANALabMachine) {
         stop()
+        streamGeneration &+= 1
+        let gen = streamGeneration
         isStreaming = true
         packetsSent = 0
         packetsReceived = 0
@@ -235,10 +253,12 @@ final class ANAAudioController {
                 }
                 try? await Task.sleep(for: .milliseconds(70))
             }
-            self.isStreaming = false
-            self.txLevel = 0
-            self.rxLevel = 0
-            self.statusLine = "Demo audio session finished (\(self.packetsSent) pkts)."
+            if self.streamGeneration == gen {
+                self.isStreaming = false
+                self.txLevel = 0
+                self.rxLevel = 0
+                self.statusLine = "Demo audio session finished (\(self.packetsSent) pkts)."
+            }
         }
     }
 

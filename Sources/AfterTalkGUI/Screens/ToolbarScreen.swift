@@ -358,7 +358,7 @@ struct MainToolbarStrip: Screen {
         MenuItem("Script Editor...") {
             appState.openScriptEditorWindow()
         }
-        if labels.supportsHelperDaemon {
+        if labels.supportsHelperDaemon && PlatformBridge.supportsPrivilegedHelper {
             MenuItem("Helper Monitor...") {
                 appState.openHelperMonitorWindow()
             }

@@ -9,8 +9,13 @@
 //    (`StatusBarController`).
 
 import { L2EthernetSwitch } from './l2-switch.mjs';
+import { VirtualTCPIPRouter } from './vnet/router.mjs';
+import { WISP_PRESETS } from './vnet/wisp.mjs';
+import { BrowserP2PBridge } from './p2p-bridge.mjs';
 import { startAfterTalkHost } from './aftertalk-host.mjs';
 import { startBasiliskMachine } from './basilisk-host.mjs';
+import { PrintPDFManager } from './print-pdf-manager.mjs';
+import { WebSerialBridge } from './webserial-bridge.mjs';
 
 const MAX_RECENT_FRAMES = 200;
 
@@ -149,13 +154,43 @@ async function bootDesktop() {
 
   const wm = new DesktopWindowManager(stageEl);
 
-  // Recent frame ring buffer for live EtherTalk telemetry and automated verification.
+  // Recent frame ring buffer for live EtherTalk + TCP/IP telemetry and automated verification.
   const recentFrames = [];
   const ethSwitch = new L2EthernetSwitch({
     onFrame(info) {
       recentFrames.push({ t: Math.round(performance.now()), ...info });
       if (recentFrames.length > MAX_RECENT_FRAMES) recentFrames.shift();
     },
+  });
+
+  // Userspace virtual TCP/IP router (`10.0.2.1/24`, DHCP `10.0.2.100-199`, DNS `aftertalk.internal`)
+  // plugged directly into the shared L2 learning Ethernet switch.
+  const vnetRouter = new VirtualTCPIPRouter({
+    gatewayIp: '10.0.2.1',
+    dhcpStart: '10.0.2.100',
+    dhcpEnd: '10.0.2.199',
+  });
+  vnetRouter.attachToSwitch(ethSwitch, 'vnet-router');
+
+  // Opt-in Wisp v1/v2 outbound TCP/UDP uplink via `?wisp=wss://...` (or `?wisp=mercury` / `?wisp=anura`).
+  // Strictly OFF by default so offline / CI runs never contact external third-party relays.
+  const urlParams = new URLSearchParams(location.search);
+  const wispParam = urlParams.get('wisp');
+  if (wispParam) {
+    const wispVer = Number(urlParams.get('wispVersion') || 0) === 2 ? 2 : 1;
+    try {
+      vnetRouter.enableWisp({ url: wispParam, wispVersion: wispVer });
+    } catch (err) {
+      console.warn('[AfterTalk Demo] Ignoring invalid ?wisp parameter:', err);
+    }
+  }
+
+  // Browser-to-browser P2P L2/AppleTalk peering fabric (`BroadcastChannel` multi-tab + WebRTC).
+  const p2pBridge = new BrowserP2PBridge({
+    ethSwitch,
+    displayName: 'AfterTalk Browser',
+    zoneName: 'AfterTalk',
+    roomName: 'aftertalk-lan',
   });
 
   // Load machine catalog manifest
@@ -410,6 +445,7 @@ async function bootDesktop() {
   // Platinum window (Chooser, File Browsers, Settings, Get Info) floats independently right
   // on the desktop alongside Classic Mac emulator windows and desktop icons!
   const aftertalkCanvas = document.getElementById('aftertalk-canvas');
+  const printBannerEl = document.getElementById('print-banner');
   wm.register('aftertalk', aftertalkCanvas);
   wm.focus('aftertalk');
 
@@ -418,6 +454,30 @@ async function bootDesktop() {
     renderTaskbarWindows();
   };
 
+  const fallbackR2Base = manifest.defaultAssetBaseUrl
+    ? (manifest.defaultAssetBaseUrl.endsWith('/') ? manifest.defaultAssetBaseUrl : `${manifest.defaultAssetBaseUrl}/`)
+    : 'https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/demo/';
+
+  const printManager = new PrintPDFManager({
+    bannerEl: printBannerEl,
+    gsBaseUrl: `${assetBase}gs/`,
+    fallbackGsBaseUrl: `${fallbackR2Base}gs/`,
+    onJobStatus: (jobID, status, pdfByteCount, detail, filename) => {
+      aftertalkHost?.reportPrintJobStatus(jobID, status, pdfByteCount, detail, filename);
+    },
+    onOpenQueue: () => {
+      aftertalkHost?.openPrinters();
+      wm.focus('aftertalk');
+    },
+  });
+
+  // Browser WebSerial bridge for ARAP Dial-In modems and TashTalk LocalTalk hardware
+  const webSerial = new WebSerialBridge({
+    ethSwitch,
+    onArapRx: (bytes) => aftertalkHost?.receiveSerial(bytes),
+    onArapDisconnect: (reason) => aftertalkHost?.notifySerialDisconnected(reason),
+    onStateChange: (st) => aftertalkHost?.syncTashTalkStatus(st),
+  });
   aftertalkHost = await startAfterTalkHost({
     canvas: aftertalkCanvas,
     container: stageEl,
@@ -425,7 +485,16 @@ async function bootDesktop() {
     assetRoot: './assets/',
     lanMode: true,
     transparent: true,
+    vnetRouter,
+    p2pBridge,
+    webSerial,
     onEthTx: (frame) => ethSwitch.send('aftertalk', frame),
+    onPrintJobReceived: (meta, bytes) => {
+      void printManager.handlePrintJob(meta, bytes);
+    },
+    onPrintJobOpen: (jobID, opts) => {
+      printManager.openJob(jobID, opts);
+    },
     onStatus: setBootStatus,
     isFocused: () => wm.activeId === 'aftertalk',
     onFocusRequest: () => {
@@ -433,6 +502,7 @@ async function bootDesktop() {
       wm.focus('aftertalk');
     },
   });
+  aftertalkHost.syncTashTalkStatus(webSerial.getStatus());
   aftertalkHost.setSystemDarkMode(currentTheme === 'dark');
   ethSwitch.attach('aftertalk', (frame) => aftertalkHost.receiveEthernet(frame));
   renderTaskbarWindows();
@@ -802,6 +872,9 @@ async function bootDesktop() {
     getAfterTalkStats() {
       return aftertalkHost?.getStats() || null;
     },
+    getAnaAudioStats() {
+      return aftertalkHost?.getAnaAudioStats() || null;
+    },
     getAfterTalkStatus() {
       return aftertalkHost?.getStatus() || null;
     },
@@ -821,8 +894,67 @@ async function bootDesktop() {
       aftertalkHost?.openChooser();
       wm.focus('aftertalk');
     },
+    openAfterTalkPrinters() {
+      aftertalkHost?.openPrinters();
+      wm.focus('aftertalk');
+    },
+    getPrintJobs() {
+      return printManager.getJobsSummary();
+    },
+    getPrintJobPDFBase64(jobID) {
+      return printManager.getJobPDFBase64(jobID);
+    },
+    openPrintJob(jobID, opts) {
+      return printManager.openJob(jobID, opts);
+    },
+    hasGhostscriptWorkerStarted() {
+      return printManager.hasWorkerStarted();
+    },
+    openMCPActivity() {
+      aftertalkHost?.openMCPActivity();
+      wm.focus('aftertalk');
+    },
+    getWebMCP() {
+      return aftertalkHost?.webmcp || window.aftertalkMCP || null;
+    },
+    openARAPSettings() {
+      aftertalkHost?.openARAPSettings();
+      wm.focus('aftertalk');
+    },
+    webSerial: {
+      isSupported: () => webSerial.isSupported(),
+      getStatus: () => webSerial.getStatus(),
+      openArap: (opts) => webSerial.openArap(opts),
+      closeArap: (reason) => webSerial.closeArap(reason),
+      openTashTalk: (opts) => webSerial.openTashTalk(opts),
+      closeTashTalk: (reason) => webSerial.closeTashTalk(reason),
+      closeAll: () => webSerial.closeAll(),
+    },
     triggerNBPRefresh() {
       aftertalkHost?.triggerNBPRefresh();
+    },
+    serviceAction(serviceName, start = true, openWindow = 0) {
+      return aftertalkHost?.serviceAction(serviceName, start, openWindow) || false;
+    },
+    getVNetSnapshot() {
+      return vnetRouter.snapshot();
+    },
+    vnet: vnetRouter,
+    wisp: {
+      presets: WISP_PRESETS,
+      enable: (opts) => vnetRouter.enableWisp(typeof opts === 'string' ? { url: opts } : opts),
+      disable: () => vnetRouter.disableWisp(),
+      status: () => vnetRouter.wispStatus(),
+    },
+    getP2PSnapshot() {
+      return p2pBridge.snapshot();
+    },
+    p2p: {
+      start: (cfg) => p2pBridge.start(cfg),
+      stop: () => p2pBridge.stop(),
+      createWebRTCOffer: (timeoutMs) => p2pBridge.createWebRTCOffer(timeoutMs),
+      acceptWebRTCSignal: (code, timeoutMs) => p2pBridge.acceptWebRTCSignal(code, timeoutMs),
+      snapshot: () => p2pBridge.snapshot(),
     },
     getSwitchSnapshot() {
       return {

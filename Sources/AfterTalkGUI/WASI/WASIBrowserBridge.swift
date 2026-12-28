@@ -88,6 +88,25 @@ func wasi_fs_request(
     _ payloadLen: Int32
 )
 
+/// Delivers a completed AppleTalk PAP print job's metadata JSON and raw spool bytes
+/// (PostScript or pre-rendered PDF) to the browser host for Ghostscript WASM PDF
+/// conversion, Blob caching, and automatic `.pdf` download.
+@_extern(wasm, module: "aftertalk_gui", name: "aftertalk_print_job_received")
+func aftertalk_print_job_received(
+    _ metaPtr: UnsafeRawPointer?,
+    _ metaLen: Int32,
+    _ dataPtr: UnsafeRawPointer?,
+    _ dataLen: Int32
+)
+
+/// Requests that the browser host open (`download == 0`) or re-download (`download != 0`)
+/// the converted PDF cached for `jobID`.
+@_extern(wasm, module: "aftertalk_gui", name: "aftertalk_print_job_open")
+func aftertalk_print_job_open(
+    _ jobIDPtr: UnsafeRawPointer?,
+    _ jobIDLen: Int32,
+    _ download: Int32
+)
 // MARK: - Browser Asset & Runtime Registry
 
 /// Holds browser-loaded font TTF bytes, pre-decoded 32x32/16x16 Classic Mac RGBA icons,
@@ -164,6 +183,27 @@ enum WASIAssetRegistry {
             valBytes.withUnsafeBytes { vBuf in
                 wasi_gui_storage_set(kBuf.baseAddress, Int32(kBuf.count), vBuf.baseAddress, Int32(vBuf.count))
             }
+        }
+    }
+
+    static func notifyPrintJobReceived(metaJSON: String, data: Data) {
+        let metaBytes = Array(metaJSON.utf8)
+        metaBytes.withUnsafeBytes { mBuf in
+            data.withUnsafeBytes { dBuf in
+                aftertalk_print_job_received(
+                    mBuf.baseAddress,
+                    Int32(mBuf.count),
+                    dBuf.baseAddress,
+                    Int32(dBuf.count)
+                )
+            }
+        }
+    }
+
+    static func openPrintJobPDF(jobID: String, download: Bool) {
+        let idBytes = Array(jobID.utf8)
+        idBytes.withUnsafeBytes { buf in
+            aftertalk_print_job_open(buf.baseAddress, Int32(buf.count), download ? 1 : 0)
         }
     }
 }
@@ -416,6 +456,9 @@ private struct BrowserDesktopScene: Scene {
             if ImGui.MenuItem("Script Editor", nil, appState.showScriptEditor, true) {
                 appState.openScriptEditorWindow()
             }
+            if ImGui.MenuItem("MCP Activity", nil, appState.showMCPActivity, true) {
+                appState.openMCPActivityWindow()
+            }
             if ImGui.MenuItem("Peers Activity", nil, appState.showP2PActivity, true) {
                 appState.openP2PActivityWindow()
             }
@@ -608,6 +651,10 @@ func wasi_gui_init(
 
         // Boot the live in-process Classic Mac AppleTalk + AFP 2.2 virtual network and open Macintosh HD!
         WASIVirtualEnvironment.shared.boot(appState: appState)
+
+        // Attach the live pure-Swift WebMCP bridge to AppState so navigator.modelContext calls
+        // dispatch straight against our live EtherTalk Phase 2 node and log to MCP Activity.
+        WASIMCPBridge.shared.attach(appState: appState)
 
         // Start the cross-platform `StatusBarController` backed by WASI `SystemTray`
         // so the browser taskbar tray icon renders the exact live AfterTalk menu.
@@ -837,6 +884,70 @@ func aftertalk_open_chooser() {
     _ = WASIReactorExecutor.shared.poll(budget: 1_000)
 }
 
+/// Opens and focuses AfterTalk's Printing Activity window (used by browser print notifications
+/// and automated demo verification).
+@_expose(wasm, "aftertalk_open_printers")
+@_cdecl("aftertalk_open_printers")
+func aftertalk_open_printers() {
+    guard g_runtimeReady else { return }
+    MainActor.assumeIsolated {
+        g_appState?.openPrintersWindow()
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+}
+
+/// Updates the status of an in-flight browser print job after Ghostscript WASM conversion.
+///
+/// - `status`: `0` = converting, `1` = PDF ready, `< 0` = conversion error.
+/// - `pdfByteCount`: size of the resulting `%PDF-` document when `status == 1` (`<= 0` leaves existing byte count).
+@_expose(wasm, "aftertalk_print_job_status")
+@_cdecl("aftertalk_print_job_status")
+func aftertalk_print_job_status(
+    _ jobIDPtr: UnsafeRawPointer?,
+    _ jobIDLen: Int32,
+    _ status: Int32,
+    _ pdfByteCount: Int32,
+    _ detailPtr: UnsafeRawPointer?,
+    _ detailLen: Int32,
+    _ filenamePtr: UnsafeRawPointer?,
+    _ filenameLen: Int32
+) {
+    guard g_runtimeReady else { return }
+    let idStr = utf8String(jobIDPtr, jobIDLen)
+    guard let uuid = UUID(uuidString: idStr) else { return }
+    let detail = utf8String(detailPtr, detailLen)
+    let filename = utf8String(filenamePtr, filenameLen)
+
+    MainActor.assumeIsolated {
+        guard let printing = g_appState?.printSharingService else { return }
+        if status == 1 {
+            let safeName = filename.isEmpty ? "\(uuid.uuidString).pdf" : filename
+            let virtualPath = "\(PlatformBridge.printJobVirtualPrefix)\(uuid.uuidString)/\(safeName)"
+            printing.updateReceivedJob(
+                id: uuid,
+                format: "PDF",
+                detail: detail.isEmpty ? "Converted to PDF (\(safeName))" : detail,
+                outputPath: .some(virtualPath),
+                byteCount: pdfByteCount > 0 ? Int(pdfByteCount) : nil
+            )
+        } else if status == 0 {
+            printing.updateReceivedJob(
+                id: uuid,
+                format: "Converting...",
+                detail: detail.isEmpty ? "Converting PostScript to PDF..." : detail
+            )
+        } else {
+            printing.updateReceivedJob(
+                id: uuid,
+                format: "Error",
+                detail: detail.isEmpty ? "PostScript to PDF conversion failed." : detail,
+                outputPath: .some(nil)
+            )
+        }
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+}
+
 /// Writes visible top-level AfterTalk window bounding boxes as a JSON array of
 /// `[x, y, width, height]` objects into `outPtr` for diagnostics and E2E verification.
 @_expose(wasm, "aftertalk_window_rects_json")
@@ -932,4 +1043,204 @@ func wasi_fs_complete(
     _ = WASIReactorExecutor.shared.poll(budget: 4_000)
 }
 
+/// Starts or stops a named virtual TCP/IP or P2P service (`"retro-proxy"`, `"macip"`, `"p2p"`, `"time"`)
+/// and optionally opens its Settings or Activity window (`openWindow != 0`). Used by the browser
+/// demo E2E harness and developer API.
+@_expose(wasm, "aftertalk_demo_service_action")
+@_cdecl("aftertalk_demo_service_action")
+func aftertalk_demo_service_action(
+    _ servicePtr: UnsafeRawPointer?,
+    _ serviceLen: Int32,
+    _ startFlag: Int32,
+    _ openWindow: Int32
+) -> Int32 {
+    guard g_runtimeReady else { return 0 }
+    let name = utf8String(servicePtr, serviceLen)
+    let ok: Bool = MainActor.assumeIsolated {
+        guard let appState = g_appState else { return false }
+        switch name {
+        case "retro-proxy":
+            if startFlag != 0 {
+                appState.retroProxyService.startHTTPProxy()
+            } else {
+                appState.retroProxyService.stopHTTPProxy()
+            }
+            if openWindow == 1 {
+                appState.openRetroProxySettingsWindow()
+            } else if openWindow == 2 {
+                appState.openRetroProxyLogWindow()
+            }
+            return true
+        case "macip":
+            if startFlag != 0 {
+                appState.macIPGatewayService.start(availableInterfaces: ["wasm0"], useXPC: false)
+            } else {
+                appState.macIPGatewayService.stop()
+            }
+            if openWindow == 1 {
+                appState.openSettingsWindow(tab: 4)
+            } else if openWindow == 2 {
+                appState.openMacIPLeasesWindow()
+            }
+            return true
+        case "p2p":
+            if startFlag != 0 {
+                appState.p2pService.start()
+            } else {
+                appState.p2pService.stop()
+            }
+            if openWindow == 1 {
+                appState.openP2PSettingsWindow()
+            } else if openWindow == 2 {
+                appState.openP2PActivityWindow()
+            }
+            return true
+        case "time":
+            if startFlag != 0 {
+                appState.timeServerService.start(availableInterfaces: ["wasm0"], useXPC: false)
+            } else {
+                appState.timeServerService.stop()
+            }
+            if openWindow == 1 {
+                appState.openSettingsWindow(tab: 5)
+            }
+            return true
+        default:
+            return false
+        }
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    return ok ? 1 : 0
+}
+
+// MARK: - WebMCP (`navigator.modelContext`) C-ABI Exports
+
+/// Writes the UTF-8 JSON array of registered AfterTalk MCP tools (name, description,
+/// JSON Schema `inputSchema`, annotations) into `outPtr`.
+///
+/// Sizing convention:
+/// - Pass `outPtr == nil` or `outCap == 0` to query the exact required byte length.
+/// - Pass a buffer with `outCap >= requiredLen` to copy the JSON and receive the byte count.
+/// - Returns `-1` if uninitialized or if a non-zero `outCap` is smaller than required.
+@_expose(wasm, "aftertalk_mcp_tools_json")
+@_cdecl("aftertalk_mcp_tools_json")
+func aftertalk_mcp_tools_json(_ outPtr: UnsafeMutableRawPointer?, _ outCap: Int32) -> Int32 {
+    guard g_runtimeReady else { return -1 }
+    let data = MainActor.assumeIsolated {
+        WASIMCPBridge.shared.toolsJSONData()
+    }
+    if outPtr == nil || outCap <= 0 {
+        return Int32(data.count)
+    }
+    guard data.count <= Int(outCap), let outPtr else { return -1 }
+    data.withUnsafeBytes { src in
+        guard let base = src.baseAddress else { return }
+        outPtr.copyMemory(from: base, byteCount: data.count)
+    }
+    return Int32(data.count)
+}
+
+/// Starts an asynchronous AfterTalk MCP tool call against the live WASI virtual AppleTalk
+/// services and returns a positive `callId` handle for polling via `aftertalk_mcp_call_poll`.
+/// Returns `-1` if the runtime is uninitialized or `nameLen <= 0`.
+@_expose(wasm, "aftertalk_mcp_call_start")
+@_cdecl("aftertalk_mcp_call_start")
+func aftertalk_mcp_call_start(
+    _ namePtr: UnsafeRawPointer?,
+    _ nameLen: Int32,
+    _ argsPtr: UnsafeRawPointer?,
+    _ argsLen: Int32,
+    _ clientPtr: UnsafeRawPointer?,
+    _ clientLen: Int32
+) -> Int32 {
+    guard g_runtimeReady, nameLen > 0 else { return -1 }
+    let name = utf8String(namePtr, nameLen)
+    let argsJSON = utf8String(argsPtr, argsLen)
+    let clientName = utf8String(clientPtr, clientLen)
+    guard !name.isEmpty else { return -1 }
+    let callID = MainActor.assumeIsolated {
+        WASIMCPBridge.shared.startCall(toolName: name, argsJSON: argsJSON, clientName: clientName)
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    return callID
+}
+
+/// Polls an in-flight WebMCP tool call started with `aftertalk_mcp_call_start`.
+///
+/// Return value semantics:
+/// - `0`: call is still running asynchronously
+/// - `> 0`: call finished; when `outPtr == nil` or `outCap == 0`, returns the exact required
+///   UTF-8 JSON byte length (without consuming the result); when `outCap >= byteLen`, copies
+///   the JSON result into `outPtr`, releases the completed buffer, and returns `byteLen`
+/// - `-1`: unknown `callId` or uninitialized runtime
+/// - `-2`: non-zero `outCap` was smaller than the completed result length (result retained)
+@_expose(wasm, "aftertalk_mcp_call_poll")
+@_cdecl("aftertalk_mcp_call_poll")
+func aftertalk_mcp_call_poll(
+    _ callID: Int32,
+    _ outPtr: UnsafeMutableRawPointer?,
+    _ outCap: Int32
+) -> Int32 {
+    guard g_runtimeReady else { return -1 }
+    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    let wantsCopy = (outPtr != nil && outCap > 0)
+    let cap = Int(outCap)
+    let outcome: (code: Int32, data: Data?) = MainActor.assumeIsolated {
+        guard let state = WASIMCPBridge.shared.peekCall(id: callID) else {
+            return (-1, nil)
+        }
+        guard let data = state else {
+            return (0, nil)
+        }
+        if !wantsCopy {
+            return (Int32(data.count), nil)
+        }
+        guard data.count <= cap else {
+            return (-2, nil)
+        }
+        guard let consumed = WASIMCPBridge.shared.consumeCall(id: callID) else {
+            return (-1, nil)
+        }
+        return (Int32(consumed.count), consumed)
+    }
+    if let payload = outcome.data, let outPtr {
+        payload.withUnsafeBytes { src in
+            guard let base = src.baseAddress else { return }
+            outPtr.copyMemory(from: base, byteCount: payload.count)
+        }
+    }
+    return outcome.code
+}
+
+/// Notifies WASI whether the host browser exposed `navigator.modelContext` (WebMCP) and
+/// how many tools were registered, updating AfterTalk's **MCP Activity** window status live.
+@_expose(wasm, "aftertalk_mcp_set_browser_status")
+@_cdecl("aftertalk_mcp_set_browser_status")
+func aftertalk_mcp_set_browser_status(
+    _ available: Int32,
+    _ registeredCount: Int32,
+    _ apiVariantPtr: UnsafeRawPointer?,
+    _ apiVariantLen: Int32
+) {
+    guard g_runtimeReady else { return }
+    let variant = utf8String(apiVariantPtr, apiVariantLen)
+    MainActor.assumeIsolated {
+        g_appState?.mcpService.updateBrowserWebMCPStatus(
+            supported: available != 0,
+            registeredCount: Int(registeredCount),
+            apiVariant: variant
+        )
+    }
+}
+
+/// Opens and focuses AfterTalk's **MCP Activity** window on `@MainActor`.
+@_expose(wasm, "aftertalk_open_mcp_activity")
+@_cdecl("aftertalk_open_mcp_activity")
+func aftertalk_open_mcp_activity() {
+    guard g_runtimeReady else { return }
+    MainActor.assumeIsolated {
+        g_appState?.openMCPActivityWindow()
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+}
 #endif
