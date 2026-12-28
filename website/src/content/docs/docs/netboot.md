@@ -21,6 +21,11 @@ AfterTalk can start compatible PowerPC Macs from a system image on your network 
 
 Click **Start** in NetBoot settings, then **Activity…**. Hold **N** as you power on the Mac, or select **Network Disk** in the **Startup Disk** control panel and click **Restart**. Watch NetBoot Activity for the Mac’s request, the transfer of its startup files and the connection to its system disk.
 
+![NetBoot Activity window in AfterTalk showing live TFTP, BSDP SELECT, BSDP LIST, and NetBoot 1.0 client events](/AfterTalk/gui/light/netboot-activity.png)
+![NetBoot Activity window in AfterTalk showing live TFTP, BSDP SELECT, BSDP LIST, and NetBoot 1.0 client events](/AfterTalk/gui/dark/netboot-activity.png)
+
+*NetBoot Activity tracking BSDP, NetBoot 1.0, and TFTP transfers*
+
 ![The Startup Disk control panel on Mac OS 9.2.2 with Network Disk selected for NetBoot](/AfterTalk/classic/startup-disk.png)
 
 *Selecting Network Disk in the Mac OS 9.2.2 Startup Disk control panel*

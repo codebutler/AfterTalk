@@ -23,6 +23,7 @@ export const sidebar = [
       'docs/time',
       'docs/netboot',
       'docs/network-tools',
+      'docs/customization',
     ],
   },
   {
