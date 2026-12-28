@@ -458,6 +458,7 @@ final class DiskImageSession: Identifiable {
         do {
             let macFile = try volume.extractFile(hfsItem)
             try Self.writeClassicMacFileLocally(macFile, to: localURL)
+            PlatformBridge.finalizeExportFile(at: localURL)
         } catch {
             onError?(error.localizedDescription)
         }
@@ -473,6 +474,7 @@ final class DiskImageSession: Identifiable {
             for hfsItem in hfsItems {
                 try extractRecursive(hfsItem, canonicalRoot: canonicalRoot, into: destinationDirectory, depth: 0)
             }
+            PlatformBridge.finalizeExportDirectory(at: destinationDirectory)
         } catch {
             onError?(error.localizedDescription)
         }
@@ -491,6 +493,7 @@ final class DiskImageSession: Identifiable {
             )
             let rootItems = volume.contents(ofDirectoryID: HFSVolume.rootDirectoryID).map(Self.makeAFPFileInfo)
             extractItems(rootItems, to: volFolder)
+            PlatformBridge.finalizeExportDirectory(at: parentDirectory)
         } catch {
             onError?(error.localizedDescription)
         }

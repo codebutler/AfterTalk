@@ -38,6 +38,12 @@ func wasi_gui_download_file(
     _ dataLen: Int32
 )
 
+/// Opens a browser `<input type="file">` picker (with `multiple` when `multiple != 0`).
+/// JS delivers selected file payloads asynchronously via `wasi_gui_file_picker_add_file`
+/// and finalizes (or cancels) the request via `wasi_gui_file_picker_complete`.
+@_extern(wasm, module: "aftertalk_gui", name: "wasi_gui_pick_files")
+func wasi_gui_pick_files(_ reqId: UInt32, _ multiple: Int32)
+
 @_extern(wasm, module: "aftertalk_gui", name: "wasi_gui_open_url")
 func wasi_gui_open_url(_ ptr: UnsafeRawPointer?, _ len: Int32)
 
@@ -205,6 +211,80 @@ enum WASIAssetRegistry {
         idBytes.withUnsafeBytes { buf in
             aftertalk_print_job_open(buf.baseAddress, Int32(buf.count), download ? 1 : 0)
         }
+    }
+}
+
+// MARK: - Async Browser `<input type="file">` Picker Bridge
+
+/// Coordinates asynchronous browser `<input type="file">` selections from `PlatformBridge.chooseOpenURLsAsync`,
+/// staging picked `File` bytes into WASI's in-memory filesystem under `/tmp/picked/<uuid>/<filename>`
+/// so every shared screen, service, and codec reads standard `URL`s without `#if os(WASI)` guards.
+@MainActor
+final class WASIBrowserFilePicker {
+    static let shared = WASIBrowserFilePicker()
+
+    private struct PendingRequest {
+        let directoryURL: URL
+        var urls: [URL]
+        let completion: @MainActor ([URL]) -> Void
+    }
+
+    private var nextReqID: UInt32 = 1
+    private var pending: [UInt32: PendingRequest] = [:]
+
+    private init() {}
+
+    func pickFiles(
+        allowsMultipleSelection: Bool,
+        completion: @escaping @MainActor ([URL]) -> Void
+    ) {
+        let reqID = nextReqID
+        nextReqID &+= 1
+        if nextReqID == 0 { nextReqID = 1 }
+        let dir = URL(fileURLWithPath: "/tmp/picked/\(UUID().uuidString)", isDirectory: true)
+        pending[reqID] = PendingRequest(directoryURL: dir, urls: [], completion: completion)
+        wasi_gui_pick_files(reqID, allowsMultipleSelection ? 1 : 0)
+    }
+
+    func addFile(reqID: UInt32, name: String, data: Data) {
+        guard var req = pending[reqID] else { return }
+        let sanitized = Self.sanitizePickedFilename(name)
+        do {
+            try FileManager.default.createDirectory(at: req.directoryURL, withIntermediateDirectories: true)
+            var dest = req.directoryURL.appendingPathComponent(sanitized, isDirectory: false)
+            if FileManager.default.fileExists(atPath: dest.path) {
+                let ext = dest.pathExtension
+                let stem = dest.deletingPathExtension().lastPathComponent
+                var suffix = 2
+                while FileManager.default.fileExists(atPath: dest.path) {
+                    let candidate = ext.isEmpty ? "\(stem)-\(suffix)" : "\(stem)-\(suffix).\(ext)"
+                    dest = req.directoryURL.appendingPathComponent(candidate, isDirectory: false)
+                    suffix += 1
+                }
+            }
+            try data.write(to: dest)
+            req.urls.append(dest)
+            pending[reqID] = req
+        } catch {
+            WASIAssetRegistry.log(3, "Failed to stage picked file '\(sanitized)': \(error)")
+        }
+    }
+
+    func complete(reqID: UInt32) {
+        guard let req = pending.removeValue(forKey: reqID) else { return }
+        req.completion(req.urls)
+    }
+
+    private static func sanitizePickedFilename(_ name: String) -> String {
+        let cleaned = name
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: "\0", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
+            return "file.bin"
+        }
+        return cleaned
     }
 }
 
@@ -787,6 +867,39 @@ func wasi_gui_drop_file(
     guard !name.isEmpty, let dataPtr, dataLen >= 0 else { return }
     let data = dataLen > 0 ? Data(bytes: dataPtr, count: Int(dataLen)) : Data()
     WASIAssetRegistry.pendingDroppedFiles.append((name: name, data: data))
+}
+
+/// Stages one file selected via the browser `<input type="file">` picker for `reqId`
+/// into WASI's in-memory filesystem under `/tmp/picked/<uuid>/<filename>`.
+@_expose(wasm, "wasi_gui_file_picker_add_file")
+@_cdecl("wasi_gui_file_picker_add_file")
+func wasi_gui_file_picker_add_file(
+    _ reqId: UInt32,
+    _ namePtr: UnsafeRawPointer?,
+    _ nameLen: Int32,
+    _ dataPtr: UnsafeRawPointer?,
+    _ dataLen: Int32
+) {
+    guard g_runtimeReady else { return }
+    let name = utf8String(namePtr, nameLen)
+    let data: Data = (dataPtr != nil && dataLen > 0)
+        ? Data(bytes: dataPtr!, count: Int(dataLen))
+        : Data()
+    MainActor.assumeIsolated {
+        WASIBrowserFilePicker.shared.addFile(reqID: reqId, name: name, data: data)
+    }
+}
+
+/// Finalizes an in-flight browser `<input type="file">` picker request (with 0 or more staged files)
+/// and pumps the Swift cooperative reactor so uploads, print jobs, and disk image opens start immediately.
+@_expose(wasm, "wasi_gui_file_picker_complete")
+@_cdecl("wasi_gui_file_picker_complete")
+func wasi_gui_file_picker_complete(_ reqId: UInt32) {
+    guard g_runtimeReady else { return }
+    MainActor.assumeIsolated {
+        WASIBrowserFilePicker.shared.complete(reqID: reqId)
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
 }
 
 // MARK: - Virtual EtherTalk Phase 2 L2 Bridge Exports

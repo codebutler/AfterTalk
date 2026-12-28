@@ -358,25 +358,32 @@ struct DiskImageBrowserScreen: Screen {
         }
 
         MenuItem(isMulti ? "Extract \(selected.count) Items..." : "Extract to Disk...") { [self] in
+            let session = self.session
             if selected.count == 1, let single = selected.first, !single.isDirectory {
-                if let url = PlatformBridge.chooseSaveURL(title: "Extract File", defaultName: single.name) {
-                    session.extractSingleFile(single, to: url)
+                PlatformBridge.chooseSaveURLAsync(title: "Extract File", defaultName: single.name) { url in
+                    if let url {
+                        session.extractSingleFile(single, to: url)
+                    }
                 }
-            } else if let dirURL = PlatformBridge.chooseOpenURLs(
-                title: "Extract Items",
-                prompt: "Extract Here",
-                canChooseFiles: false,
-                canChooseDirectories: true,
-                allowsMultipleSelection: false
-            ).first {
-                session.extractItems(selected, to: dirURL)
+            } else {
+                PlatformBridge.chooseExportDirectoryAsync(
+                    title: "Extract Items",
+                    prompt: "Extract Here"
+                ) { dirURL in
+                    if let dirURL {
+                        session.extractItems(selected, to: dirURL)
+                    }
+                }
             }
         }
 
         if !isMulti && !item.isDirectory {
             MenuItem("Export as MacBinary (.bin)...") { [self] in
-                if let url = PlatformBridge.chooseSaveURL(title: "Export as MacBinary", defaultName: "\(item.name).bin") {
-                    session.exportAsMacBinary(item, to: url)
+                let session = self.session
+                PlatformBridge.chooseSaveURLAsync(title: "Export as MacBinary", defaultName: "\(item.name).bin") { url in
+                    if let url {
+                        session.exportAsMacBinary(item, to: url)
+                    }
                 }
             }
         }
@@ -411,14 +418,14 @@ struct DiskImageBrowserScreen: Screen {
         }
         Separator()
         MenuItem("Extract Entire Volume...") { [self] in
-            if let dirURL = PlatformBridge.chooseOpenURLs(
+            let session = self.session
+            PlatformBridge.chooseExportDirectoryAsync(
                 title: "Extract Disk Image Volume",
-                prompt: "Extract Here",
-                canChooseFiles: false,
-                canChooseDirectories: true,
-                allowsMultipleSelection: false
-            ).first {
-                session.extractEntireVolume(to: dirURL)
+                prompt: "Extract Here"
+            ) { dirURL in
+                if let dirURL {
+                    session.extractEntireVolume(to: dirURL)
+                }
             }
         }
     }

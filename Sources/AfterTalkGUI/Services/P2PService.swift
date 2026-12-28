@@ -694,22 +694,28 @@ final class P2PService {
     // MARK: - Identity Backup / Restore
 
     func beginExportIdentity() {
-        guard let url = PlatformBridge.chooseSaveURL(title: "Export Peer Identity", defaultName: "AfterTalk-Identity.aftkey") else {
-            return
+        PlatformBridge.chooseSaveURLAsync(title: "Export Peer Identity", defaultName: "AfterTalk-Identity.aftkey") { [weak self] url in
+            guard let self, let url else { return }
+            self.backupTargetURL = url
+            self.backupModalIsImport = false
+            self.backupPassphraseDraft = ""
+            self.showBackupPassphraseModal = true
         }
-        backupTargetURL = url
-        backupModalIsImport = false
-        backupPassphraseDraft = ""
-        showBackupPassphraseModal = true
     }
 
     func beginImportIdentity() {
-        let urls = PlatformBridge.chooseOpenURLs(title: "Import Peer Identity", prompt: "Import", canChooseFiles: true, canChooseDirectories: false)
-        guard let url = urls.first else { return }
-        backupTargetURL = url
-        backupModalIsImport = true
-        backupPassphraseDraft = ""
-        showBackupPassphraseModal = true
+        PlatformBridge.chooseOpenURLsAsync(
+            title: "Import Peer Identity",
+            prompt: "Import",
+            canChooseFiles: true,
+            canChooseDirectories: false
+        ) { [weak self] urls in
+            guard let self, let url = urls.first else { return }
+            self.backupTargetURL = url
+            self.backupModalIsImport = true
+            self.backupPassphraseDraft = ""
+            self.showBackupPassphraseModal = true
+        }
     }
 
     func confirmBackupPassphrase() {
@@ -747,6 +753,7 @@ final class P2PService {
             } else if let id = identity {
                 let data = try id.exportEncryptedBackup(passphrase: pass)
                 try data.writeAtomicallyIfSupported(to: url)
+                PlatformBridge.finalizeExportFile(at: url)
                 setTransientFeedback("Exported encrypted identity backup to \(url.lastPathComponent).")
             }
             showBackupPassphraseModal = false

@@ -240,6 +240,62 @@ export async function startAfterTalkHost({
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
     },
+    wasi_gui_pick_files(reqId, multiple) {
+      const id = reqId >>> 0;
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.multiple = multiple !== 0;
+      input.style.position = 'fixed';
+      input.style.left = '-9999px';
+      input.style.top = '-9999px';
+      input.style.opacity = '0';
+      input.style.pointerEvents = 'none';
+      document.body.appendChild(input);
+
+      let settled = false;
+      const cleanup = () => {
+        input.remove();
+      };
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        exports?.wasi_gui_file_picker_complete?.(id);
+      };
+
+      input.addEventListener('change', async () => {
+        if (settled) return;
+        settled = true;
+        const files = Array.from(input.files || []);
+        cleanup();
+        try {
+          for (const file of files) {
+            const nameBytes = encoder.encode(file.name || 'file.bin');
+            const dataBytes = new Uint8Array(await file.arrayBuffer());
+            withWasmBytes(nameBytes, (nPtr, nLen) => {
+              withWasmBytes(dataBytes, (dPtr, dLen) => {
+                exports?.wasi_gui_file_picker_add_file?.(id, nPtr, nLen, dPtr, dLen);
+              });
+            });
+          }
+        } catch (err) {
+          console.warn('[AfterTalk] Failed to read picked file:', err);
+        } finally {
+          exports?.wasi_gui_file_picker_complete?.(id);
+        }
+      }, { once: true });
+
+      input.addEventListener('cancel', () => {
+        finish();
+      }, { once: true });
+
+      try {
+        input.click();
+      } catch (err) {
+        console.warn('[AfterTalk] Browser file picker error:', err);
+        queueMicrotask(finish);
+      }
+    },
     wasi_gui_open_url(ptr, len) {
       const url = readUTF8(ptr, len);
       if (url && /^https?:\/\//i.test(url)) {
