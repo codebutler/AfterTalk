@@ -10,6 +10,7 @@ import Foundation
 import Testing
 import MCP
 import TimbuktuProtocol
+import Utilities
 @testable import AfterTalkMCP
 
 @Suite("Timbuktu MCP Tests")
@@ -35,6 +36,10 @@ struct TimbuktuMCPTests {
         #expect(rwTools.contains("timbuktu_screenshot"))
         #expect(rwTools.contains("timbuktu_input"))
         #expect(rwTools.contains("timbuktu_flashnote"))
+        #expect(rwTools.contains("timbuktu_clipboard_get"))
+        #expect(rwTools.contains("timbuktu_clipboard_set"))
+        #expect(rwTools.contains("ppc_clipboard_get"))
+        #expect(rwTools.contains("ppc_clipboard_set"))
 
         await rwClient.disconnect()
         await rwServer.stop()
@@ -64,6 +69,18 @@ struct TimbuktuMCPTests {
             arguments: ["target": .string("100.61.251"), "message": .string("hello")]
         )
         #expect(flashRes.isError == true)
+
+        let tbClipSetRes = try await roClient.callTool(
+            name: "timbuktu_clipboard_set",
+            arguments: ["target": .string("100.61.251"), "text": .string("blocked")]
+        )
+        #expect(tbClipSetRes.isError == true)
+
+        let ppcClipSetRes = try await roClient.callTool(
+            name: "ppc_clipboard_set",
+            arguments: ["target": .string("Mac9"), "text": .string("blocked")]
+        )
+        #expect(ppcClipSetRes.isError == true)
 
         await roClient.disconnect()
         await roServer.stop()
@@ -112,6 +129,53 @@ struct TimbuktuMCPTests {
         #expect(inputVal.objectValue?["action"]?.stringValue == "click")
         #expect(afterPNG != nil)
         #expect(afterPNG?.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
+    }
+
+    @Test("StandaloneMCPBackend Timbuktu clipboard helpers push & pull text and PNG images")
+    func testTimbuktuMCPClipboardAgainstMockHost() async throws {
+        let host = TimbuktuMockHost()
+
+        // 1. Text round-trip
+        let setTextVal = try await StandaloneMCPBackend.executeTimbuktuClipboardSet(
+            provider: host,
+            text: "Hello from MCP!\nLine 2",
+            credentials: .guest
+        )
+        #expect(setTextVal.objectValue?["ok"]?.boolValue == true)
+        #expect(setTextVal.objectValue?["has_text"]?.boolValue == true)
+
+        let (getTextVal, getTextPNG) = try await StandaloneMCPBackend.executeTimbuktuClipboardGet(
+            provider: host,
+            credentials: .guest
+        )
+        #expect(getTextVal.objectValue?["ok"]?.boolValue == true)
+        #expect(getTextVal.objectValue?["text"]?.stringValue == "Hello from MCP!\nLine 2")
+        #expect(getTextPNG == nil)
+
+        // 2. Base64 PNG -> PICT -> PNG round-trip
+        let rgba: [UInt8] = [
+            255, 0, 0, 255,  0, 255, 0, 255,
+            0, 0, 255, 255,  255, 255, 255, 255,
+        ]
+        let png = try #require(MacIconParser.encodePNG(rgba: Data(rgba), width: 2, height: 2))
+        let setImgVal = try await StandaloneMCPBackend.executeTimbuktuClipboardSet(
+            provider: host,
+            imageBase64: png.base64EncodedString(),
+            credentials: .guest
+        )
+        #expect(setImgVal.objectValue?["ok"]?.boolValue == true)
+        #expect(setImgVal.objectValue?["has_image"]?.boolValue == true)
+
+        let (getImgVal, backPNG) = try await StandaloneMCPBackend.executeTimbuktuClipboardGet(
+            provider: host,
+            credentials: .guest
+        )
+        #expect(getImgVal.objectValue?["has_image"]?.boolValue == true)
+        #expect(getImgVal.objectValue?["image_width"]?.intValue == 2)
+        #expect(getImgVal.objectValue?["image_height"]?.intValue == 2)
+        let unwrappedPNG = try #require(backPNG)
+        let decoded = try MacPNGDecoder.decode(unwrappedPNG)
+        #expect(decoded.rgba == rgba)
     }
 }
 #endif

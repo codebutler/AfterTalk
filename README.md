@@ -154,8 +154,8 @@ Linking and Remote Control setup), install the official [Agent Skill](skills/aft
 | Native Finder mounts (macOS FSKit & Linux FUSE 3) | [macOS FSKit](docs/REFERENCE.md#fskit-extension-macos-26) · [Linux FUSE 3](docs/REFERENCE.md#mounting-afp-volumes-on-linux-fuse-3) |
 | AppleTalk & LPR printing (virtual & physical printers) | [AppleTalk Printing (`aft print`)](docs/REFERENCE.md#appletalk-printing-aft-print) |
 | Remote control — ANA 4.0 / ARD 1.x (Observe, Control, Lock, Chat, Copy Items, Quit, Audio Announce/Talk, Share Screen) | [Apple Network Assistant (`aft ana`)](docs/REFERENCE.md#apple-network-assistant-aft-ana) |
-| Remote control — Timbuktu Pro 3.0–5.0 (System 7.5+ Observe, Control, FlashNote) | [Timbuktu Pro (`aft timbuktu`)](docs/REFERENCE.md#timbuktu-pro-remote-control-aft-timbuktu) |
-| Program Linking, AppleScript Engine & Platinum Script Editor | [Program Linking (`aft ppc`)](docs/REFERENCE.md#program-linking--remote-apple-events-aft-ppc) |
+| Remote control — Timbuktu Pro 3.0–5.0 (System 7.5+ Observe, Control, FlashNote, Service 4 Clipboard Sync) | [Timbuktu Pro (`aft timbuktu`)](docs/REFERENCE.md#timbuktu-pro-remote-control-aft-timbuktu) |
+| Program Linking, Bidirectional Clipboard Sync, AppleScript Engine & Platinum Script Editor | [Program Linking (`aft ppc`)](docs/REFERENCE.md#program-linking--remote-apple-events-aft-ppc) |
 | Retro Web Proxy & TLS Bridge (HTTPS, HTML/CSS rewriting, Wayback, IRC/mail) | [Retro HTTP Proxy & TLS Bridge (`aft proxy`)](docs/REFERENCE.md#retro-http-proxy--tls-bridge-aft-proxy) |
 | MacIP Gateway (IPv4 NAT over AppleTalk for MacTCP & Open Transport) | [MacIP Gateway (`aft macip`)](docs/REFERENCE.md#macip-gateway-aft-macip) |
 | Internet Peering / Trusted Peers (serverless encrypted P2P AppleTalk) | [Serverless P2P Trusted Peers (`aft p2p`)](docs/REFERENCE.md#serverless-p2p-trusted-peers-aft-p2p) |

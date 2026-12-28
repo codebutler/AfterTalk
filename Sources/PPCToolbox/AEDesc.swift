@@ -143,6 +143,10 @@ public enum AEConstants {
     public static let typeIEEE64: AEFourCC = "doub"
     /// Classic Mac OS MacRoman text (`typeChar = 'TEXT'`, no length prefix or NUL terminator).
     public static let typeChar: AEFourCC = "TEXT"
+    /// Classic Mac OS QuickDraw Picture (`typePict = 'PICT'`, Scrap Manager / clipboard image).
+    public static let typePICT: AEFourCC = "PICT"
+    /// Classic Mac OS TextEdit styled text run array (`typeScrapStyles = 'styl'`).
+    public static let typeStyledText: AEFourCC = "styl"
     /// UTF-16 big-endian Unicode text (`typeUnicodeText = 'utxt'`).
     public static let typeUnicodeText: AEFourCC = "utxt"
     /// UTF-8 Unicode text (`typeUTF8Text = 'utf8'`).
@@ -184,6 +188,12 @@ public enum AEConstants {
     public static let classFinder: AEFourCC = "fndr"
     /// AppleScript / Open Scripting Architecture suite (`kASAppleScriptSuite = 'ascr'`).
     public static let classAppleScript: AEFourCC = "ascr"
+    /// Standard Additions scripting suite code (`'syso'`, `StandardAdditions.sdef` Clipboard & File suites).
+    public static let classStandardAdditions: AEFourCC = "syso"
+    /// Standard Additions Clipboard Commands event class (`'Jons'`, originally Jon Pugh's
+    /// *Jon's Commands* OSAX licensed by Apple into Mac OS 8.5–9.2.2+ Standard Additions;
+    /// verified in Apple `StandardAdditions.sdef` Clipboard Commands suite).
+    public static let classClipboardCommands: AEFourCC = "Jons"
 
     // MARK: Event IDs (AppleEvents.h, ASRegistry.h, FinderRegistry.h)
 
@@ -230,6 +240,28 @@ public enum AEConstants {
     public static let eventEmptyTrash: AEFourCC = "empt"
     /// Dynamic scripting terminology query (`kGetAETE = 'gdte'`, class `'ascr'`, `ASRegistry.h`).
     public static let eventGetAETE: AEFourCC = "gdte"
+    /// Standard Additions `the clipboard` (`'Jons'` / `'gClp'`, optional `'rtyp'` requested type;
+    /// verified in Apple `StandardAdditions.sdef`).
+    public static let eventGetClipboard: AEFourCC = "gClp"
+    /// Standard Additions `set the clipboard to` (`'Jons'` / `'pClp'`, direct object `'----'`;
+    /// verified in Apple `StandardAdditions.sdef`).
+    public static let eventSetClipboard: AEFourCC = "pClp"
+    /// Standard Additions `clipboard info` (`'Jons'` / `'iClp'`, optional `'for '` type filter;
+    /// verified in Apple `StandardAdditions.sdef`).
+    public static let eventClipboardInfo: AEFourCC = "iClp"
+    /// Standard Additions / Core Suite requested return type parameter (`keyAERequestedType = 'rtyp'`,
+    /// `AERegistry.h`, `StandardAdditions.sdef`).
+    public static let keyRequestedType: AEFourCC = "rtyp"
+    /// Standard Additions `clipboard info` optional flavor filter keyword (`'for '`,
+    /// `StandardAdditions.sdef`).
+    public static let keyClipboardInfoFor: AEFourCC = "for "
+    /// Core / Finder Suite clipboard property (`pClipboard = 'pcli'`, `AERegistry.h:452`,
+    /// `AppleScript.bin @ 0xb7e4a`, `Finder_Scripting_Extension.bin @ 0x22b9`). Used with
+    /// `'core'/'getd'` and `'core'/'setd'` as a System 7.5–8.1 fallback when Standard Additions
+    /// (`'Jons'/'gClp'`/`'pClp'`) is unavailable.
+    public static let propClipboard: AEFourCC = "pcli"
+    /// Standard Apple Event Manager error `errAEEventNotHandled` (`-1708`, `MacErrors.h`).
+    public static let errAEEventNotHandled: Int32 = -1708
 
     // MARK: Attribute & Parameter Keywords (AEDataModel.h, AppleEvents.h, AEObjects.h)
 
@@ -641,6 +673,106 @@ public struct AppleEvent: Equatable, Sendable {
         )
     }
 
+    /// Standard Additions Clipboard Commands: `the clipboard` (`'Jons'` / `'gClp'`; verified in
+    /// Apple `StandardAdditions.sdef` under suite `'syso'`).
+    ///
+    /// - Parameters:
+    ///   - requestedType: Optional `'rtyp'` (`typeType`) requesting a specific Scrap Manager flavor
+    ///     such as `'TEXT'` (`AEConstants.typeChar`) or `'PICT'` (`AEConstants.typePICT`).
+    ///   - returnID: Apple Event return correlation ID.
+    public static func getClipboard(
+        as requestedType: AEFourCC? = nil,
+        returnID: UInt16 = 1
+    ) -> AppleEvent {
+        var params: [AERecordField] = []
+        if let requestedType {
+            params.append(AERecordField(keyword: AEConstants.keyRequestedType, value: .type(requestedType)))
+        }
+        return AppleEvent(
+            eventClass: AEConstants.classClipboardCommands,
+            eventID: AEConstants.eventGetClipboard,
+            returnID: returnID,
+            parameters: params
+        )
+    }
+
+    /// Standard Additions Clipboard Commands: `set the clipboard to` (`'Jons'` / `'pClp'`; verified
+    /// in Apple `StandardAdditions.sdef` under suite `'syso'`).
+    ///
+    /// - Parameters:
+    ///   - value: Direct object (`'----'`) placed on the remote Mac's Scrap Manager (e.g., `.text(...)`
+    ///     with CR line endings or `.pict(...)`).
+    ///   - returnID: Apple Event return correlation ID.
+    public static func setClipboard(
+        to value: AEDesc,
+        returnID: UInt16 = 1
+    ) -> AppleEvent {
+        AppleEvent(
+            eventClass: AEConstants.classClipboardCommands,
+            eventID: AEConstants.eventSetClipboard,
+            returnID: returnID,
+            parameters: [
+                AERecordField(keyword: AEConstants.keyDirectObject, value: value)
+            ]
+        )
+    }
+
+    /// Standard Additions Clipboard Commands: `clipboard info` (`'Jons'` / `'iClp'`; verified in
+    /// Apple `StandardAdditions.sdef` under suite `'syso'`).
+    ///
+    /// Returns a `'list'` of 2-element `'list'`s `[{typeType, typeLongInteger}, ...]` describing
+    /// each flavor and byte count currently on the remote Mac's clipboard.
+    public static func clipboardInfo(
+        for flavorType: AEFourCC? = nil,
+        returnID: UInt16 = 1
+    ) -> AppleEvent {
+        var params: [AERecordField] = []
+        if let flavorType {
+            params.append(AERecordField(keyword: AEConstants.keyClipboardInfoFor, value: .type(flavorType)))
+        }
+        return AppleEvent(
+            eventClass: AEConstants.classClipboardCommands,
+            eventID: AEConstants.eventClipboardInfo,
+            returnID: returnID,
+            parameters: params
+        )
+    }
+
+    /// Core Suite fallback for System 7.5–8.1 hosts without Standard Additions: `get clipboard`
+    /// (`'core'` / `'getd'` on application property `pClipboard = 'pcli'`, `AERegistry.h:452`,
+    /// `AppleScript.bin @ 0xb7e4a`).
+    public static func getClipboardProperty(
+        requestedType: AEFourCC? = nil,
+        returnID: UInt16 = 1
+    ) -> AppleEvent {
+        getData(
+            of: .property(AEConstants.propClipboard),
+            requestedType: requestedType,
+            returnID: returnID
+        )
+    }
+
+    /// Core Suite fallback for System 7.5–8.1 hosts without Standard Additions: `set clipboard to`
+    /// (`'core'` / `'setd'` on application property `pClipboard = 'pcli'` with `'data'` parameter,
+    /// `AERegistry.h:452`, `AppleEvents.h`).
+    public static func setClipboardProperty(
+        to value: AEDesc,
+        returnID: UInt16 = 1
+    ) -> AppleEvent {
+        AppleEvent(
+            eventClass: AEConstants.classCore,
+            eventID: AEConstants.eventSetData,
+            returnID: returnID,
+            parameters: [
+                AERecordField(
+                    keyword: AEConstants.keyDirectObject,
+                    value: .objectSpecifier(.property(AEConstants.propClipboard))
+                ),
+                AERecordField(keyword: AEConstants.keyAEData, value: value),
+            ]
+        )
+    }
+
     /// Build a standard Apple Event reply (`'aevt'` / `'ansr'`) echoing `returnID` and `transactionID`,
     /// optionally carrying a direct object, error number (`'errn'`), and error string (`'errs'`).
     public static func reply(
@@ -730,6 +862,19 @@ public indirect enum AEDesc: Equatable, Sendable {
     case appleEvent(AppleEvent)
     /// Uninterpreted descriptor of arbitrary type for lossless round-trip.
     case raw(type: AEFourCC, data: Data)
+
+    /// Convenience constructor for a Classic Mac OS QuickDraw Picture (`'PICT'`) descriptor.
+    public static func pict(_ data: Data) -> AEDesc {
+        .raw(type: AEConstants.typePICT, data: data)
+    }
+
+    /// Raw QuickDraw Picture (`'PICT'`) bytes when this descriptor has type `'PICT'`.
+    public var pictData: Data? {
+        if case .raw(let type, let data) = self, type == AEConstants.typePICT {
+            return data
+        }
+        return nil
+    }
 
     /// Wire `DescType` four-character code for this descriptor.
     public var descriptorType: AEFourCC {

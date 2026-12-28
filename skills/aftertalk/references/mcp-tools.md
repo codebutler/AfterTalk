@@ -83,15 +83,17 @@ Enable profiles via `aft mcp --profile <all|core|services|p2p|mounts|remote|gui>
 | `mount_volume` | Yes | Mount a remote AFP volume locally (`mount_point`, `saved_server`, `transport`, `credentials`, `volume`, `read_only`). |
 | `unmount_volume` | Yes | Unmount an active local FUSE or FSKit AFP mount (`mount_point`). |
 
-## `remote` Profile — Program Linking, ANA/ARD & Timbuktu Pro (18 tools)
+## `remote` Profile — Program Linking, ANA/ARD & Timbuktu Pro (22 tools)
 
-### Program Linking & AppleScript (4 tools — built-in on Classic Mac)
+### Program Linking & AppleScript (6 tools — built-in on Classic Mac)
 
 | Tool | Mutating | Purpose & Key Parameters |
 | --- | --- | --- |
 | `ppc_list_ports` | No | List linkable running apps via `IPCListPorts` (AppleTalk ADSP or `eppc://host[:3031]`). |
 | `ppc_get_dictionary` | No | Fetch & decode an app's live `aete` scripting dictionary (`target`, `port_name`, `language`). |
 | `ppc_send_event` | Yes | Send a raw 4CC Remote Apple Event (`event_class`, `event_id`, `parameters`, `wait_reply`). |
+| `ppc_clipboard_get` | No | Pull text (`MacRoman/CR → UTF-8/LF`) or `'PICT'` image (as inline PNG) via Standard Additions (`'Jons'/'gClp'`, Core `'pcli'` fallback). |
+| `ppc_clipboard_set` | Yes | Push UTF-8 text or PNG/PICT image (`text`, `image_path`, `image_base64`) via Standard Additions (`'Jons'/'pClp'`, Core `'pcli'` fallback). |
 | `applescript_run` | Conditional | Syntax-check (`check_only: true`) or execute multi-step Classic AppleScript over Program Linking (`script`, `default_target`, `zone`, `timeout_seconds`). |
 
 ### Apple Network Assistant 3.6–4.0 & ARD 1.0–1.2 (9 tools)
@@ -108,7 +110,7 @@ Enable profiles via `aft mcp --profile <all|core|services|p2p|mounts|remote|gui>
 | `ana_announce_audio` | Yes | Broadcast one-way Audio Announce (`file_path` WAV, `chime`, or `tone_hz`; codecs `pcm`, `mace3`, `mace6`). |
 | `ana_chat` | Conditional | Live two-way Text Chat (`action: "start"\|"send"\|"read"\|"close"`, `message`, `since_sequence`, `wait_seconds`). |
 
-### Timbuktu Pro 3–5 (5 tools)
+### Timbuktu Pro 3–5 (7 tools)
 
 | Tool | Mutating | Purpose & Key Parameters |
 | --- | --- | --- |
@@ -117,6 +119,8 @@ Enable profiles via `aft mcp --profile <all|core|services|p2p|mounts|remote|gui>
 | `timbuktu_screenshot` | No | Capture live QDP screen observation frame as inline PNG (`target`, `settle_ms`, `timeout_seconds`). |
 | `timbuktu_input` | Yes | Inject Control-mode mouse/keyboard events (`move`, `click`, `double_click`, `type`, `modifiers`, `capture_screenshot`, `settle_ms`). |
 | `timbuktu_flashnote` | Yes | Send a FlashNote message with optional local file `attachments`. |
+| `timbuktu_clipboard_get` | No | Pull remote Mac's Scrap Manager clipboard via Service 4 (`TEXT` → UTF-8/LF, `PICT` → inline PNG). |
+| `timbuktu_clipboard_set` | Yes | Push UTF-8 text and/or PNG/PICT image (`text`, `image_path`, `image_base64`) to remote Mac via Service 4. |
 
 ## `gui` Profile — Local Host AfterTalk Desktop App (3 tools)
 
@@ -125,7 +129,7 @@ Enable profiles via `aft mcp --profile <all|core|services|p2p|mounts|remote|gui>
 | Tool | Mutating | Purpose & Key Parameters |
 | --- | --- | --- |
 | `gui_get_state` | No | Inspect local AfterTalk state tree (`path`: e.g. `focused`, `windows`, `chooser`, `settings`, `diagnostics`, `packet_monitor`). |
-| `gui_dispatch` | Yes | Dispatch local GUI action (`open_window`, `focus_window`, `close_window`, `navigate`, `select`, `refresh`, `patch_settings`, `set_view`, `dismiss_alert`). |
+| `gui_dispatch` | Yes | Dispatch local GUI action (`open_window`, `focus_window`, `close_window`, `navigate`, `select`, `refresh`, `patch_settings`, `set_view`, `dismiss_alert`, `clipboard_pull`, `clipboard_push`, `clipboard_type`). |
 | `gui_screenshot` | No | Capture a local AfterTalk Platinum window framebuffer as PNG (`window_id`). |
 
 ---

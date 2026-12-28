@@ -197,6 +197,41 @@ struct TimbuktuRemoteScreenView: Screen {
                 tb.disconnectRemoteWindow(window)
             }
 
+            // Compact Platinum Clipboard Strip (Service 4 Pull/Push + Keystroke Fallback + Auto-Sync)
+            Spacing()
+            Text("Clipboard:").alignTextToFramePadding()
+            SameLine(spacing: 6)
+            BeginDisabled(entry == nil || window.isClipboardBusy) { [self] in
+                Button("Pull", size: ImVec2(54, 0)) { [self] in
+                    if let entry {
+                        tb.pullClipboard(from: entry, window: window)
+                    }
+                }
+                SameLine(spacing: 6)
+                Button("Push", size: ImVec2(54, 0)) { [self] in
+                    if let entry {
+                        tb.pushClipboard(to: entry, window: window)
+                    }
+                }
+            }
+            SameLine(spacing: 6)
+            BeginDisabled(!window.isControlMode || window.isClipboardBusy) { [self] in
+                Button("Type", size: ImVec2(54, 0)) { [self] in
+                    tb.typeClipboard(to: window)
+                }
+            }
+            SameLine(spacing: 12)
+            Checkbox("Auto-Sync", value: window.$autoSyncClipboard)
+            if !window.clipboardStatusText.isEmpty {
+                GenevaScope {
+                    let clipW = UI.calcTextSize(window.clipboardStatusText).x
+                    let clipX = max(UI.cursorPos.x + 12, PlatinumForm.windowPadX + displayW + 4 - clipW)
+                    SameLine(offsetFromStartX: clipX)
+                    TextDisabled(window.clipboardStatusText).alignTextToFramePadding()
+                }
+            }
+            tb.pollAutoSyncClipboard(for: window)
+
             Spacing()
 
             // Crisp Beveled Remote Display Viewport

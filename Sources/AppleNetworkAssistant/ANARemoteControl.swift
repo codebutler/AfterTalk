@@ -42,6 +42,38 @@ public struct ANAResolvedKey: Sendable, Equatable {
     }
 }
 
+/// Result of planning a host clipboard string into Classic Mac OS US-ANSI ADB keystrokes.
+///
+/// Used by ``ANASession/typeClipboardText(_:interKeyDelay:location:)`` as a universal fallback
+/// when pushing text to Classic Macs over ANA (which has no native clipboard-transfer opcode)
+/// or System 6 hosts without Program Linking / Timbuktu Service 4.
+public struct ANAClipboardKeystrokePlan: Sendable, Equatable {
+    /// Ordered sequence of US-ANSI ADB keystrokes to transmit via opcode `0x20`.
+    public let keystrokes: [ANAResolvedKey]
+    /// Number of input scalars that could not be mapped to a single US-ANSI keystroke and were skipped.
+    public let skippedCount: Int
+
+    /// Creates a planned clipboard keystroke sequence.
+    public init(keystrokes: [ANAResolvedKey], skippedCount: Int) {
+        self.keystrokes = keystrokes
+        self.skippedCount = skippedCount
+    }
+}
+
+/// Summary returned by ``ANASession/typeClipboardText(_:interKeyDelay:location:)``.
+public struct ANAClipboardTypeResult: Sendable, Equatable {
+    /// Total ADB keystroke press/release pairs transmitted to the remote Mac.
+    public let keystrokesSent: Int
+    /// Number of unsupported Unicode scalars skipped cleanly during typing.
+    public let skippedCount: Int
+
+    /// Creates a clipboard typing summary.
+    public init(keystrokesSent: Int, skippedCount: Int) {
+        self.keystrokesSent = keystrokesSent
+        self.skippedCount = skippedCount
+    }
+}
+
 /// Maps human-readable key names, modifier lists, and ASCII/MacRoman text strings to
 /// Classic Mac US-ANSI ADB virtual key codes (`KCHR` resource ID 0; *Inside Macintosh*, Fig. 2-10).
 public enum ANAAdbKeyMapper {
@@ -205,6 +237,65 @@ public enum ANAAdbKeyMapper {
         "\"": (0x27, true), ":": (0x29, true), "|": (0x2A, true), "<": (0x2B, true),
         "?": (0x2C, true), ">": (0x2F, true), "~": (0x32, true),
     ]
+
+    /// Direct US-ANSI Option / Option+Shift MacRoman keystrokes (`KCHR` ID 0, *Inside Macintosh: Text* App. B).
+    private static let usAnsiOptionTable: [UnicodeScalar: (code: UInt8, macRoman: UInt8, shifted: Bool)] = [
+        "\u{00A9}": (0x05, 0xA9, false), // © Option+G
+        "\u{2122}": (0x13, 0xAA, false), // ™ Option+2
+        "\u{00AE}": (0x0F, 0xA8, false), // ® Option+R
+        "\u{2022}": (0x1C, 0xA5, false), // • Option+8
+        "\u{20AC}": (0x13, 0xDB, true),  // € Option+Shift+2 (Mac OS 8.5+)
+        "\u{00A3}": (0x14, 0xA3, false), // £ Option+3
+        "\u{00A2}": (0x15, 0xA2, false), // ¢ Option+4
+        "\u{00A7}": (0x16, 0xA4, false), // § Option+6
+        "\u{00B6}": (0x1A, 0xA6, false), // ¶ Option+7
+        "\u{00B0}": (0x1C, 0xA1, true),  // ° Option+Shift+8
+        "\u{00B1}": (0x18, 0xB1, true),  // ± Option+Shift+=
+        "\u{2013}": (0x1B, 0xD0, false), // – en-dash Option+-
+        "\u{2014}": (0x1B, 0xD1, true),  // — em-dash Option+Shift+-
+        "\u{201C}": (0x21, 0xD2, false), // “ Option+[
+        "\u{201D}": (0x21, 0xD3, true),  // ” Option+Shift+[
+        "\u{2018}": (0x1E, 0xD4, false), // ‘ Option+]
+        "\u{2019}": (0x1E, 0xD5, true),  // ’ Option+Shift+]
+        "\u{2026}": (0x29, 0xC9, false), // … Option+;
+    ]
+
+    /// Converts arbitrary host UTF-8 clipboard text into a safe Classic Mac US-ANSI keystroke plan.
+    ///
+    /// Normalizes `\r\n` and `\n` to Classic Mac Return (`0x24`/`0x0D`), preserves `\t` and
+    /// printable ASCII, maps common typographic MacRoman symbols (`©`, `™`, `•`, `€`, smart quotes,
+    /// dashes, ellipsis) to their direct US-ANSI `Option`/`Option+Shift` keys, converts non-breaking
+    /// spaces (`U+00A0`) to regular space, and cleanly skips any unmappable scalars (recording the
+    /// skip count rather than aborting mid-paste).
+    public static func planClipboardKeystrokes(_ text: String) -> ANAClipboardKeystrokePlan {
+        let normalized = MacClipboardCodec.normalizeLineEndingsToCR(text)
+        var keys: [ANAResolvedKey] = []
+        keys.reserveCapacity(normalized.unicodeScalars.count)
+        var skipped = 0
+
+        for scalar in normalized.unicodeScalars {
+            if scalar == "\u{00A0}" {
+                keys.append(ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.space, macRomanChar: 0x20))
+                continue
+            }
+            if let resolved = resolveCharacter(Character(scalar)) {
+                keys.append(resolved)
+                continue
+            }
+            if let opt = usAnsiOptionTable[scalar] {
+                var mods: ANAModifierFlags = [.option]
+                if opt.shifted { mods.insert(.shift) }
+                keys.append(ANAResolvedKey(
+                    virtualKeyCode: opt.code,
+                    macRomanChar: opt.macRoman,
+                    impliedModifiers: mods
+                ))
+                continue
+            }
+            skipped += 1
+        }
+        return ANAClipboardKeystrokePlan(keystrokes: keys, skippedCount: skipped)
+    }
 }
 
 // MARK: - Screenshot Capture Result
@@ -491,5 +582,46 @@ extension ANASession {
             }
         }
         return count
+    }
+
+    /// Type host clipboard text into the remote Classic Mac as US-ANSI ADB keystrokes (opcode `0x20`).
+    ///
+    /// Designed as the universal clipboard-push fallback for ANA/ARD sessions (which have no native
+    /// clipboard opcode) and System 6 / non-Program-Linking Macs. Normalizes `\r\n`/`\n` to Return,
+    /// handles tabs and MacRoman typographic symbols via ``ANAAdbKeyMapper/planClipboardKeystrokes(_:)``,
+    /// and skips unmappable Unicode scalars cleanly instead of aborting mid-paste.
+    @discardableResult
+    public func typeClipboardText(
+        _ text: String,
+        interKeyDelay: Duration = .milliseconds(20),
+        location: ANAQuickDrawPoint = ANAQuickDrawPoint(v: 0, h: 0)
+    ) async throws -> ANAClipboardTypeResult {
+        let plan = ANAAdbKeyMapper.planClipboardKeystrokes(text)
+        var sent = 0
+        for resolved in plan.keystrokes {
+            try await sendKeyEvent(
+                ANAKeyEvent(
+                    virtualKeyCode: resolved.virtualKeyCode,
+                    macRomanChar: resolved.macRomanChar,
+                    action: .keyDown,
+                    modifiers: resolved.impliedModifiers
+                ),
+                at: location
+            )
+            try await sendKeyEvent(
+                ANAKeyEvent(
+                    virtualKeyCode: resolved.virtualKeyCode,
+                    macRomanChar: resolved.macRomanChar,
+                    action: .keyUp,
+                    modifiers: resolved.impliedModifiers
+                ),
+                at: location
+            )
+            sent += 1
+            if interKeyDelay > .zero {
+                try? await Task.sleep(for: interKeyDelay)
+            }
+        }
+        return ANAClipboardTypeResult(keystrokesSent: sent, skippedCount: plan.skippedCount)
     }
 }

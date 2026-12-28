@@ -76,6 +76,12 @@ final class TimbuktuRemoteScreenWindow: Identifiable {
     @State var pixelDepth: Int = 8
     @State var showFlashNoteModal: Bool = false
     @State var flashNoteDraft: String = ""
+    @State var autoSyncClipboard: Bool = false
+    @State var clipboardStatusText: String = ""
+    @State var isClipboardBusy: Bool = false
+    var lastLocalClipboardGen: Int = 0
+    var lastAutoSyncCheck: Date = .distantPast
+    var supportsClipboard: Bool = true
 
     var screenTextureID: ImTextureID = ImTextureID_Invalid
     var screenWidth: Int = 640
@@ -393,6 +399,160 @@ final class TimbuktuService {
                 }
             }
         }
+    }
+
+    // MARK: - Clipboard Exchange (Service 4 & Keystroke Fallback)
+
+    /// Pulls the remote Classic Mac's clipboard over Timbuktu Pro Service 4 (`clipboard`) and writes
+    /// the converted UTF-8 text and/or PNG image to the host clipboard via ``PlatformBridge``.
+    func pullClipboard(
+        from entry: TimbuktuHostEntry,
+        window: TimbuktuRemoteScreenWindow? = nil,
+        credentials: TimbuktuCredentials? = nil
+    ) {
+        if isDemoMode {
+            let demoText = "Greetings from \(entry.endpoint.name) (System 7.5.5)"
+            PlatformBridge.copyToClipboard(demoText)
+            window?.clipboardStatusText = "Pulled text (\(demoText.count) chars)"
+            window?.lastLocalClipboardGen = PlatformBridge.clipboardChangeGeneration()
+            entry.statusText = "Clipboard Pulled"
+            return
+        }
+        guard !(window?.isClipboardBusy ?? false) else { return }
+        window?.isClipboardBusy = true
+        window?.clipboardStatusText = "Pulling clipboard..."
+        let creds = credentials ?? savedCredentialsByHostID[entry.id] ?? .guest
+        let endpoint = entry.endpoint
+        Task { [weak self] in
+            do {
+                let (provider, cleanup) = try await Self.makeProvider(for: endpoint)
+                defer { Task { await cleanup() } }
+                let content = try await TimbuktuClient.pullClipboard(
+                    provider: provider,
+                    credentials: creds,
+                    timeout: .seconds(15)
+                )
+                await MainActor.run {
+                    window?.isClipboardBusy = false
+                    if content.isEmpty {
+                        window?.clipboardStatusText = "Remote clipboard is empty"
+                    } else {
+                        PlatformBridge.writeClipboardContent(content)
+                        window?.lastLocalClipboardGen = PlatformBridge.clipboardChangeGeneration()
+                        window?.clipboardStatusText = "Pulled \(content.summaryDescription)"
+                        entry.statusText = "Clipboard Pulled"
+                    }
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    window?.isClipboardBusy = false
+                    window?.clipboardStatusText = "Pull failed: \(error.localizedDescription)"
+                    self?.lastError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    /// Pushes host clipboard content (or explicit `overrideContent`) to the remote Classic Mac over
+    /// Timbuktu Pro Service 4 (`clipboard`, converting UTF-8→MacRoman/CR and PNG→PICT v2).
+    func pushClipboard(
+        to entry: TimbuktuHostEntry,
+        window: TimbuktuRemoteScreenWindow? = nil,
+        credentials: TimbuktuCredentials? = nil,
+        overrideContent: MacClipboardContent? = nil
+    ) {
+        guard let content = overrideContent ?? PlatformBridge.readClipboardContent(), !content.isEmpty else {
+            window?.clipboardStatusText = "Host clipboard is empty"
+            return
+        }
+        if isDemoMode {
+            window?.clipboardStatusText = "Pushed \(content.summaryDescription)"
+            window?.lastLocalClipboardGen = PlatformBridge.clipboardChangeGeneration()
+            entry.statusText = "Clipboard Pushed"
+            return
+        }
+        guard !(window?.isClipboardBusy ?? false) else { return }
+        window?.isClipboardBusy = true
+        window?.clipboardStatusText = "Pushing clipboard..."
+        let creds = credentials ?? savedCredentialsByHostID[entry.id] ?? .guest
+        let endpoint = entry.endpoint
+        Task { [weak self] in
+            do {
+                let (provider, cleanup) = try await Self.makeProvider(for: endpoint)
+                defer { Task { await cleanup() } }
+                try await TimbuktuClient.pushClipboard(
+                    content,
+                    provider: provider,
+                    credentials: creds,
+                    timeout: .seconds(15)
+                )
+                await MainActor.run {
+                    window?.isClipboardBusy = false
+                    window?.lastLocalClipboardGen = PlatformBridge.clipboardChangeGeneration()
+                    window?.clipboardStatusText = "Pushed \(content.summaryDescription)"
+                    entry.statusText = "Clipboard Pushed"
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    window?.isClipboardBusy = false
+                    window?.clipboardStatusText = "Push failed: \(error.localizedDescription)"
+                    self?.lastError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    /// Fallback for System 6 or older Timbuktu hosts without Service 4: types the host text
+    /// clipboard directly into the active Control session as Classic Mac ADB keystrokes.
+    func typeClipboard(to window: TimbuktuRemoteScreenWindow) {
+        guard window.isControlMode else {
+            window.clipboardStatusText = "Switch to Control mode to type clipboard"
+            return
+        }
+        guard let text = PlatformBridge.readClipboardText(), !text.isEmpty else {
+            window.clipboardStatusText = "Host clipboard has no text"
+            return
+        }
+        if isDemoMode {
+            window.clipboardStatusText = "Typed \(text.count) chars"
+            return
+        }
+        guard let session = window.session else {
+            window.clipboardStatusText = "Not connected"
+            return
+        }
+        guard !window.isClipboardBusy else { return }
+        window.isClipboardBusy = true
+        window.clipboardStatusText = "Typing \(text.count) chars..."
+        Task { [weak self] in
+            do {
+                let sent = try await session.typeClipboardText(text, interKeyDelay: .milliseconds(20))
+                await MainActor.run {
+                    window.isClipboardBusy = false
+                    window.clipboardStatusText = "Typed \(sent) keystrokes"
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    window.isClipboardBusy = false
+                    window.clipboardStatusText = "Type failed: \(error.localizedDescription)"
+                    self?.lastError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    /// Lightweight per-frame Auto-Sync poller called while a Timbuktu Remote Screen window is open.
+    /// Pushes host clipboard changes automatically at most once every 0.75 seconds.
+    func pollAutoSyncClipboard(for window: TimbuktuRemoteScreenWindow) {
+        guard window.autoSyncClipboard, !window.isClipboardBusy else { return }
+        let now = Date()
+        guard now.timeIntervalSince(window.lastAutoSyncCheck) >= 0.75 else { return }
+        window.lastAutoSyncCheck = now
+        let gen = PlatformBridge.clipboardChangeGeneration()
+        guard gen != window.lastLocalClipboardGen else { return }
+        window.lastLocalClipboardGen = gen
+        guard let entry = hosts.first(where: { $0.id == window.hostID }) else { return }
+        pushClipboard(to: entry, window: window)
     }
 
     func stopAll() {

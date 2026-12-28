@@ -316,6 +316,68 @@ extension PlatformBridge {
         #endif
     }
 
+    /// Read plain UTF-8 text from the host system clipboard, if present.
+    static func readClipboardText() -> String? {
+        #if os(macOS)
+        return NSPasteboard.general.string(forType: .string)
+        #else
+        guard let cStr = CImGui_GetClipboardText() else { return nil }
+        let str = String(cString: cStr)
+        return str.isEmpty ? nil : str
+        #endif
+    }
+
+    /// Read PNG image data from the host system clipboard, converting TIFF images to PNG on macOS.
+    static func readClipboardImagePNG() -> Data? {
+        #if os(macOS)
+        let pb = NSPasteboard.general
+        if let png = pb.data(forType: .png), !png.isEmpty {
+            return png
+        }
+        if let tiff = pb.data(forType: .tiff),
+           let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:]) {
+            return png
+        }
+        return nil
+        #else
+        return nil
+        #endif
+    }
+
+    /// Write text and/or PNG image data atomically to the host system clipboard.
+    static func writeClipboard(text: String?, pngImage: Data?) {
+        #if os(macOS)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        var types: [NSPasteboard.PasteboardType] = []
+        if text != nil { types.append(.string) }
+        if pngImage != nil { types.append(.png) }
+        guard !types.isEmpty else { return }
+        pb.declareTypes(types, owner: nil)
+        if let text {
+            pb.setString(text, forType: .string)
+        }
+        if let pngImage {
+            pb.setData(pngImage, forType: .png)
+        }
+        #else
+        if let text {
+            copyToClipboard(text)
+        }
+        _ = pngImage
+        #endif
+    }
+
+    /// Monotonic change generation for lightweight clipboard auto-sync polling.
+    static func clipboardChangeGeneration() -> Int {
+        #if os(macOS)
+        return NSPasteboard.general.changeCount
+        #else
+        return readClipboardText()?.hashValue ?? 0
+        #endif
+    }
+
     /// Post a native desktop notification (macOS / Linux notify-send) when a P2P request or approval arrives.
     static func postNotification(title: String, body: String) {
         #if os(macOS)

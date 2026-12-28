@@ -302,6 +302,25 @@ struct ProgramLinkingScreen: Screen {
 
         Spacing()
 
+        // Bidirectional Clipboard Sync (Standard Additions 'Jons'/'gClp' & 'pClp')
+        PlatinumGroupBox("Clipboard Sync", width: 0) { [self] in
+            BeginDisabled(!canTargetHost || busy || ppc.isSyncingClipboard) { [self] in
+                Button("Pull Clipboard") { [self] in
+                    ppc.pullClipboard { appState.shouldUseHelper(forInterface: $0) }
+                }
+                SameLine(spacing: 8)
+                Button("Push Clipboard") { [self] in
+                    ppc.pushClipboard { appState.shouldUseHelper(forInterface: $0) }
+                }
+            }
+            SameLine(spacing: 12)
+            GenevaScope {
+                TextDisabled(ppc.clipboardStatusText).alignTextToFramePadding()
+            }
+        }
+
+        Spacing()
+
         // Selected Application Actions
         let appLabel = ppc.selectedPort.map { "Application: \($0.port.name) (\($0.port.kind.summary))" } ?? "Selected Application"
         PlatinumGroupBox(appLabel, width: 0) { [self] in
