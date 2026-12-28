@@ -1,0 +1,580 @@
+// aftertalk-host.mjs
+// Window-hosted WebGL2 + WebAssembly driver for `AfterTalkGUI.wasm` connected to
+// the shared in-browser L2EthernetSwitch via `aftertalk_eth_tx` / `aftertalk_eth_rx`.
+
+import { createWasiShim } from './wasi-shim.js';
+import { WebGL2ImGuiRenderer } from './webgl-imgui.js';
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+// Exact Dear ImGui v1.93.1 ImGuiKey enum values (`imgui.h`)
+const KEY_MAP = {
+  Tab: 512, ArrowLeft: 513, ArrowRight: 514, ArrowUp: 515, ArrowDown: 516,
+  PageUp: 517, PageDown: 518, Home: 519, End: 520, Insert: 521, Delete: 522,
+  Backspace: 523, Space: 524, Enter: 525, Escape: 526,
+  ControlLeft: 527, ShiftLeft: 528, AltLeft: 529, MetaLeft: 530,
+  ControlRight: 531, ShiftRight: 532, AltRight: 533, MetaRight: 534,
+  ContextMenu: 535,
+  Digit0: 536, Digit1: 537, Digit2: 538, Digit3: 539, Digit4: 540,
+  Digit5: 541, Digit6: 542, Digit7: 543, Digit8: 544, Digit9: 545,
+  KeyA: 546, KeyB: 547, KeyC: 548, KeyD: 549, KeyE: 550, KeyF: 551, KeyG: 552,
+  KeyH: 553, KeyI: 554, KeyJ: 555, KeyK: 556, KeyL: 557, KeyM: 558, KeyN: 559,
+  KeyO: 560, KeyP: 561, KeyQ: 562, KeyR: 563, KeyS: 564, KeyT: 565, KeyU: 566,
+  KeyV: 567, KeyW: 568, KeyX: 569, KeyY: 570, KeyZ: 571,
+  F1: 572, F2: 573, F3: 574, F4: 575, F5: 576, F6: 577,
+  F7: 578, F8: 579, F9: 580, F10: 581, F11: 582, F12: 583,
+  Quote: 596, Comma: 597, Minus: 598, Period: 599, Slash: 600,
+  Semicolon: 601, Equal: 602, BracketLeft: 603, Backslash: 604,
+  BracketRight: 605, Backquote: 606, NumpadEnter: 627,
+};
+
+const CURSOR_CSS = [
+  'default', 'text', 'move', 'ns-resize', 'ew-resize',
+  'nesw-resize', 'nwse-resize', 'pointer', 'not-allowed',
+];
+
+class BrowserAudioPlayer {
+  constructor() {
+    this.ctx = null;
+    this.activeSource = null;
+  }
+  _ensureContext() {
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) this.ctx = new AudioCtx();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+    return this.ctx;
+  }
+  playPCM(bytes, sampleRate, channels, bitsPerSample) {
+    this.stop();
+    const ctx = this._ensureContext();
+    if (!ctx || bytes.length === 0) return;
+    const bytesPerSample = Math.max(1, bitsPerSample >> 3);
+    const frameCount = Math.floor(bytes.length / (bytesPerSample * channels));
+    if (frameCount <= 0) return;
+    const audioBuf = ctx.createBuffer(channels, frameCount, Math.max(4000, Math.min(96000, sampleRate)));
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    for (let ch = 0; ch < channels; ch++) {
+      const out = audioBuf.getChannelData(ch);
+      for (let i = 0; i < frameCount; i++) {
+        const idx = (i * channels + ch) * bytesPerSample;
+        out[i] = bitsPerSample === 8
+          ? (bytes[idx] - 128) / 128.0
+          : dv.getInt16(idx, true) / 32768.0;
+      }
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = audioBuf;
+    src.connect(ctx.destination);
+    src.start();
+    this.activeSource = src;
+  }
+  stop() {
+    if (this.activeSource) {
+      try { this.activeSource.stop(); } catch {}
+      try { this.activeSource.disconnect(); } catch {}
+      this.activeSource = null;
+    }
+  }
+}
+
+async function decodeIconToRGBA(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+  const blob = await res.blob();
+  const bmp = await createImageBitmap(blob);
+  const w = bmp.width;
+  const h = bmp.height;
+  const oc = typeof OffscreenCanvas !== 'undefined'
+    ? new OffscreenCanvas(w, h)
+    : Object.assign(document.createElement('canvas'), { width: w, height: h });
+  const ctx = oc.getContext('2d');
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(bmp, 0, 0);
+  bmp.close?.();
+  const imgData = ctx.getImageData(0, 0, w, h);
+  return { width: w, height: h, rgba: new Uint8Array(imgData.data.buffer) };
+}
+
+async function fetchAssets(assetRoot, setStatus) {
+  setStatus?.('Loading Charcoal & Geneva fonts and Classic Mac icons...');
+  const [charcoalRes, genevaRes, manifestRes] = await Promise.all([
+    fetch(`${assetRoot}Fonts/Charcoal.ttf`),
+    fetch(`${assetRoot}Fonts/Geneva.ttf`),
+    fetch(`${assetRoot}icons-manifest.json`),
+  ]);
+  if (!charcoalRes.ok || !genevaRes.ok || !manifestRes.ok) {
+    throw new Error('Failed to load bundled AfterTalk font or icon assets.');
+  }
+  const [charcoalBytes, genevaBytes, iconNames] = await Promise.all([
+    charcoalRes.arrayBuffer().then((b) => new Uint8Array(b)),
+    genevaRes.arrayBuffer().then((b) => new Uint8Array(b)),
+    manifestRes.json(),
+  ]);
+  const icons = await Promise.all(
+    iconNames.map(async (name) => ({
+      name,
+      ...(await decodeIconToRGBA(`${assetRoot}Icons/${name}.png`)),
+    })),
+  );
+  return {
+    fonts: [
+      { path: 'Fonts/Charcoal.ttf', bytes: charcoalBytes },
+      { path: 'Fonts/Geneva.ttf', bytes: genevaBytes },
+    ],
+    icons,
+  };
+}
+
+/**
+ * Boots `AfterTalkGUI.wasm` inside `container`/`canvas` (optionally as a full-viewport
+ * transparent desktop overlay with hit-tested pointer pass-through) and connects its
+ * virtual EtherTalk Phase 2 NIC (`aftertalk_eth_tx` / `aftertalk_eth_rx`) to the switch.
+ */
+export async function startAfterTalkHost({
+  canvas,
+  container,
+  wasmUrl = './AfterTalkGUI.wasm',
+  assetRoot = './assets/',
+  lanMode = true,
+  transparent = true,
+  onEthTx,
+  onStatus,
+  isFocused = () => true,
+  onFocusRequest,
+}) {
+  const renderer = new WebGL2ImGuiRenderer(canvas, { transparent });
+  const audioPlayer = new BrowserAudioPlayer();
+  const wasi = createWasiShim();
+
+  let exports = null;
+  let memory = null;
+
+  function readUTF8(ptr, len) {
+    if (!ptr || len <= 0) return '';
+    return decoder.decode(new Uint8Array(memory.buffer, ptr, len));
+  }
+
+  function withWasmBytes(bytes, fn) {
+    const ptr = exports.wasi_gui_alloc(Math.max(1, bytes.byteLength));
+    try {
+      if (bytes.byteLength > 0) {
+        new Uint8Array(memory.buffer, ptr, bytes.byteLength).set(bytes);
+      }
+      return fn(ptr, bytes.byteLength);
+    } finally {
+      exports.wasi_gui_free(ptr);
+    }
+  }
+
+  const aftertalkGuiImports = {
+    wasi_imgui_create_texture(pixelsPtr, width, height, nearest) {
+      const slice = new Uint8Array(memory.buffer, pixelsPtr, width * height * 4);
+      return renderer.createTexture(slice, width, height, nearest !== 0);
+    },
+    wasi_imgui_update_texture(texId, pixelsPtr, fullW, fullH, rx, ry, rw, rh) {
+      const slice = new Uint8Array(memory.buffer, pixelsPtr, fullW * fullH * 4);
+      renderer.updateTexture(texId, slice, fullW, fullH, rx, ry, rw, rh);
+    },
+    wasi_imgui_destroy_texture(texId) {
+      renderer.destroyTexture(texId);
+    },
+    wasi_imgui_set_clipboard(ptr, len) {
+      const text = readUTF8(ptr, len);
+      navigator.clipboard?.writeText(text).catch(() => {});
+    },
+    wasi_gui_play_pcm_audio(samplesPtr, byteLen, sampleRate, channels, bitsPerSample) {
+      if (!samplesPtr || byteLen <= 0) return;
+      const copy = new Uint8Array(memory.buffer, samplesPtr, byteLen).slice();
+      audioPlayer.playPCM(copy, sampleRate, channels, bitsPerSample);
+    },
+    wasi_gui_stop_audio() {
+      audioPlayer.stop();
+    },
+    wasi_gui_download_file(namePtr, nameLen, dataPtr, dataLen) {
+      const filename = readUTF8(namePtr, nameLen) || 'download.bin';
+      const bytes = new Uint8Array(memory.buffer, dataPtr, dataLen).slice();
+      const blob = new Blob([bytes], { type: 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    },
+    wasi_gui_open_url(ptr, len) {
+      const url = readUTF8(ptr, len);
+      if (url && /^https?:\/\//i.test(url)) {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
+    },
+    wasi_gui_storage_get(keyPtr, keyLen, outPtr, outCap) {
+      const key = readUTF8(keyPtr, keyLen);
+      try {
+        const val = localStorage.getItem(key);
+        if (val === null) return -1;
+        const encoded = encoder.encode(val);
+        const n = Math.min(outCap, encoded.length);
+        new Uint8Array(memory.buffer, outPtr, n).set(encoded.subarray(0, n));
+        return n;
+      } catch {
+        return -1;
+      }
+    },
+    wasi_gui_storage_set(keyPtr, keyLen, valPtr, valLen) {
+      const key = readUTF8(keyPtr, keyLen);
+      const val = readUTF8(valPtr, valLen);
+      try { localStorage.setItem(key, val); } catch {}
+    },
+    wasi_gui_log(level, ptr, len) {
+      const msg = readUTF8(ptr, len);
+      // Route Swift protocol/session logs to warn/log so console.error stays strictly for
+      // genuine browser/JS/WebGL/WASM errors.
+      if (level >= 3) console.warn('[AfterTalk]', msg);
+      else console.log('[AfterTalk]', msg);
+    },
+    aftertalk_eth_tx(framePtr, frameLen) {
+      if (!framePtr || frameLen < 14 || !onEthTx) return;
+      // Copy out of WASM linear memory and dispatch asynchronously so the switch
+      // never re-enters WASM synchronously inside an import call.
+      const copy = new Uint8Array(memory.buffer, framePtr, frameLen).slice();
+      queueMicrotask(() => onEthTx(copy));
+    },
+  };
+
+  onStatus?.('Downloading & compiling AfterTalk WebAssembly module...');
+  const [assets, wasmResponse] = await Promise.all([
+    fetchAssets(assetRoot, onStatus),
+    fetch(wasmUrl),
+  ]);
+  if (!wasmResponse.ok) {
+    throw new Error(`Failed to fetch ${wasmUrl} (HTTP ${wasmResponse.status})`);
+  }
+
+  onStatus?.('Instantiating Swift + Dear ImGui + EtherTalk Phase 2 stack...');
+  const importObject = {
+    wasi_snapshot_preview1: wasi.imports,
+    aftertalk_gui: aftertalkGuiImports,
+  };
+
+  let instantiated;
+  if (typeof WebAssembly.instantiateStreaming === 'function') {
+    try {
+      instantiated = await WebAssembly.instantiateStreaming(wasmResponse.clone(), importObject);
+    } catch {
+      instantiated = await WebAssembly.instantiate(await wasmResponse.arrayBuffer(), importObject);
+    }
+  } else {
+    instantiated = await WebAssembly.instantiate(await wasmResponse.arrayBuffer(), importObject);
+  }
+
+  exports = instantiated.instance.exports;
+  memory = exports.memory;
+  wasi.setMemory(memory);
+
+  if (typeof exports._initialize === 'function') {
+    exports._initialize();
+  }
+
+  for (const font of assets.fonts) {
+    const pathBytes = encoder.encode(font.path);
+    withWasmBytes(pathBytes, (pPtr, pLen) => {
+      withWasmBytes(font.bytes, (dPtr, dLen) => {
+        exports.wasi_gui_register_asset(pPtr, pLen, dPtr, dLen);
+      });
+    });
+  }
+  for (const icon of assets.icons) {
+    const nameBytes = encoder.encode(icon.name);
+    withWasmBytes(nameBytes, (nPtr, nLen) => {
+      withWasmBytes(icon.rgba, (rPtr, rLen) => {
+        exports.wasi_gui_register_icon_rgba(nPtr, nLen, icon.width, icon.height, rPtr, rLen);
+      });
+    });
+  }
+
+  if (typeof exports.wasi_gui_set_lan_mode === 'function') {
+    exports.wasi_gui_set_lan_mode(lanMode ? 1 : 0);
+  }
+
+  let logicalWidth = 720;
+  let logicalHeight = 560;
+  let dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+
+  function syncCanvasSize() {
+    const rect = container.getBoundingClientRect();
+    logicalWidth = Math.max(320, Math.round(rect.width) || 720);
+    logicalHeight = Math.max(240, Math.round(rect.height) || 560);
+    dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+    canvas.width = Math.round(logicalWidth * dpr);
+    canvas.height = Math.round(logicalHeight * dpr);
+    canvas.style.width = `${logicalWidth}px`;
+    canvas.style.height = `${logicalHeight}px`;
+  }
+  syncCanvasSize();
+  const resizeObserver = new ResizeObserver(syncCanvasSize);
+  resizeObserver.observe(container);
+
+  const darkQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
+  const isMacOS = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+  exports.wasi_gui_init(logicalWidth, logicalHeight, dpr, darkQuery?.matches ? 1 : 0, isMacOS ? 1 : 0);
+
+  // Seamless pointer hit-testing & pass-through for transparent desktop overlay mode.
+  // Empty transparent pixels get `pointer-events: none` so clicks/hovers pass natively
+  // through to Classic Mac emulator windows and desktop icons underneath.
+  const updateModifiers = (e) => {
+    exports.wasi_gui_mod(e.ctrlKey ? 1 : 0, e.shiftKey ? 1 : 0, e.altKey ? 1 : 0, e.metaKey ? 1 : 0);
+  };
+  const mapMouseButton = (btn) => (btn === 0 ? 0 : btn === 2 ? 1 : btn === 1 ? 2 : -1);
+
+  let isPointerDownOnCanvas = false;
+  let lastPointerEvents = transparent ? 'none' : 'auto';
+  canvas.style.pointerEvents = lastPointerEvents;
+
+  function hitTestLocal(x, y) {
+    if (!transparent) return true;
+    if (isPointerDownOnCanvas) return true;
+    if (x < 0 || y < 0 || x > logicalWidth || y > logicalHeight) return false;
+    return typeof exports.aftertalk_hit_test === 'function'
+      ? exports.aftertalk_hit_test(x, y) !== 0
+      : true;
+  }
+
+  function syncPointerPassThrough(clientX, clientY, target) {
+    const rect = canvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+
+    if (isPointerDownOnCanvas) {
+      if (lastPointerEvents !== 'auto') {
+        lastPointerEvents = 'auto';
+        canvas.style.pointerEvents = 'auto';
+      }
+      exports.wasi_gui_mouse_pos(x, y);
+      return true;
+    }
+
+    const hit = hitTestLocal(x, y);
+    const desired = hit ? 'auto' : 'none';
+    if (desired !== lastPointerEvents) {
+      lastPointerEvents = desired;
+      canvas.style.pointerEvents = desired;
+    }
+
+    // Only forward hover coordinates to ImGui when pointer is over the canvas itself
+    // (or uncovered stage space hitting an AfterTalk window), never when covered by
+    // a higher z-index Classic Mac emulator window, bottom taskbar, or open tray menu.
+    const coveredByChrome = target && typeof target.closest === 'function'
+      && Boolean(target.closest('.machine-window, #taskbar, #tray-menu'));
+    if (hit && !coveredByChrome) {
+      exports.wasi_gui_mouse_pos(x, y);
+    } else {
+      exports.wasi_gui_mouse_pos(-10000, -10000);
+    }
+    return hit;
+  }
+
+  window.addEventListener('pointermove', (e) => {
+    syncPointerPassThrough(e.clientX, e.clientY, e.target);
+  });
+
+  canvas.addEventListener('pointerdown', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    if (transparent && !hitTestLocal(x, y)) {
+      // Defensive pass-through if a click lands on transparent pixels before a move event.
+      lastPointerEvents = 'none';
+      canvas.style.pointerEvents = 'none';
+      return;
+    }
+    onFocusRequest?.();
+    canvas.focus({ preventScroll: true });
+    exports.wasi_gui_mouse_pos(x, y);
+    updateModifiers(e);
+    const b = mapMouseButton(e.button);
+    if (b >= 0) {
+      isPointerDownOnCanvas = true;
+      canvas.setPointerCapture?.(e.pointerId);
+      exports.wasi_gui_mouse_button(b, 1);
+    }
+  });
+
+  window.addEventListener('pointerup', (e) => {
+    if (!isPointerDownOnCanvas && transparent) return;
+    updateModifiers(e);
+    const b = mapMouseButton(e.button);
+    if (b >= 0) exports.wasi_gui_mouse_button(b, 0);
+    isPointerDownOnCanvas = false;
+    syncPointerPassThrough(e.clientX, e.clientY, e.target);
+  });
+
+  window.addEventListener('pointercancel', () => {
+    if (!isPointerDownOnCanvas) return;
+    isPointerDownOnCanvas = false;
+    exports.wasi_gui_mouse_button(0, 0);
+  });
+
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const scale = e.deltaMode === 1 ? 1.0 : (1.0 / 32.0);
+    exports.wasi_gui_mouse_wheel(-e.deltaX * scale, -e.deltaY * scale);
+  }, { passive: false });
+
+  window.addEventListener('keydown', async (e) => {
+    if (!isFocused()) return;
+    updateModifiers(e);
+    if ((e.metaKey || e.ctrlKey) && e.code === 'KeyV' && navigator.clipboard?.readText) {
+      try {
+        const clip = await navigator.clipboard.readText();
+        const bytes = encoder.encode(clip);
+        withWasmBytes(bytes, (ptr, len) => exports.wasi_gui_set_clipboard_cache(ptr, len));
+      } catch {}
+    }
+    const imguiKey = KEY_MAP[e.code];
+    if (imguiKey) exports.wasi_gui_key(imguiKey, 1);
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key && e.key.length === 1) {
+      const bytes = encoder.encode(e.key);
+      withWasmBytes(bytes, (ptr, len) => exports.wasi_gui_text(ptr, len));
+    }
+    if (['Tab', 'Backspace', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
+      e.preventDefault();
+    }
+  });
+
+  window.addEventListener('keyup', (e) => {
+    if (!isFocused()) return;
+    updateModifiers(e);
+    const imguiKey = KEY_MAP[e.code];
+    if (imguiKey) exports.wasi_gui_key(imguiKey, 0);
+  });
+
+  // Render loop
+  let lastTime = performance.now();
+  let frameCount = 0;
+  let lastCursor = -1;
+  let lastDarkMode = null;
+
+  function tick(now) {
+    const dt = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000.0));
+    lastTime = now;
+    const headerPtr = exports.wasi_gui_frame(dt, logicalWidth, logicalHeight, dpr);
+    const meta = renderer.renderFrame(memory.buffer, headerPtr);
+    if (meta) {
+      if (meta.mouseCursor !== lastCursor) {
+        lastCursor = meta.mouseCursor;
+        canvas.style.cursor = CURSOR_CSS[lastCursor] || 'default';
+      }
+      lastDarkMode = meta.isDarkMode;
+    }
+    frameCount++;
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+
+  return {
+    receiveEthernet(frame) {
+      if (!exports?.aftertalk_eth_rx || !frame || frame.byteLength < 14) return;
+      withWasmBytes(frame, (ptr, len) => {
+        exports.aftertalk_eth_rx(ptr, len);
+      });
+    },
+    setSystemDarkMode(isDark) {
+      exports.wasi_gui_set_dark_mode?.(isDark ? 1 : 0);
+      exports.wasi_gui_set_appearance_mode?.(0);
+    },
+    setAppearanceMode(mode) {
+      const code = mode === 'light' ? 1 : mode === 'dark' ? 2 : 0;
+      exports.wasi_gui_set_appearance_mode(code);
+    },
+    setFocused(focused) {
+      exports.wasi_gui_set_focused(focused ? 1 : 0);
+    },
+    triggerNBPRefresh() {
+      exports.aftertalk_trigger_nbp_refresh?.();
+    },
+    openChooser() {
+      exports.aftertalk_open_chooser?.();
+    },
+    getTrayMenu() {
+      if (typeof exports.wasi_tray_get_menu_json !== 'function') {
+        return { tooltip: 'AfterTalk', items: [] };
+      }
+      const cap = 65536;
+      const ptr = exports.wasi_gui_alloc(cap);
+      try {
+        const n = exports.wasi_tray_get_menu_json(ptr, cap);
+        if (n <= 0) return { tooltip: 'AfterTalk', items: [] };
+        return JSON.parse(readUTF8(ptr, n));
+      } catch {
+        return { tooltip: 'AfterTalk', items: [] };
+      } finally {
+        exports.wasi_gui_free(ptr);
+      }
+    },
+    invokeTrayItem(id) {
+      if (typeof exports.wasi_tray_invoke_item !== 'function') return false;
+      return exports.wasi_tray_invoke_item(Number(id) || 0) !== 0;
+    },
+    hitTest(x, y) {
+      return typeof exports.aftertalk_hit_test === 'function'
+        ? exports.aftertalk_hit_test(x, y) !== 0
+        : false;
+    },
+    getWindowRects() {
+      if (typeof exports.aftertalk_window_rects_json !== 'function') return [];
+      const cap = 8192;
+      const ptr = exports.wasi_gui_alloc(cap);
+      try {
+        const n = exports.aftertalk_window_rects_json(ptr, cap);
+        if (n <= 0) return [];
+        return JSON.parse(readUTF8(ptr, n));
+      } catch {
+        return [];
+      } finally {
+        exports.wasi_gui_free(ptr);
+      }
+    },
+    dropFile(name, bytes) {
+      const nameBytes = encoder.encode(name);
+      const dataBytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      withWasmBytes(nameBytes, (nPtr, nLen) => {
+        withWasmBytes(dataBytes, (dPtr, dLen) => {
+          exports.wasi_gui_drop_file(nPtr, nLen, dPtr, dLen);
+        });
+      });
+    },
+    getStatus() {
+      if (typeof exports.aftertalk_demo_status_json !== 'function') return null;
+      const cap = 65536;
+      const ptr = exports.wasi_gui_alloc(cap);
+      try {
+        const n = exports.aftertalk_demo_status_json(ptr, cap);
+        if (n <= 0) return null;
+        return JSON.parse(readUTF8(ptr, n));
+      } catch {
+        return null;
+      } finally {
+        exports.wasi_gui_free(ptr);
+      }
+    },
+    getStats() {
+      return {
+        frameCount,
+        logicalWidth,
+        logicalHeight,
+        dpr,
+        isDarkMode: lastDarkMode,
+        ...renderer.stats,
+      };
+    },
+  };
+}
