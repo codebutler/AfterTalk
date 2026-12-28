@@ -141,7 +141,10 @@ add this entry to `claude_desktop_config.json` or `.cursor/mcp.json`.
 ```
 
 See [Connect an assistant](docs/REFERENCE.md#model-context-protocol-server-aft-mcp)
-to choose which tools it can use or turn on read-only access.
+to choose which tools it can use or turn on read-only access. To teach Claude Code,
+Codex, Cursor, Gemini CLI, and other agents Classic Mac workflows (including Program
+Linking and Remote Control setup), install the official [Agent Skill](skills/aftertalk/SKILL.md):
+`npx skills add codebutler/AfterTalk`.
 
 ## All features & reference guides
 
