@@ -16,7 +16,7 @@ extension AppState {
     // MARK: - Interfaces & Discovery
 
     func refreshSerialDevices() {
-        let found = SerialPortDiscovery.availableDevices()
+        let found = PlatformBridge.availableSerialDevices()
         availableSerialDevices = found
         if !useCustomTashTalkPath && tashTalkDevicePath.isEmpty, let first = found.first {
             tashTalkDevicePath = first.path

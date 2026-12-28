@@ -1302,13 +1302,68 @@ public actor P2PManager {
 
 #else
 
+/// Browser/WASI peer snapshot pushed from `scripts/wasm/demo/p2p-bridge.mjs`
+/// (`BroadcastChannel` multi-tab peering + WebRTC `RTCPeerConnection` data channels).
+public struct WASIBrowserPeerInfo: Sendable, Equatable {
+    public let peerID: String
+    public let displayName: String
+    public let zoneName: String
+    public let transport: String
+    public let txFrames: Int
+    public let rxFrames: Int
+
+    public init(
+        peerID: String,
+        displayName: String,
+        zoneName: String,
+        transport: String,
+        txFrames: Int = 0,
+        rxFrames: Int = 0
+    ) {
+        self.peerID = peerID
+        self.displayName = displayName
+        self.zoneName = zoneName
+        self.transport = transport
+        self.txFrames = txFrames
+        self.rxFrames = rxFrames
+    }
+}
+
+/// Host bridge hooks installed by `WASIVNetBridge` on WASI so `P2PManager` drives
+/// the real browser `BroadcastChannel` + WebRTC P2P fabric with zero `#if os(WASI)`
+/// inside `AfterTalkGUI/Services/P2PService.swift`.
+public struct WASIP2PBridgeHooks: Sendable {
+    public let onStart: @Sendable (String, String) -> Void
+    public let onStop: @Sendable () -> Void
+    public let onAcceptSignal: @Sendable (String) -> Void
+    public let onCreateOffer: @Sendable () -> String?
+
+    public init(
+        onStart: @escaping @Sendable (String, String) -> Void,
+        onStop: @escaping @Sendable () -> Void,
+        onAcceptSignal: @escaping @Sendable (String) -> Void,
+        onCreateOffer: @escaping @Sendable () -> String?
+    ) {
+        self.onStart = onStart
+        self.onStop = onStop
+        self.onAcceptSignal = onAcceptSignal
+        self.onCreateOffer = onCreateOffer
+    }
+}
+
 /// Browser/WASI `P2PManager` actor exposing the same trust store, relay status,
 /// invite links, and live snapshot API for the Platinum Peers UI and browser WebRTC bridge.
 public actor P2PManager {
+    public nonisolated(unsafe) static var browserHooks: WASIP2PBridgeHooks?
+    public nonisolated(unsafe) static weak var activeInstance: P2PManager?
+
     public let identity: NodeIdentity
     private let trustStore: TrustStore
     private var config: P2PNodeConfig
     private var isRunning = false
+    private var browserPeers: [String: WASIBrowserPeerInfo] = [:]
+    private var broadcastChannelReady = true
+    private var webrtcReady = true
     private let notifContinuation: AsyncStream<P2PNotificationEvent>.Continuation
     public nonisolated let notifications: AsyncStream<P2PNotificationEvent>
 
@@ -1319,6 +1374,7 @@ public actor P2PManager {
         var cont: AsyncStream<P2PNotificationEvent>.Continuation!
         self.notifications = AsyncStream { cont = $0 }
         self.notifContinuation = cont
+        Self.activeInstance = self
     }
 
     public func updateConfig(_ mutate: @Sendable (inout P2PNodeConfig) -> Void) {
@@ -1331,11 +1387,43 @@ public actor P2PManager {
 
     public func start() {
         isRunning = true
+        Self.browserHooks?.onStart(config.displayName, config.zoneName)
         notifContinuation.yield(.snapshotChanged)
     }
 
     public func stop() {
         isRunning = false
+        browserPeers.removeAll()
+        Self.browserHooks?.onStop()
+        notifContinuation.yield(.snapshotChanged)
+    }
+
+    /// Updates live browser P2P peer list pushed from `p2p-bridge.mjs` via `aftertalk_p2p_on_event`.
+    public func applyBrowserBridgeUpdate(
+        peers: [WASIBrowserPeerInfo],
+        broadcastChannelAvailable: Bool,
+        webrtcAvailable: Bool
+    ) {
+        self.broadcastChannelReady = broadcastChannelAvailable
+        self.webrtcReady = webrtcAvailable
+
+        let previousIDs = Set(browserPeers.keys)
+        var nextMap: [String: WASIBrowserPeerInfo] = [:]
+        for p in peers {
+            nextMap[p.peerID] = p
+            if !previousIDs.contains(p.peerID) {
+                notifContinuation.yield(.peerConnected(
+                    peerID: p.peerID,
+                    displayName: p.displayName,
+                    relayed: false
+                ))
+            }
+        }
+        for oldID in previousIDs where nextMap[oldID] == nil {
+            let name = browserPeers[oldID]?.displayName ?? oldID
+            notifContinuation.yield(.peerDisconnected(peerID: oldID, displayName: name))
+        }
+        browserPeers = nextMap
         notifContinuation.yield(.snapshotChanged)
     }
 
@@ -1375,12 +1463,15 @@ public actor P2PManager {
     public func sendTrustRequest(peerReference: String, note: String = "") throws -> PendingTrustRequest {
         let trimmed = peerReference.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            throw P2PIdentityError.unavailableOnWASI("Enter a peer code or invite URI.")
+            throw P2PIdentityError.unavailableOnWASI("Enter a peer code, invite URI, or WebRTC offer/answer code.")
+        }
+        if trimmed.hasPrefix("aftertalk-offer:") || trimmed.hasPrefix("aftertalk-answer:") {
+            Self.browserHooks?.onAcceptSignal(trimmed)
         }
         let req = trustStore.recordOutgoingRequest(
             peerID: trimmed,
             encryptionPublicKeyHex: trimmed,
-            displayName: NodeIdentity.fingerprint(forPeerID: trimmed),
+            displayName: trimmed.hasPrefix("aftertalk-") ? "WebRTC Peer" : NodeIdentity.fingerprint(forPeerID: trimmed),
             zoneName: config.zoneName,
             note: note
         )
@@ -1437,13 +1528,52 @@ public actor P2PManager {
     }
 
     public func snapshot() -> P2PSnapshot {
-        let relays = config.relays.map { url in
-            SignalingRelayStatus(
+        var relays: [SignalingRelayStatus] = []
+        if broadcastChannelReady {
+            relays.append(SignalingRelayStatus(
+                url: "broadcast-channel://aftertalk-lan",
+                state: isRunning ? .connected : .disconnected,
+                lastConnectedAt: isRunning ? Date() : nil,
+                eventsReceived: browserPeers.values.reduce(0) { $0 + $1.rxFrames },
+                eventsPublished: browserPeers.values.reduce(0) { $0 + $1.txFrames }
+            ))
+        }
+        if webrtcReady {
+            relays.append(SignalingRelayStatus(
+                url: "webrtc://yorenet-p2p (STUN/TURN)",
+                state: isRunning ? .connected : .disconnected,
+                lastConnectedAt: isRunning ? Date() : nil
+            ))
+        }
+        for url in config.relays {
+            relays.append(SignalingRelayStatus(
                 url: url,
                 state: isRunning ? .connected : .disconnected,
                 lastConnectedAt: isRunning ? Date() : nil
-            )
+            ))
         }
+
+        var connStates: [String: PeerConnectionState] = [:]
+        var guestPeerIDs: [String] = []
+        var dirCards: [DirectoryPeerCard] = []
+        let trustedIDs = Set(trustStore.trustedPeers.map(\.peerID))
+
+        for peer in browserPeers.values {
+            connStates[peer.peerID] = .connectedDirect(latencyMs: 1)
+            if !trustedIDs.contains(peer.peerID) {
+                guestPeerIDs.append(peer.peerID)
+            }
+            dirCards.append(DirectoryPeerCard(
+                peerID: peer.peerID,
+                encryptionPublicKeyHex: peer.peerID,
+                displayName: peer.displayName,
+                zoneName: peer.zoneName,
+                note: peer.transport == "webrtc" ? "WebRTC DataChannel Peer" : "Same-Browser Tab Peer",
+                accessMode: "public",
+                services: ["AppleShare", "EtherTalk L2"]
+            ))
+        }
+
         return P2PSnapshot(
             isRunning: isRunning,
             peerID: identity.peerID,
@@ -1451,16 +1581,16 @@ public actor P2PManager {
             fingerprint: identity.fingerprint,
             virtualNetwork: identity.defaultVirtualNetwork,
             visibility: config.visibility,
-            connectedRelayCount: isRunning ? relays.count : 0,
+            connectedRelayCount: isRunning ? relays.filter { $0.state == .connected }.count : 0,
             relayStatuses: relays,
             trustedPeers: trustStore.trustedPeers,
             incomingRequests: trustStore.incomingRequests,
             outgoingRequests: trustStore.outgoingRequests,
             blockedPeers: trustStore.blockedPeers,
-            directoryPeers: [],
-            connectionStates: [:],
+            directoryPeers: dirCards,
+            connectionStates: connStates,
             activeAliases: [:],
-            activeGuestPeerIDs: []
+            activeGuestPeerIDs: guestPeerIDs
         )
     }
 }

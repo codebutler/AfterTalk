@@ -5,6 +5,8 @@
 import { createWasiShim } from './wasi-shim.js';
 import { WebGL2ImGuiRenderer } from './webgl-imgui.js';
 import { WebAudioANABridge } from './webaudio-ana.mjs';
+import { installWebMCPBridge } from './webmcp-bridge.mjs';
+import { isWebSerialSupported } from './webserial-bridge.mjs';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -143,10 +145,16 @@ export async function startAfterTalkHost({
   assetRoot = './assets/',
   lanMode = true,
   transparent = true,
+  vnetRouter = null,
+  p2pBridge = null,
+  webSerial = null,
   onEthTx,
+  onPrintJobReceived,
+  onPrintJobOpen,
   onStatus,
   isFocused = () => true,
   onFocusRequest,
+  enableWebMCP = true,
 }) {
   const renderer = new WebGL2ImGuiRenderer(canvas, { transparent });
   const audioPlayer = new BrowserAudioPlayer();
@@ -267,6 +275,7 @@ export async function startAfterTalkHost({
       const copy = new Uint8Array(memory.buffer, framePtr, frameLen).slice();
       queueMicrotask(() => onEthTx(copy));
     },
+    // --- Browser WebAudio ANA Voice Bridge (`WebAudioANABridge`) ---
     aftertalk_ana_audio_start_capture(requestId, sampleRateHz, frameSamples) {
       return anaAudioBridge.startCapture(requestId, sampleRateHz, frameSamples);
     },
@@ -283,6 +292,275 @@ export async function startAfterTalkHost({
     },
     aftertalk_ana_audio_stop_playback() {
       anaAudioBridge.stopPlayback();
+    },
+
+    // --- Virtual TCP/IP Stack Host Bridge (`VirtualTCPIPRouter` at 10.0.2.1/24) ---
+    aftertalk_vnet_tcp_listen(port) {
+      if (!vnetRouter) return -1;
+      const listenerId = vnetRouter.listenTcp(port, (conn) => {
+        conn.onData = (bytes) => {
+          if (!exports?.aftertalk_vnet_on_tcp_data) return;
+          const copy = bytes.slice();
+          queueMicrotask(() => {
+            withWasmBytes(copy, (dPtr, dLen) => {
+              exports.aftertalk_vnet_on_tcp_data(conn.id, dPtr, dLen);
+            });
+          });
+        };
+        conn.onClose = (isError) => {
+          if (!exports?.aftertalk_vnet_on_tcp_close) return;
+          queueMicrotask(() => {
+            exports.aftertalk_vnet_on_tcp_close(conn.id, isError ? 1 : 0);
+          });
+        };
+        if (exports?.aftertalk_vnet_on_tcp_accept) {
+          const hostBytes = encoder.encode(conn.remoteIpStr || '10.0.2.x');
+          const rPort = conn.remotePort || 0;
+          queueMicrotask(() => {
+            withWasmBytes(hostBytes, (hPtr, hLen) => {
+              exports.aftertalk_vnet_on_tcp_accept(listenerId, conn.id, hPtr, hLen, rPort);
+            });
+          });
+        }
+      });
+      return listenerId;
+    },
+    aftertalk_vnet_tcp_unlisten(listenerId) {
+      vnetRouter?.unlistenTcp(listenerId);
+    },
+    aftertalk_vnet_tcp_connect(hostPtr, hostLen, port) {
+      if (!vnetRouter) return -1;
+      const host = readUTF8(hostPtr, hostLen);
+      let connId = -1;
+      connId = vnetRouter.connectTcp(host, port, {
+        onConnect: (ok) => {
+          if (!exports?.aftertalk_vnet_on_tcp_connected) return;
+          const id = connId;
+          queueMicrotask(() => exports.aftertalk_vnet_on_tcp_connected(id, ok ? 1 : 0));
+        },
+        onData: (bytes) => {
+          if (!exports?.aftertalk_vnet_on_tcp_data) return;
+          const id = connId;
+          const copy = bytes.slice();
+          queueMicrotask(() => {
+            withWasmBytes(copy, (dPtr, dLen) => {
+              exports.aftertalk_vnet_on_tcp_data(id, dPtr, dLen);
+            });
+          });
+        },
+        onClose: (isError) => {
+          if (!exports?.aftertalk_vnet_on_tcp_close) return;
+          const id = connId;
+          queueMicrotask(() => exports.aftertalk_vnet_on_tcp_close(id, isError ? 1 : 0));
+        },
+      });
+      return connId;
+    },
+    aftertalk_vnet_tcp_send(connId, dataPtr, dataLen) {
+      if (!vnetRouter || !dataPtr || dataLen <= 0) return -1;
+      const copy = new Uint8Array(memory.buffer, dataPtr, dataLen).slice();
+      queueMicrotask(() => vnetRouter.sendTcp(connId, copy));
+      return dataLen;
+    },
+    aftertalk_vnet_tcp_close(connId) {
+      if (!vnetRouter) return;
+      queueMicrotask(() => vnetRouter.closeTcp(connId));
+    },
+    aftertalk_vnet_udp_open(port, mcastPtr, mcastLen) {
+      if (!vnetRouter) return -1;
+      const rawGroups = readUTF8(mcastPtr, mcastLen);
+      const multicastGroups = rawGroups ? rawGroups.split(',').map((s) => s.trim()).filter(Boolean) : [];
+      let sockId = -1;
+      sockId = vnetRouter.openUdp({
+        port,
+        multicastGroups,
+        onDatagram: ({ srcIp, srcPort, data }) => {
+          if (!exports?.aftertalk_vnet_on_udp_data) return;
+          const id = sockId;
+          const hostBytes = encoder.encode(srcIp || '0.0.0.0');
+          const copy = data.slice();
+          queueMicrotask(() => {
+            withWasmBytes(hostBytes, (hPtr, hLen) => {
+              withWasmBytes(copy, (dPtr, dLen) => {
+                exports.aftertalk_vnet_on_udp_data(id, hPtr, hLen, srcPort || 0, dPtr, dLen);
+              });
+            });
+          });
+        },
+      });
+      return sockId;
+    },
+    aftertalk_vnet_udp_send(sockId, hostPtr, hostLen, port, dataPtr, dataLen) {
+      if (!vnetRouter) return -1;
+      const host = readUTF8(hostPtr, hostLen);
+      const copy = dataPtr && dataLen > 0 ? new Uint8Array(memory.buffer, dataPtr, dataLen).slice() : new Uint8Array(0);
+      queueMicrotask(() => vnetRouter.sendUdp(sockId, host, port, copy));
+      return copy.byteLength;
+    },
+    aftertalk_vnet_udp_close(sockId) {
+      vnetRouter?.closeUdp(sockId);
+    },
+    aftertalk_vnet_macip_register(ipPtr, ipLen) {
+      if (!vnetRouter) return -1;
+      const ip = readUTF8(ipPtr, ipLen);
+      const ok = vnetRouter.registerMacIPHost(ip, (rawIpPacket) => {
+        if (!exports?.aftertalk_vnet_on_macip_rx) return;
+        const copy = rawIpPacket.slice();
+        queueMicrotask(() => {
+          withWasmBytes(copy, (pPtr, pLen) => {
+            exports.aftertalk_vnet_on_macip_rx(pPtr, pLen);
+          });
+        });
+      });
+      return ok ? 0 : -1;
+    },
+    aftertalk_vnet_macip_unregister(ipPtr, ipLen) {
+      if (!vnetRouter) return;
+      const ip = readUTF8(ipPtr, ipLen);
+      vnetRouter.unregisterMacIPHost(ip);
+    },
+    aftertalk_vnet_macip_tx(pktPtr, pktLen) {
+      if (!vnetRouter || !pktPtr || pktLen < 20) return -1;
+      const copy = new Uint8Array(memory.buffer, pktPtr, pktLen).slice();
+      queueMicrotask(() => vnetRouter.injectRawIPv4(copy));
+      return pktLen;
+    },
+    aftertalk_vnet_http_fetch(reqId, methodPtr, methodLen, urlPtr, urlLen) {
+      const method = readUTF8(methodPtr, methodLen) || 'GET';
+      const url = readUTF8(urlPtr, urlLen);
+      if (!url) return -1;
+      (async () => {
+        try {
+          const res = await fetch(url, { method, mode: 'cors', credentials: 'omit' });
+          const ct = res.headers.get('content-type') || 'text/html; charset=utf-8';
+          const body = new Uint8Array(await res.arrayBuffer());
+          const ctBytes = encoder.encode(ct);
+          const errBytes = new Uint8Array(0);
+          withWasmBytes(ctBytes, (cPtr, cLen) => {
+            withWasmBytes(body, (bPtr, bLen) => {
+              withWasmBytes(errBytes, (ePtr, eLen) => {
+                exports.aftertalk_vnet_on_http_fetch_done?.(reqId, res.status, cPtr, cLen, bPtr, bLen, ePtr, eLen);
+              });
+            });
+          });
+        } catch (err) {
+          const ctBytes = encoder.encode('text/plain');
+          const empty = new Uint8Array(0);
+          const errBytes = encoder.encode(String(err?.message || err || 'Fetch failed'));
+          withWasmBytes(ctBytes, (cPtr, cLen) => {
+            withWasmBytes(empty, (bPtr, bLen) => {
+              withWasmBytes(errBytes, (ePtr, eLen) => {
+                exports.aftertalk_vnet_on_http_fetch_done?.(reqId, 502, cPtr, cLen, bPtr, bLen, ePtr, eLen);
+              });
+            });
+          });
+        }
+      })();
+      return 0;
+    },
+
+    // --- Browser P2P Fabric Host Bridge (`BrowserP2PBridge`) ---
+    aftertalk_p2p_start(namePtr, nameLen, zonePtr, zoneLen) {
+      if (!p2pBridge) return;
+      const displayName = readUTF8(namePtr, nameLen);
+      const zoneName = readUTF8(zonePtr, zoneLen);
+      queueMicrotask(() => p2pBridge.start({ displayName, zoneName }));
+    },
+    aftertalk_p2p_stop() {
+      if (!p2pBridge) return;
+      queueMicrotask(() => p2pBridge.stop());
+    },
+    aftertalk_p2p_accept_signal(codePtr, codeLen) {
+      if (!p2pBridge) return;
+      const code = readUTF8(codePtr, codeLen);
+      queueMicrotask(() => {
+        p2pBridge.acceptWebRTCSignal(code).catch((err) => {
+          console.warn('[AfterTalk P2P] Signal error:', err);
+        });
+      });
+    },
+
+    // --- Print Server PDF Conversion Host Bridge (`PrintPDFManager`) ---
+    aftertalk_print_job_received(metaPtr, metaLen, dataPtr, dataLen) {
+      if (!onPrintJobReceived) return;
+      const metaText = readUTF8(metaPtr, metaLen);
+      const dataCopy = dataPtr && dataLen > 0
+        ? new Uint8Array(memory.buffer, dataPtr, dataLen).slice()
+        : new Uint8Array(0);
+      let meta = {};
+      try {
+        meta = metaText ? JSON.parse(metaText) : {};
+      } catch (err) {
+        console.warn('[AfterTalk] Invalid print job metadata JSON:', err);
+      }
+      queueMicrotask(() => onPrintJobReceived(meta, dataCopy));
+    },
+    aftertalk_print_job_open(jobIDPtr, jobIDLen, download) {
+      if (!onPrintJobOpen) return;
+      const jobID = readUTF8(jobIDPtr, jobIDLen);
+      if (!jobID) return;
+      queueMicrotask(() => onPrintJobOpen(jobID, { download: download !== 0 }));
+    },
+
+    // --- Browser WebSerial Host Bridge (ARAP Dial-In & TashTalk LocalTalk) ---
+    aftertalk_serial_is_supported() {
+      return (webSerial ? webSerial.isSupported() : isWebSerialSupported()) ? 1 : 0;
+    },
+    aftertalk_serial_open(baudRate, hardwareFlowControl) {
+      if (!webSerial || !webSerial.isSupported()) return 0;
+      const sendResult = (ok, text) => {
+        if (typeof exports?.aftertalk_serial_open_result !== 'function') return;
+        const msgBytes = encoder.encode(String(text || ''));
+        withWasmBytes(msgBytes, (ptr, len) => {
+          exports.aftertalk_serial_open_result(ok ? 1 : 0, ptr, len);
+        });
+      };
+      // Invoke `openArap` immediately so `navigator.serial.requestPort()` executes
+      // within Chromium's transient user-gesture activation from the Start click.
+      Promise.resolve()
+        .then(() => webSerial.openArap({
+          baudRate: baudRate > 0 ? baudRate : 57600,
+          hardwareFlowControl: hardwareFlowControl !== 0,
+        }))
+        .then((opened) => sendResult(true, opened?.label || `WebSerial (${baudRate} bps)`))
+        .catch((err) => sendResult(false, err?.message || 'WebSerial port selection cancelled.'));
+      return 1;
+    },
+    aftertalk_serial_tx(dataPtr, dataLen) {
+      if (!dataPtr || dataLen <= 0 || !webSerial) return;
+      const copy = new Uint8Array(memory.buffer, dataPtr, dataLen).slice();
+      queueMicrotask(() => {
+        webSerial.writeArap(copy).catch(() => {});
+      });
+    },
+    aftertalk_serial_close() {
+      if (!webSerial) return;
+      queueMicrotask(() => {
+        webSerial.closeArap('Closed by AfterTalk').catch(() => {});
+      });
+    },
+    aftertalk_tashtalk_open(baudRate) {
+      if (!webSerial || !webSerial.isSupported()) return 0;
+      const sendResult = (ok, text) => {
+        if (typeof exports?.aftertalk_tashtalk_open_result !== 'function') return;
+        const msgBytes = encoder.encode(String(text || ''));
+        withWasmBytes(msgBytes, (ptr, len) => {
+          exports.aftertalk_tashtalk_open_result(ok ? 1 : 0, ptr, len);
+        });
+      };
+      Promise.resolve()
+        .then(() => webSerial.openTashTalk({
+          baudRate: baudRate > 0 ? baudRate : 1000000,
+        }))
+        .then((opened) => sendResult(true, opened?.label || 'TashTalk WebSerial'))
+        .catch((err) => sendResult(false, err?.message || 'TashTalk WebSerial selection cancelled.'));
+      return 1;
+    },
+    aftertalk_tashtalk_close() {
+      if (!webSerial) return;
+      queueMicrotask(() => {
+        webSerial.closeTashTalk('Closed by AfterTalk').catch(() => {});
+      });
     },
   };
 
@@ -339,6 +617,24 @@ export async function startAfterTalkHost({
 
   if (typeof exports.wasi_gui_set_lan_mode === 'function') {
     exports.wasi_gui_set_lan_mode(lanMode ? 1 : 0);
+  }
+
+  // Push browser P2P peer updates into WASI `P2PManager` whenever peers join/leave.
+  function pushP2PSnapshot(snap) {
+    if (!exports?.aftertalk_p2p_on_state_json || !snap) return;
+    const jsonBytes = encoder.encode(JSON.stringify(snap));
+    queueMicrotask(() => {
+      withWasmBytes(jsonBytes, (ptr, len) => {
+        exports.aftertalk_p2p_on_state_json(ptr, len);
+      });
+    });
+  }
+  if (p2pBridge) {
+    const prevHandler = p2pBridge.onEvent;
+    p2pBridge.onEvent = (ev) => {
+      prevHandler?.(ev);
+      pushP2PSnapshot(ev?.snapshot ?? p2pBridge.snapshot());
+    };
   }
 
   let logicalWidth = 720;
@@ -409,7 +705,7 @@ export async function startAfterTalkHost({
     // (or uncovered stage space hitting an AfterTalk window), never when covered by
     // a higher z-index Classic Mac emulator window, bottom taskbar, or open tray menu.
     const coveredByChrome = target && typeof target.closest === 'function'
-      && Boolean(target.closest('.machine-window, #taskbar, #tray-menu'));
+      && Boolean(target.closest('.machine-window, #taskbar, #tray-menu, #print-banner'));
     if (hit && !coveredByChrome) {
       exports.wasi_gui_mouse_pos(x, y);
     } else {
@@ -518,12 +814,44 @@ export async function startAfterTalkHost({
   }
   requestAnimationFrame(tick);
 
-  return {
+  const host = {
     receiveEthernet(frame) {
       if (!exports?.aftertalk_eth_rx || !frame || frame.byteLength < 14) return;
       withWasmBytes(frame, (ptr, len) => {
         exports.aftertalk_eth_rx(ptr, len);
       });
+    },
+    receiveSerial(bytes) {
+      if (!exports?.aftertalk_serial_rx || !bytes || bytes.byteLength === 0) return;
+      const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      withWasmBytes(data, (ptr, len) => {
+        exports.aftertalk_serial_rx(ptr, len);
+      });
+    },
+    notifySerialDisconnected(reason = 'Serial port disconnected.') {
+      if (typeof exports?.aftertalk_serial_disconnected !== 'function') return;
+      const bytes = encoder.encode(String(reason || ''));
+      withWasmBytes(bytes, (ptr, len) => {
+        exports.aftertalk_serial_disconnected(ptr, len);
+      });
+    },
+    syncTashTalkStatus(st) {
+      if (typeof exports?.aftertalk_serial_set_tashtalk_status !== 'function' || !st) return;
+      const labelBytes = encoder.encode(String(st.tashtalkLabel || ''));
+      withWasmBytes(labelBytes, (ptr, len) => {
+        exports.aftertalk_serial_set_tashtalk_status(
+          st.tashtalkPortOpen ? 1 : 0,
+          Math.min(0x7fffffff, st.tashtalkRxBytes || 0),
+          Math.min(0x7fffffff, st.tashtalkTxBytes || 0),
+          Math.min(0x7fffffff, st.tashtalkFramesRx || 0),
+          Math.min(0x7fffffff, st.tashtalkFramesTx || 0),
+          ptr,
+          len,
+        );
+      });
+    },
+    openARAPSettings() {
+      exports.aftertalk_open_arap_settings?.();
     },
     setSystemDarkMode(isDark) {
       exports.wasi_gui_set_dark_mode?.(isDark ? 1 : 0);
@@ -541,6 +869,131 @@ export async function startAfterTalkHost({
     },
     openChooser() {
       exports.aftertalk_open_chooser?.();
+    },
+    openPrinters() {
+      exports.aftertalk_open_printers?.();
+    },
+    reportPrintJobStatus(jobID, status, pdfByteCount, detail, filename) {
+      if (typeof exports.aftertalk_print_job_status !== 'function') return;
+      const idBytes = encoder.encode(String(jobID || ''));
+      const detailBytes = encoder.encode(String(detail || ''));
+      const nameBytes = encoder.encode(String(filename || ''));
+      withWasmBytes(idBytes, (idPtr, idLen) => {
+        withWasmBytes(detailBytes, (dPtr, dLen) => {
+          withWasmBytes(nameBytes, (fPtr, fLen) => {
+            exports.aftertalk_print_job_status(
+              idPtr,
+              idLen,
+              Number(status) | 0,
+              Number(pdfByteCount) | 0,
+              dPtr,
+              dLen,
+              fPtr,
+              fLen,
+            );
+          });
+        });
+      });
+    },
+    openMCPActivity() {
+      exports.aftertalk_open_mcp_activity?.();
+    },
+    listMCPTools() {
+      if (typeof exports.aftertalk_mcp_tools_json !== 'function') return [];
+      const needed = exports.aftertalk_mcp_tools_json(0, 0);
+      if (needed <= 0) return [];
+      const ptr = exports.wasi_gui_alloc(needed);
+      try {
+        const n = exports.aftertalk_mcp_tools_json(ptr, needed);
+        if (n <= 0) return [];
+        return JSON.parse(readUTF8(ptr, n));
+      } catch {
+        return [];
+      } finally {
+        exports.wasi_gui_free(ptr);
+      }
+    },
+    setWebMCPBrowserStatus({ available, registeredCount, apiVariant = '' }) {
+      if (typeof exports.aftertalk_mcp_set_browser_status !== 'function') return;
+      const variantBytes = encoder.encode(String(apiVariant || ''));
+      withWasmBytes(variantBytes, (vPtr, vLen) => {
+        exports.aftertalk_mcp_set_browser_status(
+          available ? 1 : 0,
+          Number(registeredCount) || 0,
+          vPtr,
+          vLen,
+        );
+      });
+    },
+    callMCPTool(name, args = {}, { clientName = 'WebMCP', timeoutMs = 30000 } = {}) {
+      if (typeof exports.aftertalk_mcp_call_start !== 'function'
+          || typeof exports.aftertalk_mcp_call_poll !== 'function') {
+        return Promise.resolve({
+          content: [{ type: 'text', text: JSON.stringify({ error: 'WASI MCP bridge exports unavailable.' }) }],
+          isError: true,
+        });
+      }
+      const nameBytes = encoder.encode(String(name || ''));
+      const argsBytes = encoder.encode(JSON.stringify(args ?? {}));
+      const clientBytes = encoder.encode(String(clientName || 'WebMCP'));
+      const callId = withWasmBytes(nameBytes, (nPtr, nLen) =>
+        withWasmBytes(argsBytes, (aPtr, aLen) =>
+          withWasmBytes(clientBytes, (cPtr, cLen) =>
+            exports.aftertalk_mcp_call_start(nPtr, nLen, aPtr, aLen, cPtr, cLen),
+          ),
+        ),
+      );
+      if (callId <= 0) {
+        return Promise.resolve({
+          content: [{ type: 'text', text: JSON.stringify({ error: `Failed to start MCP tool '${name}'.` }) }],
+          isError: true,
+        });
+      }
+
+      const deadline = performance.now() + Math.max(500, timeoutMs);
+      return new Promise((resolve) => {
+        function pollOnce() {
+          const byteLen = exports.aftertalk_mcp_call_poll(callId, 0, 0);
+          if (byteLen > 0) {
+            const outPtr = exports.wasi_gui_alloc(byteLen);
+            try {
+              const written = exports.aftertalk_mcp_call_poll(callId, outPtr, byteLen);
+              if (written > 0) {
+                resolve(JSON.parse(readUTF8(outPtr, written)));
+              } else {
+                resolve({
+                  content: [{ type: 'text', text: JSON.stringify({ error: `Failed to read MCP result (${written}).` }) }],
+                  isError: true,
+                });
+              }
+            } catch (err) {
+              resolve({
+                content: [{ type: 'text', text: JSON.stringify({ error: String(err?.message || err) }) }],
+                isError: true,
+              });
+            } finally {
+              exports.wasi_gui_free(outPtr);
+            }
+            return;
+          }
+          if (byteLen < 0) {
+            resolve({
+              content: [{ type: 'text', text: JSON.stringify({ error: `Unknown MCP call id ${callId}.` }) }],
+              isError: true,
+            });
+            return;
+          }
+          if (performance.now() >= deadline) {
+            resolve({
+              content: [{ type: 'text', text: JSON.stringify({ error: `MCP tool '${name}' timed out after ${timeoutMs}ms.` }) }],
+              isError: true,
+            });
+            return;
+          }
+          setTimeout(pollOnce, 16);
+        }
+        pollOnce();
+      });
     },
     getTrayMenu() {
       if (typeof exports.wasi_tray_get_menu_json !== 'function') {
@@ -590,6 +1043,13 @@ export async function startAfterTalkHost({
         });
       });
     },
+    serviceAction(serviceName, start = true, openWindow = 0) {
+      if (typeof exports?.aftertalk_demo_service_action !== 'function') return false;
+      const bytes = encoder.encode(String(serviceName || ''));
+      return withWasmBytes(bytes, (ptr, len) => {
+        return exports.aftertalk_demo_service_action(ptr, len, start ? 1 : 0, Number(openWindow) || 0) !== 0;
+      });
+    },
     getStatus() {
       if (typeof exports.aftertalk_demo_status_json !== 'function') return null;
       const cap = 65536;
@@ -620,5 +1080,15 @@ export async function startAfterTalkHost({
         ...renderer.stats,
       };
     },
+    webmcp: null,
   };
+
+  if (enableWebMCP) {
+    host.webmcp = installWebMCPBridge({
+      host,
+      onLog: (msg) => console.log('[AfterTalk WebMCP]', msg),
+    });
+  }
+
+  return host;
 }

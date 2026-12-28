@@ -417,18 +417,41 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
             }
 
             // Query 'LPRT' first for exact Classic Mac OS PPCPortRec (`04-ppc-eppc.md` §2.4).
-            let targetPort = try await PPCClient.resolvePort(
-                named: key.application,
-                at: destAddr,
-                over: io,
-                localSocket: allocateSocket()
-            )
+            // Self-addressing single-socket transports (such as WASI `WASINodeSocketIO` and macOS
+            // `XPCDDPDatagramIO`) bind one DDP socket per IO handle, so `resolvePort` opens its
+            // own socket handle while the long-lived ADSP session uses `io`'s bound `localAddr.socket`.
+            let targetPort: PPCPortRec
+            let sessionLocalSocket: UInt8
+            if io is any AppleTalkSelfAddressingIO {
+                let (portIO, portAddr) = try await opener(allocateSocket())
+                do {
+                    targetPort = try await PPCClient.resolvePort(
+                        named: key.application,
+                        at: destAddr,
+                        over: portIO,
+                        localSocket: portAddr.socket
+                    )
+                } catch {
+                    await portIO.close()
+                    throw error
+                }
+                await portIO.close()
+                sessionLocalSocket = localAddr.socket
+            } else {
+                targetPort = try await PPCClient.resolvePort(
+                    named: key.application,
+                    at: destAddr,
+                    over: io,
+                    localSocket: allocateSocket()
+                )
+                sessionLocalSocket = allocateSocket()
+            }
             let session = try await PPCClient.connect(
                 to: destAddr,
                 port: targetPort,
                 auth: key.auth ?? defaultTarget.auth,
                 over: io,
-                localSocket: allocateSocket()
+                localSocket: sessionLocalSocket
             )
             adspSessions[key] = (session: session, io: io)
             return session

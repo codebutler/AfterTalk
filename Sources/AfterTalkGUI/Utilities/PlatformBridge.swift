@@ -39,6 +39,7 @@ enum PlatformCapabilities {
     static var supportsMCP: Bool { PlatformBridge.supportsMCP }
     static var skipsSetupWizardByDefault: Bool { PlatformBridge.skipsSetupWizardByDefault }
     static var supportsDesktopServices: Bool { PlatformBridge.supportsDesktopServices }
+    static var supportsPrivilegedHelper: Bool { PlatformBridge.supportsPrivilegedHelper }
 }
 
 /// Shared facade for OS/host integration (clipboard, file pickers/downloads, URL opening,

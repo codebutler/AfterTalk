@@ -307,6 +307,39 @@ async function boot() {
     aftertalk_ana_audio_start_playback(_sampleRateHz) { return -1; },
     aftertalk_ana_audio_tx_pcm(_pcmPtr, _byteLen, _sampleRateHz) {},
     aftertalk_ana_audio_stop_playback() {},
+    aftertalk_vnet_tcp_listen() { return -1; },
+    aftertalk_vnet_tcp_unlisten() {},
+    aftertalk_vnet_tcp_connect() { return -1; },
+    aftertalk_vnet_tcp_send() { return -1; },
+    aftertalk_vnet_tcp_close() {},
+    aftertalk_vnet_udp_open() { return -1; },
+    aftertalk_vnet_udp_send() { return -1; },
+    aftertalk_vnet_udp_close() {},
+    aftertalk_vnet_macip_register() { return -1; },
+    aftertalk_vnet_macip_unregister() {},
+    aftertalk_vnet_macip_tx() { return -1; },
+    aftertalk_vnet_http_fetch() { return -1; },
+    aftertalk_p2p_start() {},
+    aftertalk_p2p_stop() {},
+    aftertalk_p2p_accept_signal() {},
+    aftertalk_print_job_received(_metaPtr, _metaLen, _dataPtr, _dataLen) {
+      // Standalone GUI mode does not host the virtual LAN print PDF worker.
+    },
+    aftertalk_print_job_open(_jobIDPtr, _jobIDLen, _download) {
+      // Standalone GUI mode no-op.
+    },
+    aftertalk_serial_is_supported() {
+      return 0;
+    },
+    aftertalk_serial_open(_baudRate, _hardwareFlowControl) {
+      return 0;
+    },
+    aftertalk_serial_tx(_dataPtr, _dataLen) {},
+    aftertalk_serial_close() {},
+    aftertalk_tashtalk_open(_baudRate) {
+      return 0;
+    },
+    aftertalk_tashtalk_close() {},
   };
 
   setStatus('Downloading & compiling AfterTalk WebAssembly module...');
