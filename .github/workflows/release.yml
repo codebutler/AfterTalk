@@ -972,24 +972,30 @@ jobs:
           echo "Published signed Pacman repository to ${R2_PUBLIC_URL:-https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev}/arch/"
 
   # Optional gated Homebrew Tap cask updater (codebutler/homebrew-tap).
-  # Runs only on stable tagged releases when HOMEBREW_TAP_TOKEN is configured,
-  # so releases never fail when the tap token is unset.
+  # Runs only on stable tagged releases when HOMEBREW_TAP_DEPLOY_KEY or
+  # HOMEBREW_TAP_TOKEN is configured, so releases never fail when unset.
   homebrew-cask:
-    name: Update Homebrew cask (optional, HOMEBREW_TAP_TOKEN gated)
+    name: Update Homebrew cask (optional, deploy key / token gated)
     needs: [prepare, macos-dmg, github-release]
     if: ${{ needs.prepare.outputs.dry_run != 'true' && needs.prepare.outputs.prerelease != 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - name: Check Homebrew tap token
+      - name: Check Homebrew tap credentials
         id: checks
         env:
-          HAS_HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+          HAS_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY != '' }}
+          HAS_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
         run: |
-          if [ "$HAS_HOMEBREW_TAP_TOKEN" != "true" ]; then
-            echo "HOMEBREW_TAP_TOKEN secret not configured; skipping Homebrew tap update."
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-          else
+          if [ "$HAS_DEPLOY_KEY" = "true" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "auth_mode=deploy_key" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_TOKEN" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "auth_mode=token" >> "$GITHUB_OUTPUT"
+          else
+            echo "Neither HOMEBREW_TAP_DEPLOY_KEY nor HOMEBREW_TAP_TOKEN is configured; skipping Homebrew tap update."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "auth_mode=none" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Download macOS .dmg artifact
@@ -1025,8 +1031,17 @@ jobs:
           echo "sha256=${DMG_SHA256}" >> "$GITHUB_OUTPUT"
           echo "Resolved SHA-256 for AfterTalk-${VERSION}-macOS.dmg: ${DMG_SHA256}"
 
-      - name: Checkout codebutler/homebrew-tap
-        if: steps.checks.outputs.enabled == 'true'
+      - name: Checkout codebutler/homebrew-tap (deploy key)
+        if: steps.checks.outputs.auth_mode == 'deploy_key'
+        uses: actions/checkout@v4
+        with:
+          repository: codebutler/homebrew-tap
+          ref: main
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          path: homebrew-tap
+
+      - name: Checkout codebutler/homebrew-tap (token)
+        if: steps.checks.outputs.auth_mode == 'token'
         uses: actions/checkout@v4
         with:
           repository: codebutler/homebrew-tap
