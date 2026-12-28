@@ -8,9 +8,12 @@
 #   ./scripts/capture-macos-hero-vm.sh [--skip-build] [--mount-path <mounted-volume-dir>]
 #
 # Produces pixel-aligned 2720x1530 (1360x765 @ 2x) Retina hero composites matching
-# docs/screenshots/aftertalk-linux{,-dark}.png:
-#   - docs/screenshots/aftertalk-action.png       (Light mode, focused Finder + sidebar)
-#   - docs/screenshots/aftertalk-action-dark.png  (Dark mode, focused Finder + sidebar)
+# docs/screenshots/aftertalk-linux{,-dark}.png, plus standalone window-only Finder PNGs
+# for the website documentation:
+#   - docs/screenshots/aftertalk-action.png              (Light mode, focused Finder + sidebar)
+#   - docs/screenshots/aftertalk-action-dark.png         (Dark mode, focused Finder + sidebar)
+#   - website/public/gui/light/macos-finder-mounted.png  (Light standalone Finder window)
+#   - website/public/gui/dark/macos-finder-mounted.png   (Dark standalone Finder window)
 #
 # Window layout (exact logical coordinates matching Ubuntu Wayland hero):
 #   - Top-left:     AfterTalk             (14,   40), 644x444  [ACTIVE]
@@ -323,6 +326,11 @@ APPLESCRIPT
 capture_focused_finder light "$WORK_DIR/finder-light.png"
 capture_focused_finder dark "$WORK_DIR/finder-dark.png"
 
+mkdir -p "$REPO_ROOT/website/public/gui/light" "$REPO_ROOT/website/public/gui/dark"
+cp "$WORK_DIR/finder-light.png" "$REPO_ROOT/website/public/gui/light/macos-finder-mounted.png"
+cp "$WORK_DIR/finder-dark.png" "$REPO_ROOT/website/public/gui/dark/macos-finder-mounted.png"
+echo "==> Saved standalone Finder windows to website/public/gui/{light,dark}/macos-finder-mounted.png"
+
 echo "==> Compositing docs/screenshots/aftertalk-action{,-dark}.png (2720x1530)..."
 swift - "$WORK_DIR" "$REPO_ROOT" <<'SWIFT'
 import CoreGraphics
@@ -408,4 +416,4 @@ composite(mode: "light", outPath: "\(repoRoot)/docs/screenshots/aftertalk-action
 composite(mode: "dark", outPath: "\(repoRoot)/docs/screenshots/aftertalk-action-dark.png")
 SWIFT
 
-echo "==> Done! Updated docs/screenshots/aftertalk-action.png and docs/screenshots/aftertalk-action-dark.png"
+echo "==> Done! Updated docs/screenshots/aftertalk-action{,-dark}.png and website/public/gui/{light,dark}/macos-finder-mounted.png"

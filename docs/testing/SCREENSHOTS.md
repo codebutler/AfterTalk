@@ -84,7 +84,7 @@ rm -f "$ASKPASS"
 5. Collapse Finder's `Favorites` section (`SidebarPlacesSectionDisclosedState = false`, `SidebarDevicesSectionDisclosedState = true`) and set `SidebarWidth2 = 204` so **`Locations → PowerMac G4 HD ⏏`** fits unclipped inside the `673×320` window.
 6. Ensure Finder is **actively focused** (`set index of w to 1`, `activate`) so traffic lights are vibrant red/yellow/green (never grayed-out unfocused chrome). Use `id of front Finder window` directly as the `CGWindowID` for `screencapture -x -l "$WID"` (avoiding `CGWindowListCopyWindowInfo`).
 7. Always restore the VM's original `dark mode`, close Finder windows, detach `$ATTACHED_DEV`, remove shadow/temp files, and write the `.done` sentinel inside a `trap cleanup EXIT`.
-8. Standalone VM script: [`scripts/capture-macos-hero-vm.sh`](../../scripts/capture-macos-hero-vm.sh).
+8. Standalone VM script: [`scripts/capture-macos-hero-vm.sh`](../../scripts/capture-macos-hero-vm.sh) — updates both `docs/screenshots/aftertalk-action{,-dark}.png` and the standalone window-only Light & Dark Finder PNGs at `website/public/gui/{light,dark}/macos-finder-mounted.png`.
 
 ---
 
@@ -97,6 +97,8 @@ Every Linux desktop screenshot **MUST** be captured on a modern native Wayland c
   --out docs/screenshots/aftertalk-linux.png \
   --out-dark docs/screenshots/aftertalk-linux-dark.png
 ```
+
+In `--hero` mode, `scripts/test-wayland-headless.sh` also captures standalone window-only Light & Dark Ubuntu Files (Nautilus) PNGs (using two-background `#000000`/`#ffffff` alpha matting in Sway so rounded Libadwaita corners stay cleanly transparent with zero wallpaper bleed) and writes them directly to `website/public/gui/{light,dark}/linux-nautilus-mounted.png`.
 
 ### Hard-won Ubuntu 24.04 / Nautilus 46 / Sway lessons
 - **CRITICAL — NEVER set `GTK_THEME` on Libadwaita / Nautilus 46**: Setting `GTK_THEME=Yaru` or `GTK_THEME=Adwaita:dark` overrides Libadwaita's built-in stylesheet with legacy GTK4 CSS that injects `gridview > child box { margin: 12px; border-spacing: 8px; }`, creating a massive ~44px empty gap between every icon and its label! Instead, leave `GTK_THEME` **unset**, set `ADW_DEBUG_COLOR_SCHEME=prefer-light` or `prefer-dark`, `gtk-icon-theme-name=Yaru`, and `gtk-font-name=Ubuntu Sans 9.5`.
