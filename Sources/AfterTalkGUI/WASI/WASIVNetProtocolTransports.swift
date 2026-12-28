@@ -103,6 +103,7 @@ final class WASITimbuktuTCPTransportProvider: TimbuktuTransportProvider, @unchec
     /// Executes one unframed Timbuktu UDP transaction (`0x0023` / `0x0020`) with up to 3 retries
     /// across `timeout` (`pef_0_Host.TCPIPOTTransport.ppc.pef @ 0x100020b0`).
     func sendTransaction(_ payload: Data, timeout: Duration) async throws -> Data {
+        try WASINetworkAddressGuard.validate(host)
         let sock = try WASIVNetUDPSocket.open(port: 0)
         defer { sock.close() }
 
@@ -158,6 +159,7 @@ final class WASITimbuktuTCPTransportProvider: TimbuktuTransportProvider, @unchec
 
     /// Opens a raw unframed virtual TCP stream to the dynamic Timbuktu service `port`.
     func openStream(port: UInt16, timeout: Duration) async throws -> any TimbuktuStreamTransport {
+        try WASINetworkAddressGuard.validate(host)
         let conn = try await WASIVNetTCPConnection.connect(host: host, port: port, timeout: timeout)
         return WASITimbuktuTCPStream(connection: conn)
     }
@@ -192,6 +194,7 @@ final class WASIANAUDPTransport: ANADatagramTransport, @unchecked Sendable {
 
     /// Opens a virtual UDP socket bound on `10.0.2.1` for communicating with `remoteHost:remotePort`.
     init(remoteHost: String, remotePort: UInt16 = ANAConstants.udpPort) throws {
+        try WASINetworkAddressGuard.validate(remoteHost)
         self.remoteHost = remoteHost
         self.remoteIPv4 = ANANetAddress.parseIPv4(remoteHost)
         self.remotePort = remotePort
@@ -578,6 +581,9 @@ final class WASIAURPUDPWireLink: AURPWireLink, @unchecked Sendable {
         localDI: AURPDomainIdentifier,
         peerDI: AURPDomainIdentifier
     ) {
+        if !isWildcardPassive {
+            try WASINetworkAddressGuard.validate(peerHost)
+        }
         let opened: WASIVNetUDPSocket
         if let preferred = try? WASIVNetUDPSocket.open(port: localPort) {
             opened = preferred

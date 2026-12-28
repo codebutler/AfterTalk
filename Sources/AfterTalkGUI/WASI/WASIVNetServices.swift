@@ -37,6 +37,7 @@ actor WASIVNetDSIFrameTransport: DSIFrameTransport {
 
     func connect() async throws {
         if connection != nil { return }
+        try WASINetworkAddressGuard.validate(host)
         connection = try await WASIVNetTCPConnection.connect(host: host, port: port)
         framer.reset()
         bufferedFrames.removeAll()

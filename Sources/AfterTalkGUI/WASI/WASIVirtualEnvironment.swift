@@ -982,7 +982,12 @@ final class WASIVirtualEnvironment {
         switch selection.transport {
         case .etherTalk(_, let address):
             return WASINodeAFPTransport(node: Self.node, serverSLS: address)
+        case .ltoUDP(_, _, let address), .tashTalk(_, let address):
+            return WASINodeAFPTransport(node: Self.node, serverSLS: address)
         case .aurp(let peerHost, let peerPort, let localPort, let address):
+            if WASINetworkAddressGuard.rejectionMessage(for: peerHost) != nil {
+                return DSISession(frameTransport: WASIVNetDSIFrameTransport(host: peerHost, port: peerPort))
+            }
             return AppleTalkTransport(
                 interface: AURPConstants.interfaceString(
                     peerHost: peerHost,
@@ -1004,12 +1009,14 @@ final class WASIVirtualEnvironment {
                     )
                 }
             )
-        case .ltoUDP(_, _, let address), .tashTalk(_, let address):
-            return WASINodeAFPTransport(node: Self.node, serverSLS: address)
         case .tcp(let host, let port):
+            let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectivePort: UInt16 = port == 0 ? 548 : port
+            if WASINetworkAddressGuard.rejectionMessage(for: trimmedHost) != nil {
+                return DSISession(frameTransport: WASIVNetDSIFrameTransport(host: trimmedHost, port: effectivePort))
+            }
             if Self.isVirtualLANMode {
-                let effectiveHost = host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "10.0.2.1" : host
-                let effectivePort: UInt16 = port == 0 ? 548 : port
+                let effectiveHost = trimmedHost.isEmpty ? "10.0.2.1" : trimmedHost
                 return DSISession(frameTransport: WASIVNetDSIFrameTransport(host: effectiveHost, port: effectivePort))
             }
             if let addr = Self.node.address, let sock = serverSocket {
@@ -1220,6 +1227,13 @@ final class WASIVirtualEnvironment {
             + "\"timbuktu\":\(timbuktuJSON),"
             + "\"printServer\":\(printServerJSON),"
             + "\"browserSessions\":[\(sessions.joined(separator: ","))],"
+            + "\"showServerAddressModal\":\((appState?.showServerAddressModal ?? false) ? "true" : "false"),"
+            + "\"addressDraftHost\":\(escape(appState?.addressDraftHost ?? "")),"
+            + "\"addressDraftError\":\(escape(appState?.addressDraftError ?? "")),"
+            + "\"loginServerName\":\(appState?.loginServer.map { escape($0.name) } ?? "null"),"
+            + "\"showErrorAlert\":\((appState?.showErrorAlert ?? false) ? "true" : "false"),"
+            + "\"errorAlertTitle\":\(escape(appState?.errorAlertTitle ?? "")),"
+            + "\"connectionError\":\(escape(appState?.connectionError ?? "")),"
             + "\"webSerial\":\(WASIWebSerialBridge.statusJSON(appState: appState))"
             + "}"
     }

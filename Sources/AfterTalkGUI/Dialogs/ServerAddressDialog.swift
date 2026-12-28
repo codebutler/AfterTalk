@@ -341,6 +341,10 @@ struct ServerAddressDialog: Screen {
             state.addressDraftError = validationFailureMessage()
             return
         }
+        if let reason = PlatformBridge.validateServerSelection(selection) {
+            state.addressDraftError = reason
+            return
+        }
         state.addressDraftError = ""
         state.showServerAddressModal = false
         state.beginLogin(for: selection)

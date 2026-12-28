@@ -128,6 +128,7 @@ extension PlatformBridge {
         guard let parsed = AURPConstants.parseSpec(specString) else {
             throw AURPError.resolutionFailed(specString)
         }
+        try WASINetworkAddressGuard.validate(parsed.peerHost)
         let tunnel = AURPTunnelService(
             peerHost: parsed.peerHost,
             peerPort: parsed.peerPort,
@@ -198,7 +199,10 @@ extension PlatformBridge {
         host: String,
         port: UInt16
     ) async throws -> any EPPCByteStream {
-        try await WASIEPPCByteStream.connect(host: host, port: port, timeout: .seconds(5))
+        if let reason = WASINetworkAddressGuard.rejectionMessage(for: host) {
+            throw PPCError.protocolError(reason)
+        }
+        return try await WASIEPPCByteStream.connect(host: host, port: port, timeout: .seconds(5))
     }
 
     nonisolated static func loadLocalANACopyItem(
@@ -297,6 +301,9 @@ extension PlatformBridge {
         port: UInt16,
         timeout: Duration
     ) async -> ANAWorkstationStatus? {
+        guard WASINetworkAddressGuard.rejectionMessage(for: host) == nil else {
+            return nil
+        }
         guard let transport = try? WASIANAUDPTransport(remoteHost: host, remotePort: port) else {
             return nil
         }
@@ -315,6 +322,9 @@ extension PlatformBridge {
         adminName: String,
         requestTimeout: Duration
     ) async throws -> ANASession {
+        if let reason = WASINetworkAddressGuard.rejectionMessage(for: host) {
+            throw ANAClientError.transportError(reason)
+        }
         let transport = try WASIANAUDPTransport(remoteHost: host, remotePort: port)
         let endpoint = ANAClientEndpoint(name: name.isEmpty ? host : name, host: host, port: port)
         return try await ANAClient.connect(
@@ -335,6 +345,9 @@ extension PlatformBridge {
         _ = useHelper
         if interface.lowercased().hasPrefix(AURPConstants.interfacePrefix),
            let parsed = AURPConstants.parseSpec(interface) {
+            if let reason = WASINetworkAddressGuard.rejectionMessage(for: parsed.peerHost) {
+                throw ANAClientError.transportError(reason)
+            }
             let spec = AURPConstants.interfaceString(
                 peerHost: parsed.peerHost,
                 peerPort: parsed.peerPort,
@@ -363,6 +376,9 @@ extension PlatformBridge {
     /// using the verified ``EPPCClient`` (`'PPCT'` 12-byte handshake, COBS-ZPE + 20-byte trailer,
     /// two-message `'LPRT'` / `'LRSP'`).
     nonisolated static func listEPPCPorts(host: String, port: UInt16) async throws -> [PortInfoRec] {
+        if let reason = WASINetworkAddressGuard.rejectionMessage(for: host) {
+            throw PPCError.protocolError(reason)
+        }
         let stream = try await WASIEPPCByteStream.connect(host: host, port: port)
         let client = try await EPPCClient.connect(stream: stream)
         defer { Task { await client.close() } }
@@ -377,6 +393,9 @@ extension PlatformBridge {
         targetPort: PPCPortRec,
         auth: PPCAuth
     ) async throws -> [AETEDictionary] {
+        if let reason = WASINetworkAddressGuard.rejectionMessage(for: host) {
+            throw PPCError.protocolError(reason)
+        }
         let stream = try await WASIEPPCByteStream.connect(host: host, port: port)
         let client = try await EPPCClient.connect(stream: stream)
         defer { Task { await client.close() } }
@@ -400,6 +419,9 @@ extension PlatformBridge {
         auth: PPCAuth,
         event: PPCToolbox.AppleEvent
     ) async throws -> PPCToolbox.AppleEvent? {
+        if let reason = WASINetworkAddressGuard.rejectionMessage(for: host) {
+            throw PPCError.protocolError(reason)
+        }
         let stream = try await WASIEPPCByteStream.connect(host: host, port: port)
         let client = try await EPPCClient.connect(stream: stream)
         defer { Task { await client.close() } }
@@ -451,11 +473,25 @@ extension PlatformBridge {
     ) async throws -> (any TimbuktuTransportProvider, @Sendable () async -> Void) {
         switch endpoint.address {
         case .ip(let host, let port):
+            if let reason = WASINetworkAddressGuard.rejectionMessage(for: host) {
+                throw NSError(
+                    domain: "TimbuktuService",
+                    code: -1,
+                    userInfo: [NSLocalizedDescriptionKey: reason]
+                )
+            }
             return (WASITimbuktuTCPTransportProvider(host: host, udpPort: port), {})
         case .appleTalk(let addr):
             let iface = endpoint.interface.isEmpty ? "wasm0" : endpoint.interface
             if iface.lowercased().hasPrefix(AURPConstants.interfacePrefix),
                let parsed = AURPConstants.parseSpec(iface) {
+                if let reason = WASINetworkAddressGuard.rejectionMessage(for: parsed.peerHost) {
+                    throw NSError(
+                        domain: "TimbuktuService",
+                        code: -1,
+                        userInfo: [NSLocalizedDescriptionKey: reason]
+                    )
+                }
                 let tunnel = AURPTunnelService(
                     peerHost: parsed.peerHost,
                     peerPort: parsed.peerPort,
@@ -1814,6 +1850,15 @@ extension SLPAFPBrowser {
     /// Probes an AFP-over-TCP endpoint (`host:port`) with a real login-free DSI `GetStatus`
     /// (`FPGetSrvrInfo`) over `WASIVNetDSIFrameTransport`.
     nonisolated static func probeEndpoint(host: String, port: UInt16) async -> SLPProbeOutcome {
+        guard WASINetworkAddressGuard.rejectionMessage(for: host) == nil else {
+            return SLPProbeOutcome(
+                serverName: nil,
+                supportedUAMs: [],
+                supportedAFPVersions: [],
+                serverSignature: nil,
+                didParseServerInfo: false
+            )
+        }
         let transport = WASIVNetDSIFrameTransport(host: host, port: port)
         do {
             try await transport.connect()

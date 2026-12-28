@@ -500,6 +500,7 @@ final class AppState {
     /// or the Platinum Software Update dialog backed by `latest.json` elsewhere).
     func checkForUpdates() {
         #if !AFTERTALK_MAC_APP_STORE
+        guard PlatformBridge.supportsSoftwareUpdates else { return }
         updateService.checkForUpdatesInteractive { [weak self] in
             self?.openUpdateDialog()
         }
@@ -509,6 +510,7 @@ final class AppState {
     /// Runs a quiet, 24h-rate-limited background update check on launch for non-Sparkle channels.
     func checkForUpdatesOnLaunchIfNeeded() {
         #if !AFTERTALK_MAC_APP_STORE
+        guard PlatformBridge.supportsSoftwareUpdates else { return }
         updateService.checkOnLaunchIfNeeded { [weak self] in
             self?.openUpdateDialog()
         }

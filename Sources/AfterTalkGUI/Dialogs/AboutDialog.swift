@@ -83,7 +83,7 @@ struct AboutDialog: Screen {
             SetCursorPosX(startX + floor((availW - titleSize.x) * 0.5))
             Text(title)
 
-            // Centered Geneva version & concise tagline
+            // Centered Geneva version, concise tagline & author credit
             WithFont(AppFonts.geneva ?? AppFonts.charcoal) {
                 let versionText = "Version \(appVersion)"
                 let verSize = UI.calcTextSize(versionText)
@@ -96,6 +96,13 @@ struct AboutDialog: Screen {
                 let tagSize = UI.calcTextSize(tagline)
                 SetCursorPosX(startX + floor((availW - tagSize.x) * 0.5))
                 Text(tagline)
+
+                Spacing()
+
+                let author = "Written by Eric Butler"
+                let authorSize = UI.calcTextSize(author)
+                SetCursorPosX(startX + floor((availW - authorSize.x) * 0.5))
+                Text(author)
             }
 
             Spacing()

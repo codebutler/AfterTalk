@@ -172,13 +172,17 @@ struct ANAActionModals: Screen {
                         selectedProtocol: selProto
                     )
                     if !parsed.host.isEmpty {
-                        switch parsed.resolvedProtocol {
-                        case .anaARD:
-                            ana.addUDPWorkstation(host: parsed.host, portString: "\(parsed.port)")
-                        case .timbuktu:
-                            appState.addRemoteControlTimbuktuHost(host: parsed.host, port: parsed.port)
-                        case .programLinking:
-                            appState.addRemoteControlEPPCHost(host: parsed.host, port: parsed.port)
+                        if let reason = PlatformBridge.validateTCPUDPAddress(parsed.host) {
+                            appState.showError(title: "The connection could not be made.", message: reason)
+                        } else {
+                            switch parsed.resolvedProtocol {
+                            case .anaARD:
+                                ana.addUDPWorkstation(host: parsed.host, portString: "\(parsed.port)")
+                            case .timbuktu:
+                                appState.addRemoteControlTimbuktuHost(host: parsed.host, port: parsed.port)
+                            case .programLinking:
+                                appState.addRemoteControlEPPCHost(host: parsed.host, port: parsed.port)
+                            }
                         }
                     }
                     ana.showConnectIPModal = false

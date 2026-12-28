@@ -21,6 +21,7 @@ extension PlatformBridge {
     nonisolated static var supportsDesktopServices: Bool { false }
     nonisolated static var supportsSNTP: Bool { true }
     nonisolated static var supportsPrivilegedHelper: Bool { false }
+    nonisolated static let supportsSoftwareUpdates: Bool = false
 
     // MARK: - Single-Canvas Desktop Window Placement & Bundled Browser Assets
 
@@ -126,6 +127,14 @@ extension PlatformBridge {
             )
         }
         return WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: replySocket)
+    }
+
+    nonisolated static func validateTCPUDPAddress(_ host: String) -> String? {
+        WASINetworkAddressGuard.rejectionMessage(for: host)
+    }
+
+    nonisolated static func validateServerSelection(_ selection: ServerSelection) -> String? {
+        WASINetworkAddressGuard.rejectionMessage(for: selection)
     }
 
     static func makeAFPTransport(

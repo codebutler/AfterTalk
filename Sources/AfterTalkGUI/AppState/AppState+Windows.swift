@@ -310,7 +310,7 @@ extension AppState {
     /// Show (or bring to front) the Classic Mac OS 9 Platinum "Software Update" window.
     func openUpdateDialog() {
         #if !AFTERTALK_MAC_APP_STORE
-        guard updateService.showsUpdateUI else { return }
+        guard PlatformBridge.supportsSoftwareUpdates && updateService.showsUpdateUI else { return }
         showUpdateDialog = true
         SetWindowFocus.now(AfterTalkWindowID.updateDialog)
         #endif

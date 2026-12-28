@@ -41,6 +41,7 @@ enum PlatformCapabilities {
     static var supportsDesktopServices: Bool { PlatformBridge.supportsDesktopServices }
     static var supportsSNTP: Bool { PlatformBridge.supportsSNTP }
     static var supportsPrivilegedHelper: Bool { PlatformBridge.supportsPrivilegedHelper }
+    static var supportsSoftwareUpdates: Bool { PlatformBridge.supportsSoftwareUpdates }
 }
 
 /// Shared facade for OS/host integration (clipboard, file pickers/downloads, URL opening,
