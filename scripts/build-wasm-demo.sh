@@ -116,7 +116,7 @@ for app_icon in website/public/app-icon.png website/public/app-icon-dark.png; do
 done
 
 # Copy browser desktop shell, L2 learning switch, virtual TCP/IP stack (`vnet/`),
-# browser P2P fabric (`p2p-bridge.mjs`), COOP/COEP SW shim, and Basilisk II harness
+# browser P2P fabric (`p2p-bridge.mjs`), COOP/COEP SW shim, and emulator harnesses
 mkdir -p "$OUT/vnet"
 cp scripts/wasm/demo/index.html \
    scripts/wasm/demo/boot.js \
@@ -134,10 +134,15 @@ cp scripts/wasm/demo/index.html \
    scripts/wasm/demo/basilisk-protocol.mjs \
    scripts/wasm/demo/basilisk-ether-ring.mjs \
    scripts/wasm/demo/basilisk-prefs.mjs \
+   scripts/wasm/demo/sheepshaver-prefs.mjs \
    scripts/wasm/demo/basilisk-keymap.mjs \
    scripts/wasm/demo/basilisk-worker.mjs \
    scripts/wasm/demo/basilisk-host.mjs \
+   scripts/wasm/demo/snow-worker.mjs \
+   scripts/wasm/demo/snow-host.mjs \
    scripts/wasm/demo/happy-mac-32.png \
+   scripts/wasm/demo/system6-32.png \
+   scripts/wasm/demo/macos9-32.png \
    scripts/wasm/demo/machines.json \
    "$OUT/"
 cp scripts/wasm/demo/vnet/codecs.mjs \
@@ -225,6 +230,8 @@ const MIME = {
   '.ttf': 'font/ttf',
   '.rom': 'application/octet-stream',
   '.dsk': 'application/octet-stream',
+  '.hda': 'application/octet-stream',
+  '.bin': 'application/octet-stream',
   '.img': 'application/octet-stream',
 };
 

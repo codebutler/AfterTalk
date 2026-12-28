@@ -14,6 +14,7 @@ import { WISP_PRESETS } from './vnet/wisp.mjs';
 import { BrowserP2PBridge } from './p2p-bridge.mjs';
 import { startAfterTalkHost } from './aftertalk-host.mjs';
 import { startBasiliskMachine } from './basilisk-host.mjs';
+import { startSnowMachine } from './snow-host.mjs';
 import { PrintPDFManager } from './print-pdf-manager.mjs';
 import { WebSerialBridge } from './webserial-bridge.mjs';
 
@@ -639,11 +640,25 @@ async function bootDesktop() {
       const romUrl = `${assetBase}${spec.assets.rom}`;
       const diskUrl = `${assetBase}${spec.assets.disk}`;
       const engineUrl = `${assetBase}${spec.assets.engineJs}`;
+      const romLabel = spec.romLabel || `${spec.name} ROM`;
 
       const [romBytes, diskBytes] = await Promise.all([
-        fetchBinaryWithProgress(romUrl, 'Quadra 650 ROM', progressCb),
+        fetchBinaryWithProgress(romUrl, romLabel, progressCb),
         fetchBinaryWithProgress(diskUrl, `${spec.name} HD`, progressCb),
       ]);
+
+      // Optional extra ROMs (e.g. se30-video.rom for Snow Macintosh SE/30)
+      const extraRoms = [];
+      for (const extraRom of spec.assets.extraRoms || []) {
+        const bytes = await fetchBinaryWithProgress(`${assetBase}${extraRom.path}`, extraRom.name);
+        extraRoms.push({ name: extraRom.name, bytes });
+      }
+
+      // Optional pre-seeded PRAM image (e.g. Snow SE/30 PRAM with EtherTalk active)
+      let pramBytes = null;
+      if (spec.assets.pram) {
+        pramBytes = await fetchBinaryWithProgress(`${assetBase}${spec.assets.pram}`, `${spec.name} PRAM`);
+      }
 
       // Optional extra disks (e.g. Infinite-HD.dsk if staged)
       const extraDisks = [];
@@ -656,25 +671,24 @@ async function bootDesktop() {
         }
       }
 
+      // Optional floppies (e.g. Snow floppy images)
+      const floppies = [];
+      for (const fl of spec.assets.floppies || []) {
+        try {
+          const bytes = await fetchBinaryWithProgress(`${assetBase}${fl.path}`, fl.name);
+          floppies.push({ name: fl.name, bytes });
+        } catch (err) {
+          if (!fl.optional) throw err;
+        }
+      }
+
       if (!machines.has(machineId)) return null; // closed while loading
 
       if (bootSub) bootSub.textContent = 'Booting Classic Mac OS over EtherTalk Phase 2…';
       record.state = 'booting';
 
       const portId = machineId;
-      const host = await startBasiliskMachine({
-        engineUrl,
-        canvas,
-        romBytes,
-        diskBytes,
-        extraDisks,
-        ramsize: spec.ramBytes || 16 * 1024 * 1024,
-        modelid: typeof spec.modelid === 'number' ? spec.modelid : null,
-        cpu: typeof spec.cpu === 'number' ? spec.cpu : null,
-        screenW: macW,
-        screenH: macH,
-        appletalk: spec.appletalk !== false,
-        etherSeedValue: typeof spec.etherSeed === 'number' ? spec.etherSeed : undefined,
+      const commonCallbacks = {
         isFocused: () => wm.activeId === winId,
         onVideoOpen: () => {
           record.state = 'running';
@@ -697,7 +711,44 @@ async function bootDesktop() {
         onExit: () => {
           record.state = 'exited';
         },
-      });
+      };
+
+      const host =
+        spec.emulator === 'snow'
+          ? await startSnowMachine({
+              engineUrl,
+              canvas,
+              romBytes,
+              extraRoms,
+              pramBytes,
+              diskBytes,
+              extraDisks,
+              floppies,
+              gestaltId: typeof spec.gestaltId === 'number' ? spec.gestaltId : 9,
+              ramsize: spec.ramBytes || 8 * 1024 * 1024,
+              ethernetScsiId: typeof spec.ethernetScsiId === 'number' ? spec.ethernetScsiId : 3,
+              screenW: macW,
+              screenH: macH,
+              etherSeedValue: typeof spec.etherSeed === 'number' ? spec.etherSeed : undefined,
+              ...commonCallbacks,
+            })
+          : await startBasiliskMachine({
+              emulatorType: spec.emulator === 'sheepshaver' ? 'sheepshaver' : 'basiliskii',
+              engineUrl,
+              canvas,
+              romBytes,
+              pramBytes,
+              diskBytes,
+              extraDisks,
+              ramsize: spec.ramBytes || 16 * 1024 * 1024,
+              modelid: typeof spec.modelid === 'number' ? spec.modelid : null,
+              cpu: typeof spec.cpu === 'number' ? spec.cpu : null,
+              screenW: macW,
+              screenH: macH,
+              appletalk: spec.appletalk !== false,
+              etherSeedValue: typeof spec.etherSeed === 'number' ? spec.etherSeed : undefined,
+              ...commonCallbacks,
+            });
 
       record.host = host;
       record.detachSwitch = ethSwitch.attach(portId, (frame) => {
@@ -972,6 +1023,8 @@ async function bootDesktop() {
         sendMouseMove: (x, y) => rec.host?.sendMouseMove(x, y),
         sendMouseButton: (down, x, y) => rec.host?.sendMouseButton(down, x, y),
         sendKey: (code, down) => rec.host?.sendKey(code, down),
+        getDiskBytes: () => rec.host?.getDiskBytes?.() || null,
+        getPramBytes: () => rec.host?.getPramBytes?.() || null,
       };
     },
   };
