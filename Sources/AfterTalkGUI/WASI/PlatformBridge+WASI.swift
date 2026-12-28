@@ -20,6 +20,7 @@ extension PlatformBridge {
     nonisolated static var skipsSetupWizardByDefault: Bool { true }
     nonisolated static var supportsDesktopServices: Bool { false }
     nonisolated static var supportsPrivilegedHelper: Bool { false }
+    nonisolated static let supportsSoftwareUpdates: Bool = false
 
     // MARK: - Single-Canvas Desktop Window Placement & Bundled Browser Assets
 

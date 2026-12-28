@@ -67,9 +67,12 @@ final class UpdateService {
         configureSparkleIfEligible(environment: probe.environment)
     }
 
-    /// `false` on Mac App Store builds (either compile-time flag or live `_MASReceipt`).
+    /// `false` on Mac App Store builds (either compile-time flag or live `_MASReceipt`)
+    /// and on platforms that do not support in-app software updates (such as WebAssembly).
     var showsUpdateUI: Bool {
-        !Self.isMacAppStoreBuild && detection.channel.allowsInAppUpdateChecks
+        PlatformBridge.supportsSoftwareUpdates
+            && !Self.isMacAppStoreBuild
+            && detection.channel.allowsInAppUpdateChecks
     }
 
     /// Concise channel label displayed in Settings → Application → General.

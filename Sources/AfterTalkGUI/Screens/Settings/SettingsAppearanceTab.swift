@@ -118,15 +118,6 @@ extension SettingsScreen {
                 appState.setCrashReportingEnabled(newValue)
             }
         )
-        #if !AFTERTALK_MAC_APP_STORE
-        let automaticUpdatesBinding = Binding<Bool>(
-            get: { appState.updateService.automaticChecksEnabled },
-            set: { newValue in
-                guard newValue != appState.updateService.automaticChecksEnabled else { return }
-                appState.updateService.setAutomaticChecksEnabled(newValue)
-            }
-        )
-        #endif
 
         PlatinumGroupBox("Startup", width: innerWidth) { [self] in
             BeginDisabled(!loginAvailable) {
@@ -173,7 +164,15 @@ extension SettingsScreen {
         }
 
         #if !AFTERTALK_MAC_APP_STORE
-        if appState.updateService.showsUpdateUI {
+        if PlatformBridge.supportsSoftwareUpdates && appState.updateService.showsUpdateUI {
+            let automaticUpdatesBinding = Binding<Bool>(
+                get: { appState.updateService.automaticChecksEnabled },
+                set: { newValue in
+                    guard newValue != appState.updateService.automaticChecksEnabled else { return }
+                    appState.updateService.setAutomaticChecksEnabled(newValue)
+                }
+            )
+
             Spacing()
 
             PlatinumGroupBox("Software Update", width: innerWidth) { [self] in
