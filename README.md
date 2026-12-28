@@ -94,17 +94,13 @@ Each release includes checksums so you can verify your download.
 - **macOS 26 or later (Apple Silicon & Intel)** — Open the signed disk image, drag **AfterTalk.app** to
   Applications and follow the **Setup Assistant**. Reopen it from the File menu anytime.
   The command-line tool is inside the app at `AfterTalk.app/Contents/MacOS/aft`.
-- **Debian and Raspberry Pi OS** — Choose `aftertalk` for the desktop or `aftertalk-cli`
-  for a computer without a display. Pick `arm64` for a 64-bit Pi or `amd64` for an Intel or
-  AMD computer. Run the matching command with the filename you downloaded.
+- **Linux (Debian, Ubuntu, Raspberry Pi OS, Arch & Omarchy)** — Configure the signed APT or
+  Pacman repository and install with one command (pass `--cli` for a headless Pi or server):
   ```sh
-  sudo apt install ./aftertalk-cli_<version>_arm64.deb
-  sudo apt install ./aftertalk_<version>_amd64.deb
+  curl -fsSL https://codebutler.github.io/AfterTalk/install.sh | sh
   ```
-- **Arch Linux and Omarchy** — Build and install from [the Arch packaging folder](packaging/arch/).
-  ```sh
-  cd packaging/arch && makepkg -si
-  ```
+  Direct `.deb`, `.AppImage`, `.tar.gz` downloads on [GitHub Releases](https://github.com/codebutler/AfterTalk/releases)
+  and source `PKGBUILD`s in [`packaging/arch/`](packaging/arch/) are also available.
 
 ### Build from source
 

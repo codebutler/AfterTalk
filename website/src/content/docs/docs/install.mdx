@@ -20,7 +20,16 @@ Choose your distribution or portable format:
 <Tabs>
 <TabItem label="Debian / Ubuntu / Pi">
 
-Add AfterTalk’s APT repository (`amd64` and `arm64`) and install:
+Install AfterTalk (`amd64` and `arm64`) from the signed APT repository:
+
+```bash
+curl -fsSL https://codebutler.github.io/AfterTalk/install.sh | sh
+```
+
+For a headless Raspberry Pi or server, pass `--cli` to install `aftertalk-cli` with zero GUI dependencies: `curl -fsSL https://codebutler.github.io/AfterTalk/install.sh | sh -s -- --cli` (or preview commands with `--dry-run`).
+
+<details>
+<summary>Manual APT repository setup</summary>
 
 ```bash
 sudo install -d -m 0755 /etc/apt/keyrings
@@ -40,10 +49,18 @@ sudo apt update && sudo apt install aftertalk
 
 For a headless Raspberry Pi or server, install `aftertalk-cli` instead (`sudo apt install aftertalk-cli`). Direct `.deb` downloads are also available on [GitHub Releases](https://github.com/codebutler/AfterTalk/releases).
 
+</details>
+
 </TabItem>
 <TabItem label="Arch Linux">
 
-Build and install from [`packaging/arch/`](https://github.com/codebutler/AfterTalk/tree/main/packaging/arch) (or use `PKGBUILD-bin` for the prebuilt binary without installing Swift):
+Install from the signed Pacman repository (`x86_64` and `aarch64`) with the one-line installer:
+
+```bash
+curl -fsSL https://codebutler.github.io/AfterTalk/install.sh | sh
+```
+
+Or build and install from [`packaging/arch/`](https://github.com/codebutler/AfterTalk/tree/main/packaging/arch) (or use `PKGBUILD-bin` for the prebuilt binary without installing Swift):
 
 ```bash
 git clone https://github.com/codebutler/AfterTalk.git
@@ -52,7 +69,7 @@ makepkg -si
 ```
 
 <details>
-<summary>Or install from the self-hosted Pacman repository</summary>
+<summary>Manual Pacman repository setup</summary>
 
 Import the signing key, add `[aftertalk]` to `/etc/pacman.conf`, and install with `pacman` (`x86_64` and `aarch64`):
 
