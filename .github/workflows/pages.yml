@@ -4,16 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+    branches: [main]
     types: [opened, synchronize, reopened, closed]
-    paths:
-      - 'website/**'
-      - 'docs/screenshots/**'
-      - 'docs/test-matrix/**'
-      - 'scripts/build-wasm-demo.sh'
-      - 'scripts/build-wasm-gui.sh'
-      - 'scripts/wasm/demo/**'
-      - 'scripts/wasm/gui/**'
-      - '.github/workflows/pages.yml'
   workflow_dispatch:
 
 permissions:
@@ -24,9 +16,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Fast path-filter job so PRs only boot WASM/website runners for affected
+  # changes while emitting `conclusion: skipped` (satisfying GitHub Rulesets
+  # in ~5s) for unaffected required checks. Pushes to `main` and
+  # `workflow_dispatch` always run the full build/deploy pipeline.
+  changes:
+    name: Detect website changes
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      website: ${{ steps.filter.outputs.website }}
+    steps:
+      - name: Filter changed paths
+        id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            website:
+              - 'website/**'
+              - 'docs/screenshots/**'
+              - 'docs/test-matrix/**'
+              - 'scripts/build-wasm-demo.sh'
+              - 'scripts/build-wasm-gui.sh'
+              - 'scripts/wasm/demo/**'
+              - 'scripts/wasm/gui/**'
+              - '.github/workflows/pages.yml'
+
   check-wasm-cache:
     name: Check browser demo WASM cache
-    if: github.event.action != 'closed'
+    needs: changes
+    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || needs.changes.outputs.website == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -88,8 +112,8 @@ jobs:
 
   build-wasm-demo:
     name: Build browser demo (WASI)
-    needs: check-wasm-cache
-    if: github.event.action != 'closed' && needs.check-wasm-cache.outputs.cache-hit != 'true'
+    needs: [changes, check-wasm-cache]
+    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || needs.changes.outputs.website == 'true') && needs.check-wasm-cache.outputs.cache-hit != 'true'
     runs-on: ubuntu-24.04
     container: swift:6.4.4-noble
     timeout-minutes: 25
@@ -159,11 +183,13 @@ jobs:
           retention-days: 1
 
   build:
-    needs: [check-wasm-cache, build-wasm-demo]
+    name: Website build
+    needs: [changes, check-wasm-cache, build-wasm-demo]
     if: >-
       !cancelled() &&
       github.event_name == 'pull_request' &&
       github.event.action != 'closed' &&
+      needs.changes.outputs.website == 'true' &&
       needs.check-wasm-cache.result == 'success' &&
       (needs.build-wasm-demo.result == 'success' || needs.build-wasm-demo.result == 'skipped')
     runs-on: ubuntu-latest
