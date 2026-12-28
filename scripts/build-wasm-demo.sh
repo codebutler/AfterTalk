@@ -99,6 +99,7 @@ cp scripts/wasm/demo/index.html \
    scripts/wasm/demo/basilisk-keymap.mjs \
    scripts/wasm/demo/basilisk-worker.mjs \
    scripts/wasm/demo/basilisk-host.mjs \
+   scripts/wasm/demo/happy-mac-32.png \
    scripts/wasm/demo/machines.json \
    "$OUT/"
 
