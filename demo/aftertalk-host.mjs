@@ -134,6 +134,636 @@ async function fetchAssets(assetRoot, setStatus) {
   };
 }
 
+// --- Composable `aftertalk_gui` Feature Import Registrars ---
+
+function createCoreGuiImports({ renderer, audioPlayer, persistence, getMemory, getExports, readUTF8, withWasmBytes }) {
+  return {
+    wasi_imgui_create_texture(pixelsPtr, width, height, nearest) {
+      const slice = new Uint8Array(getMemory().buffer, pixelsPtr, width * height * 4);
+      return renderer.createTexture(slice, width, height, nearest !== 0);
+    },
+    wasi_imgui_update_texture(texId, pixelsPtr, fullW, fullH, rx, ry, rw, rh) {
+      const slice = new Uint8Array(getMemory().buffer, pixelsPtr, fullW * fullH * 4);
+      renderer.updateTexture(texId, slice, fullW, fullH, rx, ry, rw, rh);
+    },
+    wasi_imgui_destroy_texture(texId) {
+      renderer.destroyTexture(texId);
+    },
+    wasi_imgui_set_clipboard(ptr, len) {
+      const text = readUTF8(ptr, len);
+      navigator.clipboard?.writeText(text).catch(() => {});
+    },
+    wasi_gui_play_pcm_audio(samplesPtr, byteLen, sampleRate, channels, bitsPerSample) {
+      if (!samplesPtr || byteLen <= 0) return;
+      const copy = new Uint8Array(getMemory().buffer, samplesPtr, byteLen).slice();
+      audioPlayer.playPCM(copy, sampleRate, channels, bitsPerSample);
+    },
+    wasi_gui_stop_audio() {
+      audioPlayer.stop();
+    },
+    wasi_gui_download_file(namePtr, nameLen, dataPtr, dataLen) {
+      const filename = readUTF8(namePtr, nameLen) || 'download.bin';
+      const bytes = new Uint8Array(getMemory().buffer, dataPtr, dataLen).slice();
+      const blob = new Blob([bytes], { type: 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    },
+    wasi_gui_pick_files(reqId, multiple) {
+      const id = reqId >>> 0;
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.multiple = multiple !== 0;
+      input.style.position = 'fixed';
+      input.style.left = '-9999px';
+      input.style.top = '-9999px';
+      input.style.opacity = '0';
+      input.style.pointerEvents = 'none';
+      document.body.appendChild(input);
+
+      let settled = false;
+      const cleanup = () => {
+        input.remove();
+      };
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        getExports()?.wasi_gui_file_picker_complete?.(id);
+      };
+
+      input.addEventListener('change', async () => {
+        if (settled) return;
+        settled = true;
+        const files = Array.from(input.files || []);
+        cleanup();
+        try {
+          for (const file of files) {
+            const nameBytes = encoder.encode(file.name || 'file.bin');
+            const dataBytes = new Uint8Array(await file.arrayBuffer());
+            withWasmBytes(nameBytes, (nPtr, nLen) => {
+              withWasmBytes(dataBytes, (dPtr, dLen) => {
+                getExports()?.wasi_gui_file_picker_add_file?.(id, nPtr, nLen, dPtr, dLen);
+              });
+            });
+          }
+        } catch (err) {
+          console.warn('[AfterTalk] Failed to read picked file:', err);
+        } finally {
+          getExports()?.wasi_gui_file_picker_complete?.(id);
+        }
+      }, { once: true });
+
+      input.addEventListener('cancel', () => {
+        finish();
+      }, { once: true });
+
+      try {
+        input.click();
+      } catch (err) {
+        console.warn('[AfterTalk] Browser file picker error:', err);
+        queueMicrotask(finish);
+      }
+    },
+    wasi_gui_decode_image(reqId, dataPtr, dataLen) {
+      const id = reqId >>> 0;
+      const bytes = (dataPtr && dataLen > 0)
+        ? new Uint8Array(getMemory().buffer, dataPtr, dataLen).slice()
+        : new Uint8Array(0);
+      const fail = () => {
+        getExports()?.wasi_gui_complete_image_decode?.(id, 0, 0, 0, 0);
+      };
+      if (bytes.byteLength === 0 || typeof createImageBitmap !== 'function') {
+        queueMicrotask(fail);
+        return;
+      }
+      (async () => {
+        let bmp = null;
+        try {
+          const blob = new Blob([bytes]);
+          bmp = await createImageBitmap(blob);
+          const maxDim = 4096;
+          let w = bmp.width | 0;
+          let h = bmp.height | 0;
+          if (w <= 0 || h <= 0) {
+            fail();
+            return;
+          }
+          if (w > maxDim || h > maxDim) {
+            const scale = Math.min(maxDim / w, maxDim / h);
+            w = Math.max(1, Math.round(w * scale));
+            h = Math.max(1, Math.round(h * scale));
+          }
+          const oc = typeof OffscreenCanvas !== 'undefined'
+            ? new OffscreenCanvas(w, h)
+            : Object.assign(document.createElement('canvas'), { width: w, height: h });
+          const ctx = oc.getContext('2d');
+          if (!ctx) {
+            fail();
+            return;
+          }
+          ctx.clearRect(0, 0, w, h);
+          ctx.drawImage(bmp, 0, 0, w, h);
+          const imgData = ctx.getImageData(0, 0, w, h);
+          const rgba = new Uint8Array(imgData.data.buffer, imgData.data.byteOffset, imgData.data.byteLength);
+          withWasmBytes(rgba, (rPtr, rLen) => {
+            getExports()?.wasi_gui_complete_image_decode?.(id, w, h, rPtr, rLen);
+          });
+        } catch {
+          fail();
+        } finally {
+          bmp?.close?.();
+        }
+      })();
+    },
+    wasi_gui_open_url(ptr, len) {
+      const url = readUTF8(ptr, len);
+      if (url && /^https?:\/\//i.test(url)) {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
+    },
+    wasi_gui_storage_get(keyPtr, keyLen, outPtr, outCap) {
+      const key = readUTF8(keyPtr, keyLen);
+      try {
+        const val = persistence ? persistence.getStorage(key) : localStorage.getItem(key);
+        if (val === null || val === undefined) return -1;
+        const encoded = encoder.encode(String(val));
+        const n = Math.min(outCap, encoded.length);
+        new Uint8Array(getMemory().buffer, outPtr, n).set(encoded.subarray(0, n));
+        return n;
+      } catch {
+        return -1;
+      }
+    },
+    wasi_gui_storage_set(keyPtr, keyLen, valPtr, valLen) {
+      const key = readUTF8(keyPtr, keyLen);
+      const val = readUTF8(valPtr, valLen);
+      try {
+        if (persistence) persistence.setStorage(key, val);
+        else localStorage.setItem(key, val);
+      } catch {}
+    },
+    wasi_gui_log(level, ptr, len) {
+      const msg = readUTF8(ptr, len);
+      // Route Swift protocol/session logs to warn/log so console.error stays strictly for
+      // genuine browser/JS/WebGL/WASM errors.
+      if (level >= 3) console.warn('[AfterTalk]', msg);
+      else console.log('[AfterTalk]', msg);
+    },
+  };
+}
+
+function createEtherTalkImports({ onEthTx, getMemory }) {
+  return {
+    aftertalk_eth_tx(framePtr, frameLen) {
+      if (!framePtr || frameLen < 14 || !onEthTx) return;
+      // Copy out of WASM linear memory and dispatch asynchronously so the switch
+      // never re-enters WASM synchronously inside an import call.
+      const copy = new Uint8Array(getMemory().buffer, framePtr, frameLen).slice();
+      queueMicrotask(() => onEthTx(copy));
+    },
+  };
+}
+
+function createFSAccessImports({ fsBridge, getMemory, getExports, readUTF8, withWasmBytes }) {
+  return {
+    wasi_fs_is_supported() {
+      return fsBridge.supported ? 1 : 0;
+    },
+    wasi_fs_request(reqId, opPtr, opLen, jsonPtr, jsonLen, payloadPtr, payloadLen) {
+      const op = readUTF8(opPtr, opLen);
+      const jsonStr = readUTF8(jsonPtr, jsonLen);
+      const payload = (payloadPtr && payloadLen > 0)
+        ? new Uint8Array(getMemory().buffer, payloadPtr, payloadLen).slice()
+        : new Uint8Array(0);
+      let params = {};
+      if (jsonStr) {
+        try { params = JSON.parse(jsonStr); } catch { params = {}; }
+      }
+
+      const complete = (statusCode, respJsonObj, respPayload) => {
+        const exp = getExports();
+        if (typeof exp?.wasi_fs_complete !== 'function') return;
+        const jsonBytes = encoder.encode(JSON.stringify(respJsonObj || {}));
+        const binBytes = respPayload instanceof Uint8Array ? respPayload : new Uint8Array(0);
+        withWasmBytes(jsonBytes, (jPtr, jLen) => {
+          if (binBytes.byteLength > 0) {
+            withWasmBytes(binBytes, (pPtr, pLen) => {
+              exp.wasi_fs_complete(reqId >>> 0, statusCode, jPtr, jLen, pPtr, pLen);
+            });
+          } else {
+            exp.wasi_fs_complete(reqId >>> 0, statusCode, jPtr, jLen, 0, 0);
+          }
+        });
+      };
+
+      // Invoke `dispatchWasmRequest` immediately so `window.showDirectoryPicker()` runs
+      // within Chromium's transient user activation stack; Promise `.then`/`.catch`
+      // guarantees `wasi_fs_complete` never re-enters WASM synchronously.
+      let promise;
+      try {
+        promise = fsBridge.dispatchWasmRequest(op, params, payload);
+      } catch (syncErr) {
+        promise = Promise.reject(syncErr);
+      }
+      promise.then(
+        (res) => complete(0, res?.json || {}, res?.payload || new Uint8Array(0)),
+        (err) => complete(1, { code: err?.code || 'MISC', message: String(err?.message || err) }, new Uint8Array(0)),
+      );
+    },
+  };
+}
+
+function createAnaAudioImports({ anaAudioBridge, getMemory }) {
+  return {
+    aftertalk_ana_audio_start_capture(requestId, sampleRateHz, frameSamples) {
+      return anaAudioBridge.startCapture(requestId, sampleRateHz, frameSamples);
+    },
+    aftertalk_ana_audio_stop_capture() {
+      anaAudioBridge.stopCapture();
+    },
+    aftertalk_ana_audio_start_playback(sampleRateHz) {
+      return anaAudioBridge.startPlayback(sampleRateHz);
+    },
+    aftertalk_ana_audio_tx_pcm(pcmPtr, byteLen, sampleRateHz) {
+      if (!pcmPtr || byteLen <= 0) return;
+      const copy = new Uint8Array(getMemory().buffer, pcmPtr, byteLen).slice();
+      anaAudioBridge.enqueuePlaybackPCM(copy, sampleRateHz);
+    },
+    aftertalk_ana_audio_stop_playback() {
+      anaAudioBridge.stopPlayback();
+    },
+  };
+}
+
+function createVNetImports({ vnetRouter, getMemory, getExports, readUTF8, withWasmBytes }) {
+  return {
+    aftertalk_vnet_tcp_listen(port) {
+      if (!vnetRouter) return -1;
+      const listenerId = vnetRouter.listenTcp(port, (conn) => {
+        conn.onData = (bytes) => {
+          const exp = getExports();
+          if (!exp?.aftertalk_vnet_on_tcp_data) return;
+          const copy = bytes.slice();
+          queueMicrotask(() => {
+            withWasmBytes(copy, (dPtr, dLen) => {
+              exp.aftertalk_vnet_on_tcp_data(conn.id, dPtr, dLen);
+            });
+          });
+        };
+        conn.onClose = (isError) => {
+          const exp = getExports();
+          if (!exp?.aftertalk_vnet_on_tcp_close) return;
+          queueMicrotask(() => {
+            exp.aftertalk_vnet_on_tcp_close(conn.id, isError ? 1 : 0);
+          });
+        };
+        const exp = getExports();
+        if (exp?.aftertalk_vnet_on_tcp_accept) {
+          const hostBytes = encoder.encode(conn.remoteIpStr || '10.0.2.x');
+          const rPort = conn.remotePort || 0;
+          queueMicrotask(() => {
+            withWasmBytes(hostBytes, (hPtr, hLen) => {
+              exp.aftertalk_vnet_on_tcp_accept(listenerId, conn.id, hPtr, hLen, rPort);
+            });
+          });
+        }
+      });
+      return listenerId;
+    },
+    aftertalk_vnet_tcp_unlisten(listenerId) {
+      vnetRouter?.unlistenTcp(listenerId);
+    },
+    aftertalk_vnet_tcp_connect(hostPtr, hostLen, port) {
+      if (!vnetRouter) return -1;
+      const host = readUTF8(hostPtr, hostLen);
+      let connId = -1;
+      connId = vnetRouter.connectTcp(host, port, {
+        onConnect: (ok) => {
+          const exp = getExports();
+          if (!exp?.aftertalk_vnet_on_tcp_connected) return;
+          const id = connId;
+          queueMicrotask(() => exp.aftertalk_vnet_on_tcp_connected(id, ok ? 1 : 0));
+        },
+        onData: (bytes) => {
+          const exp = getExports();
+          if (!exp?.aftertalk_vnet_on_tcp_data) return;
+          const id = connId;
+          const copy = bytes.slice();
+          queueMicrotask(() => {
+            withWasmBytes(copy, (dPtr, dLen) => {
+              exp.aftertalk_vnet_on_tcp_data(id, dPtr, dLen);
+            });
+          });
+        },
+        onClose: (isError) => {
+          const exp = getExports();
+          if (!exp?.aftertalk_vnet_on_tcp_close) return;
+          const id = connId;
+          queueMicrotask(() => exp.aftertalk_vnet_on_tcp_close(id, isError ? 1 : 0));
+        },
+      });
+      return connId;
+    },
+    aftertalk_vnet_tcp_send(connId, dataPtr, dataLen) {
+      if (!vnetRouter || !dataPtr || dataLen <= 0) return -1;
+      const copy = new Uint8Array(getMemory().buffer, dataPtr, dataLen).slice();
+      queueMicrotask(() => vnetRouter.sendTcp(connId, copy));
+      return dataLen;
+    },
+    aftertalk_vnet_tcp_close(connId) {
+      if (!vnetRouter) return;
+      queueMicrotask(() => vnetRouter.closeTcp(connId));
+    },
+    aftertalk_vnet_udp_open(port, mcastPtr, mcastLen) {
+      if (!vnetRouter) return -1;
+      const rawGroups = readUTF8(mcastPtr, mcastLen);
+      const multicastGroups = rawGroups ? rawGroups.split(',').map((s) => s.trim()).filter(Boolean) : [];
+      let sockId = -1;
+      sockId = vnetRouter.openUdp({
+        port,
+        multicastGroups,
+        onDatagram: ({ srcIp, srcPort, data }) => {
+          const exp = getExports();
+          if (!exp?.aftertalk_vnet_on_udp_data) return;
+          const id = sockId;
+          const hostBytes = encoder.encode(srcIp || '0.0.0.0');
+          const copy = data.slice();
+          queueMicrotask(() => {
+            withWasmBytes(hostBytes, (hPtr, hLen) => {
+              withWasmBytes(copy, (dPtr, dLen) => {
+                exp.aftertalk_vnet_on_udp_data(id, hPtr, hLen, srcPort || 0, dPtr, dLen);
+              });
+            });
+          });
+        },
+      });
+      return sockId;
+    },
+    aftertalk_vnet_udp_send(sockId, hostPtr, hostLen, port, dataPtr, dataLen) {
+      if (!vnetRouter) return -1;
+      const host = readUTF8(hostPtr, hostLen);
+      const copy = dataPtr && dataLen > 0 ? new Uint8Array(getMemory().buffer, dataPtr, dataLen).slice() : new Uint8Array(0);
+      queueMicrotask(() => vnetRouter.sendUdp(sockId, host, port, copy));
+      return copy.byteLength;
+    },
+    aftertalk_vnet_udp_close(sockId) {
+      vnetRouter?.closeUdp(sockId);
+    },
+    aftertalk_vnet_macip_register(ipPtr, ipLen) {
+      if (!vnetRouter) return -1;
+      const ip = readUTF8(ipPtr, ipLen);
+      const ok = vnetRouter.registerMacIPHost(ip, (rawIpPacket) => {
+        const exp = getExports();
+        if (!exp?.aftertalk_vnet_on_macip_rx) return;
+        const copy = rawIpPacket.slice();
+        queueMicrotask(() => {
+          withWasmBytes(copy, (pPtr, pLen) => {
+            exp.aftertalk_vnet_on_macip_rx(pPtr, pLen);
+          });
+        });
+      });
+      return ok ? 0 : -1;
+    },
+    aftertalk_vnet_macip_unregister(ipPtr, ipLen) {
+      if (!vnetRouter) return;
+      const ip = readUTF8(ipPtr, ipLen);
+      vnetRouter.unregisterMacIPHost(ip);
+    },
+    aftertalk_vnet_macip_tx(pktPtr, pktLen) {
+      if (!vnetRouter || !pktPtr || pktLen < 20) return -1;
+      const copy = new Uint8Array(getMemory().buffer, pktPtr, pktLen).slice();
+      queueMicrotask(() => vnetRouter.injectRawIPv4(copy));
+      return pktLen;
+    },
+    aftertalk_vnet_http_fetch(reqId, methodPtr, methodLen, urlPtr, urlLen) {
+      const method = readUTF8(methodPtr, methodLen) || 'GET';
+      const url = readUTF8(urlPtr, urlLen);
+      if (!url) return -1;
+      (async () => {
+        try {
+          const res = await fetch(url, { method, mode: 'cors', credentials: 'omit' });
+          const ct = res.headers.get('content-type') || 'text/html; charset=utf-8';
+          const body = new Uint8Array(await res.arrayBuffer());
+          const ctBytes = encoder.encode(ct);
+          const errBytes = new Uint8Array(0);
+          withWasmBytes(ctBytes, (cPtr, cLen) => {
+            withWasmBytes(body, (bPtr, bLen) => {
+              withWasmBytes(errBytes, (ePtr, eLen) => {
+                getExports()?.aftertalk_vnet_on_http_fetch_done?.(reqId, res.status, cPtr, cLen, bPtr, bLen, ePtr, eLen);
+              });
+            });
+          });
+        } catch (err) {
+          const ctBytes = encoder.encode('text/plain');
+          const empty = new Uint8Array(0);
+          const errBytes = encoder.encode(String(err?.message || err || 'Fetch failed'));
+          withWasmBytes(ctBytes, (cPtr, cLen) => {
+            withWasmBytes(empty, (bPtr, bLen) => {
+              withWasmBytes(errBytes, (ePtr, eLen) => {
+                getExports()?.aftertalk_vnet_on_http_fetch_done?.(reqId, 502, cPtr, cLen, bPtr, bLen, ePtr, eLen);
+              });
+            });
+          });
+        }
+      })();
+      return 0;
+    },
+  };
+}
+
+function createP2PImports({ p2pBridge, readUTF8 }) {
+  return {
+    aftertalk_p2p_start(cfgPtr, cfgLen) {
+      if (!p2pBridge) return;
+      const raw = readUTF8(cfgPtr, cfgLen);
+      let cfg = {};
+      try { cfg = raw ? JSON.parse(raw) : {}; } catch { cfg = {}; }
+      queueMicrotask(() => p2pBridge.start(cfg));
+    },
+    aftertalk_p2p_update_config(cfgPtr, cfgLen) {
+      if (!p2pBridge) return;
+      const raw = readUTF8(cfgPtr, cfgLen);
+      let cfg = {};
+      try { cfg = raw ? JSON.parse(raw) : {}; } catch { cfg = {}; }
+      queueMicrotask(() => p2pBridge.updateConfig(cfg));
+    },
+    aftertalk_p2p_stop() {
+      if (!p2pBridge) return;
+      queueMicrotask(() => p2pBridge.stop());
+    },
+    aftertalk_p2p_action(actionPtr, actionLen) {
+      if (!p2pBridge) return;
+      const raw = readUTF8(actionPtr, actionLen);
+      let action = null;
+      try { action = raw ? JSON.parse(raw) : null; } catch { action = null; }
+      if (!action) return;
+      queueMicrotask(() => {
+        p2pBridge.handleAction(action).catch((err) => {
+          console.warn('[AfterTalk P2P] Action error:', err);
+        });
+      });
+    },
+    aftertalk_p2p_accept_signal(codePtr, codeLen) {
+      if (!p2pBridge) return;
+      const code = readUTF8(codePtr, codeLen);
+      queueMicrotask(() => {
+        p2pBridge.acceptWebRTCSignal(code).catch((err) => {
+          console.warn('[AfterTalk P2P] Signal error:', err);
+        });
+      });
+    },
+  };
+}
+
+function createPrintImports({ onPrintJobReceived, onPrintJobOpen, getMemory, readUTF8 }) {
+  return {
+    aftertalk_print_job_received(metaPtr, metaLen, dataPtr, dataLen) {
+      if (!onPrintJobReceived) return;
+      const metaText = readUTF8(metaPtr, metaLen);
+      const dataCopy = dataPtr && dataLen > 0
+        ? new Uint8Array(getMemory().buffer, dataPtr, dataLen).slice()
+        : new Uint8Array(0);
+      let meta = {};
+      try {
+        meta = metaText ? JSON.parse(metaText) : {};
+      } catch (err) {
+        console.warn('[AfterTalk] Invalid print job metadata JSON:', err);
+      }
+      queueMicrotask(() => onPrintJobReceived(meta, dataCopy));
+    },
+    aftertalk_print_job_open(jobIDPtr, jobIDLen, download) {
+      if (!onPrintJobOpen) return;
+      const jobID = readUTF8(jobIDPtr, jobIDLen);
+      if (!jobID) return;
+      queueMicrotask(() => onPrintJobOpen(jobID, { download: download !== 0 }));
+    },
+  };
+}
+
+function createYoreFSImports({ onYoreFSMount, onYoreFSUnmount, onYoreFSReveal, getExports, readUTF8, withWasmBytes }) {
+  return {
+    aftertalk_yorefs_mount(reqId, jsonPtr, jsonLen) {
+      const id = reqId >>> 0;
+      const jsonStr = readUTF8(jsonPtr, jsonLen);
+      let req = {};
+      try {
+        req = jsonStr ? JSON.parse(jsonStr) : {};
+      } catch {
+        req = {};
+      }
+      if (!onYoreFSMount) {
+        queueMicrotask(() => {
+          const msgBytes = encoder.encode('YoreFS mount handler is unavailable.');
+          withWasmBytes(msgBytes, (mPtr, mLen) => {
+            getExports()?.aftertalk_yorefs_mount_complete?.(id, 0, mPtr, mLen);
+          });
+        });
+        return;
+      }
+      queueMicrotask(() => {
+        Promise.resolve()
+          .then(() => onYoreFSMount(id, req))
+          .catch((err) => {
+            const msgBytes = encoder.encode(String(err?.message || err));
+            withWasmBytes(msgBytes, (mPtr, mLen) => {
+              getExports()?.aftertalk_yorefs_mount_complete?.(id, 0, mPtr, mLen);
+            });
+          });
+      });
+    },
+    aftertalk_yorefs_unmount(pathPtr, pathLen) {
+      const mountPath = readUTF8(pathPtr, pathLen);
+      if (!mountPath || !onYoreFSUnmount) return;
+      queueMicrotask(() => {
+        Promise.resolve(onYoreFSUnmount(mountPath)).catch((err) => {
+          console.warn('[AfterTalk YoreFS] Unmount error:', err);
+        });
+      });
+    },
+    aftertalk_yorefs_reveal(pathPtr, pathLen) {
+      const mountPath = readUTF8(pathPtr, pathLen);
+      if (!mountPath || !onYoreFSReveal) return;
+      queueMicrotask(() => {
+        Promise.resolve(onYoreFSReveal(mountPath)).catch((err) => {
+          console.warn('[AfterTalk YoreFS] Reveal error:', err);
+        });
+      });
+    },
+  };
+}
+
+function createWebSerialImports({ webSerial, getMemory, getExports, withWasmBytes }) {
+  return {
+    aftertalk_serial_is_supported() {
+      return (webSerial ? webSerial.isSupported() : isWebSerialSupported()) ? 1 : 0;
+    },
+    aftertalk_serial_open(baudRate, hardwareFlowControl) {
+      if (!webSerial || !webSerial.isSupported()) return 0;
+      const sendResult = (ok, text) => {
+        const exp = getExports();
+        if (typeof exp?.aftertalk_serial_open_result !== 'function') return;
+        const msgBytes = encoder.encode(String(text || ''));
+        withWasmBytes(msgBytes, (ptr, len) => {
+          exp.aftertalk_serial_open_result(ok ? 1 : 0, ptr, len);
+        });
+      };
+      // Invoke `openArap` immediately so `navigator.serial.requestPort()` executes
+      // within Chromium's transient user-gesture activation from the Start click.
+      Promise.resolve()
+        .then(() => webSerial.openArap({
+          baudRate: baudRate > 0 ? baudRate : 57600,
+          hardwareFlowControl: hardwareFlowControl !== 0,
+        }))
+        .then((opened) => sendResult(true, opened?.label || `WebSerial (${baudRate} bps)`))
+        .catch((err) => sendResult(false, err?.message || 'WebSerial port selection cancelled.'));
+      return 1;
+    },
+    aftertalk_serial_tx(dataPtr, dataLen) {
+      if (!dataPtr || dataLen <= 0 || !webSerial) return;
+      const copy = new Uint8Array(getMemory().buffer, dataPtr, dataLen).slice();
+      queueMicrotask(() => {
+        webSerial.writeArap(copy).catch(() => {});
+      });
+    },
+    aftertalk_serial_close() {
+      if (!webSerial) return;
+      queueMicrotask(() => {
+        webSerial.closeArap('Closed by AfterTalk').catch(() => {});
+      });
+    },
+    aftertalk_tashtalk_open(baudRate) {
+      if (!webSerial || !webSerial.isSupported()) return 0;
+      const sendResult = (ok, text) => {
+        const exp = getExports();
+        if (typeof exp?.aftertalk_tashtalk_open_result !== 'function') return;
+        const msgBytes = encoder.encode(String(text || ''));
+        withWasmBytes(msgBytes, (ptr, len) => {
+          exp.aftertalk_tashtalk_open_result(ok ? 1 : 0, ptr, len);
+        });
+      };
+      Promise.resolve()
+        .then(() => webSerial.openTashTalk({
+          baudRate: baudRate > 0 ? baudRate : 1000000,
+        }))
+        .then((opened) => sendResult(true, opened?.label || 'TashTalk WebSerial'))
+        .catch((err) => sendResult(false, err?.message || 'TashTalk WebSerial selection cancelled.'));
+      return 1;
+    },
+    aftertalk_tashtalk_close() {
+      if (!webSerial) return;
+      queueMicrotask(() => {
+        webSerial.closeTashTalk('Closed by AfterTalk').catch(() => {});
+      });
+    },
+  };
+}
+
 /**
  * Boots `AfterTalkGUI.wasm` inside `container`/`canvas` (optionally as a full-viewport
  * transparent desktop overlay with hit-tested pointer pass-through) and connects its
@@ -216,592 +846,39 @@ export async function startAfterTalkHost({
     },
   });
 
-  const aftertalkGuiImports = {
-    wasi_imgui_create_texture(pixelsPtr, width, height, nearest) {
-      const slice = new Uint8Array(memory.buffer, pixelsPtr, width * height * 4);
-      return renderer.createTexture(slice, width, height, nearest !== 0);
-    },
-    wasi_imgui_update_texture(texId, pixelsPtr, fullW, fullH, rx, ry, rw, rh) {
-      const slice = new Uint8Array(memory.buffer, pixelsPtr, fullW * fullH * 4);
-      renderer.updateTexture(texId, slice, fullW, fullH, rx, ry, rw, rh);
-    },
-    wasi_imgui_destroy_texture(texId) {
-      renderer.destroyTexture(texId);
-    },
-    wasi_imgui_set_clipboard(ptr, len) {
-      const text = readUTF8(ptr, len);
-      navigator.clipboard?.writeText(text).catch(() => {});
-    },
-    wasi_gui_play_pcm_audio(samplesPtr, byteLen, sampleRate, channels, bitsPerSample) {
-      if (!samplesPtr || byteLen <= 0) return;
-      const copy = new Uint8Array(memory.buffer, samplesPtr, byteLen).slice();
-      audioPlayer.playPCM(copy, sampleRate, channels, bitsPerSample);
-    },
-    wasi_gui_stop_audio() {
-      audioPlayer.stop();
-    },
-    wasi_gui_download_file(namePtr, nameLen, dataPtr, dataLen) {
-      const filename = readUTF8(namePtr, nameLen) || 'download.bin';
-      const bytes = new Uint8Array(memory.buffer, dataPtr, dataLen).slice();
-      const blob = new Blob([bytes], { type: 'application/octet-stream' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
-    },
-    wasi_gui_pick_files(reqId, multiple) {
-      const id = reqId >>> 0;
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.multiple = multiple !== 0;
-      input.style.position = 'fixed';
-      input.style.left = '-9999px';
-      input.style.top = '-9999px';
-      input.style.opacity = '0';
-      input.style.pointerEvents = 'none';
-      document.body.appendChild(input);
-
-      let settled = false;
-      const cleanup = () => {
-        input.remove();
-      };
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        exports?.wasi_gui_file_picker_complete?.(id);
-      };
-
-      input.addEventListener('change', async () => {
-        if (settled) return;
-        settled = true;
-        const files = Array.from(input.files || []);
-        cleanup();
-        try {
-          for (const file of files) {
-            const nameBytes = encoder.encode(file.name || 'file.bin');
-            const dataBytes = new Uint8Array(await file.arrayBuffer());
-            withWasmBytes(nameBytes, (nPtr, nLen) => {
-              withWasmBytes(dataBytes, (dPtr, dLen) => {
-                exports?.wasi_gui_file_picker_add_file?.(id, nPtr, nLen, dPtr, dLen);
-              });
-            });
-          }
-        } catch (err) {
-          console.warn('[AfterTalk] Failed to read picked file:', err);
-        } finally {
-          exports?.wasi_gui_file_picker_complete?.(id);
-        }
-      }, { once: true });
-
-      input.addEventListener('cancel', () => {
-        finish();
-      }, { once: true });
-
-      try {
-        input.click();
-      } catch (err) {
-        console.warn('[AfterTalk] Browser file picker error:', err);
-        queueMicrotask(finish);
-      }
-    },
-    wasi_gui_decode_image(reqId, dataPtr, dataLen) {
-      const id = reqId >>> 0;
-      const bytes = (dataPtr && dataLen > 0)
-        ? new Uint8Array(memory.buffer, dataPtr, dataLen).slice()
-        : new Uint8Array(0);
-      const fail = () => {
-        exports?.wasi_gui_complete_image_decode?.(id, 0, 0, 0, 0);
-      };
-      if (bytes.byteLength === 0 || typeof createImageBitmap !== 'function') {
-        queueMicrotask(fail);
-        return;
-      }
-      (async () => {
-        let bmp = null;
-        try {
-          const blob = new Blob([bytes]);
-          bmp = await createImageBitmap(blob);
-          const maxDim = 4096;
-          let w = bmp.width | 0;
-          let h = bmp.height | 0;
-          if (w <= 0 || h <= 0) {
-            fail();
-            return;
-          }
-          if (w > maxDim || h > maxDim) {
-            const scale = Math.min(maxDim / w, maxDim / h);
-            w = Math.max(1, Math.round(w * scale));
-            h = Math.max(1, Math.round(h * scale));
-          }
-          const oc = typeof OffscreenCanvas !== 'undefined'
-            ? new OffscreenCanvas(w, h)
-            : Object.assign(document.createElement('canvas'), { width: w, height: h });
-          const ctx = oc.getContext('2d');
-          if (!ctx) {
-            fail();
-            return;
-          }
-          ctx.clearRect(0, 0, w, h);
-          ctx.drawImage(bmp, 0, 0, w, h);
-          const imgData = ctx.getImageData(0, 0, w, h);
-          const rgba = new Uint8Array(imgData.data.buffer, imgData.data.byteOffset, imgData.data.byteLength);
-          withWasmBytes(rgba, (rPtr, rLen) => {
-            exports?.wasi_gui_complete_image_decode?.(id, w, h, rPtr, rLen);
-          });
-        } catch {
-          fail();
-        } finally {
-          bmp?.close?.();
-        }
-      })();
-    },
-    wasi_gui_open_url(ptr, len) {
-      const url = readUTF8(ptr, len);
-      if (url && /^https?:\/\//i.test(url)) {
-        window.open(url, '_blank', 'noopener,noreferrer');
-      }
-    },
-    wasi_gui_storage_get(keyPtr, keyLen, outPtr, outCap) {
-      const key = readUTF8(keyPtr, keyLen);
-      try {
-        const val = persistence ? persistence.getStorage(key) : localStorage.getItem(key);
-        if (val === null || val === undefined) return -1;
-        const encoded = encoder.encode(String(val));
-        const n = Math.min(outCap, encoded.length);
-        new Uint8Array(memory.buffer, outPtr, n).set(encoded.subarray(0, n));
-        return n;
-      } catch {
-        return -1;
-      }
-    },
-    wasi_gui_storage_set(keyPtr, keyLen, valPtr, valLen) {
-      const key = readUTF8(keyPtr, keyLen);
-      const val = readUTF8(valPtr, valLen);
-      try {
-        if (persistence) persistence.setStorage(key, val);
-        else localStorage.setItem(key, val);
-      } catch {}
-    },
-    wasi_gui_log(level, ptr, len) {
-      const msg = readUTF8(ptr, len);
-      // Route Swift protocol/session logs to warn/log so console.error stays strictly for
-      // genuine browser/JS/WebGL/WASM errors.
-      if (level >= 3) console.warn('[AfterTalk]', msg);
-      else console.log('[AfterTalk]', msg);
-    },
-    aftertalk_eth_tx(framePtr, frameLen) {
-      if (!framePtr || frameLen < 14 || !onEthTx) return;
-      // Copy out of WASM linear memory and dispatch asynchronously so the switch
-      // never re-enters WASM synchronously inside an import call.
-      const copy = new Uint8Array(memory.buffer, framePtr, frameLen).slice();
-      queueMicrotask(() => onEthTx(copy));
-    },
-    // --- Browser File System Access API Directory Bridge (`FileSystemAccessBridge`) ---
-    wasi_fs_is_supported() {
-      return fsBridge.supported ? 1 : 0;
-    },
-    wasi_fs_request(reqId, opPtr, opLen, jsonPtr, jsonLen, payloadPtr, payloadLen) {
-      const op = readUTF8(opPtr, opLen);
-      const jsonStr = readUTF8(jsonPtr, jsonLen);
-      const payload = (payloadPtr && payloadLen > 0)
-        ? new Uint8Array(memory.buffer, payloadPtr, payloadLen).slice()
-        : new Uint8Array(0);
-      let params = {};
-      if (jsonStr) {
-        try { params = JSON.parse(jsonStr); } catch { params = {}; }
-      }
-
-      const complete = (statusCode, respJsonObj, respPayload) => {
-        if (typeof exports?.wasi_fs_complete !== 'function') return;
-        const jsonBytes = encoder.encode(JSON.stringify(respJsonObj || {}));
-        const binBytes = respPayload instanceof Uint8Array ? respPayload : new Uint8Array(0);
-        withWasmBytes(jsonBytes, (jPtr, jLen) => {
-          if (binBytes.byteLength > 0) {
-            withWasmBytes(binBytes, (pPtr, pLen) => {
-              exports.wasi_fs_complete(reqId >>> 0, statusCode, jPtr, jLen, pPtr, pLen);
-            });
-          } else {
-            exports.wasi_fs_complete(reqId >>> 0, statusCode, jPtr, jLen, 0, 0);
-          }
-        });
-      };
-
-      // Invoke `dispatchWasmRequest` immediately so `window.showDirectoryPicker()` runs
-      // within Chromium's transient user activation stack; Promise `.then`/`.catch`
-      // guarantees `wasi_fs_complete` never re-enters WASM synchronously.
-      let promise;
-      try {
-        promise = fsBridge.dispatchWasmRequest(op, params, payload);
-      } catch (syncErr) {
-        promise = Promise.reject(syncErr);
-      }
-      promise.then(
-        (res) => complete(0, res?.json || {}, res?.payload || new Uint8Array(0)),
-        (err) => complete(1, { code: err?.code || 'MISC', message: String(err?.message || err) }, new Uint8Array(0)),
-      );
-    },
-    // --- Browser WebAudio ANA Voice Bridge (`WebAudioANABridge`) ---
-    aftertalk_ana_audio_start_capture(requestId, sampleRateHz, frameSamples) {
-      return anaAudioBridge.startCapture(requestId, sampleRateHz, frameSamples);
-    },
-    aftertalk_ana_audio_stop_capture() {
-      anaAudioBridge.stopCapture();
-    },
-    aftertalk_ana_audio_start_playback(sampleRateHz) {
-      return anaAudioBridge.startPlayback(sampleRateHz);
-    },
-    aftertalk_ana_audio_tx_pcm(pcmPtr, byteLen, sampleRateHz) {
-      if (!pcmPtr || byteLen <= 0) return;
-      const copy = new Uint8Array(memory.buffer, pcmPtr, byteLen).slice();
-      anaAudioBridge.enqueuePlaybackPCM(copy, sampleRateHz);
-    },
-    aftertalk_ana_audio_stop_playback() {
-      anaAudioBridge.stopPlayback();
-    },
-
-    // --- Virtual TCP/IP Stack Host Bridge (`VirtualTCPIPRouter` at 10.0.2.1/24) ---
-    aftertalk_vnet_tcp_listen(port) {
-      if (!vnetRouter) return -1;
-      const listenerId = vnetRouter.listenTcp(port, (conn) => {
-        conn.onData = (bytes) => {
-          if (!exports?.aftertalk_vnet_on_tcp_data) return;
-          const copy = bytes.slice();
-          queueMicrotask(() => {
-            withWasmBytes(copy, (dPtr, dLen) => {
-              exports.aftertalk_vnet_on_tcp_data(conn.id, dPtr, dLen);
-            });
-          });
-        };
-        conn.onClose = (isError) => {
-          if (!exports?.aftertalk_vnet_on_tcp_close) return;
-          queueMicrotask(() => {
-            exports.aftertalk_vnet_on_tcp_close(conn.id, isError ? 1 : 0);
-          });
-        };
-        if (exports?.aftertalk_vnet_on_tcp_accept) {
-          const hostBytes = encoder.encode(conn.remoteIpStr || '10.0.2.x');
-          const rPort = conn.remotePort || 0;
-          queueMicrotask(() => {
-            withWasmBytes(hostBytes, (hPtr, hLen) => {
-              exports.aftertalk_vnet_on_tcp_accept(listenerId, conn.id, hPtr, hLen, rPort);
-            });
-          });
-        }
-      });
-      return listenerId;
-    },
-    aftertalk_vnet_tcp_unlisten(listenerId) {
-      vnetRouter?.unlistenTcp(listenerId);
-    },
-    aftertalk_vnet_tcp_connect(hostPtr, hostLen, port) {
-      if (!vnetRouter) return -1;
-      const host = readUTF8(hostPtr, hostLen);
-      let connId = -1;
-      connId = vnetRouter.connectTcp(host, port, {
-        onConnect: (ok) => {
-          if (!exports?.aftertalk_vnet_on_tcp_connected) return;
-          const id = connId;
-          queueMicrotask(() => exports.aftertalk_vnet_on_tcp_connected(id, ok ? 1 : 0));
-        },
-        onData: (bytes) => {
-          if (!exports?.aftertalk_vnet_on_tcp_data) return;
-          const id = connId;
-          const copy = bytes.slice();
-          queueMicrotask(() => {
-            withWasmBytes(copy, (dPtr, dLen) => {
-              exports.aftertalk_vnet_on_tcp_data(id, dPtr, dLen);
-            });
-          });
-        },
-        onClose: (isError) => {
-          if (!exports?.aftertalk_vnet_on_tcp_close) return;
-          const id = connId;
-          queueMicrotask(() => exports.aftertalk_vnet_on_tcp_close(id, isError ? 1 : 0));
-        },
-      });
-      return connId;
-    },
-    aftertalk_vnet_tcp_send(connId, dataPtr, dataLen) {
-      if (!vnetRouter || !dataPtr || dataLen <= 0) return -1;
-      const copy = new Uint8Array(memory.buffer, dataPtr, dataLen).slice();
-      queueMicrotask(() => vnetRouter.sendTcp(connId, copy));
-      return dataLen;
-    },
-    aftertalk_vnet_tcp_close(connId) {
-      if (!vnetRouter) return;
-      queueMicrotask(() => vnetRouter.closeTcp(connId));
-    },
-    aftertalk_vnet_udp_open(port, mcastPtr, mcastLen) {
-      if (!vnetRouter) return -1;
-      const rawGroups = readUTF8(mcastPtr, mcastLen);
-      const multicastGroups = rawGroups ? rawGroups.split(',').map((s) => s.trim()).filter(Boolean) : [];
-      let sockId = -1;
-      sockId = vnetRouter.openUdp({
-        port,
-        multicastGroups,
-        onDatagram: ({ srcIp, srcPort, data }) => {
-          if (!exports?.aftertalk_vnet_on_udp_data) return;
-          const id = sockId;
-          const hostBytes = encoder.encode(srcIp || '0.0.0.0');
-          const copy = data.slice();
-          queueMicrotask(() => {
-            withWasmBytes(hostBytes, (hPtr, hLen) => {
-              withWasmBytes(copy, (dPtr, dLen) => {
-                exports.aftertalk_vnet_on_udp_data(id, hPtr, hLen, srcPort || 0, dPtr, dLen);
-              });
-            });
-          });
-        },
-      });
-      return sockId;
-    },
-    aftertalk_vnet_udp_send(sockId, hostPtr, hostLen, port, dataPtr, dataLen) {
-      if (!vnetRouter) return -1;
-      const host = readUTF8(hostPtr, hostLen);
-      const copy = dataPtr && dataLen > 0 ? new Uint8Array(memory.buffer, dataPtr, dataLen).slice() : new Uint8Array(0);
-      queueMicrotask(() => vnetRouter.sendUdp(sockId, host, port, copy));
-      return copy.byteLength;
-    },
-    aftertalk_vnet_udp_close(sockId) {
-      vnetRouter?.closeUdp(sockId);
-    },
-    aftertalk_vnet_macip_register(ipPtr, ipLen) {
-      if (!vnetRouter) return -1;
-      const ip = readUTF8(ipPtr, ipLen);
-      const ok = vnetRouter.registerMacIPHost(ip, (rawIpPacket) => {
-        if (!exports?.aftertalk_vnet_on_macip_rx) return;
-        const copy = rawIpPacket.slice();
-        queueMicrotask(() => {
-          withWasmBytes(copy, (pPtr, pLen) => {
-            exports.aftertalk_vnet_on_macip_rx(pPtr, pLen);
-          });
-        });
-      });
-      return ok ? 0 : -1;
-    },
-    aftertalk_vnet_macip_unregister(ipPtr, ipLen) {
-      if (!vnetRouter) return;
-      const ip = readUTF8(ipPtr, ipLen);
-      vnetRouter.unregisterMacIPHost(ip);
-    },
-    aftertalk_vnet_macip_tx(pktPtr, pktLen) {
-      if (!vnetRouter || !pktPtr || pktLen < 20) return -1;
-      const copy = new Uint8Array(memory.buffer, pktPtr, pktLen).slice();
-      queueMicrotask(() => vnetRouter.injectRawIPv4(copy));
-      return pktLen;
-    },
-    aftertalk_vnet_http_fetch(reqId, methodPtr, methodLen, urlPtr, urlLen) {
-      const method = readUTF8(methodPtr, methodLen) || 'GET';
-      const url = readUTF8(urlPtr, urlLen);
-      if (!url) return -1;
-      (async () => {
-        try {
-          const res = await fetch(url, { method, mode: 'cors', credentials: 'omit' });
-          const ct = res.headers.get('content-type') || 'text/html; charset=utf-8';
-          const body = new Uint8Array(await res.arrayBuffer());
-          const ctBytes = encoder.encode(ct);
-          const errBytes = new Uint8Array(0);
-          withWasmBytes(ctBytes, (cPtr, cLen) => {
-            withWasmBytes(body, (bPtr, bLen) => {
-              withWasmBytes(errBytes, (ePtr, eLen) => {
-                exports.aftertalk_vnet_on_http_fetch_done?.(reqId, res.status, cPtr, cLen, bPtr, bLen, ePtr, eLen);
-              });
-            });
-          });
-        } catch (err) {
-          const ctBytes = encoder.encode('text/plain');
-          const empty = new Uint8Array(0);
-          const errBytes = encoder.encode(String(err?.message || err || 'Fetch failed'));
-          withWasmBytes(ctBytes, (cPtr, cLen) => {
-            withWasmBytes(empty, (bPtr, bLen) => {
-              withWasmBytes(errBytes, (ePtr, eLen) => {
-                exports.aftertalk_vnet_on_http_fetch_done?.(reqId, 502, cPtr, cLen, bPtr, bLen, ePtr, eLen);
-              });
-            });
-          });
-        }
-      })();
-      return 0;
-    },
-
-    // --- Browser P2P Fabric Host Bridge (`BrowserP2PBridge` + `NostrRelayPool`) ---
-    aftertalk_p2p_start(cfgPtr, cfgLen) {
-      if (!p2pBridge) return;
-      const raw = readUTF8(cfgPtr, cfgLen);
-      let cfg = {};
-      try { cfg = raw ? JSON.parse(raw) : {}; } catch { cfg = {}; }
-      queueMicrotask(() => p2pBridge.start(cfg));
-    },
-    aftertalk_p2p_update_config(cfgPtr, cfgLen) {
-      if (!p2pBridge) return;
-      const raw = readUTF8(cfgPtr, cfgLen);
-      let cfg = {};
-      try { cfg = raw ? JSON.parse(raw) : {}; } catch { cfg = {}; }
-      queueMicrotask(() => p2pBridge.updateConfig(cfg));
-    },
-    aftertalk_p2p_stop() {
-      if (!p2pBridge) return;
-      queueMicrotask(() => p2pBridge.stop());
-    },
-    aftertalk_p2p_action(actionPtr, actionLen) {
-      if (!p2pBridge) return;
-      const raw = readUTF8(actionPtr, actionLen);
-      let action = null;
-      try { action = raw ? JSON.parse(raw) : null; } catch { action = null; }
-      if (!action) return;
-      queueMicrotask(() => {
-        p2pBridge.handleAction(action).catch((err) => {
-          console.warn('[AfterTalk P2P] Action error:', err);
-        });
-      });
-    },
-    aftertalk_p2p_accept_signal(codePtr, codeLen) {
-      if (!p2pBridge) return;
-      const code = readUTF8(codePtr, codeLen);
-      queueMicrotask(() => {
-        p2pBridge.acceptWebRTCSignal(code).catch((err) => {
-          console.warn('[AfterTalk P2P] Signal error:', err);
-        });
-      });
-    },
-
-    // --- Print Server PDF Conversion Host Bridge (`PrintPDFManager`) ---
-    aftertalk_print_job_received(metaPtr, metaLen, dataPtr, dataLen) {
-      if (!onPrintJobReceived) return;
-      const metaText = readUTF8(metaPtr, metaLen);
-      const dataCopy = dataPtr && dataLen > 0
-        ? new Uint8Array(memory.buffer, dataPtr, dataLen).slice()
-        : new Uint8Array(0);
-      let meta = {};
-      try {
-        meta = metaText ? JSON.parse(metaText) : {};
-      } catch (err) {
-        console.warn('[AfterTalk] Invalid print job metadata JSON:', err);
-      }
-      queueMicrotask(() => onPrintJobReceived(meta, dataCopy));
-    },
-    aftertalk_print_job_open(jobIDPtr, jobIDLen, download) {
-      if (!onPrintJobOpen) return;
-      const jobID = readUTF8(jobIDPtr, jobIDLen);
-      if (!jobID) return;
-      queueMicrotask(() => onPrintJobOpen(jobID, { download: download !== 0 }));
-    },
-
-    // --- YoreFS AFP Volume Mounting Bridge (`yorefs.mjs` + Ghostty Terminal) ---
-    aftertalk_yorefs_mount(reqId, jsonPtr, jsonLen) {
-      const id = reqId >>> 0;
-      const jsonStr = readUTF8(jsonPtr, jsonLen);
-      let req = {};
-      try {
-        req = jsonStr ? JSON.parse(jsonStr) : {};
-      } catch {
-        req = {};
-      }
-      if (!onYoreFSMount) {
-        queueMicrotask(() => {
-          const msgBytes = encoder.encode('YoreFS mount handler is unavailable.');
-          withWasmBytes(msgBytes, (mPtr, mLen) => {
-            exports?.aftertalk_yorefs_mount_complete?.(id, 0, mPtr, mLen);
-          });
-        });
-        return;
-      }
-      queueMicrotask(() => {
-        Promise.resolve()
-          .then(() => onYoreFSMount(id, req))
-          .catch((err) => {
-            const msgBytes = encoder.encode(String(err?.message || err));
-            withWasmBytes(msgBytes, (mPtr, mLen) => {
-              exports?.aftertalk_yorefs_mount_complete?.(id, 0, mPtr, mLen);
-            });
-          });
-      });
-    },
-    aftertalk_yorefs_unmount(pathPtr, pathLen) {
-      const mountPath = readUTF8(pathPtr, pathLen);
-      if (!mountPath || !onYoreFSUnmount) return;
-      queueMicrotask(() => {
-        Promise.resolve(onYoreFSUnmount(mountPath)).catch((err) => {
-          console.warn('[AfterTalk YoreFS] Unmount error:', err);
-        });
-      });
-    },
-    aftertalk_yorefs_reveal(pathPtr, pathLen) {
-      const mountPath = readUTF8(pathPtr, pathLen);
-      if (!mountPath || !onYoreFSReveal) return;
-      queueMicrotask(() => {
-        Promise.resolve(onYoreFSReveal(mountPath)).catch((err) => {
-          console.warn('[AfterTalk YoreFS] Reveal error:', err);
-        });
-      });
-    },
-
-    // --- Browser WebSerial Host Bridge (ARAP Dial-In & TashTalk LocalTalk) ---
-    aftertalk_serial_is_supported() {
-      return (webSerial ? webSerial.isSupported() : isWebSerialSupported()) ? 1 : 0;
-    },
-    aftertalk_serial_open(baudRate, hardwareFlowControl) {
-      if (!webSerial || !webSerial.isSupported()) return 0;
-      const sendResult = (ok, text) => {
-        if (typeof exports?.aftertalk_serial_open_result !== 'function') return;
-        const msgBytes = encoder.encode(String(text || ''));
-        withWasmBytes(msgBytes, (ptr, len) => {
-          exports.aftertalk_serial_open_result(ok ? 1 : 0, ptr, len);
-        });
-      };
-      // Invoke `openArap` immediately so `navigator.serial.requestPort()` executes
-      // within Chromium's transient user-gesture activation from the Start click.
-      Promise.resolve()
-        .then(() => webSerial.openArap({
-          baudRate: baudRate > 0 ? baudRate : 57600,
-          hardwareFlowControl: hardwareFlowControl !== 0,
-        }))
-        .then((opened) => sendResult(true, opened?.label || `WebSerial (${baudRate} bps)`))
-        .catch((err) => sendResult(false, err?.message || 'WebSerial port selection cancelled.'));
-      return 1;
-    },
-    aftertalk_serial_tx(dataPtr, dataLen) {
-      if (!dataPtr || dataLen <= 0 || !webSerial) return;
-      const copy = new Uint8Array(memory.buffer, dataPtr, dataLen).slice();
-      queueMicrotask(() => {
-        webSerial.writeArap(copy).catch(() => {});
-      });
-    },
-    aftertalk_serial_close() {
-      if (!webSerial) return;
-      queueMicrotask(() => {
-        webSerial.closeArap('Closed by AfterTalk').catch(() => {});
-      });
-    },
-    aftertalk_tashtalk_open(baudRate) {
-      if (!webSerial || !webSerial.isSupported()) return 0;
-      const sendResult = (ok, text) => {
-        if (typeof exports?.aftertalk_tashtalk_open_result !== 'function') return;
-        const msgBytes = encoder.encode(String(text || ''));
-        withWasmBytes(msgBytes, (ptr, len) => {
-          exports.aftertalk_tashtalk_open_result(ok ? 1 : 0, ptr, len);
-        });
-      };
-      Promise.resolve()
-        .then(() => webSerial.openTashTalk({
-          baudRate: baudRate > 0 ? baudRate : 1000000,
-        }))
-        .then((opened) => sendResult(true, opened?.label || 'TashTalk WebSerial'))
-        .catch((err) => sendResult(false, err?.message || 'TashTalk WebSerial selection cancelled.'));
-      return 1;
-    },
-    aftertalk_tashtalk_close() {
-      if (!webSerial) return;
-      queueMicrotask(() => {
-        webSerial.closeTashTalk('Closed by AfterTalk').catch(() => {});
-      });
-    },
+  const importCtx = {
+    renderer,
+    audioPlayer,
+    persistence,
+    fsBridge,
+    anaAudioBridge,
+    vnetRouter,
+    p2pBridge,
+    webSerial,
+    onEthTx,
+    onPrintJobReceived,
+    onPrintJobOpen,
+    onYoreFSMount,
+    onYoreFSUnmount,
+    onYoreFSReveal,
+    getMemory: () => memory,
+    getExports: () => exports,
+    readUTF8,
+    withWasmBytes,
   };
+
+  const aftertalkGuiImports = Object.assign(
+    {},
+    createCoreGuiImports(importCtx),
+    createEtherTalkImports(importCtx),
+    createFSAccessImports(importCtx),
+    createAnaAudioImports(importCtx),
+    createVNetImports(importCtx),
+    createP2PImports(importCtx),
+    createPrintImports(importCtx),
+    createYoreFSImports(importCtx),
+    createWebSerialImports(importCtx),
+  );
 
   onStatus?.('Downloading & compiling AfterTalk WebAssembly module...');
   const [assets, wasmResponse] = await Promise.all([
@@ -975,9 +1052,9 @@ export async function startAfterTalkHost({
 
     // Only forward hover coordinates to ImGui when pointer is over the canvas itself
     // (or uncovered stage space hitting an AfterTalk window), never when covered by
-    // a higher z-index Classic Mac emulator window, bottom taskbar, or open tray menu.
+    // any DOM surface (emulator/terminal windows, taskbar, popovers, menus, banners, modals).
     const coveredByChrome = target && typeof target.closest === 'function'
-      && Boolean(target.closest('.machine-window, .terminal-window, #taskbar, #tray-menu, #desktop-context-menu, #network-popover, #serial-popover, #print-banner'));
+      && Boolean(target.closest('[data-dom-surface]'));
     if (hit && !coveredByChrome) {
       exports.wasi_gui_mouse_pos(x, y);
     } else {
@@ -1038,7 +1115,8 @@ export async function startAfterTalkHost({
   const isDomTextInputFocused = (e) => {
     const el = document.activeElement || e?.target;
     if (!el || typeof el.closest !== 'function') return false;
-    if (el.closest('#network-popover, #serial-popover, #tray-menu, #desktop-context-menu, .terminal-window')) return true;
+    const domSurface = el.closest('[data-dom-surface]');
+    if (domSurface && domSurface.dataset.domSurface !== 'taskbar') return true;
     const tag = el.tagName;
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
   };
