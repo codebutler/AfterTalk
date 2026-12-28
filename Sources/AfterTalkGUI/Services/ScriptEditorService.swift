@@ -613,6 +613,9 @@ final class ScriptEditorService {
                         useXPC: shouldUseXPC,
                         replySocket: replySocket
                     )
+                },
+                openEPPCStream: { host, port in
+                    try await PlatformBridge.openEPPCByteStream(host: host, port: port)
                 }
             )
 

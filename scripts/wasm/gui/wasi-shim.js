@@ -33,8 +33,11 @@ const decoder = new TextDecoder();
 export function createWasiShim(options = {}) {
   const onStdout = options.onStdout || ((line) => console.log('[AfterTalk stdout]', line));
   const onStderr = options.onStderr || ((line) => console.warn('[AfterTalk stderr]', line));
+  let onMutate = typeof options.onMutate === 'function' ? options.onMutate : null;
   const envEntries = Object.entries(options.env || {
     HOME: '/home/aftertalk',
+    XDG_CONFIG_HOME: '/home/aftertalk/.config',
+    XDG_DATA_HOME: '/home/aftertalk/.local/share',
     TMPDIR: '/tmp',
     LANG: 'en_US.UTF-8',
   }).map(([k, v]) => `${k}=${v}`);
@@ -47,16 +50,28 @@ export function createWasiShim(options = {}) {
   // Simple in-memory VFS: maps normalized absolute path -> { type: 'dir' | 'file', data?: Uint8Array, mtime: bigint }
   const nowNs = () => BigInt(Date.now()) * 1_000_000n;
   const vfs = new Map();
-  const ensureDir = (p) => {
-    const norm = normalizePath(p);
-    if (!vfs.has(norm)) {
-      vfs.set(norm, { type: 'dir', mtime: nowNs() });
-    }
+  const emitPut = (path, node) => {
+    if (onMutate) onMutate({ op: 'put', path, node });
   };
-  ensureDir('/');
-  ensureDir('/tmp');
-  ensureDir('/home');
-  ensureDir('/home/aftertalk');
+  const emitDelete = (path) => {
+    if (onMutate) onMutate({ op: 'delete', path });
+  };
+  const ensureDir = (p, emit = true) => {
+    const norm = normalizePath(p);
+    if (vfs.has(norm)) return;
+    if (norm !== '/') {
+      ensureDir(parentDir(norm), emit);
+    }
+    const node = { type: 'dir', mtime: nowNs() };
+    vfs.set(norm, node);
+    if (emit) emitPut(norm, node);
+  };
+  ensureDir('/', false);
+  ensureDir('/tmp', false);
+  ensureDir('/home', false);
+  ensureDir('/home/aftertalk', false);
+  ensureDir('/home/aftertalk/.config', false);
+  ensureDir('/home/aftertalk/.local/share', false);
 
   // Open file descriptors: 0 stdin, 1 stdout, 2 stderr, 3 preopened "/"
   let nextFd = 4;
@@ -282,6 +297,7 @@ export function createWasiShim(options = {}) {
       if (node.data) next.set(node.data.subarray(0, Math.min(node.data.length, newSize)));
       node.data = next;
       node.mtime = nowNs();
+      emitPut(entry.path, node);
       return ERRNO_SUCCESS;
     },
 
@@ -292,6 +308,7 @@ export function createWasiShim(options = {}) {
       if (!node) return ERRNO_NOENT;
       if (fstFlags & 4) node.mtime = mtim;
       else if (fstFlags & 8) node.mtime = nowNs();
+      emitPut(entry.path, node);
       return ERRNO_SUCCESS;
     },
 
@@ -418,6 +435,7 @@ export function createWasiShim(options = {}) {
         total += len;
       }
       node.mtime = nowNs();
+      emitPut(entry.path, node);
       dv.setUint32(nwrittenPtr, total, true);
       return ERRNO_SUCCESS;
     },
@@ -466,6 +484,7 @@ export function createWasiShim(options = {}) {
         if (node.type === 'file' && (oflags & OFLAGS_TRUNC)) {
           node.data = new Uint8Array(0);
           node.mtime = nowNs();
+          emitPut(fullPath, node);
         }
       } else {
         if (!(oflags & OFLAGS_CREAT)) return ERRNO_NOENT;
@@ -473,6 +492,7 @@ export function createWasiShim(options = {}) {
         if (!vfs.has(pDir)) ensureDir(pDir);
         node = { type: 'file', data: new Uint8Array(0), mtime: nowNs() };
         vfs.set(fullPath, node);
+        emitPut(fullPath, node);
       }
 
       const fd = nextFd++;
@@ -497,6 +517,7 @@ export function createWasiShim(options = {}) {
       if (!node) return ERRNO_NOENT;
       if (fstFlags & 4) node.mtime = mtim;
       else if (fstFlags & 8) node.mtime = nowNs();
+      emitPut(fullPath, node);
       return ERRNO_SUCCESS;
     },
 
@@ -515,6 +536,7 @@ export function createWasiShim(options = {}) {
       if (!node) return ERRNO_NOENT;
       if (node.type === 'dir') return ERRNO_ISDIR;
       vfs.delete(fullPath);
+      emitDelete(fullPath);
       return ERRNO_SUCCESS;
     },
 
@@ -526,6 +548,7 @@ export function createWasiShim(options = {}) {
       if (node.type !== 'dir') return ERRNO_NOTDIR;
       if (listChildren(fullPath).length > 0) return ERRNO_NOTEMPTY;
       vfs.delete(fullPath);
+      emitDelete(fullPath);
       return ERRNO_SUCCESS;
     },
 
@@ -535,8 +558,32 @@ export function createWasiShim(options = {}) {
       if (!src || !dst) return ERRNO_BADF;
       const node = vfs.get(src);
       if (!node) return ERRNO_NOENT;
-      vfs.delete(src);
-      vfs.set(dst, node);
+      if (src === dst) return ERRNO_SUCCESS;
+      ensureDir(parentDir(dst));
+      if (node.type === 'dir') {
+        const prefix = src + '/';
+        const moved = [];
+        for (const [k, v] of vfs.entries()) {
+          if (k === src || k.startsWith(prefix)) {
+            moved.push([k, v]);
+          }
+        }
+        for (const [oldPath] of moved) {
+          vfs.delete(oldPath);
+          emitDelete(oldPath);
+        }
+        for (const [oldPath, v] of moved) {
+          const suffix = oldPath === src ? '' : oldPath.slice(src.length);
+          const nextPath = dst + suffix;
+          vfs.set(nextPath, v);
+          emitPut(nextPath, v);
+        }
+      } else {
+        vfs.delete(src);
+        emitDelete(src);
+        vfs.set(dst, node);
+        emitPut(dst, node);
+      }
       return ERRNO_SUCCESS;
     },
 
@@ -559,10 +606,52 @@ export function createWasiShim(options = {}) {
     setMemory(mem) {
       memory = mem;
     },
+    setMutationObserver(fn) {
+      onMutate = typeof fn === 'function' ? fn : null;
+    },
     writeFile(path, bytes) {
       const norm = normalizePath(path);
       ensureDir(parentDir(norm));
-      vfs.set(norm, { type: 'file', data: new Uint8Array(bytes), mtime: nowNs() });
+      const node = { type: 'file', data: new Uint8Array(bytes), mtime: nowNs() };
+      vfs.set(norm, node);
+      emitPut(norm, node);
+    },
+    readFile(path) {
+      const node = vfs.get(normalizePath(path));
+      if (!node || node.type !== 'file') return null;
+      return node.data ? node.data.slice() : new Uint8Array(0);
+    },
+    hydrateEntries(entries) {
+      for (const entry of entries || []) {
+        if (!entry || !entry.path) continue;
+        const norm = normalizePath(entry.path);
+        const mtime = entry.mtime !== undefined ? BigInt(entry.mtime) : nowNs();
+        if (entry.type === 'dir') {
+          ensureDir(norm, false);
+          const dirNode = vfs.get(norm);
+          if (dirNode) dirNode.mtime = mtime;
+        } else if (entry.type === 'file') {
+          ensureDir(parentDir(norm), false);
+          const data = entry.data ? new Uint8Array(entry.data) : new Uint8Array(0);
+          vfs.set(norm, { type: 'file', data, mtime });
+        }
+      }
+    },
+    exportEntries(filterFn) {
+      const out = [];
+      for (const [path, node] of vfs.entries()) {
+        if (filterFn && !filterFn(path, node)) continue;
+        out.push({
+          path,
+          type: node.type,
+          data: node.type === 'file' ? (node.data ? node.data.slice() : new Uint8Array(0)) : undefined,
+          mtime: String(node.mtime ?? 0n),
+        });
+      }
+      return out;
+    },
+    listPaths() {
+      return Array.from(vfs.keys()).sort();
     },
   };
 }

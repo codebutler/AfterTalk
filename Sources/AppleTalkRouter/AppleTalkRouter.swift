@@ -402,11 +402,7 @@ public actor AppleTalkRouter {
             case .tashTalk:
                 ports.append(TashTalkRouterPort(config: cfg))
             case .aurp:
-                #if os(WASI)
-                throw AppleTalkIOError.rawDevicesUnavailable
-                #else
                 ports.append(AURPRouterPort(config: cfg, passiveOnly: cfg.passiveOnly))
-                #endif
             case .p2p, .arap:
                 // P2P and ARAP ports are attached dynamically via attachPort(_:) or injected.
                 break

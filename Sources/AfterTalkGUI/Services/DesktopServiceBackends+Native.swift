@@ -229,6 +229,20 @@ extension PlatformBridge {
         return (LocalAppleTalkService(), effective, effective)
     }
 
+    nonisolated static func openEPPCByteStream(
+        host: String,
+        port: UInt16
+    ) async throws -> any EPPCByteStream {
+        try await EPPCClient.openStream(host: host, port: port)
+    }
+
+    nonisolated static func makeCustomRouterPorts(
+        for configs: [RouterPortConfig]
+    ) -> [any RouterPort]? {
+        _ = configs
+        return nil
+    }
+
     nonisolated static func listEPPCPorts(host: String, port: UInt16) async throws -> [PortInfoRec] {
         let client = try await EPPCClient.connect(host: host, port: port)
         defer { Task { await client.close() } }

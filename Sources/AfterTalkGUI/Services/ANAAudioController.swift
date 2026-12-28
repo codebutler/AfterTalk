@@ -84,16 +84,17 @@ final class ANAAudioController {
 
     /// Open the native OS file picker to select a `.wav` file for Audio Announce.
     func browseForWAVFile() {
-        let urls = PlatformBridge.chooseOpenURLs(
+        PlatformBridge.chooseOpenURLsAsync(
             title: "Choose WAV Audio File",
             prompt: "Choose",
             canChooseFiles: true,
             canChooseDirectories: false,
             allowsMultipleSelection: false
-        )
-        if let first = urls.first {
-            wavFilePath = first.path
-            sourceIndex = 1
+        ) { [weak self] urls in
+            if let first = urls.first {
+                self?.wavFilePath = first.path
+                self?.sourceIndex = 1
+            }
         }
     }
 

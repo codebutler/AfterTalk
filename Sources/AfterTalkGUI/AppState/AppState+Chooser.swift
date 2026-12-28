@@ -319,15 +319,16 @@ extension AppState {
 
     func printFileToSelectedPrinter() {
         guard !isSendingPrintJob, let printer = selectedPrinter else { return }
-        let urls = PlatformBridge.chooseOpenURLs(
+        PlatformBridge.chooseOpenURLsAsync(
             title: "Print to \(printer.displayName)",
             prompt: "Print",
             canChooseFiles: true,
             canChooseDirectories: false,
             allowsMultipleSelection: false
-        )
-        guard let fileURL = urls.first else { return }
-        printFile(fileURL, to: printer)
+        ) { [weak self] urls in
+            guard let self, let fileURL = urls.first else { return }
+            self.printFile(fileURL, to: printer)
+        }
     }
 
     func printFile(_ fileURL: URL, to printer: DiscoveredServer) {

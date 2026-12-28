@@ -231,9 +231,10 @@ async function main() {
   let tabB = null;
 
   try {
-    const baseUrl = `http://127.0.0.1:${port}/?noautoboot=1`;
-    console.log(`==> Opening Tab A at ${baseUrl}...`);
-    tabA = await openTab(cdpPort, baseUrl);
+    const tabAUrl = `http://127.0.0.1:${port}/?noautoboot=1&profile=peer-a&ephemeral=1`;
+    const tabBUrl = `http://127.0.0.1:${port}/?noautoboot=1&profile=peer-b&ephemeral=1`;
+    console.log(`==> Opening Tab A at ${tabAUrl}...`);
+    tabA = await openTab(cdpPort, tabAUrl);
     attachWatchers(tabA.cdp, 'TabA');
 
     const initA = await waitForDemoReady(tabA.cdp);
@@ -454,10 +455,176 @@ async function main() {
       throw new Error(`Wisp uplink verification failed: ${JSON.stringify(wispCheck)}`);
     }
 
+    // 3c. Start Network Time Server with SNTP enabled (`UDP :123`) & verify live RFC 4330 SNTP sync!
+    await tabA.cdp.eval(`window.afterTalkDemo.serviceAction('time-sntp', true, 1)`);
+    await waitFrames(tabA.cdp, 25);
+    const sntpCheck = await tabA.cdp.eval(`(async () => {
+      const vnet = window.afterTalkDemo.vnet;
+      const before = window.afterTalkDemo.getAfterTalkStatus()?.timeServer;
+      if (!before?.isRunning || !before?.sntpRunning || before?.sntpBoundPort !== 123) {
+        throw new Error('SNTP server not running on UDP :123: ' + JSON.stringify(before));
+      }
+      // Send a 48-byte RFC 4330 SNTPv4 client mode request (LI=0, VN=4, Mode=3 -> 0x23)
+      const req = new Uint8Array(48);
+      req[0] = 0x23;
+      const replyBytes = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('SNTP UDP :123 reply timeout')), 5000);
+        const sid = vnet.openUdp({
+          port: 0,
+          onDatagram: (dg) => {
+            clearTimeout(timer);
+            vnet.closeUdp(sid);
+            resolve(dg.data);
+          },
+        });
+        vnet.sendUdp(sid, '10.0.2.1', 123, req);
+      });
+      await new Promise((r) => setTimeout(r, 150));
+      const after = window.afterTalkDemo.getAfterTalkStatus()?.timeServer;
+      const mode = replyBytes[0] & 0x07;
+      const stratum = replyBytes[1];
+      return {
+        sntpBoundPort: after?.sntpBoundPort,
+        replyLen: replyBytes.byteLength,
+        mode,
+        stratum,
+        sntpRequests: after?.sntpRequests ?? 0,
+      };
+    })()`);
+    console.log('==> Live SNTP Time Server (UDP 10.0.2.1:123):', JSON.stringify(sntpCheck));
+    if (sntpCheck.replyLen !== 48 || sntpCheck.mode !== 4 || sntpCheck.stratum < 1 || sntpCheck.sntpRequests < 1) {
+      throw new Error(`SNTP verification failed: ${JSON.stringify(sntpCheck)}`);
+    }
+
+    // 3d. Restart Virtual Printers with RFC 1179 LPR TCP (`10.0.2.1:515`) & submit a real LPR PostScript job!
+    await tabA.cdp.eval(`window.afterTalkDemo.serviceAction('printing-lpr', false, 0)`);
+    await waitFrames(tabA.cdp, 20);
+    await sleep(150);
+    await tabA.cdp.eval(`window.afterTalkDemo.serviceAction('printing-lpr', true, 1)`);
+    await waitFrames(tabA.cdp, 30);
+    const lprCheck = await tabA.cdp.eval(`(async () => {
+      const vnet = window.afterTalkDemo.vnet;
+      const st = window.afterTalkDemo.getAfterTalkStatus()?.printServer;
+      if (!st?.isRunning || st?.boundLPRPort !== 515) {
+        throw new Error('LPR server not running on TCP :515: ' + JSON.stringify(st));
+      }
+      const enc = new TextEncoder();
+      const psBody = '%!PS-Adobe-3.0\\n%%Title: Virtual LPR Test\\n%%Pages: 1\\n/Helvetica findfont 18 scalefont setfont\\n72 720 moveto (AfterTalk Virtual LPR :515) show\\nshowpage\\n%%EOF\\n';
+      const cfBody = 'H10.0.2.100\\nPmacuser\\nJVirtual LPR Test\\nfdfA001mac9\\nUdfA001mac9\\nNVirtual LPR Test.ps\\n';
+      const cfBytes = enc.encode(cfBody);
+      const psBytes = enc.encode(psBody);
+
+      const ackCount = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('LPR TCP :515 transaction timeout')), 8000);
+        let stage = 0;
+        let acks = 0;
+        const cid = vnet.connectTcp('10.0.2.1', 515, {
+          onConnect: (ok) => {
+            if (!ok) { clearTimeout(timer); reject(new Error('LPR connect failed')); return; }
+            vnet.sendTcp(cid, enc.encode('\\x02lp\\n'));
+          },
+          onData: (chunk) => {
+            for (const b of chunk) {
+              if (b !== 0) {
+                clearTimeout(timer);
+                reject(new Error('LPR NAK received: ' + b));
+                return;
+              }
+              acks++;
+              stage++;
+              if (stage === 1) {
+                vnet.sendTcp(cid, enc.encode('\\x02' + cfBytes.byteLength + ' cfA001mac9\\n'));
+              } else if (stage === 2) {
+                const payload = new Uint8Array(cfBytes.byteLength + 1);
+                payload.set(cfBytes, 0);
+                payload[cfBytes.byteLength] = 0;
+                vnet.sendTcp(cid, payload);
+              } else if (stage === 3) {
+                vnet.sendTcp(cid, enc.encode('\\x03' + psBytes.byteLength + ' dfA001mac9\\n'));
+              } else if (stage === 4) {
+                const payload = new Uint8Array(psBytes.byteLength + 1);
+                payload.set(psBytes, 0);
+                payload[psBytes.byteLength] = 0;
+                vnet.sendTcp(cid, payload);
+              } else if (stage === 5) {
+                vnet.closeTcp(cid);
+                clearTimeout(timer);
+                resolve(acks);
+              }
+            }
+          },
+          onClose: () => {},
+        });
+      });
+
+      // Wait briefly for the LPR job to appear in PrintSharingService & Ghostscript queue
+      const deadline = Date.now() + 8000;
+      let matchedJob = null;
+      while (Date.now() < deadline) {
+        const ps = window.afterTalkDemo.getAfterTalkStatus()?.printServer;
+        matchedJob = (ps?.jobs || []).find((j) => j.title === 'Virtual LPR Test');
+        if (matchedJob) break;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      return {
+        boundLPRAddress: st.boundLPRAddress,
+        ackCount,
+        jobReceived: Boolean(matchedJob),
+        jobTitle: matchedJob?.title || null,
+        jobFormat: matchedJob?.format || null,
+      };
+    })()`);
+    console.log('==> Live RFC 1179 LPR Print Server (TCP 10.0.2.1:515):', JSON.stringify(lprCheck));
+    if (lprCheck.ackCount !== 5 || !lprCheck.jobReceived) {
+      throw new Error(`LPR verification failed: ${JSON.stringify(lprCheck)}`);
+    }
+
+    // 3e. Start Dial-In Server in Virtual TCP mode (`10.0.2.1:2323`) & verify Hayes AT -> OK over TCP!
+    await tabA.cdp.eval(`window.afterTalkDemo.serviceAction('arap-tcp', true, 1)`);
+    await waitFrames(tabA.cdp, 30);
+    const arapCheck = await tabA.cdp.eval(`(async () => {
+      const vnet = window.afterTalkDemo.vnet;
+      const ws = window.afterTalkDemo.getAfterTalkStatus()?.webSerial;
+      if (!ws?.arapServerRunning || ws?.arapTCPBoundPort !== 2323) {
+        throw new Error('ARAP TCP server not running on :2323: ' + JSON.stringify(ws));
+      }
+      const enc = new TextEncoder();
+      const dec = new TextDecoder();
+      const replyText = await new Promise((resolve, reject) => {
+        let collected = '';
+        const timer = setTimeout(() => reject(new Error('ARAP TCP :2323 AT timeout (got=' + JSON.stringify(collected) + ')')), 5000);
+        const cid = vnet.connectTcp('10.0.2.1', 2323, {
+          onConnect: (ok) => {
+            if (!ok) { clearTimeout(timer); reject(new Error('ARAP TCP connect failed')); return; }
+            vnet.sendTcp(cid, enc.encode('AT\\r'));
+          },
+          onData: (chunk) => {
+            collected += dec.decode(chunk);
+            if (collected.includes('OK')) {
+              clearTimeout(timer);
+              vnet.closeTcp(cid);
+              resolve(collected);
+            }
+          },
+          onClose: () => {},
+        });
+      });
+      return {
+        arapServerRunning: ws.arapServerRunning,
+        arapTCPBoundAddress: ws.arapTCPBoundAddress,
+        arapTCPBoundPort: ws.arapTCPBoundPort,
+        modemOK: replyText.includes('OK'),
+      };
+    })()`);
+    console.log('==> Live ARAP Dial-In TCP Server (10.0.2.1:2323):', JSON.stringify(arapCheck));
+    if (!arapCheck.arapServerRunning || arapCheck.arapTCPBoundPort !== 2323 || !arapCheck.modemOK) {
+      throw new Error(`ARAP TCP verification failed: ${JSON.stringify(arapCheck)}`);
+    }
+
     // 4. Open Tab B in same browser context with ZERO clicks and verify both tabs
     //    automatically discover and peer over BroadcastChannel + live RTCPeerConnection SDP!
-    console.log(`==> Opening Tab B at ${baseUrl} for ZERO-CLICK auto multi-tab BroadcastChannel + WebRTC peering...`);
-    tabB = await openTab(cdpPort, baseUrl);
+    console.log(`==> Opening Tab B at ${tabBUrl} for ZERO-CLICK auto multi-tab BroadcastChannel + WebRTC peering...`);
+    tabB = await openTab(cdpPort, tabBUrl);
     attachWatchers(tabB.cdp, 'TabB');
     const initB = await waitForDemoReady(tabB.cdp);
     console.log('==> Tab B booted (zero clicks):', JSON.stringify({
@@ -536,7 +703,7 @@ async function main() {
     }
 
     // 4c. Verify `?nop2p=1` opt-out URL parameter keeps P2P stopped at boot!
-    const noP2PUrl = `http://127.0.0.1:${port}/?noautoboot=1&nop2p=1`;
+    const noP2PUrl = `http://127.0.0.1:${port}/?noautoboot=1&nop2p=1&profile=peer-nop2p&ephemeral=1`;
     const tabNoP2P = await openTab(cdpPort, noP2PUrl);
     attachWatchers(tabNoP2P.cdp, 'TabNoP2P');
     try {
@@ -601,6 +768,30 @@ async function main() {
     await setColorScheme('dark');
     await tabA.cdp.screenshot(path.join(shotsDir, 'vnet-macip-settings-dark.png'));
     console.log('==> Captured vnet-macip-settings-light.png & vnet-macip-settings-dark.png');
+
+    // Shot 4: Settings -> Time with SNTP checkbox unlocked & live on UDP 123 (Light & Dark)
+    await tabA.cdp.eval(`window.afterTalkDemo.serviceAction('time-sntp', true, 1)`);
+    await setColorScheme('light');
+    await tabA.cdp.screenshot(path.join(shotsDir, 'vnet-time-sntp-light.png'));
+    await setColorScheme('dark');
+    await tabA.cdp.screenshot(path.join(shotsDir, 'vnet-time-sntp-dark.png'));
+    console.log('==> Captured vnet-time-sntp-light.png & vnet-time-sntp-dark.png');
+
+    // Shot 5: Settings -> Printing with RFC 1179 LPR active on 10.0.2.1:515 (Light & Dark)
+    await tabA.cdp.eval(`window.afterTalkDemo.serviceAction('printing-lpr', true, 1)`);
+    await setColorScheme('light');
+    await tabA.cdp.screenshot(path.join(shotsDir, 'vnet-printing-lpr-light.png'));
+    await setColorScheme('dark');
+    await tabA.cdp.screenshot(path.join(shotsDir, 'vnet-printing-lpr-dark.png'));
+    console.log('==> Captured vnet-printing-lpr-light.png & vnet-printing-lpr-dark.png');
+
+    // Shot 6: Settings -> Dial-In with ARAP TCP active on 10.0.2.1:2323 (Light & Dark)
+    await tabA.cdp.eval(`window.afterTalkDemo.serviceAction('arap-tcp', true, 1)`);
+    await setColorScheme('light');
+    await tabA.cdp.screenshot(path.join(shotsDir, 'vnet-arap-tcp-light.png'));
+    await setColorScheme('dark');
+    await tabA.cdp.screenshot(path.join(shotsDir, 'vnet-arap-tcp-dark.png'));
+    console.log('==> Captured vnet-arap-tcp-light.png & vnet-arap-tcp-dark.png');
 
     const finalStats = await tabA.cdp.eval(`({
       atStats: window.afterTalkDemo.getAfterTalkStats(),

@@ -21,17 +21,18 @@ extension AppState {
 
     /// Present the native OS directory picker to choose the NetBoot images root folder.
     func chooseNetBootImagesDirectory() {
-        let urls = PlatformBridge.chooseOpenURLs(
+        PlatformBridge.chooseOpenURLsAsync(
             title: "Choose NetBoot Images Folder",
             prompt: "Choose",
             canChooseFiles: false,
             canChooseDirectories: true,
             allowsMultipleSelection: false
-        )
-        if let folder = urls.first {
-            netBootService.imagesDirectory = folder.path
-            netBootService.persistConfig()
-            netBootService.rescanImages()
+        ) { [weak self] urls in
+            if let self, let folder = urls.first {
+                self.netBootService.imagesDirectory = folder.path
+                self.netBootService.persistConfig()
+                self.netBootService.rescanImages()
+            }
         }
     }
 }

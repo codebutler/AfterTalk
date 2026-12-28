@@ -121,6 +121,8 @@ mkdir -p "$OUT/vnet"
 cp scripts/wasm/demo/index.html \
    scripts/wasm/demo/boot.js \
    scripts/wasm/demo/sw.js \
+   scripts/wasm/demo/profile-lock.mjs \
+   scripts/wasm/demo/persistence.mjs \
    scripts/wasm/demo/desktop.mjs \
    scripts/wasm/demo/aftertalk-host.mjs \
    scripts/wasm/demo/fs-access-bridge.mjs \

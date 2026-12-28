@@ -505,19 +505,21 @@ struct FileBrowserScreen: Screen {
 
     private func triggerDownload(items: [AFPFileInfo]) {
         guard !items.isEmpty else { return }
+        let session = self.session
         if items.count == 1, let single = items.first, !single.isDirectory {
-            if let url = PlatformBridge.chooseSaveURL(title: "Download File", defaultName: single.name) {
-                session.downloadItem(single, to: url)
+            PlatformBridge.chooseSaveURLAsync(title: "Download File", defaultName: single.name) { url in
+                if let url {
+                    session.downloadItem(single, to: url)
+                }
             }
         } else {
-            if let dirURL = PlatformBridge.chooseOpenURLs(
+            PlatformBridge.chooseExportDirectoryAsync(
                 title: "Download Items",
-                prompt: "Download Here",
-                canChooseFiles: false,
-                canChooseDirectories: true,
-                allowsMultipleSelection: false
-            ).first {
-                session.downloadItems(items, to: dirURL)
+                prompt: "Download Here"
+            ) { dirURL in
+                if let dirURL {
+                    session.downloadItems(items, to: dirURL)
+                }
             }
         }
     }
@@ -546,15 +548,15 @@ struct FileBrowserScreen: Screen {
                 }
                 if archiveFormat == .macBinary || archiveFormat == .binHex {
                     MenuItem("Decode MacBinary/BinHex...", enabled: !session.isTransferring) { [self] in
+                        let session = self.session
                         if session.isReadOnly {
-                            if let dirURL = PlatformBridge.chooseOpenURLs(
+                            PlatformBridge.chooseExportDirectoryAsync(
                                 title: "Decode Archive Into Folder",
-                                prompt: "Decode Here",
-                                canChooseFiles: false,
-                                canChooseDirectories: true,
-                                allowsMultipleSelection: false
-                            ).first {
-                                session.decodeArchiveItem(item, toLocalDirectory: dirURL)
+                                prompt: "Decode Here"
+                            ) { dirURL in
+                                if let dirURL {
+                                    session.decodeArchiveItem(item, toLocalDirectory: dirURL)
+                                }
                             }
                         } else {
                             session.decodeArchiveItem(item)
@@ -562,15 +564,15 @@ struct FileBrowserScreen: Screen {
                     }
                 } else if archiveFormat == .stuffIt {
                     MenuItem("Extract StuffIt Archive...", enabled: !session.isTransferring) { [self] in
+                        let session = self.session
                         if session.isReadOnly {
-                            if let dirURL = PlatformBridge.chooseOpenURLs(
+                            PlatformBridge.chooseExportDirectoryAsync(
                                 title: "Extract StuffIt Archive",
-                                prompt: "Extract Here",
-                                canChooseFiles: false,
-                                canChooseDirectories: true,
-                                allowsMultipleSelection: false
-                            ).first {
-                                session.extractStuffItItem(item, toLocalDirectory: dirURL)
+                                prompt: "Extract Here"
+                            ) { dirURL in
+                                if let dirURL {
+                                    session.extractStuffItItem(item, toLocalDirectory: dirURL)
+                                }
                             }
                         } else {
                             session.extractStuffItItem(item)
@@ -592,8 +594,11 @@ struct FileBrowserScreen: Screen {
         }
         if !isMulti && !item.isDirectory {
             MenuItem("Export as MacBinary (.bin)...", enabled: !session.isTransferring) { [self] in
-                if let url = PlatformBridge.chooseSaveURL(title: "Export as MacBinary", defaultName: "\(item.name).bin") {
-                    session.exportAsMacBinary(item, to: url)
+                let session = self.session
+                PlatformBridge.chooseSaveURLAsync(title: "Export as MacBinary", defaultName: "\(item.name).bin") { url in
+                    if let url {
+                        session.exportAsMacBinary(item, to: url)
+                    }
                 }
             }
         }
@@ -623,15 +628,18 @@ struct FileBrowserScreen: Screen {
             session.showNewFolderDialog = true
         }
         MenuItem("Upload Files...", enabled: !session.isTransferring) { [self] in
-            let urls = PlatformBridge.chooseOpenURLs(
+            let session = self.session
+            let autoDecode = appState?.autoDecodeArchivesOnUpload ?? true
+            PlatformBridge.chooseOpenURLsAsync(
                 title: "Upload Files",
                 prompt: "Upload",
                 canChooseFiles: true,
                 canChooseDirectories: true,
                 allowsMultipleSelection: true
-            )
-            if !urls.isEmpty {
-                session.uploadURLs(urls, autoDecodeArchives: appState?.autoDecodeArchivesOnUpload ?? true)
+            ) { urls in
+                if !urls.isEmpty {
+                    session.uploadURLs(urls, autoDecodeArchives: autoDecode)
+                }
             }
         }
         Separator()

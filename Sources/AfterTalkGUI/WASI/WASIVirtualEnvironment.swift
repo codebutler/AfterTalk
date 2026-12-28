@@ -74,14 +74,36 @@ actor InMemoryAFPVolume: AFPServerVolume {
         var resourceFork: Data
     }
 
+    private struct PersistedNodeMeta: Codable {
+        var id: UInt32
+        var parentID: UInt32
+        var name: String
+        var isDirectory: Bool
+        var creationDate: UInt32
+        var modificationDate: UInt32
+        var attributes: UInt16
+        var finderInfoBase64: String
+        var hasDataFork: Bool
+        var hasResourceFork: Bool
+    }
+
+    private struct PersistedManifest: Codable {
+        var version: Int = 1
+        var nextNodeID: UInt32
+        var nodes: [PersistedNodeMeta]
+    }
+
     private var nodes: [UInt32: Node] = [:]
     private var nextNodeID: UInt32 = 16
     private let createdAtAFP: UInt32
+    private let persistenceDirectory: URL?
+    private var bulkSeeding = false
 
-    init(name: String, volumeID: UInt16 = 1, isReadOnly: Bool = false) {
+    init(name: String, volumeID: UInt16 = 1, isReadOnly: Bool = false, persistenceDirectory: String? = nil) {
         self.name = name
         self.volumeID = volumeID
         self.isReadOnly = isReadOnly
+        self.persistenceDirectory = persistenceDirectory.map { URL(fileURLWithPath: $0, isDirectory: true) }
         let afpNow = UInt32(max(0, Int64(Date().timeIntervalSince1970) - 946_684_800))
         self.createdAtAFP = afpNow
         // Node 2 is always the AFP volume root (parent 1)
@@ -97,6 +119,122 @@ actor InMemoryAFPVolume: AFPServerVolume {
             dataFork: Data(),
             resourceFork: Data()
         )
+    }
+
+    // MARK: - VFS Persistence Helpers
+
+    func beginBulkSeed() {
+        bulkSeeding = true
+    }
+
+    func endBulkSeedAndPersist() {
+        bulkSeeding = false
+        persistAllToDisk()
+    }
+
+    /// Loads previously persisted volume state from the WASI VFS (hydrated from IndexedDB).
+    /// Returns `true` when an existing manifest was restored (so default welcome files are
+    /// not re-seeded over user edits/deletions).
+    func loadFromDisk() -> Bool {
+        guard let dir = persistenceDirectory else { return false }
+        let manifestURL = dir.appendingPathComponent("manifest.json")
+        guard let data = try? Data(contentsOf: manifestURL),
+              let manifest = try? JSONDecoder().decode(PersistedManifest.self, from: data),
+              !manifest.nodes.isEmpty else {
+            return false
+        }
+        let forksDir = dir.appendingPathComponent("forks", isDirectory: true)
+        var restored: [UInt32: Node] = [:]
+        for meta in manifest.nodes {
+            var fi = Data(base64Encoded: meta.finderInfoBase64) ?? Data(count: 32)
+            if fi.count != 32 { fi = Data(count: 32) }
+            let dataFork: Data
+            if !meta.isDirectory && meta.hasDataFork {
+                dataFork = (try? Data(contentsOf: forksDir.appendingPathComponent("\(meta.id).data"))) ?? Data()
+            } else {
+                dataFork = Data()
+            }
+            let rsrcFork: Data
+            if !meta.isDirectory && meta.hasResourceFork {
+                rsrcFork = (try? Data(contentsOf: forksDir.appendingPathComponent("\(meta.id).rsrc"))) ?? Data()
+            } else {
+                rsrcFork = Data()
+            }
+            restored[meta.id] = Node(
+                id: meta.id,
+                parentID: meta.parentID,
+                name: meta.id == 2 ? name : meta.name,
+                isDirectory: meta.isDirectory,
+                creationDate: meta.creationDate,
+                modificationDate: meta.modificationDate,
+                attributes: meta.attributes,
+                finderInfo: fi,
+                dataFork: dataFork,
+                resourceFork: rsrcFork
+            )
+        }
+        guard restored[2] != nil else { return false }
+        nodes = restored
+        nextNodeID = max(manifest.nextNodeID, (restored.keys.max() ?? 15) + 1)
+        return true
+    }
+
+    private func persistAllToDisk() {
+        guard let dir = persistenceDirectory else { return }
+        let forksDir = dir.appendingPathComponent("forks", isDirectory: true)
+        try? FileManager.default.createDirectory(at: forksDir, withIntermediateDirectories: true)
+        for node in nodes.values where !node.isDirectory {
+            if !node.dataFork.isEmpty {
+                try? node.dataFork.write(to: forksDir.appendingPathComponent("\(node.id).data"))
+            }
+            if !node.resourceFork.isEmpty {
+                try? node.resourceFork.write(to: forksDir.appendingPathComponent("\(node.id).rsrc"))
+            }
+        }
+        persistManifest()
+    }
+
+    private func persistManifest() {
+        guard !bulkSeeding, let dir = persistenceDirectory else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let sorted = nodes.values.sorted { $0.id < $1.id }.map { node in
+            PersistedNodeMeta(
+                id: node.id,
+                parentID: node.parentID,
+                name: node.name,
+                isDirectory: node.isDirectory,
+                creationDate: node.creationDate,
+                modificationDate: node.modificationDate,
+                attributes: node.attributes,
+                finderInfoBase64: node.finderInfo.base64EncodedString(),
+                hasDataFork: !node.dataFork.isEmpty,
+                hasResourceFork: !node.resourceFork.isEmpty
+            )
+        }
+        let manifest = PersistedManifest(nextNodeID: nextNodeID, nodes: sorted)
+        if let encoded = try? JSONEncoder().encode(manifest) {
+            try? encoded.write(to: dir.appendingPathComponent("manifest.json"))
+        }
+    }
+
+    private func persistFork(nodeID: UInt32, resourceFork: Bool, data: Data) {
+        guard !bulkSeeding, let dir = persistenceDirectory else { return }
+        let forksDir = dir.appendingPathComponent("forks", isDirectory: true)
+        try? FileManager.default.createDirectory(at: forksDir, withIntermediateDirectories: true)
+        let ext = resourceFork ? "rsrc" : "data"
+        let fileURL = forksDir.appendingPathComponent("\(nodeID).\(ext)")
+        if data.isEmpty {
+            try? FileManager.default.removeItem(at: fileURL)
+        } else {
+            try? data.write(to: fileURL)
+        }
+    }
+
+    private func deleteForkFiles(nodeID: UInt32) {
+        guard !bulkSeeding, let dir = persistenceDirectory else { return }
+        let forksDir = dir.appendingPathComponent("forks", isDirectory: true)
+        try? FileManager.default.removeItem(at: forksDir.appendingPathComponent("\(nodeID).data"))
+        try? FileManager.default.removeItem(at: forksDir.appendingPathComponent("\(nodeID).rsrc"))
     }
 
     // MARK: - Seed Helpers
@@ -117,6 +255,7 @@ actor InMemoryAFPVolume: AFPServerVolume {
             dataFork: Data(),
             resourceFork: Data()
         )
+        persistManifest()
         return id
     }
 
@@ -151,6 +290,9 @@ actor InMemoryAFPVolume: AFPServerVolume {
             dataFork: dataFork,
             resourceFork: resourceFork
         )
+        if !dataFork.isEmpty { persistFork(nodeID: id, resourceFork: false, data: dataFork) }
+        if !resourceFork.isEmpty { persistFork(nodeID: id, resourceFork: true, data: resourceFork) }
+        persistManifest()
         return id
     }
 
@@ -182,11 +324,23 @@ actor InMemoryAFPVolume: AFPServerVolume {
         return makeServerFileInfo(node)
     }
 
+    private func resolveParentAndLeaf(directoryID: UInt32, rawPath: String) throws -> (parentID: UInt32, leafName: String) {
+        let parts = rawPath.split(separator: "/").map(String.init).filter { !$0.isEmpty }
+        guard let leaf = parts.last, !leaf.isEmpty else { throw AFPVolumeError(.paramErr) }
+        if parts.count == 1 {
+            guard let parent = nodes[directoryID], parent.isDirectory else { throw AFPVolumeError.dirNotFound }
+            return (parent.id, leaf)
+        }
+        let parentPath = parts.dropLast().joined(separator: "/")
+        let parent = try resolveNode(directoryID: directoryID, path: parentPath)
+        guard parent.isDirectory else { throw AFPVolumeError.dirNotFound }
+        return (parent.id, leaf)
+    }
+
     func createFile(directoryID: UInt32, name: String) async throws {
         guard !isReadOnly else { throw AFPVolumeError.volLocked }
-        guard let parent = nodes[directoryID], parent.isDirectory else { throw AFPVolumeError.dirNotFound }
-        guard !name.isEmpty else { throw AFPVolumeError(.paramErr) }
-        if findChild(parentID: directoryID, name: name) != nil {
+        let (targetParentID, leafName) = try resolveParentAndLeaf(directoryID: directoryID, rawPath: name)
+        if findChild(parentID: targetParentID, name: leafName) != nil {
             throw AFPVolumeError.objectExists
         }
         let now = currentAFPTime()
@@ -194,8 +348,8 @@ actor InMemoryAFPVolume: AFPServerVolume {
         nextNodeID += 1
         nodes[id] = Node(
             id: id,
-            parentID: directoryID,
-            name: name,
+            parentID: targetParentID,
+            name: leafName,
             isDirectory: false,
             creationDate: now,
             modificationDate: now,
@@ -204,13 +358,13 @@ actor InMemoryAFPVolume: AFPServerVolume {
             dataFork: Data(),
             resourceFork: Data()
         )
+        persistManifest()
     }
 
     func createDirectory(directoryID: UInt32, name: String) async throws -> UInt32 {
         guard !isReadOnly else { throw AFPVolumeError.volLocked }
-        guard let parent = nodes[directoryID], parent.isDirectory else { throw AFPVolumeError.dirNotFound }
-        guard !name.isEmpty else { throw AFPVolumeError(.paramErr) }
-        if findChild(parentID: directoryID, name: name) != nil {
+        let (targetParentID, leafName) = try resolveParentAndLeaf(directoryID: directoryID, rawPath: name)
+        if findChild(parentID: targetParentID, name: leafName) != nil {
             throw AFPVolumeError.objectExists
         }
         let now = currentAFPTime()
@@ -218,8 +372,8 @@ actor InMemoryAFPVolume: AFPServerVolume {
         nextNodeID += 1
         nodes[id] = Node(
             id: id,
-            parentID: directoryID,
-            name: name,
+            parentID: targetParentID,
+            name: leafName,
             isDirectory: true,
             creationDate: now,
             modificationDate: now,
@@ -228,6 +382,7 @@ actor InMemoryAFPVolume: AFPServerVolume {
             dataFork: Data(),
             resourceFork: Data()
         )
+        persistManifest()
         return id
     }
 
@@ -240,6 +395,8 @@ actor InMemoryAFPVolume: AFPServerVolume {
             if hasChildren { throw AFPVolumeError.dirNotEmpty }
         }
         nodes.removeValue(forKey: node.id)
+        deleteForkFiles(nodeID: node.id)
+        persistManifest()
     }
 
     func rename(directoryID: UInt32, oldPath: String, newName: String) async throws {
@@ -252,6 +409,7 @@ actor InMemoryAFPVolume: AFPServerVolume {
         }
         nodes[node.id]?.name = newName
         nodes[node.id]?.modificationDate = currentAFPTime()
+        persistManifest()
     }
 
     func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws {
@@ -265,6 +423,7 @@ actor InMemoryAFPVolume: AFPServerVolume {
         nodes[node.id]?.parentID = destinationID
         nodes[node.id]?.name = finalName
         nodes[node.id]?.modificationDate = currentAFPTime()
+        persistManifest()
     }
 
     func setFileDirParams(directoryID: UInt32, path: String, params: SettableFileDirParams) async throws {
@@ -278,6 +437,7 @@ actor InMemoryAFPVolume: AFPServerVolume {
             updated.finderInfo = params.finderInfo
         }
         nodes[node.id] = updated
+        persistManifest()
     }
 
     func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> any ForkHandle {
@@ -311,6 +471,8 @@ actor InMemoryAFPVolume: AFPServerVolume {
         if resourceFork { node.resourceFork = fork } else { node.dataFork = fork }
         node.modificationDate = currentAFPTime()
         nodes[nodeID] = node
+        persistFork(nodeID: nodeID, resourceFork: resourceFork, data: fork)
+        persistManifest()
         return Int64(end)
     }
 
@@ -331,6 +493,8 @@ actor InMemoryAFPVolume: AFPServerVolume {
         if resourceFork { node.resourceFork = fork } else { node.dataFork = fork }
         node.modificationDate = currentAFPTime()
         nodes[nodeID] = node
+        persistFork(nodeID: nodeID, resourceFork: resourceFork, data: fork)
+        persistManifest()
     }
 
     // MARK: - Internal Helpers
@@ -569,14 +733,30 @@ final class WASIVirtualEnvironment {
     static let shared = WASIVirtualEnvironment()
 
     /// Locally administered unicast Ethernet MAC assigned to `AfterTalkGUI.wasm` on the
-    /// browser virtual L2 switch (`02:af:7a:xx:yy:zz`, randomized per browser tab so two
-    /// tabs peered via `BroadcastChannel` or WebRTC never collide on the shared L2 switch).
-    nonisolated static let virtualMAC: [UInt8] = [
-        0x02, 0xAF, 0x7A,
-        UInt8.random(in: 0x00...0xFF),
-        UInt8.random(in: 0x00...0xFF),
-        UInt8.random(in: 0x01...0xFE),
-    ]
+    /// browser virtual L2 switch (`02:af:7a:xx:yy:zz`), persisted per browser profile so
+    /// reloads keep a consistent virtual NIC address while distinct `?profile=...` tabs
+    /// never collide on the shared L2 switch.
+    nonisolated static let virtualMAC: [UInt8] = {
+        let storageKey = "aftertalk.virtualMAC.v1"
+        if let saved = WASIAssetRegistry.readStorage(storageKey) {
+            let parts = saved.split(separator: ":")
+            if parts.count == 6 {
+                let bytes = parts.compactMap { UInt8($0, radix: 16) }
+                if bytes.count == 6 && (bytes[0] & 0x03) == 0x02 {
+                    return bytes
+                }
+            }
+        }
+        let generated: [UInt8] = [
+            0x02, 0xAF, 0x7A,
+            UInt8.random(in: 0x00...0xFF),
+            UInt8.random(in: 0x00...0xFF),
+            UInt8.random(in: 0x01...0xFE),
+        ]
+        let formatted = generated.map { String(format: "%02x", $0) }.joined(separator: ":")
+        WASIAssetRegistry.writeStorage(storageKey, value: formatted)
+        return generated
+    }()
 
     /// Monotonic counters for Ethernet frames transmitted/received over the WASM L2 hooks.
     nonisolated(unsafe) static var ethTxCount: UInt64 = 0
@@ -734,10 +914,26 @@ final class WASIVirtualEnvironment {
         // Wire browser P2P fabric (`BroadcastChannel` multi-tab + WebRTC) into `P2PManager`.
         WASIP2PBridge.installHooks()
 
+        // Wire browser virtual UDP (:387) into RFC 1504 AURP (`AURPTunnelService` & `AURPRouterPort`).
+        AURPWireLinkRegistry.registerDefaultFactory { peerHost, peerPort, localPort in
+            WASIAURPUDPWireLink(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+        }
+
         let volumeName = Self.isVirtualLANMode ? "AfterTalk Shared" : "Macintosh HD"
-        let volume = InMemoryAFPVolume(name: volumeName, volumeID: 1)
+        let persistDir = Self.isVirtualLANMode ? "/home/aftertalk/.config/aftertalk/shared-volume" : nil
+        let volume = InMemoryAFPVolume(name: volumeName, volumeID: 1, persistenceDirectory: persistDir)
         primaryVolume = volume
-        let serverName = Self.isVirtualLANMode ? "AfterTalk" : "Macintosh Quadra 840AV"
+        let persistedSharingName = appState.fileSharingService.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultServerName = Self.isVirtualLANMode ? "AfterTalk" : "Macintosh Quadra 840AV"
+        let serverName: String = {
+            if Self.isVirtualLANMode,
+               !persistedSharingName.isEmpty,
+               persistedSharingName.lowercased() != "localhost",
+               persistedSharingName != AFPServerConfig.Defaults.serverName {
+                return persistedSharingName
+            }
+            return defaultServerName
+        }()
         hostedServerName = serverName
 
         // Configure browser virtual TCP/IP defaults (`10.0.2.1/24`, Retro Proxy `:8080`,
@@ -760,7 +956,12 @@ final class WASIVirtualEnvironment {
 
         let bootTask = Task { @MainActor [weak self, weak appState] in
             guard let self, let appState else { return }
-            await self.populateQuadraVolume(volume)
+            let restoredFromDisk = await volume.loadFromDisk()
+            if !restoredFromDisk {
+                await volume.beginBulkSeed()
+                await self.populateQuadraVolume(volume)
+                await volume.endBulkSeedAndPersist()
+            }
 
             do {
                 // 1. Acquire a real conflict-free AppleTalk Phase 2 address (0xFF00..0xFFFE) via AARP Probes.
@@ -770,15 +971,19 @@ final class WASIVirtualEnvironment {
                 let sock = try await self.openServerSocket()
 
                 // 3. Start real AFPServerCore (AFP 2.2 over ASP/ATP/DDP/EtherTalk Phase 2).
+                let sharing = appState.fileSharingService
+                let persistedBuiltin = sharing.volumes.first { $0.path.hasPrefix("memory://") }
+                let defaultP2PAudience: AFPP2PAudience = persistedBuiltin?.p2pAudience
+                    ?? (Self.isVirtualLANMode ? .publicReadOnly : .localLANOnly)
+                let builtinReadOnly = persistedBuiltin?.isReadOnly ?? false
                 var afpConfig = AFPServerConfig(
                     serverName: serverName,
                     interface: "wasm0",
                     localNode: nodeAddr.node,
                     network: nodeAddr.network,
                     supportedUAMs: AFPServerUAM.allNames,
-                    allowGuest: true
+                    allowGuest: sharing.allowGuest
                 )
-                let defaultP2PAudience: AFPP2PAudience = Self.isVirtualLANMode ? .publicReadOnly : .localLANOnly
                 afpConfig.machineType = "Macintosh"
                 afpConfig.enableAppleTalk = true
                 afpConfig.enableTCP = Self.isVirtualLANMode
@@ -786,8 +991,8 @@ final class WASIVirtualEnvironment {
                 afpConfig.advertisedTCPAddresses = ["10.0.2.1"]
                 afpConfig.volumeAccess = [
                     volume.volumeID: AFPVolumeAccess(
-                        guestAllowed: true,
-                        guestReadOnly: false,
+                        guestAllowed: sharing.allowGuest,
+                        guestReadOnly: builtinReadOnly,
                         p2pAudience: defaultP2PAudience
                     ),
                 ]
@@ -806,7 +1011,6 @@ final class WASIVirtualEnvironment {
                 // Settings -> AppleShare shows the live server, built-in `AfterTalk Shared`
                 // volume, active sessions, and supports adding real local folders via the
                 // File System Access API (`window.showDirectoryPicker()`) live without restart.
-                let sharing = appState.fileSharingService
                 sharing.serverName = serverName
                 sharing.selectedInterface = "wasm0"
                 sharing.networkNumber = "\(nodeAddr.network)"
@@ -815,8 +1019,6 @@ final class WASIVirtualEnvironment {
                 sharing.tcpPort = "548"
                 sharing.enableBonjour = false
                 sharing.enableSLP = Self.isVirtualLANMode
-                sharing.allowGuest = true
-                sharing.readOnly = false
                 sharing.serverCore = core
                 sharing.boundInterface = "wasm0"
                 sharing.boundAddress = "\(nodeAddr.network).\(nodeAddr.node).\(sock.number)"
@@ -830,17 +1032,17 @@ final class WASIVirtualEnvironment {
                 sharing.statusMessage = Self.isVirtualLANMode
                     ? "Sharing \"\(serverName)\" on wasm0 & TCP/IP (10.0.2.1)"
                     : "Sharing \"\(serverName)\" on wasm0"
-                let builtinConfig = SharedVolumeConfig(
+                let builtinConfig = persistedBuiltin ?? SharedVolumeConfig(
                     name: volumeName,
                     path: "memory://\(volumeName)",
                     p2pAudience: defaultP2PAudience,
-                    isReadOnly: false
+                    isReadOnly: builtinReadOnly
                 )
                 sharing.volumes = [builtinConfig]
                 sharing.selectedVolumeIndex = 0
                 sharing.liveVolumeIDs = [builtinConfig.id: volume.volumeID]
                 sharing.liveVolumeMeta.reset([
-                    volume.volumeID: (volumeName, defaultP2PAudience, false),
+                    volume.volumeID: (builtinConfig.name, builtinConfig.p2pAudience, builtinConfig.isReadOnly),
                 ])
 
                 await core.setSessionObserver { [weak sharing] _ in
@@ -898,15 +1100,20 @@ final class WASIVirtualEnvironment {
                 //     creates or accepts a WebRTC offer/answer code).
                 if Self.isVirtualLANMode && Self.autoStartP2P && !Self.userStoppedP2P {
                     let p2p = appState.p2pService
-                    let trimmedName = p2p.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trimmedName.isEmpty || trimmedName.lowercased() == "localhost" {
-                        p2p.displayName = "AfterTalk Browser"
+                    let hasPersistedP2P = UserDefaults.standard.data(forKey: "AfterTalkGUI.P2PPreferences.v1") != nil
+                    if !hasPersistedP2P {
+                        let trimmedName = p2p.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmedName.isEmpty || trimmedName.lowercased() == "localhost" {
+                            p2p.displayName = "AfterTalk Browser"
+                        }
+                        p2p.zoneName = "AfterTalk"
+                        if let pubIdx = PeerVisibility.allCases.firstIndex(of: .publicOpen) {
+                            p2p.visibilityIndex = Int32(pubIdx)
+                        }
+                        p2p.start()
+                    } else if p2p.isEnabled {
+                        p2p.start()
                     }
-                    p2p.zoneName = "AfterTalk"
-                    if let pubIdx = PeerVisibility.allCases.firstIndex(of: .publicOpen) {
-                        p2p.visibilityIndex = Int32(pubIdx)
-                    }
-                    p2p.start()
                 }
 
                 // 3c. In virtual LAN mode, also expose AfterTalk's real AFPServerCore over
@@ -964,6 +1171,15 @@ final class WASIVirtualEnvironment {
         serverTasks.append(bootTask)
     }
 
+    /// Cleanly pauses live network services (sending P2P `bye` without flipping
+    /// persisted `isEnabled` off) prior to single-tab handoff.
+    func shutdownForHandoff(appState: AppState?) {
+        appState?.p2pService.stop(persistStop: false)
+        Task { @MainActor in
+            await self.stopVirtualTCPServices()
+        }
+    }
+
     /// Creates a real EtherTalk Phase 2 `AFPTransport` targeting an arbitrary AppleTalk
     /// Server Listening Socket (SLS) on the browser virtual L2 switch.
     func makeAFPTransport(to address: AppleTalkAddress) -> any AFPTransport {
@@ -979,11 +1195,31 @@ final class WASIVirtualEnvironment {
             return WASINodeAFPTransport(node: Self.node, serverSLS: address)
         case .ltoUDP(_, _, let address), .tashTalk(_, let address):
             return WASINodeAFPTransport(node: Self.node, serverSLS: address)
-        case .aurp(let peerHost, let peerPort, _, let address):
+        case .aurp(let peerHost, let peerPort, let localPort, let address):
             if WASINetworkAddressGuard.rejectionMessage(for: peerHost) != nil {
                 return DSISession(frameTransport: WASIVNetDSIFrameTransport(host: peerHost, port: peerPort))
             }
-            return WASINodeAFPTransport(node: Self.node, serverSLS: address)
+            return AppleTalkTransport(
+                interface: AURPConstants.interfaceString(
+                    peerHost: peerHost,
+                    peerPort: peerPort,
+                    localPort: localPort
+                ),
+                serverSLS: address,
+                localNode: 0,
+                ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
+                    AURPTunnelService(
+                        peerHost: peerHost,
+                        peerPort: peerPort,
+                        localPort: localPort,
+                        link: WASIAURPUDPWireLink(
+                            peerHost: peerHost,
+                            peerPort: peerPort,
+                            localPort: localPort
+                        )
+                    )
+                }
+            )
         case .tcp(let host, let port):
             let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
             let effectivePort: UInt16 = port == 0 ? 548 : port
@@ -1109,6 +1345,9 @@ final class WASIVirtualEnvironment {
             + "\"isStarting\":\((printing?.isStarting ?? false) ? "true" : "false"),"
             + "\"printerName\":\(escape(printing?.printerName ?? "")),"
             + "\"boundAddress\":\(escape(printing?.boundAddress ?? "")),"
+            + "\"enableLPR\":\((printing?.enableLPR ?? false) ? "true" : "false"),"
+            + "\"boundLPRAddress\":\(escape(printing?.boundLPRAddress ?? "")),"
+            + "\"boundLPRPort\":\(printing?.boundLPRPort ?? 0),"
             + "\"statusMessage\":\(escape(printing?.statusMessage ?? "")),"
             + "\"errorMessage\":\(escape(printing?.errorMessage ?? "")),"
             + "\"jobs\":[\(printJobsJSON)]"
@@ -1164,6 +1403,10 @@ final class WASIVirtualEnvironment {
                 + "\"lastError\":\(escape(tb2.lastError))"
                 + "}"
         }()
+        let p2pTrustedPeersJSON = (p2p?.snapshot.trustedPeers ?? []).map { peer in
+            "{\"peerID\":\(escape(peer.peerID)),\"displayName\":\(escape(peer.displayName)),\"fingerprint\":\(escape(peer.fingerprint))}"
+        }.joined(separator: ",")
+        let savedServerNames = (appState?.savedServerStore.servers ?? []).map { escape($0.name) }.joined(separator: ",")
         return "{"
             + "\"mac\":\(escape(macStr)),"
             + "\"nodeAddress\":\(addrJSON),"
@@ -1183,8 +1426,21 @@ final class WASIVirtualEnvironment {
             + "\"macIPLeases\":\(macip?.leases.count ?? 0),"
             + "\"macIPError\":\(escape(macip?.errorMessage ?? "")),"
             + "\"p2pRunning\":\((p2p?.snapshot.isRunning ?? false) ? "true" : "false"),"
+            + "\"p2pPeerID\":\(escape(p2p?.snapshot.peerID ?? p2p?.identity?.peerID ?? "")),"
+            + "\"p2pPeerCode\":\(escape(p2p?.snapshot.peerCode ?? p2p?.identity?.peerCode ?? "")),"
+            + "\"p2pFingerprint\":\(escape(p2p?.snapshot.fingerprint ?? p2p?.identity?.fingerprint ?? "")),"
+            + "\"p2pVirtualNetwork\":\(p2p?.snapshot.virtualNetwork ?? p2p?.identity?.defaultVirtualNetwork ?? 0),"
+            + "\"p2pDisplayName\":\(escape(p2p?.displayName ?? "")),"
+            + "\"p2pZoneName\":\(escape(p2p?.zoneName ?? "")),"
+            + "\"p2pVisibility\":\(escape(p2p?.visibility.rawValue ?? "")),"
+            + "\"p2pTrustedPeerCount\":\((p2p?.snapshot.trustedPeers.count ?? 0)),"
+            + "\"p2pTrustedPeers\":[\(p2pTrustedPeersJSON)],"
             + "\"p2pPeerCount\":\((p2p?.snapshot.connectionStates.count ?? 0)),"
             + "\"p2pRelayCount\":\((p2p?.snapshot.connectedRelayCount ?? 0)),"
+            + "\"savedServersCount\":\((appState?.savedServerStore.servers.count ?? 0)),"
+            + "\"savedServerNames\":[\(savedServerNames)],"
+            + "\"currentSchemeIndex\":\(appState?.currentSchemeIndex ?? 0),"
+            + "\"appearanceMode\":\(appState?.appearanceMode ?? 0),"
             + "\"slpServers\":[\(slpServers.joined(separator: ","))],"
             + "\"selectedChooserService\":\(escape(chooserService)),"
             + "\"webMCP\":\(webMCPJSON),"

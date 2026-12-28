@@ -947,6 +947,108 @@
       padding: 0 6px;
       font-weight: 700;
     }
+
+    /* Single-Tab Profile Lock & Confirmation Platinum Modals */
+    .profile-lock-overlay {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: var(--desk-bg);
+      z-index: 2200;
+    }
+    .profile-lock-overlay.is-dimmed {
+      background: rgba(0, 0, 0, 0.35);
+    }
+    .profile-lock-overlay.hidden {
+      display: none;
+    }
+    .profile-lock-dialog {
+      position: relative;
+      width: 452px;
+      max-width: calc(100vw - 32px);
+      background: var(--win-bg);
+      color: var(--win-text);
+    }
+    .profile-lock-titlebar {
+      cursor: default;
+    }
+    .profile-lock-content {
+      padding: 16px 18px 14px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .profile-lock-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 14px;
+    }
+    .profile-lock-icon {
+      width: 48px;
+      height: 48px;
+      flex-shrink: 0;
+      object-fit: contain;
+    }
+    .profile-lock-copy {
+      flex: 1;
+      min-width: 0;
+    }
+    .profile-lock-title {
+      margin: 0 0 6px 0;
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1.3;
+      color: var(--win-text);
+    }
+    .profile-lock-body {
+      margin: 0;
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--win-text);
+    }
+    .profile-lock-status {
+      margin-top: 8px;
+      font-size: 11px;
+      color: var(--win-muted);
+      line-height: 1.35;
+    }
+    .profile-lock-status.hidden {
+      display: none;
+    }
+    .profile-lock-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 10px;
+      padding-top: 2px;
+    }
+    .profile-lock-actions .plat-btn {
+      min-width: 92px;
+      height: 24px;
+      padding: 0 12px;
+      font-size: 12px;
+    }
+    .profile-lock-actions .plat-btn:disabled {
+      color: var(--win-muted);
+      cursor: default;
+    }
+    .net-pop-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-top: 2px;
+    }
+    .net-profile-label {
+      font-size: 10.5px;
+      color: var(--win-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
   </style>
 </head>
 <body>
@@ -1127,8 +1229,44 @@
           <span id="net-serial-status" class="net-kv-val">Idle</span>
         </div>
       </fieldset>
+
+      <div class="net-pop-footer">
+        <span id="net-profile-label" class="net-profile-label">Profile: default (saved locally)</span>
+        <button id="net-reset-data-btn" type="button" class="plat-btn">Reset Demo Data…</button>
+      </div>
     </div>
   </section>
+
+  <div id="reset-confirm-overlay" class="profile-lock-overlay is-dimmed hidden" role="alertdialog" aria-modal="true" aria-labelledby="reset-confirm-title" aria-describedby="reset-confirm-body">
+    <div class="mac-window is-active profile-lock-dialog">
+      <div class="mac-titlebar profile-lock-titlebar">
+        <div class="mac-title-stripes"></div>
+        <span class="mac-title-text">Reset Demo Data</span>
+        <div class="mac-title-stripes"></div>
+      </div>
+      <div class="profile-lock-content">
+        <div class="profile-lock-row">
+          <img
+            class="profile-lock-icon"
+            src="./assets/Icons/app-icon.png"
+            data-light-src="./assets/Icons/app-icon.png"
+            data-dark-src="./assets/Icons/app-icon-dark.png"
+            alt=""
+            width="48"
+            height="48"
+          />
+          <div class="profile-lock-copy">
+            <h1 id="reset-confirm-title" class="profile-lock-title">Reset all saved AfterTalk demo data?</h1>
+            <p id="reset-confirm-body" class="profile-lock-body">This clears your P2P identity, trusted peers, settings, saved servers, AfterTalk Shared files, and emulator PRAM for this browser profile, then reloads AfterTalk.</p>
+          </div>
+        </div>
+        <div class="profile-lock-actions">
+          <button id="reset-confirm-cancel-btn" type="button" class="plat-btn">Cancel</button>
+          <button id="reset-confirm-ok-btn" type="button" class="plat-btn plat-btn-default">Reset &amp; Reload</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <div id="print-banner" class="hidden" role="status" aria-live="polite"></div>
 

@@ -18,9 +18,9 @@
 //   20-byte COBS-ZPE trailer, `FUN_1000c41c @ 0x1000c4a0` 16-byte-inner HMAC-SHA1.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 import NIOCore
 import NIOPosix
 #endif
@@ -790,7 +790,22 @@ public enum PPCClient {
     }
 }
 
-// MARK: - Mac OS 9 EPPC Client (TCP Port 3031, Non-WASI)
+// MARK: - Mac OS 9 EPPC Byte Stream & Client (TCP Port 3031)
+
+/// Bidirectional raw TCP byte stream carrying Mac OS 9 `eppc://` (TCP port 3031) frames.
+///
+/// Implemented on native macOS/Linux via SwiftNIO (`NIOPosix`) and on browser WebAssembly via
+/// `WASIVNetTCPConnection`, allowing ``EPPCClient`` to share one verified `'PPCT'` / COBS-ZPE /
+/// PBKDF2-DES / chained-HMAC-SHA1 protocol implementation across all platforms
+/// (`docs/reverse-engineering/04-ppc-eppc.md` §2).
+public protocol EPPCByteStream: Sendable {
+    /// Write raw bytes to the remote `eppc://` TCP stream.
+    func write(_ data: Data) async throws
+    /// Read the next chunk of raw bytes from the remote `eppc://` TCP stream, or `nil` on EOF.
+    func read() async throws -> Data?
+    /// Close the underlying TCP stream and release its resources.
+    func close() async
+}
 
 #if !os(WASI)
 
@@ -964,25 +979,13 @@ internal final class EPPCByteCollectorHandler: ChannelInboundHandler, @unchecked
     }
 }
 
-/// Mac OS 9.2.2 `eppc://` (TCP port 3031) client implementing the authentic `'PPCT'` v0 protocol
-/// verified against Mac OS 9.2.2 `System` -> `nlib -20987 PPCToolbox`:
-/// - Symmetric 12-byte `'PPCT'` version handshake (`'PPCT' + BE32(0) + BE32(0)`, `FUN_10006b54`).
-/// - COBS-ZPE `0x00`-delimited framing (`FUN_1000bf9c`/`c10c`) with a **mandatory 20-byte trailer
-///   on every frame** (20 zero bytes before `'SAPT'`, chained Mac OS 9 16-byte-inner HMAC-SHA1
-///   after `'SAPT'`, `FUN_100029fc`/`2df0`).
-/// - Two-message `'LPRT'` -> `PortInfoRec[]` -> `'LRSP'` port listing (`FUN_10008d70`/`8288`).
-/// - `'SREQ'` (with `ppcXTIAddrLocation`) + Mac OS 9 16-byte-inner PBKDF2/DES `'ACNT'`/`'ARSP'`
-///   authentication (`FUN_1000236c`, `FUN_1000c41c @ 0x1000c4a0`).
-/// - 12-byte `PPCWrite`/`PPCRead` block headers + 36-byte `HighLevelEventMsg` + Classic wire `'aevt'`.
-public actor EPPCClient {
+/// SwiftNIO-backed ``EPPCByteStream`` connecting to a Mac OS 9 `eppc://` host over TCP port 3031
+/// without blocking Swift's cooperative thread pool.
+internal final class NIOEPPCByteStream: EPPCByteStream, @unchecked Sendable {
     private let group: MultiThreadedEventLoopGroup
     private let channel: any Channel
     private let inboundQueue: EPPCInboundQueue
-    private var readBuffer = Data()
-    private var sessionKey: Data?
-    private var sendChainMAC = Data(repeating: 0, count: PPCConstants.eppcTrailerLength)
-    private var recvChainMAC = Data(repeating: 0, count: PPCConstants.eppcTrailerLength)
-    private var nextReturnID: UInt16 = 1
+    private let lock = NSLock()
     private var isClosed = false
 
     private init(
@@ -995,15 +998,12 @@ public actor EPPCClient {
         self.inboundQueue = queue
     }
 
-    /// Connect to a Mac OS 9 `eppc://` host on TCP port 3031 (default) and perform the symmetric
-    /// 12-byte `'PPCT'` v0 handshake (`nlib -20987` `FUN_10006c20` / `FUN_10006b54`).
-    public static func connect(
+    static func connect(
         host: String,
         port: UInt16 = PPCConstants.defaultEPPCPort
-    ) async throws -> EPPCClient {
+    ) async throws -> NIOEPPCByteStream {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let queue = EPPCInboundQueue()
-
         do {
             let bootstrap = ClientBootstrap(group: group)
                 .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
@@ -1011,14 +1011,120 @@ public actor EPPCClient {
                     channel.pipeline.addHandler(EPPCByteCollectorHandler(queue: queue))
                 }
             let channel = try await bootstrap.connect(host: host, port: Int(port)).get()
-            let client = EPPCClient(group: group, channel: channel, queue: queue)
-            try await client.performHandshake()
-            return client
+            return NIOEPPCByteStream(group: group, channel: channel, queue: queue)
         } catch {
             try? await group.shutdownGracefully()
             throw error
         }
     }
+
+    func write(_ data: Data) async throws {
+        var buf = channel.allocator.buffer(capacity: data.count)
+        buf.writeBytes(data)
+        try await channel.writeAndFlush(buf).get()
+    }
+
+    func read() async throws -> Data? {
+        try await inboundQueue.next()
+    }
+
+    func close() async {
+        let shouldClose: Bool = lock.withLock {
+            guard !isClosed else { return false }
+            isClosed = true
+            return true
+        }
+        guard shouldClose else { return }
+        inboundQueue.finish()
+        try? await channel.close().get()
+        try? await group.shutdownGracefully()
+    }
+}
+
+#endif // !os(WASI)
+
+/// Mac OS 9.2.2 `eppc://` (TCP port 3031) client implementing the authentic `'PPCT'` v0 protocol
+/// verified against Mac OS 9.2.2 `System` -> `nlib -20987 PPCToolbox`:
+/// - Symmetric 12-byte `'PPCT'` version handshake (`'PPCT' + BE32(0) + BE32(0)`, `FUN_10006b54`).
+/// - COBS-ZPE `0x00`-delimited framing (`FUN_1000bf9c`/`c10c`) with a **mandatory 20-byte trailer
+///   on every frame** (20 zero bytes before `'SAPT'`, chained Mac OS 9 16-byte-inner HMAC-SHA1
+///   after `'SAPT'`, `FUN_100029fc`/`2df0`).
+/// - Two-message `'LPRT'` -> `PortInfoRec[]` -> `'LRSP'` port listing (`FUN_10008d70`/`8288`).
+/// - `'SREQ'` (with `ppcXTIAddrLocation`) + Mac OS 9 16-byte-inner PBKDF2/DES `'ACNT'`/`'ARSP'`
+///   authentication (`FUN_1000236c`, `FUN_1000c41c @ 0x1000c4a0`).
+/// - 12-byte `PPCWrite`/`PPCRead` block headers + 36-byte `HighLevelEventMsg` + Classic wire `'aevt'`.
+public actor EPPCClient {
+    private let stream: any EPPCByteStream
+    private var readBuffer = Data()
+    private var sessionKey: Data?
+    private var sendChainMAC = Data(repeating: 0, count: PPCConstants.eppcTrailerLength)
+    private var recvChainMAC = Data(repeating: 0, count: PPCConstants.eppcTrailerLength)
+    private var nextReturnID: UInt16 = 1
+    private var isClosed = false
+
+    private init(stream: any EPPCByteStream) {
+        self.stream = stream
+    }
+
+    /// Connect over a caller-supplied ``EPPCByteStream`` (native NIO TCP, browser WASI virtual TCP,
+    /// or deterministic loopback test stream) and perform the symmetric 12-byte `'PPCT'` v0 handshake
+    /// (`nlib -20987` `FUN_10006c20` / `FUN_10006b54`).
+    public static func connect(stream: any EPPCByteStream) async throws -> EPPCClient {
+        let client = EPPCClient(stream: stream)
+        do {
+            try await client.performHandshake()
+            return client
+        } catch {
+            await client.close()
+            throw error
+        }
+    }
+
+    /// Resolve a linkable application's exact ``PPCPortRec`` via a dedicated `IPCListPorts` (`'LPRT'`)
+    /// stream opened by `streamFactory`.
+    ///
+    /// Per `nlib -20987` `FUN_10008200` / `FUN_100073fc` (`docs/reverse-engineering/04-ppc-eppc.md`
+    /// §2.3 & §2.4), Mac OS 9.2.2 closes TCP 3031 immediately after sending `'LRSP'`, AND `'SREQ'`
+    /// rejects wildcard `portTypeStr = "="` with `'SREJ'` code `2` (`destPortErr = -906`).
+    public static func resolvePort(
+        named appName: String,
+        streamFactory: @Sendable () async throws -> any EPPCByteStream
+    ) async throws -> PPCPortRec {
+        let stream = try await streamFactory()
+        let client = try await connect(stream: stream)
+        let ports: [PortInfoRec]
+        do {
+            ports = try await client.listPorts()
+        } catch {
+            await client.close()
+            throw error
+        }
+        await client.close()
+        guard let resolved = PPCClient.matchPort(named: appName, in: ports) else {
+            throw PPCError.sessionRejected(code: PPCSessionRejectCode.destPortNotFound.rawValue)
+        }
+        return resolved
+    }
+
+    #if !os(WASI)
+    /// Open a native SwiftNIO ``EPPCByteStream`` to `host:port`.
+    public static func openStream(
+        host: String,
+        port: UInt16 = PPCConstants.defaultEPPCPort
+    ) async throws -> any EPPCByteStream {
+        try await NIOEPPCByteStream.connect(host: host, port: port)
+    }
+
+    /// Connect to a Mac OS 9 `eppc://` host on TCP port 3031 (default) and perform the symmetric
+    /// 12-byte `'PPCT'` v0 handshake (`nlib -20987` `FUN_10006c20` / `FUN_10006b54`).
+    public static func connect(
+        host: String,
+        port: UInt16 = PPCConstants.defaultEPPCPort
+    ) async throws -> EPPCClient {
+        let stream = try await NIOEPPCByteStream.connect(host: host, port: port)
+        return try await connect(stream: stream)
+    }
+    #endif
 
     /// List linkable applications on the remote Mac OS 9 `eppc://` host (`'LPRT'`).
     ///
@@ -1066,6 +1172,7 @@ public actor EPPCClient {
         return PPCClient.matchPort(named: appName, from: ports)
     }
 
+    #if !os(WASI)
     /// Resolve a linkable application's exact ``PPCPortRec`` on a Mac OS 9 `eppc://` host via a
     /// dedicated `IPCListPorts` (`'LPRT'`) TCP connection.
     ///
@@ -1082,20 +1189,11 @@ public actor EPPCClient {
         host: String,
         port: UInt16 = PPCConstants.defaultEPPCPort
     ) async throws -> PPCPortRec {
-        let client = try await connect(host: host, port: port)
-        let ports: [PortInfoRec]
-        do {
-            ports = try await client.listPorts()
-        } catch {
-            await client.close()
-            throw error
+        try await resolvePort(named: appName) {
+            try await NIOEPPCByteStream.connect(host: host, port: port)
         }
-        await client.close()
-        guard let resolved = PPCClient.matchPort(named: appName, in: ports) else {
-            throw PPCError.sessionRejected(code: PPCSessionRejectCode.destPortNotFound.rawValue)
-        }
-        return resolved
     }
+    #endif
     /// Start an authenticated Mac OS 9.2.2 `eppc://` v0 session to `targetPort` using
     /// Mac OS 9 PBKDF2-HMAC-SHA1 (16-byte inner digest quirk) + DES.
     ///
@@ -1246,14 +1344,11 @@ public actor EPPCClient {
         }
     }
 
-    /// Close the TCP connection directly (`PPCEnd` / `OTCloseProvider`, `nlib -20987` `FUN_10002864`)
-    /// and shut down the event loop group.
+    /// Close the TCP connection directly (`PPCEnd` / `OTCloseProvider`, `nlib -20987` `FUN_10002864`).
     public func close() async {
         guard !isClosed else { return }
         isClosed = true
-        inboundQueue.finish()
-        try? await channel.close().get()
-        try? await group.shutdownGracefully()
+        await stream.close()
     }
 
     private func allocateReturnID() -> UInt16 {
@@ -1350,13 +1445,11 @@ public actor EPPCClient {
     }
 
     private func writeRaw(_ data: Data) async throws {
-        var buf = channel.allocator.buffer(capacity: data.count)
-        buf.writeBytes(data)
-        try await channel.writeAndFlush(buf).get()
+        try await stream.write(data)
     }
 
     private func nextInboundChunk() async throws -> Data? {
-        try await inboundQueue.next()
+        try await stream.read()
     }
 
     private func readExact(_ count: Int) async throws -> Data {
@@ -1385,4 +1478,3 @@ public actor EPPCClient {
         }
     }
 }
-#endif

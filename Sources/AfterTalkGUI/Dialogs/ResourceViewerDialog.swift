@@ -323,10 +323,13 @@ struct ResourceViewerDialog: Screen {
         Checkbox("Fit", value: session.$resourceViewerPICTFitToWindow)
         SameLine(spacing: 10)
         Button("Export PNG...", size: ImVec2(110, 0)) { [self] in
+            let session = self.session
             let baseName = (res.name?.isEmpty == false) ? res.name! : "PICT_\(res.id)"
             let defaultName = baseName.lowercased().hasSuffix(".png") ? baseName : "\(baseName).png"
-            if let url = PlatformBridge.chooseSaveURL(title: "Export PICT as PNG", defaultName: defaultName) {
-                session.exportResourcePreviewPNG(to: url)
+            PlatformBridge.chooseSaveURLAsync(title: "Export PICT as PNG", defaultName: defaultName) { url in
+                if let url {
+                    session.exportResourcePreviewPNG(to: url)
+                }
             }
         }
 

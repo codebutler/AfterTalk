@@ -51,6 +51,7 @@ final class DiskImageSession: Identifiable {
     var contentViewerRawData: Data = Data()
     var contentViewerImageTextureID: ImTextureID = ImTextureID_Invalid
     var contentViewerImageSize: ImVec2 = ImVec2(0, 0)
+    private var contentViewerDecodeTask: Task<Void, Never>?
 
     /// Inline Resource Viewer (ResEdit-style)
     @State var showResourceViewer: Bool = false
@@ -304,6 +305,8 @@ final class DiskImageSession: Identifiable {
 
     func openContentViewer(for item: AFPFileInfo) {
         guard !item.isDirectory, let hfsItem = volume.item(nodeID: item.nodeID) else { return }
+        contentViewerDecodeTask?.cancel()
+        contentViewerDecodeTask = nil
         destroyContentViewerTexture()
         do {
             let data = try volume.readDataFork(of: hfsItem)
@@ -317,6 +320,30 @@ final class DiskImageSession: Identifiable {
                     contentViewerImageTextureID = tex
                     contentViewerImageSize = ImVec2(Float(w), Float(h))
                 }
+            } else if Self.looksLikeNonPNGImageData(data) {
+                contentViewerText = ""
+                let targetName = item.name
+                contentViewerDecodeTask = Task { @MainActor [weak self] in
+                    let decoded = await PlatformBridge.decodeImageAsync(data)
+                    guard let self,
+                          !Task.isCancelled,
+                          self.showContentViewer,
+                          self.contentViewerFileName == targetName else {
+                        return
+                    }
+                    if let (rgba, w, h) = decoded, w > 0, h > 0, w <= 4096, h <= 4096 {
+                        let tex = rgba.withUnsafeBufferPointer { ptr in
+                            CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(w), Int32(h))
+                        }
+                        if tex != ImTextureID_Invalid {
+                            self.destroyContentViewerTexture()
+                            self.contentViewerImageTextureID = tex
+                            self.contentViewerImageSize = ImVec2(Float(w), Float(h))
+                            return
+                        }
+                    }
+                    self.decodeContentViewerText()
+                }
             } else {
                 decodeContentViewerText()
             }
@@ -324,6 +351,20 @@ final class DiskImageSession: Identifiable {
         } catch {
             onError?(error.localizedDescription)
         }
+    }
+
+    private static func looksLikeNonPNGImageData(_ data: Data) -> Bool {
+        guard data.count >= 4 else { return false }
+        let base = data.startIndex
+        if data[base] == 0xFF && data[base + 1] == 0xD8 && data[base + 2] == 0xFF { return true } // JPEG
+        if data[base] == 0x47 && data[base + 1] == 0x49 && data[base + 2] == 0x46 && data[base + 3] == 0x38 { return true } // GIF
+        if data[base] == 0x42 && data[base + 1] == 0x4D { return true } // BMP
+        if data.count >= 12
+            && data[base] == 0x52 && data[base + 1] == 0x49 && data[base + 2] == 0x46 && data[base + 3] == 0x46
+            && data[base + 8] == 0x57 && data[base + 9] == 0x45 && data[base + 10] == 0x42 && data[base + 11] == 0x50 { return true } // WebP
+        if (data[base] == 0x49 && data[base + 1] == 0x49 && data[base + 2] == 0x2A && data[base + 3] == 0x00)
+            || (data[base] == 0x4D && data[base + 1] == 0x4D && data[base + 2] == 0x00 && data[base + 3] == 0x2A) { return true } // TIFF
+        return false
     }
 
     func decodeContentViewerText() {
@@ -345,6 +386,8 @@ final class DiskImageSession: Identifiable {
     }
 
     func closeContentViewer() {
+        contentViewerDecodeTask?.cancel()
+        contentViewerDecodeTask = nil
         showContentViewer = false
         contentViewerRawData = Data()
         contentViewerText = ""
@@ -458,6 +501,7 @@ final class DiskImageSession: Identifiable {
         do {
             let macFile = try volume.extractFile(hfsItem)
             try Self.writeClassicMacFileLocally(macFile, to: localURL)
+            PlatformBridge.finalizeExportFile(at: localURL)
         } catch {
             onError?(error.localizedDescription)
         }
@@ -473,6 +517,7 @@ final class DiskImageSession: Identifiable {
             for hfsItem in hfsItems {
                 try extractRecursive(hfsItem, canonicalRoot: canonicalRoot, into: destinationDirectory, depth: 0)
             }
+            PlatformBridge.finalizeExportDirectory(at: destinationDirectory)
         } catch {
             onError?(error.localizedDescription)
         }
@@ -491,6 +536,7 @@ final class DiskImageSession: Identifiable {
             )
             let rootItems = volume.contents(ofDirectoryID: HFSVolume.rootDirectoryID).map(Self.makeAFPFileInfo)
             extractItems(rootItems, to: volFolder)
+            PlatformBridge.finalizeExportDirectory(at: parentDirectory)
         } catch {
             onError?(error.localizedDescription)
         }

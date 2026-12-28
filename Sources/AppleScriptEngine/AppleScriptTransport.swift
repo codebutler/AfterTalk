@@ -201,25 +201,31 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
         localAddress: AppleTalkAddress
     )
 
+    /// Factory opening a raw ``EPPCByteStream`` to a Mac OS 9 `eppc://` TCP port 3031 target
+    /// (defaults on native platforms to SwiftNIO; on WASI backed by `WASIVNetTCPConnection`).
+    public typealias EPPCStreamOpener = @Sendable (_ host: String, _ port: UInt16) async throws -> any EPPCByteStream
+
     private let defaultTarget: PPCAppleScriptDefaultTarget
     private let openAppleTalkIO: AppleTalkIOOpener?
+    private let openEPPCStream: EPPCStreamOpener?
     private var cachedDictionaries: [AppleScriptTargetSpec: [AETEDictionary]] = [:]
     private var adspSessions: [AppleScriptTargetSpec: (session: PPCSession, io: any AppleTalkDatagramIO)] = [:]
-    #if !os(WASI)
     private var eppcSessions: [AppleScriptTargetSpec: EPPCClient] = [:]
-    #endif
     private var nextLocalSocket: UInt8 = 0xA0
 
     /// Create a live Program Linking transport.
     /// - Parameters:
     ///   - defaultTarget: Fallback host, zone, and Users & Groups auth when a `tell` block omits `of machine`.
     ///   - openAppleTalkIO: Optional closure opening an AppleTalk datagram transport for ADSP targets.
+    ///   - openEPPCStream: Optional closure opening a TCP stream for `eppc://` targets (defaults to native NIO off WASI).
     public init(
         defaultTarget: PPCAppleScriptDefaultTarget = PPCAppleScriptDefaultTarget(),
-        openAppleTalkIO: AppleTalkIOOpener? = nil
+        openAppleTalkIO: AppleTalkIOOpener? = nil,
+        openEPPCStream: EPPCStreamOpener? = nil
     ) {
         self.defaultTarget = defaultTarget
         self.openAppleTalkIO = openAppleTalkIO
+        self.openEPPCStream = openEPPCStream
     }
 
     public func fetchDictionaries(for target: AppleScriptTargetSpec) async throws -> [AETEDictionary] {
@@ -268,9 +274,8 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
             )
         }
 
-        // Route Mac OS 9 eppc:// URLs over TCP port 3031 (non-WASI).
+        // Route Mac OS 9 eppc:// URLs over TCP port 3031 (native SwiftNIO or injected WASI virtual TCP).
         if rawMachine.lowercased().hasPrefix("eppc://") {
-            #if !os(WASI)
             let client = try await getOrOpenEPPCSession(for: key, eppcURLString: rawMachine)
             return try await client.sendAppleEvent(
                 event,
@@ -278,9 +283,6 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
                 throwOnReplyError: false,
                 replyTimeout: defaultTarget.replyTimeout
             )
-            #else
-            throw AppleScriptError.transportError(message: "TCP/IP eppc:// is not available on WASI.")
-            #endif
         }
 
         // Route Classic AppleTalk ADSP targets via PPCClient.
@@ -299,12 +301,10 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
             await pair.io.close()
         }
         adspSessions.removeAll()
-        #if !os(WASI)
         for (_, client) in eppcSessions {
             await client.close()
         }
         eppcSessions.removeAll()
-        #endif
         cachedDictionaries.removeAll()
     }
 
@@ -345,7 +345,6 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
         return sock
     }
 
-    #if !os(WASI)
     private func getOrOpenEPPCSession(
         for key: AppleScriptTargetSpec,
         eppcURLString: String
@@ -362,15 +361,30 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
             return key.auth ?? defaultTarget.auth
         }()
 
+        let host = parsed.host
+        let port = parsed.port
+        let streamFactory: @Sendable () async throws -> any EPPCByteStream
+        if let customOpener = openEPPCStream {
+            streamFactory = { try await customOpener(host, port) }
+        } else {
+            #if !os(WASI)
+            streamFactory = { try await EPPCClient.openStream(host: host, port: port) }
+            #else
+            throw AppleScriptError.transportError(
+                message: "TCP/IP eppc:// stream opener was not configured for \(host):\(port)."
+            )
+            #endif
+        }
+
         // Per docs/reverse-engineering/04-ppc-eppc.md §2.3–§2.4:
         // Resolve the exact server-advertised PPCPortRec on a dedicated 'LPRT' connection
         // because Mac OS 9.2.2 closes TCP 3031 after 'LRSP' and rejects wildcard "=" on 'SREQ'.
         let targetPort = try await EPPCClient.resolvePort(
             named: effectiveApp,
-            host: parsed.host,
-            port: parsed.port
+            streamFactory: streamFactory
         )
-        let client = try await EPPCClient.connect(host: parsed.host, port: parsed.port)
+        let sessionStream = try await streamFactory()
+        let client = try await EPPCClient.connect(stream: sessionStream)
         do {
             try await client.startSession(targetPort: targetPort, auth: effectiveAuth)
         } catch {
@@ -380,7 +394,6 @@ public actor PPCAppleScriptTransport: AppleScriptSessionTransport {
         eppcSessions[key] = client
         return client
     }
-    #endif
 
     private func getOrOpenADSPSession(
         for key: AppleScriptTargetSpec,

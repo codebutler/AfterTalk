@@ -93,7 +93,8 @@ extension BrowserSession {
 
             // 1. Classic Mac QuickDraw PICT file (512-byte header or raw PICT)
             if (isLikelyPICT || MacPICTDecoder.looksLikePICT(data)),
-               let decoded = Self.decodeAndUploadPICT(data, hasFileHeader: nil) {
+               let decoded = await Self.decodeAndUploadPICTAsync(data, hasFileHeader: nil),
+               !Task.isCancelled {
                 self.textViewerImageTextureID = decoded.texID
                 self.textViewerImageSize = ImVec2(Float(decoded.width), Float(decoded.height))
                 self.textViewerImageRGBA = decoded.rgba
@@ -102,9 +103,10 @@ extension BrowserSession {
                 return
             }
 
-            // 2. Standard raster images (PNG, JPEG, GIF, BMP, TIFF)
+            // 2. Standard raster images (PNG, JPEG, GIF, WebP, BMP, TIFF)
             if (Self.looksLikeImageData(data) || isLikelyImage),
-               let (rgba, w, h) = PlatformBridge.decodeImage(data),
+               let (rgba, w, h) = await PlatformBridge.decodeImageAsync(data),
+               !Task.isCancelled,
                let texID = Self.uploadRGBATexture(rgba, width: w, height: h) {
                 self.textViewerImageTextureID = texID
                 self.textViewerImageSize = ImVec2(Float(w), Float(h))
@@ -150,6 +152,26 @@ extension BrowserSession {
             textViewerImageSize = ImVec2(Float(decoded.width), Float(decoded.height))
             textViewerImageRGBA = decoded.rgba
             textViewerImageFormatLabel = decoded.formatLabel
+            if let embedded = decoded.pict.embeddedImageData,
+               PlatformBridge.decodeImage(embedded) == nil {
+                viewerTask = Task { @MainActor [weak self] in
+                    guard let self,
+                          let asyncDecoded = await PlatformBridge.decodeImageAsync(embedded),
+                          !Task.isCancelled,
+                          self.showTextViewer,
+                          self.textViewerFileName == fileName,
+                          let texID = Self.uploadRGBATexture(asyncDecoded.rgba, width: asyncDecoded.width, height: asyncDecoded.height) else {
+                        return
+                    }
+                    self.destroyContentViewerTexture()
+                    self.textViewerImageTextureID = texID
+                    self.textViewerImageSize = ImVec2(Float(asyncDecoded.width), Float(asyncDecoded.height))
+                    self.textViewerImageRGBA = asyncDecoded.rgba
+                    if let fmt = decoded.pict.embeddedImageFormat {
+                        self.textViewerImageFormatLabel = "PICT v\(decoded.pict.version) (QuickTime \(fmt))"
+                    }
+                }
+            }
         }
         showTextViewer = true
     }
@@ -233,10 +255,10 @@ extension BrowserSession {
     private static func isLikelyImageItem(_ item: AFPFileInfo) -> Bool {
         if isLikelyPICTItem(item) { return true }
         if let type = item.finderInfo?.fileType.stringValue {
-            if ["PNGf", "JPEG", "GIFf", "BMPf", "TIFF"].contains(type) { return true }
+            if ["PNGf", "JPEG", "GIFf", "BMPf", "TIFF", "WEBP"].contains(type) { return true }
         }
         let ext = (item.name as NSString).pathExtension.lowercased()
-        return ["png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "pict", "pct"].contains(ext)
+        return ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "pict", "pct"].contains(ext)
     }
 
     private static func looksLikeImageData(_ data: Data) -> Bool {
@@ -245,6 +267,9 @@ extension BrowserSession {
         if data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF { return true } // JPEG
         if data[0] == 0x47 && data[1] == 0x49 && data[2] == 0x46 && data[3] == 0x38 { return true } // GIF
         if data[0] == 0x42 && data[1] == 0x4D { return true } // BMP
+        if data.count >= 12
+            && data[0] == 0x52 && data[1] == 0x49 && data[2] == 0x46 && data[3] == 0x46
+            && data[8] == 0x57 && data[9] == 0x45 && data[10] == 0x42 && data[11] == 0x50 { return true } // WebP
         if (data[0] == 0x49 && data[1] == 0x49 && data[2] == 0x2A && data[3] == 0x00)
             || (data[0] == 0x4D && data[1] == 0x4D && data[2] == 0x00 && data[3] == 0x2A) { return true } // TIFF
         return MacPICTDecoder.looksLikePICT(data)
@@ -256,6 +281,9 @@ extension BrowserSession {
         if data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF { return "JPEG" }
         if data[0] == 0x47 && data[1] == 0x49 && data[2] == 0x46 { return "GIF" }
         if data[0] == 0x42 && data[1] == 0x4D { return "BMP" }
+        if data.count >= 12
+            && data[0] == 0x52 && data[1] == 0x49 && data[2] == 0x46 && data[3] == 0x46
+            && data[8] == 0x57 && data[9] == 0x45 && data[10] == 0x42 && data[11] == 0x50 { return "WebP" }
         if (data[0] == 0x49 && data[1] == 0x49) || (data[0] == 0x4D && data[1] == 0x4D) { return "TIFF" }
         return "Image"
     }
@@ -283,6 +311,33 @@ extension BrowserSession {
 
         if let embedded = pict.embeddedImageData,
            let decoded = PlatformBridge.decodeImage(embedded),
+           decoded.width > 0, decoded.height > 0 {
+            finalRGBA = decoded.rgba
+            finalW = decoded.width
+            finalH = decoded.height
+            if let fmt = pict.embeddedImageFormat {
+                formatLabel = "PICT v\(pict.version) (QuickTime \(fmt))"
+            }
+        } else if let fmt = pict.embeddedImageFormat {
+            formatLabel = "PICT v\(pict.version) (\(fmt))"
+        }
+
+        guard let texID = uploadRGBATexture(finalRGBA, width: finalW, height: finalH) else { return nil }
+        return (texID, finalW, finalH, finalRGBA, pict, formatLabel)
+    }
+
+    private static func decodeAndUploadPICTAsync(
+        _ data: Data,
+        hasFileHeader: Bool?
+    ) async -> (texID: ImTextureID, width: Int, height: Int, rgba: [UInt8], pict: DecodedPICT, formatLabel: String)? {
+        guard let pict = MacPICTDecoder.decode(data, hasFileHeader: hasFileHeader) else { return nil }
+        var finalRGBA = pict.rgba
+        var finalW = pict.width
+        var finalH = pict.height
+        var formatLabel = pict.isExtendedV2 ? "PICT v2 (Extended)" : "PICT v\(pict.version)"
+
+        if let embedded = pict.embeddedImageData,
+           let decoded = await PlatformBridge.decodeImageAsync(embedded),
            decoded.width > 0, decoded.height > 0 {
             finalRGBA = decoded.rgba
             finalW = decoded.width
@@ -413,6 +468,23 @@ extension BrowserSession {
                 resourceViewerPreviewTextureID = decoded.texID
                 resourceViewerPreviewImageSize = ImVec2(Float(decoded.width), Float(decoded.height))
                 resourceViewerPreviewKind = .pict
+                if let embedded = decoded.pict.embeddedImageData,
+                   PlatformBridge.decodeImage(embedded) == nil {
+                    let expectedKey = key
+                    Task { @MainActor [weak self] in
+                        guard let self,
+                              let asyncDecoded = await PlatformBridge.decodeImageAsync(embedded),
+                              self.showResourceViewer,
+                              self.lastSelectedResKey == expectedKey,
+                              let texID = Self.uploadRGBATexture(asyncDecoded.rgba, width: asyncDecoded.width, height: asyncDecoded.height) else {
+                            return
+                        }
+                        self.destroyResourcePreviewTexture()
+                        self.resourceViewerPreviewRGBA = asyncDecoded.rgba
+                        self.resourceViewerPreviewTextureID = texID
+                        self.resourceViewerPreviewImageSize = ImVec2(Float(asyncDecoded.width), Float(asyncDecoded.height))
+                    }
+                }
             }
             return
         }

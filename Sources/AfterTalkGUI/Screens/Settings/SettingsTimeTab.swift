@@ -46,7 +46,7 @@ extension SettingsScreen {
             title = "Network Time Server is off."
             subtitle = "Syncs Classic Mac clocks over TimeLord (ATP) and SNTP/NTP (UDP)."
             let validTimeLord = !timeServer.enableTimeLord || !timeInterfaces.isEmpty
-            let effectiveSNTP = PlatformBridge.supportsDesktopServices && timeServer.enableSNTP
+            let effectiveSNTP = PlatformBridge.supportsSNTP && timeServer.enableSNTP
             let validSNTP = !effectiveSNTP || timeServer.parsedSNTPPort != nil
             let canStart = (timeServer.enableTimeLord || effectiveSNTP) && validTimeLord && validSNTP
             control = .stopped(canStart: canStart) { [self] in
@@ -141,7 +141,7 @@ extension SettingsScreen {
 
         // Group 2: Local SNTP / NTP responder (UDP 123)
         PlatinumGroupBox("SNTP / NTP Server (UDP — Mac OS 8.5–9 Date & Time)", width: width) { [self] in
-            let sntpSupported = PlatformBridge.supportsDesktopServices
+            let sntpSupported = PlatformBridge.supportsSNTP
             BeginDisabled(locked || !sntpSupported) { [self] in
                 let enableSNTPBinding = Binding<Bool>(
                     get: { sntpSupported && timeServer.enableSNTP },
@@ -159,7 +159,11 @@ extension SettingsScreen {
                     SetNextItemWidth(76)
                     InputText("##time_sntp_port", text: portBinding)
                     SameLine(spacing: 10)
-                    Caption("Standard NTP port is 123 (use e.g. 1123 without root)")
+                    if PlatformCapabilities.isBrowserHosted {
+                        Caption("Virtual LAN UDP port 123 on 10.0.2.1 (RFC 4330 SNTP)")
+                    } else {
+                        Caption("Standard NTP port is 123 (use e.g. 1123 without root)")
+                    }
                 }
             }
 

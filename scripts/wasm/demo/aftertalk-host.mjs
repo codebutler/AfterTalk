@@ -147,6 +147,7 @@ export async function startAfterTalkHost({
   lanMode = true,
   autoStartP2P = true,
   transparent = true,
+  persistence = null,
   fsAccessBridge = null,
   vnetRouter = null,
   p2pBridge = null,
@@ -163,6 +164,14 @@ export async function startAfterTalkHost({
   const audioPlayer = new BrowserAudioPlayer();
   const wasi = createWasiShim();
   const fsBridge = fsAccessBridge || new FileSystemAccessBridge();
+
+  // Hydrate persisted WASI VFS (UserDefaults plist, P2P NodeIdentity, TrustStore,
+  // SavedServerStore, AfterTalk Shared volume) BEFORE instantiating AfterTalkGUI.wasm.
+  if (persistence) {
+    onStatus?.('Restoring saved AfterTalk data...');
+    await persistence.hydrateVfs(wasi);
+    wasi.setMutationObserver((ev) => persistence.recordVfsMutation(ev));
+  }
 
   let exports = null;
   let memory = null;
@@ -241,6 +250,113 @@ export async function startAfterTalkHost({
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
     },
+    wasi_gui_pick_files(reqId, multiple) {
+      const id = reqId >>> 0;
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.multiple = multiple !== 0;
+      input.style.position = 'fixed';
+      input.style.left = '-9999px';
+      input.style.top = '-9999px';
+      input.style.opacity = '0';
+      input.style.pointerEvents = 'none';
+      document.body.appendChild(input);
+
+      let settled = false;
+      const cleanup = () => {
+        input.remove();
+      };
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        exports?.wasi_gui_file_picker_complete?.(id);
+      };
+
+      input.addEventListener('change', async () => {
+        if (settled) return;
+        settled = true;
+        const files = Array.from(input.files || []);
+        cleanup();
+        try {
+          for (const file of files) {
+            const nameBytes = encoder.encode(file.name || 'file.bin');
+            const dataBytes = new Uint8Array(await file.arrayBuffer());
+            withWasmBytes(nameBytes, (nPtr, nLen) => {
+              withWasmBytes(dataBytes, (dPtr, dLen) => {
+                exports?.wasi_gui_file_picker_add_file?.(id, nPtr, nLen, dPtr, dLen);
+              });
+            });
+          }
+        } catch (err) {
+          console.warn('[AfterTalk] Failed to read picked file:', err);
+        } finally {
+          exports?.wasi_gui_file_picker_complete?.(id);
+        }
+      }, { once: true });
+
+      input.addEventListener('cancel', () => {
+        finish();
+      }, { once: true });
+
+      try {
+        input.click();
+      } catch (err) {
+        console.warn('[AfterTalk] Browser file picker error:', err);
+        queueMicrotask(finish);
+      }
+    },
+    wasi_gui_decode_image(reqId, dataPtr, dataLen) {
+      const id = reqId >>> 0;
+      const bytes = (dataPtr && dataLen > 0)
+        ? new Uint8Array(memory.buffer, dataPtr, dataLen).slice()
+        : new Uint8Array(0);
+      const fail = () => {
+        exports?.wasi_gui_complete_image_decode?.(id, 0, 0, 0, 0);
+      };
+      if (bytes.byteLength === 0 || typeof createImageBitmap !== 'function') {
+        queueMicrotask(fail);
+        return;
+      }
+      (async () => {
+        let bmp = null;
+        try {
+          const blob = new Blob([bytes]);
+          bmp = await createImageBitmap(blob);
+          const maxDim = 4096;
+          let w = bmp.width | 0;
+          let h = bmp.height | 0;
+          if (w <= 0 || h <= 0) {
+            fail();
+            return;
+          }
+          if (w > maxDim || h > maxDim) {
+            const scale = Math.min(maxDim / w, maxDim / h);
+            w = Math.max(1, Math.round(w * scale));
+            h = Math.max(1, Math.round(h * scale));
+          }
+          const oc = typeof OffscreenCanvas !== 'undefined'
+            ? new OffscreenCanvas(w, h)
+            : Object.assign(document.createElement('canvas'), { width: w, height: h });
+          const ctx = oc.getContext('2d');
+          if (!ctx) {
+            fail();
+            return;
+          }
+          ctx.clearRect(0, 0, w, h);
+          ctx.drawImage(bmp, 0, 0, w, h);
+          const imgData = ctx.getImageData(0, 0, w, h);
+          const rgba = new Uint8Array(imgData.data.buffer, imgData.data.byteOffset, imgData.data.byteLength);
+          withWasmBytes(rgba, (rPtr, rLen) => {
+            exports?.wasi_gui_complete_image_decode?.(id, w, h, rPtr, rLen);
+          });
+        } catch {
+          fail();
+        } finally {
+          bmp?.close?.();
+        }
+      })();
+    },
     wasi_gui_open_url(ptr, len) {
       const url = readUTF8(ptr, len);
       if (url && /^https?:\/\//i.test(url)) {
@@ -250,9 +366,9 @@ export async function startAfterTalkHost({
     wasi_gui_storage_get(keyPtr, keyLen, outPtr, outCap) {
       const key = readUTF8(keyPtr, keyLen);
       try {
-        const val = localStorage.getItem(key);
-        if (val === null) return -1;
-        const encoded = encoder.encode(val);
+        const val = persistence ? persistence.getStorage(key) : localStorage.getItem(key);
+        if (val === null || val === undefined) return -1;
+        const encoded = encoder.encode(String(val));
         const n = Math.min(outCap, encoded.length);
         new Uint8Array(memory.buffer, outPtr, n).set(encoded.subarray(0, n));
         return n;
@@ -263,7 +379,10 @@ export async function startAfterTalkHost({
     wasi_gui_storage_set(keyPtr, keyLen, valPtr, valLen) {
       const key = readUTF8(keyPtr, keyLen);
       const val = readUTF8(valPtr, valLen);
-      try { localStorage.setItem(key, val); } catch {}
+      try {
+        if (persistence) persistence.setStorage(key, val);
+        else localStorage.setItem(key, val);
+      } catch {}
     },
     wasi_gui_log(level, ptr, len) {
       const msg = readUTF8(ptr, len);
@@ -858,8 +977,11 @@ export async function startAfterTalkHost({
   let frameCount = 0;
   let lastCursor = -1;
   let lastDarkMode = null;
+  let stopped = false;
+  let rafId = 0;
 
   function tick(now) {
+    if (stopped) return;
     const dt = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000.0));
     lastTime = now;
     const headerPtr = exports.wasi_gui_frame(dt, logicalWidth, logicalHeight, dpr);
@@ -872,9 +994,9 @@ export async function startAfterTalkHost({
       lastDarkMode = meta.isDarkMode;
     }
     frameCount++;
-    requestAnimationFrame(tick);
+    rafId = requestAnimationFrame(tick);
   }
-  requestAnimationFrame(tick);
+  rafId = requestAnimationFrame(tick);
 
   const host = {
     receiveEthernet(frame) {
@@ -917,11 +1039,27 @@ export async function startAfterTalkHost({
     },
     setSystemDarkMode(isDark) {
       exports.wasi_gui_set_dark_mode?.(isDark ? 1 : 0);
-      exports.wasi_gui_set_appearance_mode?.(0);
     },
     setAppearanceMode(mode) {
       const code = mode === 'light' ? 1 : mode === 'dark' ? 2 : 0;
       exports.wasi_gui_set_appearance_mode(code);
+    },
+    flushPersistence() {
+      exports.aftertalk_flush_persistence?.();
+    },
+    shutdownForHandoff() {
+      stopped = true;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      try { resizeObserver.disconnect(); } catch {}
+      try { audioPlayer.stop(); } catch {}
+      try { anaAudioBridge.stopAll(); } catch {}
+      try { exports.aftertalk_demo_shutdown?.(); } catch {}
+    },
+    getVfsPaths() {
+      return wasi.listPaths();
     },
     setFocused(focused) {
       exports.wasi_gui_set_focused(focused ? 1 : 0);

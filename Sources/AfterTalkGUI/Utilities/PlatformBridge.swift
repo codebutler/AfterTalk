@@ -39,6 +39,7 @@ enum PlatformCapabilities {
     static var supportsMCP: Bool { PlatformBridge.supportsMCP }
     static var skipsSetupWizardByDefault: Bool { PlatformBridge.skipsSetupWizardByDefault }
     static var supportsDesktopServices: Bool { PlatformBridge.supportsDesktopServices }
+    static var supportsSNTP: Bool { PlatformBridge.supportsSNTP }
     static var supportsPrivilegedHelper: Bool { PlatformBridge.supportsPrivilegedHelper }
     static var supportsSoftwareUpdates: Bool { PlatformBridge.supportsSoftwareUpdates }
 }

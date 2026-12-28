@@ -984,32 +984,67 @@ public enum P2PIdentityError: Error, LocalizedError, Sendable {
 }
 
 public struct NodeIdentity: Sendable, Equatable {
+    private struct PersistedWASIIdentity: Codable {
+        var version: Int = 1
+        var peerID: String
+    }
+
+    private static let defaultsKey = "AfterTalk.WASI.P2PPeerID.v1"
+
+    private static var wasiStorageURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config", isDirectory: true)
+            .appendingPathComponent("aftertalk", isDirectory: true)
+            .appendingPathComponent("p2p_identity_wasi.json")
+    }
+
     public let peerID: String
     public let peerCode: String
     public let fingerprint: String
     public let defaultVirtualNetwork: UInt16
 
     public init(peerID: String = "a7f291c4e1b08843f1c2d3e4a5b6c7d8e9f00112233445566778899aabbccdde") {
-        self.peerID = peerID
-        self.peerCode = "aft1\(peerID.prefix(32))"
-        self.fingerprint = Self.fingerprint(forPeerID: peerID)
+        let normalized = peerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.peerID = normalized
+        self.peerCode = "aft1\(normalized.prefix(32))"
+        self.fingerprint = Self.fingerprint(forPeerID: normalized)
         self.defaultVirtualNetwork = 24810
     }
 
     public static func loadOrCreate() throws -> NodeIdentity {
-        let key = "AfterTalk.WASI.P2PPeerID.v1"
-        if let saved = UserDefaults.standard.string(forKey: key), saved.count >= 32 {
-            return NodeIdentity(peerID: saved)
+        if let data = try? Data(contentsOf: wasiStorageURL),
+           let decoded = try? JSONDecoder().decode(PersistedWASIIdentity.self, from: data),
+           decoded.peerID.count >= 32 {
+            let identity = NodeIdentity(peerID: decoded.peerID)
+            UserDefaults.standard.set(identity.peerID, forKey: defaultsKey)
+            return identity
+        }
+        if let saved = UserDefaults.standard.string(forKey: defaultsKey), saved.count >= 32 {
+            let identity = NodeIdentity(peerID: saved)
+            try? identity.save()
+            return identity
         }
         var bytes = [UInt8](repeating: 0, count: 32)
         for i in 0..<bytes.count { bytes[i] = UInt8.random(in: 0...255) }
         let hex = Data(bytes).p2pHexString
-        UserDefaults.standard.set(hex, forKey: key)
-        return NodeIdentity(peerID: hex)
+        let identity = NodeIdentity(peerID: hex)
+        try? identity.save()
+        return identity
     }
 
     public func save() throws {
-        UserDefaults.standard.set(peerID, forKey: "AfterTalk.WASI.P2PPeerID.v1")
+        UserDefaults.standard.set(peerID, forKey: Self.defaultsKey)
+        UserDefaults.standard.synchronize()
+        let url = Self.wasiStorageURL
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(PersistedWASIIdentity(peerID: peerID)) {
+            try data.write(to: url)
+        }
     }
 
     public func exportEncryptedBackup(passphrase: String) throws -> Data {
