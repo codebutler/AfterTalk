@@ -707,7 +707,7 @@ async function main() {
     }
 
     // 4c. Verify `?nop2p=1` opt-out URL parameter keeps P2P stopped at boot!
-    const noP2PUrl = `http://127.0.0.1:${port}/?noautoboot=1&nop2p=1`;
+    const noP2PUrl = `http://127.0.0.1:${port}/?noautoboot=1&nop2p=1&wisp=off`;
     const tabNoP2P = await openTab(cdpPort, noP2PUrl);
     attachWatchers(tabNoP2P.cdp, 'TabNoP2P');
     try {

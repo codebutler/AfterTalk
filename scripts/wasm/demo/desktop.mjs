@@ -184,8 +184,9 @@ async function bootDesktop() {
   // Enable Wisp v1/v2 outbound TCP/UDP internet uplink by default on `/demo/`
   // using the public `mercury` relay preset, with clean `?wisp=off` / `?wisp=0` /
   // `?nowisp=1` opt-out for offline or deterministic CI verification.
+  const urlParams = new URLSearchParams(location.search);
   let onWispStateChange = () => {};
-  const wispBootConfig = resolveWispBootConfig(location.search);
+  const wispBootConfig = resolveWispBootConfig(urlParams);
   if (wispBootConfig.enabled && wispBootConfig.url) {
     try {
       vnetRouter.enableWisp({
