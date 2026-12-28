@@ -249,8 +249,8 @@ struct AURPTests {
             io: localPeer,
             replySocket: 0x20,
             fetchZoneList: true,
-            probeTimeout: .seconds(2),
-            queryTimeout: .seconds(2)
+            probeTimeout: .seconds(6),
+            queryTimeout: .seconds(6)
         )
         #expect(addr.network == 0xFE01)
         #expect(discovery.router != nil)

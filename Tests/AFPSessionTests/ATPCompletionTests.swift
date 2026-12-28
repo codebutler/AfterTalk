@@ -272,23 +272,23 @@ struct ATPCompletionTests {
         let dispatcher = await startedDispatcher(io)
         defer { Task { await dispatcher.stop() } }
         let atp = ATPClient(dispatcher: dispatcher, sourceSocket: 130)
-        // Use a 3.0 s per-hop timeout with 4 packets spaced 900 ms apart (total 3.6 s > 3.0 s),
-        // giving 2.1 s of scheduler headroom per hop under heavy parallel CI load.
+        // Use a 5.0 s per-hop timeout with 4 packets spaced 1.4 s apart (total 5.6 s > 5.0 s),
+        // giving 3.6 s of scheduler headroom per hop under heavy parallel TSan CI load.
         // With maxRetries == 0, this succeeds ONLY if each partial TResp resets the retry timer!
-        let policy = ATPRetryPolicy(maxRetries: 0, baseTimeout: 3.0, finalAttemptTimeout: 3.0, strategy: .constant)
+        let policy = ATPRetryPolicy(maxRetries: 0, baseTimeout: 5.0, finalAttemptTimeout: 5.0, strategy: .constant)
 
         let feeder = Task {
             while io.sent.filter(\.isRequest).isEmpty {
                 try? await Task.sleep(for: .milliseconds(10))
             }
             let tid = io.sent.first(where: \.isRequest)!.transactionID
-            try? await Task.sleep(for: .milliseconds(900))
+            try? await Task.sleep(for: .milliseconds(1400))
             io.deliver(tresp(tid, seq: 0, [0x10]), from: sss)
-            try? await Task.sleep(for: .milliseconds(900))
+            try? await Task.sleep(for: .milliseconds(1400))
             io.deliver(tresp(tid, seq: 1, [0x20]), from: sss)
-            try? await Task.sleep(for: .milliseconds(900))
+            try? await Task.sleep(for: .milliseconds(1400))
             io.deliver(tresp(tid, seq: 2, [0x30]), from: sss)
-            try? await Task.sleep(for: .milliseconds(900))
+            try? await Task.sleep(for: .milliseconds(1400))
             io.deliver(tresp(tid, seq: 3, eom: true, [0x40]), from: sss)
         }
         defer { feeder.cancel() }

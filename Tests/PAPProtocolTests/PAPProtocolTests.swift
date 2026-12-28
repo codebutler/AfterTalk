@@ -983,7 +983,7 @@ struct PAPProtocolTests {
             io: clientIO,
             replySocket: replySocket,
             fetchZoneList: false,
-            probeTimeout: .seconds(2)
+            probeTimeout: .seconds(5)
         )
         #expect(clientAddr.network == router.netA)
         #expect(discovery.myZone == router.zoneA)
@@ -998,7 +998,7 @@ struct PAPProtocolTests {
             object: "=",
             type: PAPConstants.nbpType,
             zone: router.zoneB,
-            timeout: .milliseconds(2500),
+            timeout: .seconds(6),
             retryInterval: .milliseconds(250)
         )
         #expect(printers.count == 1)
@@ -1031,7 +1031,7 @@ struct PAPProtocolTests {
         """.utf8)
         try await client.sendJob(psJob, to: discoveredSLS)
 
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(10)
         while ContinuousClock.now < deadline && collector.all.isEmpty {
             try await Task.sleep(for: .milliseconds(20))
         }

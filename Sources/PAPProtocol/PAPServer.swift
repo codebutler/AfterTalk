@@ -619,7 +619,7 @@ public actor PAPServer {
                     io: io,
                     replySocket: configuration.slsSocket,
                     fetchZoneList: false,
-                    probeTimeout: .milliseconds(350)
+                    probeTimeout: .milliseconds(1000)
                 )
                 acquired = addr
                 self.learnedLocalZone = discovery.myZone

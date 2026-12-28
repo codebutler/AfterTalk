@@ -22,7 +22,7 @@ jobs:
   # Fast path-filter job so PRs only boot runners for affected targets while
   # emitting `conclusion: skipped` (satisfying GitHub Rulesets in 0s) for
   # unaffected required checks. Pushes to `main` and `workflow_dispatch`
-  # always run every job.
+  # always run every core job.
   changes:
     name: Detect changed paths
     if: github.event.action != 'closed'
@@ -46,7 +46,7 @@ jobs:
           # negated pattern (`!**/*.md`) matches every non-Markdown file in the repo and fails
           # to exclude `.md` files matched by earlier positive globs. Using `every` with a
           # grouped positive glob array (`added|copied|deleted|modified|renamed|unmerged`) plus
-          # `'!**/*.md'` requires each changed file to match a code path AND not be Markdown.
+          # negated patterns requires each changed file to match a code path AND pass exclusions.
           predicate-quantifier: 'every'
           filters: |
             swift_core:
@@ -70,6 +70,10 @@ jobs:
                   - '.github/workflows/swift.yml'
                   - '.github/problem-matchers/**'
               - '!**/*.md'
+              - '!Sources/AfterTalkCLI/**'
+              - '!Sources/AfterTalkEmbed/**'
+              - '!Sources/AfterTalkEmbedKit/**'
+              - '!Sources/CCrashSignalHandler/**'
             wayland_gui:
               - added|copied|deleted|modified|renamed|unmerged:
                   - 'Package.swift'
@@ -82,10 +86,16 @@ jobs:
                   - '.github/scripts/**'
                   - '.github/problem-matchers/**'
               - '!**/*.md'
+              - '!Sources/AfterTalkCLI/**'
+              - '!Sources/AfterTalkEmbed/**'
+              - '!Sources/AfterTalkEmbedKit/**'
+              - '!Sources/AfterTalkFS/**'
+              - '!Sources/AfterTalkHelper/**'
             wasm:
               - added|copied|deleted|modified|renamed|unmerged:
                   - 'Package.swift'
                   - 'Package.resolved'
+                  - 'Sources/CBigIntMath/**'
                   - 'Sources/AfterTalkEmbed/**'
                   - 'Sources/AfterTalkEmbedKit/**'
                   - 'Sources/Shared/**'
@@ -95,7 +105,8 @@ jobs:
                   - 'Sources/AFPServer/**'
                   - 'Sources/AFPSession/**'
                   - 'scripts/build-wasm.sh'
-                  - 'scripts/wasm/**'
+                  - 'scripts/wasm/test/**'
+                  - 'scripts/wasm/web/**'
                   - '.github/workflows/swift.yml'
                   - '.github/scripts/**'
               - '!**/*.md'
@@ -119,26 +130,26 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .build
-          key: ${{ runner.os }}-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-
+            ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-
 
       - name: Test CI annotator
         run: python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
 
-      - name: Build
+      - name: Build (products + test targets)
         run: |
           echo "::add-matcher::.github/problem-matchers/swift-compiler.json"
           trap 'echo "::remove-matcher owner=swift-compiler::"' EXIT
-          swift build
+          swift build --build-tests --disable-index-store
 
       - name: Run tests
-        run: python3 .github/scripts/annotate-swift-test.py --title "Build & Test (macOS)" -- swift test --parallel --num-workers 3
+        run: python3 .github/scripts/annotate-swift-test.py --title "Build & Test (macOS)" -- swift test --skip-build --parallel --num-workers 3
 
       - name: Run strict cooperative-pool network tests
         env:
           LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
-        run: python3 .github/scripts/annotate-swift-test.py --title "Strict Cooperative Pool (macOS)" -- swift test --parallel --num-workers 3 --filter 'AfterTalkMCPTests|AppleNetworkAssistantTests|MacIPGatewayTests|PAPProtocolTests|AppleTalkP2PTests'
+        run: python3 .github/scripts/annotate-swift-test.py --title "Strict Cooperative Pool (macOS)" -- swift test --skip-build --parallel --num-workers 3 --filter 'AfterTalkMCPTests|AppleNetworkAssistantTests|MacIPGatewayTests|PAPProtocolTests|AppleTalkP2PTests'
 
   build-macos-xcode:
     name: Build Xcode App & FSKit (macOS)
@@ -159,13 +170,15 @@ jobs:
           swift --version
           xcodebuild -version
 
-      - name: Cache Xcode SwiftPM packages
+      - name: Cache Xcode SwiftPM packages and intermediates
         uses: actions/cache@v4
         with:
-          path: DerivedData/SourcePackages
-          key: ${{ runner.os }}-${{ github.repository }}-xcode-spm-${{ hashFiles('project.yml', 'Package.resolved') }}
+          path: |
+            DerivedData/SourcePackages
+            DerivedData/Build
+          key: ${{ runner.os }}-${{ github.repository }}-xcode-v2-${{ hashFiles('project.yml', 'Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-${{ github.repository }}-xcode-spm-
+            ${{ runner.os }}-${{ github.repository }}-xcode-v2-
 
       - name: Generate Xcode project
         run: |
@@ -191,6 +204,8 @@ jobs:
             -skipMacroValidation \
             -skipPackagePluginValidation \
             -quiet \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             build
@@ -209,35 +224,33 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Check Swift and Python versions
+      - name: Check Swift and install cache/test tools
         run: |
           swift --version
-          if ! command -v python3 >/dev/null 2>&1; then
-            apt-get update -qq && apt-get install -y --no-install-recommends python3
-          fi
+          apt-get update -qq && apt-get install -y --no-install-recommends python3 zstd
           python3 --version
 
       - name: Cache SwiftPM dependencies
         uses: actions/cache@v4
         with:
           path: .build
-          key: ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-
+            ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-
 
-      - name: Build
+      - name: Build (products + test targets)
         run: |
           echo "::add-matcher::.github/problem-matchers/swift-compiler.json"
           trap 'echo "::remove-matcher owner=swift-compiler::"' EXIT
-          swift build
+          swift build --build-tests --disable-index-store
 
       - name: Run tests
-        run: python3 .github/scripts/annotate-swift-test.py --title "Build & Test (Linux)" -- swift test
+        run: python3 .github/scripts/annotate-swift-test.py --title "Build & Test (Linux)" -- swift test --skip-build
 
       - name: Run strict cooperative-pool network tests
         env:
           LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
-        run: python3 .github/scripts/annotate-swift-test.py --title "Strict Cooperative Pool (Linux)" -- swift test --filter 'AfterTalkMCPTests|AppleNetworkAssistantTests|MacIPGatewayTests|PAPProtocolTests|AppleTalkP2PTests'
+        run: python3 .github/scripts/annotate-swift-test.py --title "Strict Cooperative Pool (Linux)" -- swift test --skip-build --filter 'AfterTalkMCPTests|AppleNetworkAssistantTests|MacIPGatewayTests|PAPProtocolTests|AppleTalkP2PTests'
 
   build-linux-gui-wayland:
     name: Linux GUI & Headless Wayland (Sway)
@@ -257,7 +270,7 @@ jobs:
         run: |
           apt-get update -qq
           apt-get install -y --no-install-recommends \
-            ca-certificates curl cmake ninja-build pkg-config python3 \
+            ca-certificates curl cmake ninja-build pkg-config python3 zstd \
             sway grim \
             libgl1-mesa-dri libegl-mesa0 libgl-dev libgles2-mesa-dev \
             libwayland-dev wayland-protocols libxkbcommon-dev \
@@ -295,18 +308,23 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .build
-          key: ${{ runner.os }}-gui-swift-6.4.4-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-gui-swift-6.4.4-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-gui-swift-6.4.4-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-
+            ${{ runner.os }}-gui-swift-6.4.4-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-
 
       - name: Build AfterTalkGUI & run SwiftImGuiTests
+        env:
+          # Only register SwiftImGuiTests in this job so `swift test --filter SwiftImGuiTests`
+          # does not waste ~4.5 minutes compiling all 23 non-GUI test targets (already tested in
+          # `Build & Test (Linux)`).
+          AFTERTALK_ONLY_GUI_TESTS: "1"
         run: |
           (
             echo "::add-matcher::.github/problem-matchers/swift-compiler.json"
             trap 'echo "::remove-matcher owner=swift-compiler::"' EXIT
-            swift build --product AfterTalkGUI
+            swift build --product AfterTalkGUI --disable-index-store
           )
-          python3 .github/scripts/annotate-swift-test.py --title "SwiftImGuiTests (Linux)" -- swift test --filter SwiftImGuiTests
+          python3 .github/scripts/annotate-swift-test.py --title "SwiftImGuiTests (Linux)" -- swift test --disable-index-store --filter SwiftImGuiTests
 
       - name: Run headless Wayland (Sway) multi-window verification
         run: python3 .github/scripts/annotate-swift-test.py --title "Headless Wayland (Sway)" -- ./scripts/test-wayland-headless.sh --skip-build --out /tmp/wayland-sway-multiwindow.png
@@ -337,20 +355,47 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install build tools
+        run: apt-get update -qq && apt-get install -y --no-install-recommends curl ca-certificates python3 zstd
+
+      - name: Cache Swift WASI SDK
+        uses: actions/cache@v4
+        with:
+          path: /root/.swiftpm/swift-sdks
+          key: ubuntu-24.04-swift-6.4.4-wasm-sdk-01e9c7af
+
       - name: Install the wasm SDK
         run: |
-          swift sdk install \
-            https://download.swift.org/swift-6.4.4-release/wasm-sdk/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE_wasm.artifactbundle.tar.gz \
-            --checksum 01e9c7af493f398d545050d5279901fff0fd9f3d0bd2fb345fd5ea862063a734
+          if [ ! -d /root/.swiftpm/swift-sdks/swift-6.4.4-RELEASE_wasm.artifactbundle ]; then
+            swift sdk install \
+              https://download.swift.org/swift-6.4.4-release/wasm-sdk/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE_wasm.artifactbundle.tar.gz \
+              --checksum 01e9c7af493f398d545050d5279901fff0fd9f3d0bd2fb345fd5ea862063a734
+          fi
+
+      - name: Cache wasm-opt (binaryen)
+        uses: actions/cache@v4
+        with:
+          path: /tmp/binaryen-version_132
+          key: ubuntu-24.04-binaryen-132-x86_64
 
       - name: Install wasm-opt
         run: |
-          apt-get update && apt-get install -y --no-install-recommends curl ca-certificates python3
-          curl -fsSL -o binaryen.tar.gz \
-            https://github.com/WebAssembly/binaryen/releases/download/version_132/binaryen-version_132-x86_64-linux.tar.gz
-          echo "195ddc94f9bc89f45abdabb0b9eea86023d727ba90eac8b35b80f2544fc30572  binaryen.tar.gz" | sha256sum -c -
-          tar xzf binaryen.tar.gz
-          echo "$PWD/binaryen-version_132/bin" >> "$GITHUB_PATH"
+          if [ ! -x /tmp/binaryen-version_132/bin/wasm-opt ]; then
+            curl -fsSL -o /tmp/binaryen.tar.gz \
+              https://github.com/WebAssembly/binaryen/releases/download/version_132/binaryen-version_132-x86_64-linux.tar.gz
+            echo "195ddc94f9bc89f45abdabb0b9eea86023d727ba90eac8b35b80f2544fc30572  /tmp/binaryen.tar.gz" | sha256sum -c -
+            tar xzf /tmp/binaryen.tar.gz -C /tmp
+            rm -f /tmp/binaryen.tar.gz
+          fi
+          echo "/tmp/binaryen-version_132/bin" >> "$GITHUB_PATH"
+
+      - name: Cache SwiftPM WASI embed build
+        uses: actions/cache@v4
+        with:
+          path: .build-wasm
+          key: ${{ runner.os }}-swift-6.4.4-wasm-embed-v1-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-swift-6.4.4-wasm-embed-v1-
 
       - name: Build, shrink and run the proof
         run: python3 .github/scripts/annotate-swift-test.py --title "WebAssembly Embed (build + proofs)" -- scripts/build-wasm.sh
@@ -361,12 +406,14 @@ jobs:
           name: AfterTalkEmbed
           path: .build-wasm/dist/AfterTalkEmbed.wasm
 
-  # Runtime sanitizer and release-mode test jobs run on pushes to `main`,
-  # nightly cron schedule, and `workflow_dispatch` so PR checks stay fast while
-  # catching data races, memory errors, UB, and `-O` lifetime bugs automatically.
+  # Nightly runtime sanitizer (TSan / ASan + UBSan) and release-mode test sweep.
+  # Runs on the nightly cron schedule and `workflow_dispatch` (rather than every
+  # push to `main`) so `main` stays well under GitHub's 10 GiB Actions cache quota
+  # and does not evict PR / Website WASM caches. Uses read-only `cache/restore` of
+  # the primary `.build` cache to reuse SwiftPM checkouts with 0 extra cache quota.
   sanitize-thread-macos:
     name: ThreadSanitizer (macOS)
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -376,22 +423,22 @@ jobs:
       - name: Check Swift version
         run: swift --version
 
-      - name: Cache SwiftPM TSan build
-        uses: actions/cache@v4
+      - name: Restore SwiftPM checkouts (read-only)
+        uses: actions/cache/restore@v4
         with:
           path: .build
-          key: ${{ runner.os }}-tsan-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-tsan-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-
+            ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-
 
       - name: Run ThreadSanitizer tests
         env:
           TSAN_OPTIONS: "suppressions=${{ github.workspace }}/.github/tsan-suppressions.txt"
-        run: python3 .github/scripts/annotate-swift-test.py --title "ThreadSanitizer (macOS)" -- swift test --sanitize=thread --parallel --num-workers 3
+        run: python3 .github/scripts/annotate-swift-test.py --title "ThreadSanitizer (macOS)" -- swift test --disable-index-store --sanitize=thread --parallel --num-workers 3
 
   sanitize-asan-ubsan-macos:
     name: ASan + UBSan (macOS)
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -401,20 +448,20 @@ jobs:
       - name: Check Swift version
         run: swift --version
 
-      - name: Cache SwiftPM ASan+UBSan build
-        uses: actions/cache@v4
+      - name: Restore SwiftPM checkouts (read-only)
+        uses: actions/cache/restore@v4
         with:
           path: .build
-          key: ${{ runner.os }}-asan-ubsan-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-asan-ubsan-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-
+            ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-
 
       - name: Run AddressSanitizer + UndefinedBehaviorSanitizer tests
-        run: python3 .github/scripts/annotate-swift-test.py --title "ASan + UBSan (macOS)" -- swift test --sanitize=address --sanitize=undefined --parallel --num-workers 3
+        run: python3 .github/scripts/annotate-swift-test.py --title "ASan + UBSan (macOS)" -- swift test --disable-index-store --sanitize=address --sanitize=undefined --parallel --num-workers 3
 
   release-test-macos:
     name: Release Tests (macOS)
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-26
     timeout-minutes: 35
     steps:
@@ -424,20 +471,20 @@ jobs:
       - name: Check Swift version
         run: swift --version
 
-      - name: Cache SwiftPM Release build
-        uses: actions/cache@v4
+      - name: Restore SwiftPM checkouts (read-only)
+        uses: actions/cache/restore@v4
         with:
           path: .build
-          key: ${{ runner.os }}-release-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-release-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-
+            ${{ runner.os }}-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-
 
       - name: Run Release-mode tests
-        run: python3 .github/scripts/annotate-swift-test.py --title "Release Tests (macOS)" -- swift test -c release --parallel --num-workers 3
+        run: python3 .github/scripts/annotate-swift-test.py --title "Release Tests (macOS)" -- swift test --disable-index-store -c release --parallel --num-workers 3
 
   release-test-linux:
     name: Release Tests (Linux)
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     container: swift:6.4.4-noble
     timeout-minutes: 35
@@ -445,21 +492,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Check Swift and Python versions
+      - name: Check Swift and install cache/test tools
         run: |
           swift --version
-          if ! command -v python3 >/dev/null 2>&1; then
-            apt-get update -qq && apt-get install -y --no-install-recommends python3
-          fi
+          apt-get update -qq && apt-get install -y --no-install-recommends python3 zstd
           python3 --version
 
-      - name: Cache SwiftPM Release build (Linux)
-        uses: actions/cache@v4
+      - name: Restore SwiftPM checkouts (read-only)
+        uses: actions/cache/restore@v4
         with:
           path: .build
-          key: ${{ runner.os }}-release-swift-6.4.4-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-release-swift-6.4.4-${{ github.repository }}-spm-v2-${{ hashFiles('Package.swift') }}-
+            ${{ runner.os }}-swift-6.4.4-${{ github.repository }}-spm-v3-${{ hashFiles('Package.swift') }}-
 
       - name: Run Release-mode tests
-        run: python3 .github/scripts/annotate-swift-test.py --title "Release Tests (Linux)" -- swift test -c release
+        run: python3 .github/scripts/annotate-swift-test.py --title "Release Tests (Linux)" -- swift test --disable-index-store -c release

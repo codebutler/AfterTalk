@@ -762,6 +762,14 @@ let nonisolatedNonsendingTargets: Set<String> = [
     "TimeServer",
 ]
 
+/// Linux GUI Wayland CI optimization (`AFTERTALK_ONLY_GUI_TESTS=1`): omit the non-GUI
+/// test targets (which are already compiled and executed in `Build & Test (Linux)`) so
+/// `swift test --filter SwiftImGuiTests` does not spend ~4.5 minutes building unrelated
+/// test bundles just to run `SwiftImGuiTests`.
+if ProcessInfo.processInfo.environment["AFTERTALK_ONLY_GUI_TESTS"] == "1" {
+    packageTargets.removeAll { $0.type == .test && $0.name != "SwiftImGuiTests" }
+}
+
 // Enforce warnings-as-errors (SE-0443) and Swift 6.2 compile-time hardening
 // (SE-0409, SE-0444, SE-0335, plus SE-0458 on protocol/parser targets and
 // SE-0461 on audited targets) on every AfterTalk Swift target.

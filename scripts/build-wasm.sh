@@ -15,8 +15,8 @@ mkdir -p "$out"
 sdk_args=(--swift-sdk swift-6.4.4-RELEASE_wasm)
 [[ -n "${SWIFT_SDKS_PATH:-}" ]] && sdk_args+=(--swift-sdks-path "$SWIFT_SDKS_PATH")
 
-swift build -c release --product AfterTalkEmbed --scratch-path "$scratch" "${sdk_args[@]}" ${SWIFTPM_FLAGS:-}
-raw="$(swift build -c release --product AfterTalkEmbed --scratch-path "$scratch" "${sdk_args[@]}" ${SWIFTPM_FLAGS:-} --show-bin-path)/AfterTalkEmbed.wasm"
+swift build -c release --disable-index-store --product AfterTalkEmbed --scratch-path "$scratch" "${sdk_args[@]}" ${SWIFTPM_FLAGS:-}
+raw="$(swift build -c release --disable-index-store --product AfterTalkEmbed --scratch-path "$scratch" "${sdk_args[@]}" ${SWIFTPM_FLAGS:-} --show-bin-path)/AfterTalkEmbed.wasm"
 cp "$raw" "$out/AfterTalkEmbed.raw.wasm"
 # FoundationEssentials keeps the module near 22 MB raw; full Foundation (an
 # unconditional `import Foundation` on WASI) links ICU and roughly triples it.
@@ -29,9 +29,30 @@ fi
 
 node --check scripts/wasm/web/p2p-client.js
 node scripts/wasm/test/sizes.mjs "$out/AfterTalkEmbed.raw.wasm" "$out/AfterTalkEmbed.wasm"
-node scripts/wasm/test/two-stations.mjs "$out/AfterTalkEmbed.wasm"
-node scripts/wasm/test/four-stations.mjs "$out/AfterTalkEmbed.wasm"
-node scripts/wasm/test/server-ops.mjs "$out/AfterTalkEmbed.wasm"
-node scripts/wasm/test/client-ops.mjs "$out/AfterTalkEmbed.wasm"
-node scripts/wasm/test/mac-responder.mjs "$out/AfterTalkEmbed.wasm"
-node scripts/wasm/test/p2p-ops.mjs "$out/AfterTalkEmbed.wasm"
+
+# Run the six independent in-memory Node.js WASI station proofs in parallel,
+# buffering each script's output so logs remain clean and deterministic.
+proofs=(
+  scripts/wasm/test/two-stations.mjs
+  scripts/wasm/test/four-stations.mjs
+  scripts/wasm/test/server-ops.mjs
+  scripts/wasm/test/client-ops.mjs
+  scripts/wasm/test/mac-responder.mjs
+  scripts/wasm/test/p2p-ops.mjs
+)
+log_dir="$(mktemp -d "${TMPDIR:-/tmp}/aftertalk-wasm-proofs.XXXXXX")"
+trap 'rm -rf "$log_dir"' EXIT
+pids=()
+for i in "${!proofs[@]}"; do
+  node "${proofs[$i]}" "$out/AfterTalkEmbed.wasm" >"$log_dir/$i.log" 2>&1 &
+  pids+=("$!")
+done
+
+status=0
+for i in "${!proofs[@]}"; do
+  if ! wait "${pids[$i]}"; then
+    status=1
+  fi
+  cat "$log_dir/$i.log"
+done
+exit "$status"

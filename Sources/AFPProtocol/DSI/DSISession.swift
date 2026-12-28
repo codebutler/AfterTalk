@@ -41,6 +41,10 @@ public actor DSISession: AFPTransport {
     // Connection state
     private var isConnected = false
     private var requestID: UInt16 = 0
+    /// Monotonic generation incremented on connect/disconnect so a stale receive loop
+    /// from a previous TCP connection (e.g. `DSIGetStatus` before reconnect) cannot tear
+    /// down or deliver frames to a freshly established session.
+    private var connectionGeneration: UInt64 = 0
 
     // Pending request tracking
     private var pendingRequests: [UInt16: CheckedContinuation<DSIResponse, any Error>] = [:]
@@ -128,10 +132,11 @@ public actor DSISession: AFPTransport {
         logger.info("Connecting via frame transport")
 
         try await frameTransport.connect()
+        connectionGeneration &+= 1
         isConnected = true
 
-        // Start background recv loop to process incoming frames
-        startRecvLoop()
+        // Start background recv loop to process incoming frames for this generation
+        startRecvLoop(generation: connectionGeneration)
 
         logger.info("Connection established")
     }
@@ -169,6 +174,8 @@ public actor DSISession: AFPTransport {
     /// Disconnect from the server
     public func disconnect() async {
         logger.debug("Disconnecting")
+
+        connectionGeneration &+= 1
 
         // Cancel background tasks first
         tickleTask?.cancel()
@@ -392,17 +399,18 @@ public actor DSISession: AFPTransport {
 
     /// Background task that continuously receives frames from the transport
     /// and dispatches them to the appropriate handler
-    private func startRecvLoop() {
+    private func startRecvLoop(generation: UInt64) {
+        recvTask?.cancel()
         recvTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { break }
 
                 do {
                     let frameData = try await self.frameTransport.recv()
-                    await self.handleIncomingFrame(frameData)
+                    await self.handleIncomingFrame(frameData, generation: generation)
                 } catch {
                     if !Task.isCancelled {
-                        await self.handleConnectionError(error)
+                        await self.handleConnectionError(error, generation: generation)
                     }
                     break
                 }
@@ -411,7 +419,8 @@ public actor DSISession: AFPTransport {
     }
 
     /// Process an incoming DSI frame
-    private func handleIncomingFrame(_ frameData: Data) {
+    private func handleIncomingFrame(_ frameData: Data, generation: UInt64) {
+        guard generation == connectionGeneration else { return }
         // Parse the DSI header from the frame
         guard let header = try? DSIHeader(data: frameData) else {
             logger.warning("Received invalid DSI frame (\(frameData.count) bytes)")
@@ -477,9 +486,10 @@ public actor DSISession: AFPTransport {
             logger.info("Server closed DSI session (reqID=\(header.requestID))")
             let closeReply = DSIPacketBuilder.closeSessionReplyPacket(requestID: header.requestID)
             let transport = self.frameTransport
+            let gen = generation
             Task {
                 try? await transport.send(closeReply)
-                await handleConnectionError(DSIError.sessionClosed)
+                await handleConnectionError(DSIError.sessionClosed, generation: gen)
             }
 
         default:
@@ -532,7 +542,8 @@ public actor DSISession: AFPTransport {
         }
     }
 
-    private func handleConnectionError(_ error: any Error) async {
+    private func handleConnectionError(_ error: any Error, generation: UInt64) async {
+        guard generation == connectionGeneration else { return }
         logger.error("DSI handleConnectionError: \(error) (pending requests: \(pendingRequests.count))")
         isConnected = false
 
