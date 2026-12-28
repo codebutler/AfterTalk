@@ -14,13 +14,12 @@
 public import FoundationEssentials
 #else
 public import Foundation
+import Dispatch
 #endif
 import Logging
 
 #if canImport(Darwin)
 import Darwin
-#elseif canImport(Glibc)
-import Glibc
 #endif
 
 /// Descriptor for a single AFP volume advertised in `_adisk._tcp.` TXT records (`dk<N>`).
@@ -269,9 +268,10 @@ public enum AFPTimeMachineAdvertisement {
     }
 
     #if !os(WASI)
-    /// Discover the primary active non-loopback Ethernet MAC address on the host (`AF_LINK` on
-    /// macOS/Darwin, `AF_PACKET` on Linux/Glibc), preferring `preferredInterface` (or `en0`/`eth0`).
-    /// Falls back to ``deterministicStableMAC(serverName:serverSignature:)`` when unavailable.
+    /// Discover the primary active non-loopback Ethernet MAC address on the host (`AF_LINK` via
+    /// `getifaddrs` on macOS/Darwin, `/sys/class/net/<iface>/address` on Linux), preferring
+    /// `preferredInterface` (or `en0`/`eth0`). Falls back to
+    /// ``deterministicStableMAC(serverName:serverSignature:)`` when unavailable.
     public static func resolveHostMACAddress(
         preferredInterface: String? = nil,
         serverName: String,
@@ -284,6 +284,7 @@ public enum AFPTimeMachineAdvertisement {
     }
 
     private static func detectSystemMACAddress(preferredInterface: String?) -> String? {
+        #if canImport(Darwin)
         var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
         guard unsafe getifaddrs(&ifaddrPtr) == 0, let first = unsafe ifaddrPtr else {
             return nil
@@ -294,12 +295,11 @@ public enum AFPTimeMachineAdvertisement {
         var cursor: UnsafeMutablePointer<ifaddrs>? = unsafe first
         while let ptr = unsafe cursor {
             defer { unsafe cursor = ptr.pointee.ifa_next }
-            let flags = Int32(unsafe ptr.pointee.ifa_flags)
-            let isLoopback = (flags & IFF_LOOPBACK) != 0
-            let isUpRunning = (flags & IFF_UP) != 0 && (flags & IFF_RUNNING) != 0
+            let flags = Int(unsafe ptr.pointee.ifa_flags)
+            let isLoopback = (flags & Int(IFF_LOOPBACK)) != 0
+            let isUpRunning = (flags & Int(IFF_UP)) != 0 && (flags & Int(IFF_RUNNING)) != 0
             if !isLoopback, let namePtr = unsafe ptr.pointee.ifa_name, let addrPtr = unsafe ptr.pointee.ifa_addr {
                 let ifName = unsafe String(cString: namePtr)
-                #if canImport(Darwin)
                 if unsafe addrPtr.pointee.sa_family == UInt8(AF_LINK) {
                     let sdl = unsafe addrPtr.withMemoryRebound(to: sockaddr_dl.self, capacity: 1) { unsafe $0.pointee }
                     let alen = Int(sdl.sdl_alen)
@@ -315,24 +315,39 @@ public enum AFPTimeMachineAdvertisement {
                         }
                     }
                 }
-                #elseif canImport(Glibc)
-                if unsafe addrPtr.pointee.sa_family == UInt16(AF_PACKET) {
-                    let sll = unsafe addrPtr.withMemoryRebound(to: sockaddr_ll.self, capacity: 1) { unsafe $0.pointee }
-                    if Int(sll.sll_halen) == 6 {
-                        let macBytes: [UInt8] = withUnsafeBytes(of: sll.sll_addr) { raw in
-                            guard raw.count >= 6 else { return [] }
-                            return (0..<6).map { unsafe raw[$0] }
-                        }
-                        if macBytes.contains(where: { $0 != 0 }),
-                           let formatted = formatMACAddress(macBytes) {
-                            candidates.append((name: ifName, mac: formatted, isUpRunning: isUpRunning))
-                        }
-                    }
-                }
-                #endif
             }
         }
+        return selectPreferredMAC(from: candidates, preferredInterface: preferredInterface)
+        #elseif os(Linux)
+        let sysNetRoot = "/sys/class/net"
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: sysNetRoot) else {
+            return nil
+        }
+        var candidates: [(name: String, mac: String, isUpRunning: Bool)] = []
+        for ifName in entries.sorted() where ifName != "lo" {
+            let addrPath = "\(sysNetRoot)/\(ifName)/address"
+            guard let rawAddr = try? String(contentsOfFile: addrPath, encoding: .utf8),
+                  let mac = normalizeMACAddress(rawAddr) else {
+                continue
+            }
+            let operPath = "\(sysNetRoot)/\(ifName)/operstate"
+            let operState = (try? String(contentsOfFile: operPath, encoding: .utf8))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let isUpRunning = (operState == "up" || operState == "unknown")
+            candidates.append((name: ifName, mac: mac, isUpRunning: isUpRunning))
+        }
+        return selectPreferredMAC(from: candidates, preferredInterface: preferredInterface)
+        #else
+        _ = preferredInterface
+        return nil
+        #endif
+    }
 
+    private static func selectPreferredMAC(
+        from candidates: [(name: String, mac: String, isUpRunning: Bool)],
+        preferredInterface: String?
+    ) -> String? {
         if let preferred = preferredInterface, !preferred.isEmpty,
            let exact = candidates.first(where: { $0.name == preferred }) {
             return exact.mac
@@ -402,16 +417,17 @@ public enum AFPTimeMachineAdvertisement {
 /// Best-effort Linux Avahi (`avahi-publish-service`) advertiser for `_afpovertcp._tcp` and
 /// `_adisk._tcp` when `enableTCP && enableBonjour` is enabled on Linux.
 ///
-/// Spawns `avahi-publish-service` on a dedicated non-cooperative `DispatchQueue` only if the
-/// binary is installed; silently no-ops on hosts without Avahi (e.g. minimal containers/CI).
+/// Spawns `avahi-publish-service` on a dedicated non-cooperative serial `DispatchQueue` only if
+/// the binary is installed; silently no-ops on hosts without Avahi (e.g. minimal containers/CI).
+/// All `Process` instances are created, stored, and terminated exclusively on `queue` to satisfy
+/// Swift 6.2 strict region isolation (`#RegionIsolation`).
 final class LinuxAvahiAdvertiser: @unchecked Sendable {
     private let logger = Logger(label: "com.codebutler.aftertalk.avahi")
     private let queue = DispatchQueue(label: "com.codebutler.aftertalk.avahi", qos: .utility)
-    private let lock = NSLock()
+    private let lock = ServerLock()
     private var afpProcess: Process?
     private var adiskProcess: Process?
     private var serviceName: String = ""
-    private var afpPort: UInt16 = 0
 
     func start(
         name: String,
@@ -426,16 +442,15 @@ final class LinuxAvahiAdvertiser: @unchecked Sendable {
         }
         lock.withLock {
             self.serviceName = name
-            self.afpPort = port
         }
         queue.async { [weak self] in
             guard let self else { return }
             let proc = Self.spawn(binary: binary, arguments: [name, "_afpovertcp._tcp", "\(port)"])
-            self.lock.withLock { self.afpProcess = proc }
+            self.afpProcess = proc
             if proc != nil {
                 self.logger.info("Advertising Avahi _afpovertcp._tcp '\(name)' on port \(port)")
             }
-            self.publishAdiskLocked(binary: binary, name: name, volumes: timeMachineVolumes, macAddress: macAddress)
+            self.publishAdiskOnQueue(binary: binary, name: name, volumes: timeMachineVolumes, macAddress: macAddress)
         }
     }
 
@@ -447,37 +462,37 @@ final class LinuxAvahiAdvertiser: @unchecked Sendable {
         let name = lock.withLock { serviceName }
         guard !name.isEmpty else { return }
         queue.async { [weak self] in
-            self?.publishAdiskLocked(binary: binary, name: name, volumes: volumes, macAddress: macAddress)
+            self?.publishAdiskOnQueue(binary: binary, name: name, volumes: volumes, macAddress: macAddress)
         }
     }
 
     func stop() {
-        let (afp, adisk) = lock.withLock { () -> (Process?, Process?) in
-            let pair = (afpProcess, adiskProcess)
-            afpProcess = nil
-            adiskProcess = nil
+        lock.withLock {
             serviceName = ""
-            afpPort = 0
-            return pair
         }
-        queue.async {
-            if let afp, afp.isRunning { afp.terminate() }
-            if let adisk, adisk.isRunning { adisk.terminate() }
+        queue.async { [weak self] in
+            guard let self else { return }
+            if let afp = self.afpProcess {
+                self.afpProcess = nil
+                if afp.isRunning { afp.terminate() }
+            }
+            if let adisk = self.adiskProcess {
+                self.adiskProcess = nil
+                if adisk.isRunning { adisk.terminate() }
+            }
         }
     }
 
-    private func publishAdiskLocked(
+    private func publishAdiskOnQueue(
         binary: String,
         name: String,
         volumes: [AFPTimeMachineVolumeTarget],
         macAddress: String
     ) {
-        let old = lock.withLock { () -> Process? in
-            let prev = adiskProcess
+        if let old = adiskProcess {
             adiskProcess = nil
-            return prev
+            if old.isRunning { old.terminate() }
         }
-        if let old, old.isRunning { old.terminate() }
 
         let txtPairs = AFPTimeMachineAdvertisement.txtRecords(
             macAddress: macAddress,
@@ -491,7 +506,7 @@ final class LinuxAvahiAdvertiser: @unchecked Sendable {
             args.append("\(pair.key)=\(pair.value)")
         }
         let proc = Self.spawn(binary: binary, arguments: args)
-        lock.withLock { adiskProcess = proc }
+        adiskProcess = proc
         if proc != nil {
             logger.info("Advertising Avahi _adisk._tcp '\(name)' (\(volumes.count) Time Machine volume(s))")
         }

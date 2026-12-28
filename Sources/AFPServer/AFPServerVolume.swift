@@ -7,6 +7,7 @@
 public import FoundationEssentials
 #else
 public import Foundation
+import Dispatch
 #endif
 #if canImport(Darwin)
 import Darwin
@@ -1512,6 +1513,9 @@ actor LocalForkHandle: ForkHandle {
     }
 
     private static func isNoSpaceError(_ error: any Error) -> Bool {
+        if let posix = error as? POSIXError, posix.code == .ENOSPC {
+            return true
+        }
         let nsErr = error as NSError
         if nsErr.domain == NSPOSIXErrorDomain && nsErr.code == Int(ENOSPC) {
             return true
