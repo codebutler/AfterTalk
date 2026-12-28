@@ -11,8 +11,11 @@ import AFPProtocol
 import AFPServer
 import AppleNetworkAssistant
 import AppleTalkCore
+import AppleTalkP2P
 import ClassicMacArchives
+import PAPProtocol
 import SwiftImGui
+import TimbuktuProtocol
 import Utilities
 
 // MARK: - In-Memory AFP Fork & Volume
@@ -618,10 +621,13 @@ final class WASIVirtualEnvironment {
 
     private var serverCore: AFPServerCore?
     private var serverSocket: AppleTalkSocket?
+    private var dsiTCPServer: WASIVNetDSIServer?
+    private var slpResponder: WASISLPResponder?
     private var serverTasks: [Task<Void, Never>] = []
     private var primaryVolume: InMemoryAFPVolume?
     private var booted = false
     private(set) var serverRunning = false
+    private(set) var dsiTCPRunning = false
     private(set) var hostedServerName: String = "AfterTalk"
     private(set) var nbpRefreshToken: UInt64 = 0
 
@@ -647,11 +653,27 @@ final class WASIVirtualEnvironment {
         guard !booted else { return }
         booted = true
 
+        // Wire browser P2P fabric (`BroadcastChannel` multi-tab + WebRTC) into `P2PManager`.
+        WASIP2PBridge.installHooks()
+
         let volumeName = Self.isVirtualLANMode ? "AfterTalk Shared" : "Macintosh HD"
         let volume = InMemoryAFPVolume(name: volumeName, volumeID: 1)
         primaryVolume = volume
         let serverName = Self.isVirtualLANMode ? "AfterTalk" : "Macintosh Quadra 840AV"
         hostedServerName = serverName
+
+        // Configure browser virtual TCP/IP defaults (`10.0.2.1/24`, Retro Proxy `:8080`,
+        // MacIP pool `10.0.2.200–10.0.2.240`) so starting services works out of the box.
+        if Self.isVirtualLANMode {
+            appState.retroProxyService.httpBindHost = "10.0.2.1"
+            appState.retroProxyService.httpPort = "8080"
+            appState.macIPGatewayService.subnetCIDR = "10.0.2.0/24"
+            appState.macIPGatewayService.gatewayIPOverride = "10.0.2.1"
+            appState.macIPGatewayService.gatewayIPDisplay = "10.0.2.1"
+            appState.macIPGatewayService.poolStart = "10.0.2.200"
+            appState.macIPGatewayService.poolEnd = "10.0.2.240"
+            appState.macIPGatewayService.dnsServer = "10.0.2.1"
+        }
 
         // Ensure `"wasm0"` is active, configure browser WebSerial defaults, and start live NBP discovery.
         appState.refreshInterfaces()
@@ -686,7 +708,9 @@ final class WASIVirtualEnvironment {
                 )
                 afpConfig.machineType = "Macintosh"
                 afpConfig.enableAppleTalk = true
-                afpConfig.enableTCP = false
+                afpConfig.enableTCP = Self.isVirtualLANMode
+                afpConfig.tcpPort = 548
+                afpConfig.advertisedTCPAddresses = ["10.0.2.1"]
                 if !Self.isVirtualLANMode {
                     afpConfig.loginMessage = "Welcome to \(serverName) — real AFP 2.2 over EtherTalk Phase 2 in WebAssembly!"
                 }
@@ -712,10 +736,44 @@ final class WASIVirtualEnvironment {
                 await core.waitUntilListening()
                 self.serverRunning = true
 
-                // 4. Start live NBP discovery across the virtual EtherTalk Phase 2 LAN.
+                // 3b. In virtual LAN mode, also expose AfterTalk's real AFPServerCore over
+                //     virtual TCP/IP DSI (`10.0.2.1:548`) and advertise it via SLPv1/v2 (UDP :427).
+                if Self.isVirtualLANMode {
+                    let dsiServer = WASIVNetDSIServer(core: core, port: 548)
+                    if (try? await dsiServer.start()) != nil {
+                        self.dsiTCPServer = dsiServer
+                        self.dsiTCPRunning = true
+                    }
+                    let slp = WASISLPResponder(serverName: serverName, host: "10.0.2.1", afpPort: 548)
+                    if (try? await slp.start()) != nil {
+                        self.slpResponder = slp
+                    }
+                }
+
+                // 4. In virtual LAN demo mode, automatically start the default "AfterTalk LaserWriter"
+                //    PAP virtual printer on our EtherTalk Phase 2 node so System 7.5.5 and Mac OS 8.1
+                //    discover it immediately in Chooser -> LaserWriter 8 without extra setup.
+                if Self.isVirtualLANMode {
+                    let printing = appState.printSharingService
+                    printing.printerName = PrintServerServiceConfiguration.Defaults.printerName
+                    printing.selectedInterface = "wasm0"
+                    printing.enableLaserWriter = true
+                    printing.enableImageWriterII = false
+                    printing.enableImageWriterLQ = false
+                    printing.enableDeskWriter = false
+                    printing.enableStyleWriter = false
+                    printing.enableLPR = false
+                    printing.destinationKind = PrintDestinationKind.savePDF.rawValue
+                    if printing.outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        printing.outputDirectory = "/Downloads/AfterTalk Prints"
+                    }
+                    printing.start(availableInterfaces: ["wasm0"], useXPC: false)
+                }
+
+                // 5. Start live NBP + SLP discovery across the virtual EtherTalk & TCP/IP LAN.
                 appState.startDiscovery()
 
-                // 5. In standalone GUI mode, auto-mount Macintosh HD over real ASP/AFP so the
+                // 6. In standalone GUI mode, auto-mount Macintosh HD over real ASP/AFP so the
                 //    browser opens straight to the live Platinum file browser.
                 if !Self.isVirtualLANMode {
                     let serverSLS = AppleTalkAddress(
@@ -738,6 +796,12 @@ final class WASIVirtualEnvironment {
         serverTasks.append(bootTask)
     }
 
+    /// Creates a real EtherTalk Phase 2 `AFPTransport` targeting an arbitrary AppleTalk
+    /// Server Listening Socket (SLS) on the browser virtual L2 switch.
+    func makeAFPTransport(to address: AppleTalkAddress) -> any AFPTransport {
+        WASINodeAFPTransport(node: Self.node, serverSLS: address)
+    }
+
     /// Returns a real EtherTalk Phase 2 `AFPTransport` targeting the selected AppleTalk server
     /// (either AfterTalk's own `AFPServerCore` via intranode DDP or a live Classic Mac emulator
     /// across the browser's JS L2 learning switch).
@@ -747,7 +811,12 @@ final class WASIVirtualEnvironment {
             return WASINodeAFPTransport(node: Self.node, serverSLS: address)
         case .ltoUDP(_, _, let address), .tashTalk(_, let address), .aurp(_, _, _, let address):
             return WASINodeAFPTransport(node: Self.node, serverSLS: address)
-        case .tcp:
+        case .tcp(let host, let port):
+            if Self.isVirtualLANMode {
+                let effectiveHost = host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "10.0.2.1" : host
+                let effectivePort: UInt16 = port == 0 ? 548 : port
+                return DSISession(frameTransport: WASIVNetDSIFrameTransport(host: effectiveHost, port: effectivePort))
+            }
             if let addr = Self.node.address, let sock = serverSocket {
                 return WASINodeAFPTransport(
                     node: Self.node,
@@ -807,6 +876,86 @@ final class WASIVirtualEnvironment {
         case .remoteControl: "remoteControl"
         default: "appleShare"
         }
+        let retro = appState?.retroProxyService
+        let macip = appState?.macIPGatewayService
+        let p2p = appState?.p2pService
+        let slpServers = (appState?.slpBrowser.servers ?? []).map { s in
+            "{\"name\":\(escape(s.displayName)),\"host\":\(escape(s.host)),\"port\":\(s.port)}"
+        }
+        let printing = appState?.printSharingService
+        let printJobsJSON = (printing?.receivedJobs ?? []).map { j in
+            let outPathJSON = j.outputPath.map(escape) ?? "null"
+            return "{"
+                + "\"id\":\(escape(j.id.uuidString)),"
+                + "\"title\":\(escape(j.title)),"
+                + "\"fromAddress\":\(escape(j.fromAddress)),"
+                + "\"byteCount\":\(j.byteCount),"
+                + "\"format\":\(escape(j.format)),"
+                + "\"detail\":\(escape(j.detail)),"
+                + "\"outputPath\":\(outPathJSON),"
+                + "\"printerType\":\(escape(j.printerType.rawValue))"
+                + "}"
+        }.joined(separator: ",")
+        let printServerJSON = "{"
+            + "\"isRunning\":\((printing?.isRunning ?? false) ? "true" : "false"),"
+            + "\"isStarting\":\((printing?.isStarting ?? false) ? "true" : "false"),"
+            + "\"printerName\":\(escape(printing?.printerName ?? "")),"
+            + "\"boundAddress\":\(escape(printing?.boundAddress ?? "")),"
+            + "\"statusMessage\":\(escape(printing?.statusMessage ?? "")),"
+            + "\"errorMessage\":\(escape(printing?.errorMessage ?? "")),"
+            + "\"jobs\":[\(printJobsJSON)]"
+            + "}"
+        let mcpService = appState?.mcpService
+        let webMCPJSON: String = {
+            guard let mcp = mcpService else { return "null" }
+            let recent = mcp.recentActivity.prefix(20).map { entry in
+                "{\"clientName\":\(escape(entry.clientName)),\"operation\":\(escape(entry.operation)),\"detail\":\(escape(entry.detail)),\"succeeded\":\(entry.succeeded ? "true" : "false")}"
+            }.joined(separator: ",")
+            return "{"
+                + "\"isListening\":\(mcp.isListening ? "true" : "false"),"
+                + "\"browserSupported\":\(mcp.webMCPBrowserSupported ? "true" : "false"),"
+                + "\"apiVariant\":\(escape(mcp.webMCPAPIVariant)),"
+                + "\"registeredToolCount\":\(mcp.registeredToolCount),"
+                + "\"statusMessage\":\(escape(mcp.statusMessage)),"
+                + "\"showActivityWindow\":\((appState?.showMCPActivity ?? false) ? "true" : "false"),"
+                + "\"activityCount\":\(mcp.recentActivity.count),"
+                + "\"recentActivity\":[\(recent)]"
+                + "}"
+        }()
+        let timeServerJSON: String = {
+            guard let ts = appState?.timeServerService else { return "null" }
+            return "{"
+                + "\"isRunning\":\(ts.isRunning ? "true" : "false"),"
+                + "\"isStarting\":\(ts.isStarting ? "true" : "false"),"
+                + "\"timeLordRunning\":\(ts.timeLordRunning ? "true" : "false"),"
+                + "\"timeLordAddress\":\(escape(ts.timeLordAddress)),"
+                + "\"timeLordRequests\":\(ts.timeLordRequests),"
+                + "\"sntpRunning\":\(ts.sntpRunning ? "true" : "false"),"
+                + "\"sntpBoundPort\":\(ts.sntpBoundPort.map { String($0) } ?? "null"),"
+                + "\"sntpRequests\":\(ts.sntpRequests),"
+                + "\"statusMessage\":\(escape(ts.statusMessage)),"
+                + "\"errorMessage\":\(escape(ts.errorMessage))"
+                + "}"
+        }()
+        let ppcJSON: String = {
+            guard let ppc = appState?.ppcService else { return "null" }
+            let hostNames = ppc.hosts.map { escape($0.name) }.joined(separator: ",")
+            return "{"
+                + "\"isScanningHosts\":\(ppc.isScanningHosts ? "true" : "false"),"
+                + "\"hosts\":[\(hostNames)],"
+                + "\"statusMessage\":\(escape(ppc.statusMessage)),"
+                + "\"errorMessage\":\(escape(ppc.errorMessage))"
+                + "}"
+        }()
+        let timbuktuJSON: String = {
+            guard let tb2 = appState?.timbuktuService else { return "null" }
+            let hostNames = tb2.hosts.map { escape($0.endpoint.name) }.joined(separator: ",")
+            return "{"
+                + "\"isDiscovering\":\(tb2.isDiscovering ? "true" : "false"),"
+                + "\"hosts\":[\(hostNames)],"
+                + "\"lastError\":\(escape(tb2.lastError))"
+                + "}"
+        }()
         return "{"
             + "\"mac\":\(escape(macStr)),"
             + "\"nodeAddress\":\(addrJSON),"
@@ -814,12 +963,30 @@ final class WASIVirtualEnvironment {
             + "\"ethRxCount\":\(Self.ethRxCount),"
             + "\"serverName\":\(escape(hostedServerName)),"
             + "\"serverRunning\":\(serverRunning ? "true" : "false"),"
+            + "\"dsiTCPRunning\":\(dsiTCPRunning ? "true" : "false"),"
+            + "\"retroProxyRunning\":\((retro?.isHTTPRunning ?? false) ? "true" : "false"),"
+            + "\"retroProxyPort\":\(retro?.httpBoundPort ?? 0),"
+            + "\"retroProxyRequests\":\(retro?.httpTotalRequests ?? 0),"
+            + "\"retroProxyError\":\(escape(retro?.httpErrorMessage ?? "")),"
+            + "\"macIPRunning\":\((macip?.isRunning ?? false) ? "true" : "false"),"
+            + "\"macIPGatewayIP\":\(escape(macip?.gatewayIPDisplay ?? "")),"
+            + "\"macIPLeases\":\(macip?.leases.count ?? 0),"
+            + "\"macIPError\":\(escape(macip?.errorMessage ?? "")),"
+            + "\"p2pRunning\":\((p2p?.snapshot.isRunning ?? false) ? "true" : "false"),"
+            + "\"p2pPeerCount\":\((p2p?.snapshot.connectionStates.count ?? 0)),"
+            + "\"p2pRelayCount\":\((p2p?.snapshot.connectedRelayCount ?? 0)),"
+            + "\"slpServers\":[\(slpServers.joined(separator: ","))],"
             + "\"selectedChooserService\":\(escape(chooserService)),"
+            + "\"webMCP\":\(webMCPJSON),"
             + "\"discoveredServers\":\(encodeServers(servers)),"
             + "\"discoveredPrinters\":\(encodeServers(printers)),"
             + "\"allNBPEntries\":\(encodeServers(allEntries)),"
             + "\"discoveredRemoteControl\":[\(anaMachines.joined(separator: ","))],"
             + "\"anaRemoteWindows\":[\(anaWindows.joined(separator: ","))],"
+            + "\"timeServer\":\(timeServerJSON),"
+            + "\"ppc\":\(ppcJSON),"
+            + "\"timbuktu\":\(timbuktuJSON),"
+            + "\"printServer\":\(printServerJSON),"
             + "\"browserSessions\":[\(sessions.joined(separator: ","))],"
             + "\"webSerial\":\(WASIWebSerialBridge.statusJSON(appState: appState))"
             + "}"
