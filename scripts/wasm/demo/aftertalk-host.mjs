@@ -145,6 +145,7 @@ export async function startAfterTalkHost({
   wasmUrl = './AfterTalkGUI.wasm',
   assetRoot = './assets/',
   lanMode = true,
+  autoStartP2P = true,
   transparent = true,
   fsAccessBridge = null,
   vnetRouter = null,
@@ -665,6 +666,9 @@ export async function startAfterTalkHost({
   if (typeof exports.wasi_gui_set_lan_mode === 'function') {
     exports.wasi_gui_set_lan_mode(lanMode ? 1 : 0);
   }
+  if (typeof exports.wasi_gui_set_p2p_autostart === 'function') {
+    exports.wasi_gui_set_p2p_autostart(autoStartP2P ? 1 : 0);
+  }
 
   // Push browser P2P peer updates into WASI `P2PManager` whenever peers join/leave.
   function pushP2PSnapshot(snap) {
@@ -681,6 +685,9 @@ export async function startAfterTalkHost({
     p2pBridge.onEvent = (ev) => {
       prevHandler?.(ev);
       pushP2PSnapshot(ev?.snapshot ?? p2pBridge.snapshot());
+      if (ev?.type === 'peer_connected') {
+        queueMicrotask(() => exports.aftertalk_trigger_nbp_refresh?.());
+      }
     };
   }
 

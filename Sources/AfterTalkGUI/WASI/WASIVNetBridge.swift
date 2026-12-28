@@ -592,6 +592,7 @@ enum WASIP2PBridge {
     static func installHooks() {
         P2PManager.browserHooks = WASIP2PBridgeHooks(
             onStart: { displayName, zoneName in
+                WASIVirtualEnvironment.userStoppedP2P = false
                 let nBytes = Array(displayName.utf8)
                 let zBytes = Array(zoneName.utf8)
                 nBytes.withUnsafeBytes { nBuf in
@@ -606,6 +607,7 @@ enum WASIP2PBridge {
                 }
             },
             onStop: {
+                WASIVirtualEnvironment.userStoppedP2P = true
                 aftertalk_p2p_stop()
             },
             onAcceptSignal: { code in

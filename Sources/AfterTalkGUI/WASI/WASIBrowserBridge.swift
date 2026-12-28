@@ -12,6 +12,7 @@ import Logging
 import CImGui
 import SwiftImGui
 import AFPProtocol
+import AppleTalkP2P
 import ClassicMacArchives
 import Utilities
 @_spi(ExperimentalCustomExecutors) import _Concurrency
@@ -801,6 +802,15 @@ func wasi_gui_set_lan_mode(_ enabled: Int32) {
     WASIVirtualEnvironment.isVirtualLANMode = (enabled != 0)
 }
 
+/// Selects whether browser P2P peering (`P2PService` / `BrowserP2PBridge`) automatically starts
+/// on boot in virtual LAN demo mode (`1`, default) or stays off until manually started (`0`, e.g.
+/// when `?nop2p=1` is passed in the URL). Call before `wasi_gui_init`.
+@_expose(wasm, "wasi_gui_set_p2p_autostart")
+@_cdecl("wasi_gui_set_p2p_autostart")
+func wasi_gui_set_p2p_autostart(_ enabled: Int32) {
+    WASIVirtualEnvironment.autoStartP2P = (enabled != 0)
+}
+
 /// Copies AfterTalk's 6-byte synthetic locally administered Ethernet MAC (`02:af:7a:00:00:01`)
 /// into `outPtr` and returns `6`.
 @_expose(wasm, "aftertalk_eth_mac")
@@ -1085,7 +1095,9 @@ func aftertalk_demo_service_action(
             return true
         case "p2p":
             if startFlag != 0 {
-                appState.p2pService.start()
+                if !appState.p2pService.snapshot.isRunning && !appState.p2pService.isStarting {
+                    appState.p2pService.start()
+                }
             } else {
                 appState.p2pService.stop()
             }

@@ -238,6 +238,23 @@ final class P2PService {
         start()
     }
 
+    private func ensureNotificationListener(for mgr: P2PManager) {
+        guard notificationTask == nil else { return }
+        notificationTask = Task { @MainActor [weak self] in
+            for await event in mgr.notifications {
+                guard !Task.isCancelled, let self else { break }
+                if self.isEnabled || self.isStarting {
+                    self.handleNotification(event)
+                }
+                let updated = await mgr.snapshot()
+                self.applySnapshot(updated)
+                if self.selectedTrustedIndex < 0 && !self.snapshot.trustedPeers.isEmpty {
+                    self.selectedTrustedIndex = 0
+                }
+            }
+        }
+    }
+
     func start() {
         demoMode = false
         isEnabled = true
@@ -252,8 +269,8 @@ final class P2PService {
         }
         let cfg = buildNodeConfig()
 
-        notificationTask?.cancel()
-        notificationTask = Task { @MainActor [weak self] in
+        ensureNotificationListener(for: mgr)
+        Task { @MainActor [weak self] in
             guard let self else { return }
             await mgr.updateConfig { $0 = cfg }
             await mgr.start()
@@ -265,15 +282,6 @@ final class P2PService {
                 target: initialSnap.fingerprint,
                 message: "Peer Sharing started · \(PlatinumForm.plural(initialSnap.connectedRelayCount, "relay")) connected"
             )
-            for await event in mgr.notifications {
-                guard !Task.isCancelled else { break }
-                self.handleNotification(event)
-                let updated = await mgr.snapshot()
-                self.applySnapshot(updated)
-                if self.selectedTrustedIndex < 0 && !self.snapshot.trustedPeers.isEmpty {
-                    self.selectedTrustedIndex = 0
-                }
-            }
         }
     }
 
@@ -283,8 +291,6 @@ final class P2PService {
             persistPreferences()
         }
         isStarting = false
-        notificationTask?.cancel()
-        notificationTask = nil
         previousRelayStates.removeAll()
         appendLog(category: "Service", target: snapshot.fingerprint.isEmpty ? displayName : snapshot.fingerprint, message: "Peer Sharing stopped.")
         guard let mgr = manager else { return }
@@ -729,6 +735,8 @@ final class P2PService {
                 let wasRunning = snapshot.isRunning
                 let store = TrustStore()
                 let newMgr = P2PManager(identity: restored, trustStore: store, config: buildNodeConfig())
+                self.notificationTask?.cancel()
+                self.notificationTask = nil
                 self.manager = newMgr
                 self.snapshot = P2PSnapshot(
                     isRunning: false,

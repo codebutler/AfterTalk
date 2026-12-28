@@ -187,11 +187,16 @@ async function bootDesktop() {
   }
 
   // Browser-to-browser P2P L2/AppleTalk peering fabric (`BroadcastChannel` multi-tab + WebRTC).
+  // Automatically started on boot in virtual LAN mode unless `?nop2p=1` is specified.
+  const noP2P = /^(1|true|yes)$/i.test(urlParams.get('nop2p') || '');
   const p2pBridge = new BrowserP2PBridge({
     ethSwitch,
     displayName: 'AfterTalk Browser',
     zoneName: 'AfterTalk',
     roomName: 'aftertalk-lan',
+  });
+  window.addEventListener('pagehide', () => {
+    p2pBridge.stop();
   });
 
   // Load machine catalog manifest
@@ -485,6 +490,7 @@ async function bootDesktop() {
     wasmUrl: './AfterTalkGUI.wasm',
     assetRoot: './assets/',
     lanMode: true,
+    autoStartP2P: !noP2P,
     transparent: true,
     vnetRouter,
     p2pBridge,

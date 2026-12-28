@@ -340,6 +340,9 @@ async function main() {
           hitEmpty,
           discoveredServers: status?.discoveredServers || [],
           printServer: status?.printServer || null,
+          p2pRunning: Boolean(status?.p2pRunning),
+          p2pBridgeRunning: Boolean(window.afterTalkDemo.getP2PSnapshot()?.running),
+          sharedVolumes: status?.sharedVolumes || [],
           gsStartedAtBoot: window.afterTalkDemo.hasGhostscriptWorkerStarted(),
         };
       })()
@@ -358,6 +361,13 @@ async function main() {
     }
     if (!overlayCheck.printServer?.isRunning || overlayCheck.printServer?.printerName !== 'AfterTalk LaserWriter') {
       throw new Error(`Expected AfterTalk LaserWriter virtual print server auto-started, got ${JSON.stringify(overlayCheck.printServer)}`);
+    }
+    if (!overlayCheck.p2pRunning || !overlayCheck.p2pBridgeRunning) {
+      throw new Error(`Expected browser P2P peering auto-started at boot (p2pRunning=${overlayCheck.p2pRunning}, p2pBridgeRunning=${overlayCheck.p2pBridgeRunning})`);
+    }
+    const defaultSharedVol = overlayCheck.sharedVolumes.find((v) => v.name === 'AfterTalk Shared');
+    if (!defaultSharedVol || defaultSharedVol.p2pAudience !== 'public_ro') {
+      throw new Error(`Expected AfterTalk Shared default p2pAudience === 'public_ro', got ${JSON.stringify(defaultSharedVol)}`);
     }
     if (overlayCheck.gsStartedAtBoot) {
       throw new Error('Expected Ghostscript WASM worker to be lazy-loaded (not started at boot)');
@@ -576,8 +586,15 @@ async function main() {
     await cdp.screenshot(path.join(shotsDir, '08-sys755-volume-picker.png'));
     console.log('==> Captured 08-sys755-volume-picker.png');
 
-    // Confirm mounting "AfterTalk Shared" in System 7.5.5's volume picker (click OK at guest x=490, y=333)
-    await macClick(490, 333, 1);
+    // Confirm mounting "AfterTalk Shared" in System 7.5.5's volume picker (Enter activates default OK button)
+    await cdp.eval(`
+      (async () => {
+        const m = window.afterTalkDemo.getMachine('system-7.5.5');
+        m.sendKey('Enter', true);
+        await new Promise(r => setTimeout(r, 80));
+        m.sendKey('Enter', false);
+      })()
+    `);
     await sleep(2500);
     async function macKey(code, modifiers = []) {
       await cdp.eval(`

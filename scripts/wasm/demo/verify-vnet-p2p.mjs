@@ -237,11 +237,23 @@ async function main() {
     attachWatchers(tabA.cdp, 'TabA');
 
     const initA = await waitForDemoReady(tabA.cdp);
-    console.log('==> Tab A booted:', JSON.stringify({
+    const initBridgeA = await tabA.cdp.eval(`window.afterTalkDemo.getP2PSnapshot()`);
+    console.log('==> Tab A booted (zero clicks):', JSON.stringify({
       nodeAddress: initA.nodeAddress,
+      mac: initA.mac,
       serverRunning: initA.serverRunning,
       dsiTCPRunning: initA.dsiTCPRunning,
+      p2pRunning: initA.p2pRunning,
+      p2pBridgeRunning: initBridgeA?.running,
+      sharedVolumes: initA.sharedVolumes,
     }));
+    if (!initA.p2pRunning || !initBridgeA?.running) {
+      throw new Error(`Expected P2P enabled by default on Tab A boot (p2pRunning=${initA.p2pRunning}, bridge=${initBridgeA?.running})`);
+    }
+    const defaultVolA = (initA.sharedVolumes || []).find((v) => v.name === 'AfterTalk Shared');
+    if (!defaultVolA || defaultVolA.p2pAudience !== 'public_ro') {
+      throw new Error(`Expected AfterTalk Shared default p2pAudience === 'public_ro', got ${JSON.stringify(defaultVolA)}`);
+    }
 
     // 1. Verify Virtual TCP/IP Router (`10.0.2.1`) + live AFP over TCP/IP DSI :548 GetStatus!
     const dsiReply = await tabA.cdp.eval(`(async () => {
@@ -442,17 +454,25 @@ async function main() {
       throw new Error(`Wisp uplink verification failed: ${JSON.stringify(wispCheck)}`);
     }
 
-    // 4. Open Tab B in same browser context, start Peer Sharing in BOTH tabs, and verify live
-    //    BroadcastChannel multi-tab peering + real RTCPeerConnection SDP offer/answer round-trip!
-    console.log(`==> Opening Tab B at ${baseUrl} for live multi-tab BroadcastChannel + WebRTC peering...`);
+    // 4. Open Tab B in same browser context with ZERO clicks and verify both tabs
+    //    automatically discover and peer over BroadcastChannel + live RTCPeerConnection SDP!
+    console.log(`==> Opening Tab B at ${baseUrl} for ZERO-CLICK auto multi-tab BroadcastChannel + WebRTC peering...`);
     tabB = await openTab(cdpPort, baseUrl);
     attachWatchers(tabB.cdp, 'TabB');
-    await waitForDemoReady(tabB.cdp);
+    const initB = await waitForDemoReady(tabB.cdp);
+    console.log('==> Tab B booted (zero clicks):', JSON.stringify({
+      nodeAddress: initB.nodeAddress,
+      mac: initB.mac,
+      p2pRunning: initB.p2pRunning,
+    }));
+    if (!initB.p2pRunning) {
+      throw new Error('Expected P2P enabled by default on Tab B boot');
+    }
+    if (initA.mac === initB.mac) {
+      throw new Error(`Expected distinct per-tab virtual MACs to avoid L2 switch collisions, both got ${initA.mac}`);
+    }
 
-    await tabA.cdp.eval(`window.afterTalkDemo.serviceAction('p2p', true, 2)`);
-    await tabB.cdp.eval(`window.afterTalkDemo.serviceAction('p2p', true, 0)`);
-
-    // Wait up to 8s for both tabs to peer over BroadcastChannel and exchange EtherTalk frames
+    // Wait up to 8s for both tabs to auto-peer over BroadcastChannel with ZERO clicks!
     let peerCheck = null;
     const peerDeadline = Date.now() + 8000;
     await tabA.cdp.send('Page.bringToFront');
@@ -468,7 +488,7 @@ async function main() {
       }
       await sleep(200);
     }
-    console.log('==> Live Multi-Tab P2P Peering (Tab A <-> Tab B):', JSON.stringify({
+    console.log('==> ZERO-CLICK Multi-Tab P2P Peering (Tab A <-> Tab B):', JSON.stringify({
       p2pRunning: peerCheck.status.p2pRunning,
       p2pPeerCount: peerCheck.status.p2pPeerCount,
       p2pRelayCount: peerCheck.status.p2pRelayCount,
@@ -476,8 +496,65 @@ async function main() {
       bridgeStats: peerCheck.p2p.stats,
     }));
     if (!peerCheck.status.p2pRunning || peerCheck.p2p.peers.length < 1 || peerCheck.status.p2pPeerCount < 1) {
-      throw new Error(`Multi-tab BroadcastChannel peering failed: ${JSON.stringify(peerCheck)}`);
+      throw new Error(`Zero-click multi-tab BroadcastChannel peering failed: ${JSON.stringify(peerCheck)}`);
     }
+
+    // 4b. Verify explicit Stop disables P2P cleanly and re-starting re-peers cleanly!
+    await tabA.cdp.eval(`window.afterTalkDemo.serviceAction('p2p', false, 0)`);
+    await waitFrames(tabA.cdp, 15);
+    await sleep(150);
+    const stoppedCheck = await tabA.cdp.eval(`({
+      status: window.afterTalkDemo.getAfterTalkStatus(),
+      p2p: window.afterTalkDemo.getP2PSnapshot(),
+    })`);
+    console.log('==> Explicit Stop P2P check:', JSON.stringify({
+      p2pRunning: stoppedCheck.status.p2pRunning,
+      bridgeRunning: stoppedCheck.p2p.running,
+      peers: stoppedCheck.p2p.peers.length,
+    }));
+    if (stoppedCheck.status.p2pRunning || stoppedCheck.p2p.running) {
+      throw new Error(`Expected explicit Stop to halt P2P cleanly: ${JSON.stringify(stoppedCheck)}`);
+    }
+
+    // Re-start P2P on Tab A and confirm immediate re-peering with Tab B
+    await tabA.cdp.eval(`window.afterTalkDemo.serviceAction('p2p', true, 2)`);
+    const rePeerDeadline = Date.now() + 6000;
+    let rePeerCheck = null;
+    while (Date.now() < rePeerDeadline) {
+      await waitFrames(tabA.cdp, 6);
+      await sleep(150);
+      rePeerCheck = await tabA.cdp.eval(`({
+        status: window.afterTalkDemo.getAfterTalkStatus(),
+        p2p: window.afterTalkDemo.getP2PSnapshot(),
+      })`);
+      if (rePeerCheck.status.p2pRunning && rePeerCheck.p2p.peers.length >= 1 && rePeerCheck.status.p2pPeerCount >= 1) {
+        break;
+      }
+    }
+    if (!rePeerCheck?.status?.p2pRunning || (rePeerCheck?.p2p?.peers?.length || 0) < 1 || (rePeerCheck?.status?.p2pPeerCount || 0) < 1) {
+      throw new Error(`Re-peering after explicit Stop/Start failed: ${JSON.stringify(rePeerCheck)}`);
+    }
+
+    // 4c. Verify `?nop2p=1` opt-out URL parameter keeps P2P stopped at boot!
+    const noP2PUrl = `http://127.0.0.1:${port}/?noautoboot=1&nop2p=1`;
+    const tabNoP2P = await openTab(cdpPort, noP2PUrl);
+    attachWatchers(tabNoP2P.cdp, 'TabNoP2P');
+    try {
+      const noP2PInit = await waitForDemoReady(tabNoP2P.cdp);
+      await waitFrames(tabNoP2P.cdp, 12);
+      const noP2PBridge = await tabNoP2P.cdp.eval(`window.afterTalkDemo.getP2PSnapshot()`);
+      console.log('==> ?nop2p=1 opt-out check:', JSON.stringify({
+        p2pRunning: noP2PInit.p2pRunning,
+        bridgeRunning: noP2PBridge?.running,
+      }));
+      if (noP2PInit.p2pRunning || noP2PBridge?.running) {
+        throw new Error(`Expected ?nop2p=1 to keep P2P off on boot (p2pRunning=${noP2PInit.p2pRunning}, bridge=${noP2PBridge?.running})`);
+      }
+    } finally {
+      tabNoP2P.cdp.close();
+      await fetch(`http://127.0.0.1:${cdpPort}/json/close/${tabNoP2P.targetId}`, { method: 'GET' }).catch(() => {});
+    }
+    await tabA.cdp.send('Page.bringToFront');
 
     // Verify real browser WebRTC SDP offer -> answer round-trip between Tab A and Tab B!
     const offerCode = await tabA.cdp.eval(`window.afterTalkDemo.p2p.createWebRTCOffer(1500)`);

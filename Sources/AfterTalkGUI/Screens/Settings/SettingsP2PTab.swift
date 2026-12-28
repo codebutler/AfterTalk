@@ -29,7 +29,7 @@ extension SettingsScreen {
             title = "Peer Sharing is on."
             let vis = snap.visibility.displayLabel
             subtitle = p2p.statusFeedback.isEmpty
-                ? "ID \(snap.fingerprint) · \(vis) · \(PlatinumForm.plural(snap.onlineTrustedCount, "peer")) online · \(PlatinumForm.plural(snap.connectedRelayCount, "relay")) connected"
+                ? "ID \(snap.fingerprint) · \(vis) · \(PlatinumForm.plural(snap.onlinePeerCount, "peer")) online · \(PlatinumForm.plural(snap.connectedRelayCount, "relay")) connected"
                 : p2p.statusFeedback
             control = .running { [self] in p2p.stop() }
         } else if p2p.isStarting {
