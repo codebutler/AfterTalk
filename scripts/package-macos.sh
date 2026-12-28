@@ -11,6 +11,7 @@
 #   --build-number <num>      CFBundleVersion build number (default: GITHUB_RUN_NUMBER or 1)
 #   --arch <arch>             Target arch: arm64, x86_64, or universal (default: host arch)
 #   --out-dir <dir>           Output directory for .dmg and checksums (default: dist)
+#   --derived-data-dir <dir>  Optional persistent Xcode DerivedData path (or AFTERTALK_DERIVED_DATA_DIR)
 #   --team-id <id>            Apple Team ID for entitlements substitution (default: APPLE_TEAM_ID or ZJ9GEQ36AH)
 #   --sign-identity <id>      Developer ID Application certificate identity (or MACOS_SIGN_IDENTITY)
 #   --keychain <path>         Optional keychain path to pass to codesign
@@ -42,6 +43,7 @@ VERSION=""
 BUILD_NUMBER="${GITHUB_RUN_NUMBER:-1}"
 ARCH="$(uname -m)"
 OUT_DIR="${ROOT_DIR}/dist"
+DERIVED_DATA_DIR="${AFTERTALK_DERIVED_DATA_DIR:-}"
 TEAM_ID="${APPLE_TEAM_ID:-ZJ9GEQ36AH}"
 SIGN_IDENTITY="${MACOS_SIGN_IDENTITY:-}"
 KEYCHAIN_PATH="${MACOS_KEYCHAIN_PATH:-}"
@@ -57,7 +59,7 @@ SKIP_NOTARIZE=0
 DRY_RUN=0
 
 usage() {
-  sed -n '3,34p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '3,37p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [[ $# -gt 0 ]]; do
@@ -76,6 +78,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --out-dir)
       OUT_DIR="$2"
+      shift 2
+      ;;
+    --derived-data-dir)
+      DERIVED_DATA_DIR="$2"
       shift 2
       ;;
     --team-id)
@@ -227,6 +233,7 @@ if [[ "$DRY_RUN" == "1" ]]; then
   echo "  Version:          ${VERSION} (CFBundleShortVersionString=${BUNDLE_SHORT_VERSION}, CFBundleVersion=${BUILD_NUMBER})"
   echo "  Architecture:     ${ARCH} (xcodebuild ARCHS='${XCODE_ARCHS}')"
   echo "  Team ID:          ${TEAM_ID}"
+  echo "  DerivedData:      ${DERIVED_DATA_DIR:-<temp>/DerivedData}"
   echo "  Unsigned mode:    ${UNSIGNED}"
   echo "  Skip notarize:    ${SKIP_NOTARIZE}"
   echo "  Output DMG:       ${DMG_PATH}"
@@ -279,8 +286,17 @@ echo "==> Generating AfterTalk.xcodeproj with xcodegen..."
 # ---------------------------------------------------------------------------
 # 2. Build Release AfterTalk.app (includes Platinum GUI, AfterTalkFS.appex, AfterTalkHelper)
 # ---------------------------------------------------------------------------
-DERIVED_DATA="${WORK_DIR}/DerivedData"
-echo "==> Building Release AfterTalk.app (ARCHS='${XCODE_ARCHS}')..."
+if [[ -n "$DERIVED_DATA_DIR" ]]; then
+  mkdir -p "$DERIVED_DATA_DIR"
+  DERIVED_DATA="$(cd "$DERIVED_DATA_DIR" && pwd)"
+  # Clear prior Release products, .dSYMs, and build logs so stale artifacts from
+  # earlier versions never leak, while preserving SourcePackages and
+  # Build/Intermediates.noindex for fast incremental builds.
+  rm -rf "${DERIVED_DATA}/Build/Products/Release" "${DERIVED_DATA}/Logs"
+else
+  DERIVED_DATA="${WORK_DIR}/DerivedData"
+fi
+echo "==> Building Release AfterTalk.app (ARCHS='${XCODE_ARCHS}', DerivedData='${DERIVED_DATA}')..."
 xcodebuild \
   -project "${ROOT_DIR}/AfterTalk.xcodeproj" \
   -scheme AfterTalk \
@@ -330,7 +346,11 @@ else
   for target_arch in "${SWIFT_ARCHS[@]}"; do
     (cd "$ROOT_DIR" && swift build -c release --arch "$target_arch" --product aft)
     bin_dir="$(cd "$ROOT_DIR" && swift build -c release --arch "$target_arch" --show-bin-path)"
-    lipo_inputs+=("${bin_dir}/aft")
+    # Stage each slice immediately so build systems sharing a single Release output
+    # path (such as Swift 6.4's Swift Build) do not overwrite the prior arch before lipo.
+    arch_bin="${WORK_DIR}/aft-${target_arch}"
+    cp "${bin_dir}/aft" "$arch_bin"
+    lipo_inputs+=("$arch_bin")
   done
   lipo -create "${lipo_inputs[@]}" -output "$AFT_BIN"
 fi

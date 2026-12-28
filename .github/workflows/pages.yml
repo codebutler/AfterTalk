@@ -24,9 +24,72 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  check-wasm-cache:
+    name: Check browser demo WASM cache
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      cache-hit: ${{ steps.verify-cache.outputs.hit }}
+      cache-key: ${{ steps.wasm-key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Compute WASM binary cache key
+        id: wasm-key
+        env:
+          KEY: wasm-gui-bin-swift-6.4.4-${{ hashFiles('Sources/**', 'Packages/**', 'Package.swift', 'Package.resolved', 'scripts/build-wasm-gui.sh', 'scripts/wasm/gui/**') }}
+        run: |
+          echo "key=${KEY}" >> "$GITHUB_OUTPUT"
+          echo "WASM binary cache key: ${KEY}"
+
+      - name: Restore cached AfterTalkGUI.wasm binary
+        id: wasm-bin-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache-wasm-gui-bin
+          key: ${{ steps.wasm-key.outputs.key }}
+
+      - name: Verify restored WASM binary
+        id: verify-cache
+        env:
+          CACHE_HIT: ${{ steps.wasm-bin-cache.outputs.cache-hit }}
+        run: |
+          if [ "$CACHE_HIT" = "true" ] && [ -s .cache-wasm-gui-bin/AfterTalkGUI.wasm ]; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+            echo "Cache HIT: reusing compiled AfterTalkGUI.wasm (skipping swift:6.4.4-noble container)."
+            ls -lh .cache-wasm-gui-bin/AfterTalkGUI.wasm
+          else
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+            echo "Cache MISS: will compile AfterTalkGUI.wasm in swift:6.4.4-noble."
+          fi
+
+      - name: Stage browser demo from cached WASM binary
+        if: steps.verify-cache.outputs.hit == 'true'
+        run: |
+          scripts/build-wasm-demo.sh --prebuilt-wasm .cache-wasm-gui-bin/AfterTalkGUI.wasm .build-wasm-demo/dist
+          test -s .build-wasm-demo/dist/AfterTalkGUI.wasm
+          test -s .build-wasm-demo/dist/index.html
+          test -s .build-wasm-demo/dist/boot.js
+          test -s .build-wasm-demo/dist/sw.js
+          test -s .build-wasm-demo/dist/machines.json
+          if find .build-wasm-demo/dist -type f \( -iname '*.rom' -o -iname '*.dsk' -o -iname '*.img' \) | grep -q .; then
+            echo "Error: ROM or disk image found in staged demo artifact!" >&2
+            exit 1
+          fi
+
+      - name: Upload browser demo artifact (from cache)
+        if: steps.verify-cache.outputs.hit == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-demo
+          path: .build-wasm-demo/dist
+          retention-days: 1
+
   build-wasm-demo:
     name: Build browser demo (WASI)
-    if: github.event.action != 'closed'
+    needs: check-wasm-cache
+    if: github.event.action != 'closed' && needs.check-wasm-cache.outputs.cache-hit != 'true'
     runs-on: ubuntu-24.04
     container: swift:6.4.4-noble
     timeout-minutes: 25
@@ -78,6 +141,15 @@ jobs:
             echo "Error: ROM or disk image found in staged demo artifact!" >&2
             exit 1
           fi
+          mkdir -p .cache-wasm-gui-bin
+          cp .build-wasm-demo/dist/AfterTalkGUI.wasm .cache-wasm-gui-bin/AfterTalkGUI.wasm
+
+      - name: Save compiled AfterTalkGUI.wasm binary to cache
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: .cache-wasm-gui-bin
+          key: ${{ needs.check-wasm-cache.outputs.cache-key }}
 
       - name: Upload browser demo artifact
         uses: actions/upload-artifact@v4
@@ -87,8 +159,13 @@ jobs:
           retention-days: 1
 
   build:
-    if: github.event_name == 'pull_request'
-    needs: build-wasm-demo
+    needs: [check-wasm-cache, build-wasm-demo]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'pull_request' &&
+      github.event.action != 'closed' &&
+      needs.check-wasm-cache.result == 'success' &&
+      (needs.build-wasm-demo.result == 'success' || needs.build-wasm-demo.result == 'skipped')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -111,8 +188,13 @@ jobs:
           AFTERTALK_REQUIRE_DEMO: '1'
 
   deploy:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: build-wasm-demo
+    needs: [check-wasm-cache, build-wasm-demo]
+    if: >-
+      !cancelled() &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name != 'pull_request' &&
+      needs.check-wasm-cache.result == 'success' &&
+      (needs.build-wasm-demo.result == 'success' || needs.build-wasm-demo.result == 'skipped')
     runs-on: ubuntu-latest
     concurrency:
       group: pages

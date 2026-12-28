@@ -16,15 +16,18 @@
 #   --release                Build AfterTalkGUI.wasm in Release mode (default)
 #   --docker                 Run Swift 6.4.4 WASI build inside Docker (`swift:6.4.4-noble`)
 #   --skip-wasm-build        Reuse existing `.build-wasm-gui/dist/AfterTalkGUI.wasm`
+#   --prebuilt-wasm PATH     Stage demo from a prebuilt AfterTalkGUI.wasm without invoking Swift
 #   --yore-dir PATH          Stage Basilisk II WASM + ROM + disk from local Yore checkout (default: ~/code/pc)
 #   --asset-base-url URL     Configure remote asset base URL in staged machines.json (or env DEMO_ASSET_BASE_URL)
 #   --serve [PORT]           Serve staged demo over local HTTP with COOP/COEP headers (default port 8080)
 set -euo pipefail
+ORIG_PWD="$PWD"
 cd "$(dirname "$0")/.."
 
 CONFIG="release"
 USE_DOCKER=0
 SKIP_WASM_BUILD=0
+PREBUILT_WASM=""
 YORE_DIR="${YORE_REPO_DIR:-$HOME/code/pc}"
 ASSET_BASE_URL="${DEMO_ASSET_BASE_URL:-}"
 SERVE_PORT=""
@@ -36,6 +39,10 @@ while [[ $# -gt 0 ]]; do
     --release) CONFIG="release"; shift ;;
     --docker) USE_DOCKER=1; shift ;;
     --skip-wasm-build) SKIP_WASM_BUILD=1; shift ;;
+    --prebuilt-wasm)
+      PREBUILT_WASM="$2"
+      shift 2
+      ;;
     --yore-dir)
       YORE_DIR="$2"
       shift 2
@@ -67,19 +74,41 @@ GUI_DIST=".build-wasm-gui/dist"
 OUT="${OUT_DIR:-.build-wasm-demo/dist}"
 mkdir -p "$OUT/assets/Fonts" "$OUT/assets/Icons"
 
-if [[ "$SKIP_WASM_BUILD" == "0" ]]; then
-  BUILD_ARGS=("--$CONFIG")
-  [[ "$USE_DOCKER" == "1" ]] && BUILD_ARGS+=(--docker)
-  scripts/build-wasm-gui.sh "${BUILD_ARGS[@]}" "$GUI_DIST"
-elif [[ ! -f "$GUI_DIST/AfterTalkGUI.wasm" ]]; then
-  echo "Error: --skip-wasm-build specified but $GUI_DIST/AfterTalkGUI.wasm does not exist." >&2
-  exit 1
-fi
+if [[ -n "$PREBUILT_WASM" ]]; then
+  if [[ "$PREBUILT_WASM" != /* && ! -f "$PREBUILT_WASM" && -f "$ORIG_PWD/$PREBUILT_WASM" ]]; then
+    PREBUILT_WASM="$ORIG_PWD/$PREBUILT_WASM"
+  fi
+  if [[ ! -f "$PREBUILT_WASM" || ! -s "$PREBUILT_WASM" ]]; then
+    echo "Error: --prebuilt-wasm file missing or empty: $PREBUILT_WASM" >&2
+    exit 1
+  fi
+  echo "==> Assembling AfterTalk browser virtual AppleTalk LAN demo in $OUT (from prebuilt WASM: $PREBUILT_WASM)..."
+  cp "$PREBUILT_WASM" "$OUT/AfterTalkGUI.wasm"
+  cp scripts/wasm/gui/wasi-shim.js scripts/wasm/gui/webgl-imgui.js "$OUT/"
+  cp Sources/AfterTalkGUI/Resources/Fonts/Charcoal.ttf Sources/AfterTalkGUI/Resources/Fonts/Geneva.ttf "$OUT/assets/Fonts/"
+  cp Sources/AfterTalkGUI/Resources/Icons/*.png "$OUT/assets/Icons/"
+  # Generate icons-manifest.json before copying app-icon*.png so it matches scripts/build-wasm-gui.sh 100%
+  python3 - "$OUT/assets/Icons" "$OUT/assets/icons-manifest.json" <<'PY'
+import json, pathlib, sys
+icons_dir = pathlib.Path(sys.argv[1])
+names = sorted(p.stem for p in icons_dir.glob("*.png"))
+pathlib.Path(sys.argv[2]).write_text(json.dumps(names, indent=2) + "\n")
+PY
+else
+  if [[ "$SKIP_WASM_BUILD" == "0" ]]; then
+    BUILD_ARGS=("--$CONFIG")
+    [[ "$USE_DOCKER" == "1" ]] && BUILD_ARGS+=(--docker)
+    scripts/build-wasm-gui.sh "${BUILD_ARGS[@]}" "$GUI_DIST"
+  elif [[ ! -f "$GUI_DIST/AfterTalkGUI.wasm" ]]; then
+    echo "Error: --skip-wasm-build specified but $GUI_DIST/AfterTalkGUI.wasm does not exist." >&2
+    exit 1
+  fi
 
-echo "==> Assembling AfterTalk browser virtual AppleTalk LAN demo in $OUT..."
-cp "$GUI_DIST/AfterTalkGUI.wasm" "$OUT/AfterTalkGUI.wasm"
-cp "$GUI_DIST/wasi-shim.js" "$GUI_DIST/webgl-imgui.js" "$OUT/"
-cp -R "$GUI_DIST/assets/." "$OUT/assets/"
+  echo "==> Assembling AfterTalk browser virtual AppleTalk LAN demo in $OUT..."
+  cp "$GUI_DIST/AfterTalkGUI.wasm" "$OUT/AfterTalkGUI.wasm"
+  cp "$GUI_DIST/wasi-shim.js" "$GUI_DIST/webgl-imgui.js" "$OUT/"
+  cp -R "$GUI_DIST/assets/." "$OUT/assets/"
+fi
 for app_icon in website/public/app-icon.png website/public/app-icon-dark.png; do
   if [[ -f "$app_icon" ]]; then
     cp "$app_icon" "$OUT/assets/Icons/"
