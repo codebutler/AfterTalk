@@ -147,6 +147,7 @@ export async function startAfterTalkHost({
   lanMode = true,
   autoStartP2P = true,
   transparent = true,
+  persistence = null,
   fsAccessBridge = null,
   vnetRouter = null,
   p2pBridge = null,
@@ -163,6 +164,14 @@ export async function startAfterTalkHost({
   const audioPlayer = new BrowserAudioPlayer();
   const wasi = createWasiShim();
   const fsBridge = fsAccessBridge || new FileSystemAccessBridge();
+
+  // Hydrate persisted WASI VFS (UserDefaults plist, P2P NodeIdentity, TrustStore,
+  // SavedServerStore, AfterTalk Shared volume) BEFORE instantiating AfterTalkGUI.wasm.
+  if (persistence) {
+    onStatus?.('Restoring saved AfterTalk data...');
+    await persistence.hydrateVfs(wasi);
+    wasi.setMutationObserver((ev) => persistence.recordVfsMutation(ev));
+  }
 
   let exports = null;
   let memory = null;
@@ -357,9 +366,9 @@ export async function startAfterTalkHost({
     wasi_gui_storage_get(keyPtr, keyLen, outPtr, outCap) {
       const key = readUTF8(keyPtr, keyLen);
       try {
-        const val = localStorage.getItem(key);
-        if (val === null) return -1;
-        const encoded = encoder.encode(val);
+        const val = persistence ? persistence.getStorage(key) : localStorage.getItem(key);
+        if (val === null || val === undefined) return -1;
+        const encoded = encoder.encode(String(val));
         const n = Math.min(outCap, encoded.length);
         new Uint8Array(memory.buffer, outPtr, n).set(encoded.subarray(0, n));
         return n;
@@ -370,7 +379,10 @@ export async function startAfterTalkHost({
     wasi_gui_storage_set(keyPtr, keyLen, valPtr, valLen) {
       const key = readUTF8(keyPtr, keyLen);
       const val = readUTF8(valPtr, valLen);
-      try { localStorage.setItem(key, val); } catch {}
+      try {
+        if (persistence) persistence.setStorage(key, val);
+        else localStorage.setItem(key, val);
+      } catch {}
     },
     wasi_gui_log(level, ptr, len) {
       const msg = readUTF8(ptr, len);
@@ -965,8 +977,11 @@ export async function startAfterTalkHost({
   let frameCount = 0;
   let lastCursor = -1;
   let lastDarkMode = null;
+  let stopped = false;
+  let rafId = 0;
 
   function tick(now) {
+    if (stopped) return;
     const dt = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000.0));
     lastTime = now;
     const headerPtr = exports.wasi_gui_frame(dt, logicalWidth, logicalHeight, dpr);
@@ -979,9 +994,9 @@ export async function startAfterTalkHost({
       lastDarkMode = meta.isDarkMode;
     }
     frameCount++;
-    requestAnimationFrame(tick);
+    rafId = requestAnimationFrame(tick);
   }
-  requestAnimationFrame(tick);
+  rafId = requestAnimationFrame(tick);
 
   const host = {
     receiveEthernet(frame) {
@@ -1024,11 +1039,27 @@ export async function startAfterTalkHost({
     },
     setSystemDarkMode(isDark) {
       exports.wasi_gui_set_dark_mode?.(isDark ? 1 : 0);
-      exports.wasi_gui_set_appearance_mode?.(0);
     },
     setAppearanceMode(mode) {
       const code = mode === 'light' ? 1 : mode === 'dark' ? 2 : 0;
       exports.wasi_gui_set_appearance_mode(code);
+    },
+    flushPersistence() {
+      exports.aftertalk_flush_persistence?.();
+    },
+    shutdownForHandoff() {
+      stopped = true;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      try { resizeObserver.disconnect(); } catch {}
+      try { audioPlayer.stop(); } catch {}
+      try { anaAudioBridge.stopAll(); } catch {}
+      try { exports.aftertalk_demo_shutdown?.(); } catch {}
+    },
+    getVfsPaths() {
+      return wasi.listPaths();
     },
     setFocused(focused) {
       exports.wasi_gui_set_focused(focused ? 1 : 0);
