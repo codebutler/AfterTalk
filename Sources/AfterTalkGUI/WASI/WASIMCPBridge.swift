@@ -25,6 +25,7 @@ import AFPSession
 import AppleNetworkAssistant
 import AppleScriptEngine
 import AppleTalkCore
+import PPCToolbox
 import Shared
 import Utilities
 
@@ -417,6 +418,8 @@ final class WASIMCPBridge {
             return try await handleANAScreenshot(args: args)
         case "ana_input":
             return try await handleANAInput(args: args)
+        case "ppc_list_ports":
+            return try await handlePPCListPorts(args: args)
         case "applescript_run":
             return try await handleAppleScriptRun(args: args)
         case "gui_state":
@@ -717,8 +720,10 @@ final class WASIMCPBridge {
             ?? args["target"]?.stringValue
             ?? args["transport"]?.objectValue?["host"]?.stringValue
             ?? WASIVirtualEnvironment.shared.hostedServerName
+        let displayServerOverride = args["server_name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let resolved = try await resolveAppleTalkTarget(targetSpec, defaultType: "AFPServer")
+        let effectiveServerName = (displayServerOverride?.isEmpty == false) ? displayServerOverride! : resolved.name
         let readOnly = args["read_only"]?.boolValue ?? (boundAppState?.mcpService.readOnly ?? false)
         let requestedVolume = args["volume"]?.stringValue
         let openInGUI = args["open_in_gui"]?.boolValue ?? false
@@ -758,7 +763,7 @@ final class WASIMCPBridge {
             nextAFPSessionNum += 1
             afpSessions[sid] = ManagedAFPSession(
                 id: sid,
-                serverName: resolved.name,
+                serverName: effectiveServerName,
                 address: resolved.address,
                 session: session,
                 readOnly: readOnly,
@@ -798,7 +803,7 @@ final class WASIMCPBridge {
 
             return .successJSON(.object([
                 "session_id": .string(sid),
-                "server_name": .string(resolved.name),
+                "server_name": .string(effectiveServerName),
                 "address": .string("\(resolved.address.network).\(resolved.address.node).\(resolved.address.socket)"),
                 "read_only": .bool(readOnly),
                 "volumes": .array(volumes.map { v in
@@ -1124,6 +1129,70 @@ final class WASIMCPBridge {
         return .successJSON(.object([
             "count": .int(endpoints.count),
             "workstations": .array(items),
+        ]))
+    }
+
+    // MARK: - Program Linking / PPC Toolbox (`ppc_*`)
+
+    private func handlePPCListPorts(args: [String: WASIJSONValue]) async throws -> WASIMCPCallResult {
+        let target = try reqString(args, "target")
+        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        let explicitProto = (args["protocol"]?.stringValue ?? "").lowercased()
+
+        // Route `eppc://` URLs or explicit TCP/eppc targets over virtual TCP 3031 (`EPPCClient`),
+        // and AppleTalk NBP / `net.node` targets over ADSP (`PPCClient.listPorts`).
+        let isEPPC: Bool = {
+            if explicitProto == "eppc" || explicitProto == "tcp" { return true }
+            if trimmed.lowercased().hasPrefix("eppc://") { return true }
+            let parts = trimmed.split(separator: ".")
+            if parts.count == 4, parts.allSatisfy({ UInt8($0) != nil }) { return true }
+            return false
+        }()
+
+        let transportLabel: String
+        let hostLabel: String
+        let ports: [PortInfoRec]
+
+        if isEPPC {
+            var hostPort = trimmed
+            if hostPort.lowercased().hasPrefix("eppc://") {
+                hostPort = String(hostPort.dropFirst("eppc://".count))
+            }
+            if let slash = hostPort.firstIndex(of: "/") {
+                hostPort = String(hostPort[..<slash])
+            }
+            var host = hostPort
+            var port: UInt16 = PPCConstants.defaultEPPCPort
+            if let colon = hostPort.lastIndex(of: ":"),
+               let parsedPort = UInt16(hostPort[hostPort.index(after: colon)...]) {
+                host = String(hostPort[..<colon])
+                port = parsedPort
+            }
+            transportLabel = "eppc://\(host):\(port)"
+            hostLabel = host
+            ports = try await PlatformBridge.listEPPCPorts(host: host, port: port)
+        } else {
+            let resolved = try await resolveAppleTalkTarget(trimmed, defaultType: PPCConstants.nbpType)
+            let node = WASIVirtualEnvironment.node
+            _ = try await node.start()
+            transportLabel = "appletalk://\(resolved.address.network).\(resolved.address.node).\(resolved.address.socket)"
+            hostLabel = resolved.name
+            ports = try await PPCClient.listPorts(on: resolved.address, using: node)
+        }
+
+        let portsJSON: [WASIJSONValue] = ports.map { info in
+            .object([
+                "name": .string(info.port.name),
+                "kind": .string(info.port.kind.summary),
+                "auth_required": .bool(info.authRequired),
+            ])
+        }
+
+        return .successJSON(.object([
+            "target": .string(hostLabel),
+            "transport": .string(transportLabel),
+            "count": .int(ports.count),
+            "ports": .array(portsJSON),
         ]))
     }
 
@@ -1581,6 +1650,22 @@ final class WASIMCPBridge {
         if let colonIdx = objQuery.firstIndex(of: ":") {
             typeQuery = String(objQuery[objQuery.index(after: colonIdx)...])
             objQuery = String(objQuery[..<colonIdx])
+        }
+
+        // 2b. Fast self-resolution for AfterTalk's own hosted AFP server (`AfterTalk` / `localhost`)
+        let hosted = WASIVirtualEnvironment.shared.hostedServerName
+        if (AppleTalkNameCodec.equalsCaseInsensitive(objQuery, hosted)
+            || objQuery.caseInsensitiveCompare("localhost") == .orderedSame),
+           (typeQuery == "=" || typeQuery.caseInsensitiveCompare("AFPServer") == .orderedSame),
+           let localAddr = WASIVirtualEnvironment.node.address
+        {
+            let sock = WASIVirtualEnvironment.shared.activeServerSocketNumber
+            return (
+                hosted,
+                "AFPServer",
+                "*",
+                AppleTalkAddress(network: localAddr.network, node: localAddr.node, socket: sock)
+            )
         }
 
         // 3. Check cached NBP entries first (instant resolution for already-discovered Macs)
@@ -2131,6 +2216,18 @@ final class WASIMCPBridge {
                 required: ["action"]
             ),
             annotations: mutatingHints
+        ),
+        WASIMCPToolDescriptor(
+            name: "ppc_list_ports",
+            description: "List linkable Classic Mac applications (PPC Toolbox over AppleTalk ADSP or Mac OS 9 eppc:// over TCP 3031) on a remote host.",
+            inputSchema: objSchema(
+                properties: [
+                    "target": ["type": "string", "description": "NBP 'PPCToolBox' host name, AppleTalk net.node[.socket], or eppc://host[:3031]."],
+                    "protocol": ["type": "string", "enum": ["appletalk", "eppc"], "description": "Optional transport override."],
+                ],
+                required: ["target"]
+            ),
+            annotations: readOnlyHints
         ),
         WASIMCPToolDescriptor(
             name: "applescript_run",

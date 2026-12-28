@@ -19,6 +19,8 @@ import { PrintPDFManager } from './print-pdf-manager.mjs';
 import { WebSerialBridge } from './webserial-bridge.mjs';
 import { DemoPersistenceStore } from './persistence.mjs';
 import { enterBrowserProfile, resolveProfileConfig } from './profile-lock.mjs';
+import { YoreFS, createWasiVfsBackend, mountAFPVolume } from './yorefs.mjs';
+import { createGhosttyTerminalHost } from './terminal-host.mjs';
 
 const MAX_RECENT_FRAMES = 200;
 
@@ -265,6 +267,9 @@ export async function bootDesktop(bootOptions = {}) {
   const darkMediaQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
   let currentTheme = darkMediaQuery?.matches ? 'dark' : 'light';
   let aftertalkHost = null;
+  let yorefs = null;
+  let terminalState = null; // { winEl, host, cwdEl, mountCountEl }
+  let terminalOpeningPromise = null;
 
   function updateThemeAwareIcons() {
     const isDark = currentTheme === 'dark';
@@ -278,6 +283,7 @@ export async function bootDesktop(bootOptions = {}) {
     document.documentElement.dataset.theme = currentTheme;
     updateThemeAwareIcons();
     aftertalkHost?.setSystemDarkMode(isDark);
+    terminalState?.host?.setDarkMode(isDark);
   }
   applySystemTheme(currentTheme === 'dark');
 
@@ -351,6 +357,19 @@ export async function bootDesktop(bootOptions = {}) {
         iconUrl: rec.spec.icon,
         pixelated: rec.spec.pixelatedIcon !== false,
         onClick: () => wm.focus(winId),
+      });
+    }
+
+    if (terminalState) {
+      addBtn({
+        id: 'terminal',
+        title: 'Terminal',
+        iconUrl: './terminal-32.png',
+        pixelated: true,
+        onClick: () => {
+          wm.focus('terminal');
+          terminalState?.host?.focus();
+        },
       });
     }
   }
@@ -973,6 +992,9 @@ export async function bootDesktop(bootOptions = {}) {
 
   wm.onFocusChange = (activeId) => {
     aftertalkHost?.setFocused(activeId === 'aftertalk');
+    if (activeId === 'terminal') {
+      terminalState?.host?.focus();
+    }
     renderTaskbarWindows();
   };
 
@@ -1022,6 +1044,39 @@ export async function bootDesktop(bootOptions = {}) {
     onPrintJobOpen: (jobID, opts) => {
       printManager.openJob(jobID, opts);
     },
+    onYoreFSMount: async (reqId, req) => {
+      if (!yorefs) {
+        aftertalkHost?.completeYoreFSMount(reqId, false, 'YoreFS is not initialized.');
+        return;
+      }
+      try {
+        const rec = await mountAFPVolume(yorefs, {
+          callMCPTool: (name, args, opts) => aftertalkHost.callMCPTool(name, args, opts),
+          server: req.server,
+          serverName: req.serverName || '',
+          volume: req.volume,
+          username: req.username || '',
+          password: req.password || '',
+          isGuest: req.isGuest !== false,
+          readOnly: Boolean(req.readOnly),
+        });
+        aftertalkHost?.completeYoreFSMount(reqId, true, `Mounted "${rec.volume}" at ${rec.path}`);
+        if (req.reveal) {
+          const term = await openTerminalWindow();
+          await term?.openAtPath(rec.path);
+        }
+      } catch (err) {
+        aftertalkHost?.completeYoreFSMount(reqId, false, String(err?.message || err));
+      }
+    },
+    onYoreFSUnmount: async (mountPath) => {
+      if (!yorefs) return;
+      await yorefs.unmount(mountPath);
+    },
+    onYoreFSReveal: async (mountPath) => {
+      const term = await openTerminalWindow();
+      await term?.openAtPath(mountPath);
+    },
     onStatus: setBootStatus,
     isFocused: () => wm.activeId === 'aftertalk',
     onFocusRequest: () => {
@@ -1033,6 +1088,23 @@ export async function bootDesktop(bootOptions = {}) {
   aftertalkHost.syncTashTalkStatus(webSerial.getStatus());
   aftertalkHost.setSystemDarkMode(currentTheme === 'dark');
   ethSwitch.attach('aftertalk', (frame) => aftertalkHost.receiveEthernet(frame));
+
+  // Initialize YoreFS sharing AfterTalk's persisted WASI VFS + `/Volumes/` AFP mount table.
+  yorefs = new YoreFS({
+    rootBackend: createWasiVfsBackend(aftertalkHost.wasi),
+    home: '/home/aftertalk',
+    onMountChange: (mounts) => {
+      aftertalkHost?.syncYoreFSMounts(mounts);
+      if (terminalState?.mountCountEl) {
+        const n = mounts.length;
+        terminalState.mountCountEl.textContent = n === 0
+          ? 'YoreFS: 0 mounts'
+          : `YoreFS: ${n} mount${n === 1 ? '' : 's'}`;
+      }
+    },
+  });
+  aftertalkHost.syncYoreFSMounts(yorefs.listMounts());
+
   renderTaskbarWindows();
   updateNetworkTrayIndicator();
 
@@ -1067,7 +1139,13 @@ export async function bootDesktop(bootOptions = {}) {
       rec.winEl.remove();
     }
 
+    // Stop Ghostty Terminal & unmount live AFP volumes cleanly
+    closeTerminalWindow();
+    try { await yorefs?.unmountAll(); } catch {}
+
     // Flush WASM UserDefaults + stop P2P (sends BroadcastChannel 'bye') + close bridges
+    closeTerminalWindow();
+    try { await yorefs?.unmountAll(); } catch {}
     try { aftertalkHost?.shutdownForHandoff(); } catch {}
     try { p2pBridge.stop(); } catch {}
     try { vnetRouter.disableWisp(); } catch {}
@@ -1090,6 +1168,8 @@ export async function bootDesktop(bootOptions = {}) {
       wm.unregister(`machine-${machineId}`);
       rec.winEl.remove();
     }
+    closeTerminalWindow();
+    try { await yorefs?.unmountAll(); } catch {}
     try { aftertalkHost?.shutdownForHandoff(); } catch {}
     try { p2pBridge.stop(); } catch {}
     try { vnetRouter.disableWisp(); } catch {}
@@ -1385,6 +1465,154 @@ export async function bootDesktop(bootOptions = {}) {
     }
   }
 
+  // 2b. Ghostty Terminal Desktop App Window
+  function closeTerminalWindow() {
+    if (!terminalState) return;
+    const st = terminalState;
+    terminalState = null;
+    try { st.host?.dispose(); } catch {}
+    wm.unregister('terminal');
+    st.winEl.remove();
+    updateIconStates();
+    renderTaskbarWindows();
+  }
+
+  async function openTerminalWindow() {
+    if (terminalState?.host) {
+      wm.focus('terminal');
+      terminalState.host.focus();
+      return terminalState.host;
+    }
+    if (terminalOpeningPromise) {
+      return terminalOpeningPromise;
+    }
+
+    terminalOpeningPromise = (async () => {
+      const winEl = document.createElement('div');
+      winEl.className = 'mac-window terminal-window';
+      winEl.id = 'window-terminal';
+
+      const winW = Math.min(720, Math.max(520, stageEl.clientWidth - 160));
+      const winH = Math.min(430, Math.max(300, stageEl.clientHeight - 100));
+      const defaultLeft = Math.max(24, Math.min(stageEl.clientWidth - winW - 116, 76));
+      const defaultTop = Math.max(24, Math.min(stageEl.clientHeight - winH - 24, 92));
+      winEl.style.left = `${defaultLeft}px`;
+      winEl.style.top = `${defaultTop}px`;
+      winEl.style.width = `${winW}px`;
+      winEl.style.height = `${winH}px`;
+
+      const initialMountCount = yorefs?.listMounts().length || 0;
+      const mountLabel = initialMountCount === 0
+        ? 'YoreFS: 0 mounts'
+        : `YoreFS: ${initialMountCount} mount${initialMountCount === 1 ? '' : 's'}`;
+
+      winEl.innerHTML = `
+        <div class="mac-titlebar">
+          <button class="mac-close-box" title="Close Terminal" aria-label="Close Terminal"></button>
+          <div class="mac-title-stripes"></div>
+          <span class="mac-title-text">Terminal</span>
+          <div class="mac-title-stripes"></div>
+        </div>
+        <div class="mac-window-body terminal-body">
+          <div class="terminal-surface" tabindex="0" aria-label="AfterTalk Ghostty Terminal"></div>
+        </div>
+        <div class="mac-status-strip terminal-status-strip">
+          <span class="terminal-cwd-label">/home/aftertalk</span>
+          <span class="terminal-mounts-label">${mountLabel}</span>
+          <div class="mac-resize-handle" title="Resize Terminal"></div>
+        </div>
+      `;
+
+      stageEl.appendChild(winEl);
+      const surfaceEl = winEl.querySelector('.terminal-surface');
+      const cwdEl = winEl.querySelector('.terminal-cwd-label');
+      const mountCountEl = winEl.querySelector('.terminal-mounts-label');
+      const resizeHandle = winEl.querySelector('.mac-resize-handle');
+
+      terminalState = { winEl, host: null, cwdEl, mountCountEl };
+      wm.register('terminal', winEl, { onClose: closeTerminalWindow });
+      wm.focus('terminal');
+      renderTaskbarWindows();
+
+      // Resizable Platinum grow-box handle
+      if (resizeHandle) {
+        let resizing = false;
+        let startX = 0;
+        let startY = 0;
+        let origW = 0;
+        let origH = 0;
+
+        resizeHandle.addEventListener('pointerdown', (e) => {
+          if (e.button !== 0) return;
+          e.stopPropagation();
+          e.preventDefault();
+          wm.focus('terminal');
+          resizing = true;
+          startX = e.clientX;
+          startY = e.clientY;
+          origW = winEl.offsetWidth;
+          origH = winEl.offsetHeight;
+          resizeHandle.setPointerCapture?.(e.pointerId);
+        });
+        resizeHandle.addEventListener('pointermove', (e) => {
+          if (!resizing) return;
+          const maxW = Math.max(440, stageEl.clientWidth - winEl.offsetLeft - 8);
+          const maxH = Math.max(240, stageEl.clientHeight - winEl.offsetTop - 8);
+          const nextW = Math.max(440, Math.min(maxW, origW + (e.clientX - startX)));
+          const nextH = Math.max(240, Math.min(maxH, origH + (e.clientY - startY)));
+          winEl.style.width = `${nextW}px`;
+          winEl.style.height = `${nextH}px`;
+          terminalState?.host?.fit();
+        });
+        const endResize = () => {
+          if (!resizing) return;
+          resizing = false;
+          terminalState?.host?.fit();
+        };
+        resizeHandle.addEventListener('pointerup', endResize);
+        resizeHandle.addEventListener('pointercancel', endResize);
+      }
+
+      surfaceEl.addEventListener('pointerdown', () => {
+        wm.focus('terminal');
+        terminalState?.host?.focus();
+      });
+
+      try {
+        const host = await createGhosttyTerminalHost({
+          surfaceEl,
+          yorefs,
+          callMCPTool: (name, args, opts) => aftertalkHost.callMCPTool(name, args, opts),
+          getStatus: () => aftertalkHost?.getStatus() || null,
+          getSwitchSnapshot: () => ethSwitch.snapshot(),
+          getVNetSnapshot: () => vnetRouter.snapshot(),
+          isDark: currentTheme === 'dark',
+          onCwdChange: (nextCwd) => {
+            if (cwdEl) cwdEl.textContent = nextCwd;
+          },
+        });
+        if (!terminalState || terminalState.winEl !== winEl) {
+          host.dispose();
+          return null;
+        }
+        terminalState.host = host;
+        host.focus();
+        updateIconStates();
+        return host;
+      } catch (err) {
+        console.error('[AfterTalk Demo] Failed to initialize Ghostty Terminal:', err);
+        closeTerminalWindow();
+        throw err;
+      }
+    })();
+
+    try {
+      return await terminalOpeningPromise;
+    } finally {
+      terminalOpeningPromise = null;
+    }
+  }
+
   // 3. Classic Mac Desktop Icons (right side of Platinum desktop)
   const iconButtons = new Map();
 
@@ -1465,6 +1693,18 @@ export async function bootDesktop(bootOptions = {}) {
       aftertalkHost?.openChooser();
       wm.focus('aftertalk');
     },
+  });
+
+  addDesktopIcon({
+    id: 'terminal',
+    label: 'Terminal',
+    subtitle: "Double-click to open Ghostty Terminal with live 'aft' CLI & YoreFS mounts",
+    iconUrl: './terminal-32.png',
+    pixelated: true,
+    onSelect: () => {
+      if (terminalState) wm.focus('terminal');
+    },
+    onOpen: () => void openTerminalWindow(),
   });
 
   for (const spec of manifest.machines) {
@@ -1570,6 +1810,20 @@ export async function bootDesktop(bootOptions = {}) {
     openAfterTalkPrinters() {
       aftertalkHost?.openPrinters();
       wm.focus('aftertalk');
+    },
+    openTerminal: openTerminalWindow,
+    closeTerminal: closeTerminalWindow,
+    getTerminal() {
+      return terminalState?.host || null;
+    },
+    get yorefs() {
+      return yorefs;
+    },
+    mountAFPVolume(opts) {
+      return mountAFPVolume(yorefs, {
+        ...opts,
+        callMCPTool: (name, args, o) => aftertalkHost.callMCPTool(name, args, o),
+      });
     },
     getPrintJobs() {
       return printManager.getJobsSummary();

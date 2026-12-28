@@ -124,6 +124,31 @@ func aftertalk_print_job_open(
     _ jobIDLen: Int32,
     _ download: Int32
 )
+
+/// Requests that the browser host mount an AFP volume into YoreFS (`/Volumes/<VolumeName>`).
+/// JS completes asynchronously via `aftertalk_yorefs_mount_complete` and pushes the updated
+/// mount table via `aftertalk_yorefs_sync_mounts`.
+@_extern(wasm, module: "aftertalk_gui", name: "aftertalk_yorefs_mount")
+func aftertalk_yorefs_mount(
+    _ reqId: UInt32,
+    _ jsonPtr: UnsafeRawPointer?,
+    _ jsonLen: Int32
+)
+
+/// Requests that the browser host unmount a YoreFS mount point (e.g. `/Volumes/AfterTalk Shared`).
+@_extern(wasm, module: "aftertalk_gui", name: "aftertalk_yorefs_unmount")
+func aftertalk_yorefs_unmount(
+    _ pathPtr: UnsafeRawPointer?,
+    _ pathLen: Int32
+)
+
+/// Requests that the browser host reveal a mounted YoreFS volume by opening/focusing the
+/// Ghostty Terminal window at `path`.
+@_extern(wasm, module: "aftertalk_gui", name: "aftertalk_yorefs_reveal")
+func aftertalk_yorefs_reveal(
+    _ pathPtr: UnsafeRawPointer?,
+    _ pathLen: Int32
+)
 // MARK: - Browser Asset & Runtime Registry
 
 /// Holds browser-loaded font TTF bytes, pre-decoded 32x32/16x16 Classic Mac RGBA icons,
@@ -221,6 +246,26 @@ enum WASIAssetRegistry {
         let idBytes = Array(jobID.utf8)
         idBytes.withUnsafeBytes { buf in
             aftertalk_print_job_open(buf.baseAddress, Int32(buf.count), download ? 1 : 0)
+        }
+    }
+
+    static func requestYoreFSMount(reqID: UInt32, payloadData: Data) {
+        payloadData.withUnsafeBytes { buf in
+            aftertalk_yorefs_mount(reqID, buf.baseAddress, Int32(buf.count))
+        }
+    }
+
+    static func requestYoreFSUnmount(mountPath: String) {
+        let bytes = Array(mountPath.utf8)
+        bytes.withUnsafeBytes { buf in
+            aftertalk_yorefs_unmount(buf.baseAddress, Int32(buf.count))
+        }
+    }
+
+    static func requestYoreFSReveal(mountPath: String) {
+        let bytes = Array(mountPath.utf8)
+        bytes.withUnsafeBytes { buf in
+            aftertalk_yorefs_reveal(buf.baseAddress, Int32(buf.count))
         }
     }
 }
@@ -1576,6 +1621,49 @@ func aftertalk_open_mcp_activity() {
     guard g_runtimeReady else { return }
     MainActor.assumeIsolated {
         g_appState?.openMCPActivityWindow()
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+}
+
+// MARK: - YoreFS Mount Table C-ABI Exports
+
+/// Syncs the live YoreFS mount table JSON array from JS into `AppState.fskitService.mountedVolumes`
+/// so AfterTalk's **Mounted Volumes** window and system tray reflect mounts created from either
+/// the Ghostty Terminal (`aft afp mount`) or AfterTalk's Volume Select dialog.
+@_expose(wasm, "aftertalk_yorefs_sync_mounts")
+@_cdecl("aftertalk_yorefs_sync_mounts")
+func aftertalk_yorefs_sync_mounts(_ jsonPtr: UnsafeRawPointer?, _ jsonLen: Int32) {
+    guard g_runtimeReady else { return }
+    let data: Data
+    if let jsonPtr, jsonLen > 0 {
+        data = Data(bytes: jsonPtr, count: Int(jsonLen))
+    } else {
+        data = Data("[]".utf8)
+    }
+    MainActor.assumeIsolated {
+        g_appState?.fskitService.applySyncedMounts(jsonData: data)
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+}
+
+/// Completes a GUI-initiated YoreFS mount request (`aftertalk_yorefs_mount`), updating
+/// `FSKitMountService.isMounting`, `statusMessage`, and `errorMessage`.
+@_expose(wasm, "aftertalk_yorefs_mount_complete")
+@_cdecl("aftertalk_yorefs_mount_complete")
+func aftertalk_yorefs_mount_complete(
+    _ reqId: UInt32,
+    _ ok: Int32,
+    _ msgPtr: UnsafeRawPointer?,
+    _ msgLen: Int32
+) {
+    guard g_runtimeReady else { return }
+    let message = utf8String(msgPtr, msgLen)
+    MainActor.assumeIsolated {
+        g_appState?.fskitService.handleMountComplete(
+            reqID: reqId,
+            succeeded: ok != 0,
+            message: message
+        )
     }
     _ = WASIReactorExecutor.shared.poll(budget: 1_000)
 }

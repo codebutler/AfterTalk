@@ -264,6 +264,69 @@
       box-shadow: inset 0 1px 0 var(--win-hi);
     }
 
+    /* Ghostty Platinum Terminal Window */
+    .terminal-window {
+      min-width: 440px;
+      min-height: 240px;
+    }
+    .terminal-body {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      padding: 4px;
+      background: var(--win-bg);
+    }
+    .terminal-surface {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      padding: 6px 8px;
+      overflow: hidden;
+      background: var(--field-bg);
+      border: 1px solid var(--win-border);
+      box-shadow: inset 1px 1px 0 var(--win-lo), 1px 1px 0 var(--win-hi);
+      cursor: text;
+      user-select: text;
+      -webkit-user-select: text;
+    }
+    .terminal-surface canvas {
+      display: block;
+      outline: none;
+    }
+    .terminal-status-strip {
+      position: relative;
+      padding-right: 22px;
+      gap: 10px;
+    }
+    .terminal-cwd-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: "Monaco", "Menlo", "Courier New", monospace;
+      font-size: 10.5px;
+    }
+    .mac-resize-handle {
+      position: absolute;
+      right: 1px;
+      bottom: 1px;
+      width: 16px;
+      height: 16px;
+      cursor: nwse-resize;
+      background:
+        linear-gradient(135deg,
+          transparent 0 42%,
+          var(--win-lo) 42% 48%,
+          var(--win-hi) 48% 54%,
+          transparent 54% 62%,
+          var(--win-lo) 62% 68%,
+          var(--win-hi) 68% 74%,
+          transparent 74% 82%,
+          var(--win-lo) 82% 88%,
+          var(--win-hi) 88% 94%,
+          transparent 94% 100%);
+    }
+
     /* Classic Mac Boot Overlay inside Emulator Window */
     .machine-boot-cover {
       position: absolute;
