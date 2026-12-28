@@ -87,15 +87,17 @@
       overflow: hidden;
     }
 
-    /* Right-aligned Classic Mac Desktop Icons */
+    /* Right-aligned Classic Mac Desktop Icons (wraps right-to-left like Finder) */
     #desktop-icons {
       position: absolute;
       top: 16px;
       right: 12px;
+      bottom: 12px;
       display: flex;
-      flex-direction: column;
-      gap: 16px;
+      flex-flow: column wrap-reverse;
+      gap: 14px 12px;
       align-items: center;
+      align-content: flex-start;
       z-index: 1;
     }
     .desktop-icon {
@@ -103,7 +105,7 @@
       flex-direction: column;
       align-items: center;
       gap: 3px;
-      width: 88px;
+      width: 96px;
       padding: 2px;
       border: 0;
       background: transparent;
@@ -264,7 +266,7 @@
       box-shadow: inset 0 1px 0 var(--win-hi);
     }
 
-    /* Ghostty Platinum Terminal Window */
+    /* Ghostty Platinum Terminal Window (edge-to-edge viewport, no bottom status bar) */
     .terminal-window {
       min-width: 440px;
       min-height: 240px;
@@ -274,8 +276,8 @@
       flex: 1;
       min-height: 0;
       display: flex;
-      padding: 4px;
-      background: var(--win-bg);
+      padding: 0;
+      background: var(--field-bg);
     }
     .terminal-surface {
       flex: 1;
@@ -284,8 +286,6 @@
       padding: 6px 8px;
       overflow: hidden;
       background: var(--field-bg);
-      border: 1px solid var(--win-border);
-      box-shadow: inset 1px 1px 0 var(--win-lo), 1px 1px 0 var(--win-hi);
       cursor: text;
       user-select: text;
       -webkit-user-select: text;
@@ -294,25 +294,15 @@
       display: block;
       outline: none;
     }
-    .terminal-status-strip {
-      position: relative;
-      padding-right: 22px;
-      gap: 10px;
-    }
-    .terminal-cwd-label {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      font-family: "Monaco", "Menlo", "Courier New", monospace;
-      font-size: 10.5px;
-    }
     .mac-resize-handle {
       position: absolute;
-      right: 1px;
-      bottom: 1px;
-      width: 16px;
-      height: 16px;
+      right: 2px;
+      bottom: 2px;
+      width: 14px;
+      height: 14px;
+      z-index: 4;
       cursor: nwse-resize;
+      opacity: 0.72;
       background:
         linear-gradient(135deg,
           transparent 0 42%,
@@ -325,6 +315,9 @@
           var(--win-lo) 82% 88%,
           var(--win-hi) 88% 94%,
           transparent 94% 100%);
+    }
+    .mac-resize-handle:hover {
+      opacity: 1;
     }
 
     /* Classic Mac Boot Overlay inside Emulator Window */

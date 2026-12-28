@@ -332,7 +332,11 @@ async function main() {
     if (!initialScreen.includes('aft help')) {
       throw new Error(`Expected 1-line welcome banner mentioning 'aft help' in Ghostty buffer, got:\n${initialScreen}`);
     }
-    console.log('==> Verified 1-line Ghostty welcome banner:\n   ', initialScreen.split('\n')[0]);
+    const hasStatusStrip = await cdp.eval(`Boolean(document.querySelector('#window-terminal .mac-status-strip'))`);
+    if (hasStatusStrip) {
+      throw new Error('Expected Terminal window to have no bottom status bar (.mac-status-strip)');
+    }
+    console.log('==> Verified status-bar-free Ghostty Terminal & 1-line welcome banner:\n   ', initialScreen.split('\n')[0]);
 
     // 3. Type `aft help` via REAL keyboard events into Ghostty to verify keyboard input & isolation
     await cdp.eval(`(function() {
@@ -385,6 +389,33 @@ async function main() {
       throw new Error(`Expected mount at /Volumes/AfterTalk Shared, got:\n${mountOut}`);
     }
 
+    // Verify mounted AFP volume desktop icon appeared cleanly on the desktop!
+    const volIcon = await cdp.eval(`(function() {
+      const el = document.querySelector('[data-mount-path="/Volumes/AfterTalk Shared"]');
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      const img = el.querySelector('img');
+      const label = el.querySelector('.desktop-icon-label')?.textContent?.trim() || '';
+      return {
+        label,
+        src: img?.getAttribute('src') || '',
+        x: Math.round(r.left + r.width / 2),
+        y: Math.round(r.top + r.height / 2),
+        rect: { left: Math.round(r.left), top: Math.round(r.top), right: Math.round(r.right), bottom: Math.round(r.bottom) },
+        inViewport: r.left >= 0 && r.top >= 0 && r.right <= window.innerWidth && r.bottom <= window.innerHeight - 36,
+      };
+    })()`);
+    console.log('==> Mounted volume desktop icon:', JSON.stringify(volIcon));
+    if (!volIcon) {
+      throw new Error('Expected desktop icon [data-mount-path="/Volumes/AfterTalk Shared"] after aft afp mount');
+    }
+    if (volIcon.label !== 'AfterTalk Shared') {
+      throw new Error(`Expected mounted volume icon label 'AfterTalk Shared', got '${volIcon.label}'`);
+    }
+    if (!volIcon.inViewport) {
+      throw new Error(`Expected mounted volume desktop icon to fit cleanly inside viewport, got ${JSON.stringify(volIcon.rect)}`);
+    }
+
     const mountListOut = await runAndCheck('mount');
     console.log('==> mount output:\n' + mountListOut.trim());
     if (!mountListOut.includes('afp://AfterTalk/AfterTalk Shared')) {
@@ -434,13 +465,28 @@ async function main() {
     await setColorScheme('light');
     await waitFrames(cdp, 6);
 
-    // 6. Verify clean unmount
+    // 6. Double-click the mounted volume desktop icon to verify it opens/navigates Terminal there
+    console.log(`==> Double-clicking mounted volume desktop icon at (${volIcon.x}, ${volIcon.y})...`);
+    await cdp.doubleClick(volIcon.x, volIcon.y);
+    await sleep(600);
+    const cwdAfterDblClick = await cdp.eval(`window.afterTalkDemo.getTerminal().getCwd()`);
+    console.log('==> Terminal cwd after double-clicking mounted volume icon:', cwdAfterDblClick);
+    if (cwdAfterDblClick !== '/Volumes/AfterTalk Shared') {
+      throw new Error(`Expected double-clicking mounted volume icon to cd Terminal into '/Volumes/AfterTalk Shared', got '${cwdAfterDblClick}'`);
+    }
+
+    // 7. Verify clean unmount removes both mount table entry AND desktop icon
     const umountOut = await runAndCheck('umount "/Volumes/AfterTalk Shared"');
     console.log('==> umount output:', umountOut.trim());
     const remainingMounts = await cdp.eval(`window.afterTalkDemo.yorefs.listMounts().length`);
     if (remainingMounts !== 0) {
       throw new Error(`Expected 0 remaining mounts after umount, got ${remainingMounts}`);
     }
+    const iconAfterUmount = await cdp.eval(`Boolean(document.querySelector('[data-mount-path="/Volumes/AfterTalk Shared"]'))`);
+    if (iconAfterUmount) {
+      throw new Error('Expected mounted volume desktop icon to disappear after umount');
+    }
+    console.log('==> Confirmed mounted volume desktop icon removed cleanly on unmount!');
 
     const finalGlErrors = await cdp.eval(`window.afterTalkDemo.getAfterTalkStats()?.glErrors ?? 0`);
     const failures = [];

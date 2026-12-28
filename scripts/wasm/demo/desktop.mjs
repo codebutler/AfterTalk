@@ -268,8 +268,9 @@ export async function bootDesktop(bootOptions = {}) {
   let currentTheme = darkMediaQuery?.matches ? 'dark' : 'light';
   let aftertalkHost = null;
   let yorefs = null;
-  let terminalState = null; // { winEl, host, cwdEl, mountCountEl }
+  let terminalState = null; // { winEl, host }
   let terminalOpeningPromise = null;
+  let syncMountedVolumeIcons = () => {};
 
   function updateThemeAwareIcons() {
     const isDark = currentTheme === 'dark';
@@ -1095,12 +1096,7 @@ export async function bootDesktop(bootOptions = {}) {
     home: '/home/aftertalk',
     onMountChange: (mounts) => {
       aftertalkHost?.syncYoreFSMounts(mounts);
-      if (terminalState?.mountCountEl) {
-        const n = mounts.length;
-        terminalState.mountCountEl.textContent = n === 0
-          ? 'YoreFS: 0 mounts'
-          : `YoreFS: ${n} mount${n === 1 ? '' : 's'}`;
-      }
+      syncMountedVolumeIcons(mounts);
     },
   });
   aftertalkHost.syncYoreFSMounts(yorefs.listMounts());
@@ -1501,11 +1497,6 @@ export async function bootDesktop(bootOptions = {}) {
       winEl.style.width = `${winW}px`;
       winEl.style.height = `${winH}px`;
 
-      const initialMountCount = yorefs?.listMounts().length || 0;
-      const mountLabel = initialMountCount === 0
-        ? 'YoreFS: 0 mounts'
-        : `YoreFS: ${initialMountCount} mount${initialMountCount === 1 ? '' : 's'}`;
-
       winEl.innerHTML = `
         <div class="mac-titlebar">
           <button class="mac-close-box" title="Close Terminal" aria-label="Close Terminal"></button>
@@ -1515,21 +1506,15 @@ export async function bootDesktop(bootOptions = {}) {
         </div>
         <div class="mac-window-body terminal-body">
           <div class="terminal-surface" tabindex="0" aria-label="AfterTalk Ghostty Terminal"></div>
-        </div>
-        <div class="mac-status-strip terminal-status-strip">
-          <span class="terminal-cwd-label">/home/aftertalk</span>
-          <span class="terminal-mounts-label">${mountLabel}</span>
           <div class="mac-resize-handle" title="Resize Terminal"></div>
         </div>
       `;
 
       stageEl.appendChild(winEl);
       const surfaceEl = winEl.querySelector('.terminal-surface');
-      const cwdEl = winEl.querySelector('.terminal-cwd-label');
-      const mountCountEl = winEl.querySelector('.terminal-mounts-label');
       const resizeHandle = winEl.querySelector('.mac-resize-handle');
 
-      terminalState = { winEl, host: null, cwdEl, mountCountEl };
+      terminalState = { winEl, host: null };
       wm.register('terminal', winEl, { onClose: closeTerminalWindow });
       wm.focus('terminal');
       renderTaskbarWindows();
@@ -1587,9 +1572,6 @@ export async function bootDesktop(bootOptions = {}) {
           getSwitchSnapshot: () => ethSwitch.snapshot(),
           getVNetSnapshot: () => vnetRouter.snapshot(),
           isDark: currentTheme === 'dark',
-          onCwdChange: (nextCwd) => {
-            if (cwdEl) cwdEl.textContent = nextCwd;
-          },
         });
         if (!terminalState || terminalState.winEl !== winEl) {
           host.dispose();
@@ -1722,6 +1704,58 @@ export async function bootDesktop(bootOptions = {}) {
       onOpen: () => void launchMachine(spec.id),
     });
   }
+
+  // Dynamic Classic Mac desktop icons for mounted YoreFS / AFP volumes (`/Volumes/<VolumeName>`).
+  const mountedVolumeIcons = new Map(); // mountPath -> HTMLButtonElement
+
+  syncMountedVolumeIcons = (mounts) => {
+    const activePaths = new Set((mounts || []).map((m) => m.path));
+
+    // Remove icons for unmounted volumes
+    for (const [mountPath, btn] of Array.from(mountedVolumeIcons.entries())) {
+      if (!activePaths.has(mountPath)) {
+        btn.remove();
+        mountedVolumeIcons.delete(mountPath);
+        iconButtons.delete(`mount:${mountPath}`);
+      }
+    }
+
+    // Add or update icons for currently mounted volumes
+    for (const m of mounts || []) {
+      const existing = mountedVolumeIcons.get(m.path);
+      const label = m.volume || m.path.split('/').filter(Boolean).pop() || 'Volume';
+      const sourceDesc = m.server ? `afp://${m.server}/${label}` : m.path;
+      const modeDesc = m.readOnly ? 'read-only' : 'read/write';
+      const tooltip = `${sourceDesc} (${modeDesc}) — Double-click to browse ${m.path} in Terminal`;
+
+      if (existing) {
+        existing.title = tooltip;
+        const lbl = existing.querySelector('.desktop-icon-label');
+        if (lbl) lbl.textContent = label;
+        continue;
+      }
+
+      const iconId = `mount:${m.path}`;
+      addDesktopIcon({
+        id: iconId,
+        label,
+        subtitle: tooltip,
+        iconUrl: './assets/Icons/volume_32.png',
+        pixelated: true,
+        onOpen: async () => {
+          const term = await openTerminalWindow();
+          await term?.openAtPath(m.path);
+        },
+      });
+      const btn = iconButtons.get(iconId);
+      if (btn) {
+        btn.classList.add('desktop-volume-icon');
+        btn.dataset.mountPath = m.path;
+        mountedVolumeIcons.set(m.path, btn);
+      }
+    }
+  };
+  syncMountedVolumeIcons(yorefs.listMounts());
 
   // Hide boot splash once AfterTalk is live
   bootOverlay?.classList.add('hidden');
