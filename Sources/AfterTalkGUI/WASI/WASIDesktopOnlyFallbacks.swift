@@ -10,6 +10,7 @@
 
 import Foundation
 import AfterTalkClient
+import AppleTalkCore
 import CImGui
 import NetBootServer
 import SwiftImGui
@@ -481,6 +482,29 @@ enum HelperDaemonStatusKind: Equatable {
     var isWorking: Bool { self == .enabled }
 }
 
+/// Wire payload emitted to JS `aftertalk_yorefs_mount` when mounting from AfterTalk GUI.
+private struct YoreFSMountRequestPayload: Encodable {
+    let server: String
+    let serverName: String
+    let volume: String
+    let username: String
+    let password: String
+    let isGuest: Bool
+    let readOnly: Bool
+    let reveal: Bool
+}
+
+/// Wire snapshot pushed from JS `aftertalk_yorefs_sync_mounts` whenever YoreFS mounts change.
+private struct YoreFSMountSnapshot: Decodable {
+    let path: String
+    let volume: String
+    let server: String
+    let sourceURL: String?
+    let readOnly: Bool?
+    let totalBytes: UInt64?
+    let freeBytes: UInt64?
+}
+
 @MainActor
 final class FSKitMountService {
     static let extensionBundleID = "com.codebutler.aftertalk.fs"
@@ -488,18 +512,21 @@ final class FSKitMountService {
 
     @State var mountedVolumes: [MountedVolumeEntry] = []
     @State var selectedMountID: String? = nil
-    @State var extensionStatus: ExtensionStatusKind = .unavailable
+    @State var extensionStatus: ExtensionStatusKind = .enabled
     @State var helperStatus: HelperDaemonStatusKind = .notFound
     @State var cliSymlinkStatus: CLISymlinkStatus = .notInstalled
     @State var cliInstallError: String = ""
     @State var linuxFuseStatus: LinuxFuseStatusInfo = .unavailable
-    @State var linuxMountBaseDirectory: String = ""
+    @State var linuxMountBaseDirectory: String = "/Volumes"
     @State var isMounting: Bool = false
-    @State var statusMessage: String = "OS volume mounting requires the native desktop app."
+    @State var statusMessage: String = "Volumes mount into YoreFS (/Volumes/) and open in Terminal."
     @State var errorMessage: String = ""
 
+    private var nextReqID: UInt32 = 1
+    private var activeReqID: UInt32? = nil
+
     init() {}
-    var resolvedLinuxMountBaseDirectory: String { "" }
+    var resolvedLinuxMountBaseDirectory: String { "/Volumes" }
     func setLinuxMountBaseDirectory(_ path: String) { linuxMountBaseDirectory = path }
     var selectedMountEntry: MountedVolumeEntry? {
         guard let id = selectedMountID else { return nil }
@@ -521,6 +548,7 @@ final class FSKitMountService {
     func openSystemExtensionSettings() {}
     func moveToApplicationsAndScheduleRelaunch() -> Bool { false }
     func refreshMountedVolumes() {}
+
     func mountVolume(
         selection: ServerSelection,
         volumeName: String,
@@ -532,12 +560,105 @@ final class FSKitMountService {
         keepPasswordInKeychain: Bool,
         revealInFinder: Bool = true
     ) {
-        _ = (selection, volumeName, volumePassword, username, password, isGuest, readOnly, keepPasswordInKeychain, revealInFinder)
-        errorMessage = "OS Finder mounting requires the native AfterTalk desktop app."
+        _ = (volumePassword, keepPasswordInKeychain)
+        let targetSpec: String = {
+            switch selection.transport {
+            case .etherTalk(_, let addr),
+                 .ltoUDP(_, _, let addr),
+                 .tashTalk(_, let addr),
+                 .aurp(_, _, _, let addr):
+                return "\(addr.network).\(addr.node).\(addr.socket)"
+            case .tcp(let host, let port):
+                return port == 548 ? host : "\(host):\(port)"
+            }
+        }()
+
+        let reqID = nextReqID
+        nextReqID &+= 1
+        if nextReqID == 0 { nextReqID = 1 }
+        activeReqID = reqID
+        isMounting = true
+        errorMessage = ""
+        statusMessage = "Mounting \"\(volumeName)\" into /Volumes/..."
+
+        let payload = YoreFSMountRequestPayload(
+            server: targetSpec,
+            serverName: selection.name,
+            volume: volumeName,
+            username: username,
+            password: password,
+            isGuest: isGuest,
+            readOnly: readOnly,
+            reveal: revealInFinder
+        )
+        guard let data = try? JSONEncoder().encode(payload) else {
+            isMounting = false
+            activeReqID = nil
+            errorMessage = "Failed to encode YoreFS mount request."
+            return
+        }
+        WASIAssetRegistry.requestYoreFSMount(reqID: reqID, payloadData: data)
     }
-    func unmountVolume(_ entry: MountedVolumeEntry) { _ = entry }
-    func revealInFinder(_ entry: MountedVolumeEntry) { _ = entry }
-    func stopAllManagedMounts() {}
+
+    func unmountVolume(_ entry: MountedVolumeEntry) {
+        errorMessage = ""
+        statusMessage = "Unmounting \"\(entry.name)\"..."
+        WASIAssetRegistry.requestYoreFSUnmount(mountPath: entry.mountPoint.path)
+    }
+
+    func revealInFinder(_ entry: MountedVolumeEntry) {
+        WASIAssetRegistry.requestYoreFSReveal(mountPath: entry.mountPoint.path)
+    }
+
+    func stopAllManagedMounts() {
+        for entry in mountedVolumes {
+            WASIAssetRegistry.requestYoreFSUnmount(mountPath: entry.mountPoint.path)
+        }
+        mountedVolumes = []
+        selectedMountID = nil
+    }
+
+    func applySyncedMounts(jsonData: Data) {
+        guard let decoded = try? JSONDecoder().decode([YoreFSMountSnapshot].self, from: jsonData) else {
+            return
+        }
+        mountedVolumes = decoded.map { item in
+            MountedVolumeEntry(
+                id: item.path,
+                name: item.volume.isEmpty ? URL(fileURLWithPath: item.path).lastPathComponent : item.volume,
+                sourceURL: item.sourceURL ?? item.path,
+                serverHost: item.server.isEmpty ? "AfterTalk LAN" : item.server,
+                mountPoint: URL(fileURLWithPath: item.path, isDirectory: true),
+                isReadOnly: item.readOnly ?? false,
+                totalBytes: item.totalBytes ?? 0,
+                freeBytes: item.freeBytes ?? 0
+            )
+        }
+        if let selected = selectedMountID, !mountedVolumes.contains(where: { $0.id == selected }) {
+            selectedMountID = mountedVolumes.first?.id
+        } else if selectedMountID == nil {
+            selectedMountID = mountedVolumes.first?.id
+        }
+        if !isMounting {
+            statusMessage = mountedVolumes.isEmpty
+                ? "Volumes mount into YoreFS (/Volumes/) and open in Terminal."
+                : "\(mountedVolumes.count) volume\(mountedVolumes.count == 1 ? "" : "s") mounted in YoreFS."
+        }
+    }
+
+    func handleMountComplete(reqID: UInt32, succeeded: Bool, message: String) {
+        if activeReqID == nil || activeReqID == reqID {
+            isMounting = false
+            activeReqID = nil
+        }
+        if succeeded {
+            errorMessage = ""
+            statusMessage = message.isEmpty ? "Volume mounted in YoreFS." : message
+        } else {
+            errorMessage = message.isEmpty ? "Failed to mount volume in YoreFS." : message
+            statusMessage = ""
+        }
+    }
 }
 
 // MARK: - NetBoot Server Fallback
