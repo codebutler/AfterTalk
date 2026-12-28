@@ -410,15 +410,81 @@ extension RetroProxyService {
         isTLSStarting = true
         tlsErrorMessage = ""
         let runtime = wasiRuntime
+        let logBuf = logBuffer
         var opened: [WASIVNetTCPListener] = []
         for rule in enabledRules {
             if let listener = try? WASIVNetTCPListener.listen(port: rule.localPort) {
                 opened.append(listener)
-                Task {
+                Task { [weak self] in
                     for await conn in listener.incoming {
-                        let notice = "NOTICE * :AfterTalk browser TLS bridge requires a Wisp/WebSocket relay for raw TCP TLS (\(rule.remoteHost):\(rule.remotePort)).\r\n"
-                        try? conn.write(Data(notice.utf8))
-                        conn.close()
+                        Task { [weak self] in
+                            await MainActor.run {
+                                self?.tlsActiveSessions += 1
+                                self?.tlsTotalSessions &+= 1
+                            }
+                            defer {
+                                conn.close()
+                                Task { @MainActor [weak self] in
+                                    self?.tlsActiveSessions = max(0, (self?.tlsActiveSessions ?? 1) - 1)
+                                }
+                            }
+                            let clientAddr = conn.remoteHost.isEmpty ? "10.0.2.x" : conn.remoteHost
+                            let summary = "\(rule.name) (:\(rule.localPort) -> \(rule.remoteHost):\(rule.remotePort))"
+                            guard let upstream = try? await WASIVNetTCPConnection.connect(
+                                host: rule.remoteHost,
+                                port: rule.remotePort,
+                                timeout: .seconds(4)
+                            ) else {
+                                let notice = "NOTICE * :Enable a Wisp relay (?wisp=wss://...) to tunnel \(rule.remoteHost):\(rule.remotePort) from the browser.\r\n"
+                                try? conn.write(Data(notice.utf8))
+                                _ = logBuf.append(
+                                    kind: .tlsBridge,
+                                    clientAddress: clientAddr,
+                                    summary: summary,
+                                    status: "Wisp Uplink Off",
+                                    bytesTransferred: UInt64(notice.utf8.count),
+                                    isError: true
+                                )
+                                await MainActor.run { self?.refreshLogSnapshot() }
+                                return
+                            }
+                            defer { upstream.close() }
+                            _ = logBuf.append(
+                                kind: .tlsBridge,
+                                clientAddress: clientAddr,
+                                summary: summary,
+                                status: "Wisp TCP Connected",
+                                bytesTransferred: 0
+                            )
+                            await MainActor.run { self?.refreshLogSnapshot() }
+
+                            await withTaskGroup(of: UInt64.self) { group in
+                                group.addTask {
+                                    var sent: UInt64 = 0
+                                    while let chunk = await conn.read() {
+                                        guard (try? upstream.write(chunk)) != nil else { break }
+                                        sent &+= UInt64(chunk.count)
+                                    }
+                                    upstream.close()
+                                    return sent
+                                }
+                                group.addTask {
+                                    var recvd: UInt64 = 0
+                                    while let chunk = await upstream.read() {
+                                        guard (try? conn.write(chunk)) != nil else { break }
+                                        recvd &+= UInt64(chunk.count)
+                                    }
+                                    conn.close()
+                                    return recvd
+                                }
+                                var bytes: UInt64 = 0
+                                for await n in group { bytes &+= n }
+                                await MainActor.run { [weak self] in
+                                    self?.tlsTotalBytes &+= bytes
+                                    self?.refreshLogSnapshot()
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -429,7 +495,7 @@ extension RetroProxyService {
         tlsActiveListeners = opened.count
         tlsStatusMessage = opened.isEmpty
             ? "TLS Bridge could not bind virtual ports."
-            : "Active on 10.0.2.1 (\(PlatinumForm.plural(opened.count, "port")) bound)"
+            : "Active on 10.0.2.1 (\(PlatinumForm.plural(opened.count, "port")) bound · Wisp-ready)"
     }
 
     func stopTLSBridge(persistStop: Bool = true) {

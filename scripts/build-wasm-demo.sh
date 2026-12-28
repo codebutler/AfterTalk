@@ -138,6 +138,7 @@ cp scripts/wasm/demo/vnet/codecs.mjs \
    scripts/wasm/demo/vnet/dhcp.mjs \
    scripts/wasm/demo/vnet/dns.mjs \
    scripts/wasm/demo/vnet/tcp.mjs \
+   scripts/wasm/demo/vnet/wisp.mjs \
    scripts/wasm/demo/vnet/router.mjs \
    "$OUT/vnet/"
 

@@ -365,6 +365,83 @@ async function main() {
       throw new Error(`MacIP verification failed: ${JSON.stringify(macipStatus)}`);
     }
 
+    // 3b. Verify Wisp v1/v2 uplink is OFF by default, and when opted in (using a deterministic
+    //     in-memory mock Wisp socket with zero external internet access) routes real outbound
+    //     TCP from AfterTalk's WASI Retro HTTP Proxy (`fetchViaVirtualTCP`) cleanly!
+    const wispCheck = await tabA.cdp.eval(`(async () => {
+      const defStatus = window.afterTalkDemo.wisp.status();
+      if (defStatus.enabled !== false) throw new Error('Expected Wisp disabled by default');
+
+      const { parseWispFrame, encodeData, encodeClose, WISP_TYPE, WISP_CLOSE } = await import('./vnet/wisp.mjs');
+      const enc = new TextEncoder();
+      const dec = new TextDecoder();
+      let mockSock = null;
+      const streams = new Map();
+
+      window.afterTalkDemo.wisp.enable({
+        url: 'wss://local-mock-wisp.test/',
+        wispVersion: 1,
+        reconnectMs: 0,
+        connect: () => {
+          mockSock = {
+            binaryType: 'arraybuffer',
+            onopen: null, onmessage: null, onclose: null, onerror: null,
+            send(bytes) {
+              const f = parseWispFrame(new Uint8Array(bytes));
+              if (!f) return;
+              if (f.type === WISP_TYPE.CONNECT) {
+                streams.set(f.streamId, { host: f.host, port: f.port });
+              } else if (f.type === WISP_TYPE.DATA) {
+                const meta = streams.get(f.streamId);
+                if (meta) {
+                  const html = '<html><body><h1>Wisp Retro Page from ' + meta.host + '</h1><script>alert(1)</script></body></html>';
+                  const resp = 'HTTP/1.0 200 OK\\r\\nContent-Type: text/html\\r\\nContent-Length: ' + html.length + '\\r\\n\\r\\n' + html;
+                  const out = encodeData(f.streamId, enc.encode(resp));
+                  mockSock.onmessage?.({ data: out.buffer });
+                  const fin = encodeClose(f.streamId, WISP_CLOSE.VOLUNTARY);
+                  mockSock.onmessage?.({ data: fin.buffer });
+                }
+              }
+            },
+            close() { this.onclose?.(); },
+          };
+          queueMicrotask(() => mockSock.onopen?.());
+          return mockSock;
+        },
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      const enabledStatus = window.afterTalkDemo.wisp.status();
+
+      // Connect through WASI Retro HTTP Proxy (10.0.2.1:8080) to an external .invalid domain
+      // so browser fetch() fails immediately and falls back to Wisp raw TCP!
+      const vnet = window.afterTalkDemo.vnet;
+      const proxyResp = await new Promise((resolve, reject) => {
+        const chunks = [];
+        const timer = setTimeout(() => reject(new Error('Wisp RetroProxy timeout')), 5000);
+        const cid = vnet.connectTcp('10.0.2.1', 8080, {
+          onConnect: (ok) => {
+            if (!ok) { clearTimeout(timer); reject(new Error('Proxy connect failed')); return; }
+            vnet.sendTcp(cid, enc.encode('GET http://wisp-demo.invalid/hello HTTP/1.0\\r\\nHost: wisp-demo.invalid\\r\\n\\r\\n'));
+          },
+          onData: (b) => chunks.push(dec.decode(b)),
+          onClose: () => { clearTimeout(timer); resolve(chunks.join('')); },
+        });
+      });
+
+      window.afterTalkDemo.wisp.disable();
+      return {
+        defaultEnabled: defStatus.enabled,
+        wispConnected: enabledStatus.connected,
+        statusLine: proxyResp.split('\\r\\n')[0],
+        containsWispBody: proxyResp.includes('Wisp Retro Page from wisp-demo.invalid'),
+        disabledAfter: window.afterTalkDemo.wisp.status().enabled === false,
+      };
+    })()`);
+    console.log('==> Live Wisp v1/v2 Outbound Uplink (self-contained mock):', JSON.stringify(wispCheck));
+    if (wispCheck.defaultEnabled !== false || !wispCheck.wispConnected || !wispCheck.containsWispBody || !wispCheck.disabledAfter) {
+      throw new Error(`Wisp uplink verification failed: ${JSON.stringify(wispCheck)}`);
+    }
+
     // 4. Open Tab B in same browser context, start Peer Sharing in BOTH tabs, and verify live
     //    BroadcastChannel multi-tab peering + real RTCPeerConnection SDP offer/answer round-trip!
     console.log(`==> Opening Tab B at ${baseUrl} for live multi-tab BroadcastChannel + WebRTC peering...`);

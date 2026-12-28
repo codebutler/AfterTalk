@@ -865,8 +865,15 @@ actor WASIRetroHTTPProxy {
             let html = Self.renderBuiltInPage(url: targetURL, mode: config.transformMode, port: config.port)
             (statusCode, reason, contentType, body) = (200, "OK", "text/html; charset=iso-8859-1", Data(html.utf8))
         } else {
-            let upstreamURL = Self.prepareUpstreamURL(targetURL, config: config)
-            let fetched = await WASIVNetHTTPFetcher.fetch(method: parsed.method, url: upstreamURL)
+            // Try direct virtual TCP / Wisp HTTP/1.0 first for plain HTTP targets (returns nil
+            // synchronously in <1ms with zero network requests when Wisp uplink is disabled,
+            // and routes cleanly over Wisp without browser CORS failures when Wisp is enabled).
+            let fetched: WASIVNetHTTPResponse
+            if let wispFetched = await Self.fetchViaVirtualTCP(method: parsed.method, urlString: targetURL) {
+                fetched = wispFetched
+            } else {
+                fetched = await WASIVNetHTTPFetcher.fetch(method: parsed.method, url: Self.prepareUpstreamURL(targetURL, config: config))
+            }
             if let err = fetched.error, fetched.body.isEmpty {
                 let fallbackHTML = Self.renderFallbackPage(requestedURL: targetURL, error: err)
                 (statusCode, reason, contentType, body) = (502, "Bad Gateway", "text/html; charset=iso-8859-1", Data(fallbackHTML.utf8))
@@ -973,6 +980,59 @@ actor WASIRetroHTTPProxy {
             || host == "10.0.2.1"
             || host == "127.0.0.1"
             || host == "localhost"
+    }
+
+    /// Performs a raw HTTP/1.0 request over `WASIVNetTCPConnection` (routed through Wisp
+    /// v1/v2 uplink when configured via `?wisp=wss://...` or `afterTalkDemo.wisp.enable`).
+    private static func fetchViaVirtualTCP(method: String, urlString: String) async -> WASIVNetHTTPResponse? {
+        guard let url = URL(string: urlString),
+              let host = url.host,
+              !host.isEmpty else {
+            return nil
+        }
+        let port = UInt16(url.port ?? 80)
+        guard let upstream = try? await WASIVNetTCPConnection.connect(host: host, port: port, timeout: .seconds(4)) else {
+            return nil
+        }
+        defer { upstream.close() }
+
+        let path = url.path.isEmpty ? "/" : url.path
+        let target = url.query.map { "\(path)?\($0)" } ?? path
+        let req = "\(method) \(target) HTTP/1.0\r\nHost: \(host)\r\nUser-Agent: AfterTalk-RetroProxy/1.0\r\nConnection: close\r\n\r\n"
+        guard (try? upstream.write(Data(req.utf8))) != nil else { return nil }
+
+        var raw = Data()
+        while raw.count < 2 * 1024 * 1024 {
+            guard let chunk = await upstream.read() else { break }
+            raw.append(chunk)
+        }
+        guard !raw.isEmpty else { return nil }
+
+        let sep = Data([0x0D, 0x0A, 0x0D, 0x0A])
+        guard let range = raw.range(of: sep) else {
+            return WASIVNetHTTPResponse(status: 200, contentType: "text/html; charset=utf-8", body: raw, error: nil)
+        }
+        let headerText = String(decoding: raw[..<range.lowerBound], as: UTF8.self)
+        let body = Data(raw[range.upperBound...])
+        let lines = headerText.split(separator: "\r\n", omittingEmptySubsequences: false)
+        var status = 200
+        if let first = lines.first {
+            let parts = first.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+            if parts.count >= 2, let code = Int(parts[1]) {
+                status = code
+            }
+        }
+        var contentType = "text/html; charset=utf-8"
+        for line in lines.dropFirst() {
+            if let colon = line.firstIndex(of: ":") {
+                let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                if name == "content-type" {
+                    contentType = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                    break
+                }
+            }
+        }
+        return WASIVNetHTTPResponse(status: status, contentType: contentType, body: body, error: nil)
     }
 
     private static func prepareUpstreamURL(_ urlString: String, config: RetroHTTPProxyConfiguration) -> String {
