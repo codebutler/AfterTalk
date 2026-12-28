@@ -507,6 +507,82 @@ private struct BrowserDesktopScene: Scene {
     }
 }
 
+// MARK: - WASI UserDefaults VFS Mirror (`~/.config/aftertalk/user_defaults_wasi.plist`)
+
+/// Mirrors `UserDefaults.standard` losslessly to a binary property list inside the
+/// IndexedDB-backed WASI VFS so every app preference (`AppState`, `P2PService`,
+/// `FileSharingService`, `NodeIdentity`, etc.) survives full browser page reloads
+/// regardless of `swift-corelibs-foundation`'s `CFPreferences` flush cadence on WASI.
+private enum WASIUserDefaultsPersistence {
+    nonisolated(unsafe) static var lastWrittenData: Data?
+    nonisolated(unsafe) static var elapsedSinceCheck: Float = 0
+
+    private static var plistURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config", isDirectory: true)
+            .appendingPathComponent("aftertalk", isDirectory: true)
+            .appendingPathComponent("user_defaults_wasi.plist")
+    }
+
+    static func restoreIfPresent() {
+        guard let data = try? Data(contentsOf: plistURL),
+              let raw = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+              let dict = raw as? [String: Any] else {
+            return
+        }
+        let defaults = UserDefaults.standard
+        for (key, value) in dict {
+            defaults.set(value, forKey: key)
+        }
+        lastWrittenData = encodeCurrentDefaults()
+        elapsedSinceCheck = 0
+    }
+
+    static func tick(dt: Float) {
+        elapsedSinceCheck += dt
+        guard elapsedSinceCheck >= 0.75 else { return }
+        elapsedSinceCheck = 0
+        flushIfNeeded(force: false)
+    }
+
+    private static func encodeCurrentDefaults() -> Data? {
+        let all = UserDefaults.standard.dictionaryRepresentation()
+        var filtered: [String: Any] = [:]
+        filtered.reserveCapacity(all.count)
+        for (key, value) in all {
+            if key.hasPrefix("NS") || key.hasPrefix("Apple") || key.hasPrefix("com.apple.") {
+                continue
+            }
+            if PropertyListSerialization.propertyList(value, isValidFor: .xml) {
+                filtered[key] = value
+            }
+        }
+        return try? PropertyListSerialization.data(
+            fromPropertyList: filtered,
+            format: .xml,
+            options: 0
+        )
+    }
+
+    static func flushIfNeeded(force: Bool = false) {
+        let defaults = UserDefaults.standard
+        if force {
+            defaults.synchronize()
+        }
+        guard let encoded = encodeCurrentDefaults() else { return }
+        if !force && encoded == lastWrittenData {
+            return
+        }
+        lastWrittenData = encoded
+        let url = plistURL
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try? encoded.write(to: url)
+    }
+}
+
 // MARK: - Reactor Global State & C ABI Exports
 
 nonisolated(unsafe) private var g_runtimeReady = false
@@ -584,19 +660,23 @@ func wasi_gui_init(
     WASIAssetRegistry.systemPrefersDark = (isDark != 0)
 
     MainActor.assumeIsolated {
+        // Hydrate UserDefaults from IndexedDB-backed WASI VFS BEFORE AppState() reads
+        // preferences, P2P identity, FileSharing config, and SavedServerStore.
+        WASIUserDefaultsPersistence.restoreIfPresent()
+
         let appState = AppState()
         appState.hasCompletedSetupWizard = true
         appState.showSetupWizard = false
         appState.showMainWindow = true
         appState.isMainWindowCompact = false
-        if WASIVirtualEnvironment.isVirtualLANMode {
-            appState.appearanceMode = AppearanceMode.system.rawValue
-        } else if let savedMode = WASIAssetRegistry.readStorage("aftertalk.appearance"),
-           let rawInt = Int32(savedMode),
-           let mode = AppearanceMode(rawValue: rawInt) {
-            appState.appearanceMode = mode.rawValue
-        } else {
-            appState.appearanceMode = AppearanceMode.system.rawValue
+        if !WASIVirtualEnvironment.isVirtualLANMode {
+            if let savedMode = WASIAssetRegistry.readStorage("aftertalk.appearance"),
+               let rawInt = Int32(savedMode),
+               let mode = AppearanceMode(rawValue: rawInt) {
+                appState.appearanceMode = mode.rawValue
+            } else {
+                appState.appearanceMode = AppearanceMode.system.rawValue
+            }
         }
         g_appState = appState
 
@@ -688,12 +768,36 @@ func wasi_gui_frame(
 ) -> UInt32 {
     guard g_runtimeReady else { return 0 }
     _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    WASIUserDefaultsPersistence.tick(dt: dt)
     return MainActor.assumeIsolated {
         guard let ptr = g_application?.stepFrame(dt: dt, width: width, height: height, dpiScale: dpiScale) else {
             return 0
         }
         return UInt32(truncatingIfNeeded: UInt(bitPattern: ptr))
     }
+}
+
+/// Synchronously flushes `UserDefaults.standard` to the WASI VFS so the browser host
+/// can commit dirty VFS files to IndexedDB on `visibilitychange`, `pagehide`, or handoff.
+@_expose(wasm, "aftertalk_flush_persistence")
+@_cdecl("aftertalk_flush_persistence")
+func aftertalk_flush_persistence() {
+    guard g_runtimeReady else { return }
+    _ = WASIReactorExecutor.shared.poll(budget: 2_000)
+    WASIUserDefaultsPersistence.flushIfNeeded(force: true)
+}
+
+/// Gracefully shuts down active browser network services (sending P2P `bye` without
+/// clearing the user's persisted enabled flag) and flushes persistence before tab handoff.
+@_expose(wasm, "aftertalk_demo_shutdown")
+@_cdecl("aftertalk_demo_shutdown")
+func aftertalk_demo_shutdown() {
+    guard g_runtimeReady else { return }
+    MainActor.assumeIsolated {
+        WASIVirtualEnvironment.shared.shutdownForHandoff(appState: g_appState)
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    WASIUserDefaultsPersistence.flushIfNeeded(force: true)
 }
 
 @_expose(wasm, "wasi_gui_mouse_pos")

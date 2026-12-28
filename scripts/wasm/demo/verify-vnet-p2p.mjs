@@ -231,9 +231,10 @@ async function main() {
   let tabB = null;
 
   try {
-    const baseUrl = `http://127.0.0.1:${port}/?noautoboot=1`;
-    console.log(`==> Opening Tab A at ${baseUrl}...`);
-    tabA = await openTab(cdpPort, baseUrl);
+    const tabAUrl = `http://127.0.0.1:${port}/?noautoboot=1&profile=peer-a&ephemeral=1`;
+    const tabBUrl = `http://127.0.0.1:${port}/?noautoboot=1&profile=peer-b&ephemeral=1`;
+    console.log(`==> Opening Tab A at ${tabAUrl}...`);
+    tabA = await openTab(cdpPort, tabAUrl);
     attachWatchers(tabA.cdp, 'TabA');
 
     const initA = await waitForDemoReady(tabA.cdp);
@@ -456,8 +457,8 @@ async function main() {
 
     // 4. Open Tab B in same browser context with ZERO clicks and verify both tabs
     //    automatically discover and peer over BroadcastChannel + live RTCPeerConnection SDP!
-    console.log(`==> Opening Tab B at ${baseUrl} for ZERO-CLICK auto multi-tab BroadcastChannel + WebRTC peering...`);
-    tabB = await openTab(cdpPort, baseUrl);
+    console.log(`==> Opening Tab B at ${tabBUrl} for ZERO-CLICK auto multi-tab BroadcastChannel + WebRTC peering...`);
+    tabB = await openTab(cdpPort, tabBUrl);
     attachWatchers(tabB.cdp, 'TabB');
     const initB = await waitForDemoReady(tabB.cdp);
     console.log('==> Tab B booted (zero clicks):', JSON.stringify({
@@ -536,7 +537,7 @@ async function main() {
     }
 
     // 4c. Verify `?nop2p=1` opt-out URL parameter keeps P2P stopped at boot!
-    const noP2PUrl = `http://127.0.0.1:${port}/?noautoboot=1&nop2p=1`;
+    const noP2PUrl = `http://127.0.0.1:${port}/?noautoboot=1&nop2p=1&profile=peer-nop2p&ephemeral=1`;
     const tabNoP2P = await openTab(cdpPort, noP2PUrl);
     attachWatchers(tabNoP2P.cdp, 'TabNoP2P');
     try {
