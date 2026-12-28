@@ -214,3 +214,52 @@ test('WebRTC SDP offer/answer code round-trip and mock RTCPeerConnection data-ch
   p2pA.stop();
   p2pB.stop();
 });
+
+test('start() only opens BroadcastChannel with zero RTCPeerConnection/ICE activity and supports rapid re-peer', () => {
+  const MockBC = createMockBroadcastChannelClass();
+  let rtcConstructed = 0;
+  class SpyRTC {
+    constructor() {
+      rtcConstructed++;
+    }
+  }
+
+  const swA = new L2EthernetSwitch();
+  const swB = new L2EthernetSwitch();
+  const p2pA = new BrowserP2PBridge({
+    ethSwitch: swA,
+    peerId: 'tabA0001',
+    displayName: 'Tab A',
+    BroadcastChannelImpl: MockBC,
+    RTCPeerConnectionImpl: SpyRTC,
+  });
+  const p2pB = new BrowserP2PBridge({
+    ethSwitch: swB,
+    peerId: 'tabB0002',
+    displayName: 'Tab B',
+    BroadcastChannelImpl: MockBC,
+    RTCPeerConnectionImpl: SpyRTC,
+  });
+
+  p2pA.start();
+  p2pB.start();
+  assert.equal(rtcConstructed, 0, 'start() must never instantiate RTCPeerConnection or trigger ICE/TURN');
+  assert.equal(p2pA.snapshot().running, true);
+  assert.equal(p2pB.snapshot().running, true);
+  assert.equal(p2pA.snapshot().peers.length, 1);
+  assert.equal(p2pB.snapshot().peers.length, 1);
+
+  // Explicit stop then restart re-peers immediately via initial hello-ack
+  p2pB.stop();
+  assert.equal(p2pB.snapshot().running, false);
+  assert.equal(p2pA.snapshot().peers.length, 0);
+
+  p2pB.start();
+  assert.equal(p2pB.snapshot().running, true);
+  assert.equal(p2pA.snapshot().peers.length, 1);
+  assert.equal(p2pB.snapshot().peers.length, 1);
+  assert.equal(rtcConstructed, 0);
+
+  p2pA.stop();
+  p2pB.stop();
+});

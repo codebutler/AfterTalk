@@ -32,13 +32,121 @@ export function formatMac(bytes, offset = 0) {
 }
 
 /**
- * Classifies an Ethernet frame for live virtual-LAN telemetry (AARP, DDP/NBP/ATP/AEP).
+ * Heuristically identifies a Printer Access Protocol (PAP) or AppleTalk Session
+ * Protocol (ASP / AFP) packet carried inside an ATP datagram (DDP type 3), per
+ * Inside AppleTalk, 2nd Ed.:
+ * - Ch. 9 (ATP header, Fig. 9-7 p. 9-14: 8 bytes at DDP payload offset 0..7)
+ * - Ch. 10 (PAP over ATP, Figs. 10-3..10-6 pp. 10-12..10-16: u0=ConnID, u1=1..9)
+ * - Ch. 11 (ASP over ATP, pp. 11-1..11-39: u0=1..8 SPFunction, TResp CmdResult/OpenSessReply)
+ * - Ch. 13 (AFP over ASP, AFP error codes -5063..-5000)
+ *
+ * Excludes ZIP-over-ATP on socket 6 (ZIS, Ch. 8 p. 8-6). Matches AfterTalk's
+ * `PacketDecoder+PAP.swift` and `PacketDecoder+ATP_ASP.swift` dissector rules.
+ *
+ * @param {Uint8Array} frame Raw EtherTalk Phase 2 Ethernet frame
+ * @param {number} typeOrLen IEEE 802.3 length field (bytes 12..13)
+ * @returns {'pap'|'asp'|null}
+ */
+function classifyAtpSubProtocol(frame, typeOrLen) {
+  // Long DDP header is 13 bytes at offset 22..34; ATP header is 8 bytes at offset 35..42.
+  if (frame.byteLength < 43) return null;
+
+  const dstSocket = frame[32];
+  const srcSocket = frame[33];
+  // Socket 6 is ZIP Information Socket (ZIS) — never classify ZIP-over-ATP as ASP or PAP.
+  if (srcSocket === 6 || dstSocket === 6) return null;
+
+  // Determine effective DDP byte length (handling synthetic test frames with zeroed DDP length).
+  const declaredDdpLen = ((frame[22] & 0x03) << 8) | frame[23];
+  const maxDdpAvail = Math.min(Math.max(0, typeOrLen - 8), frame.byteLength - 22);
+  const ddpLen = declaredDdpLen >= 21 ? Math.min(declaredDdpLen, maxDdpAvail) : maxDdpAvail;
+  if (ddpLen < 21) return null;
+
+  const atpBodyLen = ddpLen - 21; // 13-byte Long DDP + 8-byte ATP header
+  const ctrl = frame[35];
+  const ctrlType = ctrl & 0xc0; // 0x40=TReq, 0x80=TResp, 0xC0=TRel
+  const isTReq = ctrlType === 0x40;
+  const isTResp = ctrlType === 0x80;
+  const xo = (ctrl & 0x20) !== 0;
+  const eom = (ctrl & 0x10) !== 0;
+  const bitmapOrSeq = frame[36];
+  const u0 = frame[39];
+  const u1 = frame[40];
+  const u2 = frame[41];
+  const u3 = frame[42];
+
+  // 1. PAP-over-ATP detection (Inside AppleTalk Ch. 10, Figs. 10-3..10-6)
+  if (u1 >= 1 && u1 <= 9) {
+    if (u1 === 1 && isTReq && u2 === 0 && u3 === 0 && atpBodyLen === 4) {
+      // OpenConn: body = [Rw, FlowQuantum (1..8), WaitTime(2)]
+      const flowQuantum = frame[44];
+      if (flowQuantum >= 1 && flowQuantum <= 8) return 'pap';
+    } else if (u1 === 2 && isTResp && u2 === 0 && u3 === 0 && atpBodyLen >= 5) {
+      // OpenConnReply: body = [Rs, FlowQuantum, Result(0x0000|0xFFFF), PascalStatus]
+      const resultCode = (frame[45] << 8) | frame[46];
+      if (resultCode === 0x0000 || resultCode === 0xffff) return 'pap';
+    } else if (u1 === 3 && isTReq && xo && atpBodyLen === 0) {
+      // SendData (avoid colliding with ASP OpenSess u0=4,u2..u3=0x0100 or CloseSess u0=1,u2..u3=0)
+      const looksLikeAspOpen = u0 === 4 && u2 === 0x01 && u3 === 0x00 && bitmapOrSeq === 0x01;
+      const looksLikeAspClose = u0 === 1 && u2 === 0 && u3 === 0 && bitmapOrSeq === 0x01;
+      if (!looksLikeAspOpen && !looksLikeAspClose) return 'pap';
+    } else if (u1 === 4 && isTResp && bitmapOrSeq < 8 && u3 === 0 && u2 <= 1 && atpBodyLen <= 512) {
+      // Data (empty packet valid only when EOF flag u2 == 1)
+      if (atpBodyLen > 0 || u2 === 1) return 'pap';
+    } else if (u1 === 5 && isTReq && !xo && bitmapOrSeq === 0 && u2 === 0 && u3 === 0 && atpBodyLen === 0 && u0 !== 5) {
+      // PAP Tickle (distinct from ASP Tickle where u0 == 5)
+      return 'pap';
+    } else if (u1 === 6 && isTReq && !xo && bitmapOrSeq === 0x01 && u2 === 0 && u3 === 0 && atpBodyLen === 0 && u0 !== 8) {
+      // PAP CloseConn (distinct from ASP Attention where u0 == 8)
+      return 'pap';
+    } else if (u1 === 7 && isTResp && eom && bitmapOrSeq === 0 && u2 === 0 && u3 === 0 && atpBodyLen === 0) {
+      // PAP CloseConnReply
+      return 'pap';
+    } else if (u1 === 8 && isTReq && u0 === 0 && u2 === 0 && u3 === 0 && atpBodyLen === 0) {
+      // PAP SendStatus
+      return 'pap';
+    } else if (u1 === 9 && isTResp && u0 === 0 && u2 === 0 && u3 === 0 && atpBodyLen >= 5) {
+      // PAP Status
+      return 'pap';
+    }
+  }
+
+  // 2. ASP / AFP-over-ATP detection (Inside AppleTalk Ch. 11 & Ch. 13)
+  if (isTReq && u0 >= 1 && u0 <= 8) {
+    if (u0 === 1 && u2 === 0 && u3 === 0 && atpBodyLen === 0) return 'asp'; // CloseSess
+    if (u0 === 2 && atpBodyLen > 0) return 'asp'; // Command (AFP)
+    if (u0 === 3 && u1 === 0 && u2 === 0 && u3 === 0 && atpBodyLen === 0) return 'asp'; // GetStatus
+    if (u0 === 4 && u2 === 0x01 && u3 === 0x00 && atpBodyLen === 0) return 'asp'; // OpenSess v1.0
+    if (u0 === 5 && !xo && bitmapOrSeq === 0 && u2 === 0 && u3 === 0 && atpBodyLen === 0) return 'asp'; // Tickle
+    if (u0 === 6 && atpBodyLen > 0) return 'asp'; // Write (AFP)
+    if (u0 === 7 && atpBodyLen === 2) return 'asp'; // WriteCont
+    if (u0 === 8 && atpBodyLen === 0) return 'asp'; // Attention
+  }
+
+  if (isTResp) {
+    // 32-bit signed CmdResult for AFP error codes (-5063..-5000) or 0 (NoErr) with body
+    const cmdResult = ((u0 << 24) | (u1 << 16) | (u2 << 8) | u3) | 0;
+    if (cmdResult >= -5063 && cmdResult <= -5000) return 'asp';
+    if (cmdResult === 0 && atpBodyLen > 0) return 'asp';
+    // OpenSessReply: empty body, non-zero SSS (>= 128) & SessionID (> 0), ErrorCode 0 or ASP error (-1075..-1066)
+    const openErrRaw = (u2 << 8) | u3;
+    const openErr = openErrRaw >= 0x8000 ? openErrRaw - 0x10000 : openErrRaw;
+    if (atpBodyLen === 0 && u0 >= 128 && u1 > 0 && (openErr === 0 || (openErr >= -1075 && openErr <= -1066))) {
+      return 'asp';
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Classifies an Ethernet frame for live virtual-LAN telemetry (AARP, DDP/NBP/ATP/ASP/AFP/PAP).
  * Does not affect L2 forwarding decisions.
  * @param {Uint8Array} frame
  */
 export function classifyFrame(frame) {
   if (frame.byteLength < 14) {
-    return { kind: 'runt', ddpType: null, nbpFunc: null, aarpFunc: null };
+    return { kind: 'runt', ddpType: null, nbpFunc: null, aarpFunc: null, atpSubProto: null };
   }
   const typeOrLen = (frame[12] << 8) | frame[13];
 
@@ -53,7 +161,7 @@ export function classifyFrame(frame) {
       // AARP over SNAP: OUI 00:00:00, PID 0x80F3 (Inside AppleTalk Ch. 2 p. 2-19)
       if (oui0 === 0x00 && oui1 === 0x00 && oui2 === 0x00 && pid === 0x80f3) {
         const aarpFunc = frame.byteLength >= 30 ? ((frame[28] << 8) | frame[29]) : null;
-        return { kind: 'aarp', ddpType: null, nbpFunc: null, aarpFunc };
+        return { kind: 'aarp', ddpType: null, nbpFunc: null, aarpFunc, atpSubProto: null };
       }
 
       // AppleTalk DDP over SNAP: OUI 08:00:07, PID 0x809B (Inside AppleTalk Ch. 3 p. 3-5)
@@ -62,23 +170,25 @@ export function classifyFrame(frame) {
         const ddpType = frame.byteLength >= 35 ? frame[34] : null;
         // NBP (DDP type 2): function nibble is upper 4 bits of first payload byte (offset 35)
         const nbpFunc = (ddpType === 2 && frame.byteLength >= 36) ? (frame[35] >> 4) : null;
-        return { kind: 'ddp', ddpType, nbpFunc, aarpFunc: null };
+        // ATP (DDP type 3): classify upper-layer ASP/AFP vs PAP packets
+        const atpSubProto = ddpType === 3 ? classifyAtpSubProtocol(frame, typeOrLen) : null;
+        return { kind: 'ddp', ddpType, nbpFunc, aarpFunc: null, atpSubProto };
       }
     }
-    return { kind: '802.3', ddpType: null, nbpFunc: null, aarpFunc: null };
+    return { kind: '802.3', ddpType: null, nbpFunc: null, aarpFunc: null, atpSubProto: null };
   }
 
   // Ethernet II frames
   if (typeOrLen === 0x80f3) {
     const aarpFunc = frame.byteLength >= 22 ? ((frame[20] << 8) | frame[21]) : null;
-    return { kind: 'aarp', ddpType: null, nbpFunc: null, aarpFunc };
+    return { kind: 'aarp', ddpType: null, nbpFunc: null, aarpFunc, atpSubProto: null };
   }
   if (typeOrLen === 0x809b) {
-    return { kind: 'ethertalk-p1', ddpType: null, nbpFunc: null, aarpFunc: null };
+    return { kind: 'ethertalk-p1', ddpType: null, nbpFunc: null, aarpFunc: null, atpSubProto: null };
   }
-  if (typeOrLen === 0x0806) return { kind: 'arp', ddpType: null, nbpFunc: null, aarpFunc: null };
-  if (typeOrLen === 0x0800) return { kind: 'ipv4', ddpType: null, nbpFunc: null, aarpFunc: null };
-  return { kind: `0x${typeOrLen.toString(16).padStart(4, '0')}`, ddpType: null, nbpFunc: null, aarpFunc: null };
+  if (typeOrLen === 0x0806) return { kind: 'arp', ddpType: null, nbpFunc: null, aarpFunc: null, atpSubProto: null };
+  if (typeOrLen === 0x0800) return { kind: 'ipv4', ddpType: null, nbpFunc: null, aarpFunc: null, atpSubProto: null };
+  return { kind: `0x${typeOrLen.toString(16).padStart(4, '0')}`, ddpType: null, nbpFunc: null, aarpFunc: null, atpSubProto: null };
 }
 
 /**
@@ -111,6 +221,8 @@ export class L2EthernetSwitch {
       ddpFrames: 0,
       nbpFrames: 0,
       atpFrames: 0,
+      aspAfpFrames: 0,
+      papFrames: 0,
       perPortTx: {},
       perPortRx: {},
     };
@@ -208,7 +320,11 @@ export class L2EthernetSwitch {
     else if (proto.kind === 'ddp') {
       this.stats.ddpFrames++;
       if (proto.ddpType === 2) this.stats.nbpFrames++;
-      else if (proto.ddpType === 3) this.stats.atpFrames++;
+      else if (proto.ddpType === 3) {
+        this.stats.atpFrames++;
+        if (proto.atpSubProto === 'asp') this.stats.aspAfpFrames++;
+        else if (proto.atpSubProto === 'pap') this.stats.papFrames++;
+      }
     }
 
     // 4. Deliver isolated copies to each target port.

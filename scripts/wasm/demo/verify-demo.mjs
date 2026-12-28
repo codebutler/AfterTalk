@@ -340,6 +340,9 @@ async function main() {
           hitEmpty,
           discoveredServers: status?.discoveredServers || [],
           printServer: status?.printServer || null,
+          p2pRunning: Boolean(status?.p2pRunning),
+          p2pBridgeRunning: Boolean(window.afterTalkDemo.getP2PSnapshot()?.running),
+          sharedVolumes: status?.sharedVolumes || [],
           gsStartedAtBoot: window.afterTalkDemo.hasGhostscriptWorkerStarted(),
         };
       })()
@@ -358,6 +361,13 @@ async function main() {
     }
     if (!overlayCheck.printServer?.isRunning || overlayCheck.printServer?.printerName !== 'AfterTalk LaserWriter') {
       throw new Error(`Expected AfterTalk LaserWriter virtual print server auto-started, got ${JSON.stringify(overlayCheck.printServer)}`);
+    }
+    if (!overlayCheck.p2pRunning || !overlayCheck.p2pBridgeRunning) {
+      throw new Error(`Expected browser P2P peering auto-started at boot (p2pRunning=${overlayCheck.p2pRunning}, p2pBridgeRunning=${overlayCheck.p2pBridgeRunning})`);
+    }
+    const defaultSharedVol = overlayCheck.sharedVolumes.find((v) => v.name === 'AfterTalk Shared');
+    if (!defaultSharedVol || defaultSharedVol.p2pAudience !== 'public_ro') {
+      throw new Error(`Expected AfterTalk Shared default p2pAudience === 'public_ro', got ${JSON.stringify(defaultSharedVol)}`);
     }
     if (overlayCheck.gsStartedAtBoot) {
       throw new Error('Expected Ghostscript WASM worker to be lazy-loaded (not started at boot)');
@@ -576,8 +586,15 @@ async function main() {
     await cdp.screenshot(path.join(shotsDir, '08-sys755-volume-picker.png'));
     console.log('==> Captured 08-sys755-volume-picker.png');
 
-    // Confirm mounting "AfterTalk Shared" in System 7.5.5's volume picker (click OK at guest x=490, y=333)
-    await macClick(490, 333, 1);
+    // Confirm mounting "AfterTalk Shared" in System 7.5.5's volume picker (Enter activates default OK button)
+    await cdp.eval(`
+      (async () => {
+        const m = window.afterTalkDemo.getMachine('system-7.5.5');
+        m.sendKey('Enter', true);
+        await new Promise(r => setTimeout(r, 80));
+        m.sendKey('Enter', false);
+      })()
+    `);
     await sleep(2500);
     async function macKey(code, modifiers = []) {
       await cdp.eval(`
@@ -1171,6 +1188,131 @@ async function main() {
     }
     await cdp.screenshot(path.join(shotsDir, '15-tray-settings-opened.png'));
     console.log('==> Captured 15-tray-settings-opened.png');
+
+    // Step E: Verify the second system tray icon (Virtual Network Status) & live Platinum popover!
+    // Open the AfterTalk tray menu first, then click the Network tray icon to prove mutual exclusion.
+    await browserClick(trayBtnPos.x, trayBtnPos.y);
+    await sleep(120);
+
+    const netBtnInfo = await cdp.eval(`
+      (function() {
+        const btn = document.getElementById('tray-network-btn');
+        const dot = document.getElementById('tray-network-dot');
+        if (!btn) return null;
+        const r = btn.getBoundingClientRect();
+        return {
+          x: Math.round(r.left + r.width / 2),
+          y: Math.round(r.top + r.height / 2),
+          title: btn.title || '',
+          dotOnline: Boolean(dot && dot.classList.contains('is-online')),
+        };
+      })()
+    `);
+    if (!netBtnInfo) throw new Error('#tray-network-btn not found in system tray');
+    console.log('==> Network tray button info:', JSON.stringify(netBtnInfo));
+    if (!netBtnInfo.dotOnline) {
+      throw new Error(`Expected #tray-network-dot to have .is-online class, got: ${JSON.stringify(netBtnInfo)}`);
+    }
+    if (!netBtnInfo.title.includes('AppleTalk LAN:') || !netBtnInfo.title.includes('frames')) {
+      throw new Error(`Expected informative #tray-network-btn tooltip, got: "${netBtnInfo.title}"`);
+    }
+
+    console.log(`==> Clicking Network Status tray icon at (${netBtnInfo.x}, ${netBtnInfo.y})...`);
+    await browserClick(netBtnInfo.x, netBtnInfo.y);
+    await sleep(200);
+
+    const netPopoverInfo = await cdp.eval(`
+      (function() {
+        const pop = document.getElementById('network-popover');
+        const trayMenu = document.getElementById('tray-menu');
+        const trayEl = document.getElementById('system-tray');
+        const r = pop ? pop.getBoundingClientRect() : null;
+        const tr = trayEl ? trayEl.getBoundingClientRect() : null;
+        const ports = Array.from(document.querySelectorAll('#net-ports-list .net-port-row')).map((row) => ({
+          id: row.dataset.portId,
+          name: row.querySelector('.net-port-name')?.textContent?.trim() || '',
+          meta: row.querySelector('.net-port-meta')?.textContent?.trim() || '',
+        }));
+        const rescanBtn = document.getElementById('net-rescan-btn');
+        const rr = rescanBtn ? rescanBtn.getBoundingClientRect() : null;
+        return {
+          visible: Boolean(pop && !pop.classList.contains('hidden')),
+          trayMenuClosed: Boolean(trayMenu && trayMenu.classList.contains('hidden')),
+          inViewport: Boolean(r && r.left >= 0 && r.top >= 0 && r.right <= window.innerWidth && r.bottom <= tr.top + 2),
+          node: document.getElementById('net-at-node')?.textContent?.trim() || '',
+          ports,
+          counters: {
+            total: Number(document.getElementById('net-cnt-total')?.textContent || 0),
+            aarp: Number(document.getElementById('net-cnt-aarp')?.textContent || 0),
+            nbp: Number(document.getElementById('net-cnt-nbp')?.textContent || 0),
+            atp: Number(document.getElementById('net-cnt-atp')?.textContent || 0),
+            aspAfp: Number(document.getElementById('net-cnt-asp')?.textContent || 0),
+            pap: Number(document.getElementById('net-cnt-pap')?.textContent || 0),
+          },
+          gateway: document.getElementById('net-vnet-gateway')?.textContent?.trim() || '',
+          leases: document.getElementById('net-vnet-leases-summary')?.textContent?.trim() || '',
+          listeners: document.getElementById('net-vnet-listeners')?.textContent?.trim() || '',
+          wispStatus: document.getElementById('net-wisp-status')?.textContent?.trim() || '',
+          p2pStatus: document.getElementById('net-p2p-status')?.textContent?.trim() || '',
+          serialStatus: document.getElementById('net-serial-status')?.textContent?.trim() || '',
+          rescanCenter: rr ? { x: Math.round(rr.left + rr.width / 2), y: Math.round(rr.top + rr.height / 2) } : null,
+        };
+      })()
+    `);
+    console.log('==> Live Network Status Popover:', JSON.stringify(netPopoverInfo, null, 2));
+    if (!netPopoverInfo.visible) throw new Error('Expected #network-popover to open when clicking #tray-network-btn');
+    if (!netPopoverInfo.trayMenuClosed) throw new Error('Expected opening #network-popover to close #tray-menu');
+    if (!netPopoverInfo.inViewport) throw new Error('Expected #network-popover to fit cleanly above system tray inside viewport');
+    if (!netPopoverInfo.node || netPopoverInfo.node === 'Starting…') {
+      throw new Error(`Expected acquired AppleTalk node address in popover, got "${netPopoverInfo.node}"`);
+    }
+    const portNames = netPopoverInfo.ports.map((p) => p.name);
+    if (!portNames.includes('AfterTalk') || !portNames.includes('System 7.5.5')) {
+      throw new Error(`Expected AfterTalk & System 7.5.5 in popover ports list, got: ${JSON.stringify(portNames)}`);
+    }
+    if (netPopoverInfo.counters.total <= 0 || netPopoverInfo.counters.aarp <= 0 || netPopoverInfo.counters.nbp <= 0 || netPopoverInfo.counters.atp <= 0 || netPopoverInfo.counters.aspAfp <= 0) {
+      throw new Error(`Expected live non-zero AppleTalk frame counters in popover, got: ${JSON.stringify(netPopoverInfo.counters)}`);
+    }
+    if (!netPopoverInfo.gateway.includes('10.0.2.1')) {
+      throw new Error(`Expected 10.0.2.1 gateway in popover, got "${netPopoverInfo.gateway}"`);
+    }
+    if (netPopoverInfo.wispStatus !== 'Off') {
+      throw new Error(`Expected Wisp uplink to be Off by default, got "${netPopoverInfo.wispStatus}"`);
+    }
+
+    await setColorScheme('light');
+    await waitFrames(cdp, 12);
+    await cdp.screenshot(path.join(shotsDir, '16-network-popover-light.png'));
+    console.log('==> Captured 16-network-popover-light.png');
+
+    await setColorScheme('dark');
+    await waitFrames(cdp, 12);
+    await cdp.screenshot(path.join(shotsDir, '17-network-popover-dark.png'));
+    console.log('==> Captured 17-network-popover-dark.png');
+
+    await setColorScheme('light');
+    await waitFrames(cdp, 8);
+
+    // Click "Rescan AppleTalk" and verify clean NBP trigger with zero errors
+    if (!netPopoverInfo.rescanCenter) throw new Error('#net-rescan-btn not found');
+    console.log(`==> Clicking Rescan AppleTalk at (${netPopoverInfo.rescanCenter.x}, ${netPopoverInfo.rescanCenter.y})...`);
+    await browserClick(netPopoverInfo.rescanCenter.x, netPopoverInfo.rescanCenter.y);
+    await sleep(150);
+
+    // Verify Escape dismisses #network-popover cleanly
+    await browserKey('Escape', 'Escape', 27);
+    await sleep(100);
+    const closedByEsc = await cdp.eval(`document.getElementById('network-popover')?.classList.contains('hidden')`);
+    if (!closedByEsc) throw new Error('Expected Escape key to dismiss #network-popover');
+
+    // Re-open and verify clicking outside dismisses #network-popover cleanly
+    await browserClick(netBtnInfo.x, netBtnInfo.y);
+    await sleep(120);
+    await browserClick(40, 40);
+    await sleep(120);
+    const closedByOutside = await cdp.eval(`document.getElementById('network-popover')?.classList.contains('hidden')`);
+    if (!closedByOutside) throw new Error('Expected clicking outside to dismiss #network-popover');
+    console.log('==> Confirmed Network Status tray icon, popover, Rescan, Escape, and outside-click dismissal!');
 
     const afterChooser = await cdp.eval(`({
       sw: window.afterTalkDemo.getSwitchSnapshot(),

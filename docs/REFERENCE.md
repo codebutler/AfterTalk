@@ -820,26 +820,48 @@ By default, `aft update` and the Platinum Update dialog read `https://pub-742393
    - Xcode: `xcodegen generate && xcodebuild -project AfterTalk.xcodeproj -scheme AfterTalkMAS -configuration Release build`
    - SwiftPM: `AFTERTALK_MAC_APP_STORE=1 swift build -c release`
 
-### Homebrew Cask (`auto_updates true`)
+### Homebrew Tap (`codebutler/homebrew-tap`)
 
-Because the notarized macOS DMG embeds Sparkle 2, a Homebrew Cask for AfterTalk should declare `auto_updates true` so `brew upgrade` does not fight Sparkle's in-app updates:
+Install on macOS 26+ (Apple Silicon & Intel) with Homebrew:
+
+```bash
+brew install --cask codebutler/tap/aftertalk
+```
+
+Stable tagged releases automatically update [`codebutler/homebrew-tap`](https://github.com/codebutler/homebrew-tap) (`Casks/aftertalk.rb`) via the optional `homebrew-cask` job in `.github/workflows/release.yml` when the `HOMEBREW_TAP_TOKEN` secret is configured. Because the notarized macOS DMG embeds Sparkle 2, the cask declares `auto_updates true` so `brew upgrade` does not fight Sparkle's in-app updates:
 
 ```ruby
 cask "aftertalk" do
-  version "1.3.0"
+  version "1.0.1"
   sha256 "..."
+
   url "https://github.com/codebutler/AfterTalk/releases/download/v#{version}/AfterTalk-#{version}-macOS.dmg"
   name "AfterTalk"
-  desc "Classic Mac OS AppleTalk, AFP, and PAP toolkit"
-  homepage "https://github.com/codebutler/AfterTalk"
+  desc "Connect vintage Macintosh computers with modern macOS and Linux"
+  homepage "https://codebutler.github.io/AfterTalk/"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
   auto_updates true
   depends_on macos: ">= :tahoe"
+
   app "AfterTalk.app"
   binary "#{appdir}/AfterTalk.app/Contents/MacOS/aft"
+
+  zap trash: [
+    "~/Library/Application Support/AfterTalk",
+    "~/Library/Caches/com.codebutler.aftertalk",
+    "~/Library/Preferences/com.codebutler.aftertalk.plist",
+  ]
 end
 ```
 
 ### Self-Hosted Cloudflare R2 Package Repositories (APT, Pacman, Sparkle, `latest.json`)
+
+The one-line Linux installer (`curl -fsSL https://codebutler.github.io/AfterTalk/install.sh | sh`, with `--cli` for headless `aftertalk-cli` or `--dry-run` to preview) automatically configures the signed APT or Pacman repository below.
 
 Stable tagged releases automatically publish to AfterTalk's self-hosted Cloudflare R2 bucket (`aftertalk`, public base URL `https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev`):
 
@@ -993,7 +1015,7 @@ The full AfterTalk desktop interface (Swift + C++ Dear ImGui + Mac OS 9 Platinum
 
 - **Zero-copy WebGL2 renderer** (`scripts/wasm/gui/webgl-imgui.js`) drawing Dear ImGui `ImDrawData` vertex/index buffers, scissor clip rects, Charcoal/Geneva fonts, and 54 bundled 32×32/16×16 Classic Mac icons directly from WebAssembly linear memory.
 - **Real EtherTalk Phase 2 virtual NIC** backed by `QueuedFrameDevice` + `AppleTalkNode` (`aftertalk_eth_tx` / `aftertalk_eth_rx`), running AfterTalk's real `AFPServerCore`, `AFPClient`, `PAPMultiPrinterServer` (`AfterTalk LaserWriter`), and live `NBPBrowseService` directly inside WebAssembly.
-- **Interactive Browser Virtual AppleTalk LAN Demo** (`scripts/wasm/demo/`): A Mac OS 9 Platinum browser desktop running AfterTalk side-by-side with four live Classic Mac OS emulators — **System 6.0.8** (Snow Macintosh SE/30 with DaynaPORT SCSI/Link EtherTalk Phase 2 & AppleShare Workstation), **System 7.5.5** (Basilisk II Quadra 650 with Personal File Sharing, auto-started on load), **Mac OS 8.1** (Basilisk II Quadra 650 with Apple Network Assistant 3.6.1 & Personal File Sharing), and **Mac OS 9.0.4** (SheepShaver PowerPC G3 with EtherTalk Phase 2 & File Sharing) — over a pure-JS IEEE 802.1D L2 learning Ethernet switch (`l2-switch.mjs`), complete with an auto-started **`AfterTalk LaserWriter`** virtual AppleTalk PAP print server that lazy-loads Ghostscript WASM in a Web Worker (`gs-worker.mjs`) to convert real LaserWriter 8 PostScript jobs into `.pdf` downloads, a WebAudio + `getUserMedia()` `AudioWorklet` bridge (`webaudio-ana.mjs`) for live ANA Microphone Announce and Two-Way Voice Talk, a COOP/COEP `SharedArrayBuffer` service worker (`sw.js` / `boot.js`) for static hosts, and a configurable asset manifest (`machines.json` / `DEMO_ASSET_BASE_URL`) so ROMs, disk images, and Ghostscript WASM binaries stay outside git.
+- **Interactive Browser Virtual AppleTalk LAN Demo** (`scripts/wasm/demo/`): A Mac OS 9 Platinum browser desktop running AfterTalk side-by-side with four live Classic Mac OS emulators — **System 6.0.8** (Snow Macintosh SE/30 with DaynaPORT SCSI/Link EtherTalk Phase 2 & AppleShare Workstation), **System 7.5.5** (Basilisk II Quadra 650 with Personal File Sharing, auto-started on load), **Mac OS 8.1** (Basilisk II Quadra 650 with Apple Network Assistant 3.6.1 & Personal File Sharing), and **Mac OS 9.0.4** (SheepShaver PowerPC G3 with EtherTalk Phase 2 & File Sharing) — over a pure-JS IEEE 802.1D L2 learning Ethernet switch (`l2-switch.mjs`), complete with an auto-started **`AfterTalk LaserWriter`** virtual AppleTalk PAP print server that lazy-loads Ghostscript WASM in a Web Worker (`gs-worker.mjs`) to convert real LaserWriter 8 PostScript jobs into `.pdf` downloads, default-on browser P2P peering (`p2p-bridge.mjs`) that automatically peers open `/demo/` tabs over `BroadcastChannel` (with optional WebRTC offer/answer peering and `?nop2p=1` opt-out), a WebAudio + `getUserMedia()` `AudioWorklet` bridge (`webaudio-ana.mjs`) for live ANA Microphone Announce and Two-Way Voice Talk, a COOP/COEP `SharedArrayBuffer` service worker (`sw.js` / `boot.js`) for static hosts, and a configurable asset manifest (`machines.json` / `DEMO_ASSET_BASE_URL`) so ROMs, disk images, and Ghostscript WASM binaries stay outside git.
 - **Classic Mac media & viewers**: SimpleText (`'TEXT'` + `'styl'`) styled viewer, QuickDraw PICT v1/v2 viewer, ResEdit-style Resource Fork Viewer, Web Audio API playback for `'snd '` sound resources, Light & Dark Platinum appearance switching, and Classic Mac OS 9 top menu bar.
 - **Drag-and-drop & file download**: Drop `.dsk`, `.img`, `.sit`, `.hqx`, `.bin`, or any file onto the canvas to upload it straight into the active browser volume or inspect archives/resources, and export files directly through the browser download bridge.
 
@@ -1014,10 +1036,11 @@ The full AfterTalk desktop interface (Swift + C++ Dear ImGui + Mac OS 9 Platinum
 # Or point the staged demo at a Cloudflare R2 / remote asset base URL
 DEMO_ASSET_BASE_URL=https://assets.example.com/machines/ ./scripts/build-wasm-demo.sh --docker --serve 8080
 
-# Run pure-JS L2 switch unit tests & headless Chromium E2E verification
-node --test scripts/wasm/demo/l2-switch.test.mjs
+# Run pure-JS unit tests & headless Chromium E2E verification
+node --test scripts/wasm/demo/*.test.mjs scripts/wasm/demo/vnet/*.test.mjs
 node scripts/wasm/gui/verify-browser.mjs .build-wasm-gui/dist /tmp/aftertalk-wasm-shots
 node scripts/wasm/demo/verify-demo.mjs .build-wasm-demo/dist /tmp/aftertalk-wasm-demo-shots
+node scripts/wasm/demo/verify-vnet-p2p.mjs .build-wasm-demo/dist /tmp/aftertalk-vnet-shots
 ```
 
 ## Telemetry & Privacy

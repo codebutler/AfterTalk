@@ -569,8 +569,14 @@ final class WASIVirtualEnvironment {
     static let shared = WASIVirtualEnvironment()
 
     /// Locally administered unicast Ethernet MAC assigned to `AfterTalkGUI.wasm` on the
-    /// browser virtual L2 switch (`02:af:7a:00:00:01`).
-    nonisolated static let virtualMAC: [UInt8] = [0x02, 0xAF, 0x7A, 0x00, 0x00, 0x01]
+    /// browser virtual L2 switch (`02:af:7a:xx:yy:zz`, randomized per browser tab so two
+    /// tabs peered via `BroadcastChannel` or WebRTC never collide on the shared L2 switch).
+    nonisolated static let virtualMAC: [UInt8] = [
+        0x02, 0xAF, 0x7A,
+        UInt8.random(in: 0x00...0xFF),
+        UInt8.random(in: 0x00...0xFF),
+        UInt8.random(in: 0x01...0xFE),
+    ]
 
     /// Monotonic counters for Ethernet frames transmitted/received over the WASM L2 hooks.
     nonisolated(unsafe) static var ethTxCount: UInt64 = 0
@@ -581,6 +587,15 @@ final class WASIVirtualEnvironment {
     /// When `false` (standalone `scripts/wasm/gui/`), AfterTalk auto-opens `Macintosh HD`
     /// alongside Chooser for immediate file-browser interaction.
     nonisolated(unsafe) static var isVirtualLANMode: Bool = false
+
+    /// When `true` (default in virtual LAN demo mode unless `?nop2p=1` is passed),
+    /// AfterTalk automatically starts `appState.p2pService` on boot so opening `/demo/`
+    /// in two browser tabs auto-peers immediately via `BroadcastChannel` with zero clicks.
+    nonisolated(unsafe) static var autoStartP2P: Bool = true
+
+    /// Tracks whether the user explicitly stopped Peer Sharing during this session so
+    /// boot-time auto-start never overrides an explicit Stop action.
+    nonisolated(unsafe) static var userStoppedP2P: Bool = false
 
     /// Optional secondary `QueuedFrameDevice` tap used by the WASI ARAP `AppleTalkRouter`
     /// so dial-in AppleTalk packets bridge directly onto both the browser L2 switch and
@@ -763,11 +778,19 @@ final class WASIVirtualEnvironment {
                     supportedUAMs: AFPServerUAM.allNames,
                     allowGuest: true
                 )
+                let defaultP2PAudience: AFPP2PAudience = Self.isVirtualLANMode ? .publicReadOnly : .localLANOnly
                 afpConfig.machineType = "Macintosh"
                 afpConfig.enableAppleTalk = true
                 afpConfig.enableTCP = Self.isVirtualLANMode
                 afpConfig.tcpPort = 548
                 afpConfig.advertisedTCPAddresses = ["10.0.2.1"]
+                afpConfig.volumeAccess = [
+                    volume.volumeID: AFPVolumeAccess(
+                        guestAllowed: true,
+                        guestReadOnly: false,
+                        p2pAudience: defaultP2PAudience
+                    ),
+                ]
                 if !Self.isVirtualLANMode {
                     afpConfig.loginMessage = "Welcome to \(serverName) — real AFP 2.2 over EtherTalk Phase 2 in WebAssembly!"
                 }
@@ -810,14 +833,14 @@ final class WASIVirtualEnvironment {
                 let builtinConfig = SharedVolumeConfig(
                     name: volumeName,
                     path: "memory://\(volumeName)",
-                    p2pAudience: .localLANOnly,
+                    p2pAudience: defaultP2PAudience,
                     isReadOnly: false
                 )
                 sharing.volumes = [builtinConfig]
                 sharing.selectedVolumeIndex = 0
                 sharing.liveVolumeIDs = [builtinConfig.id: volume.volumeID]
                 sharing.liveVolumeMeta.reset([
-                    volume.volumeID: (volumeName, .localLANOnly, false),
+                    volume.volumeID: (volumeName, defaultP2PAudience, false),
                 ])
 
                 await core.setSessionObserver { [weak sharing] _ in
@@ -865,7 +888,28 @@ final class WASIVirtualEnvironment {
                 await core.waitUntilListening()
                 self.serverRunning = true
 
-                // 3b. In virtual LAN mode, also expose AfterTalk's real AFPServerCore over
+                // 3b. In virtual LAN demo mode, automatically start Peer Sharing (`P2PService` /
+                //     `BrowserP2PBridge`) unless disabled via `?nop2p=1` or an explicit user Stop.
+                //     Starting before virtual TCP/IP setup lets `P2PService.start()` complete its
+                //     initial snapshot update while `startVirtualTCPServices` awaits so `p2pRunning`
+                //     is immediately `true` as soon as the demo reports ready.
+                //     Note: `BrowserP2PBridge.start()` only opens the same-origin `BroadcastChannel`
+                //     (zero external network traffic or ICE/TURN probes until a user explicitly
+                //     creates or accepts a WebRTC offer/answer code).
+                if Self.isVirtualLANMode && Self.autoStartP2P && !Self.userStoppedP2P {
+                    let p2p = appState.p2pService
+                    let trimmedName = p2p.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmedName.isEmpty || trimmedName.lowercased() == "localhost" {
+                        p2p.displayName = "AfterTalk Browser"
+                    }
+                    p2p.zoneName = "AfterTalk"
+                    if let pubIdx = PeerVisibility.allCases.firstIndex(of: .publicOpen) {
+                        p2p.visibilityIndex = Int32(pubIdx)
+                    }
+                    p2p.start()
+                }
+
+                // 3c. In virtual LAN mode, also expose AfterTalk's real AFPServerCore over
                 //     virtual TCP/IP DSI (`10.0.2.1:548`) and advertise it via SLPv1/v2 (UDP :427).
                 if Self.isVirtualLANMode {
                     let (dsiOk, slpOk) = await self.startVirtualTCPServices(core: core, serverName: serverName, tcpPort: 548)
@@ -1011,7 +1055,7 @@ final class WASIVirtualEnvironment {
         }
         let sharedVolumes = (appState?.fileSharingService.volumes ?? []).map { vol in
             let vid = appState?.fileSharingService.liveVolumeIDs[vol.id] ?? 0
-            return "{\"name\":\(escape(vol.name)),\"path\":\(escape(vol.path)),\"volumeID\":\(vid),\"isReadOnly\":\(vol.isReadOnly ? "true" : "false")}"
+            return "{\"name\":\(escape(vol.name)),\"path\":\(escape(vol.path)),\"volumeID\":\(vid),\"isReadOnly\":\(vol.isReadOnly ? "true" : "false"),\"p2pAudience\":\(escape(vol.p2pAudience.rawValue))}"
         }
         let audioCtrl = appState?.anaService.audioController
         let webAudio = WASIWebAudioBridge.shared

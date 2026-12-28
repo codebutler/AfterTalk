@@ -145,6 +145,7 @@ export async function startAfterTalkHost({
   wasmUrl = './AfterTalkGUI.wasm',
   assetRoot = './assets/',
   lanMode = true,
+  autoStartP2P = true,
   transparent = true,
   fsAccessBridge = null,
   vnetRouter = null,
@@ -665,6 +666,9 @@ export async function startAfterTalkHost({
   if (typeof exports.wasi_gui_set_lan_mode === 'function') {
     exports.wasi_gui_set_lan_mode(lanMode ? 1 : 0);
   }
+  if (typeof exports.wasi_gui_set_p2p_autostart === 'function') {
+    exports.wasi_gui_set_p2p_autostart(autoStartP2P ? 1 : 0);
+  }
 
   // Push browser P2P peer updates into WASI `P2PManager` whenever peers join/leave.
   function pushP2PSnapshot(snap) {
@@ -681,6 +685,9 @@ export async function startAfterTalkHost({
     p2pBridge.onEvent = (ev) => {
       prevHandler?.(ev);
       pushP2PSnapshot(ev?.snapshot ?? p2pBridge.snapshot());
+      if (ev?.type === 'peer_connected') {
+        queueMicrotask(() => exports.aftertalk_trigger_nbp_refresh?.());
+      }
     };
   }
 
@@ -752,7 +759,7 @@ export async function startAfterTalkHost({
     // (or uncovered stage space hitting an AfterTalk window), never when covered by
     // a higher z-index Classic Mac emulator window, bottom taskbar, or open tray menu.
     const coveredByChrome = target && typeof target.closest === 'function'
-      && Boolean(target.closest('.machine-window, #taskbar, #tray-menu, #print-banner'));
+      && Boolean(target.closest('.machine-window, #taskbar, #tray-menu, #network-popover, #print-banner'));
     if (hit && !coveredByChrome) {
       exports.wasi_gui_mouse_pos(x, y);
     } else {
@@ -810,8 +817,16 @@ export async function startAfterTalkHost({
     exports.wasi_gui_mouse_wheel(-e.deltaX * scale, -e.deltaY * scale);
   }, { passive: false });
 
+  const isDomTextInputFocused = (e) => {
+    const el = document.activeElement || e?.target;
+    if (!el || typeof el.closest !== 'function') return false;
+    if (el.closest('#network-popover, #tray-menu')) return true;
+    const tag = el.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
+  };
+
   window.addEventListener('keydown', async (e) => {
-    if (!isFocused()) return;
+    if (!isFocused() || isDomTextInputFocused(e)) return;
     updateModifiers(e);
     if ((e.metaKey || e.ctrlKey) && e.code === 'KeyV' && navigator.clipboard?.readText) {
       try {
@@ -832,7 +847,7 @@ export async function startAfterTalkHost({
   });
 
   window.addEventListener('keyup', (e) => {
-    if (!isFocused()) return;
+    if (!isFocused() || isDomTextInputFocused(e)) return;
     updateModifiers(e);
     const imguiKey = KEY_MAP[e.code];
     if (imguiKey) exports.wasi_gui_key(imguiKey, 0);
