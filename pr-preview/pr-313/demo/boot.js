@@ -1,17 +1,20 @@
 // boot.js
-// Cross-origin isolation bootstrapper for the AfterTalk browser virtual LAN demo.
+// Cross-origin isolation + single-tab profile lock bootstrapper for the AfterTalk
+// browser virtual LAN demo.
 //
-// - When served with native COOP/COEP headers (local dev server, Cloudflare Pages,
-//   R2 Worker), `window.crossOriginIsolated` is already true -> boots immediately
-//   with zero reload.
-// - When served from GitHub Pages (no native COOP/COEP headers), registers `./sw.js`,
-//   waits for activation/claim, and performs a single guarded reload so
-//   `SharedArrayBuffer` works for Basilisk II / SheepShaver Workers.
+// 1. Applies Light/Dark Platinum theme immediately so any boot/lock dialog matches
+//    the browser/OS `prefers-color-scheme` before desktop modules load.
+// 2. Ensures COOP/COEP isolation (`SharedArrayBuffer` for Classic Mac emulators)
+//    via `./sw.js` when served without native headers (e.g. GitHub Pages).
+// 3. Acquires the exclusive Web Lock (`profile-lock.mjs`) BEFORE importing
+//    `desktop.mjs`, WASM, or any emulator — a blocked tab imports zero desktop
+//    or WASM modules until handed off via "Open Here".
 
 (() => {
   const script = document.currentScript;
   const base = script && script.src ? script.src : document.baseURI;
   const swUrl = new URL('./sw.js', base).href;
+  const profileLockUrl = new URL('./profile-lock.mjs', base).href;
   const desktopUrl = new URL('./desktop.mjs', base).href;
   const RELOAD_FLAG = 'aftertalk.demo.coiReloaded';
 
@@ -20,11 +23,22 @@
     if (el) el.textContent = msg;
   };
 
-  async function run() {
+  // Sync Platinum Light/Dark theme early so the single-tab lock dialog matches
+  // system appearance before `desktop.mjs` is even imported.
+  const darkQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
+  const applyEarlyTheme = (isDark) => {
+    document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
+    for (const img of document.querySelectorAll('img[data-light-src][data-dark-src]')) {
+      img.src = isDark ? img.dataset.darkSrc : img.dataset.lightSrc;
+    }
+  };
+  applyEarlyTheme(Boolean(darkQuery?.matches));
+  darkQuery?.addEventListener?.('change', (e) => applyEarlyTheme(Boolean(e.matches)));
+
+  async function ensureCrossOriginIsolation() {
     if (window.crossOriginIsolated) {
       sessionStorage.removeItem(RELOAD_FLAG);
-      await import(desktopUrl);
-      return;
+      return true;
     }
 
     const sw = navigator.serviceWorker;
@@ -50,7 +64,7 @@
         if (!window.crossOriginIsolated && !sessionStorage.getItem(RELOAD_FLAG)) {
           sessionStorage.setItem(RELOAD_FLAG, '1');
           location.reload();
-          return;
+          return false;
         }
       } catch (err) {
         console.warn('[AfterTalk Demo] COOP/COEP service worker registration failed:', err);
@@ -58,7 +72,34 @@
     }
 
     sessionStorage.removeItem(RELOAD_FLAG);
-    await import(desktopUrl);
+    return true;
+  }
+
+  async function run() {
+    const isolated = await ensureCrossOriginIsolation();
+    if (!isolated) return;
+
+    const { enterBrowserProfile, resolveProfileConfig } = await import(profileLockUrl);
+    const profileConfig = resolveProfileConfig(location.search);
+    const profileState = {
+      profileId: profileConfig.profileId,
+      lockName: profileConfig.lockName,
+      dbName: profileConfig.dbName,
+      ephemeral: profileConfig.ephemeral,
+      state: 'acquiring',
+    };
+    window.afterTalkProfile = profileState;
+
+    const profileOwnership = await enterBrowserProfile({
+      profileConfig,
+      onStateChange(nextState) {
+        profileState.state = nextState;
+      },
+    });
+
+    window.__AFTERTALK_BOOT_JS__ = true;
+    const { bootDesktop } = await import(desktopUrl);
+    await bootDesktop({ profileOwnership, profileConfig });
   }
 
   run().catch((err) => {
