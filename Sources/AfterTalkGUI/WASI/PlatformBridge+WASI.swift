@@ -19,6 +19,7 @@ extension PlatformBridge {
     nonisolated static var supportsMCP: Bool { false }
     nonisolated static var skipsSetupWizardByDefault: Bool { true }
     nonisolated static var supportsDesktopServices: Bool { false }
+    nonisolated static var supportsSNTP: Bool { true }
     nonisolated static var supportsPrivilegedHelper: Bool { false }
 
     // MARK: - Single-Canvas Desktop Window Placement & Bundled Browser Assets
@@ -110,7 +111,20 @@ extension PlatformBridge {
     }
 
     static func makeAppleTalkDatagramIO(interface: String, replySocket: UInt8, useXPC: Bool) -> any AppleTalkDatagramIO {
-        _ = (interface, useXPC)
+        _ = useXPC
+        if interface.lowercased().hasPrefix(AURPConstants.interfacePrefix),
+           let parsed = AURPConstants.parseSpec(interface) {
+            return AURPTunnelService(
+                peerHost: parsed.peerHost,
+                peerPort: parsed.peerPort,
+                localPort: parsed.localPort,
+                link: WASIAURPUDPWireLink(
+                    peerHost: parsed.peerHost,
+                    peerPort: parsed.peerPort,
+                    localPort: parsed.localPort
+                )
+            )
+        }
         return WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: replySocket)
     }
 

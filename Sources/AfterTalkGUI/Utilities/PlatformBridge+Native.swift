@@ -33,6 +33,7 @@ extension PlatformBridge {
     nonisolated static var supportsMCP: Bool { true }
     nonisolated static var skipsSetupWizardByDefault: Bool { false }
     nonisolated static var supportsDesktopServices: Bool { true }
+    nonisolated static var supportsSNTP: Bool { true }
     #if os(macOS)
     nonisolated static var supportsPrivilegedHelper: Bool { true }
     #else

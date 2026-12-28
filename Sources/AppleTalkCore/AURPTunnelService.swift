@@ -5,35 +5,41 @@
 // exterior-router peer & AppleTalkDatagramIO bridge for Apple Internet Router 3.0,
 // jrouter, and GlobalTalk peering.
 
-#if !os(WASI)
-
+#if os(WASI)
+public import FoundationEssentials
+#else
 public import Foundation
 import Dispatch
-import Logging
-import Utilities
-
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
 #endif
+#endif
+import Logging
+import Utilities
 
 private let aurpLogger = Logger(label: "com.codebutler.aftertalk.aurp")
 
 // MARK: - Errors
 
-public enum AURPError: Error, LocalizedError, Sendable {
+public enum AURPError: Error, CustomStringConvertible, Sendable {
     case socketFailed(operation: String, errno: Int32)
     case resolutionFailed(String)
     case handshakeTimeout(String)
     case peerRejected(Int16)
     case notOpen
+    case wireLinkUnavailable
 
-    public var errorDescription: String? {
+    public var description: String {
         switch self {
         case .socketFailed(let op, let code):
+            #if !os(WASI)
             let msg = unsafe String(cString: strerror(code))
             return "AURP \(op) failed (errno \(code): \(msg))"
+            #else
+            return "AURP \(op) failed (code \(code))"
+            #endif
         case .resolutionFailed(let host):
             return "Could not resolve AURP peer '\(host)'"
         case .handshakeTimeout(let peer):
@@ -42,14 +48,23 @@ public enum AURPError: Error, LocalizedError, Sendable {
             return "AURP peer rejected connection (error \(code))"
         case .notOpen:
             return "AURP tunnel is not open"
+        case .wireLinkUnavailable:
+            return "AURP UDP wire link factory is not registered on this platform"
         }
     }
 }
 
+#if !os(WASI)
+extension AURPError: LocalizedError {
+    public var errorDescription: String? { description }
+}
+#endif
+
 // MARK: - Injectable Wire Link (UDP Socket or Deterministic In-Memory Loopback)
 
-/// Low-level packet link underneath `AURPTunnelService`.
-/// Implemented by `AURPUDPWireLink` (real UDP port 387) and `AURPLoopbackWireLink` (in-process tests).
+/// Low-level packet link underneath `AURPTunnelService` and `AURPRouterPort`.
+/// Implemented by `AURPUDPWireLink` (native POSIX UDP 387), `WASIAURPUDPWireLink`
+/// (browser virtual UDP 387), and `AURPLoopbackWireLink` (in-process tests).
 public protocol AURPWireLink: Sendable {
     func open(onPacket: @escaping @Sendable (Data) -> Void) async throws -> (
         localDI: AURPDomainIdentifier,
@@ -59,9 +74,45 @@ public protocol AURPWireLink: Sendable {
     func close() async
 }
 
+/// Pluggable default UDP wire link registry so platforms without POSIX sockets (such as browser
+/// WASI using `WASIVNetUDPSocket`) can register their default UDP link factory once at startup.
+public enum AURPWireLinkRegistry {
+    public typealias Factory = @Sendable (_ peerHost: String, _ peerPort: UInt16, _ localPort: UInt16) -> any AURPWireLink
+
+    private final class Storage: @unchecked Sendable {
+        let lock = FrameDeviceLock()
+        var customFactory: Factory?
+    }
+
+    private static let storage = Storage()
+
+    /// Register a platform-default ``AURPWireLink`` factory (e.g. `WASIAURPUDPWireLink` on WASI).
+    public static func registerDefaultFactory(_ factory: Factory?) {
+        storage.lock.withLock {
+            storage.customFactory = factory
+        }
+    }
+
+    /// Create the default ``AURPWireLink`` for `(peerHost, peerPort, localPort)`.
+    public static func makeDefault(
+        peerHost: String,
+        peerPort: UInt16 = AURPConstants.defaultPort,
+        localPort: UInt16 = AURPConstants.defaultPort
+    ) throws -> any AURPWireLink {
+        if let factory = storage.lock.withLock({ storage.customFactory }) {
+            return factory(peerHost, peerPort, localPort)
+        }
+        #if !os(WASI)
+        return AURPUDPWireLink(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+        #else
+        throw AURPError.wireLinkUnavailable
+        #endif
+    }
+}
+
 /// Deterministic in-memory bidirectional link pair for two-peer RFC 1504 testing.
 public final class AURPLoopbackWireLink: AURPWireLink, @unchecked Sendable {
-    private let lock = NSLock()
+    private let lock = FrameDeviceLock()
     private let localDI: AURPDomainIdentifier
     private let peerDI: AURPDomainIdentifier
     private weak var peer: AURPLoopbackWireLink?
@@ -130,6 +181,7 @@ public final class AURPLoopbackWireLink: AURPWireLink, @unchecked Sendable {
     }
 }
 
+#if !os(WASI)
 /// Real POSIX UDP IPv4 socket for RFC 1504 AURP over port 387 (macOS & Linux).
 public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
     private let peerHost: String
@@ -397,6 +449,7 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
         )
     }
 }
+#endif // !os(WASI)
 
 // MARK: - AURPTunnelService (RFC 1504 Peer + AppleTalkDatagramIO)
 
@@ -545,11 +598,11 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
             let key = z.lowercased()
             if seen.insert(key).inserted { result.append(z) }
         }
-        return result.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        return result.sorted { $0.lowercased() < $1.lowercased() }
     }
 
     public func networks(inZone zone: String) -> [AURPRouteTuple] {
-        let normalized = zone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = AURPConstants.trimWhitespace(zone)
         if normalized.isEmpty || normalized == "*" {
             return learnedRoutes()
         }
@@ -585,7 +638,7 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
             let host = spec?.peerHost ?? peerHost
             let pPort = spec?.peerPort ?? peerPort
             let lPort = spec?.localPort ?? localPort
-            activeLink = AURPUDPWireLink(peerHost: host, peerPort: pPort, localPort: lPort)
+            activeLink = try AURPWireLinkRegistry.makeDefault(peerHost: host, peerPort: pPort, localPort: lPort)
         }
 
         let (stream, continuation) = AsyncStream.makeStream(of: Data.self)
@@ -634,7 +687,12 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
     /// blocking on initiating an outbound `Open-Req` first (useful in two-peer tests).
     public func startListenerOnly() async throws {
         guard !isOpen else { return }
-        let activeLink = customLink ?? AURPUDPWireLink(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+        let activeLink: any AURPWireLink
+        if let customLink {
+            activeLink = customLink
+        } else {
+            activeLink = try AURPWireLinkRegistry.makeDefault(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+        }
         let (stream, continuation) = AsyncStream.makeStream(of: Data.self)
         self.rxContinuation = continuation
         let ids = try await activeLink.open { data in
@@ -1460,7 +1518,7 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
                     allExported.append(z)
                 }
             }
-            allExported.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+            allExported.sort { $0.lowercased() < $1.lowercased() }
             // AIR 3.0.1 CODE:1 BuildDomainZoneList (0x7518) & CODE:3 (0x5368..0x5370):
             // 1-based startIndex, paginated within MTU, Last flag (0x8000) only on final chunk.
             let idx = max(0, Int(startIndex) - 1)
@@ -1847,5 +1905,3 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
         a < b ? a : b
     }
 }
-
-#endif // !os(WASI)

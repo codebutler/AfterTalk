@@ -44,7 +44,20 @@ extension PlatformBridge {
         replySocket: UInt8,
         useXPC: Bool
     ) -> (any AppleTalkDatagramIO)? {
-        _ = (interface, useXPC)
+        _ = useXPC
+        if interface.lowercased().hasPrefix(AURPConstants.interfacePrefix),
+           let parsed = AURPConstants.parseSpec(interface) {
+            return AURPTunnelService(
+                peerHost: parsed.peerHost,
+                peerPort: parsed.peerPort,
+                localPort: parsed.localPort,
+                link: WASIAURPUDPWireLink(
+                    peerHost: parsed.peerHost,
+                    peerPort: parsed.peerPort,
+                    localPort: parsed.localPort
+                )
+            )
+        }
         return WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: replySocket)
     }
 
@@ -53,8 +66,83 @@ extension PlatformBridge {
         socket: UInt8,
         preferredNode: UInt8? = nil
     ) -> any AppleTalkDatagramIO {
-        _ = (spec, preferredNode)
+        _ = preferredNode
+        if case .aurp(let peerHost, let peerPort, let localPort) = spec {
+            return AURPTunnelService(
+                peerHost: peerHost,
+                peerPort: peerPort,
+                localPort: localPort,
+                link: WASIAURPUDPWireLink(
+                    peerHost: peerHost,
+                    peerPort: peerPort,
+                    localPort: localPort
+                )
+            )
+        }
         return WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: socket)
+    }
+
+    /// Builds WASI-compatible router ports when `AppleTalkRouter` starts in the browser,
+    /// bridging `wasm0` onto `WASIVirtualEnvironment` and `aurp://` ports onto `WASIAURPUDPWireLink`.
+    nonisolated static func makeCustomRouterPorts(
+        for configs: [RouterPortConfig]
+    ) -> [any RouterPort]? {
+        var built: [any RouterPort] = []
+        for cfg in configs {
+            switch cfg.kind {
+            case .etherTalk:
+                let tapDevice = QueuedFrameDevice(capacity: 512) { frame in
+                    WASIVirtualEnvironment.transmitFromRouterTap(frame)
+                }
+                WASIVirtualEnvironment.routerFrameTap = tapDevice
+                let routerMAC: [UInt8] = [0x02, 0xAF, 0x7A, 0x00, 0x00, 0x03]
+                built.append(EtherTalkRouterPort(
+                    config: cfg,
+                    device: tapDevice,
+                    mac: routerMAC,
+                    probeCount: 3,
+                    probeInterval: .milliseconds(15),
+                    aarpTimeout: .milliseconds(120)
+                ))
+            case .aurp:
+                let parsed = AURPConstants.parseSpec(cfg.interface)
+                let link = WASIAURPUDPWireLink(
+                    peerHost: parsed?.peerHost ?? cfg.interface,
+                    peerPort: parsed?.peerPort ?? AURPConstants.defaultPort,
+                    localPort: cfg.localPort
+                )
+                built.append(AURPRouterPort(config: cfg, link: link, passiveOnly: cfg.passiveOnly))
+            case .ltoUDP, .tashTalk, .p2p, .arap:
+                break
+            }
+        }
+        return built
+    }
+
+    /// Opens an AURP exterior-router tunnel over `WASIAURPUDPWireLink` and returns its
+    /// `AppleTalkDatagramIO` + acquired local address.
+    private nonisolated static func openWASIAURPDatagramIO(
+        specString: String,
+        replySocket: UInt8
+    ) async throws -> (io: any AppleTalkDatagramIO, localAddress: AppleTalkAddress) {
+        guard let parsed = AURPConstants.parseSpec(specString) else {
+            throw AURPError.resolutionFailed(specString)
+        }
+        let tunnel = AURPTunnelService(
+            peerHost: parsed.peerHost,
+            peerPort: parsed.peerPort,
+            localPort: parsed.localPort,
+            link: WASIAURPUDPWireLink(
+                peerHost: parsed.peerHost,
+                peerPort: parsed.peerPort,
+                localPort: parsed.localPort
+            )
+        )
+        try await tunnel.open(interface: specString, promiscuous: true)
+        let acquired = await tunnel.acquiredLocalAddress()
+            ?? AppleTalkAddress(network: AURPConstants.defaultLocalNetwork, node: AURPConstants.defaultLocalNode, socket: replySocket)
+        let effectiveSocket = acquired.socket != 0 ? acquired.socket : replySocket
+        return (tunnel, AppleTalkAddress(network: acquired.network, node: acquired.node, socket: effectiveSocket))
     }
 
     /// Opens a live multiplexed DDP socket on `WASIVirtualEnvironment.node` (`wasm0`), ensuring
@@ -94,13 +182,23 @@ extension PlatformBridge {
     ) async throws -> (io: any AppleTalkDatagramIO, localAddress: AppleTalkAddress) {
         _ = useXPC
         let trimmed = interface.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix(AURPConstants.interfacePrefix) {
+            return try await openWASIAURPDatagramIO(specString: trimmed, replySocket: replySocket)
+        }
         let effective = (trimmed.isEmpty || trimmed == "(none)") ? "wasm0" : trimmed
         guard effective == "wasm0" else {
             throw AppleScriptError.transportError(
-                message: "Remote AppleScript over \(effective) requires the native desktop app; AppleTalk targets on wasm0 work directly in the browser."
+                message: "Remote AppleScript over \(effective) requires the native desktop app; AppleTalk (wasm0), AURP, and eppc:// targets work directly in the browser."
             )
         }
         return try await openWASINodeDatagramIO(interface: effective, replySocket: replySocket)
+    }
+
+    nonisolated static func openEPPCByteStream(
+        host: String,
+        port: UInt16
+    ) async throws -> any EPPCByteStream {
+        try await WASIEPPCByteStream.connect(host: host, port: port, timeout: .seconds(5))
     }
 
     nonisolated static func loadLocalANACopyItem(
@@ -112,32 +210,72 @@ extension PlatformBridge {
     }
 
     /// Discovers Apple Network Assistant / ARD 1.x workstations over virtual UDP port `3283`
-    /// (`10.0.2.255:3283`) on the in-browser virtual TCP/IP LAN.
+    /// (`10.0.2.255:3283`) on the in-browser virtual TCP/IP LAN using authentic `0x15` → `0x06`
+    /// NetCommander probes (`ARD Agent` `Handler_0x15 @ 0x0003a0f4`).
     nonisolated static func discoverANAUDPClients(timeout: Duration) async -> [ANAClientEndpoint]? {
-        guard let sock = try? WASIVNetUDPSocket.open(port: 0) else { return nil }
+        let sock: WASIVNetUDPSocket
+        if let staticSock = try? WASIVNetUDPSocket.open(port: ANAConstants.udpPort) {
+            sock = staticSock
+        } else if let ephemeral = try? WASIVNetUDPSocket.open(port: 0) {
+            sock = ephemeral
+        } else {
+            return nil
+        }
         defer { sock.close() }
 
-        // Broadcast ANA 4.0 / ARD 1.x UDP status probe (`0x00 0x16 0x00 0x01`) on subnet broadcast.
-        let probe = Data([0x00, 0x16, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00])
-        sock.send(to: "10.0.2.255", port: 3283, data: probe)
+        let probe = ANADatagram(
+            handlerID: ANAOpcodes.discoveryProbe,
+            payload: ANAWireCodec.encodeDiscoveryProbe(immediate: true)
+        )
+        guard let wire = try? ANAWireCodec.encodeDatagram(
+            probe,
+            maxPayloadSize: ANAConstants.maxUDPPayloadSize
+        ) else {
+            return nil
+        }
+        sock.send(to: "10.0.2.255", port: ANAConstants.udpPort, data: wire)
 
         let deadline = ContinuousClock.now + timeout
 
         return await withTaskGroup(of: [ANAClientEndpoint]?.self) { group in
             group.addTask {
-                var results: [ANAClientEndpoint] = []
-                var seen: Set<String> = []
+                var resultsByKey: [String: ANAClientEndpoint] = [:]
                 for await dg in sock.incoming {
                     guard ContinuousClock.now < deadline else { break }
-                    guard !dg.sourceHost.isEmpty, !seen.contains(dg.sourceHost) else { continue }
-                    seen.insert(dg.sourceHost)
-                    results.append(ANAClientEndpoint(
-                        name: dg.sourceHost,
+                    guard !dg.sourceHost.isEmpty else { continue }
+                    guard let parsed = try? ANAWireCodec.decodeDatagram(dg.data) else { continue }
+
+                    let replyPayload: Data?
+                    if parsed.handlerID == ANAOpcodes.discoveryReply {
+                        replyPayload = parsed.payload
+                    } else if parsed.handlerID == ANAOpcodes.rpcReply,
+                              let rpc = try? ANAWireCodec.decodeRPCReply(parsed.payload),
+                              rpc.echoedOpcode == ANAOpcodes.discoveryProbe {
+                        replyPayload = rpc.body
+                    } else {
+                        replyPayload = nil
+                    }
+
+                    let srcPort = dg.sourcePort == 0 ? ANAConstants.udpPort : dg.sourcePort
+                    let displayName: String
+                    if let body = replyPayload,
+                       let disc = try? ANAWireCodec.decodeDiscoveryReply(body),
+                       !disc.computerName.isEmpty {
+                        displayName = disc.computerName
+                    } else if replyPayload != nil {
+                        displayName = dg.sourceHost
+                    } else {
+                        continue
+                    }
+
+                    let key = "\(dg.sourceHost):\(srcPort)"
+                    resultsByKey[key] = ANAClientEndpoint(
+                        name: displayName,
                         host: dg.sourceHost,
-                        port: dg.sourcePort == 0 ? 3283 : dg.sourcePort
-                    ))
+                        port: srcPort
+                    )
                 }
-                return results
+                return resultsByKey.values.sorted { $0.name.lowercased() < $1.name.lowercased() }
             }
             group.addTask {
                 try? await Task.sleep(for: timeout)
@@ -152,20 +290,22 @@ extension PlatformBridge {
         }
     }
 
-    /// Polls an ANA UDP client status packet on `host:port` over the virtual TCP/IP LAN.
+    /// Polls an ANA UDP client's `0x14` → `0x01` (226 B) workstation status on `host:port`
+    /// over `WASIANAUDPTransport` (`ARD Agent` `Handler_0x14 @ 0x00009f88`).
     nonisolated static func pollANAUDPStatus(
         host: String,
         port: UInt16,
         timeout: Duration
     ) async -> ANAWorkstationStatus? {
-        guard let sock = try? WASIVNetUDPSocket.open(port: 0) else { return nil }
-        defer { sock.close() }
-        let probe = Data([0x00, 0x16, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00])
-        sock.send(to: host, port: port, data: probe)
-        _ = try? await Task.sleep(for: min(timeout, .milliseconds(250)))
-        return nil
+        guard let transport = try? WASIANAUDPTransport(remoteHost: host, remotePort: port) else {
+            return nil
+        }
+        defer { Task { await transport.close() } }
+        return try? await ANAClient.pollStatus(over: transport, timeout: timeout)
     }
 
+    /// Connects and authenticates to an ANA 4.0 / ARD 1.0–1.2 workstation over virtual UDP
+    /// port `3283` (`10.0.2.0/24` guests or Wisp UDP) using ``WASIANAUDPTransport``.
     nonisolated static func connectANAUDP(
         host: String,
         port: UInt16,
@@ -175,8 +315,16 @@ extension PlatformBridge {
         adminName: String,
         requestTimeout: Duration
     ) async throws -> ANASession {
-        _ = (host, port, name, username, password, adminName, requestTimeout)
-        throw ANAClientError.transportError("Use AppleTalk ANA discovery for Classic Mac guests in the browser demo.")
+        let transport = try WASIANAUDPTransport(remoteHost: host, remotePort: port)
+        let endpoint = ANAClientEndpoint(name: name.isEmpty ? host : name, host: host, port: port)
+        return try await ANAClient.connect(
+            to: endpoint,
+            over: transport,
+            username: username,
+            password: password,
+            adminName: adminName,
+            requestTimeout: requestTimeout
+        )
     }
 
     nonisolated static func makeANADatagramIO(
@@ -185,6 +333,25 @@ extension PlatformBridge {
         localSocket: UInt8
     ) throws -> (io: any AppleTalkDatagramIO, openSpec: String, displayIface: String) {
         _ = useHelper
+        if interface.lowercased().hasPrefix(AURPConstants.interfacePrefix),
+           let parsed = AURPConstants.parseSpec(interface) {
+            let spec = AURPConstants.interfaceString(
+                peerHost: parsed.peerHost,
+                peerPort: parsed.peerPort,
+                localPort: parsed.localPort
+            )
+            let tunnel = AURPTunnelService(
+                peerHost: parsed.peerHost,
+                peerPort: parsed.peerPort,
+                localPort: parsed.localPort,
+                link: WASIAURPUDPWireLink(
+                    peerHost: parsed.peerHost,
+                    peerPort: parsed.peerPort,
+                    localPort: parsed.localPort
+                )
+            )
+            return (tunnel, spec, spec)
+        }
         let effective = interface.isEmpty ? "wasm0" : interface
         guard effective == "wasm0" else {
             throw ANAClientError.transportError("Desktop app required for \(effective).")
@@ -193,51 +360,28 @@ extension PlatformBridge {
     }
 
     /// Lists Program Linking (`eppc://`) ports on `host:port` over virtual TCP (`TCP 3031`)
-    /// using the verified `PPCWire` / `EPPCHandshake` / `PPCControlMessage` framing.
+    /// using the verified ``EPPCClient`` (`'PPCT'` 12-byte handshake, COBS-ZPE + 20-byte trailer,
+    /// two-message `'LPRT'` / `'LRSP'`).
     nonisolated static func listEPPCPorts(host: String, port: UInt16) async throws -> [PortInfoRec] {
-        let conn = try await WASIVNetTCPConnection.connect(host: host, port: port, timeout: .seconds(4))
-        defer { conn.close() }
-
-        // 1. Exchange 8-byte eppc:// version handshake (Mac OS 9 PPC Toolbox TCP 3031)
-        try conn.write(EPPCHandshake.offer().encode())
-        guard let handshakeChunk = await conn.read(), handshakeChunk.count >= 8 else {
-            throw PPCError.protocolError("Remote eppc:// host closed during handshake.")
-        }
-        let peerOffer = try EPPCHandshake.decode(handshakeChunk.prefix(8))
-        guard EPPCHandshake.offer().negotiate(with: peerOffer) != nil else {
-            throw PPCError.protocolError("Incompatible eppc:// protocol version.")
-        }
-
-        // 2. Request port listing (`listPorts` control frame)
-        let req = PPCControlMessage.listPorts(
-            startIndex: 0,
-            requestCount: 64,
-            matchPort: PPCPortRec(name: "=", kind: .string("=")),
-            userName: ""
-        )
-        try conn.write(req.encode())
-
-        var accumulated = Data(handshakeChunk.dropFirst(8))
-        if accumulated.isEmpty, let replyChunk = await conn.read() {
-            accumulated.append(replyChunk)
-        }
-        guard !accumulated.isEmpty else { return [] }
-        return (try? PPCControlMessage.decodePortInfoList(accumulated)) ?? []
+        let stream = try await WASIEPPCByteStream.connect(host: host, port: port)
+        let client = try await EPPCClient.connect(stream: stream)
+        defer { Task { await client.close() } }
+        return try await client.listPorts()
     }
 
+    /// Fetches live `'aete'` scripting dictionaries from a remote `eppc://` application over
+    /// virtual TCP (`TCP 3031`) using ``EPPCClient``.
     nonisolated static func fetchEPPCAETEDictionaries(
         host: String,
         port: UInt16,
         targetPort: PPCPortRec,
         auth: PPCAuth
     ) async throws -> [AETEDictionary] {
-        guard let reply = try await sendEPPCAppleEvent(
-            host: host,
-            port: port,
-            targetPort: targetPort,
-            auth: auth,
-            event: .getAETE()
-        ) else {
+        let stream = try await WASIEPPCByteStream.connect(host: host, port: port)
+        let client = try await EPPCClient.connect(stream: stream)
+        defer { Task { await client.close() } }
+        try await client.startSession(targetPort: targetPort, auth: auth)
+        guard let reply = try await client.sendAppleEvent(.getAETE(), expectReply: true) else {
             return []
         }
         if let errn = reply.errorNumber, errn != 0 {
@@ -246,6 +390,9 @@ extension PlatformBridge {
         return try AETEDecoder.decodeFromReply(reply)
     }
 
+    /// Executes an authenticated Mac OS 9 `eppc://` AppleEvent over virtual TCP (`TCP 3031`)
+    /// using ``EPPCClient`` (12-byte `'PPCT'` handshake, PBKDF2-DES auth, chained 16-byte-inner
+    /// HMAC-SHA1 COBS-ZPE framing, and `'timo'` reply gating).
     nonisolated static func sendEPPCAppleEvent(
         host: String,
         port: UInt16,
@@ -253,16 +400,11 @@ extension PlatformBridge {
         auth: PPCAuth,
         event: PPCToolbox.AppleEvent
     ) async throws -> PPCToolbox.AppleEvent? {
-        let conn = try await WASIVNetTCPConnection.connect(host: host, port: port, timeout: .seconds(4))
-        defer { conn.close() }
-
-        try conn.write(EPPCHandshake.offer().encode())
-        guard let hs = await conn.read(), hs.count >= 8 else {
-            throw PPCError.protocolError("Remote eppc:// host closed during handshake.")
-        }
-        _ = try EPPCHandshake.decode(hs.prefix(8))
-        _ = (targetPort, auth, event)
-        throw PPCError.protocolError("Remote eppc:// session open completed handshake; target rejected event.")
+        let stream = try await WASIEPPCByteStream.connect(host: host, port: port)
+        let client = try await EPPCClient.connect(stream: stream)
+        defer { Task { await client.close() } }
+        try await client.startSession(targetPort: targetPort, auth: auth)
+        return try await client.sendAppleEvent(event, expectReply: true)
     }
 
     nonisolated static func openPPCDatagramIO(
@@ -272,6 +414,9 @@ extension PlatformBridge {
     ) async throws -> (any AppleTalkDatagramIO, AppleTalkAddress) {
         _ = useXPC
         let trimmed = interface.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix(AURPConstants.interfacePrefix) {
+            return try await openWASIAURPDatagramIO(specString: trimmed, replySocket: replySocket)
+        }
         let effective = (trimmed.isEmpty || trimmed == "(none)") ? "wasm0" : trimmed
         guard effective == "wasm0" else {
             throw PPCError.protocolError("Program Linking over \(effective) requires the native desktop app.")
@@ -305,14 +450,30 @@ extension PlatformBridge {
         for endpoint: TimbuktuEndpoint
     ) async throws -> (any TimbuktuTransportProvider, @Sendable () async -> Void) {
         switch endpoint.address {
-        case .ip:
-            throw NSError(
-                domain: "TimbuktuService",
-                code: -1,
-                userInfo: [NSLocalizedDescriptionKey: "Timbuktu over TCP/IP requires the native desktop app; AppleTalk Timbuktu hosts work directly in the browser."]
-            )
+        case .ip(let host, let port):
+            return (WASITimbuktuTCPTransportProvider(host: host, udpPort: port), {})
         case .appleTalk(let addr):
             let iface = endpoint.interface.isEmpty ? "wasm0" : endpoint.interface
+            if iface.lowercased().hasPrefix(AURPConstants.interfacePrefix),
+               let parsed = AURPConstants.parseSpec(iface) {
+                let tunnel = AURPTunnelService(
+                    peerHost: parsed.peerHost,
+                    peerPort: parsed.peerPort,
+                    localPort: parsed.localPort,
+                    link: WASIAURPUDPWireLink(
+                        peerHost: parsed.peerHost,
+                        peerPort: parsed.peerPort,
+                        localPort: parsed.localPort
+                    )
+                )
+                try await tunnel.open(interface: iface, promiscuous: true)
+                let provider = TimbuktuAppleTalkIOTransportProvider(
+                    io: tunnel,
+                    localSocket: 0x9C,
+                    hostAddress: addr
+                )
+                return (provider, { await tunnel.close() })
+            }
             guard iface == "wasm0" else {
                 throw NSError(
                     domain: "TimbuktuService",
@@ -588,11 +749,19 @@ extension ARAPSharingService {
     }
 
     func start(attachedRouter: AppleTalkRouter? = nil, allowEphemeralPort: Bool = false) {
-        _ = allowEphemeralPort
         guard !isRunning, !isStarting else { return }
         errorMessage = ""
 
-        guard WASIWebSerialBridge.isSupported else {
+        let mode = selectedProtocolMode
+        if mode == .ppp {
+            errorMessage = WASIWebSerialError.pppUnsupportedInBrowser.localizedDescription
+            return
+        }
+        guard enableSerial || enableTCP else {
+            errorMessage = "Enable Async Serial / Modem Port and/or TCP Listener before starting."
+            return
+        }
+        if enableSerial && !WASIWebSerialBridge.isSupported {
             errorMessage = WASIWebSerialBridge.unsupportedBrowserMessage
             statusMessage = "Dial-In Server is off."
             appendLog(
@@ -604,15 +773,18 @@ extension ARAPSharingService {
             return
         }
 
-        let mode = selectedProtocolMode
-        if mode == .ppp {
-            errorMessage = WASIWebSerialError.pppUnsupportedInBrowser.localizedDescription
-            return
+        var effectiveTCPPort: UInt16? = nil
+        if enableTCP {
+            if let port = parsedTCPPort {
+                effectiveTCPPort = port
+            } else if allowEphemeralPort && tcpPortText.trimmingCharacters(in: .whitespacesAndNewlines) == "0" {
+                effectiveTCPPort = ARAPServerConfiguration.Defaults.tcpPort
+            } else {
+                errorMessage = "Enter a valid TCP port (1–65535)."
+                return
+            }
         }
-        guard enableSerial else {
-            errorMessage = WASIWebSerialError.tcpUnsupportedInBrowser.localizedDescription
-            return
-        }
+
         guard let net = parsedNetwork else {
             errorMessage = "Enter a valid AppleTalk network number (1–65279)."
             return
@@ -628,9 +800,13 @@ extension ARAPSharingService {
             return
         }
 
-        let effectiveSerialPath = serialDevicePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? WASIWebSerialBridge.virtualPortPath
-            : serialDevicePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveSerialPath: String?
+        if enableSerial {
+            let trimmed = serialDevicePath.trimmingCharacters(in: .whitespacesAndNewlines)
+            effectiveSerialPath = trimmed.isEmpty ? WASIWebSerialBridge.virtualPortPath : trimmed
+        } else {
+            effectiveSerialPath = nil
+        }
         let resolvedModemMode: ATModemMode = modemModeOverride
             ?? (physicalModemAnswer ? .physicalModemAnswer : .nullModemEmulator)
 
@@ -641,9 +817,9 @@ extension ARAPSharingService {
                 serialDevicePath: effectiveSerialPath,
                 serialBaudRate: selectedBaudRate,
                 serialHardwareFlowControl: hardwareFlowControl,
-                tcpBindHost: tcpBindHost,
-                enableTCP: false,
-                tcpPort: nil,
+                tcpBindHost: "10.0.2.1",
+                enableTCP: enableTCP,
+                tcpPort: effectiveTCPPort,
                 modemMode: resolvedModemMode,
                 physicalModemInit: physicalModemInit,
                 network: net,
@@ -670,7 +846,10 @@ extension ARAPSharingService {
 
         persistConfig()
         isStarting = true
-        statusMessage = "Waiting for WebSerial port selection..."
+        statusMessage = enableSerial
+            ? "Waiting for WebSerial port selection..."
+            : "Starting Dial-In TCP listener on 10.0.2.1:\(effectiveTCPPort ?? ARAPServerConfiguration.Defaults.tcpPort)..."
+        let transportLabel = enableTCP && !enableSerial ? "Virtual TCP" : "WebSerial"
 
         let server = WASIARAPServer(
             configuration: serverCfg,
@@ -691,8 +870,8 @@ extension ARAPSharingService {
                     self.statusMessage = "Dial-In Server is off."
                     self.appendLog(
                         event: "Stopped",
-                        clientLabel: "WebSerial",
-                        detail: "WebSerial port closed."
+                        clientLabel: transportLabel,
+                        detail: "Dial-In transport closed."
                     )
                 }
             }
@@ -712,7 +891,7 @@ extension ARAPSharingService {
                 self.applySnapshot(snap)
                 self.appendLog(
                     event: "Started",
-                    clientLabel: "WebSerial",
+                    clientLabel: transportLabel,
                     detail: self.statusMessage
                 )
             } catch is CancellationError {
@@ -727,7 +906,7 @@ extension ARAPSharingService {
                 self.statusMessage = "Dial-In Server is off."
                 self.appendLog(
                     event: "Error",
-                    clientLabel: "WebSerial",
+                    clientLabel: transportLabel,
                     detail: error.localizedDescription,
                     isError: true
                 )
@@ -771,6 +950,8 @@ extension ARAPSharingService {
 private final class WASITimeServerRuntime {
     var sntpSocket: WASIVNetUDPSocket?
     var sntpTask: Task<Void, Never>?
+    var sntpRecentSyncs: [UnifiedTimeSyncRow] = []
+    var nextSNTPRecordID: UInt64 = 1
 }
 
 extension TimeServerService {
@@ -879,6 +1060,20 @@ extension TimeServerService {
                             await MainActor.run { [weak self] in
                                 guard let self else { return }
                                 self.sntpRequests &+= 1
+                                let recID = runtime.nextSNTPRecordID
+                                runtime.nextSNTPRecordID &+= 1
+                                let row = UnifiedTimeSyncRow(
+                                    id: "sntp-\(recID)",
+                                    protocolLabel: "SNTP",
+                                    clientLabel: dg.sourceHost.isEmpty ? "10.0.2.x" : dg.sourceHost,
+                                    detailLabel: "NTPv\(req.version) · UDP",
+                                    timestamp: now
+                                )
+                                runtime.sntpRecentSyncs.insert(row, at: 0)
+                                if runtime.sntpRecentSyncs.count > 50 {
+                                    runtime.sntpRecentSyncs.removeLast(runtime.sntpRecentSyncs.count - 50)
+                                }
+                                self.mergeRecentSyncs(timeLord: nil, sntpRows: runtime.sntpRecentSyncs)
                             }
                         }
                     }
@@ -904,7 +1099,7 @@ extension TimeServerService {
                     guard self.timeLordServer === server else { break }
                     let snap = await server.snapshot()
                     guard self.timeLordServer === server else { break }
-                    self.applyTimeLordSnapshot(snap)
+                    self.applyTimeLordSnapshot(snap, sntpRows: runtime.sntpRecentSyncs)
                 }
                 try? await Task.sleep(for: .milliseconds(500))
             }
@@ -982,22 +1177,29 @@ extension TimeServerService {
         statusMessage = "Network Time Server is off."
     }
 
-    private func applyTimeLordSnapshot(_ timeLord: TimeLordServerSnapshot) {
+    private func applyTimeLordSnapshot(_ timeLord: TimeLordServerSnapshot, sntpRows: [UnifiedTimeSyncRow]) {
         timeLordRequests = timeLord.requestsServed
+        mergeRecentSyncs(timeLord: timeLord, sntpRows: sntpRows)
+    }
 
+    private func mergeRecentSyncs(timeLord: TimeLordServerSnapshot?, sntpRows: [UnifiedTimeSyncRow]) {
         var rows: [UnifiedTimeSyncRow] = []
-        rows.reserveCapacity(timeLord.recentSyncs.count)
-        for rec in timeLord.recentSyncs {
-            let client = rec.clientName.map { "\($0) (\(rec.clientAddress))" } ?? rec.clientAddress
-            let detail = rec.context.map { "ATP · \($0.rawValue)" } ?? "ATP · \(timeLord.timeZoneMode.displayName)"
-            rows.append(UnifiedTimeSyncRow(
-                id: "tl-\(rec.id)",
-                protocolLabel: "TimeLord",
-                clientLabel: client,
-                detailLabel: detail,
-                timestamp: rec.timestamp
-            ))
+        if let timeLord {
+            for rec in timeLord.recentSyncs {
+                let client = rec.clientName.map { "\($0) (\(rec.clientAddress))" } ?? rec.clientAddress
+                let detail = rec.context.map { "ATP · \($0.rawValue)" } ?? "ATP · \(timeLord.timeZoneMode.displayName)"
+                rows.append(UnifiedTimeSyncRow(
+                    id: "tl-\(rec.id)",
+                    protocolLabel: "TimeLord",
+                    clientLabel: client,
+                    detailLabel: detail,
+                    timestamp: rec.timestamp
+                ))
+            }
+        } else {
+            rows.append(contentsOf: recentSyncs.filter { $0.protocolLabel == "TimeLord" })
         }
+        rows.append(contentsOf: sntpRows)
         rows.sort { $0.timestamp > $1.timestamp }
         if rows.count > 50 {
             rows.removeLast(rows.count - 50)
@@ -1008,7 +1210,17 @@ extension TimeServerService {
 
 // MARK: - PrintSharingService WASI Backend
 
+private final class WASIPrintSharingRuntime {
+    var lprServer: WASILPRServer?
+}
+
 extension PrintSharingService {
+    private var wasiRuntime: WASIPrintSharingRuntime {
+        if let existing = platformRuntime as? WASIPrintSharingRuntime { return existing }
+        let created = WASIPrintSharingRuntime()
+        platformRuntime = created
+        return created
+    }
     /// Sanitizes a PostScript `%%Title:` or fallback job name into a clean `.pdf` download filename.
     ///
     /// Strips control characters and path separators, collapses whitespace, and always guarantees
@@ -1078,18 +1290,29 @@ extension PrintSharingService {
     /// ImageWriter II/LQ and HP DeskWriter jobs are decoded in pure Swift to PDF 1.4 before
     /// delivery to the same browser PDF download/cache pipeline.
     func start(availableInterfaces: [String], useXPC: Bool = false, allowEphemeralPort: Bool = false) {
-        _ = (useXPC, allowEphemeralPort)
+        _ = useXPC
         guard !isRunning, !isStarting else { return }
         errorMessage = ""
 
         let selectedTypes = enabledPrinterTypes
-        guard !selectedTypes.isEmpty else {
-            if enableLPR {
-                errorMessage = "RFC 1179 LPR over TCP requires the native desktop app; enable an AppleTalk printer (e.g. LaserWriter)."
-            } else {
-                errorMessage = "Enable at least one virtual AppleTalk printer type."
-            }
+        let lprEnabled = enableLPR
+        guard !selectedTypes.isEmpty || lprEnabled else {
+            errorMessage = "Enable at least one virtual AppleTalk printer type or LPR (TCP/IP)."
             return
+        }
+
+        let requestedLPRPort: UInt16
+        if lprEnabled {
+            if let parsed = parsedLPRPort {
+                requestedLPRPort = parsed
+            } else if allowEphemeralPort && lprPort.trimmingCharacters(in: .whitespacesAndNewlines) == "0" {
+                requestedLPRPort = LPRConstants.defaultPort
+            } else {
+                errorMessage = "Enter a valid LPR TCP port (1–65535)."
+                return
+            }
+        } else {
+            requestedLPRPort = LPRConstants.defaultPort
         }
 
         let validInterfaces = availableInterfaces.filter { $0 == "wasm0" }
@@ -1109,149 +1332,212 @@ extension PrintSharingService {
             zone: zone,
             maxConcurrentJobs: maxConcurrentJobs,
             greenBarPaper: imageWriterGreenBar,
-            enableLPR: false,
-            lprOnly: false,
+            enableLPR: lprEnabled,
+            lprOnly: selectedTypes.isEmpty && lprEnabled,
+            lprBindHost: "10.0.2.1",
+            lprPort: requestedLPRPort,
             idleStatus: idleStatus,
             busyStatus: busyStatus
         )
         let papConfigs = serviceConfig.buildPAPConfigurations()
         let greenBar = imageWriterGreenBar
+        let runtime = wasiRuntime
 
         isStarting = true
-        statusMessage = "Starting virtual printer(s) on \(interfaceName)..."
+        statusMessage = selectedTypes.isEmpty
+            ? "Starting LPR server on 10.0.2.1:\(requestedLPRPort)..."
+            : "Starting virtual printer(s) on \(interfaceName)..."
 
         serverTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let resolver = self.peerNameResolver
             var activePAP: PAPMultiPrinterServer?
+            var activeLPR: WASILPRServer?
 
             do {
-                // Ensure AfterTalk's EtherTalk Phase 2 node has completed AARP address acquisition
-                // before opening PAP Session Listening Sockets and registering NBP names.
-                _ = try await WASIVirtualEnvironment.node.start()
-                guard !Task.isCancelled else { throw CancellationError() }
-
-                let jobCallback: @Sendable (PAPReceivedJob) async -> Void = { [weak self] job in
-                    let rawTitle = job.metadata.title?.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let title = (rawTitle?.isEmpty == false) ? rawTitle! : "\(job.printerType.displayName) Job"
-                    let peerName = await resolver?(job.sourceAddress)
-                    let from = peerName ?? "\(job.sourceAddress.network).\(job.sourceAddress.node)"
-                    let suggestedFilename = Self.makeSafePDFFilename(title: rawTitle, printerName: job.printerName)
-
-                    // Determine payload kind: LaserWriter jobs carry raw PostScript for in-browser
-                    // Ghostscript WASM conversion; raster classic printers decode in pure Swift to PDF.
-                    let payloadKind: String
-                    let payloadData: Data
-                    let initialFormat: String
-                    let initialDetail: String
-                    var conversionError: String? = nil
-
-                    switch job.printerType {
-                    case .laserWriter:
-                        payloadKind = "postscript"
-                        payloadData = job.data
-                        initialFormat = "Converting..."
-                        initialDetail = "Converting PostScript to PDF with Ghostscript..."
-                    case .imageWriterII, .imageWriterLQ:
-                        let decoder = ImageWriterDecoder(
-                            options: ImageWriterDecoderOptions(
-                                model: job.printerType == .imageWriterLQ ? .imageWriterLQ : .imageWriterII,
-                                greenBarPaper: greenBar
-                            )
+                if lprEnabled {
+                    let lprCallback: @Sendable (LPRReceivedJob) async -> Void = { [weak self] job in
+                        let title = job.title
+                        let suggestedFilename = Self.makeSafePDFFilename(title: title, printerName: effectiveBaseName)
+                        let prepared = WASILPRServer.prepareBrowserPayload(for: job)
+                        let initialDetail = prepared.payloadKind == "pdf"
+                            ? "Preparing PDF..."
+                            : "Converting PostScript to PDF with Ghostscript..."
+                        let record = ReceivedPrintJobRecord(
+                            id: job.id,
+                            title: title,
+                            fromAddress: job.peerAddress,
+                            byteCount: job.data.count,
+                            receivedAt: job.receivedAt,
+                            format: "Converting...",
+                            detail: initialDetail,
+                            outputPath: nil,
+                            transport: .lpr,
+                            printerType: .laserWriter,
+                            userHost: job.userHostDisplay,
+                            queue: job.effectiveQueue
                         )
-                        let decoded = decoder.decode(job.data)
-                        if !decoded.pages.isEmpty {
-                            payloadKind = "pdf"
-                            payloadData = RasterPageEncoder.encodePDF(decoded.pages, title: title)
-                            initialFormat = "Converting..."
-                            initialDetail = "Preparing \(decoded.pages.count)-page PDF..."
-                        } else {
-                            payloadKind = "error"
-                            payloadData = Data()
-                            initialFormat = "Error"
-                            initialDetail = "ImageWriter job produced no printable pages."
-                            conversionError = initialDetail
-                        }
-                    case .deskWriter:
-                        let decoded = PCL3Decoder().decode(job.data)
-                        if !decoded.pages.isEmpty {
-                            payloadKind = "pdf"
-                            payloadData = RasterPageEncoder.encodePDF(decoded.pages, title: title)
-                            initialFormat = "Converting..."
-                            initialDetail = "Preparing \(decoded.pages.count)-page PDF..."
-                        } else {
-                            payloadKind = "error"
-                            payloadData = Data()
-                            initialFormat = "Error"
-                            initialDetail = "DeskWriter PCL3 job produced no printable pages."
-                            conversionError = initialDetail
-                        }
-                    case .styleWriter:
-                        let decoded = StyleWriterDecoder().decode(job.data)
-                        if !decoded.pages.isEmpty {
-                            payloadKind = "pdf"
-                            payloadData = RasterPageEncoder.encodePDF(decoded.pages, title: title)
-                            initialFormat = "Converting..."
-                            initialDetail = "Preparing \(decoded.pages.count)-page PDF..."
-                        } else {
-                            payloadKind = "error"
-                            payloadData = Data()
-                            initialFormat = "Error"
-                            initialDetail = "StyleWriter job could not be converted to PDF."
-                            conversionError = initialDetail
-                        }
-                    }
-
-                    let record = ReceivedPrintJobRecord(
-                        id: job.id,
-                        title: title,
-                        fromAddress: from,
-                        byteCount: job.data.count,
-                        receivedAt: job.receivedAt,
-                        format: initialFormat,
-                        detail: initialDetail,
-                        outputPath: nil,
-                        transport: .pap,
-                        printerType: job.printerType
-                    )
-
-                    await MainActor.run { [weak self] in
-                        self?.recordReceivedJob(record)
-                        if conversionError == nil {
+                        await MainActor.run { [weak self] in
+                            self?.recordReceivedJob(record)
                             let metaJSON = "{"
                                 + "\"jobID\":\(Self.jsonEscape(job.id.uuidString)),"
-                                + "\"printerName\":\(Self.jsonEscape(job.printerName)),"
-                                + "\"printerType\":\(Self.jsonEscape(job.printerType.rawValue)),"
+                                + "\"printerName\":\(Self.jsonEscape(effectiveBaseName)),"
+                                + "\"printerType\":\(Self.jsonEscape(ClassicPrinterType.laserWriter.rawValue)),"
                                 + "\"documentTitle\":\(Self.jsonEscape(title)),"
                                 + "\"suggestedFilename\":\(Self.jsonEscape(suggestedFilename)),"
-                                + "\"fromAddress\":\(Self.jsonEscape(from)),"
-                                + "\"payloadKind\":\(Self.jsonEscape(payloadKind))"
+                                + "\"fromAddress\":\(Self.jsonEscape(job.userHostDisplay)),"
+                                + "\"payloadKind\":\(Self.jsonEscape(prepared.payloadKind))"
                                 + "}"
-                            WASIAssetRegistry.notifyPrintJobReceived(metaJSON: metaJSON, data: payloadData)
+                            WASIAssetRegistry.notifyPrintJobReceived(metaJSON: metaJSON, data: prepared.payloadData)
                         }
                     }
+
+                    let lpr = WASILPRServer(
+                        printerName: effectiveBaseName,
+                        port: requestedLPRPort,
+                        onJobReceived: lprCallback
+                    )
+                    let boundPort = try await lpr.start()
+                    activeLPR = lpr
+                    runtime.lprServer = lpr
+                    self.boundLPRPort = boundPort
+                    self.boundLPRAddress = "10.0.2.1:\(boundPort)"
                 }
 
-                // Inside AppleTalk Ch. 10 pp. 10-4–10-20: bind each configured printer on a distinct
-                // SLS socket on `WASIVirtualEnvironment.node` and register its NBP entity on NIS socket 2.
-                let multi = PAPMultiPrinterServer(
-                    node: WASIVirtualEnvironment.node,
-                    configurations: papConfigs,
-                    onJobReceived: jobCallback
-                )
-                self.multiServer = multi
-                let boundList = try await multi.start()
-                activePAP = multi
+                if !papConfigs.isEmpty {
+                    // Ensure AfterTalk's EtherTalk Phase 2 node has completed AARP address acquisition
+                    // before opening PAP Session Listening Sockets and registering NBP names.
+                    _ = try await WASIVirtualEnvironment.node.start()
+                    guard !Task.isCancelled else { throw CancellationError() }
 
-                self.boundInterface = interfaceName
-                if let first = boundList.first {
-                    self.boundAddress = "\(first.address.network).\(first.address.node)"
+                    let jobCallback: @Sendable (PAPReceivedJob) async -> Void = { [weak self] job in
+                        let rawTitle = job.metadata.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let title = (rawTitle?.isEmpty == false) ? rawTitle! : "\(job.printerType.displayName) Job"
+                        let peerName = await resolver?(job.sourceAddress)
+                        let from = peerName ?? "\(job.sourceAddress.network).\(job.sourceAddress.node)"
+                        let suggestedFilename = Self.makeSafePDFFilename(title: rawTitle, printerName: job.printerName)
+
+                        // Determine payload kind: LaserWriter jobs carry raw PostScript for in-browser
+                        // Ghostscript WASM conversion; raster classic printers decode in pure Swift to PDF.
+                        let payloadKind: String
+                        let payloadData: Data
+                        let initialFormat: String
+                        let initialDetail: String
+                        var conversionError: String? = nil
+
+                        switch job.printerType {
+                        case .laserWriter:
+                            payloadKind = "postscript"
+                            payloadData = job.data
+                            initialFormat = "Converting..."
+                            initialDetail = "Converting PostScript to PDF with Ghostscript..."
+                        case .imageWriterII, .imageWriterLQ:
+                            let decoder = ImageWriterDecoder(
+                                options: ImageWriterDecoderOptions(
+                                    model: job.printerType == .imageWriterLQ ? .imageWriterLQ : .imageWriterII,
+                                    greenBarPaper: greenBar
+                                )
+                            )
+                            let decoded = decoder.decode(job.data)
+                            if !decoded.pages.isEmpty {
+                                payloadKind = "pdf"
+                                payloadData = RasterPageEncoder.encodePDF(decoded.pages, title: title)
+                                initialFormat = "Converting..."
+                                initialDetail = "Preparing \(decoded.pages.count)-page PDF..."
+                            } else {
+                                payloadKind = "error"
+                                payloadData = Data()
+                                initialFormat = "Error"
+                                initialDetail = "ImageWriter job produced no printable pages."
+                                conversionError = initialDetail
+                            }
+                        case .deskWriter:
+                            let decoded = PCL3Decoder().decode(job.data)
+                            if !decoded.pages.isEmpty {
+                                payloadKind = "pdf"
+                                payloadData = RasterPageEncoder.encodePDF(decoded.pages, title: title)
+                                initialFormat = "Converting..."
+                                initialDetail = "Preparing \(decoded.pages.count)-page PDF..."
+                            } else {
+                                payloadKind = "error"
+                                payloadData = Data()
+                                initialFormat = "Error"
+                                initialDetail = "DeskWriter PCL3 job produced no printable pages."
+                                conversionError = initialDetail
+                            }
+                        case .styleWriter:
+                            let decoded = StyleWriterDecoder().decode(job.data)
+                            if !decoded.pages.isEmpty {
+                                payloadKind = "pdf"
+                                payloadData = RasterPageEncoder.encodePDF(decoded.pages, title: title)
+                                initialFormat = "Converting..."
+                                initialDetail = "Preparing \(decoded.pages.count)-page PDF..."
+                            } else {
+                                payloadKind = "error"
+                                payloadData = Data()
+                                initialFormat = "Error"
+                                initialDetail = "StyleWriter job could not be converted to PDF."
+                                conversionError = initialDetail
+                            }
+                        }
+
+                        let record = ReceivedPrintJobRecord(
+                            id: job.id,
+                            title: title,
+                            fromAddress: from,
+                            byteCount: job.data.count,
+                            receivedAt: job.receivedAt,
+                            format: initialFormat,
+                            detail: initialDetail,
+                            outputPath: nil,
+                            transport: .pap,
+                            printerType: job.printerType
+                        )
+
+                        await MainActor.run { [weak self] in
+                            self?.recordReceivedJob(record)
+                            if conversionError == nil {
+                                let metaJSON = "{"
+                                    + "\"jobID\":\(Self.jsonEscape(job.id.uuidString)),"
+                                    + "\"printerName\":\(Self.jsonEscape(job.printerName)),"
+                                    + "\"printerType\":\(Self.jsonEscape(job.printerType.rawValue)),"
+                                    + "\"documentTitle\":\(Self.jsonEscape(title)),"
+                                    + "\"suggestedFilename\":\(Self.jsonEscape(suggestedFilename)),"
+                                    + "\"fromAddress\":\(Self.jsonEscape(from)),"
+                                    + "\"payloadKind\":\(Self.jsonEscape(payloadKind))"
+                                    + "}"
+                                WASIAssetRegistry.notifyPrintJobReceived(metaJSON: metaJSON, data: payloadData)
+                            }
+                        }
+                    }
+
+                    // Inside AppleTalk Ch. 10 pp. 10-4–10-20: bind each configured printer on a distinct
+                    // SLS socket on `WASIVirtualEnvironment.node` and register its NBP entity on NIS socket 2.
+                    let multi = PAPMultiPrinterServer(
+                        node: WASIVirtualEnvironment.node,
+                        configurations: papConfigs,
+                        onJobReceived: jobCallback
+                    )
+                    self.multiServer = multi
+                    let boundList = try await multi.start()
+                    activePAP = multi
+
+                    self.boundInterface = interfaceName
+                    if let first = boundList.first {
+                        self.boundAddress = "\(first.address.network).\(first.address.node)"
+                    }
+                    self.activePrinterSummary = boundList.map(\.printerType.displayName).joined(separator: ", ")
                 }
-                self.activePrinterSummary = boundList.map(\.printerType.displayName).joined(separator: ", ")
+
                 self.isStarting = false
                 self.isRunning = true
-                let summaryNames = boundList.map(\.printerName).joined(separator: ", ")
-                self.statusMessage = "Sharing \(summaryNames) on \(interfaceName) (\(self.boundAddress))"
+                if !self.activePrinterSummary.isEmpty && !self.boundLPRAddress.isEmpty {
+                    self.statusMessage = "Sharing \(self.activePrinterSummary) on \(interfaceName) & LPR (\(self.boundLPRAddress))"
+                } else if !self.boundLPRAddress.isEmpty {
+                    self.statusMessage = "Sharing LPR on \(self.boundLPRAddress)"
+                } else {
+                    self.statusMessage = "Sharing \(self.activePrinterSummary) on \(interfaceName) (\(self.boundAddress))"
+                }
 
                 while !Task.isCancelled && self.isRunning {
                     try? await Task.sleep(for: .milliseconds(250))
@@ -1262,7 +1548,11 @@ extension PrintSharingService {
                 self.errorMessage = error.localizedDescription
             }
 
+            await activeLPR?.stop()
             await activePAP?.stop()
+            if runtime.lprServer === activeLPR {
+                runtime.lprServer = nil
+            }
             self.multiServer = nil
             self.isStarting = false
             self.isRunning = false
@@ -1279,14 +1569,16 @@ extension PrintSharingService {
         }
     }
 
-    /// Stops all active virtual PAP printers on `WASIVirtualEnvironment.node` and releases
-    /// their SLS sockets and NBP registrations.
+    /// Stops all active virtual PAP printers and virtual LPR TCP server and releases
+    /// their SLS sockets, NBP registrations, and virtual TCP port.
     func stop(persistStop: Bool = true) {
         if persistStop {
             autoStart = false
             persistConfig()
         }
-        guard isRunning || isStarting || multiServer != nil else {
+        let runtime = platformRuntime as? WASIPrintSharingRuntime
+        let activeLPR = runtime?.lprServer
+        guard isRunning || isStarting || multiServer != nil || activeLPR != nil else {
             statusMessage = "Virtual printers are off."
             return
         }
@@ -1297,14 +1589,16 @@ extension PrintSharingService {
         serverTask = nil
         let activePAP = multiServer
         multiServer = nil
+        runtime?.lprServer = nil
         boundInterface = ""
         boundAddress = ""
         boundLPRAddress = ""
         boundLPRPort = 0
         activePrinterSummary = ""
-        if let activePAP {
+        if activePAP != nil || activeLPR != nil {
             Task {
-                await activePAP.stop()
+                await activeLPR?.stop()
+                await activePAP?.stop()
             }
         }
     }
@@ -1809,6 +2103,79 @@ extension NBPBrowseService {
             } catch {
                 if generation == gen {
                     setStatus(interface: interface, state: .failed(error.localizedDescription), generation: gen)
+                }
+            }
+            return
+        }
+
+        // Support RFC 1504 AURP peer discovery over `WASIAURPUDPWireLink` (UDP 387).
+        if interface.lowercased().hasPrefix(AURPConstants.interfacePrefix),
+           let parsed = AURPConstants.parseSpec(interface) {
+            let tunnel = AURPTunnelService(
+                peerHost: parsed.peerHost,
+                peerPort: parsed.peerPort,
+                localPort: parsed.localPort,
+                link: WASIAURPUDPWireLink(
+                    peerHost: parsed.peerHost,
+                    peerPort: parsed.peerPort,
+                    localPort: parsed.localPort
+                )
+            )
+            do {
+                try await tunnel.open(interface: interface, promiscuous: true)
+                guard !Task.isCancelled && generation == gen else {
+                    await tunnel.close()
+                    return
+                }
+                setStatus(interface: interface, state: .browsing, generation: gen)
+                let localAddr = await tunnel.acquiredLocalAddress()
+                    ?? AppleTalkAddress(network: AURPConstants.defaultLocalNetwork, node: AURPConstants.defaultLocalNode, socket: 0x26)
+                let replySock: UInt8 = 0x26
+                while !Task.isCancelled && generation == gen {
+                    let zones = await tunnel.learnedZones()
+                    let entities = (try? await AppleTalkZoneDiscovery.nbpLookupAcrossZones(
+                        io: tunnel,
+                        localAddress: AppleTalkAddress(network: localAddr.network, node: localAddr.node, socket: replySock),
+                        replySocket: replySock,
+                        router: nil,
+                        zones: zones.isEmpty ? ["*"] : zones,
+                        object: "=",
+                        type: "=",
+                        targetZone: nil,
+                        interface: interface,
+                        timeout: .seconds(2)
+                    )) ?? []
+                    guard !Task.isCancelled && generation == gen else { break }
+                    let now = Date()
+                    var dirty = false
+                    for ent in entities {
+                        let entity = DiscoveredServer(
+                            object: ent.object,
+                            type: ent.type,
+                            zone: ent.zone,
+                            network: ent.address.network,
+                            node: ent.address.node,
+                            socket: ent.address.socket,
+                            interface: interface,
+                            lastSeen: now,
+                            isUnavailable: false
+                        )
+                        entriesByInterface[interface, default: [:]][entity.id] = entity
+                        dirty = true
+                    }
+                    let expired = pruneStaleEntries(for: interface, now: now)
+                    if dirty || expired {
+                        recomputePublished()
+                    }
+                    try? await Task.sleep(for: .seconds(4))
+                }
+                await tunnel.close()
+            } catch is CancellationError {
+                await tunnel.close()
+            } catch {
+                await tunnel.close()
+                if generation == gen {
+                    setStatus(interface: interface, state: .failed(String(describing: error)), generation: gen)
                 }
             }
             return

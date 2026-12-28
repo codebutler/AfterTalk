@@ -658,4 +658,37 @@ struct AURPTests {
         await retryingPeer.close()
         await sLink.close()
     }
+
+    @Test("AURPWireLinkRegistry dispatches registered custom factory (WASI virtual UDP path)")
+    func wireLinkRegistryCustomFactory() async throws {
+        let (linkA, linkB) = AURPLoopbackWireLink.makePair(
+            diA: .ipv4(10, 0, 2, 1),
+            diB: .ipv4(10, 0, 2, 100)
+        )
+        AURPWireLinkRegistry.registerDefaultFactory { _, _, _ in linkA }
+        defer { AURPWireLinkRegistry.registerDefaultFactory(nil) }
+
+        let server = AURPTunnelService(
+            peerHost: "10.0.2.1",
+            localNetwork: 200,
+            exportedRoutes: [AURPRouteTuple(rangeStart: 200, rangeEnd: 200, isExtended: true, distance: 1)],
+            exportedZones: [200: ["VirtualLAN"]],
+            link: linkB
+        )
+        try await server.startListenerOnly()
+        defer { Task { await server.close() } }
+
+        // Client uses default link factory (nil custom link) -> resolves via AURPWireLinkRegistry
+        let client = AURPTunnelService(
+            peerHost: "10.0.2.100",
+            localNetwork: 100,
+            exportedRoutes: [AURPRouteTuple(rangeStart: 100, rangeEnd: 100, isExtended: true, distance: 1)],
+            exportedZones: [100: ["Browser"]]
+        )
+        try await client.open(interface: "aurp://10.0.2.100:387", promiscuous: true)
+        defer { Task { await client.close() } }
+
+        let learnedZones = await client.learnedZones()
+        #expect(learnedZones == ["VirtualLAN"])
+    }
 }

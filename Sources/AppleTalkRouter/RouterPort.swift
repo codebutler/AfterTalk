@@ -727,8 +727,10 @@ public actor LToUDPRouterPort: RouterPort {
     }
 }
 
-/// RFC 1504 AURP exterior-router port bridging UDP 387 (or `AURPLoopbackWireLink`)
-/// directly into `AppleTalkRouter`'s routing table, ZIT, and DDP forwarder.
+#endif // !os(WASI)
+
+/// RFC 1504 AURP exterior-router port bridging UDP 387 (or `AURPLoopbackWireLink` /
+/// `WASIAURPUDPWireLink`) directly into `AppleTalkRouter`'s routing table, ZIT, and DDP forwarder.
 public actor AURPRouterPort: RouterPort {
     public nonisolated let id: String
     public nonisolated let config: RouterPortConfig
@@ -797,7 +799,7 @@ public actor AURPRouterPort: RouterPort {
             activeLink = customLink
         } else {
             let parsed = AURPConstants.parseSpec(config.interface)
-            activeLink = AURPUDPWireLink(
+            activeLink = try AURPWireLinkRegistry.makeDefault(
                 peerHost: parsed?.peerHost ?? config.interface,
                 peerPort: parsed?.peerPort ?? AURPConstants.defaultPort,
                 localPort: config.localPort
@@ -830,7 +832,7 @@ public actor AURPRouterPort: RouterPort {
                 try await performHandshake()
                 startTickleLoop()
             } catch {
-                portLogger.warning("AURP router port '\(id)' initial handshake failed (\(error.localizedDescription)); remaining open for peer reconnection")
+                portLogger.warning("AURP router port '\(id)' initial handshake failed (\(String(describing: error))); remaining open for peer reconnection")
             }
         }
         return address
@@ -1284,8 +1286,6 @@ public actor AURPRouterPort: RouterPort {
         await onExteriorEventCallback?(.routesSynced(portID: id, routes: routes, zonesByNetwork: learnedZones))
     }
 }
-
-#endif
 
 // MARK: - TashTalkRouterPort (Native USB LocalTalk via Serial Port or VirtualTashTalkBus)
 

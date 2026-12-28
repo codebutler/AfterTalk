@@ -734,6 +734,11 @@ final class WASIVirtualEnvironment {
         // Wire browser P2P fabric (`BroadcastChannel` multi-tab + WebRTC) into `P2PManager`.
         WASIP2PBridge.installHooks()
 
+        // Wire browser virtual UDP (:387) into RFC 1504 AURP (`AURPTunnelService` & `AURPRouterPort`).
+        AURPWireLinkRegistry.registerDefaultFactory { peerHost, peerPort, localPort in
+            WASIAURPUDPWireLink(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+        }
+
         let volumeName = Self.isVirtualLANMode ? "AfterTalk Shared" : "Macintosh HD"
         let volume = InMemoryAFPVolume(name: volumeName, volumeID: 1)
         primaryVolume = volume
@@ -977,7 +982,29 @@ final class WASIVirtualEnvironment {
         switch selection.transport {
         case .etherTalk(_, let address):
             return WASINodeAFPTransport(node: Self.node, serverSLS: address)
-        case .ltoUDP(_, _, let address), .tashTalk(_, let address), .aurp(_, _, _, let address):
+        case .aurp(let peerHost, let peerPort, let localPort, let address):
+            return AppleTalkTransport(
+                interface: AURPConstants.interfaceString(
+                    peerHost: peerHost,
+                    peerPort: peerPort,
+                    localPort: localPort
+                ),
+                serverSLS: address,
+                localNode: 0,
+                ioFactory: { @Sendable () -> any AppleTalkDatagramIO in
+                    AURPTunnelService(
+                        peerHost: peerHost,
+                        peerPort: peerPort,
+                        localPort: localPort,
+                        link: WASIAURPUDPWireLink(
+                            peerHost: peerHost,
+                            peerPort: peerPort,
+                            localPort: localPort
+                        )
+                    )
+                }
+            )
+        case .ltoUDP(_, _, let address), .tashTalk(_, let address):
             return WASINodeAFPTransport(node: Self.node, serverSLS: address)
         case .tcp(let host, let port):
             if Self.isVirtualLANMode {
@@ -1100,6 +1127,9 @@ final class WASIVirtualEnvironment {
             + "\"isStarting\":\((printing?.isStarting ?? false) ? "true" : "false"),"
             + "\"printerName\":\(escape(printing?.printerName ?? "")),"
             + "\"boundAddress\":\(escape(printing?.boundAddress ?? "")),"
+            + "\"enableLPR\":\((printing?.enableLPR ?? false) ? "true" : "false"),"
+            + "\"boundLPRAddress\":\(escape(printing?.boundLPRAddress ?? "")),"
+            + "\"boundLPRPort\":\(printing?.boundLPRPort ?? 0),"
             + "\"statusMessage\":\(escape(printing?.statusMessage ?? "")),"
             + "\"errorMessage\":\(escape(printing?.errorMessage ?? "")),"
             + "\"jobs\":[\(printJobsJSON)]"

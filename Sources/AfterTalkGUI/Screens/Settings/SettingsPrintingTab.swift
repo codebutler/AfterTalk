@@ -186,7 +186,9 @@ extension SettingsScreen {
             if printing.isRunning && !printing.boundLPRAddress.isEmpty {
                 Caption("LPR active at \(printing.boundLPRAddress) (Mac OS 8.1–9 Desktop Printer Utility)")
             } else if printing.enableLPR {
-                if let port = printing.parsedLPRPort, port < 1024 {
+                if PlatformCapabilities.isBrowserHosted, let port = printing.parsedLPRPort {
+                    Caption("LPR listens on virtual TCP 10.0.2.1:\(port) (Mac OS 8.1–9 Desktop Printer Utility).", wrapped: true)
+                } else if let port = printing.parsedLPRPort, port < 1024 {
                     Caption("LPR port \(port) requires elevated privileges; use e.g. 1515 without root.", wrapped: true)
                 } else {
                     Caption("Accepts RFC 1179 LPR jobs from Mac OS 8.1–9 Desktop Printer Utility.", wrapped: true)

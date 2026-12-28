@@ -532,5 +532,47 @@ struct PPCLoopbackTests {
             #expect(try await queue.next() == nil)
         }
     }
+
+    @Test("EPPCClient.connect(stream:) executes full handshake, LPRT, PBKDF2-DES auth, and AppleEvent over custom EPPCByteStream")
+    func eppcCustomByteStreamFullRoundTrip() async throws {
+        // Exercises the exact transport-agnostic `EPPCByteStream` path used by browser WASI
+        // (`WASIEPPCByteStream`) against a live `EPPCResponder` on loopback TCP.
+        let finderPort = PPCPortRec(name: "Finder", kind: .string("MACSep01"))
+        let finderApp = PPCVirtualApplication(
+            portInfo: PortInfoRec(authRequired: true, port: finderPort),
+            dictionary: PPCBuiltinDictionaries.finder
+        ) { event in
+            AppleEvent.reply(
+                to: event,
+                directObject: .text("Finder 9.2.2 via custom EPPCByteStream")
+            )
+        }
+        let responder = try await EPPCResponder.start(
+            host: "127.0.0.1",
+            port: 0,
+            applications: [finderApp],
+            users: ["admin": "secret"]
+        )
+        let port = responder.boundPort
+        defer { Task { await responder.stop() } }
+
+        // Resolve exact port via custom `streamFactory` (matching `WASIEPPCByteStream`)
+        let resolved = try await EPPCClient.resolvePort(named: "Finder") {
+            try await EPPCClient.openStream(host: "127.0.0.1", port: port)
+        }
+        #expect(resolved == finderPort)
+
+        // Open a second custom stream for authenticated AppleEvent execution
+        let stream = try await EPPCClient.openStream(host: "127.0.0.1", port: port)
+        let client = try await EPPCClient.connect(stream: stream)
+        defer { Task { await client.close() } }
+
+        try await client.startSession(
+            targetPort: resolved,
+            auth: .registeredUser(username: "admin", password: "secret")
+        )
+        let reply = try await client.sendAppleEvent(.openApplication(), expectReply: true, throwOnReplyError: true)
+        #expect(reply?.directObject == .text("Finder 9.2.2 via custom EPPCByteStream"))
+    }
     #endif
 }

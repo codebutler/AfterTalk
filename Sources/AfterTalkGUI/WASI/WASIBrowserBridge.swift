@@ -1117,6 +1117,44 @@ func aftertalk_demo_service_action(
                 appState.openSettingsWindow(tab: 5)
             }
             return true
+        case "time-sntp":
+            appState.timeServerService.enableSNTP = true
+            if startFlag != 0 {
+                appState.timeServerService.start(availableInterfaces: ["wasm0"], useXPC: false)
+            } else {
+                appState.timeServerService.stop()
+            }
+            if openWindow == 1 {
+                appState.openSettingsWindow(tab: 5)
+            }
+            return true
+        case "printing-lpr":
+            appState.printSharingService.enableLPR = true
+            if startFlag != 0 {
+                appState.printSharingService.start(availableInterfaces: ["wasm0"], useXPC: false)
+            } else {
+                appState.printSharingService.stop()
+            }
+            if openWindow == 1 {
+                appState.openSettingsWindow(tab: 3)
+            } else if openWindow == 2 {
+                appState.openPrintersWindow()
+            }
+            return true
+        case "arap-tcp":
+            appState.arapService.enableSerial = false
+            appState.arapService.enableTCP = true
+            if startFlag != 0 {
+                appState.arapService.start(attachedRouter: appState.routerService.activeRouter)
+            } else {
+                appState.arapService.stop()
+            }
+            if openWindow == 1 {
+                appState.openSettingsWindow(tab: 8)
+            } else if openWindow == 2 {
+                appState.openARAPActivityWindow()
+            }
+            return true
         default:
             return false
         }

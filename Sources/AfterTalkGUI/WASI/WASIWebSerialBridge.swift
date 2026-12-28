@@ -58,12 +58,11 @@ func aftertalk_tashtalk_close()
 
 // MARK: - Errors
 
-/// Errors raised by `WASIWebSerialByteStream` and `WASIARAPServer`.
+/// Errors raised by `WASIWebSerialByteStream`, `WASIVNetTCPByteStream`, and `WASIARAPServer`.
 enum WASIWebSerialError: Error, LocalizedError, Sendable {
     case unsupportedBrowser
     case openFailed(String)
     case pppUnsupportedInBrowser
-    case tcpUnsupportedInBrowser
 
     var errorDescription: String? {
         switch self {
@@ -72,9 +71,7 @@ enum WASIWebSerialError: Error, LocalizedError, Sendable {
         case .openFailed(let message):
             return message.isEmpty ? "Failed to open WebSerial port." : message
         case .pppUnsupportedInBrowser:
-            return "PPP IPv4 NAT requires the native desktop app. Select ARAP Only or Auto for browser WebSerial Dial-In."
-        case .tcpUnsupportedInBrowser:
-            return "TCP dial-in listeners require the native desktop app. Enable Async Serial / Modem Port for browser WebSerial Dial-In."
+            return "PPP IPv4 NAT requires the native desktop app. Select ARAP Only or Auto for browser Dial-In."
         }
     }
 }
@@ -134,8 +131,8 @@ enum WASIWebSerialBridge {
     @MainActor static func configureDefaults(appState: AppState) {
         self.appState = appState
         let arap = appState.arapService
-        arap.enableSerial = true
-        arap.enableTCP = false
+        arap.enableSerial = false
+        arap.enableTCP = true
         let trimmed = arap.serialDevicePath.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty || trimmed.hasPrefix("/dev/") {
             arap.serialDevicePath = virtualPortPath
@@ -212,6 +209,9 @@ enum WASIWebSerialBridge {
         let totalRx = arapRxBytes &+ tashtalkRxBytes
         let totalTx = arapTxBytes &+ tashtalkTxBytes
 
+        let tcpBoundAddrJSON = arap?.snapshot.tcpBoundAddress.map(escape) ?? "null"
+        let tcpBoundPortJSON = arap?.snapshot.tcpBoundPort.map { String($0) } ?? "null"
+
         return "{"
             + "\"supported\":\(isSupported ? "true" : "false"),"
             + "\"arapPortOpen\":\(arapPortOpen ? "true" : "false"),"
@@ -227,6 +227,8 @@ enum WASIWebSerialBridge {
             + "\"tashtalkFramesRx\":\(tashtalkFramesRx),"
             + "\"tashtalkFramesTx\":\(tashtalkFramesTx),"
             + "\"arapServerRunning\":\((arap?.isRunning ?? false) ? "true" : "false"),"
+            + "\"arapTCPBoundAddress\":\(tcpBoundAddrJSON),"
+            + "\"arapTCPBoundPort\":\(tcpBoundPortJSON),"
             + "\"arapStatusMessage\":\(escape(arap?.statusMessage ?? "")),"
             + "\"arapErrorMessage\":\(escape(arap?.errorMessage ?? "")),"
             + "\"arapClients\":[\(clientsJSON.joined(separator: ","))]"
@@ -348,12 +350,86 @@ final class WASIWebSerialByteStream: SerialByteStream, @unchecked Sendable {
     }
 }
 
+// MARK: - WASI `SerialByteStream` Backed by Virtual TCP (`WASIVNetTCPConnection`)
+
+/// `AppleTalkCore.SerialByteStream` implementation wrapping an accepted ``WASIVNetTCPConnection``
+/// so `ARAPSession` and `DialInAutoSession` accept ARAP dial-in connections over virtual TCP
+/// (`10.0.2.1:<port>`, default `2323`) from Classic Mac emulators, WiModem232 bridges, or Wisp peers.
+final class WASIVNetTCPByteStream: SerialByteStream, @unchecked Sendable {
+    let deviceDescription: String
+
+    private let connection: WASIVNetTCPConnection
+    private let incoming: AsyncStream<Data>
+    private let continuation: AsyncStream<Data>.Continuation
+    private var readTask: Task<Void, Never>?
+    private var isOpen = false
+    private var isClosed = false
+
+    init(connection: WASIVNetTCPConnection) {
+        self.connection = connection
+        let host = connection.remoteHost.isEmpty ? "10.0.2.x" : connection.remoteHost
+        self.deviceDescription = "TCP \(host):\(connection.remotePort)"
+        var cont: AsyncStream<Data>.Continuation!
+        self.incoming = AsyncStream<Data>(bufferingPolicy: .bufferingNewest(512)) { c in
+            cont = c
+        }
+        self.continuation = cont
+    }
+
+    /// Starts pumping incoming virtual TCP chunks into ``incomingBytes()`` (idempotent).
+    func open() async throws {
+        if isOpen { return }
+        if isClosed { throw SerialPortError.notOpen }
+        isOpen = true
+        let conn = connection
+        let cont = continuation
+        readTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let chunk = await conn.read() else {
+                    break
+                }
+                if !chunk.isEmpty {
+                    cont.yield(chunk)
+                }
+            }
+            self?.markClosed()
+        }
+    }
+
+    func write(_ data: Data) async throws {
+        guard !data.isEmpty else { return }
+        guard !isClosed else { throw SerialPortError.notOpen }
+        try connection.write(data)
+    }
+
+    func incomingBytes() async -> AsyncStream<Data> {
+        incoming
+    }
+
+    func close() async {
+        guard !isClosed else { return }
+        isClosed = true
+        isOpen = false
+        readTask?.cancel()
+        readTask = nil
+        continuation.finish()
+        connection.close()
+    }
+
+    private func markClosed() {
+        guard !isClosed else { return }
+        isClosed = true
+        isOpen = false
+        continuation.finish()
+    }
+}
+
 // MARK: - WASI Dial-In Server Coordinator (Real `ARAPSession` + `ARAPRouterPort` + `AppleTalkRouter`)
 
 /// WASI equivalent of `ARAPServer` (`Sources/ARAPServer/ARAPTransport.swift`), executing
 /// AfterTalk's real `ARAPSession` / `DialInAutoSession`, `ARAPRouterPort` (`OTLib_ServerFwd`),
-/// and `AppleTalkRouter` over a browser WebSerial port bridged directly into
-/// `WASIVirtualEnvironment`'s virtual EtherTalk Phase 2 LAN.
+/// and `AppleTalkRouter` over a browser WebSerial port and/or virtual TCP listener
+/// (`10.0.2.1:<port>`) bridged directly into `WASIVirtualEnvironment`'s virtual EtherTalk Phase 2 LAN.
 actor WASIARAPServer {
     private enum SessionHandle: Sendable {
         case arap(ARAPSession)
@@ -379,7 +455,11 @@ actor WASIARAPServer {
     private let onUpdate: (@Sendable (ARAPServerSnapshot) -> Void)?
     private let onPortClosed: (@Sendable () -> Void)?
 
-    private var activeStream: WASIWebSerialByteStream?
+    private var activeSerialStream: WASIWebSerialByteStream?
+    private var tcpListener: WASIVNetTCPListener?
+    private var tcpAcceptTask: Task<Void, Never>?
+    private var tcpBoundAddress: String?
+    private var tcpBoundPort: UInt16?
     private var activeSessions: [String: SessionHandle] = [:]
     private var clientSnapshots: [String: ARAPClientSnapshot] = [:]
     private var totalSessionsServed: UInt64 = 0
@@ -411,10 +491,10 @@ actor WASIARAPServer {
             isRunning: isRunning,
             startedAt: startedAt,
             protocolMode: configuration.protocolMode,
-            serialDevice: activeSerialLabel ?? configuration.serialDevicePath,
+            serialDevice: serialActive ? (activeSerialLabel ?? configuration.serialDevicePath) : nil,
             serialActive: serialActive,
-            tcpBoundAddress: nil,
-            tcpBoundPort: nil,
+            tcpBoundAddress: tcpBoundAddress,
+            tcpBoundPort: tcpBoundPort,
             network: configuration.network,
             zone: configuration.zone,
             pppSubnet: nil,
@@ -429,15 +509,25 @@ actor WASIARAPServer {
     func start() async throws {
         guard !isRunning else { return }
 
-        // 1. Open WebSerial immediately while browser user-gesture activation is fresh.
-        let stream = WASIWebSerialByteStream(
-            baudRate: configuration.serialBaudRate,
-            hardwareFlowControl: configuration.serialHardwareFlowControl
-        )
-        try await stream.open()
-        self.activeStream = stream
-        self.activeSerialLabel = stream.deviceDescription
-        self.serialActive = true
+        let wantsSerial = (configuration.serialDevicePath?.isEmpty == false)
+        let wantsTCP = (configuration.tcpPort != nil)
+        guard wantsSerial || wantsTCP else {
+            throw ARAPServerError.noTransportsConfigured
+        }
+
+        // 1. Open WebSerial immediately while browser user-gesture activation is fresh (if enabled).
+        var serialStream: WASIWebSerialByteStream?
+        if wantsSerial {
+            let stream = WASIWebSerialByteStream(
+                baudRate: configuration.serialBaudRate,
+                hardwareFlowControl: configuration.serialHardwareFlowControl
+            )
+            try await stream.open()
+            self.activeSerialStream = stream
+            self.activeSerialLabel = stream.deviceDescription
+            self.serialActive = true
+            serialStream = stream
+        }
 
         do {
             // 2. Attach `ARAPRouterPort` to external router or start a WASI `AppleTalkRouter`
@@ -482,12 +572,37 @@ actor WASIARAPServer {
                 try await router.start()
             }
 
-            // 3. Start the real `ARAPSession` (or `DialInAutoSession`) over the WebSerial stream.
+            // 3. Start virtual TCP listener on `10.0.2.1:<port>` if enabled.
+            if let requestedPort = configuration.tcpPort {
+                let effectivePort: UInt16 = requestedPort == 0 ? ARAPServerConfiguration.Defaults.tcpPort : requestedPort
+                let listener = try WASIVNetTCPListener.listen(port: effectivePort)
+                self.tcpListener = listener
+                self.tcpBoundAddress = "10.0.2.1"
+                self.tcpBoundPort = effectivePort
+                self.tcpAcceptTask = Task { [weak self] in
+                    for await conn in listener.incoming {
+                        guard let self, !Task.isCancelled else {
+                            conn.close()
+                            break
+                        }
+                        let tcpStream = WASIVNetTCPByteStream(connection: conn)
+                        do {
+                            try await self.acceptStream(tcpStream, forTCP: true)
+                        } catch {
+                            await tcpStream.close()
+                        }
+                    }
+                }
+            }
+
+            // 4. Start the real `ARAPSession` (or `DialInAutoSession`) over the WebSerial stream if enabled.
             isRunning = true
             startedAt = Date()
-            try await acceptStream(stream)
+            if let serialStream {
+                try await acceptStream(serialStream, forTCP: false)
+            }
             wasiSerialLogger.info(
-                "WASI WebSerial Dial-In started (port='\(stream.deviceDescription)', mode=\(configuration.protocolMode.rawValue), net=\(configuration.network), zone='\(configuration.zone)')"
+                "WASI Dial-In started (serial=\(serialActive ? (activeSerialLabel ?? "on") : "off"), tcp=\(tcpBoundPort.map { "10.0.2.1:\($0)" } ?? "off"), mode=\(configuration.protocolMode.rawValue), net=\(configuration.network), zone='\(configuration.zone)')"
             )
             notifyUpdate()
         } catch {
@@ -497,12 +612,19 @@ actor WASIARAPServer {
     }
 
     func stop() async {
-        let hadState = isRunning || activeStream != nil || ownedRouter != nil || !activeSessions.isEmpty
+        let hadState = isRunning || activeSerialStream != nil || tcpListener != nil || ownedRouter != nil || !activeSessions.isEmpty
         guard hadState else { return }
 
         isRunning = false
         serialActive = false
         startedAt = nil
+
+        tcpAcceptTask?.cancel()
+        tcpAcceptTask = nil
+        tcpListener?.close()
+        tcpListener = nil
+        tcpBoundAddress = nil
+        tcpBoundPort = nil
 
         let sessions = Array(activeSessions.values)
         activeSessions.removeAll()
@@ -511,8 +633,8 @@ actor WASIARAPServer {
             await session.stop(reason: .serverDisconnect, message: "Dial-In server stopped.")
         }
 
-        if let stream = activeStream {
-            activeStream = nil
+        if let stream = activeSerialStream {
+            activeSerialStream = nil
             await stream.close()
         }
 
@@ -548,10 +670,10 @@ actor WASIARAPServer {
         return true
     }
 
-    private func acceptStream(_ stream: WASIWebSerialByteStream) async throws {
+    private func acceptStream(_ stream: any SerialByteStream, forTCP: Bool) async throws {
         let sessionID = UUID().uuidString
-        let arapCfg = configuration.makeSessionConfiguration(forTCP: false)
-        let pppCfg = configuration.makePPPSessionConfiguration(forTCP: false)
+        let arapCfg = configuration.makeSessionConfiguration(forTCP: forTCP)
+        let pppCfg = configuration.makePPPSessionConfiguration(forTCP: forTCP)
         let onClientUpdate: @Sendable (ARAPClientSnapshot) -> Void = { [weak self] clientSnap in
             Task { await self?.recordClientUpdate(clientSnap) }
         }
@@ -606,7 +728,9 @@ actor WASIARAPServer {
         activeSessions.removeValue(forKey: sessionID)
         clientSnapshots.removeValue(forKey: sessionID)
         notifyUpdate()
-        if isRunning && !WASIWebSerialBridge.arapPortOpen {
+        // Only tear down the whole server if WebSerial was the sole transport and closed;
+        // when the virtual TCP listener is active, keep accepting subsequent TCP dial-in clients.
+        if isRunning && tcpListener == nil && !WASIWebSerialBridge.arapPortOpen {
             Task {
                 await self.stop()
                 self.onPortClosed?()
