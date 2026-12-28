@@ -12,6 +12,7 @@ import AFPServer
 import AppleNetworkAssistant
 import AppleTalkCore
 import ClassicMacArchives
+import PAPProtocol
 import SwiftImGui
 import Utilities
 
@@ -693,10 +694,30 @@ final class WASIVirtualEnvironment {
                 await core.waitUntilListening()
                 self.serverRunning = true
 
-                // 4. Start live NBP discovery across the virtual EtherTalk Phase 2 LAN.
+                // 4. In virtual LAN demo mode, automatically start the default "AfterTalk LaserWriter"
+                //    PAP virtual printer on our EtherTalk Phase 2 node so System 7.5.5 and Mac OS 8.1
+                //    discover it immediately in Chooser -> LaserWriter 8 without extra setup.
+                if Self.isVirtualLANMode {
+                    let printing = appState.printSharingService
+                    printing.printerName = PrintServerServiceConfiguration.Defaults.printerName
+                    printing.selectedInterface = "wasm0"
+                    printing.enableLaserWriter = true
+                    printing.enableImageWriterII = false
+                    printing.enableImageWriterLQ = false
+                    printing.enableDeskWriter = false
+                    printing.enableStyleWriter = false
+                    printing.enableLPR = false
+                    printing.destinationKind = PrintDestinationKind.savePDF.rawValue
+                    if printing.outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        printing.outputDirectory = "/Downloads/AfterTalk Prints"
+                    }
+                    printing.start(availableInterfaces: ["wasm0"], useXPC: false)
+                }
+
+                // 5. Start live NBP discovery across the virtual EtherTalk Phase 2 LAN.
                 appState.startDiscovery()
 
-                // 5. In standalone GUI mode, auto-mount Macintosh HD over real ASP/AFP so the
+                // 6. In standalone GUI mode, auto-mount Macintosh HD over real ASP/AFP so the
                 //    browser opens straight to the live Platinum file browser.
                 if !Self.isVirtualLANMode {
                     let serverSLS = AppleTalkAddress(
@@ -788,6 +809,29 @@ final class WASIVirtualEnvironment {
         case .remoteControl: "remoteControl"
         default: "appleShare"
         }
+        let printing = appState?.printSharingService
+        let printJobsJSON = (printing?.receivedJobs ?? []).map { j in
+            let outPathJSON = j.outputPath.map(escape) ?? "null"
+            return "{"
+                + "\"id\":\(escape(j.id.uuidString)),"
+                + "\"title\":\(escape(j.title)),"
+                + "\"fromAddress\":\(escape(j.fromAddress)),"
+                + "\"byteCount\":\(j.byteCount),"
+                + "\"format\":\(escape(j.format)),"
+                + "\"detail\":\(escape(j.detail)),"
+                + "\"outputPath\":\(outPathJSON),"
+                + "\"printerType\":\(escape(j.printerType.rawValue))"
+                + "}"
+        }.joined(separator: ",")
+        let printServerJSON = "{"
+            + "\"isRunning\":\((printing?.isRunning ?? false) ? "true" : "false"),"
+            + "\"isStarting\":\((printing?.isStarting ?? false) ? "true" : "false"),"
+            + "\"printerName\":\(escape(printing?.printerName ?? "")),"
+            + "\"boundAddress\":\(escape(printing?.boundAddress ?? "")),"
+            + "\"statusMessage\":\(escape(printing?.statusMessage ?? "")),"
+            + "\"errorMessage\":\(escape(printing?.errorMessage ?? "")),"
+            + "\"jobs\":[\(printJobsJSON)]"
+            + "}"
         return "{"
             + "\"mac\":\(escape(macStr)),"
             + "\"nodeAddress\":\(addrJSON),"
@@ -801,7 +845,8 @@ final class WASIVirtualEnvironment {
             + "\"allNBPEntries\":\(encodeServers(allEntries)),"
             + "\"discoveredRemoteControl\":[\(anaMachines.joined(separator: ","))],"
             + "\"anaRemoteWindows\":[\(anaWindows.joined(separator: ","))],"
-            + "\"browserSessions\":[\(sessions.joined(separator: ","))]"
+            + "\"browserSessions\":[\(sessions.joined(separator: ","))],"
+            + "\"printServer\":\(printServerJSON)"
             + "}"
     }
 

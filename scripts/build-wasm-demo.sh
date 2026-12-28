@@ -121,6 +121,8 @@ cp scripts/wasm/demo/index.html \
    scripts/wasm/demo/sw.js \
    scripts/wasm/demo/desktop.mjs \
    scripts/wasm/demo/aftertalk-host.mjs \
+   scripts/wasm/demo/gs-worker.mjs \
+   scripts/wasm/demo/print-pdf-manager.mjs \
    scripts/wasm/demo/l2-switch.mjs \
    scripts/wasm/demo/basilisk-protocol.mjs \
    scripts/wasm/demo/basilisk-ether-ring.mjs \

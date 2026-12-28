@@ -69,6 +69,26 @@ func aftertalk_eth_tx(
     _ frameLen: Int32
 )
 
+/// Delivers a completed AppleTalk PAP print job's metadata JSON and raw spool bytes
+/// (PostScript or pre-rendered PDF) to the browser host for Ghostscript WASM PDF
+/// conversion, Blob caching, and automatic `.pdf` download.
+@_extern(wasm, module: "aftertalk_gui", name: "aftertalk_print_job_received")
+func aftertalk_print_job_received(
+    _ metaPtr: UnsafeRawPointer?,
+    _ metaLen: Int32,
+    _ dataPtr: UnsafeRawPointer?,
+    _ dataLen: Int32
+)
+
+/// Requests that the browser host open (`download == 0`) or re-download (`download != 0`)
+/// the converted PDF cached for `jobID`.
+@_extern(wasm, module: "aftertalk_gui", name: "aftertalk_print_job_open")
+func aftertalk_print_job_open(
+    _ jobIDPtr: UnsafeRawPointer?,
+    _ jobIDLen: Int32,
+    _ download: Int32
+)
+
 // MARK: - Browser Asset & Runtime Registry
 
 /// Holds browser-loaded font TTF bytes, pre-decoded 32x32/16x16 Classic Mac RGBA icons,
@@ -145,6 +165,27 @@ enum WASIAssetRegistry {
             valBytes.withUnsafeBytes { vBuf in
                 wasi_gui_storage_set(kBuf.baseAddress, Int32(kBuf.count), vBuf.baseAddress, Int32(vBuf.count))
             }
+        }
+    }
+
+    static func notifyPrintJobReceived(metaJSON: String, data: Data) {
+        let metaBytes = Array(metaJSON.utf8)
+        metaBytes.withUnsafeBytes { mBuf in
+            data.withUnsafeBytes { dBuf in
+                aftertalk_print_job_received(
+                    mBuf.baseAddress,
+                    Int32(mBuf.count),
+                    dBuf.baseAddress,
+                    Int32(dBuf.count)
+                )
+            }
+        }
+    }
+
+    static func openPrintJobPDF(jobID: String, download: Bool) {
+        let idBytes = Array(jobID.utf8)
+        idBytes.withUnsafeBytes { buf in
+            aftertalk_print_job_open(buf.baseAddress, Int32(buf.count), download ? 1 : 0)
         }
     }
 }
@@ -814,6 +855,70 @@ func aftertalk_open_chooser() {
     guard g_runtimeReady else { return }
     MainActor.assumeIsolated {
         g_appState?.openChooserWindow()
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+}
+
+/// Opens and focuses AfterTalk's Printing Activity window (used by browser print notifications
+/// and automated demo verification).
+@_expose(wasm, "aftertalk_open_printers")
+@_cdecl("aftertalk_open_printers")
+func aftertalk_open_printers() {
+    guard g_runtimeReady else { return }
+    MainActor.assumeIsolated {
+        g_appState?.openPrintersWindow()
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+}
+
+/// Updates the status of an in-flight browser print job after Ghostscript WASM conversion.
+///
+/// - `status`: `0` = converting, `1` = PDF ready, `< 0` = conversion error.
+/// - `pdfByteCount`: size of the resulting `%PDF-` document when `status == 1` (`<= 0` leaves existing byte count).
+@_expose(wasm, "aftertalk_print_job_status")
+@_cdecl("aftertalk_print_job_status")
+func aftertalk_print_job_status(
+    _ jobIDPtr: UnsafeRawPointer?,
+    _ jobIDLen: Int32,
+    _ status: Int32,
+    _ pdfByteCount: Int32,
+    _ detailPtr: UnsafeRawPointer?,
+    _ detailLen: Int32,
+    _ filenamePtr: UnsafeRawPointer?,
+    _ filenameLen: Int32
+) {
+    guard g_runtimeReady else { return }
+    let idStr = utf8String(jobIDPtr, jobIDLen)
+    guard let uuid = UUID(uuidString: idStr) else { return }
+    let detail = utf8String(detailPtr, detailLen)
+    let filename = utf8String(filenamePtr, filenameLen)
+
+    MainActor.assumeIsolated {
+        guard let printing = g_appState?.printSharingService else { return }
+        if status == 1 {
+            let safeName = filename.isEmpty ? "\(uuid.uuidString).pdf" : filename
+            let virtualPath = "\(PlatformBridge.printJobVirtualPrefix)\(uuid.uuidString)/\(safeName)"
+            printing.updateReceivedJob(
+                id: uuid,
+                format: "PDF",
+                detail: detail.isEmpty ? "Converted to PDF (\(safeName))" : detail,
+                outputPath: .some(virtualPath),
+                byteCount: pdfByteCount > 0 ? Int(pdfByteCount) : nil
+            )
+        } else if status == 0 {
+            printing.updateReceivedJob(
+                id: uuid,
+                format: "Converting...",
+                detail: detail.isEmpty ? "Converting PostScript to PDF..." : detail
+            )
+        } else {
+            printing.updateReceivedJob(
+                id: uuid,
+                format: "Error",
+                detail: detail.isEmpty ? "PostScript to PDF conversion failed." : detail,
+                outputPath: .some(nil)
+            )
+        }
     }
     _ = WASIReactorExecutor.shared.poll(budget: 1_000)
 }

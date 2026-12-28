@@ -293,6 +293,12 @@ async function boot() {
     aftertalk_eth_tx(_framePtr, _frameLen) {
       // Standalone GUI mode has no external virtual Ethernet peers; frames drop cleanly.
     },
+    aftertalk_print_job_received(_metaPtr, _metaLen, _dataPtr, _dataLen) {
+      // Standalone GUI mode does not host the virtual LAN print PDF worker.
+    },
+    aftertalk_print_job_open(_jobIDPtr, _jobIDLen, _download) {
+      // Standalone GUI mode no-op.
+    },
   };
 
   setStatus('Downloading & compiling AfterTalk WebAssembly module...');
