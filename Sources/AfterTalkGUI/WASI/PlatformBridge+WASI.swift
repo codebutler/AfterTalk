@@ -382,6 +382,25 @@ extension PlatformBridge {
         decodePNG(data)
     }
 
+    nonisolated static func decodeImageAsync(_ data: Data) async -> (rgba: [UInt8], width: Int, height: Int)? {
+        guard data.count >= 4 else { return nil }
+        // Fast path: PNG signature -> instant pure-Swift decodePNG with zero JS round-trip.
+        if data.count >= 8,
+           data[data.startIndex] == 0x89,
+           data[data.startIndex + 1] == 0x50,
+           data[data.startIndex + 2] == 0x4E,
+           data[data.startIndex + 3] == 0x47,
+           data[data.startIndex + 4] == 0x0D,
+           data[data.startIndex + 5] == 0x0A,
+           data[data.startIndex + 6] == 0x1A,
+           data[data.startIndex + 7] == 0x0A {
+            return decodePNG(data)
+        }
+        // Delegate JPEG, GIF, WebP, BMP, QuickTime-embedded JPEG inside PICT, etc. to the browser's
+        // native `createImageBitmap` + 2D canvas `getImageData()` decoder.
+        return await WASIBrowserImageDecoder.shared.decode(data)
+    }
+
     @discardableResult
     nonisolated static func writePNG(rgba: [UInt8], width: Int, height: Int, to url: URL) -> Bool {
         guard width > 0, height > 0, rgba.count >= width * height * 4,

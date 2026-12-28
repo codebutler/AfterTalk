@@ -528,6 +528,10 @@ extension PlatformBridge {
         #endif
     }
 
+    nonisolated static func decodeImageAsync(_ data: Data) async -> (rgba: [UInt8], width: Int, height: Int)? {
+        decodeImage(data)
+    }
+
     @discardableResult
     nonisolated static func writePNG(rgba: [UInt8], width: Int, height: Int, to url: URL) -> Bool {
         guard width > 0, height > 0, rgba.count >= width * height * 4 else { return false }

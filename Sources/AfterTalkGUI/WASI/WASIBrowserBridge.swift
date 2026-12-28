@@ -44,6 +44,16 @@ func wasi_gui_download_file(
 @_extern(wasm, module: "aftertalk_gui", name: "wasi_gui_pick_files")
 func wasi_gui_pick_files(_ reqId: UInt32, _ multiple: Int32)
 
+/// Requests asynchronous browser-native image decoding (JPEG, GIF, WebP, BMP, etc.)
+/// via `createImageBitmap(new Blob([bytes]))` + 2D canvas `getImageData()`.
+/// JS completes the request asynchronously via `wasi_gui_complete_image_decode`.
+@_extern(wasm, module: "aftertalk_gui", name: "wasi_gui_decode_image")
+func wasi_gui_decode_image(
+    _ reqId: UInt32,
+    _ dataPtr: UnsafeRawPointer?,
+    _ dataLen: Int32
+)
+
 @_extern(wasm, module: "aftertalk_gui", name: "wasi_gui_open_url")
 func wasi_gui_open_url(_ ptr: UnsafeRawPointer?, _ len: Int32)
 
@@ -285,6 +295,37 @@ final class WASIBrowserFilePicker {
             return "file.bin"
         }
         return cleaned
+    }
+}
+
+// MARK: - Async Browser Image Decoder (`createImageBitmap` + 2D Canvas)
+
+/// Bridges non-PNG raster image decoding (JPEG, GIF, WebP, BMP, QuickTime-embedded JPEG
+/// inside PICT, etc.) to the browser's native `createImageBitmap` + `getImageData()` pipeline.
+final class WASIBrowserImageDecoder: @unchecked Sendable {
+    static let shared = WASIBrowserImageDecoder()
+
+    private var nextReqID: UInt32 = 1
+    private var pending: [UInt32: CheckedContinuation<(rgba: [UInt8], width: Int, height: Int)?, Never>] = [:]
+
+    private init() {}
+
+    func decode(_ data: Data) async -> (rgba: [UInt8], width: Int, height: Int)? {
+        guard !data.isEmpty else { return nil }
+        return await withCheckedContinuation { continuation in
+            let reqID = nextReqID
+            nextReqID &+= 1
+            if nextReqID == 0 { nextReqID = 1 }
+            pending[reqID] = continuation
+            data.withUnsafeBytes { buf in
+                wasi_gui_decode_image(reqID, buf.baseAddress, Int32(buf.count))
+            }
+        }
+    }
+
+    func complete(reqID: UInt32, result: (rgba: [UInt8], width: Int, height: Int)?) {
+        guard let continuation = pending.removeValue(forKey: reqID) else { return }
+        continuation.resume(returning: result)
     }
 }
 
@@ -899,6 +940,33 @@ func wasi_gui_file_picker_complete(_ reqId: UInt32) {
     MainActor.assumeIsolated {
         WASIBrowserFilePicker.shared.complete(reqID: reqId)
     }
+    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+}
+
+/// Completes an asynchronous browser image decode started by `wasi_gui_decode_image`,
+/// resuming the awaiting Swift continuation with `(rgba, width, height)` (or `nil` on decode
+/// failure / non-image bytes) and pumping the Swift cooperative reactor.
+@_expose(wasm, "wasi_gui_complete_image_decode")
+@_cdecl("wasi_gui_complete_image_decode")
+func wasi_gui_complete_image_decode(
+    _ reqId: UInt32,
+    _ width: Int32,
+    _ height: Int32,
+    _ rgbaPtr: UnsafeRawPointer?,
+    _ rgbaLen: Int32
+) {
+    guard g_runtimeReady else { return }
+    let w = Int(width)
+    let h = Int(height)
+    let expectedBytes = (w > 0 && h > 0 && w <= 4096 && h <= 4096) ? (w * h * 4) : 0
+    let decoded: (rgba: [UInt8], width: Int, height: Int)?
+    if expectedBytes > 0, let rgbaPtr, Int(rgbaLen) == expectedBytes {
+        let bytes = Array(UnsafeRawBufferPointer(start: rgbaPtr, count: expectedBytes))
+        decoded = (rgba: bytes, width: w, height: h)
+    } else {
+        decoded = nil
+    }
+    WASIBrowserImageDecoder.shared.complete(reqID: reqId, result: decoded)
     _ = WASIReactorExecutor.shared.poll(budget: 4_000)
 }
 
