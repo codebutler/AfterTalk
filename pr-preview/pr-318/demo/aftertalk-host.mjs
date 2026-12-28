@@ -155,6 +155,9 @@ export async function startAfterTalkHost({
   onEthTx,
   onPrintJobReceived,
   onPrintJobOpen,
+  onYoreFSMount,
+  onYoreFSUnmount,
+  onYoreFSReveal,
   onStatus,
   isFocused = () => true,
   onFocusRequest,
@@ -669,6 +672,55 @@ export async function startAfterTalkHost({
       queueMicrotask(() => onPrintJobOpen(jobID, { download: download !== 0 }));
     },
 
+    // --- YoreFS AFP Volume Mounting Bridge (`yorefs.mjs` + Ghostty Terminal) ---
+    aftertalk_yorefs_mount(reqId, jsonPtr, jsonLen) {
+      const id = reqId >>> 0;
+      const jsonStr = readUTF8(jsonPtr, jsonLen);
+      let req = {};
+      try {
+        req = jsonStr ? JSON.parse(jsonStr) : {};
+      } catch {
+        req = {};
+      }
+      if (!onYoreFSMount) {
+        queueMicrotask(() => {
+          const msgBytes = encoder.encode('YoreFS mount handler is unavailable.');
+          withWasmBytes(msgBytes, (mPtr, mLen) => {
+            exports?.aftertalk_yorefs_mount_complete?.(id, 0, mPtr, mLen);
+          });
+        });
+        return;
+      }
+      queueMicrotask(() => {
+        Promise.resolve()
+          .then(() => onYoreFSMount(id, req))
+          .catch((err) => {
+            const msgBytes = encoder.encode(String(err?.message || err));
+            withWasmBytes(msgBytes, (mPtr, mLen) => {
+              exports?.aftertalk_yorefs_mount_complete?.(id, 0, mPtr, mLen);
+            });
+          });
+      });
+    },
+    aftertalk_yorefs_unmount(pathPtr, pathLen) {
+      const mountPath = readUTF8(pathPtr, pathLen);
+      if (!mountPath || !onYoreFSUnmount) return;
+      queueMicrotask(() => {
+        Promise.resolve(onYoreFSUnmount(mountPath)).catch((err) => {
+          console.warn('[AfterTalk YoreFS] Unmount error:', err);
+        });
+      });
+    },
+    aftertalk_yorefs_reveal(pathPtr, pathLen) {
+      const mountPath = readUTF8(pathPtr, pathLen);
+      if (!mountPath || !onYoreFSReveal) return;
+      queueMicrotask(() => {
+        Promise.resolve(onYoreFSReveal(mountPath)).catch((err) => {
+          console.warn('[AfterTalk YoreFS] Reveal error:', err);
+        });
+      });
+    },
+
     // --- Browser WebSerial Host Bridge (ARAP Dial-In & TashTalk LocalTalk) ---
     aftertalk_serial_is_supported() {
       return (webSerial ? webSerial.isSupported() : isWebSerialSupported()) ? 1 : 0;
@@ -878,7 +930,7 @@ export async function startAfterTalkHost({
     // (or uncovered stage space hitting an AfterTalk window), never when covered by
     // a higher z-index Classic Mac emulator window, bottom taskbar, or open tray menu.
     const coveredByChrome = target && typeof target.closest === 'function'
-      && Boolean(target.closest('.machine-window, #taskbar, #tray-menu, #network-popover, #serial-popover, #print-banner'));
+      && Boolean(target.closest('.machine-window, .terminal-window, #taskbar, #tray-menu, #network-popover, #serial-popover, #print-banner'));
     if (hit && !coveredByChrome) {
       exports.wasi_gui_mouse_pos(x, y);
     } else {
@@ -939,7 +991,7 @@ export async function startAfterTalkHost({
   const isDomTextInputFocused = (e) => {
     const el = document.activeElement || e?.target;
     if (!el || typeof el.closest !== 'function') return false;
-    if (el.closest('#network-popover, #serial-popover, #tray-menu')) return true;
+    if (el.closest('#network-popover, #serial-popover, #tray-menu, .terminal-window')) return true;
     const tag = el.tagName;
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
   };
@@ -1060,6 +1112,32 @@ export async function startAfterTalkHost({
     },
     getVfsPaths() {
       return wasi.listPaths();
+    },
+    get wasi() {
+      return wasi;
+    },
+    syncYoreFSMounts(mounts) {
+      if (typeof exports?.aftertalk_yorefs_sync_mounts !== 'function') return;
+      const payload = (mounts || []).map((m) => ({
+        path: String(m.path || ''),
+        volume: String(m.volume || ''),
+        server: String(m.server || ''),
+        sourceURL: String(m.sourceURL || m.path || ''),
+        readOnly: Boolean(m.readOnly),
+        totalBytes: Number(m.totalBytes || 0),
+        freeBytes: Number(m.freeBytes || 0),
+      }));
+      const jsonBytes = encoder.encode(JSON.stringify(payload));
+      withWasmBytes(jsonBytes, (ptr, len) => {
+        exports.aftertalk_yorefs_sync_mounts(ptr, len);
+      });
+    },
+    completeYoreFSMount(reqId, succeeded, message = '') {
+      if (typeof exports?.aftertalk_yorefs_mount_complete !== 'function') return;
+      const msgBytes = encoder.encode(String(message || ''));
+      withWasmBytes(msgBytes, (ptr, len) => {
+        exports.aftertalk_yorefs_mount_complete(reqId >>> 0, succeeded ? 1 : 0, ptr, len);
+      });
     },
     setFocused(focused) {
       exports.wasi_gui_set_focused(focused ? 1 : 0);
