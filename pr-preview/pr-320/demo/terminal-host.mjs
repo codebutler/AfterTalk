@@ -287,7 +287,7 @@ export async function createGhosttyTerminalHost({
     async openAtPath(absPath) {
       const quoted = `"${String(absPath).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
       await shell.runInteractiveCommand(`cd ${quoted}`);
-      await shell.runInteractiveCommand('ls -l');
+      await shell.runInteractiveCommand('ls -la');
       term.focus();
     },
     getScreenText,
