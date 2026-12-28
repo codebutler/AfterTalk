@@ -644,7 +644,7 @@ async function bootDesktop() {
   // 3. Classic Mac Desktop Icons (right side of Platinum desktop)
   const iconButtons = new Map();
 
-  function addDesktopIcon({ id, label, subtitle, iconUrl, darkIconUrl, pixelated, onOpen }) {
+  function addDesktopIcon({ id, label, subtitle, iconUrl, darkIconUrl, pixelated, onSelect, onOpen }) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'desktop-icon';
@@ -677,6 +677,7 @@ async function bootDesktop() {
       for (const el of iconsEl.querySelectorAll('.desktop-icon')) {
         el.classList.toggle('selected', el === btn);
       }
+      onSelect?.();
     });
     btn.addEventListener('dblclick', (e) => {
       e.stopPropagation();
@@ -729,12 +730,39 @@ async function bootDesktop() {
       subtitle: `Double-click to boot ${spec.name} (${spec.subtitle}) on virtual AppleTalk LAN`,
       iconUrl: spec.icon,
       pixelated: spec.pixelatedIcon !== false,
+      onSelect: () => {
+        if (machines.has(spec.id)) {
+          wm.focus(`machine-${spec.id}`);
+        }
+      },
       onOpen: () => void launchMachine(spec.id),
     });
   }
 
   // Hide boot splash once AfterTalk is live
   bootOverlay?.classList.add('hidden');
+
+  // Auto-boot any Classic Mac marked `autoStart: true` once AfterTalk's EtherTalk LAN node
+  // finishes AARP address acquisition (honor `?noautoboot=1` for debugging).
+  const noAutoBoot = /^(1|true|yes)$/i.test(
+    new URLSearchParams(location.search).get('noautoboot') || '',
+  );
+  const autoStartMachines = manifest.machines.filter((m) => m.autoStart === true);
+  if (!noAutoBoot && autoStartMachines.length > 0) {
+    (async () => {
+      const deadline = performance.now() + 8000;
+      while (performance.now() < deadline) {
+        const st = aftertalkHost?.getStatus();
+        if (st?.nodeAddress && st?.serverRunning) break;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      for (const spec of autoStartMachines) {
+        if (!machines.has(spec.id)) {
+          void launchMachine(spec.id);
+        }
+      }
+    })();
+  }
 
   // 4. Public automation & developer API
   window.afterTalkDemo = {
