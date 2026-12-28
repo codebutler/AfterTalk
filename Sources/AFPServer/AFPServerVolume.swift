@@ -65,6 +65,9 @@ public struct ServerFileInfo: Sendable {
     public var attributes: UInt16 = 0
     public var creationDate: UInt32 = 0
     public var modificationDate: UInt32 = 0
+    /// AFP Backup Date (bit 4 `0x0010`; *Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-22).
+    /// Defaults to `0x80000000` (minimum signed 32-bit value, meaning "never backed up").
+    public var backupDate: UInt32 = 0x8000_0000
     public var finderInfo: Data = Data(count: 32)
     /// Optional 6-byte ProDOS Info (AFP 2.0+ bit 13 `0x2000`; *Inside AppleTalk, 2nd Ed.*
     /// Ch. 13 p. 13-18, Figure 13-4). When `nil`, derived dynamically from `isDirectory` / `finderInfo`.
@@ -227,6 +230,11 @@ public protocol AFPServerVolume: Sendable {
     /// Optional live Time Machine & quota metadata update hook invoked by
     /// ``AFPServerCore/updateVolume``.
     func updateTimeMachineMetadata(isTimeMachineTarget: Bool?, quotaMegabytes: UInt64??)
+    /// Monotonic catalog modification stamp for `FPCatSearch` / `FPCatSearchExt` (`kFPCatalogChanged`, `-5037`).
+    ///
+    /// Incremented whenever the volume's directory tree or searchable catalog metadata changes
+    /// so paused `CatPosition` cursors detect mutations reliably (*AFP Version 2.1* pp. 23, 28).
+    func catalogModificationStamp() async -> UInt64
 }
 
 extension AFPServerVolume {
@@ -256,6 +264,8 @@ extension AFPServerVolume {
     public func updateVolumeMetadata(name: String?, isReadOnly: Bool?) {}
 
     public func updateTimeMachineMetadata(isTimeMachineTarget: Bool?, quotaMegabytes: UInt64??) {}
+
+    public func catalogModificationStamp() async -> UInt64 { 0 }
 }
 
 #if !os(WASI) // FileHandle, URL resource values: a wasm embedder supplies its own volume
@@ -573,6 +583,12 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     /// In-memory cache of AFP file/directory attribute bits (bit 0 `0x0001`; *Inside AppleTalk* pp. 13-17, 13-20–13-21)
     /// set via `FPSetFileParms`/`FPSetDirParms`/`FPSetFileDirParms`, keyed by folded MacRoman path.
     private var attributesCache: [[UInt8]: UInt16] = [:]
+    /// In-memory cache of AFP Backup Dates (bit 4 `0x0010`; *Inside AppleTalk* p. 13-22)
+    /// set via `FPSetFileParms`/`FPSetDirParms`/`FPSetFileDirParms`, keyed by folded MacRoman path.
+    private var backupDateCache: [[UInt8]: UInt32] = [:]
+    /// Monotonic counter incremented on every catalog mutation so `FPCatSearch` / `FPCatSearchExt`
+    /// detects stale `CatPosition` cursors and returns `kFPCatalogChanged` (`-5037`).
+    private var catalogMutationCount: UInt64 = 0
     private var nextNodeID: UInt32 = 3  // 2 is root
 
     public init(
@@ -626,6 +642,10 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             metadata.quotaMegabytes = quotaMegabytes
             quotaTracker.setQuotaMegabytes(quotaMegabytes)
         }
+    }
+
+    public func catalogModificationStamp() async -> UInt64 {
+        catalogMutationCount
     }
 
     public func getVolumeInfo() async throws -> VolumeInfo {
@@ -749,6 +769,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             info.name = name
             let rootKey = Self.foldedPathKey("")
             info.attributes = attributesCache[rootKey] ?? 0
+            info.backupDate = backupDateCache[rootKey] ?? 0x8000_0000
             info.proDOSInfo = (proDOSInfoCache[rootKey] ?? AFPProDOSInfo.defaultDirectory).wireData
             info.creationDate = afpTimestamp(from: Date())
             info.modificationDate = afpTimestamp(from: Date())
@@ -785,6 +806,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError(.miscErr, "Failed to create file")
         }
 
+        catalogMutationCount &+= 1
         logger.debug("Created file: \(fullPath.path)")
     }
 
@@ -808,6 +830,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         let relativePath = dirPath.isEmpty ? hostLeaf : dirPath + "/" + hostLeaf
         let nodeID = getOrCreateNodeID(for: relativePath)
 
+        catalogMutationCount &+= 1
         logger.debug("Created directory: \(fullPath.path) nodeID=\(nodeID)")
         return nodeID
     }
@@ -872,6 +895,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         finderInfoCache.removeValue(forKey: foldedKey)
         proDOSInfoCache.removeValue(forKey: foldedKey)
         attributesCache.removeValue(forKey: foldedKey)
+        backupDateCache.removeValue(forKey: foldedKey)
+        catalogMutationCount &+= 1
 
         logger.debug("Deleted: \(fullPath.path)")
     }
@@ -940,6 +965,10 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         if let attrs = attributesCache.removeValue(forKey: oldKey) {
             attributesCache[newKey] = attrs
         }
+        if let bdate = backupDateCache.removeValue(forKey: oldKey) {
+            backupDateCache[newKey] = bdate
+        }
+        catalogMutationCount &+= 1
 
         logger.debug("Renamed: \(srcPath.path) -> \(dstPath.path)")
     }
@@ -994,7 +1023,11 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             if let attrs = attributesCache.removeValue(forKey: oldKey) {
                 attributesCache[newKey] = attrs
             }
+            if let bdate = backupDateCache.removeValue(forKey: oldKey) {
+                backupDateCache[newKey] = bdate
+            }
         }
+        catalogMutationCount &+= 1
     }
 
     /// Persists settable AFP file/directory parameters (`FPSetFileDirParms` `0x23`,
@@ -1091,6 +1124,11 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             }
         }
 
+        // Bit 4 (0x0010): Backup Date (4B signed seconds since Jan 1, 2000 UTC; Inside AppleTalk p. 13-22).
+        if params.bitmap & SettableFileDirParams.backupDateBit != 0 {
+            backupDateCache[foldedKey] = params.backupDate
+        }
+
         // Bits 2 & 3 (0x0004 / 0x0008): Creation and Modification dates (seconds since Jan 1, 2000 UTC).
         var fsAttrs: [FileAttributeKey: Any] = [:]
         if params.bitmap & SettableFileDirParams.creationDateBit != 0 {
@@ -1102,6 +1140,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         if !fsAttrs.isEmpty {
             try? FileManager.default.setAttributes(fsAttrs, ofItemAtPath: resolvedURL.path)
         }
+        catalogMutationCount &+= 1
     }
 
     public func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> any ForkHandle {
@@ -1318,6 +1357,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             // `FPSetFileDirParms` on both macOS and Linux), then macOS `com.apple.FinderInfo` xattr.
             let foldedKey = Self.foldedPathKey(relativePath)
             info.attributes = attributesCache[foldedKey] ?? 0
+            info.backupDate = backupDateCache[foldedKey] ?? 0x8000_0000
             if let cachedFinderInfo = finderInfoCache[foldedKey], cachedFinderInfo.count == 32 {
                 info.finderInfo = cachedFinderInfo
             } else if let storedFinderInfo = MetadataPreserver.getFinderInfo(at: resolvedURL.path) {
@@ -1355,6 +1395,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             // Load cached/persisted folder FinderInfo (DInfo + DXInfo) when set via FPSetDirParms.
             let foldedKey = Self.foldedPathKey(relativePath)
             info.attributes = attributesCache[foldedKey] ?? 0
+            info.backupDate = backupDateCache[foldedKey] ?? 0x8000_0000
             info.proDOSInfo = (proDOSInfoCache[foldedKey] ?? AFPProDOSInfo.defaultDirectory).wireData
             if let cachedFinderInfo = finderInfoCache[foldedKey], cachedFinderInfo.count == 32 {
                 info.finderInfo = cachedFinderInfo

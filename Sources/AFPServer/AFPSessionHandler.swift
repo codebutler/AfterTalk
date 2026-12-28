@@ -426,9 +426,9 @@ public actor AFPSessionHandler {
     /// Every AFP call this server implements, by command code.
     static let implementedCommands: Set<UInt8> = [
         0x01, 0x02, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
-        0x18, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26,
+        0x18, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x2B,
         0x30, 0x31, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A,
-        0x3B, 0x3C, 0x3D, 0x3F, 0x40, 0x41, 0x42, 0x44, 0x4E, 0x4F, 0x7A,
+        0x3B, 0x3C, 0x3D, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44, 0x4E, 0x4F, 0x7A,
         0xC0,
     ]
 
@@ -462,6 +462,10 @@ public actor AFPSessionHandler {
             return await handleEnumerateExt(command.payload, isExt2: false)
         case 0x44:  // FPEnumerateExt2 (AFP 3.1+)
             return await handleEnumerateExt(command.payload, isExt2: true)
+        case 0x2B:  // FPCatSearch (AFP 2.1+)
+            return await handleCatSearch(command.payload, isExtended: false)
+        case 0x43:  // FPCatSearchExt (AFP 3.0+)
+            return await handleCatSearch(command.payload, isExtended: true)
         case 0x22:  // FPGetFileDirParms
             return await handleGetFileDirParams(command.payload)
         case 0x1A:  // FPOpenFork
@@ -578,6 +582,7 @@ public actor AFPSessionHandler {
         case 0x1E: return "SetFileParms"
         case 0x25: return "GetUserInfo"
         case 0x26: return "GetSrvrMsg"
+        case 0x2B: return "CatSearch"
         case 0x3B: return "ByteRangeLockExt"
         case 0x3C: return "ReadExt"
         case 0x3D: return "WriteExt"
@@ -585,6 +590,7 @@ public actor AFPSessionHandler {
         case 0x40: return "GetSessionToken"
         case 0x41: return "DisconnectOldSession"
         case 0x42: return "EnumerateExt"
+        case 0x43: return "CatSearchExt"
         case 0x44: return "EnumerateExt2"
         case 0x4E: return "SyncDir"
         case 0x4F: return "SyncFork"

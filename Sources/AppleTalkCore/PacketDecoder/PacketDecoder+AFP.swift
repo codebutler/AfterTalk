@@ -179,6 +179,36 @@ extension AppleTalkPacketDecoder {
                 redactedRanges: redacted
             )
 
+        case 43, 67: // FPCatSearch (AFP 2.1+, p. 26) / FPCatSearchExt (AFP 3.0+):
+            // cmd(1), pad(1), volID(2), reqMatches(4), reserved(4), catPos(16), fileBmp(2), dirBmp(2), reqBmp(4), specs...
+            if afp.count >= 36 {
+                let volID = (UInt16(afp[s + 2]) << 8) | UInt16(afp[s + 3])
+                let reqMatches = (UInt32(afp[s + 4]) << 24)
+                    | (UInt32(afp[s + 5]) << 16)
+                    | (UInt32(afp[s + 6]) << 8)
+                    | UInt32(afp[s + 7])
+                let isFresh = afp[s + 12] == 0 && afp[s + 13] == 0
+                let fileBmp = (UInt16(afp[s + 28]) << 8) | UInt16(afp[s + 29])
+                let dirBmp = (UInt16(afp[s + 30]) << 8) | UInt16(afp[s + 31])
+                let reqBmp = (UInt32(afp[s + 32]) << 24)
+                    | (UInt32(afp[s + 33]) << 16)
+                    | (UInt32(afp[s + 34]) << 8)
+                    | UInt32(afp[s + 35])
+                let partial = (reqBmp & 0x8000_0000) != 0
+                details.append(("Volume ID", "\(volID)"))
+                details.append(("Req Matches", "\(reqMatches)"))
+                details.append(("CatPosition", isFresh ? "Initial (new search)" : "Continuation"))
+                details.append(("File Result Bitmap", "0x\(fileBmp.hex(4))"))
+                details.append(("Dir Result Bitmap", "0x\(dirBmp.hex(4))"))
+                details.append(("Request Bitmap", "0x\(reqBmp.hex(8))\(partial ? " (partial name)" : "")"))
+                return AFPCommandDecoded(
+                    summary: "\(name)(vol=\(volID), max=\(reqMatches), req=0x\(reqBmp.hex(8))\(isFresh ? "" : ", cont"))",
+                    details: details,
+                    redactedRanges: []
+                )
+            }
+            return AFPCommandDecoded(summary: "\(name) (\(afp.count)B)", details: details, redactedRanges: [])
+
         default:
             return AFPCommandDecoded(
                 summary: "\(name) (\(afp.count)B)",
@@ -251,6 +281,7 @@ extension AppleTalkPacketDecoder {
         case 66: return "FPEnumerateExt"
         case 67: return "FPCatSearchExt"
         case 68: return "FPEnumerateExt2"
+        case 76: return "FPSpotlightRPC"
         case 78: return "FPSyncDir"
         case 79: return "FPSyncFork"
         case 122: return "FPZzzzz"

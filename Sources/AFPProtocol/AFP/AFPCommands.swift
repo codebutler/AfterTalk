@@ -65,6 +65,10 @@ enum AFPCommand: UInt8 {
     case flush = 10
     case mapID = 21
     case mapName = 22
+    /// `FPCatSearch` (`afpCatSearch`, `0x2B`) — AFP 2.1+ server-side catalog search (*AFP Version 2.1* pp. 22–27).
+    case catSearch = 43
+    /// `FPCatSearchExt` (`afpCatSearchExt`, `0x43`) — AFP 3.0+ extended catalog search with UTF-8 names and 64-bit fork sizes (*Apple Filing Protocol Reference*).
+    case catSearchExt = 67
 
     // Desktop Database Commands
     case openDT = 48      // 0x30 - Open desktop database
