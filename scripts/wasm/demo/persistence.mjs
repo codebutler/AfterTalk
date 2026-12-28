@@ -23,6 +23,7 @@ export function shouldPersistPath(path) {
   if (path === '/') return false;
   if (path === '/tmp' || path.startsWith('/tmp/')) return false;
   if (path === '/dev' || path.startsWith('/dev/')) return false;
+  if (path === '/Volumes' || path.startsWith('/Volumes/')) return false;
   return true;
 }
 

@@ -473,7 +473,7 @@ async function main() {
     }
     console.log(`   -> Native Swift ready: "${ready1.displayName}" [${ready1.fingerprint}] net=${ready1.virtualNetwork}`);
 
-    const url1 = `http://127.0.0.1:${httpPort}/?noautoboot=1&profile=interop-d1&ephemeral=1&nobc=1&noice=1&nostrRelays=${encodeURIComponent(relay.url)}&p2pSeed=${highSeed}`;
+    const url1 = `http://127.0.0.1:${httpPort}/?noautoboot=1&profile=interop-d1&ephemeral=1&wisp=off&nobc=1&noice=1&nostrRelays=${encodeURIComponent(relay.url)}&p2pSeed=${highSeed}`;
     tab1 = await openTab(cdpPort, url1);
     attachWatchers(tab1.cdp, 'Dir1');
     const st1 = await waitForDemoReady(tab1.cdp);
@@ -562,7 +562,7 @@ async function main() {
     const ready2 = await native2.waitForEvent((e) => e.event === 'ready', 'ready');
     console.log(`   -> Native Swift ready (Approval): "${ready2.displayName}" [${ready2.fingerprint}]`);
 
-    const url2 = `http://127.0.0.1:${httpPort}/?noautoboot=1&profile=interop-d2&ephemeral=1&nobc=1&noice=1&nostrRelays=${encodeURIComponent(relay.url)}&p2pSeed=${lowSeed}`;
+    const url2 = `http://127.0.0.1:${httpPort}/?noautoboot=1&profile=interop-d2&ephemeral=1&wisp=off&nobc=1&noice=1&nostrRelays=${encodeURIComponent(relay.url)}&p2pSeed=${lowSeed}`;
     tab2 = await openTab(cdpPort, url2);
     attachWatchers(tab2.cdp, 'Dir2');
     await waitForDemoReady(tab2.cdp);
@@ -677,7 +677,7 @@ async function main() {
     // DIRECTION 3: Real Ed25519 Identity Persistence Across Page Reload
     // =========================================================================
     console.log('\n==> [Identity Persistence] Verifying real Ed25519 peerID/aft1/fingerprint persists across reload...');
-    const persistUrl = `http://127.0.0.1:${httpPort}/?noautoboot=1&profile=interop-persist&nobc=1&nonostr=1`;
+    const persistUrl = `http://127.0.0.1:${httpPort}/?noautoboot=1&profile=interop-persist&wisp=off&nobc=1&nonostr=1`;
     tabPersist = await openTab(cdpPort, persistUrl);
     attachWatchers(tabPersist.cdp, 'Persist');
     const beforeReload = await waitForDemoReady(tabPersist.cdp);

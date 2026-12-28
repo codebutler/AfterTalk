@@ -848,6 +848,10 @@ final class WASIVirtualEnvironment {
         }
     }
 
+    var activeServerSocketNumber: UInt8 {
+        serverSocket?.number ?? 250
+    }
+
     func syncActiveServerCore(_ core: AFPServerCore?, serverName: String) {
         serverCore = core
         hostedServerName = serverName

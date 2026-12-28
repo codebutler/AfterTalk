@@ -168,8 +168,8 @@ async function waitFrames(cdp, count = 8) {
 async function main() {
   const chromePath = findChrome();
   const { server, port } = await startIsolatedServer(distDir);
-  const url = `http://127.0.0.1:${port}/?nonostr=1`;
-  console.log(`==> Serving ${distDir} at ${url} (COOP/COEP enabled)`);
+  const url = `http://127.0.0.1:${port}/?wisp=off&nonostr=1`;
+  console.log(`==> Serving ${distDir} at ${url} (COOP/COEP enabled, ?wisp=off&nonostr=1 for deterministic offline CI)`);
   console.log(`==> Launching headless Chromium: ${chromePath}`);
 
   const chrome = spawn(chromePath, [
@@ -331,7 +331,17 @@ async function main() {
           hasTopBar: Boolean(document.getElementById('top-bar')),
           hasThemeToggle: Boolean(document.getElementById('theme-toggle-btn')),
           hasTaskbar: Boolean(taskbarRect && taskbarRect.height >= 34),
+          hasSerialTrayBtn: Boolean(document.getElementById('tray-serial-btn')),
+          hasNetworkTrayBtn: Boolean(document.getElementById('tray-network-btn')),
           hasTrayBtn: Boolean(document.getElementById('tray-aftertalk-btn')),
+          trayOrderOk: (() => {
+            const s = document.getElementById('tray-serial-btn')?.getBoundingClientRect();
+            const n = document.getElementById('tray-network-btn')?.getBoundingClientRect();
+            const a = document.getElementById('tray-aftertalk-btn')?.getBoundingClientRect();
+            const c = document.getElementById('tray-clock')?.getBoundingClientRect();
+            return Boolean(s && n && a && c && s.left < n.left && n.left < a.left && a.left < c.left);
+          })(),
+          wispEnabledWithOptOut: Boolean(window.afterTalkDemo.wisp?.status?.().enabled),
           clockText: document.getElementById('tray-clock')?.textContent?.trim() || '',
           stageTop: stageRect ? Math.round(stageRect.top) : -1,
           theme: window.afterTalkDemo.getTheme(),
@@ -351,7 +361,11 @@ async function main() {
     if (overlayCheck.hasTopBar) throw new Error('Expected #top-bar to be removed');
     if (overlayCheck.hasThemeToggle) throw new Error('Expected manual #theme-toggle-btn to be removed');
     if (!overlayCheck.hasTaskbar) throw new Error('Expected bottom #taskbar to be present');
+    if (!overlayCheck.hasSerialTrayBtn) throw new Error('Expected #tray-serial-btn in system tray');
+    if (!overlayCheck.hasNetworkTrayBtn) throw new Error('Expected #tray-network-btn in system tray');
     if (!overlayCheck.hasTrayBtn) throw new Error('Expected #tray-aftertalk-btn in system tray');
+    if (!overlayCheck.trayOrderOk) throw new Error('Expected tray order [Serial] [Network] [AfterTalk] | [Clock]');
+    if (overlayCheck.wispEnabledWithOptOut) throw new Error('Expected ?wisp=off to keep Wisp uplink disabled');
     if (overlayCheck.stageTop !== 0) throw new Error(`Expected #desktop-stage top === 0, got ${overlayCheck.stageTop}`);
     if (!overlayCheck.clockText || overlayCheck.clockText === '--:--') throw new Error('Expected live taskbar clock');
     if (!overlayCheck.hitInside) throw new Error('Expected afterTalkHitTest inside Chooser to be true');
@@ -1135,35 +1149,80 @@ async function main() {
     await browserClick(trayBtnPos.x, trayBtnPos.y);
     await sleep(150);
 
-    const trayMenuInfo = await cdp.eval(`
-      (function() {
-        const menu = document.getElementById('tray-menu');
-        const visible = Boolean(menu && !menu.classList.contains('hidden'));
-        const items = Array.from(menu?.querySelectorAll('.tray-menu-item, .tray-menu-header') || []).map((el) => ({
-          role: el.classList.contains('tray-menu-header') ? 'header' : 'item',
-          title: el.textContent.trim(),
-          id: Number(el.dataset.trayItemId || 0),
-          disabled: Boolean(el.disabled),
-        }));
-        const settingsEl = menu?.querySelector('[data-tray-title="Settings..."]');
-        const settingsRect = settingsEl ? settingsEl.getBoundingClientRect() : null;
-        return {
-          visible,
-          items,
-          settingsCenter: settingsRect ? {
-            x: Math.round(settingsRect.left + settingsRect.width / 2),
-            y: Math.round(settingsRect.top + settingsRect.height / 2),
-          } : null,
-        };
-      })()
-    `);
-    console.log('==> Live WASI StatusBarController tray menu:', JSON.stringify(trayMenuInfo));
+    async function inspectTrayMenu() {
+      return cdp.eval(`
+        (function() {
+          const menu = document.getElementById('tray-menu');
+          const visible = Boolean(menu && !menu.classList.contains('hidden'));
+          const items = Array.from(menu?.querySelectorAll('.tray-menu-item, .tray-menu-header') || []).map((el) => {
+            const isHeader = el.classList.contains('tray-menu-header');
+            const labelEl = el.querySelector('.tray-menu-label');
+            const checkEl = el.querySelector('.tray-menu-check');
+            return {
+              role: isHeader ? 'header' : 'item',
+              title: (labelEl ? labelEl.textContent : el.textContent).trim(),
+              id: Number(el.dataset.trayItemId || 0),
+              disabled: Boolean(el.disabled),
+              checked: el.dataset.trayChecked ?? null,
+              checkMark: checkEl ? checkEl.textContent.trim() : '',
+            };
+          });
+          const centerOf = (title) => {
+            const el = menu?.querySelector(\`[data-tray-title="\${title}"]\`);
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+          };
+          return {
+            visible,
+            items,
+            showAfterTalkCenter: centerOf('Show AfterTalk'),
+            settingsCenter: centerOf('Settings...'),
+          };
+        })()
+      `);
+    }
+
+    const trayMenuInfo = await inspectTrayMenu();
+    console.log('==> Live WASI StatusBarController tray menu (checked):', JSON.stringify(trayMenuInfo));
     if (!trayMenuInfo.visible) throw new Error('Expected #tray-menu to open when clicking #tray-aftertalk-btn');
     const trayTitles = trayMenuInfo.items.map((i) => i.title);
-    for (const required of ['Chooser...', 'Network Inspector...', 'Settings...', 'Quit AfterTalk']) {
+    for (const required of ['Show AfterTalk', 'Saved Servers', 'Services', 'Settings...', 'Quit AfterTalk']) {
       if (!trayTitles.some((t) => t.includes(required))) {
         throw new Error(`Expected live StatusBarController tray menu item "${required}", got: ${JSON.stringify(trayTitles)}`);
       }
+    }
+    for (const removed of [
+      'Chooser...',
+      'Server Address...',
+      'Mounted Volumes',
+      'Mounted Volumes...',
+      'Compact Mode',
+      'Utilities',
+      'Network Inspector...',
+      'Packet Monitor...',
+      'Program Linking...',
+      'Helper Monitor...',
+      'Customize Toolbar...',
+      'Setup Assistant...',
+      'Bring All to Front',
+      'Check for Updates...',
+    ]) {
+      if (trayTitles.includes(removed)) {
+        throw new Error(`Expected removed tray menu item "${removed}" to be absent, got: ${JSON.stringify(trayTitles)}`);
+      }
+    }
+    const showItemChecked = trayMenuInfo.items[0];
+    if (!showItemChecked || showItemChecked.title !== 'Show AfterTalk' || showItemChecked.checked !== 'true' || showItemChecked.checkMark !== '✓') {
+      throw new Error(`Expected first tray item "Show AfterTalk" to be checked with ✓, got: ${JSON.stringify(showItemChecked)}`);
+    }
+    const savedServersHeader = trayMenuInfo.items[1];
+    const firstSavedServer = trayMenuInfo.items[2];
+    if (!savedServersHeader || savedServersHeader.role !== 'header' || savedServersHeader.title !== 'Saved Servers') {
+      throw new Error(`Expected second tray item to be flat "Saved Servers" header, got: ${JSON.stringify(savedServersHeader)}`);
+    }
+    if (!firstSavedServer || firstSavedServer.role !== 'item' || !firstSavedServer.title.includes('Quadra 650') || firstSavedServer.id <= 0) {
+      throw new Error(`Expected flat "Quadra 650" item under Saved Servers header, got: ${JSON.stringify(firstSavedServer)}`);
     }
     await cdp.screenshot(path.join(shotsDir, '13-tray-menu-light.png'));
     console.log('==> Captured 13-tray-menu-light.png');
@@ -1173,13 +1232,62 @@ async function main() {
     await cdp.screenshot(path.join(shotsDir, '14-tray-menu-dark.png'));
     console.log('==> Captured 14-tray-menu-dark.png');
 
-    // Invoke real Swift `StatusBarController` item ("Settings...") by clicking it in the upward popup menu!
+    // Toggle "Show AfterTalk" OFF to hide the main AfterTalk window and clear the checkmark!
     await setColorScheme('light');
     await waitFrames(cdp, 6);
+    const rectsBeforeHide = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
+    if (!trayMenuInfo.showAfterTalkCenter) throw new Error('Show AfterTalk item not found in tray menu');
+    console.log(`==> Clicking "Show AfterTalk" (hide) at (${trayMenuInfo.showAfterTalkCenter.x}, ${trayMenuInfo.showAfterTalkCenter.y})...`);
+    await browserClick(trayMenuInfo.showAfterTalkCenter.x, trayMenuInfo.showAfterTalkCenter.y);
+    await waitFrames(cdp, 15);
+    const rectsAfterHide = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
+    console.log('==> Window rects before/after hiding via Show AfterTalk:', rectsBeforeHide.length, '->', rectsAfterHide.length);
+    if (rectsAfterHide.length >= rectsBeforeHide.length) {
+      throw new Error(`Expected clicking "Show AfterTalk" while checked to hide the main window (${rectsBeforeHide.length} -> ${rectsAfterHide.length})`);
+    }
+
+    // Re-open the tray menu and verify "Show AfterTalk" is now unchecked in Light & Dark modes!
+    await browserClick(trayBtnPos.x, trayBtnPos.y);
+    await sleep(150);
+    const trayMenuUnchecked = await inspectTrayMenu();
+    console.log('==> Live WASI StatusBarController tray menu (unchecked):', JSON.stringify(trayMenuUnchecked));
+    const showItemUnchecked = trayMenuUnchecked.items[0];
+    if (!showItemUnchecked || showItemUnchecked.title !== 'Show AfterTalk' || showItemUnchecked.checked !== 'false' || showItemUnchecked.checkMark !== '') {
+      throw new Error(`Expected "Show AfterTalk" to be unchecked with no checkmark after hiding, got: ${JSON.stringify(showItemUnchecked)}`);
+    }
+    await cdp.screenshot(path.join(shotsDir, '14b-tray-menu-unchecked-light.png'));
+    console.log('==> Captured 14b-tray-menu-unchecked-light.png');
+
+    await setColorScheme('dark');
+    await waitFrames(cdp, 10);
+    await cdp.screenshot(path.join(shotsDir, '14c-tray-menu-unchecked-dark.png'));
+    console.log('==> Captured 14c-tray-menu-unchecked-dark.png');
+
+    // Toggle "Show AfterTalk" back ON to restore the main AfterTalk window and checkmark!
+    await setColorScheme('light');
+    await waitFrames(cdp, 6);
+    if (!trayMenuUnchecked.showAfterTalkCenter) throw new Error('Show AfterTalk item not found in unchecked tray menu');
+    console.log(`==> Clicking "Show AfterTalk" (show) at (${trayMenuUnchecked.showAfterTalkCenter.x}, ${trayMenuUnchecked.showAfterTalkCenter.y})...`);
+    await browserClick(trayMenuUnchecked.showAfterTalkCenter.x, trayMenuUnchecked.showAfterTalkCenter.y);
+    await waitFrames(cdp, 15);
+    const rectsAfterShow = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
+    console.log('==> Window rects after restoring via Show AfterTalk:', rectsAfterHide.length, '->', rectsAfterShow.length);
+    if (rectsAfterShow.length < rectsBeforeHide.length) {
+      throw new Error(`Expected clicking "Show AfterTalk" while unchecked to restore the main window (${rectsAfterHide.length} -> ${rectsAfterShow.length})`);
+    }
+
+    // Re-open the tray menu, confirm checkmark restored, and click "Settings..."!
+    await browserClick(trayBtnPos.x, trayBtnPos.y);
+    await sleep(150);
+    const trayMenuRestored = await inspectTrayMenu();
+    const showItemRestored = trayMenuRestored.items[0];
+    if (!showItemRestored || showItemRestored.checked !== 'true' || showItemRestored.checkMark !== '✓') {
+      throw new Error(`Expected "Show AfterTalk" checkmark to be restored after showing, got: ${JSON.stringify(showItemRestored)}`);
+    }
     const rectsBeforeSettings = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
-    if (!trayMenuInfo.settingsCenter) throw new Error('Settings... item not found in tray menu');
-    console.log(`==> Clicking "Settings..." in live StatusBarController tray menu at (${trayMenuInfo.settingsCenter.x}, ${trayMenuInfo.settingsCenter.y})...`);
-    await browserClick(trayMenuInfo.settingsCenter.x, trayMenuInfo.settingsCenter.y);
+    if (!trayMenuRestored.settingsCenter) throw new Error('Settings... item not found in tray menu');
+    console.log(`==> Clicking "Settings..." in live StatusBarController tray menu at (${trayMenuRestored.settingsCenter.x}, ${trayMenuRestored.settingsCenter.y})...`);
+    await browserClick(trayMenuRestored.settingsCenter.x, trayMenuRestored.settingsCenter.y);
     await waitFrames(cdp, 20);
     const rectsAfterSettings = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
     console.log('==> Window rects before/after clicking Settings... in tray menu:', rectsBeforeSettings.length, '->', rectsAfterSettings.length);
@@ -1233,8 +1341,6 @@ async function main() {
           name: row.querySelector('.net-port-name')?.textContent?.trim() || '',
           meta: row.querySelector('.net-port-meta')?.textContent?.trim() || '',
         }));
-        const rescanBtn = document.getElementById('net-rescan-btn');
-        const rr = rescanBtn ? rescanBtn.getBoundingClientRect() : null;
         return {
           visible: Boolean(pop && !pop.classList.contains('hidden')),
           trayMenuClosed: Boolean(trayMenu && trayMenu.classList.contains('hidden')),
@@ -1253,9 +1359,11 @@ async function main() {
           leases: document.getElementById('net-vnet-leases-summary')?.textContent?.trim() || '',
           listeners: document.getElementById('net-vnet-listeners')?.textContent?.trim() || '',
           wispStatus: document.getElementById('net-wisp-status')?.textContent?.trim() || '',
+          wispFormHidden: Boolean(document.getElementById('net-wisp-form')?.classList.contains('hidden')),
+          hasCustomBtn: Boolean(document.getElementById('net-wisp-custom-btn')),
           p2pStatus: document.getElementById('net-p2p-status')?.textContent?.trim() || '',
-          serialStatus: document.getElementById('net-serial-status')?.textContent?.trim() || '',
-          rescanCenter: rr ? { x: Math.round(rr.left + rr.width / 2), y: Math.round(rr.top + rr.height / 2) } : null,
+          hasDuplicateSerialRow: Boolean(document.getElementById('net-serial-status')),
+          hasRescanBtn: Boolean(document.getElementById('net-rescan-btn')),
         };
       })()
     `);
@@ -1263,6 +1371,10 @@ async function main() {
     if (!netPopoverInfo.visible) throw new Error('Expected #network-popover to open when clicking #tray-network-btn');
     if (!netPopoverInfo.trayMenuClosed) throw new Error('Expected opening #network-popover to close #tray-menu');
     if (!netPopoverInfo.inViewport) throw new Error('Expected #network-popover to fit cleanly above system tray inside viewport');
+    if (netPopoverInfo.hasDuplicateSerialRow) throw new Error('Expected duplicate #net-serial-status row to be removed from #network-popover');
+    if (netPopoverInfo.hasRescanBtn) throw new Error('Expected #net-rescan-btn to be removed from #network-popover');
+    if (!netPopoverInfo.hasCustomBtn) throw new Error('Expected #net-wisp-custom-btn in Wisp preset row');
+    if (!netPopoverInfo.wispFormHidden) throw new Error('Expected #net-wisp-form to be hidden when Off/Mercury/Anura is selected');
     if (!netPopoverInfo.node || netPopoverInfo.node === 'Starting…') {
       throw new Error(`Expected acquired AppleTalk node address in popover, got "${netPopoverInfo.node}"`);
     }
@@ -1277,7 +1389,7 @@ async function main() {
       throw new Error(`Expected 10.0.2.1 gateway in popover, got "${netPopoverInfo.gateway}"`);
     }
     if (netPopoverInfo.wispStatus !== 'Off') {
-      throw new Error(`Expected Wisp uplink to be Off by default, got "${netPopoverInfo.wispStatus}"`);
+      throw new Error(`Expected Wisp uplink to be Off under ?wisp=off, got "${netPopoverInfo.wispStatus}"`);
     }
 
     await setColorScheme('light');
@@ -1293,11 +1405,22 @@ async function main() {
     await setColorScheme('light');
     await waitFrames(cdp, 8);
 
-    // Click "Rescan AppleTalk" and verify clean NBP trigger with zero errors
-    if (!netPopoverInfo.rescanCenter) throw new Error('#net-rescan-btn not found');
-    console.log(`==> Clicking Rescan AppleTalk at (${netPopoverInfo.rescanCenter.x}, ${netPopoverInfo.rescanCenter.y})...`);
-    await browserClick(netPopoverInfo.rescanCenter.x, netPopoverInfo.rescanCenter.y);
-    await sleep(150);
+    // Verify clicking "Custom" reveals & focuses the custom Wisp URL form, and clicking "Off" collapses it again!
+    const customToggleCheck = await cdp.eval(`
+      (function() {
+        document.getElementById('net-wisp-custom-btn')?.click();
+        const expanded = !document.getElementById('net-wisp-form')?.classList.contains('hidden');
+        const customActive = Boolean(document.getElementById('net-wisp-custom-btn')?.classList.contains('is-active'));
+        const inputFocused = document.activeElement === document.getElementById('net-wisp-url');
+        document.getElementById('net-wisp-off-btn')?.click();
+        const collapsedAfterOff = Boolean(document.getElementById('net-wisp-form')?.classList.contains('hidden'));
+        return { expanded, customActive, inputFocused, collapsedAfterOff };
+      })()
+    `);
+    console.log('==> Wisp Custom toggle check:', JSON.stringify(customToggleCheck));
+    if (!customToggleCheck.expanded || !customToggleCheck.customActive || !customToggleCheck.inputFocused || !customToggleCheck.collapsedAfterOff) {
+      throw new Error(`Wisp Custom toggle verification failed: ${JSON.stringify(customToggleCheck)}`);
+    }
 
     // Verify Escape dismisses #network-popover cleanly
     await browserKey('Escape', 'Escape', 27);
@@ -1313,6 +1436,340 @@ async function main() {
     const closedByOutside = await cdp.eval(`document.getElementById('network-popover')?.classList.contains('hidden')`);
     if (!closedByOutside) throw new Error('Expected clicking outside to dismiss #network-popover');
     console.log('==> Confirmed Network Status tray icon, popover, Rescan, Escape, and outside-click dismissal!');
+
+    // Step F: Verify the dedicated WebSerial system tray icon & Platinum popover!
+    // Open #network-popover first, then click #tray-serial-btn to prove mutual exclusion across all 3 tray popups.
+    await browserClick(netBtnInfo.x, netBtnInfo.y);
+    await sleep(120);
+
+    const serialBtnInfo = await cdp.eval(`
+      (function() {
+        const btn = document.getElementById('tray-serial-btn');
+        const dot = document.getElementById('tray-serial-dot');
+        if (!btn) return null;
+        const r = btn.getBoundingClientRect();
+        return {
+          x: Math.round(r.left + r.width / 2),
+          y: Math.round(r.top + r.height / 2),
+          title: btn.title || '',
+          dotConnected: Boolean(dot && dot.classList.contains('is-connected')),
+        };
+      })()
+    `);
+    if (!serialBtnInfo) throw new Error('#tray-serial-btn not found in system tray');
+    console.log('==> WebSerial tray button info:', JSON.stringify(serialBtnInfo));
+    if (serialBtnInfo.dotConnected) throw new Error('Expected #tray-serial-dot to start idle (not connected)');
+
+    // Install a mock navigator.serial provider to test full ARAP + TashTalk connect/disconnect + traffic LED!
+    await cdp.eval(`
+      (function() {
+        window.__origSerialDescriptor = Object.getOwnPropertyDescriptor(Navigator.prototype, 'serial')
+          || Object.getOwnPropertyDescriptor(navigator, 'serial');
+        function makeMockSerialPort(vid, pid) {
+          let closed = false;
+          let rxController = null;
+          const readable = new ReadableStream({
+            start(controller) { rxController = controller; },
+            cancel() { closed = true; },
+          });
+          const writable = new WritableStream({
+            write() {},
+            close() { closed = true; },
+          });
+          return {
+            _pushRx(bytes) { if (!closed && rxController) rxController.enqueue(new Uint8Array(bytes)); },
+            getInfo() { return { usbVendorId: vid, usbProductId: pid }; },
+            async open() { closed = false; },
+            async close() { closed = true; },
+            addEventListener() {},
+            removeEventListener() {},
+            readable,
+            writable,
+          };
+        }
+        let callIndex = 0;
+        window.__mockSerialPorts = [];
+        Object.defineProperty(navigator, 'serial', {
+          configurable: true,
+          value: {
+            addEventListener() {},
+            removeEventListener() {},
+            async requestPort() {
+              const idx = callIndex++;
+              const port = idx === 0 ? makeMockSerialPort(0x0403, 0x6001) : makeMockSerialPort(0x04d8, 0x00dd);
+              window.__mockSerialPorts.push(port);
+              return port;
+            },
+          },
+        });
+      })()
+    `);
+
+    console.log(`==> Clicking WebSerial tray icon at (${serialBtnInfo.x}, ${serialBtnInfo.y})...`);
+    await browserClick(serialBtnInfo.x, serialBtnInfo.y);
+    await sleep(160);
+
+    const serialOpenInfo = await cdp.eval(`
+      (function() {
+        const pop = document.getElementById('serial-popover');
+        const netPop = document.getElementById('network-popover');
+        const trayMenu = document.getElementById('tray-menu');
+        const trayEl = document.getElementById('system-tray');
+        const r = pop ? pop.getBoundingClientRect() : null;
+        const tr = trayEl ? trayEl.getBoundingClientRect() : null;
+        const arapBtn = document.getElementById('serial-arap-btn');
+        const ttBtn = document.getElementById('serial-tashtalk-btn');
+        const baudOpts = Array.from(document.querySelectorAll('#serial-arap-baud option')).map((o) => o.value);
+        return {
+          visible: Boolean(pop && !pop.classList.contains('hidden')),
+          netClosed: Boolean(netPop && netPop.classList.contains('hidden')),
+          trayClosed: Boolean(trayMenu && trayMenu.classList.contains('hidden')),
+          inViewport: Boolean(r && r.left >= 0 && r.top >= 0 && r.right <= window.innerWidth && r.bottom <= tr.top + 2),
+          unsupportedHidden: Boolean(document.getElementById('serial-unsupported-note')?.classList.contains('hidden')),
+          defaultBaud: document.getElementById('serial-arap-baud')?.value,
+          baudOpts,
+          arapBtnText: arapBtn?.textContent?.trim(),
+          arapDisabled: Boolean(arapBtn?.disabled),
+          ttBtnText: ttBtn?.textContent?.trim(),
+          ttDisabled: Boolean(ttBtn?.disabled),
+        };
+      })()
+    `);
+    console.log('==> WebSerial popover initial state:', JSON.stringify(serialOpenInfo));
+    if (!serialOpenInfo.visible) throw new Error('Expected #serial-popover to open on clicking #tray-serial-btn');
+    if (!serialOpenInfo.netClosed || !serialOpenInfo.trayClosed) throw new Error('Expected #serial-popover to close #network-popover and #tray-menu');
+    if (!serialOpenInfo.inViewport) throw new Error('Expected #serial-popover to fit cleanly above tray');
+    if (!serialOpenInfo.unsupportedHidden) throw new Error('Expected unsupported notice hidden when navigator.serial is present');
+    if (serialOpenInfo.defaultBaud !== '57600') throw new Error(`Expected default ARAP baud 57600, got ${serialOpenInfo.defaultBaud}`);
+    for (const rate of ['57600', '115200', '38400', '19200']) {
+      if (!serialOpenInfo.baudOpts.includes(rate)) throw new Error(`Missing ARAP baud rate ${rate}`);
+    }
+
+    // Connect ARAP serial port via popover button, inject mock RX bytes, verify live status & LED
+    const serialConnected = await cdp.eval(`
+      (async function() {
+        document.getElementById('serial-arap-btn').click();
+        await new Promise((r) => setTimeout(r, 120));
+        window.__mockSerialPorts[0]?._pushRx([0x41, 0x54, 0x0d, 0x0a, 0x4f, 0x4b, 0x0d, 0x0a]);
+        await new Promise((r) => setTimeout(r, 120));
+        document.getElementById('serial-tashtalk-btn').click();
+        await new Promise((r) => setTimeout(r, 140));
+        return {
+          headerState: document.getElementById('serial-header-state')?.textContent?.trim(),
+          arapStatus: document.getElementById('serial-arap-status')?.textContent?.trim(),
+          arapBtn: document.getElementById('serial-arap-btn')?.textContent?.trim(),
+          arapBaudDisabled: Boolean(document.getElementById('serial-arap-baud')?.disabled),
+          arapRx: document.getElementById('serial-arap-rx')?.textContent?.trim(),
+          ttStatus: document.getElementById('serial-tashtalk-status')?.textContent?.trim(),
+          ttBtn: document.getElementById('serial-tashtalk-btn')?.textContent?.trim(),
+          dotConnected: Boolean(document.getElementById('tray-serial-dot')?.classList.contains('is-connected')),
+          trayTitle: document.getElementById('tray-serial-btn')?.title || '',
+        };
+      })()
+    `);
+    console.log('==> WebSerial popover connected state:', JSON.stringify(serialConnected));
+    if (!serialConnected.dotConnected || serialConnected.arapBtn !== 'Disconnect' || serialConnected.ttBtn !== 'Disconnect') {
+      throw new Error(`Expected ARAP & TashTalk connected via #serial-popover, got: ${JSON.stringify(serialConnected)}`);
+    }
+    if (!serialConnected.arapBaudDisabled || serialConnected.arapRx === '0 B') {
+      throw new Error(`Expected ARAP baud disabled while connected and non-zero RX bytes, got: ${JSON.stringify(serialConnected)}`);
+    }
+
+    await setColorScheme('light');
+    await waitFrames(cdp, 12);
+    await cdp.screenshot(path.join(shotsDir, '18-serial-popover-light.png'));
+    console.log('==> Captured 18-serial-popover-light.png');
+
+    await setColorScheme('dark');
+    await waitFrames(cdp, 12);
+    await cdp.screenshot(path.join(shotsDir, '19-serial-popover-dark.png'));
+    console.log('==> Captured 19-serial-popover-dark.png');
+
+    // Disconnect both via popover buttons and verify clean return to Idle
+    const serialDisconnected = await cdp.eval(`
+      (async function() {
+        document.getElementById('serial-arap-btn').click();
+        await new Promise((r) => setTimeout(r, 120));
+        document.getElementById('serial-tashtalk-btn').click();
+        await new Promise((r) => setTimeout(r, 120));
+        return {
+          arapBtn: document.getElementById('serial-arap-btn')?.textContent?.trim(),
+          ttBtn: document.getElementById('serial-tashtalk-btn')?.textContent?.trim(),
+          arapStatus: document.getElementById('serial-arap-status')?.textContent?.trim(),
+          ttStatus: document.getElementById('serial-tashtalk-status')?.textContent?.trim(),
+          dotConnected: Boolean(document.getElementById('tray-serial-dot')?.classList.contains('is-connected')),
+        };
+      })()
+    `);
+    if (serialDisconnected.dotConnected || serialDisconnected.arapBtn !== 'Connect Serial Port…' || serialDisconnected.ttBtn !== 'Connect TashTalk…') {
+      throw new Error(`Expected clean disconnect of ARAP & TashTalk, got: ${JSON.stringify(serialDisconnected)}`);
+    }
+
+    // Verify unsupported browser message & disabled connect buttons when navigator.serial is absent
+    const serialUnsupported = await cdp.eval(`
+      (function() {
+        Object.defineProperty(navigator, 'serial', { configurable: true, value: undefined });
+        window.afterTalkDemo.closeSerialPopover();
+        window.afterTalkDemo.openSerialPopover();
+        const note = document.getElementById('serial-unsupported-note');
+        const res = {
+          noteVisible: Boolean(note && !note.classList.contains('hidden')),
+          noteText: note?.textContent?.trim() || '',
+          arapDisabled: Boolean(document.getElementById('serial-arap-btn')?.disabled),
+          ttDisabled: Boolean(document.getElementById('serial-tashtalk-btn')?.disabled),
+          baudDisabled: Boolean(document.getElementById('serial-arap-baud')?.disabled),
+        };
+        if (window.__origSerialDescriptor) {
+          Object.defineProperty(navigator, 'serial', window.__origSerialDescriptor);
+        } else {
+          delete navigator.serial;
+        }
+        return res;
+      })()
+    `);
+    console.log('==> WebSerial unsupported-browser check:', JSON.stringify(serialUnsupported));
+    if (!serialUnsupported.noteVisible
+        || !serialUnsupported.noteText.includes('Chromium-based browser')
+        || !serialUnsupported.arapDisabled
+        || !serialUnsupported.ttDisabled
+        || !serialUnsupported.baudDisabled) {
+      throw new Error(`Expected clean unsupported WebSerial message & disabled controls, got: ${JSON.stringify(serialUnsupported)}`);
+    }
+
+    // Verify Escape and outside-click dismiss #serial-popover cleanly
+    await setColorScheme('light');
+    await waitFrames(cdp, 6);
+    await browserKey('Escape', 'Escape', 27);
+    await sleep(100);
+    const serialClosedByEsc = await cdp.eval(`document.getElementById('serial-popover')?.classList.contains('hidden')`);
+    if (!serialClosedByEsc) throw new Error('Expected Escape key to dismiss #serial-popover');
+
+    await browserClick(serialBtnInfo.x, serialBtnInfo.y);
+    await sleep(120);
+    await browserClick(40, 40);
+    await sleep(120);
+    const serialClosedByOutside = await cdp.eval(`document.getElementById('serial-popover')?.classList.contains('hidden')`);
+    if (!serialClosedByOutside) throw new Error('Expected outside click to dismiss #serial-popover');
+    console.log('==> Confirmed WebSerial tray icon, popover, mock connect/disconnect, unsupported message, Escape, and outside-click dismissal!');
+
+    // Step G: Verify default `/demo/` boot (WITHOUT `?wisp=off`) auto-enables Wisp (`mercury`) cleanly!
+    const defaultWispTabTarget = await (await fetch(
+      `http://127.0.0.1:${debugPort}/json/new?about:blank`,
+      { method: 'PUT' },
+    )).json();
+    const wispTabCdp = new CDPClient(defaultWispTabTarget.webSocketDebuggerUrl);
+    await wispTabCdp.ready;
+    try {
+      await wispTabCdp.send('Runtime.enable');
+      await wispTabCdp.send('Page.enable');
+      await wispTabCdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      // Intercept WebSocket strictly for the default Mercury relay URL so zero external network traffic runs in CI!
+      await wispTabCdp.send('Page.addScriptToEvaluateOnNewDocument', {
+        source: `
+          (function() {
+            const NativeWS = window.WebSocket;
+            window.__wispAutoConnectUrls = [];
+            window.__wispMockSockets = [];
+            window.WebSocket = function(url, protocols) {
+              if (String(url).includes('wisp.mercurywork.shop')) {
+                window.__wispAutoConnectUrls.push(String(url));
+                const sock = {
+                  url: String(url),
+                  binaryType: 'arraybuffer',
+                  readyState: 0,
+                  onopen: null, onmessage: null, onclose: null, onerror: null,
+                  send() {},
+                  close() { this.readyState = 3; this.onclose?.(); },
+                  _emitOpen() { this.readyState = 1; this.onopen?.(); },
+                  _emitClose() { this.readyState = 3; this.onclose?.(); },
+                };
+                window.__wispMockSockets.push(sock);
+                return sock;
+              }
+              return protocols ? new NativeWS(url, protocols) : new NativeWS(url);
+            };
+            window.WebSocket.prototype = NativeWS.prototype;
+          })();
+        `,
+      });
+      await wispTabCdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/?noautoboot=1&profile=wisp-default-test&ephemeral=1` });
+      const wispWaitStart = Date.now();
+      let wispTabReady = false;
+      while (Date.now() - wispWaitStart < 45000) {
+        const ready = await wispTabCdp.eval(`Boolean(window.afterTalkDemo?.isReady && window.afterTalkDemo.getAfterTalkStatus()?.nodeAddress)`);
+        if (ready) { wispTabReady = true; break; }
+        await sleep(200);
+      }
+      if (!wispTabReady) throw new Error('Timed out waiting for default-Wisp verification tab to boot');
+
+      const defaultWispCheck = await wispTabCdp.eval(`
+        (async function() {
+          const initialStatus = window.afterTalkDemo.wisp.status();
+          window.afterTalkDemo.openNetworkPopover();
+          const connectingText = document.getElementById('net-wisp-status')?.textContent?.trim();
+
+          window.__wispMockSockets[0]?._emitOpen();
+          await new Promise((r) => setTimeout(r, 60));
+          const connectedStatus = window.afterTalkDemo.wisp.status();
+          const connectedText = document.getElementById('net-wisp-status')?.textContent?.trim();
+          const dotBlue = Boolean(document.getElementById('tray-network-dot')?.classList.contains('is-wisp-connected'));
+
+          return {
+            urls: window.__wispAutoConnectUrls,
+            initialStatus,
+            connectingText,
+            connectedStatus,
+            connectedText,
+            dotBlue,
+          };
+        })()
+      `);
+      console.log('==> Default Wisp auto-connect E2E check:', JSON.stringify(defaultWispCheck));
+      if (!defaultWispCheck.urls.some((u) => u.includes('wisp.mercurywork.shop'))) {
+        throw new Error(`Expected default boot to attempt Mercury Wisp auto-connect, got URLs: ${JSON.stringify(defaultWispCheck.urls)}`);
+      }
+      if (!defaultWispCheck.initialStatus?.enabled || defaultWispCheck.connectingText !== 'Connecting…') {
+        throw new Error(`Expected initial default Wisp state Connecting…, got: ${JSON.stringify(defaultWispCheck)}`);
+      }
+      if (!defaultWispCheck.connectedStatus?.connected || defaultWispCheck.connectedText !== 'Connected (Mercury)' || !defaultWispCheck.dotBlue) {
+        throw new Error(`Expected Connected (Mercury) after socket open, got: ${JSON.stringify(defaultWispCheck)}`);
+      }
+
+      // Capture Light & Dark screenshots of the updated Network popover showing Connected (Mercury) & 3-icon tray!
+      await wispTabCdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+      await waitFrames(wispTabCdp, 12);
+      await wispTabCdp.screenshot(path.join(shotsDir, '20-network-wisp-connected-light.png'));
+      console.log('==> Captured 20-network-wisp-connected-light.png');
+
+      await wispTabCdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+      await waitFrames(wispTabCdp, 12);
+      await wispTabCdp.screenshot(path.join(shotsDir, '21-network-wisp-connected-dark.png'));
+      console.log('==> Captured 21-network-wisp-connected-dark.png');
+
+      // Simulate relay unreachable / disconnect -> graceful Offline / Relay unavailable state
+      const offlineCheck = await wispTabCdp.eval(`
+        (async function() {
+          window.__wispMockSockets[0]?._emitClose();
+          await new Promise((r) => setTimeout(r, 60));
+          return {
+            status: window.afterTalkDemo.wisp.status(),
+            text: document.getElementById('net-wisp-status')?.textContent?.trim(),
+          };
+        })()
+      `);
+      console.log('==> Default Wisp unreachable fallback check:', JSON.stringify(offlineCheck));
+      if (offlineCheck.status?.state !== 'unavailable' || offlineCheck.text !== 'Offline / Relay unavailable') {
+        throw new Error(`Expected Offline / Relay unavailable when relay drops, got: ${JSON.stringify(offlineCheck)}`);
+      }
+    } finally {
+      wispTabCdp.close();
+      await fetch(`http://127.0.0.1:${debugPort}/json/close/${defaultWispTabTarget.id}`).catch(() => {});
+    }
 
     const afterChooser = await cdp.eval(`({
       sw: window.afterTalkDemo.getSwitchSnapshot(),
