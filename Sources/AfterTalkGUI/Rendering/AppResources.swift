@@ -26,23 +26,31 @@ enum AppResources {
     /// `AfterTalkGUI` is installed into `/usr/bin` and its resources live in
     /// `/usr/share/aftertalk/AfterTalk_AfterTalkGUI.resources`.
     private static func locateLinuxResourceBundle() -> Bundle {
-        let bundleName = "AfterTalk_AfterTalkGUI.resources"
+        // Swift 6.2 (native build system) emits `.resources`; Swift 6.4+ (`swiftbuild`) emits `.bundle`.
+        let bundleNames = [
+            "AfterTalk_AfterTalkGUI.resources",
+            "AfterTalk_AfterTalkGUI.bundle",
+        ]
 
         // 1. Prefer the bundle alongside the running binary (local `swift build` / `swift run`).
-        let siblingURL = Bundle.main.bundleURL.appendingPathComponent(bundleName, isDirectory: true)
-        if let sibling = Bundle(url: siblingURL) {
-            return sibling
+        for bundleName in bundleNames {
+            let siblingURL = Bundle.main.bundleURL.appendingPathComponent(bundleName, isDirectory: true)
+            if let sibling = Bundle(url: siblingURL) {
+                return sibling
+            }
         }
 
         // 2. Search XDG_DATA_DIRS (freedesktop Base Directory Spec default: /usr/local/share:/usr/share).
         let xdgDataDirs = ProcessInfo.processInfo.environment["XDG_DATA_DIRS"]
             .flatMap { $0.isEmpty ? nil : $0 } ?? "/usr/local/share:/usr/share"
         for dir in xdgDataDirs.split(separator: ":").map(String.init) where !dir.isEmpty {
-            let packagedURL = URL(fileURLWithPath: dir, isDirectory: true)
-                .appendingPathComponent("aftertalk", isDirectory: true)
-                .appendingPathComponent(bundleName, isDirectory: true)
-            if let packaged = Bundle(url: packagedURL) {
-                return packaged
+            for bundleName in bundleNames {
+                let packagedURL = URL(fileURLWithPath: dir, isDirectory: true)
+                    .appendingPathComponent("aftertalk", isDirectory: true)
+                    .appendingPathComponent(bundleName, isDirectory: true)
+                if let packaged = Bundle(url: packagedURL) {
+                    return packaged
+                }
             }
         }
 

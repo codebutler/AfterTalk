@@ -76,9 +76,15 @@ package() {
   install -Dm755 "${bin_dir}/aft" "${pkgdir}/usr/bin/aft"
   install -Dm755 "${bin_dir}/AfterTalkGUI" "${pkgdir}/usr/bin/AfterTalkGUI"
 
+  local gui_res=""
   if [[ -d "${bin_dir}/AfterTalk_AfterTalkGUI.resources" ]]; then
+    gui_res="${bin_dir}/AfterTalk_AfterTalkGUI.resources"
+  elif [[ -d "${bin_dir}/AfterTalk_AfterTalkGUI.bundle" ]]; then
+    gui_res="${bin_dir}/AfterTalk_AfterTalkGUI.bundle"
+  fi
+  if [[ -n "$gui_res" ]]; then
     install -dm755 "${pkgdir}/usr/share/aftertalk"
-    cp -a "${bin_dir}/AfterTalk_AfterTalkGUI.resources" \
+    cp -a "$gui_res" \
       "${pkgdir}/usr/share/aftertalk/AfterTalk_AfterTalkGUI.resources"
     find "${pkgdir}/usr/share/aftertalk/AfterTalk_AfterTalkGUI.resources" -type d -exec chmod 755 {} +
     find "${pkgdir}/usr/share/aftertalk/AfterTalk_AfterTalkGUI.resources" -type f -exec chmod 644 {} +
