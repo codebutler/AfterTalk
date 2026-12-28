@@ -91,7 +91,11 @@ access at any time.
 Choose a download from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases).
 Each release includes checksums so you can verify your download.
 
-- **macOS 26 or later (Apple Silicon & Intel)** — Open the signed disk image, drag **AfterTalk.app** to
+- **macOS 26 or later (Apple Silicon & Intel)** — Install with Homebrew (installs **AfterTalk.app** and the `aft` CLI):
+  ```sh
+  brew install --cask codebutler/tap/aftertalk
+  ```
+  Or open the signed disk image from GitHub Releases, drag **AfterTalk.app** to
   Applications and follow the **Setup Assistant**. Reopen it from the File menu anytime.
   The command-line tool is inside the app at `AfterTalk.app/Contents/MacOS/aft`.
 - **Linux (Debian, Ubuntu, Raspberry Pi OS, Arch & Omarchy)** — Configure the signed APT or
@@ -137,7 +141,10 @@ add this entry to `claude_desktop_config.json` or `.cursor/mcp.json`.
 ```
 
 See [Connect an assistant](docs/REFERENCE.md#model-context-protocol-server-aft-mcp)
-to choose which tools it can use or turn on read-only access.
+to choose which tools it can use or turn on read-only access. To teach Claude Code,
+Codex, Cursor, Gemini CLI, and other agents Classic Mac workflows (including Program
+Linking and Remote Control setup), install the official [Agent Skill](skills/aftertalk/SKILL.md):
+`npx skills add codebutler/AfterTalk`.
 
 ## All features & reference guides
 
