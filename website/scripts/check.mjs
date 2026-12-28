@@ -71,6 +71,7 @@ assert.deepEqual(errors, []);
 const requiredFiles = [
   'index.html',
   'docs/start/index.html',
+  'install.sh',
   'llms.txt',
   'llms-full.txt',
   'test-matrix/index.html',
@@ -95,12 +96,14 @@ assert(!full.includes('](' + DEFAULT_BASE));
 assert(!full.includes('](' + base.pathname));
 if (base.pathname !== DEFAULT_BASE) {
   const defaultOriginUrl = new URL(DEFAULT_BASE, base.origin).href;
+  const canonicalInstallerUrl = `${defaultOriginUrl}install.sh`;
   for (const line of full.split('\n')) {
     let idx = line.indexOf(defaultOriginUrl);
     while (idx !== -1) {
+      const candidate = line.slice(idx);
       assert(
-        line.slice(idx).startsWith(base.href),
-        `Expected preview URL under ${base.href}, found: ${line.slice(idx, idx + 80)}`,
+        candidate.startsWith(base.href) || candidate.startsWith(canonicalInstallerUrl),
+        `Expected preview URL under ${base.href}, found: ${candidate.slice(0, 80)}`,
       );
       idx = line.indexOf(defaultOriginUrl, idx + 1);
     }
