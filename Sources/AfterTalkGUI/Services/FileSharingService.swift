@@ -213,16 +213,25 @@ final class FileSharingService {
     /// volume live on `AFPServerCore` without restarting the server.
     func addVolume(url: URL) {
         let name = url.lastPathComponent.isEmpty ? "Shared" : url.lastPathComponent
-        guard !volumes.contains(where: { $0.path == url.path }) else { return }
+        let resolvedPath = url.isFileURL ? url.path : url.absoluteString
+        addVolume(name: name, path: resolvedPath)
+    }
+
+    /// Add a shared folder by display name and backend path (native filesystem path or
+    /// browser File System Access `fsa://` handle). Registers it live on `AFPServerCore`
+    /// when AppleShare is running.
+    func addVolume(name rawName: String, path: String, isReadOnly: Bool = false) {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = trimmed.isEmpty ? "Shared" : trimmed
+        guard !volumes.contains(where: { $0.path == path }) else { return }
         if isRunning {
-            var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
-                errorMessage = "Folder does not exist: \(url.path)"
+            guard validateSharedFolderPath(path) else {
+                errorMessage = "Folder does not exist: \(path)"
                 return
             }
             errorMessage = ""
         }
-        let vol = SharedVolumeConfig(name: name, path: url.path)
+        let vol = SharedVolumeConfig(name: name, path: path, isReadOnly: isReadOnly)
         volumes.append(vol)
         selectedVolumeIndex = Int32(volumes.count - 1)
         persistConfig()
@@ -245,8 +254,7 @@ final class FileSharingService {
         isReadOnly: Bool = false,
         p2pAudience: AFPP2PAudience = .localLANOnly
     ) async -> (volume: SharedVolumeConfig, volumeID: UInt16?)? {
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
+        guard validateSharedFolderPath(path) else {
             errorMessage = "Folder does not exist: \(path)"
             return nil
         }

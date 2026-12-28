@@ -293,6 +293,21 @@ async function boot() {
     aftertalk_eth_tx(_framePtr, _frameLen) {
       // Standalone GUI mode has no external virtual Ethernet peers; frames drop cleanly.
     },
+    wasi_fs_is_supported() {
+      return 0;
+    },
+    wasi_fs_request(reqId) {
+      queueMicrotask(() => {
+        if (typeof exports?.wasi_fs_complete !== 'function') return;
+        const msg = encoder.encode(JSON.stringify({
+          code: 'UNSUPPORTED',
+          message: 'File System Access API sharing is available in the virtual LAN demo.',
+        }));
+        withWasmBytes(msg, (jPtr, jLen) => {
+          exports.wasi_fs_complete(reqId >>> 0, 1, jPtr, jLen, 0, 0);
+        });
+      });
+    },
     aftertalk_ana_audio_start_capture(requestId, _sampleRateHz, _frameSamples) {
       queueMicrotask(() => {
         if (!exports?.aftertalk_ana_audio_capture_state) return;

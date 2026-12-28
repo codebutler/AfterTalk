@@ -348,6 +348,26 @@ extension PlatformBridge {
 
     // MARK: - File Panels
 
+    static var supportsSharedFolderPicker: Bool { true }
+
+    static func pickSharedFolders(
+        readOnly: Bool,
+        completion: @escaping @MainActor ([(name: String, path: String, readOnly: Bool)]) -> Void
+    ) {
+        let urls = chooseOpenURLs(
+            title: "Share Folder",
+            prompt: "Share Folder",
+            canChooseFiles: false,
+            canChooseDirectories: true,
+            allowsMultipleSelection: true
+        )
+        let picked = urls.map { url in
+            let name = url.lastPathComponent.isEmpty ? "Shared" : url.lastPathComponent
+            return (name: name, path: url.path, readOnly: readOnly)
+        }
+        completion(picked)
+    }
+
     static func chooseOpenURLs(
         title: String,
         prompt: String? = nil,

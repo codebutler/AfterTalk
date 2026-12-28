@@ -624,7 +624,7 @@ final class WASIVirtualEnvironment {
     private var dsiTCPServer: WASIVNetDSIServer?
     private var slpResponder: WASISLPResponder?
     private var serverTasks: [Task<Void, Never>] = []
-    private var primaryVolume: InMemoryAFPVolume?
+    private(set) var primaryVolume: InMemoryAFPVolume?
     private var booted = false
     private(set) var serverRunning = false
     private(set) var dsiTCPRunning = false
@@ -632,6 +632,69 @@ final class WASIVirtualEnvironment {
     private(set) var nbpRefreshToken: UInt64 = 0
 
     private init() {}
+
+    /// Opens a fresh DDP socket (preferring classic AFP SLS socket 250) on `Self.node`.
+    /// Because `ASPServer.stop()` closes its `AppleTalkDatagramIO`, each server start must
+    /// open a new socket rather than reusing a previously closed one.
+    func openServerSocket() async throws -> AppleTalkSocket {
+        let sock: AppleTalkSocket
+        do {
+            sock = try await Self.node.openSocket(250, capacity: 256)
+        } catch AppleTalkNodeError.socketInUse {
+            sock = try await Self.node.openSocket(nil, capacity: 256)
+        }
+        serverSocket = sock
+        return sock
+    }
+
+    func clearServerSocketIfCurrent(_ sock: AppleTalkSocket) {
+        if serverSocket === sock {
+            serverSocket = nil
+        }
+    }
+
+    func syncActiveServerCore(_ core: AFPServerCore?, serverName: String) {
+        serverCore = core
+        hostedServerName = serverName
+    }
+
+    func markServerRunning(_ running: Bool) {
+        serverRunning = running
+    }
+
+    /// Starts (or replaces) the virtual TCP/IP DSI (`10.0.2.1:<port>`) and SLPv1/v2 (`UDP :427`)
+    /// frontends for `core` in virtual LAN demo mode.
+    func startVirtualTCPServices(core: AFPServerCore, serverName: String, tcpPort: UInt16 = 548) async -> (dsiRunning: Bool, slpRunning: Bool) {
+        await stopVirtualTCPServices()
+        guard Self.isVirtualLANMode else { return (false, false) }
+        var dsiOk = false
+        var slpOk = false
+        let dsiServer = WASIVNetDSIServer(core: core, port: tcpPort)
+        if (try? await dsiServer.start()) != nil {
+            self.dsiTCPServer = dsiServer
+            self.dsiTCPRunning = true
+            dsiOk = true
+        }
+        let slp = WASISLPResponder(serverName: serverName, host: "10.0.2.1", afpPort: tcpPort)
+        if (try? await slp.start()) != nil {
+            self.slpResponder = slp
+            slpOk = true
+        }
+        return (dsiOk, slpOk)
+    }
+
+    /// Stops any active virtual TCP/IP DSI and SLPv1/v2 responders.
+    func stopVirtualTCPServices() async {
+        if let dsi = dsiTCPServer {
+            await dsi.stop()
+            dsiTCPServer = nil
+        }
+        dsiTCPRunning = false
+        if let slp = slpResponder {
+            await slp.stop()
+            slpResponder = nil
+        }
+    }
 
     /// Delivers a raw Ethernet frame from the browser L2 switch into `frameDevice` (and the
     /// optional WASI ARAP router bridge tap when active).
@@ -689,13 +752,7 @@ final class WASIVirtualEnvironment {
                 let nodeAddr = try await Self.node.start()
 
                 // 2. Bind DDP socket 250 (classic AFP Server Listening Socket) on our real AppleTalkNode.
-                let sock: AppleTalkSocket
-                do {
-                    sock = try await Self.node.openSocket(250, capacity: 256)
-                } catch AppleTalkNodeError.socketInUse {
-                    sock = try await Self.node.openSocket(nil, capacity: 256)
-                }
-                self.serverSocket = sock
+                let sock = try await self.openServerSocket()
 
                 // 3. Start real AFPServerCore (AFP 2.2 over ASP/ATP/DDP/EtherTalk Phase 2).
                 var afpConfig = AFPServerConfig(
@@ -722,6 +779,56 @@ final class WASIVirtualEnvironment {
                 )
                 self.serverCore = core
 
+                // Sync live in-browser AFPServerCore with `appState.fileSharingService` so
+                // Settings -> AppleShare shows the live server, built-in `AfterTalk Shared`
+                // volume, active sessions, and supports adding real local folders via the
+                // File System Access API (`window.showDirectoryPicker()`) live without restart.
+                let sharing = appState.fileSharingService
+                sharing.serverName = serverName
+                sharing.selectedInterface = "wasm0"
+                sharing.networkNumber = "\(nodeAddr.network)"
+                sharing.localNode = "\(nodeAddr.node)"
+                sharing.enableTCP = Self.isVirtualLANMode
+                sharing.tcpPort = "548"
+                sharing.enableBonjour = false
+                sharing.enableSLP = Self.isVirtualLANMode
+                sharing.allowGuest = true
+                sharing.readOnly = false
+                sharing.serverCore = core
+                sharing.boundInterface = "wasm0"
+                sharing.boundAddress = "\(nodeAddr.network).\(nodeAddr.node).\(sock.number)"
+                sharing.boundTCPAddress = Self.isVirtualLANMode ? "10.0.2.1" : ""
+                sharing.boundTCPPort = Self.isVirtualLANMode ? 548 : 0
+                sharing.slpActive = Self.isVirtualLANMode
+                sharing.startedAt = Date()
+                sharing.isStarting = false
+                sharing.isRunning = true
+                sharing.errorMessage = ""
+                sharing.statusMessage = Self.isVirtualLANMode
+                    ? "Sharing \"\(serverName)\" on wasm0 & TCP/IP (10.0.2.1)"
+                    : "Sharing \"\(serverName)\" on wasm0"
+                let builtinConfig = SharedVolumeConfig(
+                    name: volumeName,
+                    path: "memory://\(volumeName)",
+                    p2pAudience: .localLANOnly,
+                    isReadOnly: false
+                )
+                sharing.volumes = [builtinConfig]
+                sharing.selectedVolumeIndex = 0
+                sharing.liveVolumeIDs = [builtinConfig.id: volume.volumeID]
+                sharing.liveVolumeMeta.reset([
+                    volume.volumeID: (volumeName, .localLANOnly, false),
+                ])
+
+                await core.setSessionObserver { [weak sharing] _ in
+                    Task { @MainActor [weak sharing] in
+                        guard let sharing, let activeCore = sharing.serverCore else { return }
+                        let sessions = await activeCore.sessions()
+                        sharing.connectedSessions = sessions
+                        sharing.connectedClients = sessions.count
+                    }
+                }
+
                 // Advertise on the node's Names Information Socket (DDP socket 2) so both
                 // AfterTalk's own Chooser and any Classic Mac on the L2 switch discover us via NBP!
                 try sock.registerNBPName(object: serverName, type: "AFPServer", zone: "*")
@@ -729,9 +836,31 @@ final class WASIVirtualEnvironment {
                     try? sock.registerNBPName(object: "LaserWriter 8500", type: "LaserWriter", zone: "*")
                 }
 
-                let runTask = Task<Void, Never> {
+                let runTask = Task<Void, Never> { [weak self, weak sharing] in
                     _ = try? await core.start()
+                    await MainActor.run {
+                        guard let self else { return }
+                        self.clearServerSocketIfCurrent(sock)
+                        if self.serverCore === core {
+                            self.serverRunning = false
+                            Task { await self.stopVirtualTCPServices() }
+                        }
+                        if let sharing, sharing.serverCore === core {
+                            sharing.serverCore = nil
+                            sharing.isRunning = false
+                            sharing.isStarting = false
+                            sharing.boundTCPAddress = ""
+                            sharing.boundTCPPort = 0
+                            sharing.slpActive = false
+                            sharing.connectedSessions = []
+                            sharing.connectedClients = 0
+                            sharing.liveVolumeIDs.removeAll()
+                            sharing.liveVolumeMeta.reset([:])
+                            sharing.statusMessage = "AppleShare is off."
+                        }
+                    }
                 }
+                sharing.serverTask = runTask
                 self.serverTasks.append(runTask)
                 await core.waitUntilListening()
                 self.serverRunning = true
@@ -739,15 +868,10 @@ final class WASIVirtualEnvironment {
                 // 3b. In virtual LAN mode, also expose AfterTalk's real AFPServerCore over
                 //     virtual TCP/IP DSI (`10.0.2.1:548`) and advertise it via SLPv1/v2 (UDP :427).
                 if Self.isVirtualLANMode {
-                    let dsiServer = WASIVNetDSIServer(core: core, port: 548)
-                    if (try? await dsiServer.start()) != nil {
-                        self.dsiTCPServer = dsiServer
-                        self.dsiTCPRunning = true
-                    }
-                    let slp = WASISLPResponder(serverName: serverName, host: "10.0.2.1", afpPort: 548)
-                    if (try? await slp.start()) != nil {
-                        self.slpResponder = slp
-                    }
+                    let (dsiOk, slpOk) = await self.startVirtualTCPServices(core: core, serverName: serverName, tcpPort: 548)
+                    sharing.boundTCPAddress = dsiOk ? "10.0.2.1" : ""
+                    sharing.boundTCPPort = dsiOk ? 548 : 0
+                    sharing.slpActive = slpOk
                 }
 
                 // 4. In virtual LAN demo mode, automatically start the default "AfterTalk LaserWriter"
@@ -876,6 +1000,10 @@ final class WASIVirtualEnvironment {
         case .remoteControl: "remoteControl"
         default: "appleShare"
         }
+        let sharedVolumes = (appState?.fileSharingService.volumes ?? []).map { vol in
+            let vid = appState?.fileSharingService.liveVolumeIDs[vol.id] ?? 0
+            return "{\"name\":\(escape(vol.name)),\"path\":\(escape(vol.path)),\"volumeID\":\(vid),\"isReadOnly\":\(vol.isReadOnly ? "true" : "false")}"
+        }
         let audioCtrl = appState?.anaService.audioController
         let webAudio = WASIWebAudioBridge.shared
         let anaAudioJSON: String = {
@@ -990,6 +1118,8 @@ final class WASIVirtualEnvironment {
             + "\"ethRxCount\":\(Self.ethRxCount),"
             + "\"serverName\":\(escape(hostedServerName)),"
             + "\"serverRunning\":\(serverRunning ? "true" : "false"),"
+            + "\"fsAccessSupported\":\(WASIFSAccessBridge.shared.isSupported ? "true" : "false"),"
+            + "\"sharedVolumes\":[\(sharedVolumes.joined(separator: ","))],"
             + "\"dsiTCPRunning\":\(dsiTCPRunning ? "true" : "false"),"
             + "\"retroProxyRunning\":\((retro?.isHTTPRunning ?? false) ? "true" : "false"),"
             + "\"retroProxyPort\":\(retro?.httpBoundPort ?? 0),"

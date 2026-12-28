@@ -4,6 +4,7 @@
 
 import { createWasiShim } from './wasi-shim.js';
 import { WebGL2ImGuiRenderer } from './webgl-imgui.js';
+import { FileSystemAccessBridge, createVirtualDirectoryHandle } from './fs-access-bridge.mjs';
 import { WebAudioANABridge } from './webaudio-ana.mjs';
 import { installWebMCPBridge } from './webmcp-bridge.mjs';
 import { isWebSerialSupported } from './webserial-bridge.mjs';
@@ -145,6 +146,7 @@ export async function startAfterTalkHost({
   assetRoot = './assets/',
   lanMode = true,
   transparent = true,
+  fsAccessBridge = null,
   vnetRouter = null,
   p2pBridge = null,
   webSerial = null,
@@ -159,6 +161,7 @@ export async function startAfterTalkHost({
   const renderer = new WebGL2ImGuiRenderer(canvas, { transparent });
   const audioPlayer = new BrowserAudioPlayer();
   const wasi = createWasiShim();
+  const fsBridge = fsAccessBridge || new FileSystemAccessBridge();
 
   let exports = null;
   let memory = null;
@@ -274,6 +277,50 @@ export async function startAfterTalkHost({
       // never re-enters WASM synchronously inside an import call.
       const copy = new Uint8Array(memory.buffer, framePtr, frameLen).slice();
       queueMicrotask(() => onEthTx(copy));
+    },
+    // --- Browser File System Access API Directory Bridge (`FileSystemAccessBridge`) ---
+    wasi_fs_is_supported() {
+      return fsBridge.supported ? 1 : 0;
+    },
+    wasi_fs_request(reqId, opPtr, opLen, jsonPtr, jsonLen, payloadPtr, payloadLen) {
+      const op = readUTF8(opPtr, opLen);
+      const jsonStr = readUTF8(jsonPtr, jsonLen);
+      const payload = (payloadPtr && payloadLen > 0)
+        ? new Uint8Array(memory.buffer, payloadPtr, payloadLen).slice()
+        : new Uint8Array(0);
+      let params = {};
+      if (jsonStr) {
+        try { params = JSON.parse(jsonStr); } catch { params = {}; }
+      }
+
+      const complete = (statusCode, respJsonObj, respPayload) => {
+        if (typeof exports?.wasi_fs_complete !== 'function') return;
+        const jsonBytes = encoder.encode(JSON.stringify(respJsonObj || {}));
+        const binBytes = respPayload instanceof Uint8Array ? respPayload : new Uint8Array(0);
+        withWasmBytes(jsonBytes, (jPtr, jLen) => {
+          if (binBytes.byteLength > 0) {
+            withWasmBytes(binBytes, (pPtr, pLen) => {
+              exports.wasi_fs_complete(reqId >>> 0, statusCode, jPtr, jLen, pPtr, pLen);
+            });
+          } else {
+            exports.wasi_fs_complete(reqId >>> 0, statusCode, jPtr, jLen, 0, 0);
+          }
+        });
+      };
+
+      // Invoke `dispatchWasmRequest` immediately so `window.showDirectoryPicker()` runs
+      // within Chromium's transient user activation stack; Promise `.then`/`.catch`
+      // guarantees `wasi_fs_complete` never re-enters WASM synchronously.
+      let promise;
+      try {
+        promise = fsBridge.dispatchWasmRequest(op, params, payload);
+      } catch (syncErr) {
+        promise = Promise.reject(syncErr);
+      }
+      promise.then(
+        (res) => complete(0, res?.json || {}, res?.payload || new Uint8Array(0)),
+        (err) => complete(1, { code: err?.code || 'MISC', message: String(err?.message || err) }, new Uint8Array(0)),
+      );
     },
     // --- Browser WebAudio ANA Voice Bridge (`WebAudioANABridge`) ---
     aftertalk_ana_audio_start_capture(requestId, sampleRateHz, frameSamples) {
@@ -1080,6 +1127,10 @@ export async function startAfterTalkHost({
         ...renderer.stats,
       };
     },
+    get fsBridge() {
+      return fsBridge;
+    },
+    createVirtualDirectoryHandle,
     webmcp: null,
   };
 

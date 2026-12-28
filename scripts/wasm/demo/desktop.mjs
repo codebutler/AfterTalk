@@ -878,6 +878,12 @@ async function bootDesktop() {
     getAfterTalkStatus() {
       return aftertalkHost?.getStatus() || null;
     },
+    getFSBridge() {
+      return aftertalkHost?.fsBridge || null;
+    },
+    createVirtualDirectoryHandle(name, initialTree) {
+      return aftertalkHost?.createVirtualDirectoryHandle(name, initialTree);
+    },
     getAfterTalkWindowRects() {
       return aftertalkHost?.getWindowRects() || [];
     },
