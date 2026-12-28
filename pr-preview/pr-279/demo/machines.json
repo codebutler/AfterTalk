@@ -18,14 +18,8 @@
         "engineJs": "basiliskii/BasiliskII.mjs",
         "engineWasm": "basiliskii/BasiliskII.wasm",
         "rom": "basiliskii/Quadra-650.rom",
-        "disk": "basiliskii/System-7.5.HD.dsk",
-        "extraDisks": [
-          {
-            "name": "/disk1",
-            "path": "basiliskii/Infinite-HD.dsk",
-            "optional": true
-          }
-        ]
+        "disk": "basiliskii/System-7.5-v2.HD.dsk",
+        "extraDisks": []
       }
     }
   ]
