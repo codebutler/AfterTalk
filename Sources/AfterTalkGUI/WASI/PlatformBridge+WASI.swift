@@ -19,6 +19,7 @@ extension PlatformBridge {
     nonisolated static var supportsMCP: Bool { false }
     nonisolated static var skipsSetupWizardByDefault: Bool { true }
     nonisolated static var supportsDesktopServices: Bool { false }
+    nonisolated static var supportsPrivilegedHelper: Bool { false }
 
     // MARK: - Single-Canvas Desktop Window Placement & Bundled Browser Assets
 

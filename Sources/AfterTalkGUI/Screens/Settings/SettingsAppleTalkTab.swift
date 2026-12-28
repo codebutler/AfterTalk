@@ -50,8 +50,9 @@ extension SettingsScreen {
     @UIBuilder func renderAppleTalkBody(width: Float) -> Void {
         let tabInnerWidth = max(320, width - 24)
         let labels = appState.mountLabels
+        let supportsHelper = labels.supportsHelperDaemon && PlatformBridge.supportsPrivilegedHelper
         let labelColX = PlatinumForm.labelColumnX(
-            labels: labels.supportsHelperDaemon
+            labels: supportsHelper
                 ? ["Connect via:", "Network Access:", "Local Node:", "USB Device:", "Device Path:"]
                 : ["Connect via:", "Local Node:", "USB Device:", "Device Path:"],
             startX: 0,
@@ -85,7 +86,9 @@ extension SettingsScreen {
         let statusByInterface: [String: InterfaceBrowseStatus] = Dictionary(
             uniqueKeysWithValues: statuses.map { ($0.interface, $0) }
         )
-        let needsHelperRow = labels.supportsHelperDaemon && statuses.contains(where: { $0.state == .needsHelper })
+        let needsHelperRow = labels.supportsHelperDaemon
+            && PlatformBridge.supportsPrivilegedHelper
+            && statuses.contains(where: { $0.state == .needsHelper })
 
         // Top row: Automatic checkbox + Refresh button
         let topOriginX = UI.cursorPos.x
@@ -212,15 +215,19 @@ extension SettingsScreen {
                     let btnW: Float = 164
                     Dummy(size: ImVec2(0, 0))
                     SameLine(offsetFromStartX: max(0, helperOriginX + innerWidth - btnW))
-                    Button("Enable Helper", size: ImVec2(btnW, 0)) { [self] in
-                        fskit.registerHelperDaemon()
+                    BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) { [self] in
+                        Button("Enable Helper", size: ImVec2(btnW, 0)) { [self] in
+                            fskit.registerHelperDaemon()
+                        }
                     }
                 } else if fskit.helperStatus == .requiresApproval {
                     let btnW: Float = 164
                     Dummy(size: ImVec2(0, 0))
                     SameLine(offsetFromStartX: max(0, helperOriginX + innerWidth - btnW))
-                    Button("Open System Settings...", size: ImVec2(btnW, 0)) { [self] in
-                        fskit.openSystemExtensionSettings()
+                    BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) { [self] in
+                        Button("Open System Settings...", size: ImVec2(btnW, 0)) { [self] in
+                            fskit.openSystemExtensionSettings()
+                        }
                     }
                 }
             }
@@ -289,7 +296,7 @@ extension SettingsScreen {
         let labels = appState.mountLabels
         let fieldWidth = max(140, innerWidth - labelColX)
 
-        if labels.supportsHelperDaemon {
+        if labels.supportsHelperDaemon && PlatformBridge.supportsPrivilegedHelper {
             let accessBinding = Binding<Int32>(
                 get: { appState.networkAccessMode },
                 set: { newValue in

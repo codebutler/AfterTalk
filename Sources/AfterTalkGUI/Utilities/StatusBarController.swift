@@ -87,7 +87,7 @@ final class StatusBarController {
             },
             visibleServices: visibleServices,
             serviceStates: serviceStates,
-            supportsHelperDaemon: appState.mountLabels.supportsHelperDaemon
+            supportsHelperDaemon: appState.mountLabels.supportsHelperDaemon && PlatformBridge.supportsPrivilegedHelper
         )
 
         let descriptors = StatusBarMenuBuilder.buildDescriptors(from: snapshot)
