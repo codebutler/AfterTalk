@@ -1589,7 +1589,7 @@ async function main() {
           })();
         `,
       });
-      await wispTabCdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/?noautoboot=1` });
+      await wispTabCdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/?noautoboot=1&profile=wisp-default-test&ephemeral=1` });
       const wispWaitStart = Date.now();
       let wispTabReady = false;
       while (Date.now() - wispWaitStart < 45000) {

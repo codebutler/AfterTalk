@@ -1,0 +1,189 @@
+// persistence.test.mjs
+// Node unit tests for `DemoPersistenceStore` + `wasi-shim.js` VFS hydration,
+// dirty-tracked debounced/explicit flush, `/tmp` exclusion, rename/delete sync,
+// metadata (PRAM/Wisp/P2P), profile-scoped storage, and clean reset.
+//
+// Run with:
+//   node --test scripts/wasm/demo/persistence.test.mjs
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createWasiShim } from '../gui/wasi-shim.js';
+import { resolveProfileConfig } from './profile-lock.mjs';
+import {
+  DemoPersistenceStore,
+  createMemoryPersistenceBackend,
+  shouldPersistPath,
+} from './persistence.mjs';
+
+function createMockLocalStorage() {
+  const map = new Map();
+  return {
+    get length() {
+      return map.size;
+    },
+    key(i) {
+      return Array.from(map.keys())[i] ?? null;
+    },
+    getItem(k) {
+      return map.has(k) ? map.get(k) : null;
+    },
+    setItem(k, v) {
+      map.set(k, String(v));
+    },
+    removeItem(k) {
+      map.delete(k);
+    },
+    _keys() {
+      return Array.from(map.keys()).sort();
+    },
+  };
+}
+
+test('shouldPersistPath excludes /tmp, /dev, and / while persisting all app state dirs', () => {
+  assert.equal(shouldPersistPath('/'), false);
+  assert.equal(shouldPersistPath('/tmp'), false);
+  assert.equal(shouldPersistPath('/tmp/disk.dsk'), false);
+  assert.equal(shouldPersistPath('/dev/stdout'), false);
+
+  assert.equal(shouldPersistPath('/home/aftertalk/.config/aftertalk/p2p_identity_wasi.json'), true);
+  assert.equal(shouldPersistPath('/home/aftertalk/.config/aftertalk/p2p_trust.json'), true);
+  assert.equal(shouldPersistPath('/home/aftertalk/.config/aftertalk/user_defaults_wasi.plist'), true);
+  assert.equal(shouldPersistPath('/home/aftertalk/.config/aftertalk/shared-volume/manifest.json'), true);
+  assert.equal(shouldPersistPath('/home/aftertalk/.local/share/AfterTalkGUI/servers.json'), true);
+});
+
+test('WASI VFS mutations persist across flush and hydrate cleanly into a fresh shim (excluding /tmp)', async () => {
+  const backend = createMemoryPersistenceBackend();
+  const storage = createMockLocalStorage();
+  const profileConfig = resolveProfileConfig('');
+
+  // Session 1: write persistent files & a transient /tmp file
+  const store1 = new DemoPersistenceStore({ profileConfig, backend, storage, debounceMs: 5000 });
+  const wasi1 = createWasiShim();
+  await store1.hydrateVfs(wasi1);
+  wasi1.setMutationObserver((ev) => store1.recordVfsMutation(ev));
+
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+  wasi1.writeFile('/home/aftertalk/.config/aftertalk/p2p_identity_wasi.json', enc.encode('{"peerID":"abcd1234"}'));
+  wasi1.writeFile('/home/aftertalk/.local/share/AfterTalkGUI/servers.json', enc.encode('[{"name":"Quadra"}]'));
+  wasi1.writeFile('/tmp/scratch.bin', new Uint8Array([1, 2, 3, 4]));
+
+  let beforeFlushCalls = 0;
+  store1.setBeforeFlush(() => {
+    beforeFlushCalls++;
+    wasi1.writeFile('/home/aftertalk/.config/aftertalk/user_defaults_wasi.plist', enc.encode('bplist00'));
+  });
+
+  await store1.flush();
+  assert.equal(beforeFlushCalls, 1);
+  assert.ok(store1.stats.putsCommitted >= 3);
+
+  // Session 2: hydrate a brand-new WASI shim from the same backend
+  const store2 = new DemoPersistenceStore({ profileConfig, backend, storage, debounceMs: 5000 });
+  const wasi2 = createWasiShim();
+  const hydratedCount = await store2.hydrateVfs(wasi2);
+  assert.ok(hydratedCount >= 3);
+
+  assert.equal(
+    dec.decode(wasi2.readFile('/home/aftertalk/.config/aftertalk/p2p_identity_wasi.json')),
+    '{"peerID":"abcd1234"}',
+  );
+  assert.equal(
+    dec.decode(wasi2.readFile('/home/aftertalk/.local/share/AfterTalkGUI/servers.json')),
+    '[{"name":"Quadra"}]',
+  );
+  assert.equal(
+    dec.decode(wasi2.readFile('/home/aftertalk/.config/aftertalk/user_defaults_wasi.plist')),
+    'bplist00',
+  );
+  // Transient /tmp file must NOT be persisted
+  assert.equal(wasi2.readFile('/tmp/scratch.bin'), null);
+});
+
+test('WASI path_rename and path_unlink_file sync deletes and renames to persistence', async () => {
+  const backend = createMemoryPersistenceBackend();
+  const profileConfig = resolveProfileConfig('');
+  const store = new DemoPersistenceStore({ profileConfig, backend, storage: createMockLocalStorage(), debounceMs: 20 });
+
+  // Provide minimal linear memory for WASI syscall calls
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const wasi = createWasiShim();
+  wasi.setMemory(memory);
+  await store.hydrateVfs(wasi);
+  wasi.setMutationObserver((ev) => store.recordVfsMutation(ev));
+
+  const enc = new TextEncoder();
+  const writeStr = (off, str) => {
+    const bytes = enc.encode(str);
+    new Uint8Array(memory.buffer, off, bytes.length).set(bytes);
+    return bytes.length;
+  };
+
+  wasi.writeFile('/home/aftertalk/old.txt', enc.encode('hello world'));
+  wasi.writeFile('/home/aftertalk/remove-me.txt', enc.encode('bye'));
+
+  // Rename old.txt -> new.txt via WASI path_rename
+  const l1 = writeStr(128, 'home/aftertalk/old.txt');
+  const l2 = writeStr(256, 'home/aftertalk/new.txt');
+  assert.equal(wasi.imports.path_rename(3, 128, l1, 3, 256, l2), 0);
+
+  // Unlink remove-me.txt via WASI path_unlink_file
+  const l3 = writeStr(384, 'home/aftertalk/remove-me.txt');
+  assert.equal(wasi.imports.path_unlink_file(3, 384, l3), 0);
+
+  // Wait for debounced auto-flush to commit
+  await new Promise((r) => setTimeout(r, 60));
+
+  const wasiReloaded = createWasiShim();
+  await store.hydrateVfs(wasiReloaded);
+  assert.equal(wasiReloaded.readFile('/home/aftertalk/old.txt'), null);
+  assert.equal(wasiReloaded.readFile('/home/aftertalk/remove-me.txt'), null);
+  assert.equal(new TextDecoder().decode(wasiReloaded.readFile('/home/aftertalk/new.txt')), 'hello world');
+});
+
+test('profile-scoped storage, metadata (PRAM/Wisp), ephemeral mode, and reset isolation', async () => {
+  const storage = createMockLocalStorage();
+  const backendDefault = createMemoryPersistenceBackend();
+  const backendPeerA = createMemoryPersistenceBackend();
+
+  const defaultStore = new DemoPersistenceStore({
+    profileConfig: resolveProfileConfig(''),
+    backend: backendDefault,
+    storage,
+  });
+  const peerAStore = new DemoPersistenceStore({
+    profileConfig: resolveProfileConfig('?profile=peer-a'),
+    backend: backendPeerA,
+    storage,
+  });
+
+  defaultStore.setStorage('aftertalk.virtualMAC.v1', '02:af:7a:11:22:33');
+  peerAStore.setStorage('aftertalk.virtualMAC.v1', '02:af:7a:aa:bb:cc');
+
+  assert.equal(defaultStore.getStorage('aftertalk.virtualMAC.v1'), '02:af:7a:11:22:33');
+  assert.equal(peerAStore.getStorage('aftertalk.virtualMAC.v1'), '02:af:7a:aa:bb:cc');
+
+  // Metadata round-trip (PRAM binary + Wisp JSON)
+  await defaultStore.setMeta('pram:mac-se30', new Uint8Array([0xa8, 0x01, 0x02, 0x03]));
+  await defaultStore.setMeta('wisp', { url: 'mercury', wispVersion: 1 });
+  const pram = await defaultStore.getMeta('pram:mac-se30');
+  assert.deepEqual(Array.from(pram), [0xa8, 0x01, 0x02, 0x03]);
+  assert.deepEqual(await defaultStore.getMeta('wisp'), { url: 'mercury', wispVersion: 1 });
+
+  // Reset default profile: clears default keys & backend, preserves peer-a profile!
+  await defaultStore.reset();
+  assert.equal(defaultStore.getStorage('aftertalk.virtualMAC.v1'), null);
+  assert.equal(await defaultStore.getMeta('wisp'), undefined);
+  assert.equal(peerAStore.getStorage('aftertalk.virtualMAC.v1'), '02:af:7a:aa:bb:cc');
+
+  // Ephemeral mode never touches shared localStorage
+  const ephStore = new DemoPersistenceStore({
+    profileConfig: resolveProfileConfig('?ephemeral=1'),
+    storage,
+  });
+  ephStore.setStorage('aftertalk.virtualMAC.v1', '02:af:7a:ff:ee:dd');
+  assert.equal(ephStore.getStorage('aftertalk.virtualMAC.v1'), '02:af:7a:ff:ee:dd');
+  assert.equal(storage.getItem('aftertalk.virtualMAC.v1'), null);
+});

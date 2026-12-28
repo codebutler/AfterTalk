@@ -17,6 +17,8 @@ import { startBasiliskMachine } from './basilisk-host.mjs';
 import { startSnowMachine } from './snow-host.mjs';
 import { PrintPDFManager } from './print-pdf-manager.mjs';
 import { WebSerialBridge } from './webserial-bridge.mjs';
+import { DemoPersistenceStore } from './persistence.mjs';
+import { enterBrowserProfile, resolveProfileConfig } from './profile-lock.mjs';
 
 const MAX_RECENT_FRAMES = 200;
 
@@ -142,7 +144,7 @@ class DesktopWindowManager {
   }
 }
 
-async function bootDesktop() {
+export async function bootDesktop(bootOptions = {}) {
   const stageEl = document.getElementById('desktop-stage');
   const iconsEl = document.getElementById('desktop-icons');
   const taskbarWindowsEl = document.getElementById('taskbar-windows');
@@ -158,6 +160,38 @@ async function bootDesktop() {
   const bootOverlay = document.getElementById('boot-overlay');
   const bootStatus = document.getElementById('boot-status');
   const setBootStatus = (msg) => { if (bootStatus) bootStatus.textContent = msg; };
+
+  const profileConfig = bootOptions.profileConfig ?? resolveProfileConfig(location.search);
+  let profileOwnership = bootOptions.profileOwnership ?? null;
+  if (!profileOwnership) {
+    const profileState = window.afterTalkProfile || {
+      profileId: profileConfig.profileId,
+      lockName: profileConfig.lockName,
+      dbName: profileConfig.dbName,
+      ephemeral: profileConfig.ephemeral,
+      state: 'acquiring',
+    };
+    window.afterTalkProfile = profileState;
+    profileOwnership = await enterBrowserProfile({
+      profileConfig,
+      onStateChange(nextState) {
+        profileState.state = nextState;
+      },
+    });
+  }
+
+  const persistence = new DemoPersistenceStore({ profileConfig });
+  if (profileConfig.reset) {
+    setBootStatus('Resetting saved AfterTalk demo data...');
+    await persistence.reset();
+    // Strip ?reset=1 so a subsequent reload preserves newly created state.
+    try {
+      const cleaned = new URL(location.href);
+      cleaned.searchParams.delete('reset');
+      history.replaceState(null, '', cleaned.toString());
+    } catch {}
+  }
+  await persistence.open();
 
   const wm = new DesktopWindowManager(stageEl);
 
@@ -182,16 +216,32 @@ async function bootDesktop() {
   vnetRouter.attachToSwitch(ethSwitch, 'vnet-router');
 
   // Enable Wisp v1/v2 outbound TCP/UDP internet uplink by default on `/demo/`
-  // using the public `mercury` relay preset, with clean `?wisp=off` / `?wisp=0` /
-  // `?nowisp=1` opt-out for offline or deterministic CI verification.
+  // using the public `mercury` relay preset (or saved user preference), with
+  // clean `?wisp=off` / `?wisp=0` / `?nowisp=1` opt-out for offline/CI runs.
   const urlParams = new URLSearchParams(location.search);
   let onWispStateChange = () => {};
+  const explicitWispParam = urlParams.has('wisp') || urlParams.has('nowisp');
   const wispBootConfig = resolveWispBootConfig(urlParams);
-  if (wispBootConfig.enabled && wispBootConfig.url) {
+  let wispTarget = null;
+  if (explicitWispParam) {
+    if (wispBootConfig.enabled && wispBootConfig.url) {
+      wispTarget = { url: wispBootConfig.url, wispVersion: wispBootConfig.wispVersion };
+    }
+  } else {
+    const savedWisp = await persistence.getMeta('wisp');
+    if (savedWisp && savedWisp.disabled === true) {
+      wispTarget = null;
+    } else if (savedWisp && typeof savedWisp.url === 'string' && savedWisp.url) {
+      wispTarget = { url: savedWisp.url, wispVersion: savedWisp.wispVersion === 2 ? 2 : 1 };
+    } else if (wispBootConfig.enabled && wispBootConfig.url) {
+      wispTarget = { url: wispBootConfig.url, wispVersion: wispBootConfig.wispVersion };
+    }
+  }
+  if (wispTarget) {
     try {
       vnetRouter.enableWisp({
-        url: wispBootConfig.url,
-        wispVersion: wispBootConfig.wispVersion,
+        url: wispTarget.url,
+        wispVersion: wispTarget.wispVersion,
         onStateChange: () => onWispStateChange(),
       });
     } catch {
@@ -200,17 +250,19 @@ async function bootDesktop() {
   }
 
   // Browser-to-browser P2P L2/AppleTalk peering fabric (`BroadcastChannel` multi-tab + WebRTC).
-  // Automatically started on boot in virtual LAN mode unless `?nop2p=1` is specified.
+  // Persist the bridge's peerId per profile so reloads keep a consistent P2P transport ID.
   const noP2P = /^(1|true|yes)$/i.test(urlParams.get('nop2p') || '');
+  const savedBridgePeerId = await persistence.getMeta('p2pBridgePeerId');
   const p2pBridge = new BrowserP2PBridge({
     ethSwitch,
+    peerId: typeof savedBridgePeerId === 'string' && savedBridgePeerId ? savedBridgePeerId : undefined,
     displayName: 'AfterTalk Browser',
     zoneName: 'AfterTalk',
     roomName: 'aftertalk-lan',
   });
-  window.addEventListener('pagehide', () => {
-    p2pBridge.stop();
-  });
+  if (!savedBridgePeerId) {
+    await persistence.setMeta('p2pBridgePeerId', p2pBridge.peerId);
+  }
 
   // Load machine catalog manifest
   const manifestRes = await fetch('./machines.json');
@@ -356,6 +408,16 @@ async function bootDesktop() {
   const netWispUrlInput = document.getElementById('net-wisp-url');
   const netWispError = document.getElementById('net-wisp-error');
   const netP2pStatus = document.getElementById('net-p2p-status');
+  const netProfileLabel = document.getElementById('net-profile-label');
+  const netResetDataBtn = document.getElementById('net-reset-data-btn');
+  const resetConfirmOverlay = document.getElementById('reset-confirm-overlay');
+  const resetConfirmCancelBtn = document.getElementById('reset-confirm-cancel-btn');
+  const resetConfirmOkBtn = document.getElementById('reset-confirm-ok-btn');
+
+  if (netProfileLabel) {
+    const modeNote = profileConfig.ephemeral ? 'ephemeral' : 'saved locally';
+    netProfileLabel.textContent = `Profile: ${profileConfig.profileId} (${modeNote})`;
+  }
 
   // WebSerial popover DOM nodes
   const serialHeaderLed = document.getElementById('serial-header-led');
@@ -1107,6 +1169,7 @@ async function bootDesktop() {
     e.stopPropagation();
     setWispError('');
     vnetRouter.disableWisp();
+    void persistence.setMeta('wisp', { disabled: true });
     renderNetworkPopover();
   });
 
@@ -1115,6 +1178,7 @@ async function bootDesktop() {
     setWispError('');
     try {
       vnetRouter.enableWisp({ url: 'mercury', onStateChange: () => onWispStateChange() });
+      void persistence.setMeta('wisp', { url: 'mercury', wispVersion: 1 });
     } catch (err) {
       setWispError(String(err?.message || err));
     }
@@ -1126,6 +1190,7 @@ async function bootDesktop() {
     setWispError('');
     try {
       vnetRouter.enableWisp({ url: 'anura', onStateChange: () => onWispStateChange() });
+      void persistence.setMeta('wisp', { url: 'anura', wispVersion: 1 });
     } catch (err) {
       setWispError(String(err?.message || err));
     }
@@ -1143,10 +1208,33 @@ async function bootDesktop() {
     setWispError('');
     try {
       vnetRouter.enableWisp({ url: raw, onStateChange: () => onWispStateChange() });
+      void persistence.setMeta('wisp', { url: raw, wispVersion: 1 });
     } catch (err) {
       setWispError(String(err?.message || err));
     }
     renderNetworkPopover();
+  });
+
+  const openResetConfirm = () => {
+    closeAllTrayPopups();
+    resetConfirmOverlay?.classList.remove('hidden');
+    resetConfirmOkBtn?.focus();
+  };
+  const closeResetConfirm = () => {
+    resetConfirmOverlay?.classList.add('hidden');
+  };
+  netResetDataBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openResetConfirm();
+  });
+  resetConfirmCancelBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeResetConfirm();
+  });
+  resetConfirmOkBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    closeResetConfirm();
+    void resetDemoPersistence({ reload: true });
   });
 
   window.addEventListener('pointerdown', (e) => {
@@ -1166,10 +1254,13 @@ async function bootDesktop() {
       if (isTrayMenuOpen) closeTrayMenu();
       if (isNetworkPopoverOpen) closeNetworkPopover();
       if (isSerialPopoverOpen) closeSerialPopover();
+      if (resetConfirmOverlay && !resetConfirmOverlay.classList.contains('hidden')) {
+        closeResetConfirm();
+      }
     }
   });
 
-  setInterval(() => {
+  const networkIndicatorInterval = setInterval(() => {
     updateNetworkTrayIndicator();
     updateSerialTrayIndicator();
   }, 1000);
@@ -1224,6 +1315,7 @@ async function bootDesktop() {
     lanMode: true,
     autoStartP2P: !noP2P,
     transparent: true,
+    persistence,
     vnetRouter,
     p2pBridge,
     webSerial,
@@ -1241,12 +1333,96 @@ async function bootDesktop() {
       wm.focus('aftertalk');
     },
   });
+  persistence.setBeforeFlush(() => aftertalkHost?.flushPersistence());
   aftertalkHost.syncTashTalkStatus(webSerial.getStatus());
   aftertalkHost.setSystemDarkMode(currentTheme === 'dark');
   ethSwitch.attach('aftertalk', (frame) => aftertalkHost.receiveEthernet(frame));
   renderTaskbarWindows();
   updateNetworkTrayIndicator();
   updateSerialTrayIndicator();
+
+  // Save PRAM snapshot from any running emulator (256 bytes, fast & safe).
+  async function persistAllEmulatorPram() {
+    for (const [machineId, rec] of machines.entries()) {
+      try {
+        const pram = rec.host?.getPramBytes?.();
+        if (pram && pram.byteLength > 0) {
+          await persistence.setMeta(`pram:${machineId}`, new Uint8Array(pram));
+        }
+      } catch {}
+    }
+  }
+
+  let shuttingDown = false;
+  async function stopSessionForHandoff() {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    clearInterval(networkIndicatorInterval);
+    closeAllTrayPopups();
+    closeResetConfirm();
+
+    await persistAllEmulatorPram();
+
+    // Stop all running Classic Mac emulators cleanly
+    for (const [machineId, rec] of Array.from(machines.entries())) {
+      machines.delete(machineId);
+      rec.detachSwitch?.();
+      try { await rec.host?.destroy(); } catch {}
+      wm.unregister(`machine-${machineId}`);
+      rec.winEl.remove();
+    }
+
+    // Flush WASM UserDefaults + stop P2P (sends BroadcastChannel 'bye') + close bridges
+    try { aftertalkHost?.shutdownForHandoff(); } catch {}
+    try { p2pBridge.stop(); } catch {}
+    try { vnetRouter.disableWisp(); } catch {}
+    try { await webSerial?.closeAll(); } catch {}
+
+    // Commit every dirty VFS file to IndexedDB before releasing the Web Lock
+    await persistence.flush();
+    await persistence.close();
+  }
+
+  async function resetDemoPersistence({ reload = false } = {}) {
+    shuttingDown = true;
+    clearInterval(networkIndicatorInterval);
+    closeAllTrayPopups();
+    closeResetConfirm();
+    for (const [machineId, rec] of Array.from(machines.entries())) {
+      machines.delete(machineId);
+      rec.detachSwitch?.();
+      try { await rec.host?.destroy(); } catch {}
+      wm.unregister(`machine-${machineId}`);
+      rec.winEl.remove();
+    }
+    try { aftertalkHost?.shutdownForHandoff(); } catch {}
+    try { p2pBridge.stop(); } catch {}
+    try { vnetRouter.disableWisp(); } catch {}
+    try { await webSerial?.closeAll(); } catch {}
+    await persistence.reset();
+    await profileOwnership.release();
+    if (reload) {
+      location.reload();
+    }
+  }
+
+  profileOwnership.setPageCacheFlush(async () => {
+    await persistAllEmulatorPram();
+    await persistence.flush();
+  });
+  profileOwnership(stopSessionForHandoff);
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && !shuttingDown) {
+      void persistAllEmulatorPram().then(() => persistence.flush());
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    if (!shuttingDown) {
+      void persistAllEmulatorPram().then(() => persistence.flush());
+    }
+    p2pBridge.stop();
+  });
 
   // File drag & drop straight onto AfterTalk window
   const dropHint = document.getElementById('drop-overlay');
@@ -1355,6 +1531,12 @@ async function bootDesktop() {
 
     const stopThisMachine = async () => {
       if (!machines.has(machineId)) return;
+      try {
+        const pram = record.host?.getPramBytes?.();
+        if (pram && pram.byteLength > 0) {
+          await persistence.setMeta(`pram:${machineId}`, new Uint8Array(pram));
+        }
+      } catch {}
       machines.delete(machineId);
       record.detachSwitch?.();
       try { await record.host?.destroy(); } catch {}
@@ -1394,9 +1576,12 @@ async function bootDesktop() {
         extraRoms.push({ name: extraRom.name, bytes });
       }
 
-      // Optional pre-seeded PRAM image (e.g. Snow SE/30 PRAM with EtherTalk active)
+      // Restore persisted PRAM if available; otherwise load optional pre-seeded PRAM image
       let pramBytes = null;
-      if (spec.assets.pram) {
+      const savedPram = await persistence.getMeta(`pram:${machineId}`);
+      if (savedPram && savedPram.byteLength > 0) {
+        pramBytes = savedPram instanceof Uint8Array ? savedPram : new Uint8Array(savedPram);
+      } else if (spec.assets.pram) {
         pramBytes = await fetchBinaryWithProgress(`${assetBase}${spec.assets.pram}`, `${spec.name} PRAM`);
       }
 
@@ -1770,6 +1955,31 @@ async function bootDesktop() {
         recentFrames: recentFrames.slice(-60),
       };
     },
+    getProfileInfo() {
+      return {
+        ...(window.afterTalkProfile || {}),
+        profileId: profileConfig.profileId,
+        lockName: profileConfig.lockName,
+        dbName: profileConfig.dbName,
+        ephemeral: profileConfig.ephemeral,
+        backendKind: persistence.backendKind,
+        persistenceStats: { ...persistence.stats },
+      };
+    },
+    getVfsPaths() {
+      return aftertalkHost?.getVfsPaths?.() || [];
+    },
+    async flushPersistence() {
+      await persistAllEmulatorPram();
+      await persistence.flush();
+      return { ...persistence.stats };
+    },
+    async resetPersistence(opts = {}) {
+      await resetDemoPersistence(opts);
+    },
+    setAppearanceMode(mode) {
+      aftertalkHost?.setAppearanceMode(mode);
+    },
     getMachine(machineId) {
       const rec = machines.get(machineId);
       if (!rec) return null;
@@ -1787,10 +1997,13 @@ async function bootDesktop() {
   };
 }
 
-bootDesktop().catch((err) => {
-  console.error('[AfterTalk Virtual LAN Demo Error]', err);
-  const title = document.getElementById('boot-title');
-  const status = document.getElementById('boot-status');
-  if (title) title.textContent = 'AfterTalk Demo Failed to Start';
-  if (status) status.textContent = String(err?.message || err);
-});
+// Auto-boot only when imported directly without `boot.js` calling `bootDesktop(...)`.
+if (!window.__AFTERTALK_BOOT_JS__) {
+  bootDesktop().catch((err) => {
+    console.error('[AfterTalk Virtual LAN Demo Error]', err);
+    const title = document.getElementById('boot-title');
+    const status = document.getElementById('boot-status');
+    if (title) title.textContent = 'AfterTalk Demo Failed to Start';
+    if (status) status.textContent = String(err?.message || err);
+  });
+}
