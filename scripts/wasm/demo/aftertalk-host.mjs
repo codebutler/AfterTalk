@@ -5,6 +5,7 @@
 import { createWasiShim } from './wasi-shim.js';
 import { WebGL2ImGuiRenderer } from './webgl-imgui.js';
 import { installWebMCPBridge } from './webmcp-bridge.mjs';
+import { isWebSerialSupported } from './webserial-bridge.mjs';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -145,6 +146,7 @@ export async function startAfterTalkHost({
   transparent = true,
   vnetRouter = null,
   p2pBridge = null,
+  webSerial = null,
   onEthTx,
   onPrintJobReceived,
   onPrintJobOpen,
@@ -459,6 +461,67 @@ export async function startAfterTalkHost({
       if (!jobID) return;
       queueMicrotask(() => onPrintJobOpen(jobID, { download: download !== 0 }));
     },
+
+    // --- Browser WebSerial Host Bridge (ARAP Dial-In & TashTalk LocalTalk) ---
+    aftertalk_serial_is_supported() {
+      return (webSerial ? webSerial.isSupported() : isWebSerialSupported()) ? 1 : 0;
+    },
+    aftertalk_serial_open(baudRate, hardwareFlowControl) {
+      if (!webSerial || !webSerial.isSupported()) return 0;
+      const sendResult = (ok, text) => {
+        if (typeof exports?.aftertalk_serial_open_result !== 'function') return;
+        const msgBytes = encoder.encode(String(text || ''));
+        withWasmBytes(msgBytes, (ptr, len) => {
+          exports.aftertalk_serial_open_result(ok ? 1 : 0, ptr, len);
+        });
+      };
+      // Invoke `openArap` immediately so `navigator.serial.requestPort()` executes
+      // within Chromium's transient user-gesture activation from the Start click.
+      Promise.resolve()
+        .then(() => webSerial.openArap({
+          baudRate: baudRate > 0 ? baudRate : 57600,
+          hardwareFlowControl: hardwareFlowControl !== 0,
+        }))
+        .then((opened) => sendResult(true, opened?.label || `WebSerial (${baudRate} bps)`))
+        .catch((err) => sendResult(false, err?.message || 'WebSerial port selection cancelled.'));
+      return 1;
+    },
+    aftertalk_serial_tx(dataPtr, dataLen) {
+      if (!dataPtr || dataLen <= 0 || !webSerial) return;
+      const copy = new Uint8Array(memory.buffer, dataPtr, dataLen).slice();
+      queueMicrotask(() => {
+        webSerial.writeArap(copy).catch(() => {});
+      });
+    },
+    aftertalk_serial_close() {
+      if (!webSerial) return;
+      queueMicrotask(() => {
+        webSerial.closeArap('Closed by AfterTalk').catch(() => {});
+      });
+    },
+    aftertalk_tashtalk_open(baudRate) {
+      if (!webSerial || !webSerial.isSupported()) return 0;
+      const sendResult = (ok, text) => {
+        if (typeof exports?.aftertalk_tashtalk_open_result !== 'function') return;
+        const msgBytes = encoder.encode(String(text || ''));
+        withWasmBytes(msgBytes, (ptr, len) => {
+          exports.aftertalk_tashtalk_open_result(ok ? 1 : 0, ptr, len);
+        });
+      };
+      Promise.resolve()
+        .then(() => webSerial.openTashTalk({
+          baudRate: baudRate > 0 ? baudRate : 1000000,
+        }))
+        .then((opened) => sendResult(true, opened?.label || 'TashTalk WebSerial'))
+        .catch((err) => sendResult(false, err?.message || 'TashTalk WebSerial selection cancelled.'));
+      return 1;
+    },
+    aftertalk_tashtalk_close() {
+      if (!webSerial) return;
+      queueMicrotask(() => {
+        webSerial.closeTashTalk('Closed by AfterTalk').catch(() => {});
+      });
+    },
   };
 
   onStatus?.('Downloading & compiling AfterTalk WebAssembly module...');
@@ -717,6 +780,38 @@ export async function startAfterTalkHost({
       withWasmBytes(frame, (ptr, len) => {
         exports.aftertalk_eth_rx(ptr, len);
       });
+    },
+    receiveSerial(bytes) {
+      if (!exports?.aftertalk_serial_rx || !bytes || bytes.byteLength === 0) return;
+      const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      withWasmBytes(data, (ptr, len) => {
+        exports.aftertalk_serial_rx(ptr, len);
+      });
+    },
+    notifySerialDisconnected(reason = 'Serial port disconnected.') {
+      if (typeof exports?.aftertalk_serial_disconnected !== 'function') return;
+      const bytes = encoder.encode(String(reason || ''));
+      withWasmBytes(bytes, (ptr, len) => {
+        exports.aftertalk_serial_disconnected(ptr, len);
+      });
+    },
+    syncTashTalkStatus(st) {
+      if (typeof exports?.aftertalk_serial_set_tashtalk_status !== 'function' || !st) return;
+      const labelBytes = encoder.encode(String(st.tashtalkLabel || ''));
+      withWasmBytes(labelBytes, (ptr, len) => {
+        exports.aftertalk_serial_set_tashtalk_status(
+          st.tashtalkPortOpen ? 1 : 0,
+          Math.min(0x7fffffff, st.tashtalkRxBytes || 0),
+          Math.min(0x7fffffff, st.tashtalkTxBytes || 0),
+          Math.min(0x7fffffff, st.tashtalkFramesRx || 0),
+          Math.min(0x7fffffff, st.tashtalkFramesTx || 0),
+          ptr,
+          len,
+        );
+      });
+    },
+    openARAPSettings() {
+      exports.aftertalk_open_arap_settings?.();
     },
     setSystemDarkMode(isDark) {
       exports.wasi_gui_set_dark_mode?.(isDark ? 1 : 0);

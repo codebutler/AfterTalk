@@ -582,10 +582,26 @@ final class WASIVirtualEnvironment {
     /// alongside Chooser for immediate file-browser interaction.
     nonisolated(unsafe) static var isVirtualLANMode: Bool = false
 
+    /// Optional secondary `QueuedFrameDevice` tap used by the WASI ARAP `AppleTalkRouter`
+    /// so dial-in AppleTalk packets bridge directly onto both the browser L2 switch and
+    /// AfterTalk's own `AppleTalkNode` (`AFPServerCore`).
+    nonisolated(unsafe) static var routerFrameTap: QueuedFrameDevice?
+
     /// Real `QueuedFrameDevice` (`RawFrameDevice`) transmitting EtherTalk frames via `aftertalk_eth_tx`.
     /// Capacity 1024 accommodates rapid multi-machine AppleTalk bursts and ANA 32-packet screen updates.
     nonisolated static let frameDevice: QueuedFrameDevice = QueuedFrameDevice(capacity: 1024) { frame in
         WASIVirtualEnvironment.ethTxCount &+= 1
+        WASIVirtualEnvironment.routerFrameTap?.deliver(frame)
+        frame.withUnsafeBytes { buf in
+            aftertalk_eth_tx(buf.baseAddress, Int32(buf.count))
+        }
+    }
+
+    /// Transmits an Ethernet frame originated by `routerFrameTap` both out to the browser's
+    /// L2 switch (`aftertalk_eth_tx`) and directly into `frameDevice` (AfterTalk's own node).
+    nonisolated static func transmitFromRouterTap(_ frame: Data) {
+        ethTxCount &+= 1
+        frameDevice.deliver(frame)
         frame.withUnsafeBytes { buf in
             aftertalk_eth_tx(buf.baseAddress, Int32(buf.count))
         }
@@ -617,10 +633,12 @@ final class WASIVirtualEnvironment {
 
     private init() {}
 
-    /// Delivers a raw Ethernet frame from the browser L2 switch into `frameDevice`.
+    /// Delivers a raw Ethernet frame from the browser L2 switch into `frameDevice` (and the
+    /// optional WASI ARAP router bridge tap when active).
     nonisolated static func receiveEthernetFrame(_ frame: Data) {
         ethRxCount &+= 1
         frameDevice.deliver(frame)
+        routerFrameTap?.deliver(frame)
     }
 
     /// Triggers an immediate NBP `=:=@*` broadcast pass in `NBPBrowseService`.
@@ -657,9 +675,10 @@ final class WASIVirtualEnvironment {
             appState.macIPGatewayService.dnsServer = "10.0.2.1"
         }
 
-        // Ensure `"wasm0"` is active and live NBP discovery runs immediately.
+        // Ensure `"wasm0"` is active, configure browser WebSerial defaults, and start live NBP discovery.
         appState.refreshInterfaces()
         appState.appleTalkBrowsingMode = 1
+        WASIWebSerialBridge.configureDefaults(appState: appState)
 
         let bootTask = Task { @MainActor [weak self, weak appState] in
             guard let self, let appState else { return }
@@ -968,7 +987,8 @@ final class WASIVirtualEnvironment {
             + "\"ppc\":\(ppcJSON),"
             + "\"timbuktu\":\(timbuktuJSON),"
             + "\"printServer\":\(printServerJSON),"
-            + "\"browserSessions\":[\(sessions.joined(separator: ","))]"
+            + "\"browserSessions\":[\(sessions.joined(separator: ","))],"
+            + "\"webSerial\":\(WASIWebSerialBridge.statusJSON(appState: appState))"
             + "}"
     }
 

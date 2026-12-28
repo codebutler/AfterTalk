@@ -568,25 +568,201 @@ extension RetroProxyService {
     }
 }
 
-// MARK: - ARAPSharingService WASI Backend
+// MARK: - ARAPSharingService WASI Backend (WebSerial)
+
+private final class ARAPWASIState {
+    var server: WASIARAPServer?
+}
 
 extension ARAPSharingService {
+    private var wasiState: ARAPWASIState {
+        if let existing = platformRuntime as? ARAPWASIState { return existing }
+        let created = ARAPWASIState()
+        platformRuntime = created
+        return created
+    }
+
+    private var wasiServer: WASIARAPServer? {
+        get { wasiState.server }
+        set { wasiState.server = newValue }
+    }
+
     func start(attachedRouter: AppleTalkRouter? = nil, allowEphemeralPort: Bool = false) {
-        _ = (attachedRouter, allowEphemeralPort)
-        errorMessage = "Dial-In Server requires the native desktop app."
+        _ = allowEphemeralPort
+        guard !isRunning, !isStarting else { return }
+        errorMessage = ""
+
+        guard WASIWebSerialBridge.isSupported else {
+            errorMessage = WASIWebSerialBridge.unsupportedBrowserMessage
+            statusMessage = "Dial-In Server is off."
+            appendLog(
+                event: "Error",
+                clientLabel: "WebSerial",
+                detail: WASIWebSerialBridge.unsupportedBrowserMessage,
+                isError: true
+            )
+            return
+        }
+
+        let mode = selectedProtocolMode
+        if mode == .ppp {
+            errorMessage = WASIWebSerialError.pppUnsupportedInBrowser.localizedDescription
+            return
+        }
+        guard enableSerial else {
+            errorMessage = WASIWebSerialError.tcpUnsupportedInBrowser.localizedDescription
+            return
+        }
+        guard let net = parsedNetwork else {
+            errorMessage = "Enter a valid AppleTalk network number (1–65279)."
+            return
+        }
+
+        let trimmedUser = registeredUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        var accounts: [ARAPUserAccount] = trimmedUser.isEmpty
+            ? []
+            : [ARAPUserAccount(username: trimmedUser, password: registeredPassword)]
+        accounts.append(contentsOf: additionalUsers)
+        guard allowGuest || !accounts.isEmpty else {
+            errorMessage = "Enable Guest access or specify a registered user account."
+            return
+        }
+
+        let effectiveSerialPath = serialDevicePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? WASIWebSerialBridge.virtualPortPath
+            : serialDevicePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedModemMode: ATModemMode = modemModeOverride
+            ?? (physicalModemAnswer ? .physicalModemAnswer : .nullModemEmulator)
+
+        let serverCfg: ARAPServerConfiguration
+        do {
+            serverCfg = try ARAPServerConfiguration.build(
+                protocolMode: mode,
+                serialDevicePath: effectiveSerialPath,
+                serialBaudRate: selectedBaudRate,
+                serialHardwareFlowControl: hardwareFlowControl,
+                tcpBindHost: tcpBindHost,
+                enableTCP: false,
+                tcpPort: nil,
+                modemMode: resolvedModemMode,
+                physicalModemInit: physicalModemInit,
+                network: net,
+                zone: zoneName,
+                serverName: serverName,
+                banner: banner,
+                allowGuest: allowGuest,
+                users: accounts,
+                maxConnectTimeSeconds: maxConnectTimeSeconds,
+                pppSubnetCIDR: pppSubnetCIDR,
+                pppGatewayIP: pppGatewayIP,
+                pppPoolStart: pppPoolStart,
+                pppPoolEnd: pppPoolEnd,
+                pppPrimaryDNS: pppPrimaryDNS,
+                pppSecondaryDNS: pppSecondaryDNS,
+                pppAuthMode: pppAuthMode,
+                pppMRU: pppMRU,
+                pppEnableICMPProxy: pppEnableICMPProxy
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+
+        persistConfig()
+        isStarting = true
+        statusMessage = "Waiting for WebSerial port selection..."
+
+        let server = WASIARAPServer(
+            configuration: serverCfg,
+            router: attachedRouter,
+            onUpdate: { [weak self] snap in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isRunning else { return }
+                    self.applySnapshot(snap)
+                }
+            },
+            onPortClosed: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.wasiServer = nil
+                    self.isStarting = false
+                    self.isRunning = false
+                    self.snapshot = .stopped
+                    self.statusMessage = "Dial-In Server is off."
+                    self.appendLog(
+                        event: "Stopped",
+                        clientLabel: "WebSerial",
+                        detail: "WebSerial port closed."
+                    )
+                }
+            }
+        )
+        self.wasiServer = server
+
+        serviceTask = Task { @MainActor [weak self] in
+            do {
+                try await server.start()
+                let snap = await server.snapshot()
+                guard let self, self.wasiServer === server else {
+                    await server.stop()
+                    return
+                }
+                self.isStarting = false
+                self.isRunning = true
+                self.applySnapshot(snap)
+                self.appendLog(
+                    event: "Started",
+                    clientLabel: "WebSerial",
+                    detail: self.statusMessage
+                )
+            } catch is CancellationError {
+                await server.stop()
+            } catch {
+                guard let self, self.wasiServer === server else { return }
+                self.isStarting = false
+                self.isRunning = false
+                self.wasiServer = nil
+                self.snapshot = .stopped
+                self.errorMessage = error.localizedDescription
+                self.statusMessage = "Dial-In Server is off."
+                self.appendLog(
+                    event: "Error",
+                    clientLabel: "WebSerial",
+                    detail: error.localizedDescription,
+                    isError: true
+                )
+            }
+        }
     }
 
     func stop(persistStop: Bool = true) {
-        _ = persistStop
+        if persistStop {
+            autoStart = false
+            persistConfig()
+        }
+        let wasRunning = isRunning || isStarting
+        serviceTask?.cancel()
+        serviceTask = nil
+        let running = wasiServer
+        wasiServer = nil
         isStarting = false
         isRunning = false
         snapshot = .stopped
+        lastClientPhases.removeAll()
+        lastClientLabels.removeAll()
+        selectedClientIndex = -1
         statusMessage = "Dial-In Server is off."
+        if wasRunning {
+            appendLog(event: "Stopped", clientLabel: "WebSerial", detail: "Dial-In Server stopped.")
+        }
+        if let running {
+            Task { await running.stop() }
+        }
     }
 
     func disconnectClient(id: String, message: String = "Disconnected by administrator.") async -> Bool {
-        _ = (id, message)
-        return false
+        guard let running = wasiServer else { return false }
+        return await running.disconnectClient(id: id, message: message)
     }
 }
 
@@ -1448,6 +1624,41 @@ extension NBPBrowseService {
         generation gen: UInt64
     ) async {
         _ = (accessMode, helperWorking)
+        // Handle TashTalk WebSerial hardware LocalTalk bridge alongside virtual `wasm0`.
+        if TashTalkConstants.isTashTalkInterface(interface) {
+            guard WASIWebSerialBridge.isSupported else {
+                setStatus(
+                    interface: interface,
+                    state: .failed(WASIWebSerialBridge.tashTalkUnsupportedMessage),
+                    generation: gen
+                )
+                return
+            }
+            do {
+                _ = try await WASIWebSerialBridge.openTashTalkBridge()
+                guard !Task.isCancelled && generation == gen else {
+                    WASIWebSerialBridge.closeTashTalkBridge()
+                    return
+                }
+                setStatus(interface: interface, state: .browsing, generation: gen)
+                // TashTalk LLAP frames are bridged directly onto `l2-switch.mjs` and discovered
+                // via the `wasm0` worker; keep the hardware bridge open until cancelled/disabled.
+                while !Task.isCancelled && generation == gen && WASIWebSerialBridge.tashtalkPortOpen {
+                    try? await Task.sleep(for: .milliseconds(500))
+                }
+                WASIWebSerialBridge.closeTashTalkBridge()
+            } catch is CancellationError {
+                WASIWebSerialBridge.closeTashTalkBridge()
+            } catch {
+                if generation == gen {
+                    setStatus(interface: interface, state: .failed(error.localizedDescription), generation: gen)
+                }
+            }
+            return
+        }
+
+        // Only the virtual EtherTalk Phase 2 interface (`wasm0`) is backed by the browser's
+        // JS L2 learning switch; skip desktop-only transports such as `ltoudp://` cleanly.
         guard interface == "wasm0" else {
             setStatus(interface: interface, state: .failed("Desktop app required"), generation: gen)
             return

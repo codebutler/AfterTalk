@@ -126,6 +126,7 @@ cp scripts/wasm/demo/index.html \
    scripts/wasm/demo/gs-worker.mjs \
    scripts/wasm/demo/print-pdf-manager.mjs \
    scripts/wasm/demo/webmcp-bridge.mjs \
+   scripts/wasm/demo/webserial-bridge.mjs \
    scripts/wasm/demo/l2-switch.mjs \
    scripts/wasm/demo/p2p-bridge.mjs \
    scripts/wasm/demo/basilisk-protocol.mjs \

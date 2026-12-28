@@ -15,6 +15,7 @@ import { BrowserP2PBridge } from './p2p-bridge.mjs';
 import { startAfterTalkHost } from './aftertalk-host.mjs';
 import { startBasiliskMachine } from './basilisk-host.mjs';
 import { PrintPDFManager } from './print-pdf-manager.mjs';
+import { WebSerialBridge } from './webserial-bridge.mjs';
 
 const MAX_RECENT_FRAMES = 200;
 
@@ -470,6 +471,13 @@ async function bootDesktop() {
     },
   });
 
+  // Browser WebSerial bridge for ARAP Dial-In modems and TashTalk LocalTalk hardware
+  const webSerial = new WebSerialBridge({
+    ethSwitch,
+    onArapRx: (bytes) => aftertalkHost?.receiveSerial(bytes),
+    onArapDisconnect: (reason) => aftertalkHost?.notifySerialDisconnected(reason),
+    onStateChange: (st) => aftertalkHost?.syncTashTalkStatus(st),
+  });
   aftertalkHost = await startAfterTalkHost({
     canvas: aftertalkCanvas,
     container: stageEl,
@@ -479,6 +487,7 @@ async function bootDesktop() {
     transparent: true,
     vnetRouter,
     p2pBridge,
+    webSerial,
     onEthTx: (frame) => ethSwitch.send('aftertalk', frame),
     onPrintJobReceived: (meta, bytes) => {
       void printManager.handlePrintJob(meta, bytes);
@@ -493,6 +502,7 @@ async function bootDesktop() {
       wm.focus('aftertalk');
     },
   });
+  aftertalkHost.syncTashTalkStatus(webSerial.getStatus());
   aftertalkHost.setSystemDarkMode(currentTheme === 'dark');
   ethSwitch.attach('aftertalk', (frame) => aftertalkHost.receiveEthernet(frame));
   renderTaskbarWindows();
@@ -897,6 +907,19 @@ async function bootDesktop() {
     },
     getWebMCP() {
       return aftertalkHost?.webmcp || window.aftertalkMCP || null;
+    },
+    openARAPSettings() {
+      aftertalkHost?.openARAPSettings();
+      wm.focus('aftertalk');
+    },
+    webSerial: {
+      isSupported: () => webSerial.isSupported(),
+      getStatus: () => webSerial.getStatus(),
+      openArap: (opts) => webSerial.openArap(opts),
+      closeArap: (reason) => webSerial.closeArap(reason),
+      openTashTalk: (opts) => webSerial.openTashTalk(opts),
+      closeTashTalk: (reason) => webSerial.closeTashTalk(reason),
+      closeAll: () => webSerial.closeAll(),
     },
     triggerNBPRefresh() {
       aftertalkHost?.triggerNBPRefresh();
