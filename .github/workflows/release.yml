@@ -280,7 +280,9 @@ jobs:
           set -euo pipefail
           [ -n "${SENTRY_URL:-}" ] || unset SENTRY_URL
           if ! command -v sentry-cli >/dev/null 2>&1; then
-            brew install getsentry/tools/sentry-cli
+            mkdir -p "${RUNNER_TEMP}/bin"
+            curl -fsSL https://sentry.io/get-cli/ | SENTRY_CLI_VERSION=2 INSTALL_PATH="${RUNNER_TEMP}/bin/sentry-cli" sh
+            export PATH="${RUNNER_TEMP}/bin:${PATH}"
           fi
           if [ -d dist/macos/dsyms ]; then
             sentry-cli debug-files upload --include-sources dist/macos/dsyms
@@ -416,7 +418,9 @@ jobs:
           set -euo pipefail
           [ -n "${SENTRY_URL:-}" ] || unset SENTRY_URL
           if ! command -v sentry-cli >/dev/null 2>&1; then
-            curl -fsSL https://sentry.io/get-cli/ | sh
+            mkdir -p "${RUNNER_TEMP}/bin"
+            curl -fsSL https://sentry.io/get-cli/ | SENTRY_CLI_VERSION=2 INSTALL_PATH="${RUNNER_TEMP}/bin/sentry-cli" sh
+            export PATH="${RUNNER_TEMP}/bin:${PATH}"
           fi
           if [ -d dist/linux/debug-symbols ]; then
             sentry-cli debug-files upload dist/linux/debug-symbols
