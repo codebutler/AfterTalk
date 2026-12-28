@@ -101,7 +101,7 @@ extension PlatformBridge {
     }
 
     static func primaryLocalIPv4Address() -> String {
-        "127.0.0.1"
+        "10.0.2.1"
     }
 
     static func makeAppleTalkDatagramIO(interface: String, replySocket: UInt8, useXPC: Bool) -> any AppleTalkDatagramIO {

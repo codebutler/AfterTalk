@@ -11,6 +11,7 @@ import AFPProtocol
 import AFPServer
 import AppleNetworkAssistant
 import AppleTalkCore
+import AppleTalkP2P
 import ClassicMacArchives
 import SwiftImGui
 import Utilities
@@ -602,10 +603,13 @@ final class WASIVirtualEnvironment {
 
     private var serverCore: AFPServerCore?
     private var serverSocket: AppleTalkSocket?
+    private var dsiTCPServer: WASIVNetDSIServer?
+    private var slpResponder: WASISLPResponder?
     private var serverTasks: [Task<Void, Never>] = []
     private var primaryVolume: InMemoryAFPVolume?
     private var booted = false
     private(set) var serverRunning = false
+    private(set) var dsiTCPRunning = false
     private(set) var hostedServerName: String = "AfterTalk"
     private(set) var nbpRefreshToken: UInt64 = 0
 
@@ -629,11 +633,27 @@ final class WASIVirtualEnvironment {
         guard !booted else { return }
         booted = true
 
+        // Wire browser P2P fabric (`BroadcastChannel` multi-tab + WebRTC) into `P2PManager`.
+        WASIP2PBridge.installHooks()
+
         let volumeName = Self.isVirtualLANMode ? "AfterTalk Shared" : "Macintosh HD"
         let volume = InMemoryAFPVolume(name: volumeName, volumeID: 1)
         primaryVolume = volume
         let serverName = Self.isVirtualLANMode ? "AfterTalk" : "Macintosh Quadra 840AV"
         hostedServerName = serverName
+
+        // Configure browser virtual TCP/IP defaults (`10.0.2.1/24`, Retro Proxy `:8080`,
+        // MacIP pool `10.0.2.200–10.0.2.240`) so starting services works out of the box.
+        if Self.isVirtualLANMode {
+            appState.retroProxyService.httpBindHost = "10.0.2.1"
+            appState.retroProxyService.httpPort = "8080"
+            appState.macIPGatewayService.subnetCIDR = "10.0.2.0/24"
+            appState.macIPGatewayService.gatewayIPOverride = "10.0.2.1"
+            appState.macIPGatewayService.gatewayIPDisplay = "10.0.2.1"
+            appState.macIPGatewayService.poolStart = "10.0.2.200"
+            appState.macIPGatewayService.poolEnd = "10.0.2.240"
+            appState.macIPGatewayService.dnsServer = "10.0.2.1"
+        }
 
         // Ensure `"wasm0"` is active and live NBP discovery runs immediately.
         appState.refreshInterfaces()
@@ -667,7 +687,9 @@ final class WASIVirtualEnvironment {
                 )
                 afpConfig.machineType = "Macintosh"
                 afpConfig.enableAppleTalk = true
-                afpConfig.enableTCP = false
+                afpConfig.enableTCP = Self.isVirtualLANMode
+                afpConfig.tcpPort = 548
+                afpConfig.advertisedTCPAddresses = ["10.0.2.1"]
                 if !Self.isVirtualLANMode {
                     afpConfig.loginMessage = "Welcome to \(serverName) — real AFP 2.2 over EtherTalk Phase 2 in WebAssembly!"
                 }
@@ -693,7 +715,21 @@ final class WASIVirtualEnvironment {
                 await core.waitUntilListening()
                 self.serverRunning = true
 
-                // 4. Start live NBP discovery across the virtual EtherTalk Phase 2 LAN.
+                // 3b. In virtual LAN mode, also expose AfterTalk's real AFPServerCore over
+                //     virtual TCP/IP DSI (`10.0.2.1:548`) and advertise it via SLPv1/v2 (UDP :427).
+                if Self.isVirtualLANMode {
+                    let dsiServer = WASIVNetDSIServer(core: core, port: 548)
+                    if (try? await dsiServer.start()) != nil {
+                        self.dsiTCPServer = dsiServer
+                        self.dsiTCPRunning = true
+                    }
+                    let slp = WASISLPResponder(serverName: serverName, host: "10.0.2.1", afpPort: 548)
+                    if (try? await slp.start()) != nil {
+                        self.slpResponder = slp
+                    }
+                }
+
+                // 4. Start live NBP + SLP discovery across the virtual EtherTalk & TCP/IP LAN.
                 appState.startDiscovery()
 
                 // 5. In standalone GUI mode, auto-mount Macintosh HD over real ASP/AFP so the
@@ -728,7 +764,12 @@ final class WASIVirtualEnvironment {
             return WASINodeAFPTransport(node: Self.node, serverSLS: address)
         case .ltoUDP(_, _, let address), .tashTalk(_, let address), .aurp(_, _, _, let address):
             return WASINodeAFPTransport(node: Self.node, serverSLS: address)
-        case .tcp:
+        case .tcp(let host, let port):
+            if Self.isVirtualLANMode {
+                let effectiveHost = host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "10.0.2.1" : host
+                let effectivePort: UInt16 = port == 0 ? 548 : port
+                return DSISession(frameTransport: WASIVNetDSIFrameTransport(host: effectiveHost, port: effectivePort))
+            }
             if let addr = Self.node.address, let sock = serverSocket {
                 return WASINodeAFPTransport(
                     node: Self.node,
@@ -788,6 +829,12 @@ final class WASIVirtualEnvironment {
         case .remoteControl: "remoteControl"
         default: "appleShare"
         }
+        let retro = appState?.retroProxyService
+        let macip = appState?.macIPGatewayService
+        let p2p = appState?.p2pService
+        let slpServers = (appState?.slpBrowser.servers ?? []).map { s in
+            "{\"name\":\(escape(s.displayName)),\"host\":\(escape(s.host)),\"port\":\(s.port)}"
+        }
         return "{"
             + "\"mac\":\(escape(macStr)),"
             + "\"nodeAddress\":\(addrJSON),"
@@ -795,6 +842,19 @@ final class WASIVirtualEnvironment {
             + "\"ethRxCount\":\(Self.ethRxCount),"
             + "\"serverName\":\(escape(hostedServerName)),"
             + "\"serverRunning\":\(serverRunning ? "true" : "false"),"
+            + "\"dsiTCPRunning\":\(dsiTCPRunning ? "true" : "false"),"
+            + "\"retroProxyRunning\":\((retro?.isHTTPRunning ?? false) ? "true" : "false"),"
+            + "\"retroProxyPort\":\(retro?.httpBoundPort ?? 0),"
+            + "\"retroProxyRequests\":\(retro?.httpTotalRequests ?? 0),"
+            + "\"retroProxyError\":\(escape(retro?.httpErrorMessage ?? "")),"
+            + "\"macIPRunning\":\((macip?.isRunning ?? false) ? "true" : "false"),"
+            + "\"macIPGatewayIP\":\(escape(macip?.gatewayIPDisplay ?? "")),"
+            + "\"macIPLeases\":\(macip?.leases.count ?? 0),"
+            + "\"macIPError\":\(escape(macip?.errorMessage ?? "")),"
+            + "\"p2pRunning\":\((p2p?.snapshot.isRunning ?? false) ? "true" : "false"),"
+            + "\"p2pPeerCount\":\((p2p?.snapshot.connectionStates.count ?? 0)),"
+            + "\"p2pRelayCount\":\((p2p?.snapshot.connectedRelayCount ?? 0)),"
+            + "\"slpServers\":[\(slpServers.joined(separator: ","))],"
             + "\"selectedChooserService\":\(escape(chooserService)),"
             + "\"discoveredServers\":\(encodeServers(servers)),"
             + "\"discoveredPrinters\":\(encodeServers(printers)),"

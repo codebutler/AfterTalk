@@ -9,6 +9,8 @@
 //    (`StatusBarController`).
 
 import { L2EthernetSwitch } from './l2-switch.mjs';
+import { VirtualTCPIPRouter } from './vnet/router.mjs';
+import { BrowserP2PBridge } from './p2p-bridge.mjs';
 import { startAfterTalkHost } from './aftertalk-host.mjs';
 import { startBasiliskMachine } from './basilisk-host.mjs';
 
@@ -149,13 +151,30 @@ async function bootDesktop() {
 
   const wm = new DesktopWindowManager(stageEl);
 
-  // Recent frame ring buffer for live EtherTalk telemetry and automated verification.
+  // Recent frame ring buffer for live EtherTalk + TCP/IP telemetry and automated verification.
   const recentFrames = [];
   const ethSwitch = new L2EthernetSwitch({
     onFrame(info) {
       recentFrames.push({ t: Math.round(performance.now()), ...info });
       if (recentFrames.length > MAX_RECENT_FRAMES) recentFrames.shift();
     },
+  });
+
+  // Userspace virtual TCP/IP router (`10.0.2.1/24`, DHCP `10.0.2.100-199`, DNS `aftertalk.internal`)
+  // plugged directly into the shared L2 learning Ethernet switch.
+  const vnetRouter = new VirtualTCPIPRouter({
+    gatewayIp: '10.0.2.1',
+    dhcpStart: '10.0.2.100',
+    dhcpEnd: '10.0.2.199',
+  });
+  vnetRouter.attachToSwitch(ethSwitch, 'vnet-router');
+
+  // Browser-to-browser P2P L2/AppleTalk peering fabric (`BroadcastChannel` multi-tab + WebRTC).
+  const p2pBridge = new BrowserP2PBridge({
+    ethSwitch,
+    displayName: 'AfterTalk Browser',
+    zoneName: 'AfterTalk',
+    roomName: 'aftertalk-lan',
   });
 
   // Load machine catalog manifest
@@ -425,6 +444,8 @@ async function bootDesktop() {
     assetRoot: './assets/',
     lanMode: true,
     transparent: true,
+    vnetRouter,
+    p2pBridge,
     onEthTx: (frame) => ethSwitch.send('aftertalk', frame),
     onStatus: setBootStatus,
     isFocused: () => wm.activeId === 'aftertalk',
@@ -817,6 +838,23 @@ async function bootDesktop() {
     },
     triggerNBPRefresh() {
       aftertalkHost?.triggerNBPRefresh();
+    },
+    serviceAction(serviceName, start = true, openWindow = 0) {
+      return aftertalkHost?.serviceAction(serviceName, start, openWindow) || false;
+    },
+    getVNetSnapshot() {
+      return vnetRouter.snapshot();
+    },
+    vnet: vnetRouter,
+    getP2PSnapshot() {
+      return p2pBridge.snapshot();
+    },
+    p2p: {
+      start: (cfg) => p2pBridge.start(cfg),
+      stop: () => p2pBridge.stop(),
+      createWebRTCOffer: (timeoutMs) => p2pBridge.createWebRTCOffer(timeoutMs),
+      acceptWebRTCSignal: (code, timeoutMs) => p2pBridge.acceptWebRTCSignal(code, timeoutMs),
+      snapshot: () => p2pBridge.snapshot(),
     },
     getSwitchSnapshot() {
       return {

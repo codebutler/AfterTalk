@@ -882,4 +882,74 @@ func wasi_tray_invoke_item(_ id: Int32) -> Int32 {
     return invoked ? 1 : 0
 }
 
+/// Starts or stops a named virtual TCP/IP or P2P service (`"retro-proxy"`, `"macip"`, `"p2p"`, `"time"`)
+/// and optionally opens its Settings or Activity window (`openWindow != 0`). Used by the browser
+/// demo E2E harness and developer API.
+@_expose(wasm, "aftertalk_demo_service_action")
+@_cdecl("aftertalk_demo_service_action")
+func aftertalk_demo_service_action(
+    _ servicePtr: UnsafeRawPointer?,
+    _ serviceLen: Int32,
+    _ startFlag: Int32,
+    _ openWindow: Int32
+) -> Int32 {
+    guard g_runtimeReady else { return 0 }
+    let name = utf8String(servicePtr, serviceLen)
+    let ok: Bool = MainActor.assumeIsolated {
+        guard let appState = g_appState else { return false }
+        switch name {
+        case "retro-proxy":
+            if startFlag != 0 {
+                appState.retroProxyService.startHTTPProxy()
+            } else {
+                appState.retroProxyService.stopHTTPProxy()
+            }
+            if openWindow == 1 {
+                appState.openRetroProxySettingsWindow()
+            } else if openWindow == 2 {
+                appState.openRetroProxyLogWindow()
+            }
+            return true
+        case "macip":
+            if startFlag != 0 {
+                appState.macIPGatewayService.start(availableInterfaces: ["wasm0"], useXPC: false)
+            } else {
+                appState.macIPGatewayService.stop()
+            }
+            if openWindow == 1 {
+                appState.openSettingsWindow(tab: 4)
+            } else if openWindow == 2 {
+                appState.openMacIPLeasesWindow()
+            }
+            return true
+        case "p2p":
+            if startFlag != 0 {
+                appState.p2pService.start()
+            } else {
+                appState.p2pService.stop()
+            }
+            if openWindow == 1 {
+                appState.openP2PSettingsWindow()
+            } else if openWindow == 2 {
+                appState.openP2PActivityWindow()
+            }
+            return true
+        case "time":
+            if startFlag != 0 {
+                appState.timeServerService.start(availableInterfaces: ["wasm0"], useXPC: false)
+            } else {
+                appState.timeServerService.stop()
+            }
+            if openWindow == 1 {
+                appState.openSettingsWindow(tab: 5)
+            }
+            return true
+        default:
+            return false
+        }
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+    return ok ? 1 : 0
+}
+
 #endif
