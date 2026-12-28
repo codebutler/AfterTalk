@@ -4,6 +4,7 @@
 
 import { createWasiShim } from './wasi-shim.js';
 import { WebGL2ImGuiRenderer } from './webgl-imgui.js';
+import { WebAudioANABridge } from './webaudio-ana.mjs';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -171,6 +172,26 @@ export async function startAfterTalkHost({
     }
   }
 
+  const anaAudioBridge = new WebAudioANABridge({
+    onCapturePCM(pcmBytes) {
+      if (!exports?.aftertalk_ana_audio_rx_pcm || !pcmBytes?.byteLength) return;
+      withWasmBytes(pcmBytes, (ptr, len) => {
+        exports.aftertalk_ana_audio_rx_pcm(ptr, len);
+      });
+    },
+    onCaptureState(requestId, state, errMsg) {
+      if (!exports?.aftertalk_ana_audio_capture_state) return;
+      const msgBytes = errMsg ? encoder.encode(errMsg) : new Uint8Array(0);
+      if (msgBytes.byteLength > 0) {
+        withWasmBytes(msgBytes, (ptr, len) => {
+          exports.aftertalk_ana_audio_capture_state(requestId, state, ptr, len);
+        });
+      } else {
+        exports.aftertalk_ana_audio_capture_state(requestId, state, 0, 0);
+      }
+    },
+  });
+
   const aftertalkGuiImports = {
     wasi_imgui_create_texture(pixelsPtr, width, height, nearest) {
       const slice = new Uint8Array(memory.buffer, pixelsPtr, width * height * 4);
@@ -245,6 +266,23 @@ export async function startAfterTalkHost({
       // never re-enters WASM synchronously inside an import call.
       const copy = new Uint8Array(memory.buffer, framePtr, frameLen).slice();
       queueMicrotask(() => onEthTx(copy));
+    },
+    aftertalk_ana_audio_start_capture(requestId, sampleRateHz, frameSamples) {
+      return anaAudioBridge.startCapture(requestId, sampleRateHz, frameSamples);
+    },
+    aftertalk_ana_audio_stop_capture() {
+      anaAudioBridge.stopCapture();
+    },
+    aftertalk_ana_audio_start_playback(sampleRateHz) {
+      return anaAudioBridge.startPlayback(sampleRateHz);
+    },
+    aftertalk_ana_audio_tx_pcm(pcmPtr, byteLen, sampleRateHz) {
+      if (!pcmPtr || byteLen <= 0) return;
+      const copy = new Uint8Array(memory.buffer, pcmPtr, byteLen).slice();
+      anaAudioBridge.enqueuePlaybackPCM(copy, sampleRateHz);
+    },
+    aftertalk_ana_audio_stop_playback() {
+      anaAudioBridge.stopPlayback();
     },
   };
 
@@ -565,6 +603,12 @@ export async function startAfterTalkHost({
       } finally {
         exports.wasi_gui_free(ptr);
       }
+    },
+    getAnaAudioStats() {
+      return anaAudioBridge.getStats();
+    },
+    stopAnaAudio() {
+      anaAudioBridge.stopAll();
     },
     getStats() {
       return {

@@ -285,30 +285,8 @@ extension SLPAFPBrowser {
 }
 
 // MARK: - ANAAudioController WASI Backend
-
-extension ANAAudioController {
-    func stopNativeAudioDevices() {}
-
-    func runLiveMicAnnounce(
-        session: ANASession,
-        config: ANAAudioConfiguration,
-        machineName: String
-    ) async throws {
-        _ = (session, config, machineName)
-        statusLine = "Live microphone capture requires the native desktop app."
-    }
-
-    func runLiveTalk(
-        session: ANASession,
-        config: ANAAudioConfiguration,
-        source: Int32,
-        wavPath: String,
-        machineName: String
-    ) async throws {
-        _ = (session, config, source, wavPath, machineName)
-        statusLine = "Live two-way intercom requires the native desktop app."
-    }
-}
+// Implemented in `WASIWebAudioBridge.swift` using the browser WebAudio + `getUserMedia()`
+// bridge (`scripts/wasm/demo/webaudio-ana.mjs`).
 
 // MARK: - FileSharingService WASI Backend
 

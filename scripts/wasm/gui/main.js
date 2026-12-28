@@ -293,6 +293,20 @@ async function boot() {
     aftertalk_eth_tx(_framePtr, _frameLen) {
       // Standalone GUI mode has no external virtual Ethernet peers; frames drop cleanly.
     },
+    aftertalk_ana_audio_start_capture(requestId, _sampleRateHz, _frameSamples) {
+      queueMicrotask(() => {
+        if (!exports?.aftertalk_ana_audio_capture_state) return;
+        const msg = encoder.encode('Live microphone capture is available in the virtual LAN demo.');
+        withWasmBytes(msg, (ptr, len) => {
+          exports.aftertalk_ana_audio_capture_state(requestId, 0, ptr, len);
+        });
+      });
+      return 0;
+    },
+    aftertalk_ana_audio_stop_capture() {},
+    aftertalk_ana_audio_start_playback(_sampleRateHz) { return -1; },
+    aftertalk_ana_audio_tx_pcm(_pcmPtr, _byteLen, _sampleRateHz) {},
+    aftertalk_ana_audio_stop_playback() {},
   };
 
   setStatus('Downloading & compiling AfterTalk WebAssembly module...');

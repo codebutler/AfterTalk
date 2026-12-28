@@ -486,6 +486,17 @@ enum PlatinumForm {
     }
 
     static func friendlyError(_ error: any Error) -> String {
-        friendlyError(error.localizedDescription)
+        if let localized = error as? any LocalizedError,
+           let desc = localized.errorDescription, !desc.isEmpty {
+            return friendlyError(desc)
+        }
+        let localized = error.localizedDescription
+        if localized.contains("The operation could not be completed.") {
+            let desc = String(describing: error)
+            if !desc.isEmpty {
+                return friendlyError(desc)
+            }
+        }
+        return friendlyError(localized)
     }
 }
