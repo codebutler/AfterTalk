@@ -5,7 +5,8 @@
 // and mDNS `.local` targets that a web browser sandbox cannot reach outside
 // AfterTalk's in-browser virtual TCP/IP LAN (`10.0.2.0/24` / `*.internal`).
 
-import Foundation
+// Pure-Swift standard-library classifier (zero Foundation / ICU dependency so
+// `AfterTalkEmbed.wasm` stays lean).
 
 /// Classification of a TCP/UDP host or IP string entered in the browser web demo.
 ///
@@ -112,12 +113,12 @@ public enum BrowserNetworkAddressClassifier {
     /// Extracts a lowercase, trimmed host token without scheme, credentials, path,
     /// port, IPv6 brackets, IPv6 zone identifier, or trailing DNS root dot.
     static func extractNormalizedHost(from raw: String) -> String {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var s = trimWhitespaceAndNewlines(raw)
         guard !s.isEmpty else { return "" }
 
         // Strip optional URL scheme (`afp://`, `eppc://`, `timbuktu://`, `http://`, etc.).
-        if let schemeRange = s.range(of: "://") {
-            s = String(s[schemeRange.upperBound...])
+        if let afterScheme = substringAfterFirst("://", in: s) {
+            s = afterScheme
         }
 
         // Strip path, query, or fragment if a full URL was pasted.
@@ -164,8 +165,58 @@ public enum BrowserNetworkAddressClassifier {
     /// Formats a clean host label for error messages while preserving the user's input
     /// (trimmed of surrounding whitespace).
     private static func displayHostLabel(from raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = trimWhitespaceAndNewlines(raw)
         return trimmed.isEmpty ? extractNormalizedHost(from: raw) : trimmed
+    }
+
+    /// Pure-stdlib whitespace and newline trimmer avoiding `Foundation.CharacterSet`.
+    private static func trimWhitespaceAndNewlines(_ input: String) -> String {
+        guard let first = input.firstIndex(where: { !$0.isWhitespace && !$0.isNewline }) else {
+            return ""
+        }
+        guard let last = input.lastIndex(where: { !$0.isWhitespace && !$0.isNewline }) else {
+            return ""
+        }
+        return String(input[first...last])
+    }
+
+    /// Pure-stdlib substring search returning the slice immediately following the first
+    /// occurrence of `needle` inside `haystack`, or `nil` if not found.
+    private static func substringAfterFirst(_ needle: String, in haystack: String) -> String? {
+        let h = Array(haystack)
+        let n = Array(needle)
+        guard !n.isEmpty, h.count >= n.count else { return nil }
+        for i in 0...(h.count - n.count) {
+            var matched = true
+            for j in 0..<n.count where h[i + j] != n[j] {
+                matched = false
+                break
+            }
+            if matched {
+                return String(h[(i + n.count)...])
+            }
+        }
+        return nil
+    }
+
+    /// Pure-stdlib splitter on `"::"` returning all segments (preserving empty edge segments)
+    /// without invoking `Foundation.String.components(separatedBy:)`.
+    private static func splitOnDoubleColon(_ s: String) -> [String] {
+        let chars = Array(s)
+        var parts: [String] = []
+        var start = 0
+        var i = 0
+        while i + 1 < chars.count {
+            if chars[i] == ":" && chars[i + 1] == ":" {
+                parts.append(String(chars[start..<i]))
+                i += 2
+                start = i
+            } else {
+                i += 1
+            }
+        }
+        parts.append(String(chars[start...]))
+        return parts
     }
 
     /// Returns `true` when `host` is a 2-part (`net.node`) or 3-part (`net.node.socket`)
@@ -251,7 +302,7 @@ public enum BrowserNetworkAddressClassifier {
         guard s.contains(":") else { return nil }
 
         // Split on at most one `::` zero-compression marker.
-        let doubleColonParts = s.components(separatedBy: "::")
+        let doubleColonParts = splitOnDoubleColon(s)
         guard doubleColonParts.count <= 2 else { return nil }
 
         func parseHextets(_ segment: String, allowTrailingIPv4: Bool) -> [UInt16]? {
