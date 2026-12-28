@@ -1,0 +1,38 @@
+# AfterTalk
+
+> Everything you need to connect vintage Macs with the modern world. File sharing, printing, web browsing, remote screen control, and more. Link AppleTalk networks with friends over the internet. Automate with AI agents and AppleScript.
+
+## Getting started
+
+- [Quick start](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/docs/start/): Download AfterTalk, finish Setup Assistant, and make your first connection to a vintage Mac.
+- [Installation](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/docs/install/): Install AfterTalk on macOS or Linux, keep it updated, or build from source.
+- [Connections](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/docs/transports/): Connect vintage Macs over Ethernet, TashTalk USB LocalTalk, LocalTalk over UDP, or TCP/IP.
+- [Compatibility](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/docs/compatibility/): Vintage Macs, Apple IIgs, and modern macOS, Linux, Raspberry Pi, and WebAssembly platforms supported by AfterTalk.
+- [Troubleshooting](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/docs/troubleshooting/): Solutions for common AfterTalk issues including AppleTalk over Wi-Fi, Chooser discovery, authentication, OS mounting, and the macOS Helper daemon.
+
+## Features
+
+- [File sharing](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/docs/file-sharing/): Use AfterTalk as an AppleShare file server or AFP client, mount vintage Mac disks in Finder or Linux FUSE, preview classic Mac files and resource forks, and browse StuffIt/MacBinary/BinHex archives and HFS disk images.
+- [Printing](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/docs/printing/): Print in both directions between vintage Macs and modern printers, or save printouts as PDF files.
+- [Remote control](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/docs/remote/): View and control a vintage Mac’s screen, project your screen onto it, chat, send audio, push files, and run remote admin actions over Apple Network Assistant, ARD 1.x, or Timbuktu Pro.
+- [Program Linking & AppleScript](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/docs/linking/): Send AppleScript commands to applications on a vintage Mac and browse their scripting dictionaries.
+- [Retro Proxy & TLS Bridge](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/docs/retro-proxy/): Browse modern HTTPS websites in Netscape, Internet Explorer, or Classilla and connect classic email, IRC, and Usenet apps to TLS 1.3 and STARTTLS servers.
+- [Internet Peering](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/docs/peers/): Link your vintage Mac network directly to a friend’s over the internet with a single invite code.
+- [AppleTalk Router](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/docs/routing/): Route AppleTalk between local networks and tunnel AppleTalk over IP with AURP and GlobalTalk.
+- [Dial-In & MacIP](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/docs/dial-in/): Connect a vintage Mac by serial cable, modem, or emulator (ARAP & PPP), or give LocalTalk and AppleTalk-only Macs IPv4 internet access with MacIP.
+- [Time Server](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/docs/time/): Set a vintage Mac’s clock from the computer running AfterTalk over AppleTalk or a local IP network.
+- [NetBoot](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/docs/netboot/): Start a compatible PowerPC Mac from a system image on your network.
+- [AppleTalk Tools](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/docs/network-tools/): Inspect AppleTalk zones, NBP entities, routing tables, AEP pings, live packets, and the macOS AfterTalk Helper daemon.
+
+## Developers
+
+- [CLI reference](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/docs/cli/): Complete reference for the aft CLI — AppleTalk diagnostics, AFP client and server, printing, remote control, Program Linking, Retro Proxy, MacIP, routing, Internet Peering, Time, NetBoot, Classic Mac archives, and MCP.
+- [MCP & AI assistants](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/docs/mcp/): Connect Claude Code, Claude Desktop, Codex, Cursor, VS Code, or any Model Context Protocol (MCP) assistant to AfterTalk.
+- [WebAssembly](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/docs/embed/): Run AfterTalk’s AppleTalk and file sharing engine in a web browser, for web apps and in-browser Classic Mac emulators.
+- [Contributing](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/docs/contributing/): How AfterTalk is structured, how to build and test locally with SwiftPM and XcodeGen, and how to submit a pull request.
+
+## Reference
+
+- [CLI and protocols](https://github.com/codebutler/AfterTalk/blob/main/docs/REFERENCE.md)
+- [Test matrix](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/test-matrix/)
+- [Complete guide text](https://codebutler.github.io/AfterTalk/pr-preview/pr-316/llms-full.txt)
