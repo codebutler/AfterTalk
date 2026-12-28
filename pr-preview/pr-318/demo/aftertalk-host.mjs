@@ -1067,6 +1067,9 @@ export async function startAfterTalkHost({
     triggerNBPRefresh() {
       exports.aftertalk_trigger_nbp_refresh?.();
     },
+    triggerDiscoveryRefresh() {
+      exports.aftertalk_trigger_nbp_refresh?.();
+    },
     openChooser() {
       exports.aftertalk_open_chooser?.();
     },

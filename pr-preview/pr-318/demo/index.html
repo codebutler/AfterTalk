@@ -801,6 +801,9 @@
       gap: 4px;
       margin-top: 5px;
     }
+    .net-wisp-custom.hidden {
+      display: none;
+    }
     .plat-input {
       flex: 1;
       min-width: 0;
@@ -1115,20 +1118,6 @@
       color: var(--win-muted);
       cursor: default;
     }
-    .net-pop-footer {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding-top: 2px;
-    }
-    .net-profile-label {
-      font-size: 10.5px;
-      color: var(--win-muted);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
   </style>
 </head>
 <body>
@@ -1143,24 +1132,18 @@
       <button id="tray-serial-btn" class="tray-icon-btn" type="button" title="WebSerial Hardware" aria-label="WebSerial Hardware" aria-haspopup="dialog" aria-expanded="false">
         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
           <g fill="currentColor" shape-rendering="crispEdges">
-            <rect x="2" y="2" width="4" height="1"/>
-            <rect x="6" y="3" width="1" height="2"/>
-            <rect x="5" y="5" width="3" height="1"/>
-            <rect x="1" y="6" width="11" height="1"/>
-            <rect x="0" y="7" width="1" height="3"/>
-            <rect x="12" y="7" width="1" height="3"/>
-            <rect x="2" y="8" width="1" height="1"/>
-            <rect x="4" y="8" width="1" height="1"/>
-            <rect x="6" y="8" width="1" height="1"/>
-            <rect x="8" y="8" width="1" height="1"/>
-            <rect x="10" y="8" width="1" height="1"/>
-            <rect x="1" y="10" width="1" height="2"/>
-            <rect x="11" y="10" width="1" height="2"/>
-            <rect x="3" y="10" width="1" height="1"/>
-            <rect x="5" y="10" width="1" height="1"/>
-            <rect x="7" y="10" width="1" height="1"/>
-            <rect x="9" y="10" width="1" height="1"/>
-            <rect x="2" y="12" width="9" height="1"/>
+            <!-- Handset -->
+            <rect x="3" y="4" width="8" height="1"/>
+            <rect x="1" y="5" width="12" height="1"/>
+            <rect x="1" y="6" width="3" height="2"/>
+            <rect x="10" y="6" width="3" height="2"/>
+            <!-- Cradle & base -->
+            <rect x="4" y="8" width="6" height="1"/>
+            <rect x="3" y="9" width="8" height="1"/>
+            <rect x="2" y="10" width="2" height="1"/>
+            <rect x="5" y="10" width="4" height="1"/>
+            <rect x="10" y="10" width="2" height="1"/>
+            <rect x="2" y="11" width="10" height="2"/>
           </g>
         </svg>
         <span id="tray-serial-dot" class="tray-serial-dot" aria-hidden="true"></span>
@@ -1270,7 +1253,6 @@
             <span class="net-kv-label">Node:</span>
             <strong id="net-at-node" class="net-mono">Starting…</strong>
           </span>
-          <button id="net-rescan-btn" type="button" class="plat-btn">Rescan AppleTalk</button>
         </div>
         <div class="net-sublabel">Connected Switch Ports (<span id="net-ports-count">0</span>)</div>
         <div id="net-ports-list" class="net-list-well"></div>
@@ -1315,8 +1297,9 @@
           <button id="net-wisp-off-btn" type="button" class="plat-btn is-active" data-wisp-preset="off">Off</button>
           <button id="net-wisp-mercury-btn" type="button" class="plat-btn" data-wisp-preset="mercury">Mercury</button>
           <button id="net-wisp-anura-btn" type="button" class="plat-btn" data-wisp-preset="anura">Anura</button>
+          <button id="net-wisp-custom-btn" type="button" class="plat-btn" data-wisp-preset="custom">Custom</button>
         </div>
-        <form id="net-wisp-form" class="net-wisp-custom">
+        <form id="net-wisp-form" class="net-wisp-custom hidden">
           <input id="net-wisp-url" class="plat-input" type="text" placeholder="wss://relay.example/wisp" spellcheck="false" autocomplete="off" aria-label="Custom Wisp Relay URL" />
           <button id="net-wisp-connect-btn" type="submit" class="plat-btn">Connect</button>
         </form>
@@ -1330,11 +1313,6 @@
           <span id="net-p2p-status" class="net-kv-val">Offline</span>
         </div>
       </fieldset>
-
-      <div class="net-pop-footer">
-        <span id="net-profile-label" class="net-profile-label">Profile: default (saved locally)</span>
-        <button id="net-reset-data-btn" type="button" class="plat-btn">Reset Demo Data…</button>
-      </div>
     </div>
   </section>
 
@@ -1343,24 +1321,18 @@
       <span class="net-pop-title">
         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
           <g fill="currentColor" shape-rendering="crispEdges">
-            <rect x="2" y="2" width="4" height="1"/>
-            <rect x="6" y="3" width="1" height="2"/>
-            <rect x="5" y="5" width="3" height="1"/>
-            <rect x="1" y="6" width="11" height="1"/>
-            <rect x="0" y="7" width="1" height="3"/>
-            <rect x="12" y="7" width="1" height="3"/>
-            <rect x="2" y="8" width="1" height="1"/>
-            <rect x="4" y="8" width="1" height="1"/>
-            <rect x="6" y="8" width="1" height="1"/>
-            <rect x="8" y="8" width="1" height="1"/>
-            <rect x="10" y="8" width="1" height="1"/>
-            <rect x="1" y="10" width="1" height="2"/>
-            <rect x="11" y="10" width="1" height="2"/>
-            <rect x="3" y="10" width="1" height="1"/>
-            <rect x="5" y="10" width="1" height="1"/>
-            <rect x="7" y="10" width="1" height="1"/>
-            <rect x="9" y="10" width="1" height="1"/>
-            <rect x="2" y="12" width="9" height="1"/>
+            <!-- Handset -->
+            <rect x="3" y="4" width="8" height="1"/>
+            <rect x="1" y="5" width="12" height="1"/>
+            <rect x="1" y="6" width="3" height="2"/>
+            <rect x="10" y="6" width="3" height="2"/>
+            <!-- Cradle & base -->
+            <rect x="4" y="8" width="6" height="1"/>
+            <rect x="3" y="9" width="8" height="1"/>
+            <rect x="2" y="10" width="2" height="1"/>
+            <rect x="5" y="10" width="4" height="1"/>
+            <rect x="10" y="10" width="2" height="1"/>
+            <rect x="2" y="11" width="10" height="2"/>
           </g>
         </svg>
         <span>WebSerial Hardware</span>
@@ -1424,37 +1396,6 @@
       </fieldset>
     </div>
   </section>
-
-  <div id="reset-confirm-overlay" class="profile-lock-overlay is-dimmed hidden" role="alertdialog" aria-modal="true" aria-labelledby="reset-confirm-title" aria-describedby="reset-confirm-body">
-    <div class="mac-window is-active profile-lock-dialog">
-      <div class="mac-titlebar profile-lock-titlebar">
-        <div class="mac-title-stripes"></div>
-        <span class="mac-title-text">Reset Demo Data</span>
-        <div class="mac-title-stripes"></div>
-      </div>
-      <div class="profile-lock-content">
-        <div class="profile-lock-row">
-          <img
-            class="profile-lock-icon"
-            src="./assets/Icons/app-icon.png"
-            data-light-src="./assets/Icons/app-icon.png"
-            data-dark-src="./assets/Icons/app-icon-dark.png"
-            alt=""
-            width="48"
-            height="48"
-          />
-          <div class="profile-lock-copy">
-            <h1 id="reset-confirm-title" class="profile-lock-title">Reset all saved AfterTalk demo data?</h1>
-            <p id="reset-confirm-body" class="profile-lock-body">This clears your P2P identity, trusted peers, settings, saved servers, AfterTalk Shared files, and emulator PRAM for this browser profile, then reloads AfterTalk.</p>
-          </div>
-        </div>
-        <div class="profile-lock-actions">
-          <button id="reset-confirm-cancel-btn" type="button" class="plat-btn">Cancel</button>
-          <button id="reset-confirm-ok-btn" type="button" class="plat-btn plat-btn-default">Reset &amp; Reload</button>
-        </div>
-      </div>
-    </div>
-  </div>
 
   <div id="print-banner" class="hidden" role="status" aria-live="polite"></div>
 
