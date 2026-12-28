@@ -277,3 +277,28 @@ test('classifies ASP/AFP and PAP over ATP frames and tracks aspAfpFrames / papFr
   assert.equal(snap.stats.aspAfpFrames, 4);
   assert.equal(snap.stats.papFrames, 3);
 });
+
+test('onTopologyChange fires for port attach, first-seen MAC learning, and port detach', () => {
+  const events = [];
+  const sw = new L2EthernetSwitch({
+    onTopologyChange(ev) {
+      events.push(ev);
+    },
+  });
+
+  const detachA = sw.attach('aftertalk', () => {});
+  const detachB = sw.attach('sys75', () => {});
+  sw.send('sys75', makeEtherTalkAARP(MAC_BROADCAST, MAC_SYS75));
+  // Duplicate frame from the same MAC must not emit a duplicate mac_learned event
+  sw.send('sys75', makeEtherTalkAARP(MAC_BROADCAST, MAC_SYS75));
+  detachB();
+  detachA();
+
+  assert.deepEqual(events, [
+    { type: 'port_attached', portId: 'aftertalk' },
+    { type: 'port_attached', portId: 'sys75' },
+    { type: 'mac_learned', portId: 'sys75', mac: 'b2:11:22:33:44:55' },
+    { type: 'port_detached', portId: 'sys75' },
+    { type: 'port_detached', portId: 'aftertalk' },
+  ]);
+});

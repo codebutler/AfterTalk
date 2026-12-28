@@ -50,7 +50,7 @@ export const WISP_CLOSE = Object.freeze({
   NETWORK_ERROR: 0x03,
 });
 
-/** Built-in opt-in public demo relay presets (matching Yore's providers.ts). */
+/** Built-in public demo relay presets (matching Yore's providers.ts). */
 export const WISP_PRESETS = Object.freeze({
   mercury: {
     id: 'mercury',
@@ -67,6 +67,44 @@ export const WISP_PRESETS = Object.freeze({
     udp: false,
   },
 });
+
+/** Default Wisp relay preset enabled on `/demo/` unless opted out via `?wisp=off` or `?nowisp=1`. */
+export const DEFAULT_WISP_PRESET = 'mercury';
+
+/**
+ * Resolves the initial Wisp uplink boot configuration from URL query parameters.
+ *
+ * Rules:
+ * - `?nowisp=1` (or `true`/`yes`/`on`) -> disabled (`{ enabled: false }`)
+ * - `?wisp=off` or `?wisp=0` (or `false`/`no`/`none`) -> disabled (`{ enabled: false }`)
+ * - `?wisp=<url-or-preset>` -> enabled using that explicit URL or preset
+ * - Otherwise (default `/demo/` load) -> enabled using `DEFAULT_WISP_PRESET` (`mercury`)
+ *
+ * @param {string|URLSearchParams} [search='']
+ * @returns {{ enabled: boolean, url: string|null, wispVersion: 1|2 }}
+ */
+export function resolveWispBootConfig(search = '') {
+  const params = search instanceof URLSearchParams ? search : new URLSearchParams(String(search || ''));
+  const wispVersion = Number(params.get('wispVersion') || 0) === 2 ? 2 : 1;
+
+  const noWispRaw = (params.get('nowisp') || '').trim();
+  if (/^(1|true|yes|on)$/i.test(noWispRaw)) {
+    return { enabled: false, url: null, wispVersion: 1 };
+  }
+
+  const wispRaw = params.get('wisp');
+  if (wispRaw !== null) {
+    const trimmed = wispRaw.trim();
+    if (/^(off|0|false|no|none)$/i.test(trimmed)) {
+      return { enabled: false, url: null, wispVersion: 1 };
+    }
+    if (trimmed.length > 0) {
+      return { enabled: true, url: trimmed, wispVersion };
+    }
+  }
+
+  return { enabled: true, url: DEFAULT_WISP_PRESET, wispVersion };
+}
 
 const DEFAULT_INITIAL_BUFFER = 128;
 const DEFAULT_RECONNECT_MS = 10_000;
@@ -279,8 +317,12 @@ function browserWebSocket(url, subprotocols) {
   const sock = {
     get binaryType() { return ws.binaryType; },
     set binaryType(v) { ws.binaryType = v; },
-    send: (data) => ws.send(data),
-    close: () => ws.close(),
+    send: (data) => {
+      try { ws.send(data); } catch {}
+    },
+    close: () => {
+      try { ws.close(); } catch {}
+    },
     onopen: null,
     onmessage: null,
     onclose: null,
@@ -335,6 +377,7 @@ export class WispClient {
    * @param {number} [opts.reconnectMs=10000]
    * @param {{ set: Function, clear: Function }} [opts.timers]
    * @param {(ready: boolean) => void} [opts.onReady]
+   * @param {(state: 'connecting'|'connected'|'unavailable') => void} [opts.onStateChange]
    */
   constructor(opts) {
     this.url = opts.url;
@@ -345,9 +388,12 @@ export class WispClient {
     this.reconnectMs = opts.reconnectMs ?? DEFAULT_RECONNECT_MS;
     this._timers = opts.timers ?? defaultTimers;
     this._onReadyCb = opts.onReady ?? null;
+    this._onStateChangeCb = opts.onStateChange ?? null;
 
     this._socket = null;
     this._ready = false;
+    this._state = 'connecting';
+    this._failedAttempts = 0;
     this._handshakeDone = false;
     this._negotiated = null;
     this._motd = null;
@@ -363,6 +409,10 @@ export class WispClient {
 
   get connected() {
     return this._ready;
+  }
+
+  get connectionState() {
+    return this._state;
   }
 
   get protocolVersion() {
@@ -444,14 +494,38 @@ export class WispClient {
     }
   }
 
+  _setState(next) {
+    if (this._state === next) return;
+    this._state = next;
+    try { this._onStateChangeCb?.(next); } catch {}
+  }
+
   _registerSocket() {
-    const subprotocols = this.wispVersion === 2 ? [WISP_V2_SUBPROTOCOL] : undefined;
-    const sock = this._connectFn(this.url, subprotocols);
-    sock.binaryType = 'arraybuffer';
-    this._socket = sock;
     this._ready = false;
     this._handshakeDone = false;
     this._negotiated = null;
+    if (this._failedAttempts === 0) {
+      this._setState('connecting');
+    }
+
+    // Avoid opening doomed WebSockets when the browser explicitly reports offline.
+    if (this._connectFn === browserWebSocket
+        && typeof navigator !== 'undefined'
+        && navigator.onLine === false) {
+      this._onSocketClosed();
+      return;
+    }
+
+    const subprotocols = this.wispVersion === 2 ? [WISP_V2_SUBPROTOCOL] : undefined;
+    let sock;
+    try {
+      sock = this._connectFn(this.url, subprotocols);
+    } catch {
+      this._onSocketClosed();
+      return;
+    }
+    sock.binaryType = 'arraybuffer';
+    this._socket = sock;
 
     sock.onopen = () => {
       if (this.wispVersion === 2) {
@@ -472,7 +546,9 @@ export class WispClient {
   _markReady() {
     if (this._ready) return;
     this._ready = true;
+    this._failedAttempts = 0;
     this._handshakeDone = true;
+    this._setState('connected');
     const queued = this._outbox;
     this._outbox = [];
     for (const frame of queued) {
@@ -512,6 +588,10 @@ export class WispClient {
     const wasReady = this._ready;
     this._ready = false;
     this._socket = null;
+    if (!wasReady) {
+      this._failedAttempts++;
+    }
+    this._setState('unavailable');
     if (wasReady) this._onReadyCb?.(false);
 
     for (const stream of this._streams.values()) {
@@ -524,10 +604,12 @@ export class WispClient {
     this._outbox = [];
 
     if (!this._destroyed && this.reconnectMs > 0) {
+      const backoffFactor = Math.pow(2, Math.min(3, Math.max(0, this._failedAttempts - 1)));
+      const delayMs = Math.min(60_000, this.reconnectMs * backoffFactor);
       this._reconnectTimer = this._timers.set(() => {
         this._reconnectTimer = null;
         if (!this._destroyed) this._registerSocket();
-      }, this.reconnectMs);
+      }, delayMs);
     }
   }
 

@@ -200,11 +200,13 @@ export class L2EthernetSwitch {
    * @param {number} [options.macAgingMs=300000] MAC forwarding table aging time in ms
    * @param {number} [options.maxMacEntries=256] Maximum learned MAC entries
    * @param {((info: object) => void)|null} [options.onFrame=null] Optional telemetry callback
+   * @param {((event: { type: 'port_attached'|'port_detached'|'mac_learned', portId: string, mac?: string }) => void)|null} [options.onTopologyChange=null] Optional port/MAC topology callback
    */
   constructor(options = {}) {
     this.macAgingMs = options.macAgingMs ?? 300_000;
     this.maxMacEntries = options.maxMacEntries ?? 256;
     this.onFrame = options.onFrame ?? null;
+    this.onTopologyChange = options.onTopologyChange ?? null;
 
     /** @type {Map<string, (frame: Uint8Array) => void>} */
     this.ports = new Map();
@@ -238,9 +240,13 @@ export class L2EthernetSwitch {
     if (!portId || typeof deliver !== 'function') {
       throw new Error('L2EthernetSwitch.attach requires (portId, deliverFn)');
     }
+    const isNewPort = !this.ports.has(portId);
     this.ports.set(portId, deliver);
     if (!(portId in this.stats.perPortTx)) this.stats.perPortTx[portId] = 0;
     if (!(portId in this.stats.perPortRx)) this.stats.perPortRx[portId] = 0;
+    if (isNewPort) {
+      this.onTopologyChange?.({ type: 'port_attached', portId });
+    }
     return () => this.detach(portId);
   }
 
@@ -249,11 +255,14 @@ export class L2EthernetSwitch {
    * @param {string} portId
    */
   detach(portId) {
-    this.ports.delete(portId);
+    const existed = this.ports.delete(portId);
     for (const [mac, entry] of this.macTable.entries()) {
       if (entry.portId === portId) {
         this.macTable.delete(mac);
       }
+    }
+    if (existed) {
+      this.onTopologyChange?.({ type: 'port_detached', portId });
     }
   }
 
@@ -272,8 +281,11 @@ export class L2EthernetSwitch {
     const srcMac = formatMac(frame, 6);
 
     // 1. Source MAC learning: learn only unicast source addresses (I/G bit 0 == 0).
+    let learnedNewMac = false;
     if ((frame[6] & 0x01) === 0) {
-      if (this.macTable.size >= this.maxMacEntries && !this.macTable.has(srcMac)) {
+      const existingMac = this.macTable.get(srcMac);
+      learnedNewMac = !existingMac || existingMac.portId !== fromPortId;
+      if (this.macTable.size >= this.maxMacEntries && !existingMac) {
         const oldestKey = this.macTable.keys().next().value;
         if (oldestKey !== undefined) this.macTable.delete(oldestKey);
       }
@@ -333,6 +345,10 @@ export class L2EthernetSwitch {
       if (!deliver) continue;
       this.stats.perPortRx[pid] = (this.stats.perPortRx[pid] || 0) + 1;
       deliver(frame.slice());
+    }
+
+    if (learnedNewMac) {
+      this.onTopologyChange?.({ type: 'mac_learned', portId: fromPortId, mac: srcMac });
     }
 
     if (this.onFrame) {

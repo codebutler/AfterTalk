@@ -231,8 +231,8 @@ async function main() {
   let tabB = null;
 
   try {
-    const tabAUrl = `http://127.0.0.1:${port}/?noautoboot=1&profile=peer-a&ephemeral=1`;
-    const tabBUrl = `http://127.0.0.1:${port}/?noautoboot=1&profile=peer-b&ephemeral=1`;
+    const tabAUrl = `http://127.0.0.1:${port}/?noautoboot=1&profile=peer-a&ephemeral=1&wisp=off`;
+    const tabBUrl = `http://127.0.0.1:${port}/?noautoboot=1&profile=peer-b&ephemeral=1&wisp=off`;
     console.log(`==> Opening Tab A at ${tabAUrl}...`);
     tabA = await openTab(cdpPort, tabAUrl);
     attachWatchers(tabA.cdp, 'TabA');
@@ -378,14 +378,19 @@ async function main() {
       throw new Error(`MacIP verification failed: ${JSON.stringify(macipStatus)}`);
     }
 
-    // 3b. Verify Wisp v1/v2 uplink is OFF by default, and when opted in (using a deterministic
-    //     in-memory mock Wisp socket with zero external internet access) routes real outbound
-    //     TCP from AfterTalk's WASI Retro HTTP Proxy (`fetchViaVirtualTCP`) cleanly!
+    // 3b. Verify `?wisp=off` keeps Wisp disabled while default boot config enables Mercury,
+    //     and when enabled (using a deterministic in-memory mock Wisp socket with zero external
+    //     internet access) routes real outbound TCP from AfterTalk's WASI Retro HTTP Proxy cleanly!
     const wispCheck = await tabA.cdp.eval(`(async () => {
       const defStatus = window.afterTalkDemo.wisp.status();
-      if (defStatus.enabled !== false) throw new Error('Expected Wisp disabled by default');
+      if (defStatus.enabled !== false) throw new Error('Expected ?wisp=off to keep Wisp disabled');
 
-      const { parseWispFrame, encodeData, encodeClose, WISP_TYPE, WISP_CLOSE } = await import('./vnet/wisp.mjs');
+      const { parseWispFrame, encodeData, encodeClose, resolveWispBootConfig, WISP_TYPE, WISP_CLOSE } = await import('./vnet/wisp.mjs');
+      const bootDefault = resolveWispBootConfig('');
+      const bootOptOut = resolveWispBootConfig('?wisp=off');
+      const bootNoWisp = resolveWispBootConfig('?nowisp=1');
+      if (!bootDefault.enabled || bootDefault.url !== 'mercury') throw new Error('Expected default Wisp boot config to enable mercury');
+      if (bootOptOut.enabled || bootNoWisp.enabled) throw new Error('Expected ?wisp=off and ?nowisp=1 to disable Wisp');
       const enc = new TextEncoder();
       const dec = new TextDecoder();
       let mockSock = null;
@@ -703,7 +708,7 @@ async function main() {
     }
 
     // 4c. Verify `?nop2p=1` opt-out URL parameter keeps P2P stopped at boot!
-    const noP2PUrl = `http://127.0.0.1:${port}/?noautoboot=1&nop2p=1&profile=peer-nop2p&ephemeral=1`;
+    const noP2PUrl = `http://127.0.0.1:${port}/?noautoboot=1&nop2p=1&profile=peer-nop2p&ephemeral=1&wisp=off`;
     const tabNoP2P = await openTab(cdpPort, noP2PUrl);
     attachWatchers(tabNoP2P.cdp, 'TabNoP2P');
     try {

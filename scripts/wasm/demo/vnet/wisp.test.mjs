@@ -24,8 +24,10 @@ import {
 import { DNS_PORT, DNS_TYPE_A, encodeDnsQuery, parseDnsResponse } from './dns.mjs';
 import { VirtualTCPIPRouter, getPrivateTargetRejectionMessage, isPrivateOrLocalIpv4 } from './router.mjs';
 import {
+  DEFAULT_WISP_PRESET,
   WISP_CLOSE,
   WISP_EXT,
+  WISP_PRESETS,
   WISP_STREAM_TYPE,
   WISP_TYPE,
   WispClient,
@@ -38,6 +40,7 @@ import {
   encodePasswordAuth,
   parseInfo,
   parseWispFrame,
+  resolveWispBootConfig,
   validateWispUrl,
 } from './wisp.mjs';
 
@@ -141,6 +144,107 @@ test('validateWispUrl accepts ws/wss/wisp/wisps/http/https/presets and rejects i
   assert.equal(validateWispUrl('ftp://relay.example.com/').ok, false);
   assert.equal(validateWispUrl('not a url').ok, false);
   assert.equal(validateWispUrl('').ok, false);
+});
+
+test('resolveWispBootConfig defaults to mercury and honors ?wisp=off, ?wisp=0, ?nowisp=1, and overrides', () => {
+  assert.deepEqual(resolveWispBootConfig(''), {
+    enabled: true,
+    url: DEFAULT_WISP_PRESET,
+    wispVersion: 1,
+  });
+  assert.deepEqual(resolveWispBootConfig('?noautoboot=1'), {
+    enabled: true,
+    url: 'mercury',
+    wispVersion: 1,
+  });
+  assert.deepEqual(resolveWispBootConfig('?wisp=off'), {
+    enabled: false,
+    url: null,
+    wispVersion: 1,
+  });
+  assert.deepEqual(resolveWispBootConfig('?wisp=0'), {
+    enabled: false,
+    url: null,
+    wispVersion: 1,
+  });
+  assert.deepEqual(resolveWispBootConfig('?nowisp=1'), {
+    enabled: false,
+    url: null,
+    wispVersion: 1,
+  });
+  assert.deepEqual(resolveWispBootConfig('?nowisp=1&wisp=mercury'), {
+    enabled: false,
+    url: null,
+    wispVersion: 1,
+  });
+  assert.deepEqual(resolveWispBootConfig('?wisp=anura'), {
+    enabled: true,
+    url: 'anura',
+    wispVersion: 1,
+  });
+  assert.deepEqual(resolveWispBootConfig('?wisp=wss://relay.example/wisp&wispVersion=2'), {
+    enabled: true,
+    url: 'wss://relay.example/wisp',
+    wispVersion: 2,
+  });
+});
+
+test('WispClient handles unreachable relays silently with unavailable state and recovers on reconnect', () => {
+  // 1. Synchronous WebSocket constructor failure never throws
+  const statesSync = [];
+  const router = new VirtualTCPIPRouter();
+  router.enableWisp({
+    url: 'mercury',
+    reconnectMs: 0,
+    connect: () => { throw new Error('Network offline'); },
+    onStateChange: (s) => statesSync.push(s),
+  });
+  const stSync = router.wispStatus();
+  assert.equal(stSync.enabled, true);
+  assert.equal(stSync.connected, false);
+  assert.equal(stSync.state, 'unavailable');
+  assert.equal(stSync.presetId, 'mercury');
+  assert.equal(stSync.url, WISP_PRESETS.mercury.url);
+  assert.ok(statesSync.includes('unavailable'));
+  router.disableWisp();
+
+  // 2. Socket closes before open -> unavailable, then reconnect succeeds -> connected
+  const timers = [];
+  const sockets = [];
+  const states = [];
+  router.enableWisp({
+    url: 'mercury',
+    reconnectMs: 1000,
+    timers: {
+      set: (fn, ms) => {
+        timers.push({ fn, ms });
+        return timers.length;
+      },
+      clear: () => {},
+    },
+    connect: () => {
+      const s = makeFakeSocket();
+      sockets.push(s);
+      return s;
+    },
+    onStateChange: (s) => states.push(s),
+  });
+  assert.equal(router.wispStatus().state, 'connecting');
+  sockets[0].close();
+  assert.equal(router.wispStatus().state, 'unavailable');
+  assert.equal(router.wispStatus().connected, false);
+  assert.equal(timers.length, 1);
+
+  // Trigger reconnect timer and open second socket
+  timers[0].fn();
+  assert.equal(sockets.length, 2);
+  // Remains unavailable during background retry until handshake actually succeeds
+  assert.equal(router.wispStatus().state, 'unavailable');
+  sockets[1].emitOpen();
+  assert.equal(router.wispStatus().state, 'connected');
+  assert.equal(router.wispStatus().connected, true);
+  assert.deepEqual(states, ['unavailable', 'connected']);
+  router.destroy();
 });
 
 test('WispClient v2 handshake negotiates MOTD, UDP, PASSWORD auth, and falls back to v1 cleanly', () => {
