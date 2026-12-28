@@ -22,6 +22,7 @@ import {
   createSignedDirectoryCard,
   createSignedInboxMessage,
   decryptPairwiseSignal,
+  defaultBrowserDisplayName,
   defaultVirtualNetwork,
   defaultVirtualNode,
   deriveNodeIdentity,
@@ -246,7 +247,7 @@ export class BrowserP2PBridge {
    * @param {import('./l2-switch.mjs').L2EthernetSwitch} opts.ethSwitch
    * @param {object} [opts.identity] - Result of `deriveNodeIdentity(seed)`
    * @param {string} [opts.peerId] - Override peerId (legacy tests)
-   * @param {string} [opts.displayName='AfterTalk Browser']
+   * @param {string} [opts.displayName] - Defaults to deterministic `defaultBrowserDisplayName(identity.fingerprint)`
    * @param {string} [opts.zoneName='AfterTalk']
    * @param {string} [opts.note='']
    * @param {'unlisted'|'discoverable'|'public'} [opts.visibility='public']
@@ -267,7 +268,7 @@ export class BrowserP2PBridge {
     this.ethSwitch = opts.ethSwitch;
     this.identity = opts.identity || deriveNodeIdentity();
     this.peerId = (opts.peerId || this.identity.peerID).toLowerCase();
-    this.displayName = opts.displayName || 'AfterTalk Browser';
+    this.displayName = opts.displayName || defaultBrowserDisplayName(this.identity.fingerprint);
     this.zoneName = opts.zoneName || 'AfterTalk';
     this.note = opts.note || '';
     this.visibility = opts.visibility || 'public';

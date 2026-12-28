@@ -12,7 +12,7 @@ import { L2EthernetSwitch } from './l2-switch.mjs';
 import { VirtualTCPIPRouter } from './vnet/router.mjs';
 import { WISP_PRESETS, resolveWispBootConfig } from './vnet/wisp.mjs';
 import { BrowserP2PBridge, DEFAULT_ICE_SERVERS } from './p2p-bridge.mjs';
-import { deriveNodeIdentity } from './p2p-crypto.mjs';
+import { defaultBrowserDisplayName, deriveNodeIdentity } from './p2p-crypto.mjs';
 import { startAfterTalkHost } from './aftertalk-host.mjs';
 import { startBasiliskMachine } from './basilisk-host.mjs';
 import { startSnowMachine } from './snow-host.mjs';
@@ -283,7 +283,7 @@ export async function bootDesktop(bootOptions = {}) {
   const p2pBridge = new BrowserP2PBridge({
     ethSwitch,
     identity: p2pIdentity,
-    displayName: 'AfterTalk Browser',
+    displayName: defaultBrowserDisplayName(p2pIdentity.fingerprint),
     zoneName: 'AfterTalk',
     roomName: 'aftertalk-lan',
     relays: nostrRelaysParam.length > 0 ? nostrRelaysParam : undefined,
