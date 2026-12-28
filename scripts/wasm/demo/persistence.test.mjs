@@ -49,7 +49,7 @@ test('shouldPersistPath excludes /tmp, /dev, and / while persisting all app stat
   assert.equal(shouldPersistPath('/home/aftertalk/.config/aftertalk/p2p_identity_wasi.json'), true);
   assert.equal(shouldPersistPath('/home/aftertalk/.config/aftertalk/p2p_trust.json'), true);
   assert.equal(shouldPersistPath('/home/aftertalk/.config/aftertalk/user_defaults_wasi.plist'), true);
-  assert.equal(shouldPersistPath('/home/aftertalk/.config/aftertalk/shared-volume/manifest.json'), true);
+  assert.equal(shouldPersistPath('/home/aftertalk/Shared/Read Me First'), true);
   assert.equal(shouldPersistPath('/home/aftertalk/.local/share/AfterTalkGUI/servers.json'), true);
 });
 
@@ -186,4 +186,122 @@ test('profile-scoped storage, metadata (PRAM/Wisp), ephemeral mode, and reset is
   ephStore.setStorage('aftertalk.virtualMAC.v1', '02:af:7a:ff:ee:dd');
   assert.equal(ephStore.getStorage('aftertalk.virtualMAC.v1'), '02:af:7a:ff:ee:dd');
   assert.equal(storage.getItem('aftertalk.virtualMAC.v1'), null);
+});
+
+test('WASI VFS xattrs support set/get/list/remove/rename/unlink and persist cleanly via IndexedDB', async () => {
+  const backend = createMemoryPersistenceBackend();
+  const storage = createMockLocalStorage();
+  const profileConfig = resolveProfileConfig('');
+  const enc = new TextEncoder();
+
+  // Pre-seed a legacy VFS record without an `xattrs` field to verify backward compatibility.
+  await backend.open();
+  await backend.applyVfsBatch(
+    [
+      {
+        path: '/home/aftertalk/legacy.txt',
+        type: 'file',
+        data: enc.encode('legacy-no-xattrs'),
+        mtime: '1000',
+      },
+    ],
+    [],
+  );
+
+  const store1 = new DemoPersistenceStore({ profileConfig, backend, storage, debounceMs: 5000 });
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const wasi1 = createWasiShim();
+  wasi1.setMemory(memory);
+  await store1.hydrateVfs(wasi1);
+  wasi1.setMutationObserver((ev) => store1.recordVfsMutation(ev));
+
+  // Legacy record hydrated cleanly with empty xattrs list
+  assert.equal(new TextDecoder().decode(wasi1.readFile('/home/aftertalk/legacy.txt')), 'legacy-no-xattrs');
+  assert.deepEqual(wasi1.listXattr('/home/aftertalk/legacy.txt'), []);
+
+  // Missing paths return null/false cleanly
+  assert.equal(wasi1.listXattr('/home/aftertalk/does-not-exist'), null);
+  assert.equal(wasi1.getXattr('/home/aftertalk/does-not-exist', 'com.apple.FinderInfo'), null);
+  assert.equal(wasi1.setXattr('/home/aftertalk/does-not-exist', 'com.apple.FinderInfo', new Uint8Array([1])), false);
+  assert.equal(wasi1.removeXattr('/home/aftertalk/does-not-exist', 'com.apple.FinderInfo'), false);
+
+  // Create file + directory with FinderInfo and ResourceFork xattrs
+  wasi1.mkdir('/home/aftertalk/Shared/Folder', { recursive: true });
+  const dirFinderInfo = new Uint8Array(32);
+  dirFinderInfo[0] = 0x11;
+  assert.equal(wasi1.setXattr('/home/aftertalk/Shared/Folder', 'com.apple.FinderInfo', dirFinderInfo), true);
+
+  const filePath = '/home/aftertalk/Shared/Folder/Note.txt';
+  wasi1.writeFile(filePath, enc.encode('initial body'));
+  const finderInfo = new Uint8Array(32);
+  finderInfo.set(enc.encode('TEXTttxt'), 0);
+  const rsrcFork = new Uint8Array([0x00, 0x00, 0x01, 0x00, 0xde, 0xad, 0xbe, 0xef]);
+  assert.equal(wasi1.setXattr(filePath, 'com.apple.FinderInfo', finderInfo), true);
+  assert.equal(wasi1.setXattr(filePath, 'com.apple.ResourceFork', rsrcFork), true);
+  assert.equal(wasi1.setXattr(filePath, 'user.empty', new Uint8Array(0)), true);
+
+  assert.deepEqual(wasi1.listXattr(filePath), [
+    'com.apple.FinderInfo',
+    'com.apple.ResourceFork',
+    'user.empty',
+  ]);
+  assert.deepEqual(Array.from(wasi1.getXattr(filePath, 'com.apple.FinderInfo')), Array.from(finderInfo));
+  assert.deepEqual(Array.from(wasi1.getXattr(filePath, 'com.apple.ResourceFork')), Array.from(rsrcFork));
+  assert.equal(wasi1.getXattr(filePath, 'user.empty').byteLength, 0);
+
+  // Overwriting file data preserves existing xattrs
+  wasi1.writeFile(filePath, enc.encode('updated body'));
+  assert.deepEqual(Array.from(wasi1.getXattr(filePath, 'com.apple.FinderInfo')), Array.from(finderInfo));
+
+  // Removing an xattr deletes it and marks node dirty
+  assert.equal(wasi1.removeXattr(filePath, 'user.empty'), true);
+  assert.equal(wasi1.removeXattr(filePath, 'user.empty'), false);
+  assert.deepEqual(wasi1.listXattr(filePath), ['com.apple.FinderInfo', 'com.apple.ResourceFork']);
+
+  // WASI path_rename on parent directory preserves xattrs on both dir and nested file
+  const writeStr = (off, str) => {
+    const bytes = enc.encode(str);
+    new Uint8Array(memory.buffer, off, bytes.length).set(bytes);
+    return bytes.length;
+  };
+  const lOld = writeStr(128, 'home/aftertalk/Shared/Folder');
+  const lNew = writeStr(256, 'home/aftertalk/Shared/Renamed');
+  assert.equal(wasi1.imports.path_rename(3, 128, lOld, 3, 256, lNew), 0);
+
+  const movedFile = '/home/aftertalk/Shared/Renamed/Note.txt';
+  assert.equal(wasi1.listXattr(filePath), null);
+  assert.deepEqual(wasi1.listXattr('/home/aftertalk/Shared/Renamed'), ['com.apple.FinderInfo']);
+  assert.deepEqual(wasi1.listXattr(movedFile), ['com.apple.FinderInfo', 'com.apple.ResourceFork']);
+
+  // Create and unlink another file with xattrs
+  wasi1.writeFile('/home/aftertalk/Shared/temp.bin', new Uint8Array([9, 8]));
+  wasi1.setXattr('/home/aftertalk/Shared/temp.bin', 'com.apple.FinderInfo', finderInfo);
+  const lDel = writeStr(384, 'home/aftertalk/Shared/temp.bin');
+  assert.equal(wasi1.imports.path_unlink_file(3, 384, lDel), 0);
+  assert.equal(wasi1.listXattr('/home/aftertalk/Shared/temp.bin'), null);
+
+  // Flush to persistence and hydrate into a brand-new WASI shim
+  await store1.flush();
+
+  const store2 = new DemoPersistenceStore({ profileConfig, backend, storage, debounceMs: 5000 });
+  const wasi2 = createWasiShim();
+  await store2.hydrateVfs(wasi2);
+
+  assert.equal(new TextDecoder().decode(wasi2.readFile(movedFile)), 'updated body');
+  assert.deepEqual(wasi2.listXattr(movedFile), ['com.apple.FinderInfo', 'com.apple.ResourceFork']);
+  assert.deepEqual(Array.from(wasi2.getXattr(movedFile, 'com.apple.FinderInfo')), Array.from(finderInfo));
+  assert.deepEqual(Array.from(wasi2.getXattr(movedFile, 'com.apple.ResourceFork')), Array.from(rsrcFork));
+  assert.deepEqual(Array.from(wasi2.getXattr('/home/aftertalk/Shared/Renamed', 'com.apple.FinderInfo')), Array.from(dirFinderInfo));
+  assert.equal(wasi2.readFile('/home/aftertalk/Shared/temp.bin'), null);
+  assert.equal(wasi2.listXattr('/home/aftertalk/Shared/temp.bin'), null);
+
+  // Removing the last xattr persists the removal across reload
+  wasi2.setMutationObserver((ev) => store2.recordVfsMutation(ev));
+  assert.equal(wasi2.removeXattr('/home/aftertalk/Shared/Renamed', 'com.apple.FinderInfo'), true);
+  await store2.flush();
+
+  const store3 = new DemoPersistenceStore({ profileConfig, backend, storage, debounceMs: 5000 });
+  const wasi3 = createWasiShim();
+  await store3.hydrateVfs(wasi3);
+  assert.deepEqual(wasi3.listXattr('/home/aftertalk/Shared/Renamed'), []);
 });

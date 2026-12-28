@@ -88,532 +88,6 @@ func aftertalk_trigger_nbp_refresh() {
     _ = WASIReactorExecutor.shared.poll(budget: 1_000)
 }
 
-// MARK: - In-Memory AFP Fork & Volume
-
-private final class InMemoryForkHandle: ForkHandle, @unchecked Sendable {
-    private let volume: InMemoryAFPVolume
-    private let nodeID: UInt32
-    private let isResourceFork: Bool
-    private let writable: Bool
-
-    init(volume: InMemoryAFPVolume, nodeID: UInt32, isResourceFork: Bool, writable: Bool) {
-        self.volume = volume
-        self.nodeID = nodeID
-        self.isResourceFork = isResourceFork
-        self.writable = writable
-    }
-
-    func read(offset: Int64, length: Int32) async throws -> Data {
-        try await volume.readFork(nodeID: nodeID, resourceFork: isResourceFork, offset: offset, length: length)
-    }
-
-    func write(offset: Int64, data: Data) async throws -> Int64 {
-        guard writable else { throw AFPVolumeError.accessDenied }
-        return try await volume.writeFork(nodeID: nodeID, resourceFork: isResourceFork, offset: offset, data: data)
-    }
-
-    func getLength() async throws -> Int64 {
-        try await volume.forkLength(nodeID: nodeID, resourceFork: isResourceFork)
-    }
-
-    func setLength(_ length: Int64) async throws {
-        guard writable else { throw AFPVolumeError.accessDenied }
-        try await volume.setForkLength(nodeID: nodeID, resourceFork: isResourceFork, length: length)
-    }
-
-    func close() async throws {}
-}
-
-/// Full writable in-memory `AFPServerVolume` supporting Classic Mac data forks,
-/// resource forks, 32-byte FinderInfo, folders, rename, delete, and move.
-actor InMemoryAFPVolume: AFPServerVolume {
-    nonisolated let name: String
-    nonisolated let volumeID: UInt16
-    nonisolated let isReadOnly: Bool
-
-    private struct Node {
-        let id: UInt32
-        var parentID: UInt32
-        var name: String
-        let isDirectory: Bool
-        var creationDate: UInt32
-        var modificationDate: UInt32
-        var attributes: UInt16
-        var finderInfo: Data
-        var dataFork: Data
-        var resourceFork: Data
-    }
-
-    private struct PersistedNodeMeta: Codable {
-        var id: UInt32
-        var parentID: UInt32
-        var name: String
-        var isDirectory: Bool
-        var creationDate: UInt32
-        var modificationDate: UInt32
-        var attributes: UInt16
-        var finderInfoBase64: String
-        var hasDataFork: Bool
-        var hasResourceFork: Bool
-    }
-
-    private struct PersistedManifest: Codable {
-        var version: Int = 1
-        var nextNodeID: UInt32
-        var nodes: [PersistedNodeMeta]
-    }
-
-    private var nodes: [UInt32: Node] = [:]
-    private var nextNodeID: UInt32 = 16
-    private let createdAtAFP: UInt32
-    private let persistenceDirectory: URL?
-    private var bulkSeeding = false
-
-    init(name: String, volumeID: UInt16 = 1, isReadOnly: Bool = false, persistenceDirectory: String? = nil) {
-        self.name = name
-        self.volumeID = volumeID
-        self.isReadOnly = isReadOnly
-        self.persistenceDirectory = persistenceDirectory.map { URL(fileURLWithPath: $0, isDirectory: true) }
-        let afpNow = UInt32(max(0, Int64(Date().timeIntervalSince1970) - 946_684_800))
-        self.createdAtAFP = afpNow
-        // Node 2 is always the AFP volume root (parent 1)
-        nodes[2] = Node(
-            id: 2,
-            parentID: 1,
-            name: name,
-            isDirectory: true,
-            creationDate: afpNow,
-            modificationDate: afpNow,
-            attributes: 0,
-            finderInfo: Data(count: 32),
-            dataFork: Data(),
-            resourceFork: Data()
-        )
-    }
-
-    // MARK: - VFS Persistence Helpers
-
-    func beginBulkSeed() {
-        bulkSeeding = true
-    }
-
-    func endBulkSeedAndPersist() {
-        bulkSeeding = false
-        persistAllToDisk()
-    }
-
-    /// Loads previously persisted volume state from the WASI VFS (hydrated from IndexedDB).
-    /// Returns `true` when an existing manifest was restored (so default welcome files are
-    /// not re-seeded over user edits/deletions).
-    func loadFromDisk() -> Bool {
-        guard let dir = persistenceDirectory else { return false }
-        let manifestURL = dir.appendingPathComponent("manifest.json")
-        guard let data = try? Data(contentsOf: manifestURL),
-              let manifest = try? JSONDecoder().decode(PersistedManifest.self, from: data),
-              !manifest.nodes.isEmpty else {
-            return false
-        }
-        let forksDir = dir.appendingPathComponent("forks", isDirectory: true)
-        var restored: [UInt32: Node] = [:]
-        for meta in manifest.nodes {
-            var fi = Data(base64Encoded: meta.finderInfoBase64) ?? Data(count: 32)
-            if fi.count != 32 { fi = Data(count: 32) }
-            let dataFork: Data
-            if !meta.isDirectory && meta.hasDataFork {
-                dataFork = (try? Data(contentsOf: forksDir.appendingPathComponent("\(meta.id).data"))) ?? Data()
-            } else {
-                dataFork = Data()
-            }
-            let rsrcFork: Data
-            if !meta.isDirectory && meta.hasResourceFork {
-                rsrcFork = (try? Data(contentsOf: forksDir.appendingPathComponent("\(meta.id).rsrc"))) ?? Data()
-            } else {
-                rsrcFork = Data()
-            }
-            restored[meta.id] = Node(
-                id: meta.id,
-                parentID: meta.parentID,
-                name: meta.id == 2 ? name : meta.name,
-                isDirectory: meta.isDirectory,
-                creationDate: meta.creationDate,
-                modificationDate: meta.modificationDate,
-                attributes: meta.attributes,
-                finderInfo: fi,
-                dataFork: dataFork,
-                resourceFork: rsrcFork
-            )
-        }
-        guard restored[2] != nil else { return false }
-        nodes = restored
-        nextNodeID = max(manifest.nextNodeID, (restored.keys.max() ?? 15) + 1)
-        return true
-    }
-
-    private func persistAllToDisk() {
-        guard let dir = persistenceDirectory else { return }
-        let forksDir = dir.appendingPathComponent("forks", isDirectory: true)
-        try? FileManager.default.createDirectory(at: forksDir, withIntermediateDirectories: true)
-        for node in nodes.values where !node.isDirectory {
-            if !node.dataFork.isEmpty {
-                try? node.dataFork.write(to: forksDir.appendingPathComponent("\(node.id).data"))
-            }
-            if !node.resourceFork.isEmpty {
-                try? node.resourceFork.write(to: forksDir.appendingPathComponent("\(node.id).rsrc"))
-            }
-        }
-        persistManifest()
-    }
-
-    private func persistManifest() {
-        guard !bulkSeeding, let dir = persistenceDirectory else { return }
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let sorted = nodes.values.sorted { $0.id < $1.id }.map { node in
-            PersistedNodeMeta(
-                id: node.id,
-                parentID: node.parentID,
-                name: node.name,
-                isDirectory: node.isDirectory,
-                creationDate: node.creationDate,
-                modificationDate: node.modificationDate,
-                attributes: node.attributes,
-                finderInfoBase64: node.finderInfo.base64EncodedString(),
-                hasDataFork: !node.dataFork.isEmpty,
-                hasResourceFork: !node.resourceFork.isEmpty
-            )
-        }
-        let manifest = PersistedManifest(nextNodeID: nextNodeID, nodes: sorted)
-        if let encoded = try? JSONEncoder().encode(manifest) {
-            try? encoded.write(to: dir.appendingPathComponent("manifest.json"))
-        }
-    }
-
-    private func persistFork(nodeID: UInt32, resourceFork: Bool, data: Data) {
-        guard !bulkSeeding, let dir = persistenceDirectory else { return }
-        let forksDir = dir.appendingPathComponent("forks", isDirectory: true)
-        try? FileManager.default.createDirectory(at: forksDir, withIntermediateDirectories: true)
-        let ext = resourceFork ? "rsrc" : "data"
-        let fileURL = forksDir.appendingPathComponent("\(nodeID).\(ext)")
-        if data.isEmpty {
-            try? FileManager.default.removeItem(at: fileURL)
-        } else {
-            try? data.write(to: fileURL)
-        }
-    }
-
-    private func deleteForkFiles(nodeID: UInt32) {
-        guard !bulkSeeding, let dir = persistenceDirectory else { return }
-        let forksDir = dir.appendingPathComponent("forks", isDirectory: true)
-        try? FileManager.default.removeItem(at: forksDir.appendingPathComponent("\(nodeID).data"))
-        try? FileManager.default.removeItem(at: forksDir.appendingPathComponent("\(nodeID).rsrc"))
-    }
-
-    // MARK: - Seed Helpers
-
-    @discardableResult
-    func seedFolder(parentID: UInt32, name: String) -> UInt32 {
-        let id = nextNodeID
-        nextNodeID += 1
-        nodes[id] = Node(
-            id: id,
-            parentID: parentID,
-            name: name,
-            isDirectory: true,
-            creationDate: createdAtAFP,
-            modificationDate: createdAtAFP,
-            attributes: 0,
-            finderInfo: Data(count: 32),
-            dataFork: Data(),
-            resourceFork: Data()
-        )
-        persistManifest()
-        return id
-    }
-
-    @discardableResult
-    func seedFile(
-        parentID: UInt32,
-        name: String,
-        fileType: String = "TEXT",
-        creator: String = "ttxt",
-        finderFlags: UInt16 = 0,
-        dataFork: Data = Data(),
-        resourceFork: Data = Data()
-    ) -> UInt32 {
-        let id = nextNodeID
-        nextNodeID += 1
-        var fi = Data(count: 32)
-        let typeBytes = Array(fileType.utf8.prefix(4))
-        let creatorBytes = Array(creator.utf8.prefix(4))
-        for i in 0..<min(4, typeBytes.count) { fi[i] = typeBytes[i] }
-        for i in 0..<min(4, creatorBytes.count) { fi[4 + i] = creatorBytes[i] }
-        fi[8] = UInt8((finderFlags >> 8) & 0xFF)
-        fi[9] = UInt8(finderFlags & 0xFF)
-        nodes[id] = Node(
-            id: id,
-            parentID: parentID,
-            name: name,
-            isDirectory: false,
-            creationDate: createdAtAFP,
-            modificationDate: createdAtAFP,
-            attributes: 0,
-            finderInfo: fi,
-            dataFork: dataFork,
-            resourceFork: resourceFork
-        )
-        if !dataFork.isEmpty { persistFork(nodeID: id, resourceFork: false, data: dataFork) }
-        if !resourceFork.isEmpty { persistFork(nodeID: id, resourceFork: true, data: resourceFork) }
-        persistManifest()
-        return id
-    }
-
-    // MARK: - AFPServerVolume Conformance
-
-    func getVolumeInfo() async throws -> VolumeInfo {
-        var info = VolumeInfo()
-        info.attributes = isReadOnly ? 0x0001 : 0x0000
-        info.creationDate = createdAtAFP
-        info.modificationDate = createdAtAFP
-        let used = nodes.values.reduce(UInt64(0)) { $0 + UInt64($1.dataFork.count + $1.resourceFork.count) }
-        info.totalBytes = 512 * 1024 * 1024 // 512 MB Classic Mac volume
-        info.freeBytes = info.totalBytes > used ? (info.totalBytes - used) : 0
-        info.blockSize = 4096
-        return info
-    }
-
-    func enumerate(directoryID: UInt32, path: String) async throws -> [ServerFileInfo] {
-        let target = try resolveNode(directoryID: directoryID, path: path)
-        guard target.isDirectory else { throw AFPVolumeError(.objectTypeErr) }
-        let children = nodes.values
-            .filter { $0.parentID == target.id && $0.id != target.id }
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-        return children.map { makeServerFileInfo($0) }
-    }
-
-    func getFileDirParams(directoryID: UInt32, path: String) async throws -> ServerFileInfo {
-        let node = try resolveNode(directoryID: directoryID, path: path)
-        return makeServerFileInfo(node)
-    }
-
-    private func resolveParentAndLeaf(directoryID: UInt32, rawPath: String) throws -> (parentID: UInt32, leafName: String) {
-        let parts = rawPath.split(separator: "/").map(String.init).filter { !$0.isEmpty }
-        guard let leaf = parts.last, !leaf.isEmpty else { throw AFPVolumeError(.paramErr) }
-        if parts.count == 1 {
-            guard let parent = nodes[directoryID], parent.isDirectory else { throw AFPVolumeError.dirNotFound }
-            return (parent.id, leaf)
-        }
-        let parentPath = parts.dropLast().joined(separator: "/")
-        let parent = try resolveNode(directoryID: directoryID, path: parentPath)
-        guard parent.isDirectory else { throw AFPVolumeError.dirNotFound }
-        return (parent.id, leaf)
-    }
-
-    func createFile(directoryID: UInt32, name: String) async throws {
-        guard !isReadOnly else { throw AFPVolumeError.volLocked }
-        let (targetParentID, leafName) = try resolveParentAndLeaf(directoryID: directoryID, rawPath: name)
-        if findChild(parentID: targetParentID, name: leafName) != nil {
-            throw AFPVolumeError.objectExists
-        }
-        let now = currentAFPTime()
-        let id = nextNodeID
-        nextNodeID += 1
-        nodes[id] = Node(
-            id: id,
-            parentID: targetParentID,
-            name: leafName,
-            isDirectory: false,
-            creationDate: now,
-            modificationDate: now,
-            attributes: 0,
-            finderInfo: Data(count: 32),
-            dataFork: Data(),
-            resourceFork: Data()
-        )
-        persistManifest()
-    }
-
-    func createDirectory(directoryID: UInt32, name: String) async throws -> UInt32 {
-        guard !isReadOnly else { throw AFPVolumeError.volLocked }
-        let (targetParentID, leafName) = try resolveParentAndLeaf(directoryID: directoryID, rawPath: name)
-        if findChild(parentID: targetParentID, name: leafName) != nil {
-            throw AFPVolumeError.objectExists
-        }
-        let now = currentAFPTime()
-        let id = nextNodeID
-        nextNodeID += 1
-        nodes[id] = Node(
-            id: id,
-            parentID: targetParentID,
-            name: leafName,
-            isDirectory: true,
-            creationDate: now,
-            modificationDate: now,
-            attributes: 0,
-            finderInfo: Data(count: 32),
-            dataFork: Data(),
-            resourceFork: Data()
-        )
-        persistManifest()
-        return id
-    }
-
-    func delete(directoryID: UInt32, path: String) async throws {
-        guard !isReadOnly else { throw AFPVolumeError.volLocked }
-        let node = try resolveNode(directoryID: directoryID, path: path)
-        guard node.id != 2 else { throw AFPVolumeError.accessDenied }
-        if node.isDirectory {
-            let hasChildren = nodes.values.contains { $0.parentID == node.id }
-            if hasChildren { throw AFPVolumeError.dirNotEmpty }
-        }
-        nodes.removeValue(forKey: node.id)
-        deleteForkFiles(nodeID: node.id)
-        persistManifest()
-    }
-
-    func rename(directoryID: UInt32, oldPath: String, newName: String) async throws {
-        guard !isReadOnly else { throw AFPVolumeError.volLocked }
-        guard !newName.isEmpty else { throw AFPVolumeError(.paramErr) }
-        let node = try resolveNode(directoryID: directoryID, path: oldPath)
-        guard node.id != 2 else { throw AFPVolumeError(.cantRename) }
-        if let conflict = findChild(parentID: node.parentID, name: newName), conflict.id != node.id {
-            throw AFPVolumeError.objectExists
-        }
-        nodes[node.id]?.name = newName
-        nodes[node.id]?.modificationDate = currentAFPTime()
-        persistManifest()
-    }
-
-    func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws {
-        guard !isReadOnly else { throw AFPVolumeError.volLocked }
-        let node = try resolveNode(directoryID: directoryID, path: path)
-        guard let dest = nodes[destinationID], dest.isDirectory else { throw AFPVolumeError.dirNotFound }
-        let finalName = (newName?.isEmpty == false) ? newName! : node.name
-        if let conflict = findChild(parentID: destinationID, name: finalName), conflict.id != node.id {
-            throw AFPVolumeError.objectExists
-        }
-        nodes[node.id]?.parentID = destinationID
-        nodes[node.id]?.name = finalName
-        nodes[node.id]?.modificationDate = currentAFPTime()
-        persistManifest()
-    }
-
-    func setFileDirParams(directoryID: UInt32, path: String, params: SettableFileDirParams) async throws {
-        guard !isReadOnly else { throw AFPVolumeError.volLocked }
-        let node = try resolveNode(directoryID: directoryID, path: path)
-        guard var updated = nodes[node.id] else { throw AFPVolumeError.objectNotFound }
-        if params.bitmap & SettableFileDirParams.attributesBit != 0 { updated.attributes = params.attributes }
-        if params.bitmap & SettableFileDirParams.creationDateBit != 0 { updated.creationDate = params.creationDate }
-        if params.bitmap & SettableFileDirParams.modificationDateBit != 0 { updated.modificationDate = params.modificationDate }
-        if params.bitmap & SettableFileDirParams.finderInfoBit != 0, params.finderInfo.count == 32 {
-            updated.finderInfo = params.finderInfo
-        }
-        nodes[node.id] = updated
-        persistManifest()
-    }
-
-    func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> any ForkHandle {
-        let node = try resolveNode(directoryID: directoryID, path: path)
-        guard !node.isDirectory else { throw AFPVolumeError(.objectTypeErr) }
-        let wantsWrite = (accessMode & 0x0002) != 0
-        if wantsWrite && isReadOnly { throw AFPVolumeError.volLocked }
-        return InMemoryForkHandle(volume: self, nodeID: node.id, isResourceFork: resourceFork, writable: wantsWrite)
-    }
-
-    // MARK: - Fork Storage Ops
-
-    func readFork(nodeID: UInt32, resourceFork: Bool, offset: Int64, length: Int32) throws -> Data {
-        guard let node = nodes[nodeID] else { throw AFPVolumeError.objectNotFound }
-        let fork = resourceFork ? node.resourceFork : node.dataFork
-        let start = Int(max(0, offset))
-        guard start < fork.count else { throw AFPVolumeError(.eofErr) }
-        let end = min(fork.count, start + Int(max(0, length)))
-        return fork.subdata(in: start..<end)
-    }
-
-    func writeFork(nodeID: UInt32, resourceFork: Bool, offset: Int64, data: Data) throws -> Int64 {
-        guard var node = nodes[nodeID] else { throw AFPVolumeError.objectNotFound }
-        var fork = resourceFork ? node.resourceFork : node.dataFork
-        let start = Int(max(0, offset))
-        let end = start + data.count
-        if end > fork.count {
-            fork.append(Data(count: end - fork.count))
-        }
-        fork.replaceSubrange(start..<end, with: data)
-        if resourceFork { node.resourceFork = fork } else { node.dataFork = fork }
-        node.modificationDate = currentAFPTime()
-        nodes[nodeID] = node
-        persistFork(nodeID: nodeID, resourceFork: resourceFork, data: fork)
-        persistManifest()
-        return Int64(end)
-    }
-
-    func forkLength(nodeID: UInt32, resourceFork: Bool) throws -> Int64 {
-        guard let node = nodes[nodeID] else { throw AFPVolumeError.objectNotFound }
-        return Int64(resourceFork ? node.resourceFork.count : node.dataFork.count)
-    }
-
-    func setForkLength(nodeID: UInt32, resourceFork: Bool, length: Int64) throws {
-        guard var node = nodes[nodeID] else { throw AFPVolumeError.objectNotFound }
-        let newLen = Int(max(0, length))
-        var fork = resourceFork ? node.resourceFork : node.dataFork
-        if newLen < fork.count {
-            fork = fork.prefix(newLen)
-        } else if newLen > fork.count {
-            fork.append(Data(count: newLen - fork.count))
-        }
-        if resourceFork { node.resourceFork = fork } else { node.dataFork = fork }
-        node.modificationDate = currentAFPTime()
-        nodes[nodeID] = node
-        persistFork(nodeID: nodeID, resourceFork: resourceFork, data: fork)
-        persistManifest()
-    }
-
-    // MARK: - Internal Helpers
-
-    private func resolveNode(directoryID: UInt32, path: String) throws -> Node {
-        guard let base = nodes[directoryID] else { throw AFPVolumeError.dirNotFound }
-        if path.isEmpty { return base }
-        let parts = path.split(separator: "/").map(String.init)
-        var current = base
-        for part in parts {
-            guard current.isDirectory else { throw AFPVolumeError.objectNotFound }
-            guard let child = findChild(parentID: current.id, name: part) else {
-                throw AFPVolumeError.objectNotFound
-            }
-            current = child
-        }
-        return current
-    }
-
-    private func findChild(parentID: UInt32, name: String) -> Node? {
-        nodes.values.first {
-            $0.parentID == parentID && $0.id != parentID
-                && $0.name.compare(name, options: .caseInsensitive) == .orderedSame
-        }
-    }
-
-    private func makeServerFileInfo(_ node: Node) -> ServerFileInfo {
-        var info = ServerFileInfo()
-        info.nodeID = node.id
-        info.parentDirectoryID = node.parentID
-        info.isDirectory = node.isDirectory
-        info.name = node.name
-        info.attributes = node.attributes
-        info.creationDate = node.creationDate
-        info.modificationDate = node.modificationDate
-        info.finderInfo = node.finderInfo
-        info.dataForkLength = Int64(node.dataFork.count)
-        info.resourceForkLength = Int64(node.resourceFork.count)
-        if node.isDirectory {
-            info.offspringCount = UInt16(min(UInt16.max, UInt16(nodes.values.filter { $0.parentID == node.id && $0.id != node.id }.count)))
-        }
-        return info
-    }
-
-    private func currentAFPTime() -> UInt32 {
-        UInt32(max(0, Int64(Date().timeIntervalSince1970) - 946_684_800))
-    }
-}
-
 // MARK: - Real EtherTalk Phase 2 Virtual NIC (QueuedFrameDevice + AppleTalkNode)
 
 /// Real EtherTalk Phase 2 `AFPTransport` backed by a dynamically bound DDP socket on
@@ -884,6 +358,9 @@ final class WASIVirtualEnvironment {
         return AppleTalkNode(device: frameDevice, mac: virtualMAC, limits: limits)
     }()
 
+    static let sharedVolumePath = "/home/aftertalk/Shared"
+    static let legacySharedVolumeDir = "/home/aftertalk/.config/aftertalk/shared-volume"
+
     var serverCore: AFPServerCore?
     var serverSocket: AppleTalkSocket?
     var dsiTCPServer: WASIVNetDSIServer?
@@ -891,7 +368,7 @@ final class WASIVirtualEnvironment {
     private var serverTasks: [Task<Void, Never>] = []
     private(set) weak var boundAppState: AppState?
     var pendingMountedVolumeOpens: Set<String> = []
-    private(set) var primaryVolume: InMemoryAFPVolume?
+    private(set) var primaryVolume: WASIVFSVolume?
     private var booted = false
     var serverRunning = false
     var dsiTCPRunning = false
@@ -925,8 +402,13 @@ final class WASIVirtualEnvironment {
         }
 
         let volumeName = Self.isVirtualLANMode ? "AfterTalk Shared" : "Macintosh HD"
-        let persistDir = Self.isVirtualLANMode ? "/home/aftertalk/.config/aftertalk/shared-volume" : nil
-        let volume = InMemoryAFPVolume(name: volumeName, volumeID: 1, persistenceDirectory: persistDir)
+        let legacyDir = Self.isVirtualLANMode ? Self.legacySharedVolumeDir : nil
+        let volume = WASIVFSVolume(
+            name: volumeName,
+            volumeID: 1,
+            rootPath: Self.sharedVolumePath,
+            legacyMigrationDirectory: legacyDir
+        )
         primaryVolume = volume
         let persistedSharingName = appState.fileSharingService.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
         let defaultServerName = Self.isVirtualLANMode ? "AfterTalk" : "Macintosh Quadra 840AV"
@@ -985,11 +467,8 @@ final class WASIVirtualEnvironment {
 
         let bootTask = Task { @MainActor [weak self, weak appState] in
             guard let self, let appState else { return }
-            let restoredFromDisk = await volume.loadFromDisk()
-            if !restoredFromDisk {
-                await volume.beginBulkSeed()
+            if await volume.prepareAndNeedsSeed() {
                 await self.populateQuadraVolume(volume)
-                await volume.endBulkSeedAndPersist()
             }
 
             do {
@@ -1001,7 +480,9 @@ final class WASIVirtualEnvironment {
 
                 // 3. Start real AFPServerCore (AFP 2.2 over ASP/ATP/DDP/EtherTalk Phase 2).
                 let sharing = appState.fileSharingService
-                let persistedBuiltin = sharing.volumes.first { $0.path.hasPrefix("memory://") }
+                let persistedBuiltin = sharing.volumes.first {
+                    $0.path == Self.sharedVolumePath || $0.path.hasPrefix("memory://")
+                }
                 let defaultP2PAudience: AFPP2PAudience = persistedBuiltin?.p2pAudience
                     ?? (Self.isVirtualLANMode ? .publicReadOnly : .localLANOnly)
                 let builtinReadOnly = persistedBuiltin?.isReadOnly ?? false
@@ -1061,12 +542,15 @@ final class WASIVirtualEnvironment {
                 sharing.statusMessage = Self.isVirtualLANMode
                     ? "Sharing \"\(serverName)\" on wasm0 & TCP/IP (10.0.2.1)"
                     : "Sharing \"\(serverName)\" on wasm0"
-                let builtinConfig = persistedBuiltin ?? SharedVolumeConfig(
+                var builtinConfig = persistedBuiltin ?? SharedVolumeConfig(
                     name: volumeName,
-                    path: "memory://\(volumeName)",
+                    path: Self.sharedVolumePath,
                     p2pAudience: defaultP2PAudience,
                     isReadOnly: builtinReadOnly
                 )
+                if builtinConfig.path.hasPrefix("memory://") {
+                    builtinConfig.path = Self.sharedVolumePath
+                }
                 sharing.volumes = [builtinConfig]
                 sharing.selectedVolumeIndex = 0
                 sharing.liveVolumeIDs = [builtinConfig.id: volume.volumeID]
@@ -1386,7 +870,7 @@ final class WASIVirtualEnvironment {
         }
     }
 
-    private func populateQuadraVolume(_ volume: InMemoryAFPVolume) async {
+    private func populateQuadraVolume(_ volume: WASIVFSVolume) async {
         let (readMeText, readMeStyl) = Self.buildWelcomeSimpleText()
         let readMeRsrc = Self.buildResourceFork(entries: [
             (type: "styl", id: 128, name: "", data: readMeStyl),
@@ -1487,7 +971,7 @@ final class WASIVirtualEnvironment {
         )
     }
 
-    private func populateG4Volume(_ volume: InMemoryAFPVolume) async {
+    private func populateG4Volume(_ volume: WASIVFSVolume) async {
         let note = """
         Power Mac G4 (AGP Graphics) — Mac OS 9.2.2
         ==========================================

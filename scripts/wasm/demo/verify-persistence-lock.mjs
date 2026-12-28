@@ -105,20 +105,48 @@ async function main() {
       });
       await mcp.callTool('afp_disconnect', { session_id: connJson.session_id });
       if (wr.isError) throw new Error('afp_write_file failed: ' + wr.content[0].text);
+      // Also write a file directly in ~/Shared via VFS (simulating Terminal) and verify live AFP visibility!
+      await window.afterTalkDemo.yorefs.writeFile('/home/aftertalk/Shared/from-term.txt', 'from terminal\\n');
+      const conn2 = await mcp.callTool('afp_connect', { server: 'AfterTalk', volume: 'AfterTalk Shared', credentials: { mode: 'guest' } });
+      const conn2Json = JSON.parse(conn2.content[0].text);
+      const liveLs = await mcp.callTool('afp_ls', { session_id: conn2Json.session_id, volume: 'AfterTalk Shared', path: '/' });
+      const liveRd = await mcp.callTool('afp_read_file', { session_id: conn2Json.session_id, volume: 'AfterTalk Shared', path: '/from-term.txt', encoding: 'utf8' });
+      await mcp.callTool('afp_disconnect', { session_id: conn2Json.session_id });
       const flushStats = await window.afterTalkDemo.flushPersistence();
+      const readMeXattrs = await window.afterTalkDemo.yorefs.listXattr('/home/aftertalk/Shared/Read Me First');
       return {
         statusAfterMutate: window.afterTalkDemo.getAfterTalkStatus(),
         flushStats,
         vfsPaths: window.afterTalkDemo.getVfsPaths(),
+        liveLs: JSON.parse(liveLs.content[0].text),
+        liveRd: JSON.parse(liveRd.content[0].text),
+        readMeXattrs,
       };
     })()`);
+    const legacyPaths = writeRes.vfsPaths.filter((p) => p.includes('shared-volume') || p.endsWith('/manifest.json'));
     console.log('==> Mutated & flushed persistence:', JSON.stringify({
       appearanceMode: writeRes.statusAfterMutate.appearanceMode,
       flushStats: writeRes.flushStats,
       hasIdentityFile: writeRes.vfsPaths.includes('/home/aftertalk/.config/aftertalk/p2p_identity_wasi.json'),
       hasDefaultsPlist: writeRes.vfsPaths.includes('/home/aftertalk/.config/aftertalk/user_defaults_wasi.plist'),
-      hasVolumeManifest: writeRes.vfsPaths.includes('/home/aftertalk/.config/aftertalk/shared-volume/manifest.json'),
+      hasSharedNote: writeRes.vfsPaths.includes('/home/aftertalk/Shared/Persisted Note.txt'),
+      hasTermFileInVfs: writeRes.vfsPaths.includes('/home/aftertalk/Shared/from-term.txt'),
+      legacyPathsCount: legacyPaths.length,
+      liveTermFileText: writeRes.liveRd?.content ?? writeRes.liveRd?.text ?? '',
+      readMeXattrs: writeRes.readMeXattrs,
     }));
+    if (legacyPaths.length > 0) {
+      throw new Error(`Expected ZERO legacy shared-volume/manifest.json paths, found: ${JSON.stringify(legacyPaths)}`);
+    }
+    if (!writeRes.vfsPaths.includes('/home/aftertalk/Shared/Persisted Note.txt')) {
+      throw new Error(`Expected AFP-written file at /home/aftertalk/Shared/Persisted Note.txt, got VFS paths: ${JSON.stringify(writeRes.vfsPaths)}`);
+    }
+    if ((writeRes.liveRd?.content ?? writeRes.liveRd?.text ?? '') !== 'from terminal\n') {
+      throw new Error(`Expected Terminal-created ~/Shared/from-term.txt to be immediately readable over live AFP, got: ${JSON.stringify(writeRes.liveRd)}`);
+    }
+    if (!writeRes.readMeXattrs.includes('com.apple.FinderInfo') || !writeRes.readMeXattrs.includes('com.apple.ResourceFork')) {
+      throw new Error(`Expected Read Me First xattrs to include FinderInfo & ResourceFork, got: ${JSON.stringify(writeRes.readMeXattrs)}`);
+    }
     if (writeRes.statusAfterMutate.appearanceMode !== 2) {
       throw new Error(`Expected appearanceMode === 2 after setAppearanceMode('dark'), got ${writeRes.statusAfterMutate.appearanceMode}`);
     }
@@ -135,14 +163,19 @@ async function main() {
       const connJson = JSON.parse(conn.content[0].text);
       const ls = await mcp.callTool('afp_ls', { session_id: connJson.session_id, volume: 'AfterTalk Shared', path: '/' });
       const rd = await mcp.callTool('afp_read_file', { session_id: connJson.session_id, volume: 'AfterTalk Shared', path: '/Persisted Note.txt', encoding: 'utf8' });
+      const rdTerm = await mcp.callTool('afp_read_file', { session_id: connJson.session_id, volume: 'AfterTalk Shared', path: '/from-term.txt', encoding: 'utf8' });
       await mcp.callTool('afp_disconnect', { session_id: connJson.session_id });
+      const readMeXattrsAfter = await window.afterTalkDemo.yorefs.listXattr('/home/aftertalk/Shared/Read Me First');
       return {
         ls: JSON.parse(ls.content[0].text),
         rd: JSON.parse(rd.content[0].text),
+        rdTerm: JSON.parse(rdTerm.content[0].text),
+        readMeXattrsAfter,
       };
     })()`);
 
     const persistedFileText = readBack.rd?.content ?? readBack.rd?.text ?? '';
+    const persistedTermText = readBack.rdTerm?.content ?? readBack.rdTerm?.text ?? '';
     console.log('==> Post-reload verification:', JSON.stringify({
       samePeerID: bootReload.p2pPeerID === boot1.p2pPeerID,
       samePeerCode: bootReload.p2pPeerCode === boot1.p2pPeerCode,
@@ -152,6 +185,8 @@ async function main() {
       sameBridgePeerId: bridgeReload.peerId === bridge1.peerId,
       appearanceMode: bootReload.appearanceMode,
       persistedFileText,
+      persistedTermText,
+      readMeXattrsAfter: readBack.readMeXattrsAfter,
     }));
 
     if (
@@ -169,6 +204,12 @@ async function main() {
     }
     if (persistedFileText !== 'Hello from persistent IndexedDB AfterTalk Shared!') {
       throw new Error(`Persisted AFP file content mismatch: ${JSON.stringify(readBack)}`);
+    }
+    if (persistedTermText !== 'from terminal\n') {
+      throw new Error(`Persisted Terminal file content mismatch across reload: ${JSON.stringify(readBack.rdTerm)}`);
+    }
+    if (!readBack.readMeXattrsAfter.includes('com.apple.FinderInfo') || !readBack.readMeXattrsAfter.includes('com.apple.ResourceFork')) {
+      throw new Error(`Read Me First xattrs did not survive reload: ${JSON.stringify(readBack.readMeXattrsAfter)}`);
     }
 
     // Restore appearanceMode to 'system' and flush so Light/Dark screenshots follow emulated media cleanly

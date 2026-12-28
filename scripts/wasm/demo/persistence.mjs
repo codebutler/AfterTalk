@@ -12,6 +12,27 @@ const STORE_VFS = 'vfs';
 const STORE_META = 'meta';
 
 /**
+ * Clones a VFS node's extended attributes (`Map<string, Uint8Array>` or plain
+ * `{ [name]: Uint8Array }` record) into a structured-clone-safe plain object,
+ * returning `undefined` when no attributes are present.
+ *
+ * @param {Map<string, Uint8Array>|Record<string, Uint8Array>|undefined|null} raw
+ */
+function cloneXattrs(raw) {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const entries = raw instanceof Map ? Array.from(raw.entries()) : Object.entries(raw);
+  if (entries.length === 0) return undefined;
+  const out = {};
+  let count = 0;
+  for (const [k, v] of entries) {
+    if (!k || v === undefined || v === null) continue;
+    out[String(k)] = v instanceof Uint8Array ? v.slice() : new Uint8Array(v);
+    count++;
+  }
+  return count > 0 ? out : undefined;
+}
+
+/**
  * Returns `true` if a normalized WASI VFS path should be persisted to IndexedDB.
  * Excludes transient scratch paths (`/tmp`, `/dev`, and root `/`), while persisting
  * all home/config/data/app-state paths (`/home/aftertalk/...`, etc.).
@@ -44,12 +65,15 @@ export function createMemoryPersistenceBackend() {
     async getAllVfs() {
       const out = [];
       for (const rec of vfs.values()) {
-        out.push({
+        const xattrs = cloneXattrs(rec.xattrs);
+        const item = {
           path: rec.path,
           type: rec.type,
           data: rec.data ? rec.data.slice() : undefined,
           mtime: rec.mtime,
-        });
+        };
+        if (xattrs) item.xattrs = xattrs;
+        out.push(item);
       }
       return out;
     },
@@ -59,12 +83,15 @@ export function createMemoryPersistenceBackend() {
         vfs.delete(delPath);
       }
       for (const rec of puts) {
-        vfs.set(rec.path, {
+        const xattrs = cloneXattrs(rec.xattrs);
+        const stored = {
           path: rec.path,
           type: rec.type,
           data: rec.data ? new Uint8Array(rec.data).slice() : undefined,
           mtime: String(rec.mtime ?? '0'),
-        });
+        };
+        if (xattrs) stored.xattrs = xattrs;
+        vfs.set(rec.path, stored);
       }
     },
     async getMeta(key) {
@@ -157,12 +184,17 @@ export function createIndexedDBBackend(dbName, idb = globalThis.indexedDB) {
       const database = await ensureOpen();
       const tx = database.transaction(STORE_VFS, 'readonly');
       const rows = await idbRequest(tx.objectStore(STORE_VFS).getAll());
-      return (rows || []).map((rec) => ({
-        path: rec.path,
-        type: rec.type,
-        data: rec.data ? (rec.data instanceof Uint8Array ? rec.data : new Uint8Array(rec.data)) : undefined,
-        mtime: rec.mtime,
-      }));
+      return (rows || []).map((rec) => {
+        const xattrs = cloneXattrs(rec.xattrs);
+        const item = {
+          path: rec.path,
+          type: rec.type,
+          data: rec.data ? (rec.data instanceof Uint8Array ? rec.data : new Uint8Array(rec.data)) : undefined,
+          mtime: rec.mtime,
+        };
+        if (xattrs) item.xattrs = xattrs;
+        return item;
+      });
     },
     async applyVfsBatch(puts, deletes) {
       if (puts.length === 0 && deletes.length === 0) return;
@@ -173,12 +205,15 @@ export function createIndexedDBBackend(dbName, idb = globalThis.indexedDB) {
         store.delete(delPath);
       }
       for (const rec of puts) {
-        store.put({
+        const xattrs = cloneXattrs(rec.xattrs);
+        const stored = {
           path: rec.path,
           type: rec.type,
           data: rec.data ? new Uint8Array(rec.data) : undefined,
           mtime: String(rec.mtime ?? '0'),
-        });
+        };
+        if (xattrs) stored.xattrs = xattrs;
+        store.put(stored);
       }
       await idbTransactionDone(tx);
     },
@@ -322,7 +357,7 @@ export class DemoPersistenceStore {
   /**
    * Records a VFS mutation emitted by `wasi-shim.js` and schedules a debounced
    * IndexedDB commit.
-   * @param {{ op: 'put'|'delete', path: string, node?: { type: string, data?: Uint8Array, mtime?: bigint|string|number } }} event
+   * @param {{ op: 'put'|'delete', path: string, node?: { type: string, data?: Uint8Array, mtime?: bigint|string|number, xattrs?: Map<string, Uint8Array>|Record<string, Uint8Array> } }} event
    */
   recordVfsMutation(event) {
     if (this._resetting || !event || !shouldPersistPath(event.path)) return;
@@ -332,12 +367,15 @@ export class DemoPersistenceStore {
       this._dirtyDeletes.add(path);
     } else if (op === 'put' && node) {
       this._dirtyDeletes.delete(path);
-      this._dirtyPuts.set(path, {
+      const xattrs = cloneXattrs(node.xattrs);
+      const putRec = {
         path,
         type: node.type,
         data: node.type === 'file' ? (node.data ? node.data.slice() : new Uint8Array(0)) : undefined,
         mtime: String(node.mtime ?? '0'),
-      });
+      };
+      if (xattrs) putRec.xattrs = xattrs;
+      this._dirtyPuts.set(path, putRec);
     } else {
       return;
     }

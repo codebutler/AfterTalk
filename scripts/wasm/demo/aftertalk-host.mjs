@@ -698,6 +698,66 @@ function createYoreFSImports({ onYoreFSMount, onYoreFSUnmount, onYoreFSReveal, g
   };
 }
 
+function createVfsXattrImports({ wasi, getMemory, readUTF8 }) {
+  return {
+    aftertalk_vfs_getxattr(pathPtr, pathLen, namePtr, nameLen, outPtr, outCap) {
+      if (!wasi || outCap < 0) return -1;
+      const path = readUTF8(pathPtr, pathLen);
+      const name = readUTF8(namePtr, nameLen);
+      if (!path || !name) return -1;
+      const val = wasi.getXattr(path, name);
+      if (val === null) return -1;
+      if (outCap === 0) return val.byteLength;
+      if (!outPtr) return -1;
+      const n = Math.min(outCap, val.byteLength);
+      if (n > 0) {
+        new Uint8Array(getMemory().buffer, outPtr, n).set(val.subarray(0, n));
+      }
+      return n;
+    },
+    aftertalk_vfs_setxattr(pathPtr, pathLen, namePtr, nameLen, valPtr, valLen) {
+      if (!wasi || valLen < 0) return -1;
+      const path = readUTF8(pathPtr, pathLen);
+      const name = readUTF8(namePtr, nameLen);
+      if (!path || !name) return -1;
+      const bytes = (valPtr && valLen > 0)
+        ? new Uint8Array(getMemory().buffer, valPtr, valLen).slice()
+        : new Uint8Array(0);
+      return wasi.setXattr(path, name, bytes) ? 0 : -1;
+    },
+    aftertalk_vfs_removexattr(pathPtr, pathLen, namePtr, nameLen) {
+      if (!wasi) return -1;
+      const path = readUTF8(pathPtr, pathLen);
+      const name = readUTF8(namePtr, nameLen);
+      if (!path || !name) return -1;
+      return wasi.removeXattr(path, name) ? 0 : -1;
+    },
+    aftertalk_vfs_listxattr(pathPtr, pathLen, outPtr, outCap) {
+      if (!wasi || outCap < 0) return -1;
+      const path = readUTF8(pathPtr, pathLen);
+      if (!path) return -1;
+      const names = wasi.listXattr(path);
+      if (names === null) return -1;
+      if (names.length === 0) return 0;
+      const encoded = names.map((n) => encoder.encode(n));
+      let total = 0;
+      for (const b of encoded) total += b.byteLength + 1;
+      if (outCap === 0) return total;
+      if (!outPtr) return -1;
+      const flat = new Uint8Array(total);
+      let off = 0;
+      for (const b of encoded) {
+        flat.set(b, off);
+        off += b.byteLength;
+        flat[off++] = 0;
+      }
+      const n = Math.min(outCap, total);
+      new Uint8Array(getMemory().buffer, outPtr, n).set(flat.subarray(0, n));
+      return n;
+    },
+  };
+}
+
 function createWebSerialImports({ webSerial, getMemory, getExports, withWasmBytes }) {
   return {
     aftertalk_serial_is_supported() {
@@ -850,6 +910,7 @@ export async function startAfterTalkHost({
     renderer,
     audioPlayer,
     persistence,
+    wasi,
     fsBridge,
     anaAudioBridge,
     vnetRouter,
@@ -878,6 +939,7 @@ export async function startAfterTalkHost({
     createPrintImports(importCtx),
     createYoreFSImports(importCtx),
     createWebSerialImports(importCtx),
+    createVfsXattrImports(importCtx),
   );
 
   onStatus?.('Downloading & compiling AfterTalk WebAssembly module...');

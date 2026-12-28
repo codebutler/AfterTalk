@@ -21,6 +21,7 @@
 //   expanded by `ash`'s `ASH_EXPAND_PRMT` (`PS1="\x1b]1337;AT=$?:$PWD\x07"`).
 
 import { AFT_SUBCOMMANDS, runAftCommand } from './aft-cli.mjs';
+import { runXattrCommand } from './xattr-cli.mjs';
 import {
   createSab,
   createServicer,
@@ -51,7 +52,7 @@ const ASH_BUILTINS = [
   'true', 'type', 'ulimit', 'umask', 'unalias', 'unset', 'wait',
 ];
 
-const HOST_COMMANDS = ['aft', 'mount', 'umount', 'clear'];
+const HOST_COMMANDS = ['aft', 'mount', 'umount', 'xattr', 'clear'];
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -789,14 +790,27 @@ export class BusyBoxShell {
       return 0;
     }
 
-    // 4. Terminal `clear`
+    // 4. macOS-style `xattr` (inspect/edit WASI VFS extended attributes)
+    if (cmd === 'xattr') {
+      const res = await runXattrCommand(ctx.argv.slice(1), {
+        yorefs: this.yorefs,
+        cwd: ctx.cwd,
+      });
+      if (res.stdoutBytes && res.stdoutBytes.byteLength > 0) {
+        ctx.stdout.write(res.stdoutBytes);
+      }
+      if (res.stderr) ctx.stderr.write(enc.encode(res.stderr));
+      return res.exitCode;
+    }
+
+    // 5. Terminal `clear`
     if (cmd === 'clear') {
       this.onClear?.();
       ctx.stdout.write(enc.encode('\x1b[2J\x1b[H'));
       return 0;
     }
 
-    // 5. Real BusyBox applet (`vendor/busybox/busybox.wasm`)
+    // 6. Real BusyBox applet (`vendor/busybox/busybox.wasm`)
     if (this._assets?.appletSet.has(cmd)) {
       const isFullscreen = Boolean(ctx.stdinIsTty && FULLSCREEN_APPLETS.has(cmd));
       if (isFullscreen) {

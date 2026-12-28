@@ -196,6 +196,29 @@ export function createWasiVfsBackend(wasi) {
       wasi.rename(normalizePath(srcSub), normalizePath(dstSub));
       return true;
     },
+    async getXattr(subPath, name) {
+      const norm = normalizePath(subPath);
+      if (!wasi.stat(norm)) throw makeFsError('ENOENT', `No such file or directory: ${norm}`);
+      return wasi.getXattr(norm, name);
+    },
+    async setXattr(subPath, name, bytes) {
+      const norm = normalizePath(subPath);
+      if (!wasi.stat(norm)) throw makeFsError('ENOENT', `No such file or directory: ${norm}`);
+      const ok = wasi.setXattr(norm, name, bytes);
+      if (!ok) throw makeFsError('EINVAL', `Failed to set xattr '${name}' on '${norm}'`);
+    },
+    async removeXattr(subPath, name) {
+      const norm = normalizePath(subPath);
+      if (!wasi.stat(norm)) throw makeFsError('ENOENT', `No such file or directory: ${norm}`);
+      const ok = wasi.removeXattr(norm, name);
+      if (!ok) throw makeFsError('ENOATTR', `No such xattr: ${name}`);
+    },
+    async listXattr(subPath) {
+      const norm = normalizePath(subPath);
+      const list = wasi.listXattr(norm);
+      if (list === null) throw makeFsError('ENOENT', `No such file or directory: ${norm}`);
+      return list;
+    },
   };
 }
 
@@ -939,6 +962,59 @@ export class YoreFS {
     await this.cp(src, dst, { recursive: srcStat.type === 'dir' });
     await this.rm(src, { recursive: srcStat.type === 'dir' });
     return dst;
+  }
+
+  async listXattr(rawPath, cwd = '/') {
+    const norm = normalizePath(rawPath, cwd, this.home);
+    const { backend, subPath } = this.resolveMount(norm);
+    const st = await this.stat(norm);
+    if (!st) throw makeFsError('ENOENT', `No such file or directory: ${norm}`);
+    if (typeof backend.listXattr !== 'function') {
+      throw makeFsError('ENOTSUP', `Extended attributes are not supported on '${norm}'`);
+    }
+    return backend.listXattr(subPath);
+  }
+
+  async getXattr(rawPath, name, cwd = '/') {
+    const norm = normalizePath(rawPath, cwd, this.home);
+    const { backend, subPath } = this.resolveMount(norm);
+    const st = await this.stat(norm);
+    if (!st) throw makeFsError('ENOENT', `No such file or directory: ${norm}`);
+    if (typeof backend.getXattr !== 'function') {
+      throw makeFsError('ENOTSUP', `Extended attributes are not supported on '${norm}'`);
+    }
+    return backend.getXattr(subPath, name);
+  }
+
+  async setXattr(rawPath, name, data, cwd = '/') {
+    const norm = normalizePath(rawPath, cwd, this.home);
+    const { mount, backend, subPath } = this.resolveMount(norm);
+    if (mount?.meta?.readOnly || backend.readOnly) {
+      throw makeFsError('EROFS', `Read-only filesystem: ${norm}`);
+    }
+    const st = await this.stat(norm);
+    if (!st) throw makeFsError('ENOENT', `No such file or directory: ${norm}`);
+    if (typeof backend.setXattr !== 'function') {
+      throw makeFsError('ENOTSUP', `Extended attributes are not supported on '${norm}'`);
+    }
+    const bytes = typeof data === 'string'
+      ? textEncoder.encode(data)
+      : (data instanceof Uint8Array ? data : new Uint8Array(data || 0));
+    await backend.setXattr(subPath, name, bytes);
+  }
+
+  async removeXattr(rawPath, name, cwd = '/') {
+    const norm = normalizePath(rawPath, cwd, this.home);
+    const { mount, backend, subPath } = this.resolveMount(norm);
+    if (mount?.meta?.readOnly || backend.readOnly) {
+      throw makeFsError('EROFS', `Read-only filesystem: ${norm}`);
+    }
+    const st = await this.stat(norm);
+    if (!st) throw makeFsError('ENOENT', `No such file or directory: ${norm}`);
+    if (typeof backend.removeXattr !== 'function') {
+      throw makeFsError('ENOTSUP', `Extended attributes are not supported on '${norm}'`);
+    }
+    await backend.removeXattr(subPath, name);
   }
 }
 

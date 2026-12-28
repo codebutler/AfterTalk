@@ -458,3 +458,88 @@ test('BusyBoxShell supports interactive line editing, history, Ctrl-C, and Tab c
     shell.dispose();
   }
 });
+
+test('BusyBoxShell supports macOS-style xattr command with list, -l, -p/-px, -w/-wx, -d, and BusyBox pipes', async () => {
+  const wasi = createWasiShim();
+  const yorefs = new YoreFS({ rootBackend: createWasiVfsBackend(wasi) });
+
+  // Seed a classic file in ~/Shared with FinderInfo (32 bytes) + large ResourceFork (200 bytes)
+  wasi.mkdir('/home/aftertalk/Shared', { recursive: true });
+  wasi.writeFile('/home/aftertalk/Shared/ReadMe.txt', enc.encode('Welcome to AfterTalk Shared!\n'));
+  const finderInfo = new Uint8Array(32);
+  finderInfo.set(enc.encode('TEXTttxt'), 0);
+  wasi.setXattr('/home/aftertalk/Shared/ReadMe.txt', 'com.apple.FinderInfo', finderInfo);
+
+  const largeRsrc = new Uint8Array(200);
+  largeRsrc.set([0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0xc8], 0);
+  for (let i = 8; i < largeRsrc.length; i++) largeRsrc[i] = i & 0xff;
+  wasi.setXattr('/home/aftertalk/Shared/ReadMe.txt', 'com.apple.ResourceFork', largeRsrc);
+
+  const shell = new BusyBoxShell({
+    yorefs,
+    write: () => {},
+  });
+
+  try {
+    await shell.start({ printBanner: false });
+
+    // 1. List attribute names
+    const lsAttrs = await shell.executeLine('xattr ~/Shared/ReadMe.txt', { printOutput: false });
+    assert.equal(lsAttrs.exitCode, 0);
+    assert.deepEqual(lsAttrs.stdout.trim().split('\n'), [
+      'com.apple.FinderInfo',
+      'com.apple.ResourceFork',
+    ]);
+
+    // 2. Pipe into real BusyBox grep
+    const piped = await shell.executeLine('xattr ~/Shared/ReadMe.txt | grep FinderInfo', { printOutput: false });
+    assert.equal(piped.exitCode, 0);
+    assert.equal(piped.stdout.trim(), 'com.apple.FinderInfo');
+
+    // 3. Long listing (-l) shows TEXTttxt hex/ASCII dump and summarizes large ResourceFork
+    const longRes = await shell.executeLine('xattr -l ~/Shared/ReadMe.txt', { printOutput: false });
+    assert.equal(longRes.exitCode, 0);
+    assert.match(longRes.stdout, /com\.apple\.FinderInfo:/);
+    assert.match(longRes.stdout, /54 45 58 54 74 74 78 74/);
+    assert.match(longRes.stdout, /\|TEXTttxt\.\.\.\.\.\.\.\.\|/);
+    assert.match(longRes.stdout, /com\.apple\.ResourceFork: \(200 bytes\)/);
+    assert.match(longRes.stdout, /\.\.\. \(200 bytes total\)/);
+
+    // 4. Print hex (-px) and raw binary piped into BusyBox wc -c
+    const pxRes = await shell.executeLine('xattr -px com.apple.FinderInfo ~/Shared/ReadMe.txt', { printOutput: false });
+    assert.equal(pxRes.exitCode, 0);
+    assert.match(pxRes.stdout, /^54 45 58 54 74 74 78 74 00 00 00 00 00 00 00 00/);
+
+    const rawCount = await shell.executeLine('xattr -p com.apple.ResourceFork ~/Shared/ReadMe.txt | wc -c', { printOutput: false });
+    assert.equal(rawCount.exitCode, 0);
+    assert.equal(rawCount.stdout.trim(), '200');
+
+    // 5. Write UTF-8 (-w), read back (-p), write hex (-wx), read back (-px)
+    const wrUtf8 = await shell.executeLine('xattr -w user.comment "Classic Mac" ~/Shared/ReadMe.txt', { printOutput: false });
+    assert.equal(wrUtf8.exitCode, 0);
+    const rdUtf8 = await shell.executeLine('xattr -p user.comment ~/Shared/ReadMe.txt', { printOutput: false });
+    assert.equal(rdUtf8.exitCode, 0);
+    assert.equal(rdUtf8.stdout.trim(), 'Classic Mac');
+
+    const wrHex = await shell.executeLine('xattr -wx org.aftertalk.ProDOSInfo "04 00 00 00 00 00" ~/Shared/ReadMe.txt', { printOutput: false });
+    assert.equal(wrHex.exitCode, 0);
+    const rdHex = await shell.executeLine('xattr -p -x org.aftertalk.ProDOSInfo ~/Shared/ReadMe.txt', { printOutput: false });
+    assert.equal(rdHex.exitCode, 0);
+    assert.equal(rdHex.stdout.trim(), '04 00 00 00 00 00');
+
+    // 6. Delete (-d) and verify missing attribute returns exit code 1
+    const delOk = await shell.executeLine('xattr -d user.comment ~/Shared/ReadMe.txt', { printOutput: false });
+    assert.equal(delOk.exitCode, 0);
+    const delMissing = await shell.executeLine('xattr -d user.comment ~/Shared/ReadMe.txt', { printOutput: false });
+    assert.equal(delMissing.exitCode, 1);
+    assert.match(delMissing.stderr, /No such xattr: user\.comment/);
+
+    // 7. Long listing shows UTF-8 inline for printable text
+    await shell.executeLine('xattr -w user.tag "vintage" ~/Shared/ReadMe.txt', { printOutput: false });
+    const longText = await shell.executeLine('xattr -l ~/Shared/ReadMe.txt | grep user.tag', { printOutput: false });
+    assert.equal(longText.exitCode, 0);
+    assert.equal(longText.stdout.trim(), 'user.tag: vintage');
+  } finally {
+    shell.dispose();
+  }
+});

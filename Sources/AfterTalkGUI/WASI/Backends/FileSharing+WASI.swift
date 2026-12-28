@@ -17,11 +17,15 @@ import AppleTalkCore
 
 extension FileSharingService {
     func validateSharedFolderPath(_ path: String) -> Bool {
-        if path.hasPrefix("memory://") {
+        if path == WASIVirtualEnvironment.sharedVolumePath || path.hasPrefix("memory://") {
             return WASIVirtualEnvironment.shared.primaryVolume != nil
         }
         if path.hasPrefix("fsa://") {
             return WASIFSAccessBridge.shared.hasHandle(path)
+        }
+        if path.hasPrefix("/") {
+            var isDir: ObjCBool = false
+            return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
         }
         return false
     }
@@ -48,9 +52,20 @@ extension FileSharingService {
             await core.addVolume(fsaVol, access: access)
             return vid
         }
-        if vol.path.hasPrefix("memory://"), let memVol = WASIVirtualEnvironment.shared.primaryVolume {
-            await core.addVolume(memVol, access: access)
-            return memVol.volumeID
+        if (vol.path == WASIVirtualEnvironment.sharedVolumePath || vol.path.hasPrefix("memory://")),
+           let primaryVol = WASIVirtualEnvironment.shared.primaryVolume {
+            await core.addVolume(primaryVol, access: access)
+            return primaryVol.volumeID
+        }
+        if vol.path.hasPrefix("/") {
+            let vfsVol = WASIVFSVolume(
+                name: vol.name,
+                volumeID: vid,
+                rootPath: vol.path,
+                isReadOnly: effectiveReadOnly
+            )
+            await core.addVolume(vfsVol, access: access)
+            return vid
         }
         return vid
     }
@@ -80,9 +95,10 @@ extension FileSharingService {
                 return
             }
             let effectiveRO = effectiveReadOnly(for: vol)
-            if vol.path.hasPrefix("memory://"), let memVol = WASIVirtualEnvironment.shared.primaryVolume {
-                let vid = memVol.volumeID
-                serverVolumes.append(memVol)
+            if (vol.path == WASIVirtualEnvironment.sharedVolumePath || vol.path.hasPrefix("memory://")),
+               let primaryVol = WASIVirtualEnvironment.shared.primaryVolume {
+                let vid = primaryVol.volumeID
+                serverVolumes.append(primaryVol)
                 volumeAccess[vid] = AFPVolumeAccess(
                     guestAllowed: allowGuest,
                     guestReadOnly: effectiveRO,
@@ -100,6 +116,23 @@ extension FileSharingService {
                     readOnly: effectiveRO
                 )
                 serverVolumes.append(fsaVol)
+                volumeAccess[vid] = AFPVolumeAccess(
+                    guestAllowed: allowGuest,
+                    guestReadOnly: effectiveRO,
+                    p2pAudience: vol.p2pAudience
+                )
+                volMetaByID[vid] = (vol.name, vol.p2pAudience, effectiveRO)
+                assignedIDs[vol.id] = vid
+            } else if vol.path.hasPrefix("/") {
+                let vid = nextVolID
+                nextVolID += 1
+                let vfsVol = WASIVFSVolume(
+                    name: vol.name,
+                    volumeID: vid,
+                    rootPath: vol.path,
+                    isReadOnly: effectiveRO
+                )
+                serverVolumes.append(vfsVol)
                 volumeAccess[vid] = AFPVolumeAccess(
                     guestAllowed: allowGuest,
                     guestReadOnly: effectiveRO,
