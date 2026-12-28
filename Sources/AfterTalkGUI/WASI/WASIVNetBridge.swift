@@ -163,6 +163,7 @@ final class WASIVNetTCPConnection: @unchecked Sendable {
 
     /// Opens an outbound virtual TCP connection from `10.0.2.1` to `host:port`.
     static func connect(host: String, port: UInt16, timeout: Duration = .seconds(5)) async throws -> WASIVNetTCPConnection {
+        try WASINetworkAddressGuard.validate(host)
         let hostBytes = Array(host.utf8)
         let connId: Int32 = hostBytes.withUnsafeBytes { buf in
             aftertalk_vnet_tcp_connect(buf.baseAddress, Int32(buf.count), Int32(port))
@@ -353,6 +354,7 @@ final class WASIVNetUDPSocket: @unchecked Sendable {
     @discardableResult
     func send(to host: String, port: UInt16, data: Data) -> Bool {
         guard !isClosed else { return false }
+        guard WASINetworkAddressGuard.rejectionMessage(for: host) == nil else { return false }
         let hostBytes = Array(host.utf8)
         return hostBytes.withUnsafeBytes { hBuf in
             data.withUnsafeBytes { dBuf in

@@ -114,6 +114,14 @@ extension PlatformBridge {
         return WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: replySocket)
     }
 
+    nonisolated static func validateTCPUDPAddress(_ host: String) -> String? {
+        WASINetworkAddressGuard.rejectionMessage(for: host)
+    }
+
+    nonisolated static func validateServerSelection(_ selection: ServerSelection) -> String? {
+        WASINetworkAddressGuard.rejectionMessage(for: selection)
+    }
+
     static func makeAFPTransport(
         for selection: ServerSelection,
         localNode: UInt8,
