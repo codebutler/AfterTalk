@@ -222,6 +222,7 @@ struct RouterActivityLogEntry: Identifiable, Sendable {
 final class AppleTalkRouterService {
     private static let defaultsKey = "AfterTalkGUI.RouterPorts.v1"
     private static let autoStartDefaultsKey = "AfterTalkGUI.RouterAutoStart.v1"
+    private static let phase1TransitionDefaultsKey = "AfterTalkGUI.RouterPhase1Transition.v1"
 
     @State var ports: [RouterPortDraft] = []
     @State var selectedPortIndex: Int32 = -1
@@ -231,6 +232,7 @@ final class AppleTalkRouterService {
     @State var aurpPeerDraft: String = ""
     @State var aurpLocalPortDraft: String = "\(AppleTalkRouterConfig.Defaults.aurpLocalPort)"
     @State var selectedTabIndex: Int32 = 0 // 0 = Ports, 1 = Routing Table, 2 = Zones, 3 = Log
+    @State var phase1TransitionRouting: Bool = false
     @State var autoStart: Bool = false
     @State var isRunning: Bool = false
     @State var isStarting: Bool = false
@@ -286,10 +288,18 @@ final class AppleTalkRouterService {
         if let data = try? JSONEncoder().encode(ports) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
         }
+        UserDefaults.standard.set(phase1TransitionRouting, forKey: Self.phase1TransitionDefaultsKey)
+    }
+
+    func setPhase1TransitionRouting(_ enabled: Bool) {
+        guard phase1TransitionRouting != enabled else { return }
+        phase1TransitionRouting = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.phase1TransitionDefaultsKey)
     }
 
     private func loadPersistedPorts() {
         autoStart = UserDefaults.standard.bool(forKey: Self.autoStartDefaultsKey)
+        phase1TransitionRouting = UserDefaults.standard.bool(forKey: Self.phase1TransitionDefaultsKey)
         guard let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
               let saved = try? JSONDecoder().decode([RouterPortDraft].self, from: data),
               !saved.isEmpty else {
@@ -430,7 +440,10 @@ final class AppleTalkRouterService {
             builtConfigs = try ports.enumerated().map { idx, draft in
                 try draft.toRouterPortConfig(index: idx)
             }
-            let routerConfig = try AppleTalkRouterConfig.build(additionalPorts: builtConfigs)
+            let routerConfig = try AppleTalkRouterConfig.build(
+                additionalPorts: builtConfigs,
+                phase1TransitionRouting: phase1TransitionRouting
+            )
 
             let customPorts = PlatformBridge.makeCustomRouterPorts(for: routerConfig.ports)
             let instance = AppleTalkRouter(config: routerConfig, ports: customPorts)
@@ -651,6 +664,7 @@ final class AppleTalkRouterService {
         ]
         selectedPortIndex = 0
         selectedAURPIndex = 0
+        phase1TransitionRouting = true
         isRunning = true
         isStarting = false
         errorMessage = ""
@@ -658,6 +672,7 @@ final class AppleTalkRouterService {
         snapshot = RouterSnapshot(
             isRunning: true,
             startedAt: Date().addingTimeInterval(-3840),
+            phase1TransitionRouting: true,
             ports: [
                 RouterPortSnapshot(
                     id: iface,
@@ -665,6 +680,7 @@ final class AppleTalkRouterService {
                     interface: iface,
                     seedMode: .seed,
                     isExtended: true,
+                    phase1TransitionEnabled: true,
                     isActive: true,
                     isSeeded: true,
                     address: AppleTalkAddress(network: 100, node: 1, socket: 0),
@@ -785,7 +801,7 @@ final class AppleTalkRouterService {
             RouterActivityLogEntry(timestamp: now.addingTimeInterval(-190), category: "Route", source: "aurp:air.globaltalk.example:387", message: "Learned route to Net 4200–4210 (2 hops)."),
             RouterActivityLogEntry(timestamp: now.addingTimeInterval(-640), category: "Route", source: iface, message: "Learned route to Net 310–315 via 100.254 (1 hop, Zone: Media Lab)."),
             RouterActivityLogEntry(timestamp: now.addingTimeInterval(-3836), category: "Port", source: "ltoudp", message: "LocalTalk over UDP port active at 200.128 (Net 200 · LocalTalk)."),
-            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-3838), category: "Port", source: iface, message: "EtherTalk Phase 2 port active at 100.1 (Net 100–105 · Engineering, QA)."),
+            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-3838), category: "Port", source: iface, message: "EtherTalk port active at 100.1 (Net 100–105 · Engineering, QA · Phase 1/2 transition)."),
             RouterActivityLogEntry(timestamp: now.addingTimeInterval(-3840), category: "Router", source: "Core", message: "Router started · 3 ports, 5 routes, 6 zones."),
         ]
     }

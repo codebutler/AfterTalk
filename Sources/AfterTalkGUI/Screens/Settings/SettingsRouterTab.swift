@@ -104,8 +104,8 @@ extension SettingsScreen {
             }
         }()
         let errorReserve: Float = router.errorMessage.isEmpty ? 0 : 24
-        // Add/Remove row (~30) + spacing (8) + Port Settings box
-        let tableHeight = max(110, (UI.contentRegionAvail.y - 38 - portEditorHeight - errorReserve).rounded(.down))
+        // Add/Remove row (~30) + Phase 1 transition checkbox row (~24) + spacing (12) + Port Settings box
+        let tableHeight = max(100, (UI.contentRegionAvail.y - 66 - portEditorHeight - errorReserve).rounded(.down))
 
         ListFontScope { [self] in
             Table(
@@ -208,6 +208,17 @@ extension SettingsScreen {
         if !canEdit {
             SameLine(spacing: 12)
             Caption("Stop the router to modify port settings.").alignTextToFramePadding()
+        }
+
+        Spacing()
+
+        BeginDisabled(!canEdit) { [self] in
+            let phase1Binding = Binding<Bool>(
+                get: { router.phase1TransitionRouting },
+                set: { router.setPhase1TransitionRouting($0) }
+            )
+            Checkbox("Phase 1 transition routing", value: phase1Binding)
+                .tooltip("Serve EtherTalk Phase 1 (Ethernet II 0x809B / 0x80F3) alongside Phase 2 on Ethernet ports. LocalTalk, TashTalk, and LToUDP ports serve Phase 1 automatically.")
         }
 
         Spacing()

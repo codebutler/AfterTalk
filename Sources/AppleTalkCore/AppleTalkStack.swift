@@ -210,7 +210,12 @@ public enum EtherTalkConstants {
     public static let aarpPID: UInt16 = 0x80F3
     public static let vlanEtherType: UInt16 = 0x8100
     public static let max8023Length: UInt16 = 1500
+    /// Phase 2 EtherTalk cable-wide AppleTalk multicast address (`09:00:07:FF:FF:FF`,
+    /// *Inside AppleTalk, 2nd Ed.*, Ch. 3 p. 3-9, Fig. 3-4 p. 3-10).
     public static let broadcastMac = MacAddress(bytes: [0x09, 0x00, 0x07, 0xFF, 0xFF, 0xFF])
+    /// Phase 1 EtherTalk Ethernet II broadcast address (`FF:FF:FF:FF:FF:FF`) used for
+    /// Phase 1 DDP (`0x809B`) and Phase 1 AARP (`0x80F3`) broadcasts (*Inside AppleTalk, 1st Ed.*).
+    public static let phase1BroadcastMac = MacAddress(bytes: [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
 }
 
 public enum DDPConstants {
@@ -587,30 +592,169 @@ public struct DDPDatagram: Equatable, Sendable {
     }
 }
 
+/// Wire-level Ethernet L2 framing used by an EtherTalk or AARP frame.
+///
+/// - ``phase1EthernetII``: EtherTalk Phase 1 (DIX Ethernet II, EtherType `0x809B` for DDP
+///   encapsulating a 3-byte LLAP header `[dstNode, srcNode, lapType]`, or `0x80F3` for AARP;
+///   *Inside AppleTalk, 1st Ed.* & Wireshark `packet-atalk.c`).
+/// - ``phase2SNAP``: EtherTalk Phase 2 (IEEE 802.3 length `<= 1500` + 802.2 LLC `AA AA 03` +
+///   5-byte SNAP `08 00 07 80 9B` or `00 00 00 80 F3`; *Inside AppleTalk, 2nd Ed.*,
+///   Ch. 3 Figs. 3-1/3-2 pp. 3-3–3-5).
+public enum EtherTalkFraming: String, Equatable, Hashable, Sendable {
+    case phase1EthernetII = "phase1"
+    case phase2SNAP = "phase2"
+}
+
+/// Decoded L2 metadata and upper-layer payload for a received EtherTalk or AARP Ethernet frame.
+public struct EtherTalkParsedFrame: Equatable, Sendable {
+    /// 6-byte Ethernet destination MAC address.
+    public let destination: MacAddress
+    /// 6-byte Ethernet source MAC address.
+    public let source: MacAddress
+    /// `true` for AppleTalk DDP (`0x809B`), `false` for AARP (`0x80F3`).
+    public let isAppleTalk: Bool
+    /// Detected Ethernet framing (Phase 1 Ethernet II vs. Phase 2 802.3 LLC/SNAP).
+    public let framing: EtherTalkFraming
+    /// Upper-layer payload bytes:
+    /// - Phase 2 AppleTalk: 13-byte Extended DDP header + DDP data.
+    /// - Phase 1 AppleTalk: 3-byte LLAP header `[dstNode, srcNode, lapType]` + DDP packet
+    ///   (decode with ``EtherTalkFramer/parsePhase1LLAPPayload(_:)``).
+    /// - Phase 1/2 AARP: 28-byte AARP packet body.
+    public let payload: Data
+
+    public init(
+        destination: MacAddress,
+        source: MacAddress,
+        isAppleTalk: Bool,
+        framing: EtherTalkFraming,
+        payload: Data
+    ) {
+        self.destination = destination
+        self.source = source
+        self.isAppleTalk = isAppleTalk
+        self.framing = framing
+        self.payload = payload
+    }
+}
+
+/// Decoded 3-byte LLAP header and trailing DDP bytes inside an EtherTalk Phase 1
+/// (`EtherType 0x809B`) Ethernet II payload (*Inside AppleTalk, 1st Ed.*;
+/// *Inside AppleTalk, 2nd Ed.* Ch. 1 Fig. 1-2 p. 1-7 & Ch. 4 pp. 4-14–4-16).
+public struct EtherTalkPhase1LLAPPayload: Equatable, Sendable {
+    /// LLAP destination node ID (`0x01...0xFE`, or `0xFF` for broadcast).
+    public let destinationNode: UInt8
+    /// LLAP source node ID (`0x01...0xFE`).
+    public let sourceNode: UInt8
+    /// LLAP type byte (`0x01` = Short DDP 5-byte header, `0x02` = Long/Extended DDP 13-byte header).
+    public let lapType: UInt8
+    /// Raw DDP bytes following the 3-byte LLAP header (may contain trailing Ethernet padding,
+    /// trimmed by `DDPHelper.parse(_:lapType:)` via DDP's 10-bit length field).
+    public let ddpData: Data
+
+    public init(destinationNode: UInt8, sourceNode: UInt8, lapType: UInt8, ddpData: Data) {
+        self.destinationNode = destinationNode
+        self.sourceNode = sourceNode
+        self.lapType = lapType
+        self.ddpData = ddpData
+    }
+}
+
+/// Ethernet L2 framer and parser supporting both EtherTalk Phase 2 (IEEE 802.3 + LLC/SNAP,
+/// *Inside AppleTalk, 2nd Ed.*, Ch. 3 pp. 3-3–3-8) and EtherTalk Phase 1 (Ethernet II
+/// `EtherType 0x809B` with 3-byte LLAP header & `0x80F3` AARP, *Inside AppleTalk, 1st Ed.*).
 public enum EtherTalkFramer {
+    /// Build a Phase 2 IEEE 802.3 LLC/SNAP AppleTalk DDP frame (`08:00:07:80:9B`).
     public static func buildAppleTalkFrame(destination: MacAddress, source: MacAddress, payload: Data) -> Data {
         buildEthernetFrame(destination: destination, source: source, oui: EtherTalkConstants.appleTalkOUI, pid: EtherTalkConstants.appleTalkPID, payload: payload)
     }
 
+    /// Build a Phase 2 IEEE 802.3 LLC/SNAP AARP frame (`00:00:00:80:F3`).
     public static func buildAARPFrame(destination: MacAddress, source: MacAddress, payload: Data) -> Data {
         buildEthernetFrame(destination: destination, source: source, oui: EtherTalkConstants.aarpOUI, pid: EtherTalkConstants.aarpPID, payload: payload)
     }
 
-    public static func parse(_ frame: Data) -> (isAppleTalk: Bool, payload: Data)? {
-        parseEthernetFrame(frame)
+    /// Build an EtherTalk Phase 1 Ethernet II (`EtherType 0x809B`) AppleTalk DDP frame,
+    /// prepending the mandatory 3-byte LLAP header `[destinationNode, sourceNode, lapType]`
+    /// immediately before `ddpPayload` and zero-padding to the 60-byte Ethernet minimum
+    /// (*Inside AppleTalk, 1st Ed.*; *Inside AppleTalk, 2nd Ed.*, Ch. 1 Fig. 1-2 p. 1-7).
+    public static func buildPhase1AppleTalkFrame(
+        destination: MacAddress,
+        source: MacAddress,
+        destinationNode: UInt8,
+        sourceNode: UInt8,
+        lapType: UInt8 = 0x02,
+        ddpPayload: Data
+    ) -> Data {
+        var ethPayload = Data(capacity: 3 + ddpPayload.count)
+        // EtherTalk Phase 1 encapsulates a 3-byte LLAP header before the DDP header:
+        // [0] dstNode, [1] srcNode, [2] lapType (0x01 short DDP, 0x02 long DDP).
+        ethPayload.append(destinationNode)
+        ethPayload.append(sourceNode)
+        ethPayload.append(lapType)
+        ethPayload.append(ddpPayload)
+        return buildEthernetIIFrame(
+            destination: destination,
+            source: source,
+            etherType: EtherTalkConstants.appleTalkPID,
+            payload: ethPayload
+        )
     }
 
+    /// Build an EtherTalk Phase 1 Ethernet II (`EtherType 0x80F3`) AARP frame
+    /// (14-byte Ethernet II header + 28-byte AARP body + 18-byte zero pad to 60 bytes;
+    /// no LLC/SNAP and no 3-byte LLAP header).
+    public static func buildPhase1AARPFrame(
+        destination: MacAddress,
+        source: MacAddress,
+        payload: Data
+    ) -> Data {
+        buildEthernetIIFrame(
+            destination: destination,
+            source: source,
+            etherType: EtherTalkConstants.aarpPID,
+            payload: payload
+        )
+    }
+
+    /// Parse the 3-byte LLAP header `[dstNode, srcNode, lapType]` + DDP bytes from a
+    /// Phase 1 Ethernet II (`0x809B`) payload (*Inside AppleTalk, 1st Ed.*; Ch. 4 pp. 4-14–4-16).
+    public static func parsePhase1LLAPPayload(_ payload: Data) -> EtherTalkPhase1LLAPPayload? {
+        guard payload.count >= 3 + DDPConstants.shortHeaderSize else { return nil }
+        let base = payload.startIndex
+        let dstNode = payload[base]
+        let srcNode = payload[base + 1]
+        let lapType = payload[base + 2]
+        // Only LLAP type 1 (Short DDP) and type 2 (Long/Extended DDP) carry DDP datagrams.
+        guard lapType == 0x01 || lapType == 0x02 else { return nil }
+        let ddpData = Data(payload[(base + 3)..<payload.endIndex])
+        return EtherTalkPhase1LLAPPayload(
+            destinationNode: dstNode,
+            sourceNode: srcNode,
+            lapType: lapType,
+            ddpData: ddpData
+        )
+    }
+
+    /// Parse an Ethernet frame and return `(isAppleTalk, payload)` (supports both Phase 1
+    /// Ethernet II and Phase 2 802.3 LLC/SNAP, plus optional 802.1Q VLAN tag).
+    public static func parse(_ frame: Data) -> (isAppleTalk: Bool, payload: Data)? {
+        guard let detailed = parseDetailed(frame) else { return nil }
+        return (detailed.isAppleTalk, detailed.payload)
+    }
+
+    /// Parse an Ethernet frame returning source/destination MACs, protocol kind, and payload.
     public static func parseFull(_ frame: Data) -> (destination: MacAddress, source: MacAddress, isAppleTalk: Bool, payload: Data)? {
-        guard frame.count >= 14, let parsed = parseEthernetFrame(frame) else { return nil }
+        guard let detailed = parseDetailed(frame) else { return nil }
+        return (detailed.destination, detailed.source, detailed.isAppleTalk, detailed.payload)
+    }
+
+    /// Parse an Ethernet frame returning complete L2 metadata including ``EtherTalkFraming``
+    /// (Phase 1 Ethernet II `0x809B`/`0x80F3` vs. Phase 2 802.3 LLC/SNAP).
+    public static func parseDetailed(_ frame: Data) -> EtherTalkParsedFrame? {
+        guard frame.count >= 14 else { return nil }
         let base = frame.startIndex
         let dst = MacAddress(bytes: Array(frame[base..<(base + 6)]))
         let src = MacAddress(bytes: Array(frame[(base + 6)..<(base + 12)]))
-        return (dst, src, parsed.isAppleTalk, parsed.payload)
-    }
-
-    private static func parseEthernetFrame(_ frame: Data) -> (isAppleTalk: Bool, payload: Data)? {
-        guard frame.count >= 14 else { return nil }
-        let base = frame.startIndex
         var typeOffset = 12
         var typeOrLength = UInt16(frame[base + typeOffset]) << 8 | UInt16(frame[base + typeOffset + 1])
 
@@ -623,17 +767,29 @@ public enum EtherTalkFramer {
 
         let l2PayloadStart = typeOffset + 2
 
-        // Ethernet II framing (EtherTalk Phase 1 / AARP Ethernet II)
+        // Ethernet II framing (EtherTalk Phase 1 `0x809B` DDP / `0x80F3` AARP)
         if typeOrLength == EtherTalkConstants.appleTalkPID {
             let payload = Data(frame[(base + l2PayloadStart)..<(base + frame.count)])
-            return (true, payload)
+            return EtherTalkParsedFrame(
+                destination: dst,
+                source: src,
+                isAppleTalk: true,
+                framing: .phase1EthernetII,
+                payload: payload
+            )
         }
         if typeOrLength == EtherTalkConstants.aarpPID {
             let payload = Data(frame[(base + l2PayloadStart)..<(base + frame.count)])
-            return (false, payload)
+            return EtherTalkParsedFrame(
+                destination: dst,
+                source: src,
+                isAppleTalk: false,
+                framing: .phase1EthernetII,
+                payload: payload
+            )
         }
 
-        // IEEE 802.3 + LLC/SNAP framing (EtherTalk Phase 2)
+        // IEEE 802.3 + LLC/SNAP framing (EtherTalk Phase 2, Ch. 3 Figs. 3-1/3-2 pp. 3-3–3-5)
         let snapLength = Int(typeOrLength)
         guard typeOrLength >= 8,
               typeOrLength <= EtherTalkConstants.max8023Length,
@@ -662,12 +818,42 @@ public enum EtherTalkFramer {
         let payload = Data(frame[payloadStart..<payloadEnd])
 
         if oui == EtherTalkConstants.appleTalkOUI && pid == EtherTalkConstants.appleTalkPID {
-            return (true, payload)
+            return EtherTalkParsedFrame(
+                destination: dst,
+                source: src,
+                isAppleTalk: true,
+                framing: .phase2SNAP,
+                payload: payload
+            )
         }
         if oui == EtherTalkConstants.aarpOUI && pid == EtherTalkConstants.aarpPID {
-            return (false, payload)
+            return EtherTalkParsedFrame(
+                destination: dst,
+                source: src,
+                isAppleTalk: false,
+                framing: .phase2SNAP,
+                payload: payload
+            )
         }
         return nil
+    }
+
+    private static func buildEthernetIIFrame(
+        destination: MacAddress,
+        source: MacAddress,
+        etherType: UInt16,
+        payload: Data
+    ) -> Data {
+        var frame = Data(capacity: max(60, 14 + payload.count))
+        frame.append(destination.data)
+        frame.append(source.data)
+        frame.append(UInt8((etherType >> 8) & 0xFF))
+        frame.append(UInt8(etherType & 0xFF))
+        frame.append(payload)
+        if frame.count < 60 {
+            frame.append(contentsOf: [UInt8](repeating: 0, count: 60 - frame.count))
+        }
+        return frame
     }
 
     private static func buildEthernetFrame(
@@ -925,7 +1111,22 @@ public extension Data {
     }
 }
 
+/// Wire encoder/decoder for AppleTalk Address Resolution Protocol (AARP) packets
+/// per *Inside AppleTalk, Second Edition*, Chapter 2 (Fig. 2-2 p. 2-12) and Chapter 3
+/// (Fig. 3-5 pp. 3-11–3-12), as well as EtherTalk Phase 1 AARP (*Inside AppleTalk, 1st Ed.*).
 public enum AARPHelper {
+    /// Build a 4-byte EtherTalk Phase 1 AARP protocol address `[0x00, 0x00, 0x00, node]`
+    /// (*Inside AppleTalk, 1st Ed.*: upper 3 bytes must be zero on Phase 1 Ethernet II AARP).
+    public static func phase1ProtocolAddress(node: UInt8) -> [UInt8] {
+        [0x00, 0x00, 0x00, node]
+    }
+
+    /// Build a 4-byte EtherTalk Phase 2 AARP protocol address `[0x00, netHi, netLo, node]`
+    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 3 Fig. 3-5 p. 3-11).
+    public static func phase2ProtocolAddress(network: UInt16, node: UInt8) -> [UInt8] {
+        [0x00, UInt8((network >> 8) & 0xFF), UInt8(network & 0xFF), node]
+    }
+
     public static func buildProbe(sourceMac: MacAddress, sourceProto: [UInt8]) -> Data {
         buildPacket(function: 3, sourceMac: sourceMac, sourceProto: sourceProto, targetMac: MacAddress(bytes: [0, 0, 0, 0, 0, 0]), targetProto: sourceProto)
     }

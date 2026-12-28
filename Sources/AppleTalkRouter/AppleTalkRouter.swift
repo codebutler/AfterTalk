@@ -309,6 +309,7 @@ public actor AppleTalkRouter {
                 interface: active.port.config.interface,
                 seedMode: active.port.config.seedMode,
                 isExtended: active.port.isExtended,
+                phase1TransitionEnabled: active.port.phase1TransitionEnabled,
                 isActive: isRunning,
                 isSeeded: active.isSeeded,
                 address: active.address.node != 0 ? active.address : nil,
@@ -361,6 +362,7 @@ public actor AppleTalkRouter {
         return RouterSnapshot(
             isRunning: isRunning,
             startedAt: startedAt,
+            phase1TransitionRouting: config.phase1TransitionRouting,
             ports: portSnapshots,
             routes: routeSnapshots,
             zones: zoneSnapshots,
@@ -392,7 +394,10 @@ public actor AppleTalkRouter {
         for cfg in configs {
             switch cfg.kind {
             case .etherTalk:
-                ports.append(EtherTalkRouterPort(config: cfg))
+                ports.append(EtherTalkRouterPort(
+                    config: cfg,
+                    phase1TransitionEnabled: cfg.phase1TransitionEnabled || config.phase1TransitionRouting
+                ))
             case .ltoUDP:
                 #if os(WASI)
                 throw AppleTalkIOError.rawDevicesUnavailable
@@ -501,6 +506,12 @@ public actor AppleTalkRouter {
         )
         await transmit(rtmpReq, outPort: portID, target: .broadcast)
 
+        // When Phase 1 transition routing is enabled on an extended EtherTalk port, also probe
+        // over Ethernet II 0x809B so a soft-seed/non-seed port can discover an existing Phase 1 router.
+        if active.port.isExtended && active.port.phase1TransitionEnabled {
+            await transmit(rtmpReq, outPort: portID, target: .phase1Broadcast)
+        }
+
         if active.port.isExtended {
             let gni = DDPDatagram(
                 source: AppleTalkAddress(network: active.address.network, node: active.address.node, socket: ZIPConstants.socket),
@@ -522,8 +533,9 @@ public actor AppleTalkRouter {
         let ddp = packet.datagram
         let dest = ddp.destination
 
-        // 1. Non-extended port + short DDP header -> deliver to local router socket
-        if !ingress.port.isExtended && ddp.isShortHeader {
+        // 1. Non-extended port (or Phase 1 EtherTalk frame) + short DDP header -> deliver to local router socket
+        //    (Inside AppleTalk Ch. 5 Fig. 5-7 p. 5-26: short DDP is strictly link-local and never routed).
+        if (!ingress.port.isExtended || packet.isPhase1Frame) && ddp.isShortHeader {
             await deliverLocally(packet, effectivePortID: packet.portID)
             return
         }
@@ -603,6 +615,14 @@ public actor AppleTalkRouter {
             )
             let target: RouterPortDeliveryTarget = (dest.node == 0xFF) ? .broadcast : .unicast(dest)
             await forwardPacket(forwarded, ingressPortID: packet.portID, egressPortID: route.portID, target: target)
+            // If forwarding a directed broadcast onto a Phase 1 transition EtherTalk port's
+            // single cable network, also emit a Phase 1 Ethernet II 0x809B broadcast so Phase 1
+            // stations on the same cable receive it.
+            if dest.node == 0xFF,
+               egress.port.isExtended && egress.port.phase1TransitionEnabled,
+               dest.network == egress.address.network {
+                await forwardPacket(forwarded, ingressPortID: packet.portID, egressPortID: route.portID, target: .phase1Broadcast)
+            }
             return
         }
 
@@ -741,20 +761,26 @@ public actor AppleTalkRouter {
         if ddp.protocolType == RTMPConstants.requestProtocolType, let fn = ddp.payload.first {
             guard ingress.isSeeded, let range = ingress.networkRange else { return }
             let routerSrc = AppleTalkAddress(network: ingress.address.network, node: ingress.address.node, socket: RTMPConstants.socket)
-            let replyTarget: RouterPortDeliveryTarget = packet.sourceLinkAddress.map { .directLink($0) } ?? .unicast(ddp.source)
+            let replyAsPhase1 = !ingress.port.isExtended || packet.isPhase1Frame
+            let replyTarget: RouterPortDeliveryTarget = {
+                if packet.isPhase1Frame, let srcLink = packet.sourceLinkAddress {
+                    return .phase1DirectLink(mac: srcLink, node: ddp.source.node)
+                }
+                return packet.sourceLinkAddress.map { .directLink($0) } ?? .unicast(ddp.source)
+            }()
 
             switch fn {
             case RTMPConstants.requestFunction:
-                let payload = ingress.port.isExtended
-                    ? RTMPBuilder.extendedResponsePacket(
+                let payload = replyAsPhase1
+                    ? RTMPBuilder.nonExtendedResponsePacket(
+                        routerNet: ingress.address.network,
+                        routerNode: ingress.address.node
+                    )
+                    : RTMPBuilder.extendedResponsePacket(
                         routerNet: ingress.address.network,
                         routerNode: ingress.address.node,
                         rangeStart: range.start,
                         rangeEnd: range.end
-                    )
-                    : RTMPBuilder.nonExtendedResponsePacket(
-                        routerNet: ingress.address.network,
-                        routerNode: ingress.address.node
                     )
                 let reply = DDPDatagram(
                     source: routerSrc,
@@ -766,12 +792,21 @@ public actor AppleTalkRouter {
 
             case RTMPConstants.routeDataRequestSplitHorizon, RTMPConstants.routeDataRequestNoSplitHorizon:
                 let splitHorizon = (fn == RTMPConstants.routeDataRequestSplitHorizon)
-                let tuples = routingTable.tuplesForBroadcast(outPort: packet.portID, splitHorizon: splitHorizon)
+                let zitSnapshot = zit
+                let tuples = routingTable.tuplesForBroadcast(
+                    outPort: packet.portID,
+                    splitHorizon: splitHorizon,
+                    phase1NonExtended: replyAsPhase1,
+                    zoneCountForRange: { zitSnapshot.localZones(for: $0).count }
+                )
+                let effectiveRange = replyAsPhase1
+                    ? AppleTalkNetworkRange(start: ingress.address.network, end: ingress.address.network)
+                    : range
                 let payloads = RTMPBuilder.dataPackets(
                     routerNet: ingress.address.network,
                     routerNode: ingress.address.node,
-                    portRange: range,
-                    isExtended: ingress.port.isExtended,
+                    portRange: effectiveRange,
+                    isExtended: !replyAsPhase1,
                     tuples: tuples
                 )
                 for payload in payloads {
@@ -873,7 +908,20 @@ public actor AppleTalkRouter {
             return
         }
 
-        let tuples = routingTable.tuplesForBroadcast(outPort: portID, splitHorizon: true)
+        let src = AppleTalkAddress(network: active.address.network, node: active.address.node, socket: RTMPConstants.socket)
+        let dst = AppleTalkAddress(network: 0, node: 0xFF, socket: RTMPConstants.socket)
+
+        // Non-extended Phase 1 ports (LocalTalk / TashTalk / LToUDP) automatically emit strictly
+        // Phase 1 non-extended RTMP Data (7-byte header + 3-byte non-extended tuples only,
+        // suppressing multi-net extended ranges and multi-zone networks per transition rules).
+        let portIsNonExtended = !active.port.isExtended
+        let zitSnapshot = zit
+        let tuples = routingTable.tuplesForBroadcast(
+            outPort: portID,
+            splitHorizon: true,
+            phase1NonExtended: portIsNonExtended,
+            zoneCountForRange: { zitSnapshot.localZones(for: $0).count }
+        )
         let payloads = RTMPBuilder.dataPackets(
             routerNet: active.address.network,
             routerNode: active.address.node,
@@ -882,8 +930,6 @@ public actor AppleTalkRouter {
             tuples: tuples
         )
 
-        let src = AppleTalkAddress(network: active.address.network, node: active.address.node, socket: RTMPConstants.socket)
-        let dst = AppleTalkAddress(network: 0, node: 0xFF, socket: RTMPConstants.socket)
         for payload in payloads {
             let pkt = DDPDatagram(
                 source: src,
@@ -893,6 +939,35 @@ public actor AppleTalkRouter {
             )
             await transmit(pkt, outPort: portID, target: .broadcast)
         }
+
+        // EtherTalk Phase 1 transition leg: when enabled on an extended Ethernet port, also
+        // broadcast Phase 1 non-extended RTMP Data via Ethernet II 0x809B to FF:FF:FF:FF:FF:FF
+        // so Phase 1 EtherTalk hosts and bridges learn THIS-NET, A-ROUTER, and Phase 1-safe routes.
+        if active.port.isExtended && active.port.phase1TransitionEnabled {
+            let phase1Tuples = routingTable.tuplesForBroadcast(
+                outPort: portID,
+                splitHorizon: true,
+                phase1NonExtended: true,
+                zoneCountForRange: { zitSnapshot.localZones(for: $0).count }
+            )
+            let phase1Range = AppleTalkNetworkRange(start: active.address.network, end: active.address.network)
+            let phase1Payloads = RTMPBuilder.dataPackets(
+                routerNet: active.address.network,
+                routerNode: active.address.node,
+                portRange: phase1Range,
+                isExtended: false,
+                tuples: phase1Tuples
+            )
+            for payload in phase1Payloads {
+                let pkt = DDPDatagram(
+                    source: src,
+                    destination: dst,
+                    protocolType: RTMPConstants.dataProtocolType,
+                    payload: payload
+                )
+                await transmit(pkt, outPort: portID, target: .phase1Broadcast)
+            }
+        }
     }
 
     // MARK: - ZIP Engine (Socket 6, Inside AppleTalk Ch. 8)
@@ -900,6 +975,8 @@ public actor AppleTalkRouter {
     private func handleZIPSocket(_ packet: IncomingRouterPacket) async {
         let ddp = packet.datagram
         guard let ingress = activePorts[packet.portID] else { return }
+
+        let usePhase1Semantics = !ingress.port.isExtended || packet.isPhase1Frame
 
         // ATP-based ZIP queries: GetMyZone (7), GetZoneList (8), GetLocalZones (9)
         if ddp.protocolType == DDPConstants.protocolATP {
@@ -909,7 +986,7 @@ public actor AppleTalkRouter {
                     transactionID: req.transactionID,
                     startIndex: req.startIndex,
                     portRange: ingress.networkRange,
-                    isExtendedPort: ingress.port.isExtended
+                    isExtendedPort: !usePhase1Semantics
                   ) else {
                 return
             }
@@ -919,7 +996,13 @@ public actor AppleTalkRouter {
                 protocolType: DDPConstants.protocolATP,
                 payload: replyPayload
             )
-            await sendReply(reply, to: ddp.source, preferredPort: packet.portID, sourceLink: packet.sourceLinkAddress)
+            await sendReply(
+                reply,
+                to: ddp.source,
+                preferredPort: packet.portID,
+                sourceLink: packet.sourceLinkAddress,
+                preferPhase1Frame: packet.isPhase1Frame
+            )
             return
         }
 
@@ -1013,9 +1096,12 @@ public actor AppleTalkRouter {
 
         case ZIPConstants.query:
             guard let queriedNets = ZIPParser.parseQuery(ddp.payload) else { return }
-            let pairs = zit.answerZIPQuery(for: queriedNets)
+            let pairs = zit.answerZIPQuery(for: queriedNets, singleZoneOnly: usePhase1Semantics)
             guard !pairs.isEmpty else { return }
-            let packets = ZIPBuilder.replyPackets(networkZones: pairs)
+            let packets = ZIPBuilder.replyPackets(
+                networkZones: pairs,
+                allowExtendedReply: !usePhase1Semantics
+            )
             for payload in packets {
                 let reply = DDPDatagram(
                     source: AppleTalkAddress(network: ingress.address.network, node: ingress.address.node, socket: ZIPConstants.socket),
@@ -1023,7 +1109,13 @@ public actor AppleTalkRouter {
                     protocolType: ZIPConstants.ddpProtocolType,
                     payload: payload
                 )
-                await sendReply(reply, to: ddp.source, preferredPort: packet.portID, sourceLink: packet.sourceLinkAddress)
+                await sendReply(
+                    reply,
+                    to: ddp.source,
+                    preferredPort: packet.portID,
+                    sourceLink: packet.sourceLinkAddress,
+                    preferPhase1Frame: packet.isPhase1Frame
+                )
             }
 
         case ZIPConstants.reply, ZIPConstants.extendedReply:
@@ -1101,7 +1193,8 @@ public actor AppleTalkRouter {
                 id: parsed.id,
                 tuple: parsed.tuple,
                 rawPayload: ddp.payload,
-                ingressPortID: packet.portID
+                ingressPortID: packet.portID,
+                fromPhase1Frame: packet.isPhase1Frame
             )
         case NBPConstants.fwdReq:
             await handleNBPForwardRequest(
@@ -1119,7 +1212,8 @@ public actor AppleTalkRouter {
         id nbpID: UInt8,
         tuple: NBPTuple,
         rawPayload: Data,
-        ingressPortID: String
+        ingressPortID: String,
+        fromPhase1Frame: Bool
     ) async {
         guard let ingress = activePorts[ingressPortID] else { return }
 
@@ -1137,7 +1231,7 @@ public actor AppleTalkRouter {
                 // Zone unknown for non-extended port -> broadcast LkUp locally on ingress port only
                 guard let lkUpPayload = NBPBuilder.rewriteFunction(rawPayload, to: NBPConstants.lookup) else { return }
                 let dest = AppleTalkAddress(
-                    network: ingress.port.isExtended ? 0 : ingress.address.network,
+                    network: (ingress.port.isExtended && !fromPhase1Frame) ? 0 : ingress.address.network,
                     node: 0xFF,
                     socket: NBPConstants.nisSocket
                 )
@@ -1148,7 +1242,7 @@ public actor AppleTalkRouter {
                     payload: lkUpPayload,
                     hopCount: 1
                 )
-                await transmit(pkt, outPort: ingressPortID, target: .broadcast)
+                await transmit(pkt, outPort: ingressPortID, target: fromPhase1Frame ? .phase1Broadcast : .broadcast)
                 return
             }
         }
@@ -1238,6 +1332,30 @@ public actor AppleTalkRouter {
             hopCount: 1
         )
         await transmit(lkUpDDP, outPort: portID, target: target)
+
+        // EtherTalk Phase 1 transition leg: when enabled on an extended Ethernet port, also
+        // broadcast LkUp over Ethernet II 0x809B (dstNet = port's net, dstNode = 0xFF) if the
+        // queried zone matches the port's Phase 1 default zone (or wildcard "*").
+        if egress.port.isExtended && egress.port.phase1TransitionEnabled {
+            let portDefaultZone: String? = {
+                if let range = egress.networkRange, let entry = zit.entry(for: range) {
+                    return entry.effectiveDefaultZone
+                }
+                return egress.port.config.effectiveDefaultZone
+            }()
+            let matchesDefaultZone = zone.isEmpty || zone == "*"
+                || portDefaultZone.map { AppleTalkNameCodec.equalsCaseInsensitive($0, zone) } == true
+            if matchesDefaultZone {
+                let p1LkUpDDP = DDPDatagram(
+                    source: AppleTalkAddress(network: egress.address.network, node: egress.address.node, socket: NBPConstants.nisSocket),
+                    destination: AppleTalkAddress(network: egress.address.network, node: 0xFF, socket: NBPConstants.nisSocket),
+                    protocolType: DDPConstants.protocolNBP,
+                    payload: payload,
+                    hopCount: 1
+                )
+                await transmit(p1LkUpDDP, outPort: portID, target: .phase1Broadcast)
+            }
+        }
     }
 
     // MARK: - AEP Echoer (Socket 4, Inside AppleTalk Ch. 6)
@@ -1257,28 +1375,40 @@ public actor AppleTalkRouter {
             protocolType: AEPConstants.protocolType,
             payload: replyPayload
         )
-        await sendReply(reply, to: ddp.source, preferredPort: packet.portID, sourceLink: packet.sourceLinkAddress)
+        await sendReply(
+            reply,
+            to: ddp.source,
+            preferredPort: packet.portID,
+            sourceLink: packet.sourceLinkAddress,
+            preferPhase1Frame: packet.isPhase1Frame
+        )
     }
 
     private func sendReply(
         _ reply: DDPDatagram,
         to destination: AppleTalkAddress,
         preferredPort: String,
-        sourceLink: [UInt8]?
+        sourceLink: [UInt8]?,
+        preferPhase1Frame: Bool = false
     ) async {
+        let directTarget: RouterPortDeliveryTarget = {
+            if preferPhase1Frame, let srcLink = sourceLink {
+                return .phase1DirectLink(mac: srcLink, node: destination.node)
+            }
+            return sourceLink.map { .directLink($0) } ?? .unicast(destination)
+        }()
+
         if let ingress = activePorts[preferredPort],
            let range = ingress.networkRange,
            (range.contains(destination.network) || destination.network == 0 || (0xFF00...0xFFFE).contains(destination.network)) {
-            let target: RouterPortDeliveryTarget = sourceLink.map { .directLink($0) } ?? .unicast(destination)
-            await transmit(reply, outPort: preferredPort, target: target)
+            await transmit(reply, outPort: preferredPort, target: directTarget)
             return
         }
         if let route = routingTable.lookup(network: destination.network) {
             let target: RouterPortDeliveryTarget = route.nextIR.map { .unicast($0) } ?? .unicast(destination)
             await transmit(reply, outPort: route.portID, target: target)
         } else {
-            let target: RouterPortDeliveryTarget = sourceLink.map { .directLink($0) } ?? .unicast(destination)
-            await transmit(reply, outPort: preferredPort, target: target)
+            await transmit(reply, outPort: preferredPort, target: directTarget)
         }
     }
 

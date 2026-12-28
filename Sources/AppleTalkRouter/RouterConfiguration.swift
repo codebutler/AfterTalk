@@ -182,6 +182,12 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
     public var localPort: UInt16
     /// Passive-only listener mode for DHCP-friendly LAN AURP (e.g., BlueSCSI Wi-Fi AIR 3.0).
     public var passiveOnly: Bool
+    /// Enable EtherTalk Phase 1 Ethernet II (`0x809B` DDP / `0x80F3` AARP) transition routing
+    /// alongside Phase 2 802.3 LLC/SNAP on `.etherTalk` ports.
+    ///
+    /// Non-extended LocalTalk ports (`.ltoUDP`, `.tashTalk`) always serve Phase 1 non-extended
+    /// RTMP/ZIP automatically regardless of this flag.
+    public var phase1TransitionEnabled: Bool
     /// Wire-level forwarding and zone-export policy.
     public var forwardingPolicy: PortForwardingPolicy
 
@@ -212,6 +218,7 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
         preferredNode: UInt8? = nil,
         localPort: UInt16 = AURPConstants.defaultPort,
         passiveOnly: Bool = false,
+        phase1TransitionEnabled: Bool = false,
         forwardingPolicy: PortForwardingPolicy = .unrestricted
     ) {
         self.id = id ?? "\(kind.rawValue):\(interface)"
@@ -224,7 +231,29 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
         self.preferredNode = preferredNode
         self.localPort = localPort
         self.passiveOnly = passiveOnly
+        self.phase1TransitionEnabled = phase1TransitionEnabled
         self.forwardingPolicy = forwardingPolicy
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, interface, seedMode, networkRange, zones, defaultZone
+        case preferredNode, localPort, passiveOnly, phase1TransitionEnabled, forwardingPolicy
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.kind = try c.decode(RouterPortKind.self, forKey: .kind)
+        self.interface = try c.decode(String.self, forKey: .interface)
+        self.seedMode = try c.decode(RouterSeedMode.self, forKey: .seedMode)
+        self.networkRange = try c.decodeIfPresent(AppleTalkNetworkRange.self, forKey: .networkRange)
+        self.zones = try c.decodeIfPresent([String].self, forKey: .zones) ?? []
+        self.defaultZone = try c.decodeIfPresent(String.self, forKey: .defaultZone)
+        self.preferredNode = try c.decodeIfPresent(UInt8.self, forKey: .preferredNode)
+        self.localPort = try c.decodeIfPresent(UInt16.self, forKey: .localPort) ?? AURPConstants.defaultPort
+        self.passiveOnly = try c.decodeIfPresent(Bool.self, forKey: .passiveOnly) ?? false
+        self.phase1TransitionEnabled = try c.decodeIfPresent(Bool.self, forKey: .phase1TransitionEnabled) ?? false
+        self.forwardingPolicy = try c.decodeIfPresent(PortForwardingPolicy.self, forKey: .forwardingPolicy) ?? .unrestricted
     }
 
     /// Default AppleTalk zone name seeded out of the box when no existing router is found.
@@ -499,6 +528,7 @@ public struct AppleTalkRouterConfig: Equatable, Sendable {
         public static let rtmpValidityInterval: Duration = .seconds(20)
         public static let zipQueryInterval: Duration = .seconds(10)
         public static let softSeedProbeTimeout: Duration = .milliseconds(1200)
+        public static let phase1TransitionRouting: Bool = false
     }
 
     public var ports: [RouterPortConfig]
@@ -510,19 +540,34 @@ public struct AppleTalkRouterConfig: Equatable, Sendable {
     public var zipQueryInterval: Duration
     /// Probe timeout before a soft-seed port asserts its own seed configuration.
     public var softSeedProbeTimeout: Duration
+    /// Enable EtherTalk Phase 1 Ethernet II (`0x809B` DDP / `0x80F3` AARP) transition routing
+    /// alongside Phase 2 802.3 LLC/SNAP on Ethernet router ports.
+    ///
+    /// LocalTalk / TashTalk / LToUDP ports serve Phase 1 non-extended RTMP/ZIP automatically
+    /// regardless of this setting.
+    public var phase1TransitionRouting: Bool
 
     public init(
         ports: [RouterPortConfig],
         rtmpBroadcastInterval: Duration = Defaults.rtmpBroadcastInterval,
         rtmpValidityInterval: Duration = Defaults.rtmpValidityInterval,
         zipQueryInterval: Duration = Defaults.zipQueryInterval,
-        softSeedProbeTimeout: Duration = Defaults.softSeedProbeTimeout
+        softSeedProbeTimeout: Duration = Defaults.softSeedProbeTimeout,
+        phase1TransitionRouting: Bool = Defaults.phase1TransitionRouting
     ) {
-        self.ports = ports
+        self.ports = ports.map { port in
+            if phase1TransitionRouting && port.kind == .etherTalk && !port.phase1TransitionEnabled {
+                var copy = port
+                copy.phase1TransitionEnabled = true
+                return copy
+            }
+            return port
+        }
         self.rtmpBroadcastInterval = rtmpBroadcastInterval
         self.rtmpValidityInterval = rtmpValidityInterval
         self.zipQueryInterval = zipQueryInterval
         self.softSeedProbeTimeout = softSeedProbeTimeout
+        self.phase1TransitionRouting = phase1TransitionRouting
     }
 
     /// Build and validate an ``AppleTalkRouterConfig`` from CLI-style port specifications
@@ -536,7 +581,8 @@ public struct AppleTalkRouterConfig: Equatable, Sendable {
         rtmpBroadcastInterval: Duration = Defaults.rtmpBroadcastInterval,
         rtmpValidityInterval: Duration = Defaults.rtmpValidityInterval,
         zipQueryInterval: Duration = Defaults.zipQueryInterval,
-        softSeedProbeTimeout: Duration = Defaults.softSeedProbeTimeout
+        softSeedProbeTimeout: Duration = Defaults.softSeedProbeTimeout,
+        phase1TransitionRouting: Bool = Defaults.phase1TransitionRouting
     ) throws -> AppleTalkRouterConfig {
         var resolved: [RouterPortConfig] = additionalPorts
         for spec in portSpecs {
@@ -556,7 +602,8 @@ public struct AppleTalkRouterConfig: Equatable, Sendable {
             rtmpBroadcastInterval: rtmpBroadcastInterval,
             rtmpValidityInterval: rtmpValidityInterval,
             zipQueryInterval: zipQueryInterval,
-            softSeedProbeTimeout: softSeedProbeTimeout
+            softSeedProbeTimeout: softSeedProbeTimeout,
+            phase1TransitionRouting: phase1TransitionRouting
         )
         try config.validate()
         return config
@@ -591,6 +638,9 @@ public struct RouterPortSnapshot: Identifiable, Equatable, Sendable {
     public let interface: String
     public let seedMode: RouterSeedMode
     public let isExtended: Bool
+    /// True when an EtherTalk port also serves Phase 1 Ethernet II (`0x809B` / `0x80F3`)
+    /// transition routing alongside Phase 2 802.3 LLC/SNAP.
+    public let phase1TransitionEnabled: Bool
     public let isActive: Bool
     public let isSeeded: Bool
     public let address: AppleTalkAddress?
@@ -603,12 +653,16 @@ public struct RouterPortSnapshot: Identifiable, Equatable, Sendable {
     public let droppedPackets: UInt64
     public let localDeliveredPackets: UInt64
 
+    /// True for inherently non-extended Phase 1 ports (LocalTalk / LToUDP / TashTalk).
+    public var isPhase1Port: Bool { !isExtended }
+
     public init(
         id: String,
         kind: RouterPortKind,
         interface: String,
         seedMode: RouterSeedMode,
         isExtended: Bool,
+        phase1TransitionEnabled: Bool = false,
         isActive: Bool,
         isSeeded: Bool,
         address: AppleTalkAddress?,
@@ -626,6 +680,7 @@ public struct RouterPortSnapshot: Identifiable, Equatable, Sendable {
         self.interface = interface
         self.seedMode = seedMode
         self.isExtended = isExtended
+        self.phase1TransitionEnabled = phase1TransitionEnabled
         self.isActive = isActive
         self.isSeeded = isSeeded
         self.address = address
@@ -722,6 +777,7 @@ public struct RouterStatsSnapshot: Equatable, Sendable {
 public struct RouterSnapshot: Equatable, Sendable {
     public let isRunning: Bool
     public let startedAt: Date?
+    public let phase1TransitionRouting: Bool
     public let ports: [RouterPortSnapshot]
     public let routes: [RouteTableEntrySnapshot]
     public let zones: [ZoneTableEntrySnapshot]
@@ -730,6 +786,7 @@ public struct RouterSnapshot: Equatable, Sendable {
     public static let stopped = RouterSnapshot(
         isRunning: false,
         startedAt: nil,
+        phase1TransitionRouting: false,
         ports: [],
         routes: [],
         zones: [],
@@ -739,6 +796,7 @@ public struct RouterSnapshot: Equatable, Sendable {
     public init(
         isRunning: Bool,
         startedAt: Date?,
+        phase1TransitionRouting: Bool = false,
         ports: [RouterPortSnapshot],
         routes: [RouteTableEntrySnapshot],
         zones: [ZoneTableEntrySnapshot],
@@ -746,6 +804,7 @@ public struct RouterSnapshot: Equatable, Sendable {
     ) {
         self.isRunning = isRunning
         self.startedAt = startedAt
+        self.phase1TransitionRouting = phase1TransitionRouting
         self.ports = ports
         self.routes = routes
         self.zones = zones

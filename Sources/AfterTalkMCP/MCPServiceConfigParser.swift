@@ -568,6 +568,7 @@ public enum MCPServiceConfigParser {
                     let preferredNode = obj["preferred_node"]?.intValue.map { UInt8(clamping: $0) }
                     let localPort = UInt16(obj["local_port"]?.intValue ?? Int(AppleTalkRouterConfig.Defaults.aurpLocalPort))
                     let passiveOnly = obj["passive_only"]?.boolValue ?? false
+                    let phase1Transition = obj["phase1_transition"]?.boolValue ?? false
                     structuredPorts.append(RouterPortConfig(
                         id: obj["id"]?.stringValue,
                         kind: kind,
@@ -578,7 +579,8 @@ public enum MCPServiceConfigParser {
                         defaultZone: obj["default_zone"]?.stringValue,
                         preferredNode: preferredNode,
                         localPort: localPort,
-                        passiveOnly: passiveOnly
+                        passiveOnly: passiveOnly,
+                        phase1TransitionEnabled: phase1Transition
                     ))
                 }
             }
@@ -587,13 +589,17 @@ public enum MCPServiceConfigParser {
         let aurpPeers = cfg["aurp_peers"]?.arrayValue?.compactMap(\.stringValue) ?? []
         let aurpLocalPort = UInt16(cfg["aurp_local_port"]?.intValue ?? Int(AppleTalkRouterConfig.Defaults.aurpLocalPort))
         let aurpPassive = cfg["aurp_passive_only"]?.boolValue ?? false
+        let phase1TransitionRouting = cfg["phase1_transition_routing"]?.boolValue
+            ?? cfg["phase1_transition"]?.boolValue
+            ?? AppleTalkRouterConfig.Defaults.phase1TransitionRouting
 
         let config = try AppleTalkRouterConfig.build(
             portSpecs: portSpecs,
             additionalPorts: structuredPorts,
             aurpPeers: aurpPeers,
             aurpLocalPort: aurpLocalPort,
-            aurpPassiveOnly: aurpPassive
+            aurpPassiveOnly: aurpPassive,
+            phase1TransitionRouting: phase1TransitionRouting
         )
         guard !config.ports.isEmpty else {
             throw AfterTalkMCPError.invalidArgument("router requires config.ports (e.g. ['vmenet0:100-105:Engineering', 'ltoudp:200:LocalTalk']).")

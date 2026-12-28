@@ -458,7 +458,15 @@ public actor ARAPRouterPort: RouterPort, ARAPSessionRouterBridge {
                 await broadcastToAllClients(datagram, allowedZones: allowedZones)
             }
 
-        case .broadcast, .zoneMulticast:
+        case .phase1DirectLink(_, let targetNode):
+            if let sid = sessionIDByNode[targetNode],
+               let client = clientsBySessionID[sid] {
+                await deliverFilteredOutbound(datagram, to: client, allowedZones: allowedZones)
+            } else {
+                await broadcastToAllClients(datagram, allowedZones: allowedZones)
+            }
+
+        case .broadcast, .phase1Broadcast, .zoneMulticast:
             await broadcastToAllClients(datagram, allowedZones: allowedZones)
         }
     }
