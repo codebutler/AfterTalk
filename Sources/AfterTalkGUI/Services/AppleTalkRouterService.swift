@@ -432,7 +432,8 @@ final class AppleTalkRouterService {
             }
             let routerConfig = try AppleTalkRouterConfig.build(additionalPorts: builtConfigs)
 
-            let instance = AppleTalkRouter(config: routerConfig)
+            let customPorts = PlatformBridge.makeCustomRouterPorts(for: routerConfig.ports)
+            let instance = AppleTalkRouter(config: routerConfig, ports: customPorts)
             self.router = instance
             self.autoStart = true
             UserDefaults.standard.set(true, forKey: Self.autoStartDefaultsKey)

@@ -124,7 +124,7 @@ extension AppState {
             let t = timeServerService
             let ifaces = printSharingInterfaces
             let validTimeLord = !t.enableTimeLord || !ifaces.isEmpty
-            let effectiveSNTP = PlatformBridge.supportsDesktopServices && t.enableSNTP
+            let effectiveSNTP = PlatformBridge.supportsSNTP && t.enableSNTP
             let validSNTP = !effectiveSNTP || t.parsedSNTPPort != nil
             let canToggle = t.isRunning || t.isStarting
                 || ((t.enableTimeLord || effectiveSNTP) && validTimeLord && validSNTP)

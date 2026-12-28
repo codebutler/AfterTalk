@@ -221,7 +221,7 @@ public enum ANAClient {
     }
 
     /// Perform an unauthenticated `0x14` → `0x01` status poll over any `ANADatagramTransport`.
-    internal static func pollStatus(
+    public static func pollStatus(
         over transport: any ANADatagramTransport,
         priority: UInt8 = 3,
         timeout: Duration = .seconds(3)
@@ -304,6 +304,28 @@ public enum ANAClient {
             closeIOOnTeardown: closeIOOnTeardown
         )
         return try await authenticate(
+            transport: transport,
+            endpoint: endpoint,
+            username: username,
+            password: password,
+            adminName: adminName,
+            preferredTier: preferredTier,
+            requestTimeout: requestTimeout
+        )
+    }
+
+    /// Connect and authenticate to an ANA/ARD workstation over an arbitrary caller-supplied
+    /// ``ANADatagramTransport`` (for example, a WASI virtual UDP socket or custom test transport).
+    public static func connect(
+        to endpoint: ANAClientEndpoint,
+        over transport: any ANADatagramTransport,
+        username: String = "",
+        password: String = ANAConstants.defaultClassicPassword,
+        adminName: String = "Administrator",
+        preferredTier: ANAAuthTier? = nil,
+        requestTimeout: Duration = .seconds(6)
+    ) async throws -> ANASession {
+        try await authenticate(
             transport: transport,
             endpoint: endpoint,
             username: username,
