@@ -91,7 +91,15 @@ Download AfterTalk from [GitHub Releases](https://github.com/codebutler/AfterTal
 
 ## macOS
 
-1. Download `AfterTalk-<version>-macOS.dmg` from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases) *(signed and notarized, macOS 26+, Apple Silicon & Intel)*.
+Install with [Homebrew](https://brew.sh/) (macOS 26+, Apple Silicon & Intel — includes the `aft` CLI):
+
+```bash
+brew install --cask codebutler/tap/aftertalk
+```
+
+Or install manually from the signed disk image:
+
+1. Download `AfterTalk-<version>-macOS.dmg` from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases).
 2. Open the disk image and drag **AfterTalk** to **Applications**.
 3. Launch AfterTalk and follow **Setup Assistant** to install the background Helper (for Ethernet AppleTalk and Finder mounts) and optionally add the `aft` CLI to your `PATH` with one click.
 
@@ -1803,6 +1811,16 @@ For clients that connect over Streamable HTTP, turn on **Local HTTP Endpoint** i
 ```text
 http://127.0.0.1:8748/mcp
 ```
+
+## Agent Skill
+
+Install AfterTalk’s official [Agent Skill](https://github.com/codebutler/AfterTalk/tree/main/skills/aftertalk) so your assistant knows Classic Mac workflows out of the box — including network discovery, preserving resource forks and Type/Creator codes, recommending [Program Linking](https://codebutler.github.io/AfterTalk/docs/linking/) and [Remote Control](https://codebutler.github.io/AfterTalk/docs/remote/) (Apple Network Assistant or Timbuktu Pro) for full automation, and falling back cleanly to the `aft` CLI:
+
+```bash
+npx skills add codebutler/AfterTalk
+```
+
+Works with Claude Code, Codex, Cursor, Gemini CLI, and any other [Agent Skills](https://agentskills.io/)-compatible client.
 
 ## Run without the desktop app
 

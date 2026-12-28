@@ -752,7 +752,7 @@ export async function startAfterTalkHost({
     // (or uncovered stage space hitting an AfterTalk window), never when covered by
     // a higher z-index Classic Mac emulator window, bottom taskbar, or open tray menu.
     const coveredByChrome = target && typeof target.closest === 'function'
-      && Boolean(target.closest('.machine-window, #taskbar, #tray-menu, #print-banner'));
+      && Boolean(target.closest('.machine-window, #taskbar, #tray-menu, #network-popover, #print-banner'));
     if (hit && !coveredByChrome) {
       exports.wasi_gui_mouse_pos(x, y);
     } else {
@@ -810,8 +810,16 @@ export async function startAfterTalkHost({
     exports.wasi_gui_mouse_wheel(-e.deltaX * scale, -e.deltaY * scale);
   }, { passive: false });
 
+  const isDomTextInputFocused = (e) => {
+    const el = document.activeElement || e?.target;
+    if (!el || typeof el.closest !== 'function') return false;
+    if (el.closest('#network-popover, #tray-menu')) return true;
+    const tag = el.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
+  };
+
   window.addEventListener('keydown', async (e) => {
-    if (!isFocused()) return;
+    if (!isFocused() || isDomTextInputFocused(e)) return;
     updateModifiers(e);
     if ((e.metaKey || e.ctrlKey) && e.code === 'KeyV' && navigator.clipboard?.readText) {
       try {
@@ -832,7 +840,7 @@ export async function startAfterTalkHost({
   });
 
   window.addEventListener('keyup', (e) => {
-    if (!isFocused()) return;
+    if (!isFocused() || isDomTextInputFocused(e)) return;
     updateModifiers(e);
     const imguiKey = KEY_MAP[e.code];
     if (imguiKey) exports.wasi_gui_key(imguiKey, 0);
