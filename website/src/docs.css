@@ -222,6 +222,11 @@ h1 {
 /* Copy is a square Platinum bevel button in the corner of the code well. */
 .expressive-code .frame .copy {
   align-items: center;
+  gap: 6px;
+}
+.expressive-code .frame .copy [aria-live] {
+  display: flex;
+  align-items: center;
 }
 .expressive-code .frame .copy button {
   align-self: center;
@@ -259,18 +264,29 @@ h1 {
 .expressive-code .frame .copy button:active::after {
   background-color: var(--plat-down-ink);
 }
+/* Match .plat-tooltip: a crisp arrowless Platinum placard aligned with the copy button. */
 .expressive-code .frame .copy .feedback {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   height: 24px;
+  margin-inline-end: 0;
   padding: 0 8px;
-  font-size: 0.78rem;
-  line-height: 1;
+  background: var(--plat);
+  color: var(--plat-ink);
+  font:
+    500 12px/1 Inter,
+    sans-serif;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
   border: 1px solid var(--frame);
   border-radius: 0;
   box-shadow:
-    inset 1px 1px var(--plat-hi),
-    inset -1px -1px var(--plat-lo);
+    inset 1px 1px 0 var(--plat-hi),
+    inset -1px -1px 0 var(--plat-lo),
+    2px 2px 0 rgba(0, 0, 0, 0.28);
+}
+.expressive-code .frame .copy .feedback::after {
+  display: none;
 }
 
 /*
