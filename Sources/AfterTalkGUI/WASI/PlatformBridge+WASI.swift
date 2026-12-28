@@ -96,6 +96,10 @@ extension PlatformBridge {
         ["wasm0"]
     }
 
+    static func availableSerialDevices() -> [SerialPortDevice] {
+        WASIWebSerialBridge.availableSerialDevices()
+    }
+
     static func defaultEthernetInterface() -> String? {
         "wasm0"
     }

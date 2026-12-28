@@ -293,6 +293,18 @@ async function boot() {
     aftertalk_eth_tx(_framePtr, _frameLen) {
       // Standalone GUI mode has no external virtual Ethernet peers; frames drop cleanly.
     },
+    aftertalk_serial_is_supported() {
+      return 0;
+    },
+    aftertalk_serial_open(_baudRate, _hardwareFlowControl) {
+      return 0;
+    },
+    aftertalk_serial_tx(_dataPtr, _dataLen) {},
+    aftertalk_serial_close() {},
+    aftertalk_tashtalk_open(_baudRate) {
+      return 0;
+    },
+    aftertalk_tashtalk_close() {},
   };
 
   setStatus('Downloading & compiling AfterTalk WebAssembly module...');

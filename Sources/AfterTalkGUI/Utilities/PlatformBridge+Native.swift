@@ -98,6 +98,10 @@ extension PlatformBridge {
         PlatformFactory.activeEthernetInterfaces()
     }
 
+    static func availableSerialDevices() -> [SerialPortDevice] {
+        SerialPortDiscovery.availableDevices()
+    }
+
     static func defaultEthernetInterface() -> String? {
         PlatformFactory.defaultEthernetInterface()
     }
