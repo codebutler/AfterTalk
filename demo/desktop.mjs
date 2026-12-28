@@ -815,6 +815,13 @@ async function bootDesktop() {
       aftertalkHost?.openChooser();
       wm.focus('aftertalk');
     },
+    openMCPActivity() {
+      aftertalkHost?.openMCPActivity();
+      wm.focus('aftertalk');
+    },
+    getWebMCP() {
+      return aftertalkHost?.webmcp || window.aftertalkMCP || null;
+    },
     triggerNBPRefresh() {
       aftertalkHost?.triggerNBPRefresh();
     },
