@@ -81,6 +81,14 @@ func wasi_gui_storage_set(
 // `aftertalk_yorefs_*`) are co-located in their owning `WASI*.swift` files.
 // MARK: - Browser Asset & Runtime Registry
 
+/// Optional desktop working area rect supplied by a multi-window host via `wasi_gui_set_work_area`.
+struct WASIHostWorkArea {
+    var x: Float
+    var y: Float
+    var width: Float
+    var height: Float
+}
+
 /// Holds browser-loaded font TTF bytes, pre-decoded 32x32/16x16 Classic Mac RGBA icons,
 /// and live host appearance/focus flags registered by JS before `wasi_gui_init`.
 enum WASIAssetRegistry {
@@ -89,6 +97,7 @@ enum WASIAssetRegistry {
     nonisolated(unsafe) static var systemPrefersDark: Bool = false
     nonisolated(unsafe) static var isBrowserFocused: Bool = true
     nonisolated(unsafe) static var pendingDroppedFiles: [(name: String, data: Data)] = []
+    nonisolated(unsafe) static var hostWorkArea: WASIHostWorkArea? = nil
 
     static func log(_ level: Int32, _ message: String) {
         let bytes = Array(message.utf8)
@@ -339,10 +348,18 @@ private struct BrowserDesktopScene: Scene {
 
     func render() {
         // Render authentic Classic Mac OS 9 Platinum top menu bar in standalone browser mode;
-        // in desktop virtual LAN overlay mode the browser desktop taskbar & system tray own
-        // the shell chrome so every AfterTalk window floats directly on the desktop.
-        if !WASIVirtualEnvironment.isVirtualLANMode {
+        // in desktop virtual LAN overlay mode or when a multi-window host supplies an explicit
+        // desktop working area, the host shell owns the top bar / taskbar chrome so every
+        // AfterTalk window floats directly on the desktop.
+        if !WASIVirtualEnvironment.isVirtualLANMode && WASIAssetRegistry.hostWorkArea == nil {
             renderPlatinumMenuBar()
+        }
+
+        // Apply optional host-specified working area to Dear ImGui's main viewport so popup
+        // clamping, modal centering, and initial window placement honor the host desktop bounds.
+        if let workArea = WASIAssetRegistry.hostWorkArea, let vp = ImGui.GetMainViewport() {
+            vp.pointee.WorkPos = ImVec2(workArea.x, workArea.y)
+            vp.pointee.WorkSize = ImVec2(workArea.width, workArea.height)
         }
 
         // Drain any files dragged & dropped onto the browser canvas
@@ -1049,6 +1066,243 @@ func wasi_gui_complete_image_decode(
     }
     WASIBrowserImageDecoder.shared.complete(reqID: reqId, result: decoded)
     _ = WASIReactorExecutor.shared.poll(budget: 4_000)
+}
+
+// MARK: - Multi-Window Host C-ABI Exports (Per-Window Draw Lists & Window Control)
+
+/// Returns the WASM linear-memory byte offset of `CImGui_WasiWindowsHeader` populated by the
+/// most recent `wasi_gui_frame()` call, enabling external multi-window hosts to render each
+/// active visible AfterTalk root window in its own real desktop window (`0` if uninitialized).
+@_expose(wasm, "wasi_gui_get_windows_packet")
+@_cdecl("wasi_gui_get_windows_packet")
+func wasi_gui_get_windows_packet() -> UInt32 {
+    guard wasiRuntimeReady, let ptr = CImGui_WASI_GetWindowsPacket() else { return 0 }
+    return UInt32(truncatingIfNeeded: UInt(bitPattern: ptr))
+}
+
+/// Focuses and raises the Dear ImGui root window identified by `id` (`CImGui_WasiWindowDesc.id`).
+@_expose(wasm, "wasi_gui_focus_window")
+@_cdecl("wasi_gui_focus_window")
+func wasi_gui_focus_window(_ id: UInt32) {
+    guard wasiRuntimeReady else { return }
+    CImGui_WASI_FocusWindowByID(id)
+}
+
+/// Updates the desktop logical position `(x, y)` of the Dear ImGui window identified by `id`.
+@_expose(wasm, "wasi_gui_set_window_pos")
+@_cdecl("wasi_gui_set_window_pos")
+func wasi_gui_set_window_pos(_ id: UInt32, _ x: Float, _ y: Float) {
+    guard wasiRuntimeReady else { return }
+    CImGui_WASI_SetWindowPosByID(id, x, y)
+}
+
+/// Maps a raw Dear ImGui window name (preserving its `###...` stable ID suffix) to the owning
+/// `AppState` window or session close handler. Returns `true` if a matching window was closed.
+@MainActor
+private func closeAfterTalkWindowByRawName(_ rawName: String, appState: AppState) -> Bool {
+    if rawName == "Platinum Widget Gallery" {
+        appState.showWidgetGallery = false
+        return true
+    }
+
+    guard let hashRange = rawName.range(of: "###") else { return false }
+    let idSuffix = String(rawName[hashRange.lowerBound...])
+
+    switch idSuffix {
+    case AfterTalkWindowID.main:
+        appState.hideMainWindow()
+        return true
+    case AfterTalkWindowID.customizeToolbar:
+        appState.showCustomizeToolbar = false
+        return true
+    case AfterTalkWindowID.serverAddress:
+        appState.showServerAddressModal = false
+        appState.addressDraftError = ""
+        return true
+    case AfterTalkWindowID.login:
+        appState.cancelLogin()
+        return true
+    case AfterTalkWindowID.changePassword:
+        appState.cancelChangePassword()
+        return true
+    case AfterTalkWindowID.volumeSelect:
+        appState.dismissVolumeSelect()
+        return true
+    case AfterTalkWindowID.settings:
+        appState.showSettings = false
+        return true
+    case AfterTalkWindowID.appleShareActivity:
+        appState.showAppleShareActivity = false
+        return true
+    case AfterTalkWindowID.printers:
+        appState.showPrinters = false
+        return true
+    case AfterTalkWindowID.mountedVolumes:
+        appState.showMountedVolumes = false
+        return true
+    case AfterTalkWindowID.appleTalkTools:
+        appState.showAppleTalkTools = false
+        appState.pingService.stop()
+        appState.networkInspector.stopAll()
+        appState.packetMonitor.stop()
+        return true
+    case AfterTalkWindowID.routerActivity:
+        appState.showRouterActivity = false
+        return true
+    case AfterTalkWindowID.programLinking:
+        appState.showProgramLinking = false
+        appState.ppcService.stop()
+        return true
+    case AfterTalkWindowID.scriptEditor:
+        appState.showScriptEditor = false
+        appState.scriptEditorService.stop()
+        return true
+    case AfterTalkWindowID.helperMonitor:
+        appState.showHelperMonitor = false
+        appState.helperMonitor.disconnect()
+        return true
+    case AfterTalkWindowID.p2pActivity:
+        appState.showP2PActivity = false
+        return true
+    case AfterTalkWindowID.retroProxyLog:
+        appState.showRetroProxyLog = false
+        return true
+    case AfterTalkWindowID.netBootActivity:
+        appState.showNetBootActivity = false
+        return true
+    case AfterTalkWindowID.arapActivity:
+        appState.showARAPActivity = false
+        return true
+    case AfterTalkWindowID.mcpActivity:
+        appState.showMCPActivity = false
+        return true
+    case AfterTalkWindowID.mcpAgentInstructions:
+        appState.closeMCPAgentInstructions()
+        return true
+    case AfterTalkWindowID.setupWizard:
+        appState.setupWizard.skip(appState: appState)
+        return true
+    case AfterTalkWindowID.about:
+        appState.showAbout = false
+        return true
+    case AfterTalkWindowID.updateDialog:
+        appState.showUpdateDialog = false
+        return true
+    case "###error_alert":
+        appState.dismissErrorAlert()
+        return true
+    case ANAAudioDialog.windowID:
+        appState.anaService.audioController.isOpen = false
+        appState.anaService.audioController.stop()
+        return true
+    default:
+        break
+    }
+
+    if idSuffix.hasPrefix("###browser_") {
+        let key = String(idSuffix.dropFirst("###browser_".count))
+        if let session = appState.browserSessions.first(where: { "\($0.id)" == key }) {
+            session.isOpen = false
+            if appState._focusedSession === session { appState._focusedSession = nil }
+            return true
+        }
+    } else if idSuffix.hasPrefix("###textviewer_") {
+        let key = String(idSuffix.dropFirst("###textviewer_".count))
+        if let session = appState.browserSessions.first(where: { "\($0.id)" == key }) {
+            session.closeContentViewer()
+            return true
+        }
+    } else if idSuffix.hasPrefix("###rsrcviewer_") {
+        let key = String(idSuffix.dropFirst("###rsrcviewer_".count))
+        if let session = appState.browserSessions.first(where: { "\($0.id)" == key }) {
+            session.closeResourceViewer()
+            return true
+        }
+    } else if idSuffix.hasPrefix("###diskimage_") {
+        let key = String(idSuffix.dropFirst("###diskimage_".count))
+        if let disk = appState.diskImageSessions.first(where: { "\($0.id)" == key }) {
+            disk.isOpen = false
+            return true
+        }
+    } else if idSuffix.hasPrefix("###dimg_text_") {
+        let key = String(idSuffix.dropFirst("###dimg_text_".count))
+        if let disk = appState.diskImageSessions.first(where: { "\($0.id)" == key }) {
+            disk.closeContentViewer()
+            return true
+        }
+    } else if idSuffix.hasPrefix("###dimg_rsrc_") {
+        let key = String(idSuffix.dropFirst("###dimg_rsrc_".count))
+        if let disk = appState.diskImageSessions.first(where: { "\($0.id)" == key }) {
+            disk.closeResourceViewer()
+            return true
+        }
+    } else if idSuffix.hasPrefix("###getinfo_") {
+        let key = String(idSuffix.dropFirst("###getinfo_".count))
+        if let entry = appState.getInfoWindows.first(where: { "\($0.windowID)" == key }) {
+            entry.isOpen = false
+            return true
+        }
+    } else if idSuffix.hasPrefix("###conninfo_") {
+        let key = String(idSuffix.dropFirst("###conninfo_".count))
+        if let entry = appState.connectionInfoWindows.first(where: { "\($0.windowID)" == key }) {
+            entry.isOpen = false
+            return true
+        }
+    } else if idSuffix.hasPrefix("###ana_screen_") {
+        if let win = appState.anaService.remoteWindows.first(where: { $0.windowID == idSuffix }) {
+            appState.anaService.disconnectRemoteWindow(win)
+            return true
+        }
+    } else if idSuffix.hasPrefix("###ana_chat_") {
+        if let win = appState.anaService.chatWindows.first(where: { $0.windowID == idSuffix }) {
+            appState.anaService.closeChatWindow(win)
+            return true
+        }
+    } else if idSuffix.hasPrefix("###timbuktu_screen_") {
+        if let win = appState.timbuktuService.remoteWindows.first(where: { $0.windowID == idSuffix }) {
+            appState.timbuktuService.disconnectRemoteWindow(win)
+            return true
+        }
+    }
+
+    return false
+}
+
+/// Closes the AfterTalk window or session identified by `id` (`CImGui_WasiWindowDesc.id`).
+/// Returns `1` if matched and closed, or `0` otherwise.
+@_expose(wasm, "wasi_gui_close_window")
+@_cdecl("wasi_gui_close_window")
+func wasi_gui_close_window(_ id: UInt32) -> Int32 {
+    guard wasiRuntimeReady else { return 0 }
+    var nameBuf = [CChar](repeating: 0, count: 512)
+    let len = nameBuf.withUnsafeMutableBufferPointer { ptr in
+        CImGui_WASI_GetWindowNameByID(id, ptr.baseAddress, Int32(ptr.count))
+    }
+    guard len > 0 else { return 0 }
+    let rawName = nameBuf.withUnsafeBytes { raw in
+        String(decoding: raw.prefix(Int(len)), as: UTF8.self)
+    }
+    let closed = MainActor.assumeIsolated {
+        guard let appState = wasiAppState else { return false }
+        return closeAfterTalkWindowByRawName(rawName, appState: appState)
+    }
+    if closed {
+        _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+    }
+    return closed ? 1 : 0
+}
+
+/// Configures an optional desktop working area rect `(x, y, w, h)` for multi-window hosts.
+/// When `w > 0 && h > 0`, `BrowserDesktopScene` and initial window placement use this rect
+/// directly instead of `/demo/`'s menu bar / taskbar assumptions; pass `w <= 0 || h <= 0` to reset.
+@_expose(wasm, "wasi_gui_set_work_area")
+@_cdecl("wasi_gui_set_work_area")
+func wasi_gui_set_work_area(_ x: Float, _ y: Float, _ w: Float, _ h: Float) {
+    if w > 0 && h > 0 {
+        WASIAssetRegistry.hostWorkArea = WASIHostWorkArea(x: x, y: y, width: w, height: h)
+    } else {
+        WASIAssetRegistry.hostWorkArea = nil
+    }
 }
 
 // MARK: - Core Windowing & Overlay C-ABI Exports

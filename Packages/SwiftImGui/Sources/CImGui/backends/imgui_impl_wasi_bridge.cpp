@@ -13,9 +13,30 @@
 #include "imgui_impl_wasi_bridge.h"
 #include "CImGui.h"
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+
+static_assert(sizeof(CImGui_WasiWindowDesc) == 48, "CImGui_WasiWindowDesc ABI size must be 48 bytes");
+static_assert(offsetof(CImGui_WasiWindowDesc, id) == 0, "CImGui_WasiWindowDesc.id offset mismatch");
+static_assert(offsetof(CImGui_WasiWindowDesc, x) == 4, "CImGui_WasiWindowDesc.x offset mismatch");
+static_assert(offsetof(CImGui_WasiWindowDesc, y) == 8, "CImGui_WasiWindowDesc.y offset mismatch");
+static_assert(offsetof(CImGui_WasiWindowDesc, w) == 12, "CImGui_WasiWindowDesc.w offset mismatch");
+static_assert(offsetof(CImGui_WasiWindowDesc, h) == 16, "CImGui_WasiWindowDesc.h offset mismatch");
+static_assert(offsetof(CImGui_WasiWindowDesc, flags) == 20, "CImGui_WasiWindowDesc.flags offset mismatch");
+static_assert(offsetof(CImGui_WasiWindowDesc, titlePtr) == 24, "CImGui_WasiWindowDesc.titlePtr offset mismatch");
+static_assert(offsetof(CImGui_WasiWindowDesc, titleLen) == 28, "CImGui_WasiWindowDesc.titleLen offset mismatch");
+static_assert(offsetof(CImGui_WasiWindowDesc, listIdxOffset) == 32, "CImGui_WasiWindowDesc.listIdxOffset offset mismatch");
+static_assert(offsetof(CImGui_WasiWindowDesc, listIdxCount) == 36, "CImGui_WasiWindowDesc.listIdxCount offset mismatch");
+static_assert(offsetof(CImGui_WasiWindowDesc, zOrder) == 40, "CImGui_WasiWindowDesc.zOrder offset mismatch");
+static_assert(offsetof(CImGui_WasiWindowDesc, reserved) == 44, "CImGui_WasiWindowDesc.reserved offset mismatch");
+
+static_assert(sizeof(CImGui_WasiWindowsHeader) == 16, "CImGui_WasiWindowsHeader ABI size must be 16 bytes");
+static_assert(offsetof(CImGui_WasiWindowsHeader, windowCount) == 0, "CImGui_WasiWindowsHeader.windowCount offset mismatch");
+static_assert(offsetof(CImGui_WasiWindowsHeader, windowsPtr) == 4, "CImGui_WasiWindowsHeader.windowsPtr offset mismatch");
+static_assert(offsetof(CImGui_WasiWindowsHeader, listIndicesCount) == 8, "CImGui_WasiWindowsHeader.listIndicesCount offset mismatch");
+static_assert(offsetof(CImGui_WasiWindowsHeader, listIndicesPtr) == 12, "CImGui_WasiWindowsHeader.listIndicesPtr offset mismatch");
 
 // MARK: - WASM Host Imports ("aftertalk_gui")
 
@@ -47,7 +68,47 @@ namespace {
 ImVector<CImGui_WasiDrawListDesc> g_drawLists;
 ImVector<CImGui_WasiDrawCmd> g_drawCmds;
 CImGui_WasiFrameHeader g_frameHeader = {};
+ImVector<CImGui_WasiWindowDesc> g_windows;
+ImVector<uint32_t> g_windowListIndices;
+ImVector<char> g_windowTitles;
+CImGui_WasiWindowsHeader g_windowsHeader = {};
 ImVector<char> g_clipboardCache;
+
+struct DrawListOwnerEntry {
+    const ImDrawList* drawList;
+    ImGuiWindow* rootWindow;
+};
+
+static ImGuiWindow* FindDrawListOwnerRoot(const ImVector<DrawListOwnerEntry>& owners, const ImDrawList* dl) {
+    for (int i = 0; i < owners.Size; i++) {
+        if (owners[i].drawList == dl) {
+            return owners[i].rootWindow;
+        }
+    }
+    return nullptr;
+}
+
+static bool IsExportableRootWindow(const ImGuiWindow* w) {
+    if (!w) return false;
+    // Root windows only (child windows are grouped into their owning RootWindow).
+    if (w->RootWindow != w) return false;
+    // Collapsed (WindowShade) Platinum windows set SkipItems = true while remaining
+    // visible as a 22px titlebar (`w->Size.y == TitleBarHeight + 3`), so allow them
+    // when Collapsed is true while still filtering hidden/inactive/fallback windows.
+    if (!w->Active || w->Hidden || w->IsFallbackWindow) return false;
+    if (w->SkipItems && !w->Collapsed) return false;
+    if (w->Size.x <= 0.0f || w->Size.y <= 0.0f) return false;
+    return true;
+}
+
+static int FindRootWindowIndex(const ImVector<ImGuiWindow*>& roots, const ImGuiWindow* target) {
+    for (int i = 0; i < roots.Size; i++) {
+        if (roots[i] == target) {
+            return i;
+        }
+    }
+    return -1;
+}
 
 // Sentinel callbacks registered on ImGuiPlatformIO so CImGui_SetDrawListSamplerNearest()
 // emits sampler-mode transitions into the exported WASI draw command stream.
@@ -160,6 +221,10 @@ void CImGui_WASI_Shutdown(void) {
     }
     g_drawLists.clear();
     g_drawCmds.clear();
+    g_windows.clear();
+    g_windowListIndices.clear();
+    g_windowTitles.clear();
+    g_windowsHeader = {};
 }
 
 void CImGui_WASI_NewFrame(float dt, float width, float height, float dpiScale) {
@@ -173,9 +238,14 @@ void CImGui_WASI_NewFrame(float dt, float width, float height, float dpiScale) {
 const CImGui_WasiFrameHeader* CImGui_WASI_EndFrameAndBuildPacket(void) {
     ImGui::Render();
     ImDrawData* dd = ImGui::GetDrawData();
+    ImGuiContext* ctx = ImGui::GetCurrentContext();
 
     g_drawLists.clear();
     g_drawCmds.clear();
+    g_windows.clear();
+    g_windowListIndices.clear();
+    g_windowTitles.clear();
+    g_windowsHeader = {};
 
     if (dd && dd->Textures != nullptr) {
         for (ImTextureData* tex : *dd->Textures) {
@@ -185,8 +255,32 @@ const CImGui_WasiFrameHeader* CImGui_WASI_EndFrameAndBuildPacket(void) {
         }
     }
 
+    // Build ImDrawList* -> RootWindow lookup from GImGui->Windows (already sorted in display order
+    // by ImGui::EndFrame) so every emitted CImGui_WasiDrawListDesc maps cleanly to its root window.
+    ImVector<DrawListOwnerEntry> drawListOwners;
+    const ImDrawList* fgDrawList = nullptr;
+    if (ctx) {
+        drawListOwners.reserve(ctx->Windows.Size);
+        for (int i = 0; i < ctx->Windows.Size; i++) {
+            ImGuiWindow* w = ctx->Windows[i];
+            if (w && w->DrawList && w->RootWindow) {
+                DrawListOwnerEntry entry;
+                entry.drawList = w->DrawList;
+                entry.rootWindow = w->RootWindow;
+                drawListOwners.push_back(entry);
+            }
+        }
+        if (ctx->Viewports.Size > 0 && ctx->Viewports[0] != nullptr) {
+            fgDrawList = ctx->Viewports[0]->BgFgDrawLists[1];
+        }
+    }
+
+    ImVector<ImGuiWindow*> emittedListOwners;
+    int32_t fgListIdx = -1;
+
     if (dd && dd->Valid) {
         g_drawLists.reserve(dd->CmdLists.Size);
+        emittedListOwners.reserve(dd->CmdLists.Size);
         for (int n = 0; n < dd->CmdLists.Size; n++) {
             const ImDrawList* list = dd->CmdLists[n];
             uint32_t cmdStart = (uint32_t)g_drawCmds.Size;
@@ -229,7 +323,14 @@ const CImGui_WasiFrameHeader* CImGui_WASI_EndFrameAndBuildPacket(void) {
             desc.idxByteSize = (uint32_t)(list->IdxBuffer.Size * (int)sizeof(ImDrawIdx));
             desc.cmdOffset = cmdStart;
             desc.cmdCount = cmdCount;
+            uint32_t outListIdx = (uint32_t)g_drawLists.Size;
             g_drawLists.push_back(desc);
+
+            ImGuiWindow* ownerRoot = FindDrawListOwnerRoot(drawListOwners, list);
+            if (!ownerRoot && fgDrawList != nullptr && list == fgDrawList) {
+                fgListIdx = (int32_t)outListIdx;
+            }
+            emittedListOwners.push_back(ownerRoot);
         }
 
         g_frameHeader.displayPosX = dd->DisplayPos.x;
@@ -248,6 +349,145 @@ const CImGui_WasiFrameHeader* CImGui_WASI_EndFrameAndBuildPacket(void) {
         g_frameHeader.fbScaleY = io.DisplayFramebufferScale.y;
     }
 
+    // Build per-window multi-viewport packet in exact back-to-front render order.
+    // Because ImGui::Render() emits each root window + its children contiguously into Layer 0
+    // (normal windows in g.Windows order, then top-most nav targets) followed by Layer 1
+    // (tooltips), first-appearance order in `emittedListOwners` matches final Z-order 1:1
+    // and guarantees every emitted root window owns at least one non-empty draw list.
+    if (ctx && !emittedListOwners.empty()) {
+        ImVector<ImGuiWindow*> orderedRoots;
+        orderedRoots.reserve(ctx->Windows.Size);
+        for (int li = 0; li < emittedListOwners.Size; li++) {
+            ImGuiWindow* root = emittedListOwners[li];
+            if (!IsExportableRootWindow(root)) continue;
+            if (FindRootWindowIndex(orderedRoots, root) < 0) {
+                orderedRoots.push_back(root);
+            }
+        }
+
+        // Attach a non-empty foreground draw list to the active popup, focused root window,
+        // topmost window, or (if no windows are visible) a synthetic topmost overlay.
+        int fgTargetRootIdx = -1;
+        if (fgListIdx >= 0) {
+            if (ctx->OpenPopupStack.Size > 0) {
+                ImGuiWindow* popupWin = ctx->OpenPopupStack.back().Window;
+                if (popupWin && popupWin->RootWindow) {
+                    fgTargetRootIdx = FindRootWindowIndex(orderedRoots, popupWin->RootWindow);
+                }
+            }
+            if (fgTargetRootIdx < 0 && ctx->NavWindow && ctx->NavWindow->RootWindow) {
+                fgTargetRootIdx = FindRootWindowIndex(orderedRoots, ctx->NavWindow->RootWindow);
+            }
+            if (fgTargetRootIdx < 0 && orderedRoots.Size > 0) {
+                fgTargetRootIdx = orderedRoots.Size - 1;
+            }
+        }
+
+        ImVector<uint32_t> titleOffsets;
+        titleOffsets.reserve(orderedRoots.Size + 1);
+        g_windows.reserve(orderedRoots.Size + 1);
+        g_windowListIndices.reserve(emittedListOwners.Size);
+
+        for (int ri = 0; ri < orderedRoots.Size; ri++) {
+            ImGuiWindow* w = orderedRoots[ri];
+            uint32_t listIdxStart = (uint32_t)g_windowListIndices.Size;
+            for (int li = 0; li < emittedListOwners.Size; li++) {
+                if (emittedListOwners[li] == w) {
+                    g_windowListIndices.push_back((uint32_t)li);
+                }
+            }
+            if (fgListIdx >= 0 && ri == fgTargetRootIdx) {
+                g_windowListIndices.push_back((uint32_t)fgListIdx);
+            }
+            uint32_t listIdxCount = (uint32_t)g_windowListIndices.Size - listIdxStart;
+            if (listIdxCount == 0) continue;
+
+            // Strip Dear ImGui's ## / ### ID suffix into the per-frame title buffer.
+            const char* rawName = w->Name ? w->Name : "";
+            const char* titleEnd = ImGui::FindRenderedTextEnd(rawName);
+            uint32_t titleLen = (uint32_t)(titleEnd - rawName);
+            uint32_t titleOffset = (uint32_t)g_windowTitles.Size;
+            if (titleLen > 0) {
+                int oldSize = g_windowTitles.Size;
+                g_windowTitles.resize(oldSize + (int)titleLen + 1);
+                memcpy(g_windowTitles.Data + oldSize, rawName, titleLen);
+                g_windowTitles.Data[oldSize + (int)titleLen] = '\0';
+            } else {
+                g_windowTitles.push_back('\0');
+            }
+            titleOffsets.push_back(titleOffset);
+
+            const bool isPopup = (w->Flags & ImGuiWindowFlags_Popup) != 0;
+            const bool isModal = (w->Flags & ImGuiWindowFlags_Modal) != 0;
+            const bool isTooltip = (w->Flags & ImGuiWindowFlags_Tooltip) != 0;
+            const bool isCollapsed = w->Collapsed;
+            const bool isFocused = (ctx->NavWindow != nullptr && ctx->NavWindow->RootWindow == w);
+            const bool noTaskbar = isPopup || isTooltip || ((w->Flags & ImGuiWindowFlags_NoTitleBar) != 0);
+
+            uint32_t flags = 0;
+            if (isPopup)     flags |= (1u << 0);
+            if (isModal)     flags |= (1u << 1);
+            if (isTooltip)   flags |= (1u << 2);
+            if (isCollapsed) flags |= (1u << 3);
+            if (isFocused)   flags |= (1u << 4);
+            if (noTaskbar)   flags |= (1u << 5);
+
+            // Platinum WDEF 64 outer borders & MDEF popup frames draw strictly inside
+            // [w->Pos, w->Pos + w->Size], and collapsed Platinum windows already shrink
+            // w->Size.y to the 22px WindowShade titlebar height (`TitleBarHeight + 3`).
+            CImGui_WasiWindowDesc winDesc;
+            winDesc.id = (uint32_t)w->ID;
+            winDesc.x = w->Pos.x;
+            winDesc.y = w->Pos.y;
+            winDesc.w = w->Size.x;
+            winDesc.h = w->Size.y;
+            winDesc.flags = flags;
+            winDesc.titlePtr = 0; // Patched below once g_windowTitles buffer is finalized
+            winDesc.titleLen = titleLen;
+            winDesc.listIdxOffset = listIdxStart;
+            winDesc.listIdxCount = listIdxCount;
+            winDesc.zOrder = (uint32_t)g_windows.Size;
+            winDesc.reserved = 0;
+            g_windows.push_back(winDesc);
+        }
+
+        // If GetForegroundDrawList() has geometry with no active visible root windows,
+        // expose it as a topmost synthetic overlay so foreground drawing is never dropped.
+        if (fgListIdx >= 0 && fgTargetRootIdx < 0) {
+            uint32_t listIdxStart = (uint32_t)g_windowListIndices.Size;
+            g_windowListIndices.push_back((uint32_t)fgListIdx);
+            uint32_t titleOffset = (uint32_t)g_windowTitles.Size;
+            g_windowTitles.push_back('\0');
+            titleOffsets.push_back(titleOffset);
+
+            CImGui_WasiWindowDesc overlayDesc;
+            overlayDesc.id = 0xFFFFFFFEu;
+            overlayDesc.x = g_frameHeader.displayPosX;
+            overlayDesc.y = g_frameHeader.displayPosY;
+            overlayDesc.w = g_frameHeader.displaySizeX;
+            overlayDesc.h = g_frameHeader.displaySizeY;
+            overlayDesc.flags = (1u << 5); // noTaskbar
+            overlayDesc.titlePtr = 0;
+            overlayDesc.titleLen = 0;
+            overlayDesc.listIdxOffset = listIdxStart;
+            overlayDesc.listIdxCount = 1;
+            overlayDesc.zOrder = (uint32_t)g_windows.Size;
+            overlayDesc.reserved = 0;
+            g_windows.push_back(overlayDesc);
+        }
+
+        // Finalize title pointers now that g_windowTitles will not reallocate until next frame.
+        const uintptr_t titleBase = g_windowTitles.empty() ? 0 : (uintptr_t)g_windowTitles.Data;
+        for (int i = 0; i < g_windows.Size; i++) {
+            g_windows[i].titlePtr = titleBase ? (uint32_t)(titleBase + titleOffsets[i]) : 0u;
+        }
+
+        g_windowsHeader.windowCount = (uint32_t)g_windows.Size;
+        g_windowsHeader.windowsPtr = g_windows.empty() ? 0u : (uint32_t)(uintptr_t)g_windows.Data;
+        g_windowsHeader.listIndicesCount = (uint32_t)g_windowListIndices.Size;
+        g_windowsHeader.listIndicesPtr = g_windowListIndices.empty() ? 0u : (uint32_t)(uintptr_t)g_windowListIndices.Data;
+    }
+
     g_frameHeader.listCount = (uint32_t)g_drawLists.Size;
     g_frameHeader.listsPtr = g_drawLists.empty() ? 0 : (uint32_t)(uintptr_t)g_drawLists.Data;
     g_frameHeader.cmdCount = (uint32_t)g_drawCmds.Size;
@@ -258,6 +498,42 @@ const CImGui_WasiFrameHeader* CImGui_WASI_EndFrameAndBuildPacket(void) {
     g_frameHeader.idxSize = (uint32_t)sizeof(ImDrawIdx);
 
     return &g_frameHeader;
+}
+
+const CImGui_WasiWindowsHeader* CImGui_WASI_GetWindowsPacket(void) {
+    return &g_windowsHeader;
+}
+
+void CImGui_WASI_FocusWindowByID(uint32_t id) {
+    if (!GImGui) return;
+    ImGuiWindow* w = ImGui::FindWindowByID((ImGuiID)id);
+    if (!w) return;
+    ImGui::FocusWindow(w);
+    ImGui::BringWindowToDisplayFront(w);
+}
+
+void CImGui_WASI_SetWindowPosByID(uint32_t id, float x, float y) {
+    if (!GImGui) return;
+    ImGuiWindow* w = ImGui::FindWindowByID((ImGuiID)id);
+    if (!w) return;
+    ImGui::SetWindowPos(w, ImVec2(x, y), ImGuiCond_Always);
+}
+
+int32_t CImGui_WASI_GetWindowNameByID(uint32_t id, char* outBuf, int32_t outCap) {
+    if (!GImGui || !outBuf || outCap <= 0) return 0;
+    ImGuiWindow* w = ImGui::FindWindowByID((ImGuiID)id);
+    if (!w || !w->Name) {
+        outBuf[0] = '\0';
+        return 0;
+    }
+    size_t len = strlen(w->Name);
+    size_t maxCopy = (size_t)(outCap - 1);
+    size_t copyLen = len < maxCopy ? len : maxCopy;
+    if (copyLen > 0) {
+        memcpy(outBuf, w->Name, copyLen);
+    }
+    outBuf[copyLen] = '\0';
+    return (int32_t)copyLen;
 }
 
 void CImGui_WASI_AddMousePos(float x, float y) {
