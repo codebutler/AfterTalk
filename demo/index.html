@@ -455,25 +455,29 @@
       width: 18px;
       height: 18px;
     }
-    #tray-network-btn svg {
+    #tray-network-btn svg,
+    #tray-serial-btn svg {
       display: block;
       width: 16px;
       height: 16px;
     }
-    .tray-net-dot {
+    .tray-net-dot,
+    .tray-serial-dot {
       position: absolute;
       top: 2px;
       right: 2px;
       width: 6px;
       height: 6px;
       border: 1px solid var(--win-border);
-      background: #888888;
+      background: #777777;
       pointer-events: none;
     }
-    .tray-net-dot.is-online {
+    .tray-net-dot.is-online,
+    .tray-serial-dot.is-connected {
       background: #2e9e42;
     }
-    .tray-net-dot.is-online.is-activity {
+    .tray-net-dot.is-online.is-activity,
+    .tray-serial-dot.is-connected.is-activity {
       background: #64e87c;
     }
     .tray-net-dot.is-wisp-connecting {
@@ -600,12 +604,13 @@
       display: block;
     }
 
-    /* Authentic Mac OS 9 Platinum Virtual Network Status Popover */
-    #network-popover {
+    /* Authentic Mac OS 9 Platinum Virtual Network & WebSerial Popovers */
+    #network-popover,
+    #serial-popover {
       position: fixed;
       right: 6px;
       bottom: 38px;
-      width: 356px;
+      width: 372px;
       max-width: calc(100vw - 12px);
       max-height: calc(100vh - 50px);
       overflow-y: auto;
@@ -619,7 +624,11 @@
       z-index: 1300;
       font-size: 12px;
     }
-    #network-popover.hidden {
+    #serial-popover {
+      width: 348px;
+    }
+    #network-popover.hidden,
+    #serial-popover.hidden {
       display: none;
     }
     .net-pop-header {
@@ -685,7 +694,10 @@
       box-shadow: inset 1px 1px 0 var(--win-hi), 1px 1px 0 var(--win-hi);
     }
     .net-group > legend {
-      padding: 0 4px;
+      position: relative;
+      z-index: 1;
+      padding: 0 5px;
+      background: var(--menu-bg);
       font-size: 11px;
       font-weight: 700;
       color: var(--win-text);
@@ -726,6 +738,12 @@
       align-items: center;
       gap: 5px;
       min-width: 0;
+      white-space: nowrap;
+    }
+    .net-node-left > strong {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .net-sublabel {
       margin: 6px 0 3px 0;
@@ -842,6 +860,9 @@
       gap: 4px;
       margin-top: 5px;
     }
+    .net-wisp-custom.hidden {
+      display: none;
+    }
     .plat-input {
       flex: 1;
       min-width: 0;
@@ -869,6 +890,98 @@
     }
     .net-wisp-error.hidden {
       display: none;
+    }
+    .serial-unsupported-note {
+      padding: 6px 8px;
+      background: var(--field-bg);
+      color: var(--win-text);
+      border: 1px solid var(--win-border);
+      box-shadow: inset 1px 1px 0 var(--win-lo), 1px 1px 0 var(--win-hi);
+      font-size: 11px;
+      line-height: 1.35;
+    }
+    .serial-unsupported-note.hidden {
+      display: none;
+    }
+    .serial-controls-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-top: 5px;
+    }
+    .serial-baud-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+    }
+    .plat-select-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+    }
+    .plat-select {
+      appearance: none;
+      -webkit-appearance: none;
+      height: 22px;
+      padding: 0 24px 0 8px;
+      font: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--win-text);
+      background: var(--win-bg);
+      border: 1px solid var(--win-border);
+      box-shadow: inset 1px 1px 0 var(--win-hi), inset -1px -1px 0 var(--win-lo);
+      border-radius: 0;
+      outline: none;
+      cursor: pointer;
+    }
+    .plat-select:active:not(:disabled) {
+      background: var(--taskbar-active-bg);
+      box-shadow: inset 1px 1px 0 var(--win-lo), inset -1px -1px 0 var(--win-hi);
+    }
+    .plat-select:focus-visible {
+      outline: 2px solid var(--accent-bg);
+      outline-offset: 0;
+    }
+    .plat-select:disabled {
+      color: var(--win-muted);
+      background: var(--win-bg);
+      opacity: 0.65;
+      cursor: default;
+    }
+    .plat-select-arrows {
+      position: absolute;
+      right: 1px;
+      top: 2px;
+      bottom: 2px;
+      width: 17px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-left: 1px solid var(--win-lo);
+      box-shadow: inset 1px 0 0 var(--win-hi);
+      color: var(--win-text);
+      pointer-events: none;
+    }
+    .plat-select:disabled + .plat-select-arrows {
+      color: var(--win-muted);
+      opacity: 0.65;
+    }
+    .serial-note {
+      font-size: 11px;
+      color: var(--win-muted);
+      white-space: nowrap;
+    }
+    .serial-counters {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1px;
+      margin-top: 6px;
+      background: var(--win-lo);
+      border: 1px solid var(--win-border);
+      box-shadow: 1px 1px 0 var(--win-hi);
     }
 
     /* Global Boot Overlay */
@@ -989,9 +1102,14 @@
       cursor: pointer;
       white-space: nowrap;
     }
-    .plat-btn:active {
+    .plat-btn:active:not(:disabled) {
       background: var(--taskbar-active-bg);
       box-shadow: inset 1px 1px 0 var(--win-lo), inset -1px -1px 0 var(--win-hi);
+    }
+    .plat-btn:disabled {
+      color: var(--win-muted);
+      cursor: default;
+      opacity: 0.72;
     }
     .plat-btn-default {
       margin-right: 2px;
@@ -1091,20 +1209,6 @@
       color: var(--win-muted);
       cursor: default;
     }
-    .net-pop-footer {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding-top: 2px;
-    }
-    .net-profile-label {
-      font-size: 10.5px;
-      color: var(--win-muted);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
   </style>
 </head>
 <body>
@@ -1116,6 +1220,22 @@
   <footer id="taskbar" aria-label="Desktop Taskbar">
     <div id="taskbar-windows" role="toolbar" aria-label="Open Windows"></div>
     <div id="system-tray" aria-label="System Tray">
+      <button id="tray-serial-btn" class="tray-icon-btn" type="button" title="WebSerial Hardware" aria-label="WebSerial Hardware" aria-haspopup="dialog" aria-expanded="false">
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <g fill="currentColor" shape-rendering="crispEdges">
+            <!-- Handset -->
+            <rect x="3" y="4" width="8" height="1"/>
+            <rect x="1" y="5" width="12" height="1"/>
+            <rect x="1" y="6" width="3" height="2"/>
+            <rect x="10" y="6" width="3" height="2"/>
+            <!-- Cradle & base -->
+            <rect x="4" y="8" width="6" height="1"/>
+            <rect x="3" y="9" width="8" height="1"/>
+            <rect x="2" y="10" width="10" height="3"/>
+          </g>
+        </svg>
+        <span id="tray-serial-dot" class="tray-serial-dot" aria-hidden="true"></span>
+      </button>
       <button id="tray-network-btn" class="tray-icon-btn" type="button" title="Virtual Network Status" aria-label="Virtual Network Status" aria-haspopup="dialog" aria-expanded="false">
         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
           <g fill="currentColor" shape-rendering="crispEdges">
@@ -1221,7 +1341,6 @@
             <span class="net-kv-label">Node:</span>
             <strong id="net-at-node" class="net-mono">Starting…</strong>
           </span>
-          <button id="net-rescan-btn" type="button" class="plat-btn">Rescan AppleTalk</button>
         </div>
         <div class="net-sublabel">Connected Switch Ports (<span id="net-ports-count">0</span>)</div>
         <div id="net-ports-list" class="net-list-well"></div>
@@ -1266,8 +1385,9 @@
           <button id="net-wisp-off-btn" type="button" class="plat-btn is-active" data-wisp-preset="off">Off</button>
           <button id="net-wisp-mercury-btn" type="button" class="plat-btn" data-wisp-preset="mercury">Mercury</button>
           <button id="net-wisp-anura-btn" type="button" class="plat-btn" data-wisp-preset="anura">Anura</button>
+          <button id="net-wisp-custom-btn" type="button" class="plat-btn" data-wisp-preset="custom">Custom</button>
         </div>
-        <form id="net-wisp-form" class="net-wisp-custom">
+        <form id="net-wisp-form" class="net-wisp-custom hidden">
           <input id="net-wisp-url" class="plat-input" type="text" placeholder="wss://relay.example/wisp" spellcheck="false" autocomplete="off" aria-label="Custom Wisp Relay URL" />
           <button id="net-wisp-connect-btn" type="submit" class="plat-btn">Connect</button>
         </form>
@@ -1275,54 +1395,106 @@
       </fieldset>
 
       <fieldset class="net-group">
-        <legend>P2P Peering &amp; WebSerial</legend>
+        <legend>P2P Peering</legend>
         <div class="net-row">
           <span class="net-kv-label">P2P Peering:</span>
           <span id="net-p2p-status" class="net-kv-val">Offline</span>
         </div>
-        <div class="net-row">
-          <span class="net-kv-label">WebSerial:</span>
-          <span id="net-serial-status" class="net-kv-val">Idle</span>
-        </div>
       </fieldset>
-
-      <div class="net-pop-footer">
-        <span id="net-profile-label" class="net-profile-label">Profile: default (saved locally)</span>
-        <button id="net-reset-data-btn" type="button" class="plat-btn">Reset Demo Data…</button>
-      </div>
     </div>
   </section>
 
-  <div id="reset-confirm-overlay" class="profile-lock-overlay is-dimmed hidden" role="alertdialog" aria-modal="true" aria-labelledby="reset-confirm-title" aria-describedby="reset-confirm-body">
-    <div class="mac-window is-active profile-lock-dialog">
-      <div class="mac-titlebar profile-lock-titlebar">
-        <div class="mac-title-stripes"></div>
-        <span class="mac-title-text">Reset Demo Data</span>
-        <div class="mac-title-stripes"></div>
-      </div>
-      <div class="profile-lock-content">
-        <div class="profile-lock-row">
-          <img
-            class="profile-lock-icon"
-            src="./assets/Icons/app-icon.png"
-            data-light-src="./assets/Icons/app-icon.png"
-            data-dark-src="./assets/Icons/app-icon-dark.png"
-            alt=""
-            width="48"
-            height="48"
-          />
-          <div class="profile-lock-copy">
-            <h1 id="reset-confirm-title" class="profile-lock-title">Reset all saved AfterTalk demo data?</h1>
-            <p id="reset-confirm-body" class="profile-lock-body">This clears your P2P identity, trusted peers, settings, saved servers, AfterTalk Shared files, and emulator PRAM for this browser profile, then reloads AfterTalk.</p>
-          </div>
-        </div>
-        <div class="profile-lock-actions">
-          <button id="reset-confirm-cancel-btn" type="button" class="plat-btn">Cancel</button>
-          <button id="reset-confirm-ok-btn" type="button" class="plat-btn plat-btn-default">Reset &amp; Reload</button>
-        </div>
-      </div>
+  <section id="serial-popover" class="hidden" role="dialog" aria-label="WebSerial Hardware">
+    <div class="net-pop-header">
+      <span class="net-pop-title">
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <g fill="currentColor" shape-rendering="crispEdges">
+            <!-- Handset -->
+            <rect x="3" y="4" width="8" height="1"/>
+            <rect x="1" y="5" width="12" height="1"/>
+            <rect x="1" y="6" width="3" height="2"/>
+            <rect x="10" y="6" width="3" height="2"/>
+            <!-- Cradle & base -->
+            <rect x="4" y="8" width="6" height="1"/>
+            <rect x="3" y="9" width="8" height="1"/>
+            <rect x="2" y="10" width="10" height="3"/>
+          </g>
+        </svg>
+        <span>WebSerial Hardware</span>
+      </span>
+      <span class="net-pop-status">
+        <span id="serial-header-led" class="net-led" aria-hidden="true"></span>
+        <span id="serial-header-state">Idle</span>
+      </span>
     </div>
-  </div>
+    <div class="net-pop-body">
+      <div id="serial-unsupported-note" class="serial-unsupported-note hidden" role="status">
+        WebSerial requires a Chromium-based browser (Chrome, Edge, Brave) to connect USB-serial modems or TashTalk LocalTalk adapters.
+      </div>
+
+      <fieldset class="net-group">
+        <legend>ARAP Dial-In Modem</legend>
+        <div class="net-row">
+          <span class="net-node-left">
+            <span id="serial-arap-led" class="net-led" aria-hidden="true"></span>
+            <span class="net-kv-label">Status:</span>
+            <strong id="serial-arap-status">Disconnected</strong>
+          </span>
+        </div>
+        <div class="serial-controls-row">
+          <label class="serial-baud-group" for="serial-arap-baud">
+            <span class="net-kv-label">Baud:</span>
+            <span class="plat-select-wrap">
+              <select id="serial-arap-baud" class="plat-select" aria-label="ARAP Baud Rate">
+                <option value="57600" selected>57600</option>
+                <option value="115200">115200</option>
+                <option value="38400">38400</option>
+                <option value="19200">19200</option>
+              </select>
+              <span class="plat-select-arrows" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" width="7" height="10" viewBox="0 0 7 10">
+                  <g fill="currentColor" shape-rendering="crispEdges">
+                    <rect x="3" y="1" width="1" height="1"/>
+                    <rect x="2" y="2" width="3" height="1"/>
+                    <rect x="1" y="3" width="5" height="1"/>
+                    <rect x="1" y="6" width="5" height="1"/>
+                    <rect x="2" y="7" width="3" height="1"/>
+                    <rect x="3" y="8" width="1" height="1"/>
+                  </g>
+                </svg>
+              </span>
+            </span>
+          </label>
+          <button id="serial-arap-btn" type="button" class="plat-btn">Connect Serial Port…</button>
+        </div>
+        <div class="serial-counters" aria-label="ARAP Serial Byte Counters">
+          <div class="net-counter-cell"><span class="net-counter-label">TX</span><span id="serial-arap-tx" class="net-counter-val">0 B</span></div>
+          <div class="net-counter-cell"><span class="net-counter-label">RX</span><span id="serial-arap-rx" class="net-counter-val">0 B</span></div>
+        </div>
+        <div id="serial-arap-error" class="net-wisp-error hidden" role="alert"></div>
+      </fieldset>
+
+      <fieldset class="net-group">
+        <legend>TashTalk / LocalTalk Bridge</legend>
+        <div class="net-row">
+          <span class="net-node-left">
+            <span id="serial-tashtalk-led" class="net-led" aria-hidden="true"></span>
+            <span class="net-kv-label">Status:</span>
+            <strong id="serial-tashtalk-status">Disconnected</strong>
+          </span>
+        </div>
+        <div class="serial-controls-row">
+          <span class="serial-note">1,000,000 bps UART (8N1)</span>
+          <button id="serial-tashtalk-btn" type="button" class="plat-btn">Connect TashTalk…</button>
+        </div>
+        <div class="serial-counters" aria-label="TashTalk LLAP Frame Counters">
+          <div class="net-counter-cell"><span class="net-counter-label">TX Frames</span><span id="serial-tashtalk-tx-frames" class="net-counter-val">0</span></div>
+          <div class="net-counter-cell"><span class="net-counter-label">RX Frames</span><span id="serial-tashtalk-rx-frames" class="net-counter-val">0</span></div>
+        </div>
+        <div id="serial-tashtalk-error" class="net-wisp-error hidden" role="alert"></div>
+      </fieldset>
+    </div>
+  </section>
 
   <div id="print-banner" class="hidden" role="status" aria-live="polite"></div>
 

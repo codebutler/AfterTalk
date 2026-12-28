@@ -10,7 +10,7 @@
 
 import { L2EthernetSwitch } from './l2-switch.mjs';
 import { VirtualTCPIPRouter } from './vnet/router.mjs';
-import { WISP_PRESETS } from './vnet/wisp.mjs';
+import { WISP_PRESETS, resolveWispBootConfig } from './vnet/wisp.mjs';
 import { BrowserP2PBridge } from './p2p-bridge.mjs';
 import { startAfterTalkHost } from './aftertalk-host.mjs';
 import { startBasiliskMachine } from './basilisk-host.mjs';
@@ -155,6 +155,9 @@ export async function bootDesktop(bootOptions = {}) {
   const trayNetworkBtn = document.getElementById('tray-network-btn');
   const trayNetworkDot = document.getElementById('tray-network-dot');
   const networkPopoverEl = document.getElementById('network-popover');
+  const traySerialBtn = document.getElementById('tray-serial-btn');
+  const traySerialDot = document.getElementById('tray-serial-dot');
+  const serialPopoverEl = document.getElementById('serial-popover');
   const trayClockEl = document.getElementById('tray-clock');
   const bootOverlay = document.getElementById('boot-overlay');
   const bootStatus = document.getElementById('boot-status');
@@ -196,12 +199,17 @@ export async function bootDesktop(bootOptions = {}) {
 
   // Recent frame ring buffer for live EtherTalk + TCP/IP telemetry and automated verification.
   let pulseNetworkTrayActivity = () => {};
+  let scheduleDiscoveryRefresh = () => {};
   const recentFrames = [];
   const ethSwitch = new L2EthernetSwitch({
     onFrame(info) {
       recentFrames.push({ t: Math.round(performance.now()), ...info });
       if (recentFrames.length > MAX_RECENT_FRAMES) recentFrames.shift();
       pulseNetworkTrayActivity();
+    },
+    onTopologyChange(ev) {
+      if (!ev || ev.portId === 'aftertalk' || ev.portId === 'vnet-router') return;
+      scheduleDiscoveryRefresh(ev.type);
     },
   });
 
@@ -214,28 +222,37 @@ export async function bootDesktop(bootOptions = {}) {
   });
   vnetRouter.attachToSwitch(ethSwitch, 'vnet-router');
 
-  // Opt-in Wisp v1/v2 outbound TCP/UDP uplink via `?wisp=wss://...` (or `?wisp=mercury` / `?wisp=anura`),
-  // or restored from saved user preference (strictly OFF by default on fresh loads).
+  // Enable Wisp v1/v2 outbound TCP/UDP internet uplink by default on `/demo/`
+  // using the public `mercury` relay preset (or saved user preference), with
+  // clean `?wisp=off` / `?wisp=0` / `?nowisp=1` opt-out for offline/CI runs.
   const urlParams = new URLSearchParams(location.search);
-  const wispParam = urlParams.get('wisp');
-  if (wispParam) {
-    const wispVer = Number(urlParams.get('wispVersion') || 0) === 2 ? 2 : 1;
-    try {
-      vnetRouter.enableWisp({ url: wispParam, wispVersion: wispVer });
-    } catch (err) {
-      console.warn('[AfterTalk Demo] Ignoring invalid ?wisp parameter:', err);
+  let onWispStateChange = () => {};
+  const explicitWispParam = urlParams.has('wisp') || urlParams.has('nowisp');
+  const wispBootConfig = resolveWispBootConfig(urlParams);
+  let wispTarget = null;
+  if (explicitWispParam) {
+    if (wispBootConfig.enabled && wispBootConfig.url) {
+      wispTarget = { url: wispBootConfig.url, wispVersion: wispBootConfig.wispVersion };
     }
   } else {
     const savedWisp = await persistence.getMeta('wisp');
-    if (savedWisp && typeof savedWisp.url === 'string' && savedWisp.url) {
-      try {
-        vnetRouter.enableWisp({
-          url: savedWisp.url,
-          wispVersion: savedWisp.wispVersion === 2 ? 2 : 1,
-        });
-      } catch (err) {
-        console.warn('[AfterTalk Demo] Ignoring saved invalid Wisp config:', err);
-      }
+    if (savedWisp && savedWisp.disabled === true) {
+      wispTarget = null;
+    } else if (savedWisp && typeof savedWisp.url === 'string' && savedWisp.url) {
+      wispTarget = { url: savedWisp.url, wispVersion: savedWisp.wispVersion === 2 ? 2 : 1 };
+    } else if (wispBootConfig.enabled && wispBootConfig.url) {
+      wispTarget = { url: wispBootConfig.url, wispVersion: wispBootConfig.wispVersion };
+    }
+  }
+  if (wispTarget) {
+    try {
+      vnetRouter.enableWisp({
+        url: wispTarget.url,
+        wispVersion: wispTarget.wispVersion,
+        onStateChange: () => onWispStateChange(),
+      });
+    } catch {
+      // Silently ignore invalid/unavailable Wisp config so demo boot never fails.
     }
   }
 
@@ -249,6 +266,11 @@ export async function bootDesktop(bootOptions = {}) {
     displayName: 'AfterTalk Browser',
     zoneName: 'AfterTalk',
     roomName: 'aftertalk-lan',
+    onEvent(ev) {
+      if (ev?.type === 'peer_connected' || ev?.type === 'peer_disconnected') {
+        scheduleDiscoveryRefresh(ev.type);
+      }
+    },
   });
   if (!savedBridgePeerId) {
     await persistence.setMeta('p2pBridgePeerId', p2pBridge.peerId);
@@ -375,19 +397,26 @@ export async function bootDesktop(bootOptions = {}) {
     }
   }
 
-  // Upward Classic Platinum System Tray popups (AfterTalk menu + Virtual Network Status)
+  // Upward Classic Platinum System Tray popups (AfterTalk menu, Virtual Network Status, WebSerial)
   let isTrayMenuOpen = false;
   let isNetworkPopoverOpen = false;
+  let isSerialPopoverOpen = false;
+  let isWispCustomExpanded = false;
   let networkPopoverTimer = null;
+  let serialPopoverTimer = null;
   let networkActivityClearTimer = null;
+  let serialActivityClearTimer = null;
+  let discoveryRefreshDebounceTimer = null;
+  let lastDiscoveryRefreshAt = 0;
   let lastNetworkPulseAt = 0;
+  let lastSerialPulseAt = 0;
+  let lastSerialTrafficTotal = 0;
 
   // Network popover DOM nodes
   const netHeaderLed = document.getElementById('net-header-led');
   const netHeaderState = document.getElementById('net-header-state');
   const netAtLed = document.getElementById('net-at-led');
   const netAtNode = document.getElementById('net-at-node');
-  const netRescanBtn = document.getElementById('net-rescan-btn');
   const netPortsCount = document.getElementById('net-ports-count');
   const netPortsList = document.getElementById('net-ports-list');
   const netCntTotal = document.getElementById('net-cnt-total');
@@ -407,21 +436,29 @@ export async function bootDesktop(bootOptions = {}) {
   const netWispOffBtn = document.getElementById('net-wisp-off-btn');
   const netWispMercuryBtn = document.getElementById('net-wisp-mercury-btn');
   const netWispAnuraBtn = document.getElementById('net-wisp-anura-btn');
+  const netWispCustomBtn = document.getElementById('net-wisp-custom-btn');
   const netWispForm = document.getElementById('net-wisp-form');
   const netWispUrlInput = document.getElementById('net-wisp-url');
   const netWispError = document.getElementById('net-wisp-error');
   const netP2pStatus = document.getElementById('net-p2p-status');
-  const netSerialStatus = document.getElementById('net-serial-status');
-  const netProfileLabel = document.getElementById('net-profile-label');
-  const netResetDataBtn = document.getElementById('net-reset-data-btn');
-  const resetConfirmOverlay = document.getElementById('reset-confirm-overlay');
-  const resetConfirmCancelBtn = document.getElementById('reset-confirm-cancel-btn');
-  const resetConfirmOkBtn = document.getElementById('reset-confirm-ok-btn');
 
-  if (netProfileLabel) {
-    const modeNote = profileConfig.ephemeral ? 'ephemeral' : 'saved locally';
-    netProfileLabel.textContent = `Profile: ${profileConfig.profileId} (${modeNote})`;
-  }
+  // WebSerial popover DOM nodes
+  const serialHeaderLed = document.getElementById('serial-header-led');
+  const serialHeaderState = document.getElementById('serial-header-state');
+  const serialUnsupportedNote = document.getElementById('serial-unsupported-note');
+  const serialArapLed = document.getElementById('serial-arap-led');
+  const serialArapStatus = document.getElementById('serial-arap-status');
+  const serialArapBaud = document.getElementById('serial-arap-baud');
+  const serialArapBtn = document.getElementById('serial-arap-btn');
+  const serialArapTx = document.getElementById('serial-arap-tx');
+  const serialArapRx = document.getElementById('serial-arap-rx');
+  const serialArapError = document.getElementById('serial-arap-error');
+  const serialTashTalkLed = document.getElementById('serial-tashtalk-led');
+  const serialTashTalkStatus = document.getElementById('serial-tashtalk-status');
+  const serialTashTalkBtn = document.getElementById('serial-tashtalk-btn');
+  const serialTashTalkTxFrames = document.getElementById('serial-tashtalk-tx-frames');
+  const serialTashTalkRxFrames = document.getElementById('serial-tashtalk-rx-frames');
+  const serialTashTalkError = document.getElementById('serial-tashtalk-error');
 
   const WELL_KNOWN_TCP_PORTS = {
     407: 'Timbuktu',
@@ -506,17 +543,211 @@ export async function bootDesktop(bootOptions = {}) {
     return `${count} peer${count === 1 ? '' : 's'} connected`;
   }
 
-  function formatWebSerialStatus(serialSnap) {
-    const active = [];
-    if (serialSnap?.arapPortOpen) {
-      active.push(`ARAP (${serialSnap.arapBaudRate || 57600} bps)`);
+  function formatByteCount(bytes) {
+    const n = Math.max(0, Number(bytes) || 0);
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function formatWispPresetName(wisp) {
+    if (!wisp?.enabled) return null;
+    if (wisp.presetId === 'mercury' || wisp.url === WISP_PRESETS.mercury.url) return 'Mercury';
+    if (wisp.presetId === 'anura' || wisp.url === WISP_PRESETS.anura.url) return 'Anura';
+    return null;
+  }
+
+  function formatWispStatusText(wisp) {
+    if (!wisp?.enabled) return 'Off';
+    if (wisp.connected) {
+      const preset = formatWispPresetName(wisp);
+      return preset ? `Connected (${preset})` : 'Connected';
     }
-    if (serialSnap?.tashtalkPortOpen) {
-      const baud = serialSnap.tashtalkBaudRate || 1000000;
-      const baudLabel = baud >= 1000000 ? `${baud / 1000000} Mbps` : `${baud} bps`;
-      active.push(`TashTalk (${baudLabel})`);
+    if (wisp.state === 'unavailable') return 'Offline / Relay unavailable';
+    return 'Connecting…';
+  }
+
+  function pulseSerialTrayActivity() {
+    if (!traySerialDot) return;
+    const now = performance.now();
+    if (now - lastSerialPulseAt < 180) return;
+    lastSerialPulseAt = now;
+    traySerialDot.classList.add('is-activity');
+    clearTimeout(serialActivityClearTimer);
+    serialActivityClearTimer = setTimeout(() => {
+      traySerialDot.classList.remove('is-activity');
+    }, 150);
+  }
+
+  function setSerialError(el, message) {
+    if (!el) return;
+    if (message) {
+      el.textContent = message;
+      el.classList.remove('hidden');
+    } else {
+      el.textContent = '';
+      el.classList.add('hidden');
     }
-    return active.length > 0 ? active.join(' • ') : 'Idle';
+  }
+
+  function isUserCancelledSerialError(err) {
+    const name = String(err?.name || '');
+    const msg = String(err?.message || '');
+    return name === 'NotFoundError' || name === 'AbortError' || /no port selected|cancel/i.test(msg);
+  }
+
+  function updateSerialTrayIndicator() {
+    const serialSnap = webSerial?.getStatus() || {
+      supported: typeof navigator !== 'undefined' && 'serial' in navigator && typeof navigator.serial?.requestPort === 'function',
+      arapPortOpen: false,
+      tashtalkPortOpen: false,
+      arapRxBytes: 0,
+      arapTxBytes: 0,
+      tashtalkFramesRx: 0,
+      tashtalkFramesTx: 0,
+      rxBytes: 0,
+      txBytes: 0,
+    };
+    const isConnected = Boolean(serialSnap.arapPortOpen || serialSnap.tashtalkPortOpen);
+    const trafficTotal = (serialSnap.rxBytes || 0)
+      + (serialSnap.txBytes || 0)
+      + (serialSnap.tashtalkFramesRx || 0)
+      + (serialSnap.tashtalkFramesTx || 0);
+    if (isConnected && trafficTotal > lastSerialTrafficTotal) {
+      pulseSerialTrayActivity();
+    }
+    lastSerialTrafficTotal = trafficTotal;
+
+    if (traySerialDot) {
+      traySerialDot.classList.toggle('is-connected', isConnected);
+      if (!isConnected) traySerialDot.classList.remove('is-activity');
+    }
+
+    if (traySerialBtn) {
+      if (!serialSnap.supported) {
+        traySerialBtn.title = 'WebSerial: Unavailable (requires Chromium-based browser)';
+      } else if (!isConnected) {
+        traySerialBtn.title = 'WebSerial: Idle (ARAP Modem & TashTalk LocalTalk)';
+      } else {
+        const parts = [];
+        if (serialSnap.arapPortOpen) {
+          parts.push(`ARAP (${serialSnap.arapBaudRate || 57600} bps, TX ${formatByteCount(serialSnap.arapTxBytes)} / RX ${formatByteCount(serialSnap.arapRxBytes)})`);
+        }
+        if (serialSnap.tashtalkPortOpen) {
+          parts.push(`TashTalk (1 Mbps, TX ${serialSnap.tashtalkFramesTx || 0} / RX ${serialSnap.tashtalkFramesRx || 0} frames)`);
+        }
+        traySerialBtn.title = `WebSerial: ${parts.join(' • ')}`;
+      }
+    }
+  }
+
+  function renderSerialPopover() {
+    updateSerialTrayIndicator();
+    if (!isSerialPopoverOpen) return;
+
+    const serialSnap = webSerial?.getStatus() || {
+      supported: false,
+      arapPortOpen: false,
+      tashtalkPortOpen: false,
+      arapLabel: null,
+      tashtalkLabel: null,
+      arapBaudRate: null,
+      arapTxBytes: 0,
+      arapRxBytes: 0,
+      tashtalkFramesTx: 0,
+      tashtalkFramesRx: 0,
+    };
+    const supported = Boolean(serialSnap.supported);
+    const anyConnected = Boolean(serialSnap.arapPortOpen || serialSnap.tashtalkPortOpen);
+
+    if (serialHeaderLed) {
+      serialHeaderLed.classList.toggle('is-online', anyConnected);
+    }
+    if (serialHeaderState) {
+      if (!supported) serialHeaderState.textContent = 'Unavailable';
+      else serialHeaderState.textContent = anyConnected ? 'Connected' : 'Idle';
+    }
+    if (serialUnsupportedNote) {
+      serialUnsupportedNote.classList.toggle('hidden', supported);
+    }
+
+    // ARAP Dial-In Modem section
+    if (serialArapLed) {
+      serialArapLed.classList.toggle('is-online', Boolean(serialSnap.arapPortOpen));
+    }
+    if (serialArapStatus) {
+      if (serialSnap.arapPortOpen) {
+        const label = serialSnap.arapLabel || `Connected (${serialSnap.arapBaudRate || 57600} bps)`;
+        serialArapStatus.textContent = label;
+        serialArapStatus.title = `${label} (${serialSnap.arapBaudRate || 57600} bps)`;
+      } else {
+        serialArapStatus.textContent = 'Disconnected';
+        serialArapStatus.title = '';
+      }
+    }
+    if (serialArapBaud) {
+      serialArapBaud.disabled = !supported || Boolean(serialSnap.arapPortOpen);
+      if (serialSnap.arapPortOpen && serialSnap.arapBaudRate) {
+        const val = String(serialSnap.arapBaudRate);
+        if (Array.from(serialArapBaud.options).some((o) => o.value === val)) {
+          serialArapBaud.value = val;
+        }
+      }
+    }
+    if (serialArapBtn) {
+      serialArapBtn.disabled = !supported && !serialSnap.arapPortOpen;
+      serialArapBtn.textContent = serialSnap.arapPortOpen ? 'Disconnect' : 'Connect Serial Port…';
+    }
+    if (serialArapTx) serialArapTx.textContent = formatByteCount(serialSnap.arapTxBytes || 0);
+    if (serialArapRx) serialArapRx.textContent = formatByteCount(serialSnap.arapRxBytes || 0);
+
+    // TashTalk / LocalTalk Bridge section
+    if (serialTashTalkLed) {
+      serialTashTalkLed.classList.toggle('is-online', Boolean(serialSnap.tashtalkPortOpen));
+    }
+    if (serialTashTalkStatus) {
+      if (serialSnap.tashtalkPortOpen) {
+        const label = serialSnap.tashtalkLabel || 'Connected (1 Mbps)';
+        serialTashTalkStatus.textContent = label;
+        serialTashTalkStatus.title = label;
+      } else {
+        serialTashTalkStatus.textContent = 'Disconnected';
+        serialTashTalkStatus.title = '';
+      }
+    }
+    if (serialTashTalkBtn) {
+      serialTashTalkBtn.disabled = !supported && !serialSnap.tashtalkPortOpen;
+      serialTashTalkBtn.textContent = serialSnap.tashtalkPortOpen ? 'Disconnect' : 'Connect TashTalk…';
+    }
+    if (serialTashTalkTxFrames) serialTashTalkTxFrames.textContent = String(serialSnap.tashtalkFramesTx || 0);
+    if (serialTashTalkRxFrames) serialTashTalkRxFrames.textContent = String(serialSnap.tashtalkFramesRx || 0);
+  }
+
+  function closeSerialPopover() {
+    if (!isSerialPopoverOpen) return;
+    isSerialPopoverOpen = false;
+    if (serialPopoverTimer) {
+      clearInterval(serialPopoverTimer);
+      serialPopoverTimer = null;
+    }
+    serialPopoverEl?.classList.add('hidden');
+    traySerialBtn?.classList.remove('is-open');
+    traySerialBtn?.setAttribute('aria-expanded', 'false');
+    setSerialError(serialArapError, '');
+    setSerialError(serialTashTalkError, '');
+  }
+
+  function openSerialPopover() {
+    if (!serialPopoverEl) return;
+    closeTrayMenu();
+    closeNetworkPopover();
+    isSerialPopoverOpen = true;
+    serialPopoverEl.classList.remove('hidden');
+    traySerialBtn?.classList.add('is-open');
+    traySerialBtn?.setAttribute('aria-expanded', 'true');
+    renderSerialPopover();
+    if (serialPopoverTimer) clearInterval(serialPopoverTimer);
+    serialPopoverTimer = setInterval(renderSerialPopover, 500);
   }
 
   function updateNetworkTrayIndicator() {
@@ -525,11 +756,13 @@ export async function bootDesktop(bootOptions = {}) {
     const wisp = vnetRouter.wispStatus();
     const nodeAddr = atStatus?.nodeAddress || null;
     const isOnline = Boolean(nodeAddr);
+    const wispConnecting = Boolean(wisp.enabled && !wisp.connected && wisp.state !== 'unavailable');
+    const wispConnected = Boolean(wisp.enabled && wisp.connected);
 
     if (trayNetworkDot) {
-      trayNetworkDot.classList.toggle('is-online', isOnline && !wisp.enabled);
-      trayNetworkDot.classList.toggle('is-wisp-connecting', wisp.enabled && !wisp.connected);
-      trayNetworkDot.classList.toggle('is-wisp-connected', wisp.enabled && wisp.connected);
+      trayNetworkDot.classList.toggle('is-online', isOnline && !wispConnected && !wispConnecting);
+      trayNetworkDot.classList.toggle('is-wisp-connecting', wispConnecting);
+      trayNetworkDot.classList.toggle('is-wisp-connected', wispConnected);
     }
 
     if (trayNetworkBtn) {
@@ -541,7 +774,7 @@ export async function bootDesktop(bootOptions = {}) {
         `${frameCount} frame${frameCount === 1 ? '' : 's'}`,
       ];
       if (wisp.enabled) {
-        parts.push(`Wisp: ${wisp.connected ? 'Connected' : 'Connecting…'}`);
+        parts.push(`Wisp: ${formatWispStatusText(wisp)}`);
       }
       trayNetworkBtn.title = parts.join(' • ');
     }
@@ -567,19 +800,20 @@ export async function bootDesktop(bootOptions = {}) {
     const vnetSnap = vnetRouter.snapshot();
     const wisp = vnetSnap.wisp || vnetRouter.wispStatus();
     const p2pSnap = p2pBridge.snapshot();
-    const serialSnap = webSerial?.getStatus() || null;
 
     const nodeAddr = atStatus?.nodeAddress || null;
     const isOnline = Boolean(nodeAddr);
+    const wispConnected = Boolean(wisp.enabled && wisp.connected);
+    const wispConnecting = Boolean(wisp.enabled && !wisp.connected && wisp.state !== 'unavailable');
 
     if (netHeaderLed) {
-      netHeaderLed.classList.toggle('is-online', isOnline && !wisp.connected);
-      netHeaderLed.classList.toggle('is-wisp', Boolean(wisp.enabled && wisp.connected));
-      netHeaderLed.classList.toggle('is-connecting', Boolean(wisp.enabled && !wisp.connected));
+      netHeaderLed.classList.toggle('is-online', isOnline && !wispConnected && !wispConnecting);
+      netHeaderLed.classList.toggle('is-wisp', wispConnected);
+      netHeaderLed.classList.toggle('is-connecting', wispConnecting);
     }
     if (netHeaderState) {
-      if (wisp.enabled && wisp.connected) netHeaderState.textContent = 'LAN + Wisp';
-      else if (wisp.enabled) netHeaderState.textContent = 'LAN • Wisp…';
+      if (wispConnected) netHeaderState.textContent = 'LAN + Wisp';
+      else if (wispConnecting) netHeaderState.textContent = 'LAN • Wisp…';
       else netHeaderState.textContent = isOnline ? 'Online' : 'Starting…';
     }
 
@@ -678,42 +912,53 @@ export async function bootDesktop(bootOptions = {}) {
     }
 
     if (netWispLed) {
-      netWispLed.classList.toggle('is-wisp', Boolean(wisp.enabled && wisp.connected));
-      netWispLed.classList.toggle('is-connecting', Boolean(wisp.enabled && !wisp.connected));
+      netWispLed.classList.toggle('is-wisp', wispConnected);
+      netWispLed.classList.toggle('is-connecting', wispConnecting);
     }
     if (netWispStatus) {
-      if (!wisp.enabled) netWispStatus.textContent = 'Off';
-      else netWispStatus.textContent = wisp.connected ? 'Connected' : 'Connecting…';
+      netWispStatus.textContent = formatWispStatusText(wisp);
     }
     if (netWispDetail) {
       if (!wisp.enabled) {
         netWispDetail.textContent = '';
+        netWispDetail.title = '';
       } else {
         try {
           const host = new URL(wisp.url).host;
           const ver = wisp.protocolVersion ? `v${wisp.protocolVersion} ` : '';
           netWispDetail.textContent = `${ver}${host}`;
+          netWispDetail.title = wisp.url;
         } catch {
           netWispDetail.textContent = wisp.url;
+          netWispDetail.title = wisp.url;
         }
       }
     }
     const isMercury = wisp.enabled && wisp.url === WISP_PRESETS.mercury.url;
     const isAnura = wisp.enabled && wisp.url === WISP_PRESETS.anura.url;
-    netWispOffBtn?.classList.toggle('is-active', !wisp.enabled);
-    netWispMercuryBtn?.classList.toggle('is-active', isMercury);
-    netWispAnuraBtn?.classList.toggle('is-active', isAnura);
-    if (netWispUrlInput && document.activeElement !== netWispUrlInput) {
-      netWispUrlInput.value = wisp.enabled && !isMercury && !isAnura ? wisp.url : (netWispUrlInput.value || '');
+    const isCustomActive = wisp.enabled && !isMercury && !isAnura;
+    const showCustomForm = isWispCustomExpanded || isCustomActive;
+    netWispOffBtn?.classList.toggle('is-active', !showCustomForm && !wisp.enabled);
+    netWispMercuryBtn?.classList.toggle('is-active', !showCustomForm && isMercury);
+    netWispAnuraBtn?.classList.toggle('is-active', !showCustomForm && isAnura);
+    netWispCustomBtn?.classList.toggle('is-active', showCustomForm);
+    netWispForm?.classList.toggle('hidden', !showCustomForm);
+    if (netWispUrlInput && document.activeElement !== netWispUrlInput && isCustomActive) {
+      netWispUrlInput.value = wisp.url;
     }
 
     if (netP2pStatus) netP2pStatus.textContent = formatP2PStatus(p2pSnap);
-    if (netSerialStatus) netSerialStatus.textContent = formatWebSerialStatus(serialSnap);
   }
+
+  onWispStateChange = () => {
+    updateNetworkTrayIndicator();
+    if (isNetworkPopoverOpen) renderNetworkPopover();
+  };
 
   function closeNetworkPopover() {
     if (!isNetworkPopoverOpen) return;
     isNetworkPopoverOpen = false;
+    isWispCustomExpanded = false;
     if (networkPopoverTimer) {
       clearInterval(networkPopoverTimer);
       networkPopoverTimer = null;
@@ -727,6 +972,7 @@ export async function bootDesktop(bootOptions = {}) {
   function openNetworkPopover() {
     if (!networkPopoverEl) return;
     closeTrayMenu();
+    closeSerialPopover();
     isNetworkPopoverOpen = true;
     networkPopoverEl.classList.remove('hidden');
     trayNetworkBtn?.classList.add('is-open');
@@ -747,6 +993,7 @@ export async function bootDesktop(bootOptions = {}) {
   function closeAllTrayPopups() {
     closeTrayMenu();
     closeNetworkPopover();
+    closeSerialPopover();
   }
 
   function renderTrayMenuList(container, items) {
@@ -864,6 +1111,7 @@ export async function bootDesktop(bootOptions = {}) {
   function openTrayMenu() {
     if (!trayMenuEl || !aftertalkHost) return;
     closeNetworkPopover();
+    closeSerialPopover();
     const snapshot = aftertalkHost.getTrayMenu();
     if (snapshot?.tooltip && trayBtn) {
       trayBtn.title = snapshot.tooltip;
@@ -888,31 +1136,76 @@ export async function bootDesktop(bootOptions = {}) {
     else openNetworkPopover();
   });
 
-  netRescanBtn?.addEventListener('click', (e) => {
+  traySerialBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
-    aftertalkHost?.triggerNBPRefresh();
-    const orig = netRescanBtn.textContent;
-    netRescanBtn.textContent = 'Rescanning…';
-    clearTimeout(netRescanBtn._resetTimer);
-    netRescanBtn._resetTimer = setTimeout(() => {
-      netRescanBtn.textContent = orig || 'Rescan AppleTalk';
-    }, 650);
-    renderNetworkPopover();
+    if (isSerialPopoverOpen) closeSerialPopover();
+    else openSerialPopover();
+  });
+
+  serialArapBtn?.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    if (!webSerial) return;
+    setSerialError(serialArapError, '');
+    const st = webSerial.getStatus();
+    if (st.arapPortOpen) {
+      try {
+        await webSerial.closeArap('Disconnected by user');
+      } catch (err) {
+        setSerialError(serialArapError, String(err?.message || err));
+      }
+      renderSerialPopover();
+      return;
+    }
+    const baudRate = Number(serialArapBaud?.value || 57600) || 57600;
+    try {
+      await webSerial.openArap({ baudRate, hardwareFlowControl: true });
+    } catch (err) {
+      if (!isUserCancelledSerialError(err)) {
+        setSerialError(serialArapError, String(err?.message || err));
+      }
+    }
+    renderSerialPopover();
+  });
+
+  serialTashTalkBtn?.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    if (!webSerial) return;
+    setSerialError(serialTashTalkError, '');
+    const st = webSerial.getStatus();
+    if (st.tashtalkPortOpen) {
+      try {
+        await webSerial.closeTashTalk('Disconnected by user');
+      } catch (err) {
+        setSerialError(serialTashTalkError, String(err?.message || err));
+      }
+      renderSerialPopover();
+      return;
+    }
+    try {
+      await webSerial.openTashTalk({ baudRate: 1_000_000, hardwareFlowControl: true });
+    } catch (err) {
+      if (!isUserCancelledSerialError(err)) {
+        setSerialError(serialTashTalkError, String(err?.message || err));
+      }
+    }
+    renderSerialPopover();
   });
 
   netWispOffBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
+    isWispCustomExpanded = false;
     setWispError('');
     vnetRouter.disableWisp();
-    void persistence.deleteMeta('wisp');
+    void persistence.setMeta('wisp', { disabled: true });
     renderNetworkPopover();
   });
 
   netWispMercuryBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
+    isWispCustomExpanded = false;
     setWispError('');
     try {
-      vnetRouter.enableWisp({ url: 'mercury' });
+      vnetRouter.enableWisp({ url: 'mercury', onStateChange: () => onWispStateChange() });
       void persistence.setMeta('wisp', { url: 'mercury', wispVersion: 1 });
     } catch (err) {
       setWispError(String(err?.message || err));
@@ -922,14 +1215,23 @@ export async function bootDesktop(bootOptions = {}) {
 
   netWispAnuraBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
+    isWispCustomExpanded = false;
     setWispError('');
     try {
-      vnetRouter.enableWisp({ url: 'anura' });
+      vnetRouter.enableWisp({ url: 'anura', onStateChange: () => onWispStateChange() });
       void persistence.setMeta('wisp', { url: 'anura', wispVersion: 1 });
     } catch (err) {
       setWispError(String(err?.message || err));
     }
     renderNetworkPopover();
+  });
+
+  netWispCustomBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    isWispCustomExpanded = true;
+    setWispError('');
+    renderNetworkPopover();
+    netWispUrlInput?.focus();
   });
 
   netWispForm?.addEventListener('submit', (e) => {
@@ -942,34 +1244,12 @@ export async function bootDesktop(bootOptions = {}) {
     }
     setWispError('');
     try {
-      vnetRouter.enableWisp({ url: raw });
+      vnetRouter.enableWisp({ url: raw, onStateChange: () => onWispStateChange() });
       void persistence.setMeta('wisp', { url: raw, wispVersion: 1 });
     } catch (err) {
       setWispError(String(err?.message || err));
     }
     renderNetworkPopover();
-  });
-
-  const openResetConfirm = () => {
-    closeAllTrayPopups();
-    resetConfirmOverlay?.classList.remove('hidden');
-    resetConfirmOkBtn?.focus();
-  };
-  const closeResetConfirm = () => {
-    resetConfirmOverlay?.classList.add('hidden');
-  };
-  netResetDataBtn?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openResetConfirm();
-  });
-  resetConfirmCancelBtn?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    closeResetConfirm();
-  });
-  resetConfirmOkBtn?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    closeResetConfirm();
-    void resetDemoPersistence({ reload: true });
   });
 
   window.addEventListener('pointerdown', (e) => {
@@ -979,19 +1259,46 @@ export async function bootDesktop(bootOptions = {}) {
     if (isNetworkPopoverOpen && !e.target.closest('#network-popover, #tray-network-btn')) {
       closeNetworkPopover();
     }
+    if (isSerialPopoverOpen && !e.target.closest('#serial-popover, #tray-serial-btn')) {
+      closeSerialPopover();
+    }
   });
 
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (isTrayMenuOpen) closeTrayMenu();
       if (isNetworkPopoverOpen) closeNetworkPopover();
-      if (resetConfirmOverlay && !resetConfirmOverlay.classList.contains('hidden')) {
-        closeResetConfirm();
-      }
+      if (isSerialPopoverOpen) closeSerialPopover();
     }
   });
 
-  const networkIndicatorInterval = setInterval(updateNetworkTrayIndicator, 1000);
+  const networkIndicatorInterval = setInterval(() => {
+    updateNetworkTrayIndicator();
+    updateSerialTrayIndicator();
+  }, 1000);
+
+  // Automatic event-driven AppleTalk discovery refresh (debounced on switch port/MAC
+  // topology changes, P2P peer events, and WebSerial connects) plus a gentle 15s
+  // background poll while the page is visible.
+  let shuttingDown = false;
+  scheduleDiscoveryRefresh = (_reason, delayMs = 350) => {
+    if (shuttingDown || !aftertalkHost) return;
+    if (discoveryRefreshDebounceTimer) return;
+    const elapsed = performance.now() - lastDiscoveryRefreshAt;
+    const waitMs = Math.max(delayMs, elapsed < 1000 ? 1000 - elapsed : 0);
+    discoveryRefreshDebounceTimer = setTimeout(() => {
+      discoveryRefreshDebounceTimer = null;
+      if (shuttingDown || !aftertalkHost) return;
+      lastDiscoveryRefreshAt = performance.now();
+      aftertalkHost.triggerDiscoveryRefresh();
+    }, waitMs);
+  };
+  const discoveryPollInterval = setInterval(() => {
+    if (shuttingDown || !aftertalkHost) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    lastDiscoveryRefreshAt = performance.now();
+    aftertalkHost.triggerDiscoveryRefresh();
+  }, 15_000);
 
   // 1. Mount AfterTalk as a full-viewport transparent WebGL2 overlay so every AfterTalk
   // Platinum window (Chooser, File Browsers, Settings, Get Info) floats independently right
@@ -1027,12 +1334,23 @@ export async function bootDesktop(bootOptions = {}) {
   });
 
   // Browser WebSerial bridge for ARAP Dial-In modems and TashTalk LocalTalk hardware
+  let prevArapPortOpen = false;
+  let prevTashTalkPortOpen = false;
   webSerial = new WebSerialBridge({
     ethSwitch,
     onArapRx: (bytes) => aftertalkHost?.receiveSerial(bytes),
     onArapDisconnect: (reason) => aftertalkHost?.notifySerialDisconnected(reason),
     onStateChange: (st) => {
       aftertalkHost?.syncTashTalkStatus(st);
+      const arapNow = Boolean(st?.arapPortOpen);
+      const tashNow = Boolean(st?.tashtalkPortOpen);
+      if (arapNow !== prevArapPortOpen || tashNow !== prevTashTalkPortOpen) {
+        prevArapPortOpen = arapNow;
+        prevTashTalkPortOpen = tashNow;
+        scheduleDiscoveryRefresh('webserial');
+      }
+      updateSerialTrayIndicator();
+      if (isSerialPopoverOpen) renderSerialPopover();
       if (isNetworkPopoverOpen) renderNetworkPopover();
     },
   });
@@ -1113,6 +1431,7 @@ export async function bootDesktop(bootOptions = {}) {
 
   renderTaskbarWindows();
   updateNetworkTrayIndicator();
+  updateSerialTrayIndicator();
 
   // Save PRAM snapshot from any running emulator (256 bytes, fast & safe).
   async function persistAllEmulatorPram() {
@@ -1126,13 +1445,14 @@ export async function bootDesktop(bootOptions = {}) {
     }
   }
 
-  let shuttingDown = false;
   async function stopSessionForHandoff() {
     if (shuttingDown) return;
     shuttingDown = true;
     clearInterval(networkIndicatorInterval);
+    clearInterval(discoveryPollInterval);
+    clearTimeout(discoveryRefreshDebounceTimer);
+    discoveryRefreshDebounceTimer = null;
     closeAllTrayPopups();
-    closeResetConfirm();
 
     await persistAllEmulatorPram();
 
@@ -1165,8 +1485,10 @@ export async function bootDesktop(bootOptions = {}) {
   async function resetDemoPersistence({ reload = false } = {}) {
     shuttingDown = true;
     clearInterval(networkIndicatorInterval);
+    clearInterval(discoveryPollInterval);
+    clearTimeout(discoveryRefreshDebounceTimer);
+    discoveryRefreshDebounceTimer = null;
     closeAllTrayPopups();
-    closeResetConfirm();
     for (const [machineId, rec] of Array.from(machines.entries())) {
       machines.delete(machineId);
       rec.detachSwitch?.();
@@ -1820,6 +2142,8 @@ export async function bootDesktop(bootOptions = {}) {
     closeTrayMenu,
     openNetworkPopover,
     closeNetworkPopover,
+    openSerialPopover,
+    closeSerialPopover,
     getTrayMenu() {
       return aftertalkHost?.getTrayMenu() || { tooltip: 'AfterTalk', items: [] };
     },
@@ -1913,8 +2237,21 @@ export async function bootDesktop(bootOptions = {}) {
     vnet: vnetRouter,
     wisp: {
       presets: WISP_PRESETS,
-      enable: (opts) => vnetRouter.enableWisp(typeof opts === 'string' ? { url: opts } : opts),
-      disable: () => vnetRouter.disableWisp(),
+      enable: (opts) => {
+        const normalized = typeof opts === 'string' ? { url: opts } : { ...(opts || {}) };
+        const prevOnStateChange = normalized.onStateChange;
+        normalized.onStateChange = (state) => {
+          prevOnStateChange?.(state);
+          onWispStateChange();
+        };
+        const status = vnetRouter.enableWisp(normalized);
+        onWispStateChange();
+        return status;
+      },
+      disable: () => {
+        vnetRouter.disableWisp();
+        onWispStateChange();
+      },
       status: () => vnetRouter.wispStatus(),
     },
     getP2PSnapshot() {
