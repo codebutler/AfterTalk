@@ -340,6 +340,9 @@ async function main() {
           hitEmpty,
           discoveredServers: status?.discoveredServers || [],
           printServer: status?.printServer || null,
+          p2pRunning: Boolean(status?.p2pRunning),
+          p2pBridgeRunning: Boolean(window.afterTalkDemo.getP2PSnapshot()?.running),
+          sharedVolumes: status?.sharedVolumes || [],
           gsStartedAtBoot: window.afterTalkDemo.hasGhostscriptWorkerStarted(),
         };
       })()
@@ -358,6 +361,13 @@ async function main() {
     }
     if (!overlayCheck.printServer?.isRunning || overlayCheck.printServer?.printerName !== 'AfterTalk LaserWriter') {
       throw new Error(`Expected AfterTalk LaserWriter virtual print server auto-started, got ${JSON.stringify(overlayCheck.printServer)}`);
+    }
+    if (!overlayCheck.p2pRunning || !overlayCheck.p2pBridgeRunning) {
+      throw new Error(`Expected browser P2P peering auto-started at boot (p2pRunning=${overlayCheck.p2pRunning}, p2pBridgeRunning=${overlayCheck.p2pBridgeRunning})`);
+    }
+    const defaultSharedVol = overlayCheck.sharedVolumes.find((v) => v.name === 'AfterTalk Shared');
+    if (!defaultSharedVol || defaultSharedVol.p2pAudience !== 'public_ro') {
+      throw new Error(`Expected AfterTalk Shared default p2pAudience === 'public_ro', got ${JSON.stringify(defaultSharedVol)}`);
     }
     if (overlayCheck.gsStartedAtBoot) {
       throw new Error('Expected Ghostscript WASM worker to be lazy-loaded (not started at boot)');

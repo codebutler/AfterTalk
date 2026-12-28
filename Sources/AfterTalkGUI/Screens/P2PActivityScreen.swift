@@ -50,7 +50,7 @@ struct P2PActivityScreen: Screen {
 
                 if snap.isRunning {
                     headerTitle = "Peer Sharing is on."
-                    headerSubtitle = "ID \(snap.fingerprint) · \(snap.visibility.displayLabel) · \(PlatinumForm.plural(snap.onlineTrustedCount, "peer")) online · \(PlatinumForm.plural(snap.connectedRelayCount, "relay")) connected"
+                    headerSubtitle = "ID \(snap.fingerprint) · \(snap.visibility.displayLabel) · \(PlatinumForm.plural(snap.onlinePeerCount, "peer")) online · \(PlatinumForm.plural(snap.connectedRelayCount, "relay")) connected"
                     headerControl = .running { [self] in p2p.stop() }
                 } else if p2p.isStarting {
                     headerTitle = "Starting Peer Sharing..."
