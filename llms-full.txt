@@ -5,7 +5,7 @@
 ## Getting started
 
 - [Quick start](https://codebutler.github.io/AfterTalk/docs/start/): Download AfterTalk, finish Setup Assistant, and make your first connection to a vintage Mac.
-- [Installation](https://codebutler.github.io/AfterTalk/docs/install/): Install AfterTalk on macOS, Debian, Ubuntu, Raspberry Pi OS, Linux AppImage, Arch Linux, or build it from source.
+- [Installation](https://codebutler.github.io/AfterTalk/docs/install/): Install AfterTalk on macOS or Linux, keep it updated, or build from source.
 - [Connections](https://codebutler.github.io/AfterTalk/docs/transports/): Connect vintage Macs over Ethernet, TashTalk USB LocalTalk, LocalTalk over UDP, or TCP/IP.
 - [Compatibility](https://codebutler.github.io/AfterTalk/docs/compatibility/): Vintage Macs, Apple IIgs, and modern macOS, Linux, Raspberry Pi, and WebAssembly platforms supported by AfterTalk.
 - [Troubleshooting](https://codebutler.github.io/AfterTalk/docs/troubleshooting/): Solutions for common AfterTalk issues including AppleTalk over Wi-Fi, Chooser discovery, authentication, OS mounting, and the macOS Helper daemon.
@@ -48,8 +48,8 @@ Install AfterTalk on your Mac or Linux computer, connect your vintage Mac, and t
 Download AfterTalk from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases):
 
 - **macOS 26 or later (Apple Silicon & Intel)** — Open `AfterTalk-<version>-macOS.dmg`, drag **AfterTalk** to Applications and open it. (On macOS 15+, see [Build from source](https://codebutler.github.io/AfterTalk/docs/install/#build-from-source).)
-- **Debian, Ubuntu & Raspberry Pi OS** — Add AfterTalk’s self-hosted APT repository (not in upstream Debian/Ubuntu repos) and install `aftertalk` (desktop + CLI) or `aftertalk-cli` (headless CLI only), or download a `.deb` from GitHub Releases. See [Debian, Ubuntu & Raspberry Pi OS](https://codebutler.github.io/AfterTalk/docs/install/#debian-ubuntu--raspberry-pi-os) for the exact repository setup steps.
-- **Arch Linux & Omarchy** — Add AfterTalk’s self-hosted Pacman repository (`[aftertalk]`) and install `aftertalk` with `pacman`. See [Arch Linux and Omarchy](https://codebutler.github.io/AfterTalk/docs/install/#arch-linux-and-omarchy-pacman).
+- **Debian, Ubuntu & Raspberry Pi OS** — Install `aftertalk` (desktop + CLI) or `aftertalk-cli` (headless) from AfterTalk’s APT repository, or download a `.deb` from GitHub Releases. See [Linux installation](https://codebutler.github.io/AfterTalk/docs/install/#linux).
+- **Arch Linux & Omarchy** — Build from `packaging/arch/` with `makepkg -si` or use the self-hosted Pacman repository. See [Linux installation](https://codebutler.github.io/AfterTalk/docs/install/#linux).
 - **Linux AppImage or source builds** — Portable AppImage (`x86_64` / `aarch64`) and Swift 6.2+ source builds are also available.
 
 Need full repository setup commands, checksum verification, build-from-source instructions, or update options? See [Installation](https://codebutler.github.io/AfterTalk/docs/install/).
@@ -75,36 +75,33 @@ Connect over Ethernet, a TashTalk USB LocalTalk adapter, LocalTalk over UDP (for
 - **Share a folder to the vintage Mac:** [Run AfterTalk as an AppleShare server](https://codebutler.github.io/AfterTalk/docs/file-sharing/#as-a-server) so your folder appears in the Mac’s Chooser.
 - **Browse modern websites or print:** Try [Retro Proxy](https://codebutler.github.io/AfterTalk/docs/retro-proxy/) or [Printing](https://codebutler.github.io/AfterTalk/docs/printing/).
 
+## Customize appearance & toolbar
+
+Open **Settings → Application → Appearance** to adjust the desktop app:
+
+- **Theme & Platinum Variation:** Pick **System**, **Light**, or **Dark** Platinum chrome, and match your OS accent color or any of the 21 classic Mac OS 9 highlight schemes.
+- **Customize Toolbar…:** Choose which service buttons stay pinned in the toolbar (`File Sharing`, `Print Server`, and `Peers` are pinned by default; other services appear automatically while running).
+- **Startup behavior:** Configure launch at login, window visibility on launch, and compact toolbar mode under **Settings → Application → General**.
+
 # Installation
 
 https://codebutler.github.io/AfterTalk/docs/install/
 
-AfterTalk publishes prebuilt, checksummed downloads on [GitHub Releases](https://github.com/codebutler/AfterTalk/releases) for macOS, Debian/Ubuntu, Raspberry Pi OS, Linux AppImage, Arch Linux, and WebAssembly.
+Download AfterTalk from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases) for macOS or Linux.
 
 ## macOS
 
-The prebuilt macOS app (`AfterTalk-<version>-macOS.dmg`) requires **macOS 26 or later** (**Apple Silicon & Intel**, Universal) and includes the desktop app, bundled `aft` CLI, background **AfterTalk Helper**, and native Finder FSKit mounting.
+1. Download `AfterTalk-<version>-macOS.dmg` from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases) *(signed and notarized, macOS 26+, Apple Silicon & Intel)*.
+2. Open the disk image and drag **AfterTalk** to **Applications**.
+3. Launch AfterTalk and follow **Setup Assistant** to install the background Helper (for Ethernet AppleTalk and Finder mounts) and optionally add the `aft` CLI to your `PATH` with one click.
 
-1. Download `AfterTalk-<version>-macOS.dmg` from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases). The disk image is signed and notarized by Apple.
-2. Open the disk image, drag **AfterTalk** to your **Applications** folder, and open it from there.
-3. Follow **Setup Assistant** to install the background **AfterTalk Helper** (needed for physical Ethernet AppleTalk access and Finder mounts) and choose which services to start. You can reopen Setup Assistant later from **File → Setup Assistant…**.
+## Linux
 
-The `aft` command-line tool is bundled inside the app at `/Applications/AfterTalk.app/Contents/MacOS/aft`. You can install a `/usr/local/bin/aft` symlink onto your `PATH` with one click by opening **File → Setup Assistant…** and clicking **Install Command…** under **System Integration**.
+Choose your distribution or portable format:
 
-If you are on **macOS 15**, you can build the `aft` CLI and SwiftPM desktop app from source (see [Build from source](https://codebutler.github.io/AfterTalk/docs/install/#build-from-source) below; native Finder FSKit mounting requires macOS 26+).
+### Debian / Ubuntu / Pi
 
-## Debian, Ubuntu & Raspberry Pi OS
-
-Prebuilt Linux packages statically link the Swift runtime and target a Debian 12 Bookworm (`glibc 2.36`) baseline, so no Swift installation is required. They run on Debian 12+, Ubuntu 22.04/24.04+, and 64-bit Raspberry Pi OS Bookworm and Trixie (Pi 3, 4, 5, and Zero 2 W).
-
-Choose the package that matches your system:
-
-- **Desktop app + CLI (`aftertalk`):** Full desktop app (Wayland and X11, OpenGL 3.3 Core with automatic OpenGL ES 3.0 fallback on Raspberry Pi 4 and 5) plus `aft` and FUSE 3 mounting.
-- **Headless CLI (`aftertalk-cli`):** Only the `aft` command-line tool, with zero GUI dependencies. Recommended for Raspberry Pi OS Lite and headless servers.
-
-### Self-hosted APT repository (recommended)
-
-Add AfterTalk’s GPG-signed APT repository (`amd64` and `arm64`) to install and receive upgrades with `apt`:
+Add AfterTalk’s APT repository (`amd64` and `arm64`) and install:
 
 ```bash
 sudo install -d -m 0755 /etc/apt/keyrings
@@ -119,75 +116,14 @@ Components: main
 Signed-By: /etc/apt/keyrings/aftertalk-archive-keyring.gpg
 EOF
 
-sudo apt update
-
-# Desktop app + CLI
-sudo apt install aftertalk
-
-# Or headless CLI only (Raspberry Pi OS Lite / servers)
-sudo apt install aftertalk-cli
+sudo apt update && sudo apt install aftertalk
 ```
 
-### Manual `.deb` download
+For a headless Raspberry Pi or server, install `aftertalk-cli` instead (`sudo apt install aftertalk-cli`). Direct `.deb` downloads are also available on [GitHub Releases](https://github.com/codebutler/AfterTalk/releases).
 
-If you prefer to download a `.deb` directly from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases), pick `amd64` for Intel or AMD PCs, or `arm64` for 64-bit ARM and Raspberry Pi:
+### Arch Linux
 
-```bash
-# Desktop package (x86_64)
-sudo apt install ./aftertalk_<version>_amd64.deb
-
-# Headless CLI package (Raspberry Pi / 64-bit ARM)
-sudo apt install ./aftertalk-cli_<version>_arm64.deb
-```
-
-Both `.deb` packages configure `cap_net_raw` and `cap_net_admin` on install so native Ethernet AppleTalk works without `sudo`.
-
-Standalone tarballs (`AfterTalk-<version>-linux-<arch>.tar.gz` and `AfterTalk-CLI-<version>-linux-<arch>.tar.gz`) are also included on each release for distributions that don’t use `.deb` packages.
-
-## Linux AppImage
-
-For a portable desktop build that bundles SDL3 and runs without installing system packages, download `AfterTalk-<version>-linux-<arch>.AppImage` (`x86_64` or `aarch64`):
-
-```bash
-chmod +x AfterTalk-<version>-linux-x86_64.AppImage
-./AfterTalk-<version>-linux-x86_64.AppImage
-```
-
-LocalTalk over UDP, AURP, TCP/IP, and Internet Peering work with zero privileges inside the AppImage. For native raw Ethernet (`AF_PACKET`), use the `.deb` or Arch package, or grant capabilities to an unpacked binary.
-
-## Arch Linux and Omarchy (Pacman)
-
-### Self-hosted Pacman repository (recommended)
-
-Install GPG-signed prebuilt packages for both `x86_64` and `aarch64` directly with `pacman` — no AUR helper required:
-
-```bash
-# 1. Import and trust the AfterTalk signing key
-curl -fsSL https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/aftertalk-archive-keyring.gpg \
-  -o /tmp/aftertalk-archive-keyring.gpg
-KEY_FPR="$(gpg --show-keys --with-colons /tmp/aftertalk-archive-keyring.gpg | awk -F: '/^fpr/ { print $10; exit }')"
-sudo pacman-key --add /tmp/aftertalk-archive-keyring.gpg
-sudo pacman-key --lsign-key "$KEY_FPR"
-rm -f /tmp/aftertalk-archive-keyring.gpg
-
-# 2. Add the [aftertalk] repository to /etc/pacman.conf
-sudo tee -a /etc/pacman.conf >/dev/null <<'EOF'
-
-[aftertalk]
-SigLevel = Required DatabaseOptional
-Server = https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/arch/$arch
-EOF
-
-# 3. Install AfterTalk (and upgrade later with `sudo pacman -Syu`)
-sudo pacman -Syu aftertalk
-```
-
-### Local `PKGBUILD`
-
-Ready-to-build packaging files also live in [`packaging/arch/`](https://github.com/codebutler/AfterTalk/tree/main/packaging/arch) for both `x86_64` and `aarch64`:
-
-- **`PKGBUILD` (`aftertalk`):** Builds from source (requires Swift 6.2+, `sdl3`, `libgl`, `libpng`, and `fuse3`).
-- **`PKGBUILD-bin` (`aftertalk-bin`):** Packages the prebuilt release tarball (`AfterTalk-<version>-linux-<arch>.tar.gz`) without needing a Swift toolchain.
+Build and install from [`packaging/arch/`](https://github.com/codebutler/AfterTalk/tree/main/packaging/arch) (or use `PKGBUILD-bin` for the prebuilt binary without installing Swift):
 
 ```bash
 git clone https://github.com/codebutler/AfterTalk.git
@@ -195,51 +131,49 @@ cd AfterTalk/packaging/arch
 makepkg -si
 ```
 
-The install script automatically runs `setcap cap_net_raw,cap_net_admin=eip` for rootless Ethernet AppleTalk, installs the desktop entry and icons, and picks up Omarchy’s active theme accent color when **System** is selected under **Settings → Application → Appearance**.
+### Or install from the self-hosted Pacman repository
 
-## Verify downloads
-
-Every release includes `SHA256SUMS.txt`. Check your download before installing:
+Import the signing key, add `[aftertalk]` to `/etc/pacman.conf`, and install with `pacman` (`x86_64` and `aarch64`):
 
 ```bash
-# Linux
-sha256sum -c SHA256SUMS.txt --ignore-missing
+curl -fsSL https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/aftertalk-archive-keyring.gpg \
+  -o /tmp/aftertalk-archive-keyring.gpg
+KEY_FPR="$(gpg --show-keys --with-colons /tmp/aftertalk-archive-keyring.gpg | awk -F: '/^fpr/ { print $10; exit }')"
+sudo pacman-key --add /tmp/aftertalk-archive-keyring.gpg
+sudo pacman-key --lsign-key "$KEY_FPR"
+rm -f /tmp/aftertalk-archive-keyring.gpg
 
-# macOS
-shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+sudo tee -a /etc/pacman.conf >/dev/null <<'EOF'
+
+[aftertalk]
+SigLevel = Required DatabaseOptional
+Server = https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/arch/$arch
+EOF
+
+sudo pacman -Syu aftertalk
 ```
+
+### AppImage & Tarball
+
+Download `AfterTalk-<version>-linux-<arch>.AppImage` (`x86_64` or `aarch64`) from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases) and run it directly:
+
+```bash
+chmod +x AfterTalk-<version>-linux-x86_64.AppImage
+./AfterTalk-<version>-linux-x86_64.AppImage
+```
+
+Standalone `.tar.gz` archives (desktop and CLI-only) are also included on [GitHub Releases](https://github.com/codebutler/AfterTalk/releases).
 
 ## Updates
 
-- **macOS:** Signed `.dmg` builds check for and install updates automatically via **Sparkle 2**. Open **Settings → Application → General → Software Update** to toggle **Check for updates automatically** or click **Check Now…** (also available from the toolbar menu under **Check for Updates…**).
-- **Linux (APT & Pacman):** Upgrade through your system package manager (`sudo apt update && sudo apt upgrade` or `sudo pacman -Syu`). AppImage and tarball installs check GitHub Releases and print channel-specific upgrade instructions.
-- **Terminal:** Run [`aft update`](https://codebutler.github.io/AfterTalk/docs/cli/#aft-update--check-for-updates) (add `--json` for scripts). Set `AFTERTALK_NO_UPDATE_CHECK=1` to disable all update checks.
+- **macOS:** Checks for updates automatically (**Settings → Application → General** or **Check for Updates…**).
+- **Linux & CLI:** Upgrade through `apt` or `pacman`, or run [`aft update`](https://codebutler.github.io/AfterTalk/docs/cli/#aft-update--check-for-updates).
 
-## Appearance & Customize Toolbar
+## More options
 
-Open **Settings → Application → Appearance** to customize the desktop app:
+### Build from source
 
-- **Theme:** Choose **System**, **Light**, or **Dark** Platinum chrome.
-- **Platinum Variation:** Select **System** (follows your macOS accent color, or Linux Omarchy/GNOME desktop accent with a **Refresh** button) or any of the 21 classic Mac OS 9 highlight schemes (`Silver`, `Lavender`, `Bondi`, `French Blue`, `Crimson`, `Emerald`, `Gold`, `Poppy`, `Teal`, and more).
-- **Customize Toolbar…:** Pin which of the 10 service buttons always appear in the toolbar (`File Sharing`, `Print Server`, and `Peers` are pinned by default; unchecked services still appear automatically while running). Click **Reset to Defaults** to restore the default set.
-
-Startup options (**Launch AfterTalk automatically at login**, **Open AfterTalk window on launch**, and **Start in compact toolbar mode**) live under **Settings → Application → General**.
-
-## Privacy & crash reports
-
-AfterTalk collects minimal, privacy-preserving diagnostics that can be turned off at any time under **Settings → Application → General → Privacy**:
-
-- **Send anonymous telemetry:** Sends anonymous launch and 24-hour heartbeat signals (app version, OS version, and CPU architecture) to TelemetryDeck with no personal data or IP addresses stored.
-- **Send anonymous crash reports:** Sends anonymized crash stack traces (with file paths, IP addresses, server names, and personal data scrubbed) to Sentry when AfterTalk crashes.
-
-To opt out via environment variables (for CLI scripts, headless daemons, or managed deployments):
-
-- `AFTERTALK_NO_TELEMETRY=1` or `DO_NOT_TRACK=1` — disables both telemetry and crash reports.
-- `AFTERTALK_NO_CRASH_REPORTS=1` — disables crash reports only.
-
-## Build from source
-
-Building AfterTalk requires **Swift 6.2 or later** (on **macOS 15 or later**, or Linux).
+Requires **Swift 6.2 or later** on macOS 15+ or Linux:
 
 ```bash
 git clone https://github.com/codebutler/AfterTalk.git
@@ -247,18 +181,29 @@ cd AfterTalk
 swift build -c release --product aft
 ```
 
-The compiled CLI is placed at `.build/release/aft`.
+- **macOS 26+ app with Finder mounts:** Install [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`), run `xcodegen generate`, and build the `AfterTalk` scheme in Xcode.
+- **macOS 15+ (CLI & desktop app without Finder mounts):** Run `swift build -c release`.
+- **Linux desktop app:** Install SDL3, OpenGL, `libpng`, and `fuse3` development packages, then run `swift build -c release`. For rootless Ethernet AppleTalk on source builds, run `sudo setcap cap_net_raw,cap_net_admin=eip .build/release/aft`.
 
-- **macOS app with Finder support (macOS 26+):** Install [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`), run `xcodegen generate`, and build the `AfterTalk` scheme in `AfterTalk.xcodeproj`.
-- **macOS 15+ SwiftPM build (CLI + desktop app without Finder FSKit):** Run `swift build -c release` directly.
-- **Linux desktop app:** Install the development packages for SDL3, OpenGL, `libpng`, and `fuse3`, then run `swift build -c release` to build both `aft` and the desktop app.
-- **Linux raw Ethernet permissions (source builds only):** Prebuilt `.deb` and Arch packages grant network capabilities automatically on install. If you built from source on Linux and want rootless native Ethernet AppleTalk, grant capabilities to your compiled binary:
+### Verify downloads (SHA-256)
+
+Every release includes `SHA256SUMS.txt`:
 
 ```bash
-sudo setcap cap_net_raw,cap_net_admin=eip .build/release/aft
+# macOS
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+
+# Linux
+sha256sum -c SHA256SUMS.txt --ignore-missing
 ```
 
-For WebAssembly builds, see [WebAssembly](https://codebutler.github.io/AfterTalk/docs/embed/). For all command-line subcommands, see the [CLI reference](https://codebutler.github.io/AfterTalk/docs/cli/). Once installed, continue with [Connecting vintage Macs](https://codebutler.github.io/AfterTalk/docs/transports/) or [Quick start](https://codebutler.github.io/AfterTalk/docs/start/).
+### Privacy & diagnostics
+
+Release builds send minimal, anonymous launch/heartbeat counts and scrubbed crash reports (with no personal data, IP addresses, filenames, or AppleTalk names) to help keep AfterTalk reliable.
+
+You can turn either setting off anytime under **Settings → Application → General → Privacy**, or opt out in headless and scripted environments with `AFTERTALK_NO_TELEMETRY=1` or `DO_NOT_TRACK=1`.
+
+Once installed, continue with [Quick start](https://codebutler.github.io/AfterTalk/docs/start/), [Connections](https://codebutler.github.io/AfterTalk/docs/transports/), [CLI reference](https://codebutler.github.io/AfterTalk/docs/cli/), or [WebAssembly](https://codebutler.github.io/AfterTalk/docs/embed/).
 
 # Connections
 
@@ -1664,7 +1609,7 @@ Check GitHub Releases against your installed version and print channel-specific 
 
 ### Linux & Raspberry Pi (`systemd`)
 
-Install `aftertalk-cli` from the [APT repository](https://codebutler.github.io/AfterTalk/docs/install/#debian-ubuntu--raspberry-pi-os) (which grants `cap_net_raw` and `cap_net_admin` to `/usr/bin/aft`), then create a systemd service unit:
+Install `aftertalk-cli` from the [APT repository](https://codebutler.github.io/AfterTalk/docs/install/#linux) (which grants `cap_net_raw` and `cap_net_admin` to `/usr/bin/aft`), then create a systemd service unit:
 
 ```ini title="/etc/systemd/system/aftertalk-afp.service"
 [Unit]

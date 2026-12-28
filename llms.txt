@@ -5,7 +5,7 @@
 ## Getting started
 
 - [Quick start](https://codebutler.github.io/AfterTalk/docs/start/): Download AfterTalk, finish Setup Assistant, and make your first connection to a vintage Mac.
-- [Installation](https://codebutler.github.io/AfterTalk/docs/install/): Install AfterTalk on macOS, Debian, Ubuntu, Raspberry Pi OS, Linux AppImage, Arch Linux, or build it from source.
+- [Installation](https://codebutler.github.io/AfterTalk/docs/install/): Install AfterTalk on macOS or Linux, keep it updated, or build from source.
 - [Connections](https://codebutler.github.io/AfterTalk/docs/transports/): Connect vintage Macs over Ethernet, TashTalk USB LocalTalk, LocalTalk over UDP, or TCP/IP.
 - [Compatibility](https://codebutler.github.io/AfterTalk/docs/compatibility/): Vintage Macs, Apple IIgs, and modern macOS, Linux, Raspberry Pi, and WebAssembly platforms supported by AfterTalk.
 - [Troubleshooting](https://codebutler.github.io/AfterTalk/docs/troubleshooting/): Solutions for common AfterTalk issues including AppleTalk over Wi-Fi, Chooser discovery, authentication, OS mounting, and the macOS Helper daemon.
