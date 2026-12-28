@@ -11,6 +11,7 @@
 import { L2EthernetSwitch } from './l2-switch.mjs';
 import { startAfterTalkHost } from './aftertalk-host.mjs';
 import { startBasiliskMachine } from './basilisk-host.mjs';
+import { PrintPDFManager } from './print-pdf-manager.mjs';
 
 const MAX_RECENT_FRAMES = 200;
 
@@ -410,6 +411,7 @@ async function bootDesktop() {
   // Platinum window (Chooser, File Browsers, Settings, Get Info) floats independently right
   // on the desktop alongside Classic Mac emulator windows and desktop icons!
   const aftertalkCanvas = document.getElementById('aftertalk-canvas');
+  const printBannerEl = document.getElementById('print-banner');
   wm.register('aftertalk', aftertalkCanvas);
   wm.focus('aftertalk');
 
@@ -417,6 +419,23 @@ async function bootDesktop() {
     aftertalkHost?.setFocused(activeId === 'aftertalk');
     renderTaskbarWindows();
   };
+
+  const fallbackR2Base = manifest.defaultAssetBaseUrl
+    ? (manifest.defaultAssetBaseUrl.endsWith('/') ? manifest.defaultAssetBaseUrl : `${manifest.defaultAssetBaseUrl}/`)
+    : 'https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/demo/';
+
+  const printManager = new PrintPDFManager({
+    bannerEl: printBannerEl,
+    gsBaseUrl: `${assetBase}gs/`,
+    fallbackGsBaseUrl: `${fallbackR2Base}gs/`,
+    onJobStatus: (jobID, status, pdfByteCount, detail, filename) => {
+      aftertalkHost?.reportPrintJobStatus(jobID, status, pdfByteCount, detail, filename);
+    },
+    onOpenQueue: () => {
+      aftertalkHost?.openPrinters();
+      wm.focus('aftertalk');
+    },
+  });
 
   aftertalkHost = await startAfterTalkHost({
     canvas: aftertalkCanvas,
@@ -426,6 +445,12 @@ async function bootDesktop() {
     lanMode: true,
     transparent: true,
     onEthTx: (frame) => ethSwitch.send('aftertalk', frame),
+    onPrintJobReceived: (meta, bytes) => {
+      void printManager.handlePrintJob(meta, bytes);
+    },
+    onPrintJobOpen: (jobID, opts) => {
+      printManager.openJob(jobID, opts);
+    },
     onStatus: setBootStatus,
     isFocused: () => wm.activeId === 'aftertalk',
     onFocusRequest: () => {
@@ -814,6 +839,22 @@ async function bootDesktop() {
     openAfterTalkChooser() {
       aftertalkHost?.openChooser();
       wm.focus('aftertalk');
+    },
+    openAfterTalkPrinters() {
+      aftertalkHost?.openPrinters();
+      wm.focus('aftertalk');
+    },
+    getPrintJobs() {
+      return printManager.getJobsSummary();
+    },
+    getPrintJobPDFBase64(jobID) {
+      return printManager.getJobPDFBase64(jobID);
+    },
+    openPrintJob(jobID, opts) {
+      return printManager.openJob(jobID, opts);
+    },
+    hasGhostscriptWorkerStarted() {
+      return printManager.hasWorkerStarted();
     },
     openMCPActivity() {
       aftertalkHost?.openMCPActivity();
