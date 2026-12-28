@@ -88,6 +88,22 @@ jobs:
           swift --version
           xcodebuild -version
 
+      - name: Cache Xcode DerivedData (macOS Release)
+        uses: actions/cache@v4
+        with:
+          path: .build-release-macos/DerivedData
+          key: macos-release-deriveddata-${{ hashFiles('project.yml', 'Package.swift', 'Package.resolved') }}
+          restore-keys: |
+            macos-release-deriveddata-
+
+      - name: Cache SwiftPM Release build (macOS)
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: macos-release-spm-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          restore-keys: |
+            macos-release-spm-
+
       - name: Evaluate signing & notarization secrets
         id: signing
         env:
@@ -222,6 +238,7 @@ jobs:
             --build-number "$GITHUB_RUN_NUMBER"
             --arch universal
             --team-id "$APPLE_TEAM_ID"
+            --derived-data-dir .build-release-macos/DerivedData
             --out-dir dist/macos
           )
           if [ -n "$SPARKLE_PUBLIC_ED_KEY" ]; then
