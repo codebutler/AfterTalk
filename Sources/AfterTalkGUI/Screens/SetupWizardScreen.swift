@@ -292,14 +292,41 @@ struct SetupWizardScreen: Screen {
                 let extStatus = fskit.extensionStatus
                 let inApps = fskit.isRunningFromApplications
 
-                if !inApps && (helperStatus != .enabled || (extStatus != .enabled && extStatus != .unavailable)) {
+                if !PlatformBridge.supportsPrivilegedHelper {
+                    let btnW: Float = 124
+                    Text("AfterTalk Helper: Not Available").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: innerW - btnW)
+                    BeginDisabled(true) {
+                        Button("Install Helper", size: ImVec2(btnW, 0)) {}
+                    }
+                    Caption(
+                        PlatformBridge.isBrowserHosted
+                            ? "Not available in the browser demo."
+                            : "Only available in the macOS desktop app."
+                    )
+
+                    Spacing()
+
+                    Text("Finder Driver: Not Available").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: innerW - btnW)
+                    BeginDisabled(true) {
+                        Button("Enable Driver...", size: ImVec2(btnW, 0)) {}
+                    }
+                    Caption(
+                        PlatformBridge.isBrowserHosted
+                            ? "Not available in the browser demo."
+                            : "Requires macOS 15.4 or later."
+                    )
+                } else if !inApps && (helperStatus != .enabled || (extStatus != .enabled && extStatus != .unavailable)) {
                     Text("Move AfterTalk to /Applications to install the Helper and Finder Driver.")
                         .wrapped()
                     Spacing()
                     let moveBtnLabel = "Move to Applications & Restart"
                     let moveBtnW = max(218, ceil(UI.calcTextSize(moveBtnLabel).x + 24))
-                    Button(moveBtnLabel, size: ImVec2(moveBtnW, 0)) { [self] in
-                        appState.moveToApplicationsAndRestart(fromWizard: true)
+                    BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) { [self] in
+                        Button(moveBtnLabel, size: ImVec2(moveBtnW, 0)) { [self] in
+                            appState.moveToApplicationsAndRestart(fromWizard: true)
+                        }
                     }
                 } else {
                     // Helper row
@@ -307,14 +334,18 @@ struct SetupWizardScreen: Screen {
                     if helperStatus == .requiresApproval {
                         let btnW: Float = 158
                         SameLine(offsetFromStartX: innerW - btnW)
-                        Button("Open System Settings...", size: ImVec2(btnW, 0)) {
-                            fskit.openSystemExtensionSettings()
+                        BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) {
+                            Button("Open System Settings...", size: ImVec2(btnW, 0)) {
+                                fskit.openSystemExtensionSettings()
+                            }
                         }
                     } else if helperStatus != .enabled {
                         let btnW: Float = 124
                         SameLine(offsetFromStartX: innerW - btnW)
-                        Button("Install Helper", size: ImVec2(btnW, 0)) {
-                            fskit.registerHelperDaemon()
+                        BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) {
+                            Button("Install Helper", size: ImVec2(btnW, 0)) {
+                                fskit.registerHelperDaemon()
+                            }
                         }
                     }
                     Caption("Ethernet access and Finder mounts.")
@@ -326,8 +357,10 @@ struct SetupWizardScreen: Screen {
                     if extStatus != .enabled && extStatus != .unavailable {
                         let btnW: Float = 124
                         SameLine(offsetFromStartX: innerW - btnW)
-                        Button("Enable Driver...", size: ImVec2(btnW, 0)) {
-                            fskit.openSystemExtensionSettings()
+                        BeginDisabled(!PlatformBridge.supportsPrivilegedHelper) {
+                            Button("Enable Driver...", size: ImVec2(btnW, 0)) {
+                                fskit.openSystemExtensionSettings()
+                            }
                         }
                     }
                     Caption(extStatus == .unavailable ? "Requires macOS 15.4 or later." : "Mount Classic Mac disks in Finder.")
@@ -352,7 +385,7 @@ struct SetupWizardScreen: Screen {
             if !cliStatus.isInstalled {
                 let btnLabel = "Install Command..."
                 let btnW = max(144, ceil(UI.calcTextSize(btnLabel).x + 24))
-                let canInstall = !fskit.needsMoveToApplications
+                let canInstall = PlatformBridge.supportsDesktopServices && !fskit.needsMoveToApplications
                 SameLine(offsetFromStartX: innerW - btnW)
                 BeginDisabled(!canInstall) {
                     Button(btnLabel, size: ImVec2(btnW, 0)) {
@@ -362,6 +395,9 @@ struct SetupWizardScreen: Screen {
             }
 
             let cliCaption: String = {
+                if !PlatformBridge.supportsDesktopServices {
+                    return "Not available in the browser demo."
+                }
                 if cliStatus.isInstalled {
                     return "Ready to use in Terminal and AI assistants."
                 }

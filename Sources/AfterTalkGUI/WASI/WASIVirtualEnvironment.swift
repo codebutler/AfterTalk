@@ -13,7 +13,9 @@ import AppleNetworkAssistant
 import AppleTalkCore
 import AppleTalkP2P
 import ClassicMacArchives
+import PAPProtocol
 import SwiftImGui
+import TimbuktuProtocol
 import Utilities
 
 // MARK: - In-Memory AFP Fork & Volume
@@ -729,10 +731,30 @@ final class WASIVirtualEnvironment {
                     }
                 }
 
-                // 4. Start live NBP + SLP discovery across the virtual EtherTalk & TCP/IP LAN.
+                // 4. In virtual LAN demo mode, automatically start the default "AfterTalk LaserWriter"
+                //    PAP virtual printer on our EtherTalk Phase 2 node so System 7.5.5 and Mac OS 8.1
+                //    discover it immediately in Chooser -> LaserWriter 8 without extra setup.
+                if Self.isVirtualLANMode {
+                    let printing = appState.printSharingService
+                    printing.printerName = PrintServerServiceConfiguration.Defaults.printerName
+                    printing.selectedInterface = "wasm0"
+                    printing.enableLaserWriter = true
+                    printing.enableImageWriterII = false
+                    printing.enableImageWriterLQ = false
+                    printing.enableDeskWriter = false
+                    printing.enableStyleWriter = false
+                    printing.enableLPR = false
+                    printing.destinationKind = PrintDestinationKind.savePDF.rawValue
+                    if printing.outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        printing.outputDirectory = "/Downloads/AfterTalk Prints"
+                    }
+                    printing.start(availableInterfaces: ["wasm0"], useXPC: false)
+                }
+
+                // 5. Start live NBP + SLP discovery across the virtual EtherTalk & TCP/IP LAN.
                 appState.startDiscovery()
 
-                // 5. In standalone GUI mode, auto-mount Macintosh HD over real ASP/AFP so the
+                // 6. In standalone GUI mode, auto-mount Macintosh HD over real ASP/AFP so the
                 //    browser opens straight to the live Platinum file browser.
                 if !Self.isVirtualLANMode {
                     let serverSLS = AppleTalkAddress(
@@ -753,6 +775,12 @@ final class WASIVirtualEnvironment {
             }
         }
         serverTasks.append(bootTask)
+    }
+
+    /// Creates a real EtherTalk Phase 2 `AFPTransport` targeting an arbitrary AppleTalk
+    /// Server Listening Socket (SLS) on the browser virtual L2 switch.
+    func makeAFPTransport(to address: AppleTalkAddress) -> any AFPTransport {
+        WASINodeAFPTransport(node: Self.node, serverSLS: address)
     }
 
     /// Returns a real EtherTalk Phase 2 `AFPTransport` targeting the selected AppleTalk server
@@ -835,6 +863,80 @@ final class WASIVirtualEnvironment {
         let slpServers = (appState?.slpBrowser.servers ?? []).map { s in
             "{\"name\":\(escape(s.displayName)),\"host\":\(escape(s.host)),\"port\":\(s.port)}"
         }
+        let printing = appState?.printSharingService
+        let printJobsJSON = (printing?.receivedJobs ?? []).map { j in
+            let outPathJSON = j.outputPath.map(escape) ?? "null"
+            return "{"
+                + "\"id\":\(escape(j.id.uuidString)),"
+                + "\"title\":\(escape(j.title)),"
+                + "\"fromAddress\":\(escape(j.fromAddress)),"
+                + "\"byteCount\":\(j.byteCount),"
+                + "\"format\":\(escape(j.format)),"
+                + "\"detail\":\(escape(j.detail)),"
+                + "\"outputPath\":\(outPathJSON),"
+                + "\"printerType\":\(escape(j.printerType.rawValue))"
+                + "}"
+        }.joined(separator: ",")
+        let printServerJSON = "{"
+            + "\"isRunning\":\((printing?.isRunning ?? false) ? "true" : "false"),"
+            + "\"isStarting\":\((printing?.isStarting ?? false) ? "true" : "false"),"
+            + "\"printerName\":\(escape(printing?.printerName ?? "")),"
+            + "\"boundAddress\":\(escape(printing?.boundAddress ?? "")),"
+            + "\"statusMessage\":\(escape(printing?.statusMessage ?? "")),"
+            + "\"errorMessage\":\(escape(printing?.errorMessage ?? "")),"
+            + "\"jobs\":[\(printJobsJSON)]"
+            + "}"
+        let mcpService = appState?.mcpService
+        let webMCPJSON: String = {
+            guard let mcp = mcpService else { return "null" }
+            let recent = mcp.recentActivity.prefix(20).map { entry in
+                "{\"clientName\":\(escape(entry.clientName)),\"operation\":\(escape(entry.operation)),\"detail\":\(escape(entry.detail)),\"succeeded\":\(entry.succeeded ? "true" : "false")}"
+            }.joined(separator: ",")
+            return "{"
+                + "\"isListening\":\(mcp.isListening ? "true" : "false"),"
+                + "\"browserSupported\":\(mcp.webMCPBrowserSupported ? "true" : "false"),"
+                + "\"apiVariant\":\(escape(mcp.webMCPAPIVariant)),"
+                + "\"registeredToolCount\":\(mcp.registeredToolCount),"
+                + "\"statusMessage\":\(escape(mcp.statusMessage)),"
+                + "\"showActivityWindow\":\((appState?.showMCPActivity ?? false) ? "true" : "false"),"
+                + "\"activityCount\":\(mcp.recentActivity.count),"
+                + "\"recentActivity\":[\(recent)]"
+                + "}"
+        }()
+        let timeServerJSON: String = {
+            guard let ts = appState?.timeServerService else { return "null" }
+            return "{"
+                + "\"isRunning\":\(ts.isRunning ? "true" : "false"),"
+                + "\"isStarting\":\(ts.isStarting ? "true" : "false"),"
+                + "\"timeLordRunning\":\(ts.timeLordRunning ? "true" : "false"),"
+                + "\"timeLordAddress\":\(escape(ts.timeLordAddress)),"
+                + "\"timeLordRequests\":\(ts.timeLordRequests),"
+                + "\"sntpRunning\":\(ts.sntpRunning ? "true" : "false"),"
+                + "\"sntpBoundPort\":\(ts.sntpBoundPort.map { String($0) } ?? "null"),"
+                + "\"sntpRequests\":\(ts.sntpRequests),"
+                + "\"statusMessage\":\(escape(ts.statusMessage)),"
+                + "\"errorMessage\":\(escape(ts.errorMessage))"
+                + "}"
+        }()
+        let ppcJSON: String = {
+            guard let ppc = appState?.ppcService else { return "null" }
+            let hostNames = ppc.hosts.map { escape($0.name) }.joined(separator: ",")
+            return "{"
+                + "\"isScanningHosts\":\(ppc.isScanningHosts ? "true" : "false"),"
+                + "\"hosts\":[\(hostNames)],"
+                + "\"statusMessage\":\(escape(ppc.statusMessage)),"
+                + "\"errorMessage\":\(escape(ppc.errorMessage))"
+                + "}"
+        }()
+        let timbuktuJSON: String = {
+            guard let tb2 = appState?.timbuktuService else { return "null" }
+            let hostNames = tb2.hosts.map { escape($0.endpoint.name) }.joined(separator: ",")
+            return "{"
+                + "\"isDiscovering\":\(tb2.isDiscovering ? "true" : "false"),"
+                + "\"hosts\":[\(hostNames)],"
+                + "\"lastError\":\(escape(tb2.lastError))"
+                + "}"
+        }()
         return "{"
             + "\"mac\":\(escape(macStr)),"
             + "\"nodeAddress\":\(addrJSON),"
@@ -856,11 +958,16 @@ final class WASIVirtualEnvironment {
             + "\"p2pRelayCount\":\((p2p?.snapshot.connectedRelayCount ?? 0)),"
             + "\"slpServers\":[\(slpServers.joined(separator: ","))],"
             + "\"selectedChooserService\":\(escape(chooserService)),"
+            + "\"webMCP\":\(webMCPJSON),"
             + "\"discoveredServers\":\(encodeServers(servers)),"
             + "\"discoveredPrinters\":\(encodeServers(printers)),"
             + "\"allNBPEntries\":\(encodeServers(allEntries)),"
             + "\"discoveredRemoteControl\":[\(anaMachines.joined(separator: ","))],"
             + "\"anaRemoteWindows\":[\(anaWindows.joined(separator: ","))],"
+            + "\"timeServer\":\(timeServerJSON),"
+            + "\"ppc\":\(ppcJSON),"
+            + "\"timbuktu\":\(timbuktuJSON),"
+            + "\"printServer\":\(printServerJSON),"
             + "\"browserSessions\":[\(sessions.joined(separator: ","))]"
             + "}"
     }

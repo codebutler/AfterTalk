@@ -265,6 +265,33 @@ final class PrintSharingService {
         }
     }
 
+    /// Updates an existing print job entry in-place (for example when an asynchronous
+    /// PostScript-to-PDF converter finishes or reports an error).
+    func updateReceivedJob(
+        id: UUID,
+        format: String? = nil,
+        detail: String? = nil,
+        outputPath: String?? = nil,
+        byteCount: Int? = nil
+    ) {
+        guard let idx = receivedJobs.firstIndex(where: { $0.id == id }) else { return }
+        let existing = receivedJobs[idx]
+        receivedJobs[idx] = ReceivedPrintJobRecord(
+            id: existing.id,
+            title: existing.title,
+            fromAddress: existing.fromAddress,
+            byteCount: byteCount ?? existing.byteCount,
+            receivedAt: existing.receivedAt,
+            format: format ?? existing.format,
+            detail: detail ?? existing.detail,
+            outputPath: outputPath ?? existing.outputPath,
+            transport: existing.transport,
+            printerType: existing.printerType,
+            userHost: existing.userHost,
+            queue: existing.queue
+        )
+    }
+
 
     var selectedJob: ReceivedPrintJobRecord? {
         let idx = Int(selectedJobIndex)

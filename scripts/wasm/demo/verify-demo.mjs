@@ -230,6 +230,7 @@ async function main() {
     pageExceptions.push(text);
   });
   cdp.on('Network.loadingFailed', (p) => {
+    if (p.canceled) return;
     failedRequests.push(`${p.errorText} (${p.type})`);
   });
 
@@ -249,6 +250,35 @@ async function main() {
       });
     }
     await setColorScheme('light');
+
+    // Inject a browser WebMCP (`navigator.modelContext`) harness before document load
+    // so AfterTalk's startup auto-registration is captured cleanly for end-to-end verification.
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `
+        (function() {
+          const capturedTools = new Map();
+          window.__webmcpCapturedTools = capturedTools;
+          const modelContext = {
+            registerTool(tool) {
+              capturedTools.set(tool.name, tool);
+              return { unregister() { capturedTools.delete(tool.name); } };
+            },
+            unregisterTool(name) {
+              capturedTools.delete(name);
+            },
+          };
+          try {
+            Object.defineProperty(navigator, 'modelContext', {
+              value: modelContext,
+              configurable: true,
+              enumerable: true,
+            });
+          } catch {
+            navigator.modelContext = modelContext;
+          }
+        })();
+      `,
+    });
 
     await cdp.send('Page.navigate', { url });
 
@@ -273,7 +303,7 @@ async function main() {
         })()
       `);
       if (probe?.error) throw new Error(`Demo splash error: ${probe.error}`);
-      if (probe?.ready && probe.status?.nodeAddress && probe.status?.serverRunning && probe.stats?.frameCount >= 20) {
+      if (probe?.ready && probe.status?.nodeAddress && probe.status?.serverRunning && probe.status?.printServer?.isRunning && probe.stats?.frameCount >= 20) {
         atStatus = probe;
         break;
       }
@@ -307,6 +337,8 @@ async function main() {
           hitInside,
           hitEmpty,
           discoveredServers: status?.discoveredServers || [],
+          printServer: status?.printServer || null,
+          gsStartedAtBoot: window.afterTalkDemo.hasGhostscriptWorkerStarted(),
         };
       })()
     `);
@@ -321,6 +353,12 @@ async function main() {
     if (overlayCheck.hitEmpty) throw new Error('Expected afterTalkHitTest on empty desktop to be false');
     if (overlayCheck.discoveredServers.some((s) => s.object === 'AfterTalk')) {
       throw new Error('AfterTalk must NOT list its own server in its own AppleShare Chooser list');
+    }
+    if (!overlayCheck.printServer?.isRunning || overlayCheck.printServer?.printerName !== 'AfterTalk LaserWriter') {
+      throw new Error(`Expected AfterTalk LaserWriter virtual print server auto-started, got ${JSON.stringify(overlayCheck.printServer)}`);
+    }
+    if (overlayCheck.gsStartedAtBoot) {
+      throw new Error('Expected Ghostscript WASM worker to be lazy-loaded (not started at boot)');
     }
 
     await setColorScheme('light');
@@ -464,7 +502,7 @@ async function main() {
       `);
     }
 
-    // Focus System 7.5.5 window, wait briefly for Startup Items ("Infinite HD") to finish opening,
+    // Focus System 7.5.5 window, wait briefly for Startup Items ("Stickies") to finish opening,
     // then pull down Apple Menu -> Chooser
     await cdp.eval(`window.afterTalkDemo.focusWindow('machine-system-7.5.5')`);
     await sleep(3000);
@@ -491,11 +529,20 @@ async function main() {
     await cdp.screenshot(path.join(shotsDir, '06-sys755-chooser-appleshare.png'));
     console.log('==> Captured 06-sys755-chooser-appleshare.png');
 
-    // Now select "AfterTalk" in System 7.5.5's Chooser list (guest x=380, y=110) and double-click it
-    // to connect via Guest over real EtherTalk Phase 2 -> ASP -> AFP 2.2!
+    // Now select "AfterTalk" in System 7.5.5's Chooser list (guest x=380, y=110) and click OK
+    // via Enter (immune to double-click timing under load) to connect via Guest over real EtherTalk!
     console.log('==> Connecting from System 7.5.5 Chooser to AfterTalk AFP server...');
-    await macClick(380, 110, 2);
-    await sleep(2000);
+    await macClick(380, 110, 1);
+    await sleep(300);
+    await cdp.eval(`
+      (async () => {
+        const m = window.afterTalkDemo.getMachine('system-7.5.5');
+        m.sendKey('Enter', true);
+        await new Promise(r => setTimeout(r, 80));
+        m.sendKey('Enter', false);
+      })()
+    `);
+    await sleep(3200);
     await cdp.screenshot(path.join(shotsDir, '07-sys755-afp-login.png'));
     console.log('==> Captured 07-sys755-afp-login.png');
 
@@ -508,18 +555,12 @@ async function main() {
         m.sendKey('Enter', false);
       })()
     `);
-    await sleep(2200);
+    await sleep(3200);
     await cdp.screenshot(path.join(shotsDir, '08-sys755-volume-picker.png'));
     console.log('==> Captured 08-sys755-volume-picker.png');
 
-    await cdp.eval(`
-      (async () => {
-        const m = window.afterTalkDemo.getMachine('system-7.5.5');
-        m.sendKey('Enter', true);
-        await new Promise(r => setTimeout(r, 80));
-        m.sendKey('Enter', false);
-      })()
-    `);
+    // Confirm mounting "AfterTalk Shared" in System 7.5.5's volume picker (click OK at guest x=490, y=333)
+    await macClick(490, 333, 1);
     await sleep(2500);
     async function macKey(code, modifiers = []) {
       await cdp.eval(`
@@ -549,61 +590,193 @@ async function main() {
         '6': ['Digit6', false], '7': ['Digit7', false], '8': ['Digit8', false],
         '9': ['Digit9', false],
       };
+      const keys = [];
       for (const ch of text) {
         if (ch >= 'a' && ch <= 'z') {
-          await macKey(`Key${ch.toUpperCase()}`);
+          keys.push([`Key${ch.toUpperCase()}`, false]);
         } else if (ch >= 'A' && ch <= 'Z') {
-          await macKey(`Key${ch}`, ['ShiftLeft']);
+          keys.push([`Key${ch}`, true]);
         } else if (charMap[ch]) {
-          await macKey(charMap[ch][0], charMap[ch][1] ? ['ShiftLeft'] : []);
+          keys.push(charMap[ch]);
         }
-        await sleep(30);
       }
+      await cdp.eval(`
+        (async () => {
+          const m = window.afterTalkDemo.getMachine('system-7.5.5');
+          for (const [code, shift] of ${JSON.stringify(keys)}) {
+            if (shift) {
+              m.sendKey('ShiftLeft', true);
+              await new Promise(r => setTimeout(r, 25));
+            }
+            m.sendKey(code, true);
+            await new Promise(r => setTimeout(r, 40));
+            m.sendKey(code, false);
+            await new Promise(r => setTimeout(r, 25));
+            if (shift) {
+              m.sendKey('ShiftLeft', false);
+              await new Promise(r => setTimeout(r, 25));
+            }
+          }
+        })()
+      `);
     }
 
-    // Close Chooser window (click its close box at x=98, y=73) so we see AfterTalk Shared mounted on Desktop!
+    // Before closing Chooser, select LaserWriter 8 -> AfterTalk LaserWriter via live EtherTalk NBP!
+    console.log('==> Selecting LaserWriter 8 -> AfterTalk LaserWriter in System 7.5.5 Chooser...');
+    await macClick(245, 222, 1);
+    await sleep(3000);
+    await macClick(390, 110, 1);
+    await sleep(1500);
+    await cdp.screenshot(path.join(shotsDir, '08b-sys755-chooser-laserwriter8.png'));
+    console.log('==> Captured 08b-sys755-chooser-laserwriter8.png');
+
+    // Close Chooser window (click its close box at x=98, y=73) and dismiss any
+    // "You have changed your current printer" alert so we see AfterTalk Shared mounted on Desktop!
     await macClick(98, 73, 1);
+    await sleep(1200);
+    await macKey('Enter');
     await sleep(1200);
     await cdp.screenshot(path.join(shotsDir, '09-sys755-mounted-desktop.png'));
     console.log('==> Captured 09-sys755-mounted-desktop.png');
 
-    // Step B: Turn on Personal File Sharing in System 7.5.5 ("Quadra 650")!
-    // Open Control Panels from Apple Menu (item y=124), select "Sharing Setup", and open it (Cmd+O).
-    console.log('==> Opening Control Panels -> Sharing Setup inside System 7.5.5...');
-    await macDrag(18, 10, 48, 124, 350);
-    await sleep(1800);
-    await macType('sha');
-    await sleep(350);
-    await macKey('KeyO', ['MetaLeft']);
+    // Step A2: Print the Stickies note via LaserWriter 8 -> AfterTalk LaserWriter (PAP -> Ghostscript WASM -> PDF)!
+    console.log('==> Printing Stickies note from System 7.5.5 to AfterTalk LaserWriter (PAP -> Ghostscript WASM -> PDF)...');
+    await macClick(120, 100, 1);
+    await sleep(600);
+    await macKey('KeyP', ['MetaLeft']);
     await sleep(2200);
-    await cdp.screenshot(path.join(shotsDir, '09b-sharing-setup.png'));
-    console.log('==> Captured 09b-sharing-setup.png');
+    await cdp.screenshot(path.join(shotsDir, '09a-sys755-print-dialog.png'));
+    console.log('==> Captured 09a-sys755-print-dialog.png');
+    await macKey('Enter');
+    await sleep(1000);
 
-    // Fill Owner Name ("Eric"), Tab, Owner Password ("classic" -> avoids empty-password alert!),
-    // Tab, Macintosh Name ("Quadra 650")
-    await macType('Eric');
-    await sleep(150);
-    await macKey('Tab');
-    await sleep(150);
-    await macType('classic');
-    await sleep(150);
-    await macKey('Tab');
-    await sleep(150);
-    await macType('Quadra 650');
-    await sleep(300);
+    // Open AfterTalk Printing Activity and wait for Ghostscript WASM conversion to finish
+    await cdp.eval(`window.afterTalkDemo.openAfterTalkPrinters()`);
+    await waitFrames(cdp, 12);
 
-    // Click "Start" under File Sharing (guest x=210, y=206)!
-    console.log('==> Clicking Start under File Sharing in System 7.5.5 Sharing Setup...');
-    await macClick(210, 206, 1);
-    await sleep(8000);
-    await cdp.screenshot(path.join(shotsDir, '09c-sharing-started.png'));
-    console.log('==> Captured 09c-sharing-started.png');
+    const printWaitStart = Date.now();
+    let readyPrintJob = null;
+    while (Date.now() - printWaitStart < 60000) {
+      const pJobs = await cdp.eval(`window.afterTalkDemo.getPrintJobs()`);
+      if (pJobs?.length > 0) {
+        if (pJobs[0].status === 'ready') {
+          readyPrintJob = pJobs[0];
+          break;
+        }
+        if (pJobs[0].status === 'error') {
+          throw new Error(`Virtual Print Server PDF conversion failed: ${pJobs[0].error}`);
+        }
+      }
+      await sleep(1000);
+    }
+    if (!readyPrintJob) {
+      throw new Error('Timed out waiting for System 7.5.5 LaserWriter 8 print job to convert to PDF');
+    }
+    const pdfB64 = await cdp.eval(`window.afterTalkDemo.getPrintJobPDFBase64(${JSON.stringify(readyPrintJob.jobID)})`);
+    const pdfBytes = Buffer.from(pdfB64 || '', 'base64');
+    const pdfHeader = pdfBytes.subarray(0, 8).toString('ascii');
+    const pdfOutPath = path.join(shotsDir, readyPrintJob.filename);
+    fs.writeFileSync(pdfOutPath, pdfBytes);
+    const printBannerState = await cdp.eval(`({
+      visible: Boolean(document.getElementById('print-banner') && !document.getElementById('print-banner').classList.contains('hidden')),
+      text: document.getElementById('print-banner')?.textContent?.trim() || '',
+      gsStarted: window.afterTalkDemo.hasGhostscriptWorkerStarted(),
+    })`);
+    console.log('==> Live Print Job converted:', JSON.stringify(readyPrintJob), 'pdfHeader:', JSON.stringify(pdfHeader), 'banner:', JSON.stringify(printBannerState));
+    if (!readyPrintJob.filename.endsWith('.pdf')) {
+      throw new Error(`Expected .pdf print filename, got ${readyPrintJob.filename}`);
+    }
+    if (!pdfHeader.startsWith('%PDF-') || pdfBytes.byteLength < 500) {
+      throw new Error(`Expected valid %PDF- output, got ${pdfBytes.byteLength}B header=${JSON.stringify(pdfHeader)}`);
+    }
+    if (!readyPrintJob.autoDownloadTriggered) {
+      throw new Error('Expected automatic browser .pdf download to trigger');
+    }
+    if (!printBannerState.visible || !printBannerState.text.includes('.pdf')) {
+      throw new Error(`Expected Platinum print notification banner with .pdf filename, got ${JSON.stringify(printBannerState)}`);
+    }
+    if (!printBannerState.gsStarted) {
+      throw new Error('Expected Ghostscript WASM worker to have started for PostScript conversion');
+    }
 
-    // Close Sharing Setup (Cmd+W), then close Control Panels (Cmd+W) so System 7.5.5 desktop is clean
-    await macKey('KeyW', ['MetaLeft']);
-    await sleep(600);
-    await macKey('KeyW', ['MetaLeft']);
-    await sleep(600);
+    await setColorScheme('light');
+    await waitFrames(cdp, 15);
+    await cdp.screenshot(path.join(shotsDir, '16-print-server-light.png'));
+    console.log('==> Captured 16-print-server-light.png');
+
+    await setColorScheme('dark');
+    await waitFrames(cdp, 15);
+    await cdp.screenshot(path.join(shotsDir, '17-print-server-dark.png'));
+    console.log('==> Captured 17-print-server-dark.png');
+
+    // Return to Light mode, dismiss the print banner, close Printing Activity, and click Finder
+    // desktop inside System 7.5.5 so Finder (not Stickies) is frontmost before Step B.
+    await setColorScheme('light');
+    await cdp.eval(`document.querySelector('#print-banner .print-banner-close')?.click();`);
+    await waitFrames(cdp, 6);
+    const printerRects = await cdp.eval(`window.afterTalkDemo.getAfterTalkWindowRects()`);
+    const pWin = printerRects.find((r) => r.w >= 700) || printerRects[printerRects.length - 1];
+    if (pWin) {
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pWin.x + 12, y: pWin.y + 11, buttons: 0 });
+      await sleep(40);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pWin.x + 12, y: pWin.y + 11, button: 'left', buttons: 1, clickCount: 1 });
+      await sleep(40);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pWin.x + 12, y: pWin.y + 11, button: 'left', buttons: 0, clickCount: 1 });
+      await sleep(120);
+    }
+    await cdp.eval(`window.afterTalkDemo.openAfterTalkChooser(); window.afterTalkDemo.focusWindow('machine-system-7.5.5');`);
+    await waitFrames(cdp, 8);
+    await macClick(560, 350, 1);
+    await sleep(400);
+
+    // Step B: If System 7.5.5 ("Quadra 650") is not already advertising AFPServer (older local Yore disk),
+    // turn on Personal File Sharing via Control Panels -> Sharing Setup. On `System-7.5-v2.HD.dsk`,
+    // Personal File Sharing ("Quadra 650") is already running at boot with Guest access enabled.
+    const preCheckQuadra = await cdp.eval(`
+      (window.afterTalkDemo.getAfterTalkStatus()?.discoveredServers || []).some(
+        (s) => s.object === 'Quadra 650' && s.type === 'AFPServer',
+      )
+    `);
+    let quadraUsesRegisteredLogin = false;
+    if (!preCheckQuadra) {
+      quadraUsesRegisteredLogin = true;
+      console.log('==> Opening Control Panels -> Sharing Setup inside System 7.5.5...');
+      await macDrag(18, 10, 48, 124, 350);
+      await sleep(1800);
+      await macType('sha');
+      await sleep(350);
+      await macKey('KeyO', ['MetaLeft']);
+      await sleep(2200);
+      await cdp.screenshot(path.join(shotsDir, '09b-sharing-setup.png'));
+      console.log('==> Captured 09b-sharing-setup.png');
+
+      // Fill Owner Name ("Eric"), Tab, Owner Password ("classic"), Tab, Macintosh Name ("Quadra 650")
+      await macType('Eric');
+      await sleep(150);
+      await macKey('Tab');
+      await sleep(150);
+      await macType('classic');
+      await sleep(150);
+      await macKey('Tab');
+      await sleep(150);
+      await macType('Quadra 650');
+      await sleep(300);
+
+      // Click "Start" under File Sharing (guest x=210, y=206)!
+      console.log('==> Clicking Start under File Sharing in System 7.5.5 Sharing Setup...');
+      await macClick(210, 206, 1);
+      await sleep(8000);
+      await cdp.screenshot(path.join(shotsDir, '09c-sharing-started.png'));
+      console.log('==> Captured 09c-sharing-started.png');
+
+      // Close Sharing Setup (Cmd+W), then close Control Panels (Cmd+W) so System 7.5.5 desktop is clean
+      await macKey('KeyW', ['MetaLeft']);
+      await sleep(600);
+      await macKey('KeyW', ['MetaLeft']);
+      await sleep(600);
+    } else {
+      console.log('==> Quadra 650:AFPServer@* already running at boot (System-7.5-v2.HD.dsk); skipping Sharing Setup.');
+    }
 
     // Trigger AfterTalk NBP refresh and wait until Quadra 650 appears in AfterTalk's Chooser!
     await cdp.eval(`window.afterTalkDemo.triggerNBPRefresh()`);
@@ -622,6 +795,143 @@ async function main() {
     }
     console.log('==> Confirmed Quadra 650:AFPServer@* live in AfterTalk Chooser!');
 
+    // Step B2: End-to-End WebMCP (`navigator.modelContext`) Verification against live Quadra 650!
+    // 1. Confirm AfterTalk auto-registered its live MCP tools on startup via `registerTool(...)`.
+    const webmcpStartup = await cdp.eval(`
+      (function() {
+        const captured = Array.from(window.__webmcpCapturedTools?.keys() || []);
+        const status = window.afterTalkDemo.getAfterTalkStatus()?.webMCP || null;
+        const bridgeStatus = window.aftertalkMCP?.status?.() || null;
+        return { captured, status, bridgeStatus };
+      })()
+    `);
+    console.log('==> WebMCP startup registration:', JSON.stringify(webmcpStartup));
+    for (const requiredTool of ['talk_discover', 'talk_probe', 'afp_connect', 'afp_ls', 'ana_discover', 'ana_screenshot', 'gui_state', 'gui_action']) {
+      if (!webmcpStartup.captured.includes(requiredTool)) {
+        throw new Error(`Expected WebMCP tool '${requiredTool}' to be registered via navigator.modelContext.registerTool, got: ${JSON.stringify(webmcpStartup.captured)}`);
+      }
+    }
+    if (!webmcpStartup.status?.browserSupported || !String(webmcpStartup.status?.statusMessage || '').includes('WebMCP active')) {
+      throw new Error(`Expected AfterTalk MCP Activity status to report 'WebMCP active', got: ${JSON.stringify(webmcpStartup.status)}`);
+    }
+
+    // 2. Invoke registered WebMCP tools directly through the captured `execute(args, client)` callbacks!
+    const webmcpRun = await cdp.eval(`
+      (async function() {
+        const tools = window.__webmcpCapturedTools;
+        const agent = { name: 'WebMCP Agent' };
+
+        const discoverRes = await tools.get('talk_discover').execute({ nbp_type: 'AFPServer' }, agent);
+        const discoverData = JSON.parse(discoverRes.content[0].text);
+
+        const probeRes = await tools.get('talk_probe').execute({ target: 'Quadra 650', ping_count: 2 }, agent);
+        const probeData = JSON.parse(probeRes.content[0].text);
+
+        let connectRes = await tools.get('afp_connect').execute({
+          server: 'Quadra 650',
+          volume: 'Macintosh HD',
+          credentials: ${quadraUsesRegisteredLogin ? `{ mode: 'password', username: 'Eric', password: 'classic' }` : `{ mode: 'guest' }`},
+        }, agent);
+        let connectData = JSON.parse(connectRes.content[0].text);
+        if (connectRes.isError) {
+          connectRes = await tools.get('afp_connect').execute({
+            server: 'Quadra 650',
+            volume: 'Macintosh HD',
+            credentials: ${quadraUsesRegisteredLogin ? `{ mode: 'guest' }` : `{ mode: 'password', username: 'Eric', password: 'classic' }`},
+          }, agent);
+          connectData = JSON.parse(connectRes.content[0].text);
+        }
+
+        const lsRes = await tools.get('afp_ls').execute({
+          session_id: connectData.session_id,
+          volume: 'Macintosh HD',
+          path: '/',
+        }, agent);
+        const lsData = JSON.parse(lsRes.content[0].text);
+
+        const disconnectRes = await tools.get('afp_disconnect').execute({
+          session_id: connectData.session_id,
+        }, agent);
+        const disconnectData = JSON.parse(disconnectRes.content[0].text);
+
+        const openActRes = await tools.get('gui_action').execute({
+          action: 'open_window',
+          window: 'mcp_activity',
+        }, agent);
+
+        const finalWebMCP = window.afterTalkDemo.getAfterTalkStatus()?.webMCP || null;
+        return {
+          discoverError: discoverRes.isError,
+          discoverData,
+          probeError: probeRes.isError,
+          probeData,
+          connectError: connectRes.isError,
+          connectData,
+          lsError: lsRes.isError,
+          lsData,
+          disconnectError: disconnectRes.isError,
+          disconnectData,
+          openActError: openActRes.isError,
+          finalWebMCP,
+        };
+      })()
+    `);
+    console.log('==> Live WebMCP tool execution results:', JSON.stringify({
+      discoveredCount: webmcpRun.discoverData?.count,
+      discoveredEntities: (webmcpRun.discoverData?.entities || []).map((e) => e.nbp_name),
+      probePing: webmcpRun.probeData?.ping,
+      probeAFP: webmcpRun.probeData?.afp?.server_name,
+      connectedSession: webmcpRun.connectData?.session_id,
+      connectedVolumes: (webmcpRun.connectData?.volumes || []).map((v) => v.name),
+      macHDEntries: (webmcpRun.lsData?.entries || []).map((e) => e.name),
+      activityCount: webmcpRun.finalWebMCP?.activityCount,
+      statusMessage: webmcpRun.finalWebMCP?.statusMessage,
+    }));
+
+    if (webmcpRun.discoverError) throw new Error(`WebMCP talk_discover failed: ${JSON.stringify(webmcpRun.discoverData)}`);
+    const sawQuadraViaWebMCP = (webmcpRun.discoverData?.entities || []).some(
+      (e) => e.object === 'Quadra 650' && e.type === 'AFPServer',
+    );
+    if (!sawQuadraViaWebMCP) {
+      throw new Error(`WebMCP talk_discover did not return Quadra 650:AFPServer@*: ${JSON.stringify(webmcpRun.discoverData)}`);
+    }
+    if (webmcpRun.probeError) {
+      throw new Error(`WebMCP talk_probe failed: ${JSON.stringify(webmcpRun.probeData)}`);
+    }
+    if (webmcpRun.connectError || !webmcpRun.connectData?.session_id) {
+      throw new Error(`WebMCP afp_connect failed: ${JSON.stringify(webmcpRun.connectData)}`);
+    }
+    if (webmcpRun.lsError || !(webmcpRun.lsData?.entries?.length > 0)) {
+      throw new Error(`WebMCP afp_ls on Quadra 650 Macintosh HD failed: ${JSON.stringify(webmcpRun.lsData)}`);
+    }
+    if (webmcpRun.disconnectError) {
+      throw new Error(`WebMCP afp_disconnect failed: ${JSON.stringify(webmcpRun.disconnectData)}`);
+    }
+    if (!webmcpRun.finalWebMCP?.showActivityWindow) {
+      throw new Error('WebMCP gui_action did not open MCP Activity window');
+    }
+    if ((webmcpRun.finalWebMCP?.activityCount || 0) < 5) {
+      throw new Error(`Expected >= 5 live WebMCP activity entries, got ${webmcpRun.finalWebMCP?.activityCount}`);
+    }
+
+    // Bring AfterTalk to front so MCP Activity (positioned cleanly below Chooser on the left)
+    // is 100% unobstructed alongside System 7.5.5, then capture Light & Dark Platinum screenshots!
+    await cdp.eval(`window.afterTalkDemo.focusWindow('aftertalk')`);
+    await setColorScheme('light');
+    await waitFrames(cdp, 16);
+    await cdp.screenshot(path.join(shotsDir, '09d-webmcp-activity-light.png'));
+    console.log('==> Captured 09d-webmcp-activity-light.png');
+
+    await setColorScheme('dark');
+    await waitFrames(cdp, 16);
+    await cdp.screenshot(path.join(shotsDir, '09e-webmcp-activity-dark.png'));
+    console.log('==> Captured 09e-webmcp-activity-dark.png');
+
+    // Close MCP Activity so the Chooser double-click step below hits Chooser cleanly
+    await cdp.eval(`window.aftertalkMCP.callTool('gui_action', { action: 'close_window', window: 'mcp_activity' })`);
+    await setColorScheme('light');
+    await waitFrames(cdp, 12);
+
     // Step C: Double-click "Quadra 650" directly in AfterTalk's floating Chooser window
     // (real browser mouse events proving transparent overlay hit-test + z-order raise!).
     // Desktop stage starts at page y = 0 (no top bar).
@@ -632,8 +942,8 @@ async function main() {
     await cdp.screenshot(path.join(shotsDir, '10a-aftertalk-login-modal.png'));
     console.log('==> Captured 10a-aftertalk-login-modal.png');
 
-    // Type Registered User credentials ("Eric" / "classic") into AfterTalk's Connect to Server modal
-    // and press Enter to authenticate over live ASP/AFP 2.1 to System 7.5.5 (Quadra 650)!
+    // Type Registered User credentials ("Eric" / "classic") or select Guest (for pre-shared R2 image)
+    // into AfterTalk's Connect to Server modal and press Enter to authenticate over live ASP/AFP 2.1!
     async function browserType(text) {
       for (const ch of text) {
         await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', text: ch, unmodifiedText: ch, key: ch });
@@ -649,12 +959,28 @@ async function main() {
       await sleep(60);
     }
 
-    console.log('==> Logging into Quadra 650 as Eric over live ASP/AFP 2.1...');
-    await browserType('Eric');
-    await browserKey('Tab', 'Tab', 9);
-    await browserType('classic');
-    await waitFrames(cdp, 8);
-    await browserKey('Enter', 'Enter', 13);
+    if (quadraUsesRegisteredLogin) {
+      console.log('==> Logging into Quadra 650 as Eric over live ASP/AFP 2.1...');
+      await browserType('Eric');
+      await browserKey('Tab', 'Tab', 9);
+      await browserType('classic');
+      await waitFrames(cdp, 8);
+      await browserKey('Enter', 'Enter', 13);
+    } else {
+      console.log('==> Logging into pre-shared Quadra 650 as Guest over live ASP/AFP 2.1...');
+      // Click the "Guest" radio button inside Connect to Server modal (x=92, y=140), then Connect (x=436, y=290)
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 92, y: 140, buttons: 0 });
+      await sleep(50);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 92, y: 140, button: 'left', buttons: 1, clickCount: 1 });
+      await sleep(50);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 92, y: 140, button: 'left', buttons: 0, clickCount: 1 });
+      await waitFrames(cdp, 10);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 436, y: 290, buttons: 0 });
+      await sleep(50);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 436, y: 290, button: 'left', buttons: 1, clickCount: 1 });
+      await sleep(50);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 436, y: 290, button: 'left', buttons: 0, clickCount: 1 });
+    }
     await sleep(2500);
     await waitFrames(cdp, 20);
     await cdp.screenshot(path.join(shotsDir, '10b-aftertalk-volume-picker.png'));
@@ -895,6 +1221,12 @@ async function main() {
     }
     if ((afterChooser.rects || []).length < 2) {
       failures.push(`Expected >= 2 independent floating AfterTalk windows (Chooser + File Browser), got ${(afterChooser.rects || []).length}`);
+    }
+    const recordedPDFJob = (afterChooser.aftertalk?.printServer?.jobs || []).find(
+      (j) => j.format === 'PDF' && Boolean(j.outputPath),
+    );
+    if (!recordedPDFJob) {
+      failures.push(`Expected AfterTalk PrintSharingService to record a completed PDF job with outputPath, got ${JSON.stringify(afterChooser.aftertalk?.printServer)}`);
     }
 
     if (failures.length > 0) {

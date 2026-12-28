@@ -57,17 +57,50 @@ extension PlatformBridge {
         return WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: socket)
     }
 
+    /// Opens a live multiplexed DDP socket on `WASIVirtualEnvironment.node` (`wasm0`), ensuring
+    /// the virtual EtherTalk Phase 2 node has completed AARP address acquisition and returning
+    /// the dynamically bound socket address (honoring `replySocket == 0` dynamic allocation).
+    private nonisolated static func openWASINodeDatagramIO(
+        interface: String,
+        replySocket: UInt8
+    ) async throws -> (io: any AppleTalkDatagramIO, localAddress: AppleTalkAddress) {
+        let nodeAddr = try await WASIVirtualEnvironment.node.start()
+        let preferred: UInt8? = replySocket == 0 ? nil : replySocket
+        let io = WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: preferred)
+        try await io.open(interface: interface, promiscuous: true)
+        let localAddr: AppleTalkAddress
+        if let selfAddr = io as? any AppleTalkSelfAddressingIO,
+           let acquired = await selfAddr.acquiredLocalAddress() {
+            let effectiveSocket = acquired.socket != 0 ? acquired.socket : replySocket
+            localAddr = AppleTalkAddress(
+                network: acquired.network,
+                node: acquired.node,
+                socket: effectiveSocket
+            )
+        } else {
+            localAddr = AppleTalkAddress(
+                network: nodeAddr.network,
+                node: nodeAddr.node,
+                socket: replySocket
+            )
+        }
+        return (io, localAddr)
+    }
+
     nonisolated static func openRemoteAppleScriptDatagramIO(
         interface: String,
         useXPC: Bool,
         replySocket: UInt8
     ) async throws -> (io: any AppleTalkDatagramIO, localAddress: AppleTalkAddress) {
-        _ = (interface, useXPC)
-        let io = WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: replySocket)
-        try await io.open(interface: "wasm0", promiscuous: false)
-        let addr = (await (io as? any AppleTalkSelfAddressingIO)?.acquiredLocalAddress())
-            ?? AppleTalkAddress(network: 65280, node: 1, socket: replySocket)
-        return (io, addr)
+        _ = useXPC
+        let trimmed = interface.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effective = (trimmed.isEmpty || trimmed == "(none)") ? "wasm0" : trimmed
+        guard effective == "wasm0" else {
+            throw AppleScriptError.transportError(
+                message: "Remote AppleScript over \(effective) requires the native desktop app; AppleTalk targets on wasm0 work directly in the browser."
+            )
+        }
+        return try await openWASINodeDatagramIO(interface: effective, replySocket: replySocket)
     }
 
     nonisolated static func loadLocalANACopyItem(
@@ -237,49 +270,65 @@ extension PlatformBridge {
         useXPC: Bool,
         replySocket: UInt8
     ) async throws -> (any AppleTalkDatagramIO, AppleTalkAddress) {
-        _ = (interface, useXPC)
-        let io = WASIVirtualEnvironment.makeNodeDatagramIO(preferredSocket: replySocket)
-        try await io.open(interface: "wasm0", promiscuous: false)
-        let addr = (await (io as? any AppleTalkSelfAddressingIO)?.acquiredLocalAddress())
-            ?? AppleTalkAddress(network: 65280, node: 1, socket: replySocket)
-        return (io, addr)
+        _ = useXPC
+        let trimmed = interface.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effective = (trimmed.isEmpty || trimmed == "(none)") ? "wasm0" : trimmed
+        guard effective == "wasm0" else {
+            throw PPCError.protocolError("Program Linking over \(effective) requires the native desktop app.")
+        }
+        let opened = try await openWASINodeDatagramIO(interface: effective, replySocket: replySocket)
+        return (opened.io, opened.localAddress)
     }
 
     nonisolated static func discoverTimbuktuAppleTalkHosts(
         interfaces: [String],
         zone: String
     ) async -> [TimbuktuEndpoint] {
-        _ = interfaces
-        let node = WASIVirtualEnvironment.node
-        guard (try? await node.start()) != nil else { return [] }
-        let tuples = (try? await node.lookup(
-            object: "=",
-            type: "Timbuktu Host",
-            zone: zone.isEmpty ? "*" : zone,
-            timeout: .milliseconds(900),
-            interval: .milliseconds(450),
-            limit: 64
-        )) ?? []
-        return tuples.map { t in
-            TimbuktuEndpoint(
-                name: t.object,
-                nbpType: t.type,
-                zone: t.zone,
-                address: .appleTalk(AppleTalkAddress(network: t.network, node: t.node, socket: t.socket)),
-                interface: "wasm0"
+        guard interfaces.isEmpty || interfaces.contains("wasm0") else {
+            return []
+        }
+        let targetZone = zone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "*" : zone
+        do {
+            _ = try await WASIVirtualEnvironment.node.start()
+            return try await TimbuktuClient.discoverHosts(
+                on: WASIVirtualEnvironment.node,
+                zone: targetZone,
+                interface: "wasm0",
+                timeout: .seconds(1)
             )
+        } catch {
+            return []
         }
     }
 
     nonisolated static func makeTimbuktuTransportProvider(
         for endpoint: TimbuktuEndpoint
     ) async throws -> (any TimbuktuTransportProvider, @Sendable () async -> Void) {
-        _ = endpoint
-        throw NSError(
-            domain: "TimbuktuService",
-            code: -1,
-            userInfo: [NSLocalizedDescriptionKey: "Timbuktu screen streaming is not yet bridged over virtual TCP."]
-        )
+        switch endpoint.address {
+        case .ip:
+            throw NSError(
+                domain: "TimbuktuService",
+                code: -1,
+                userInfo: [NSLocalizedDescriptionKey: "Timbuktu over TCP/IP requires the native desktop app; AppleTalk Timbuktu hosts work directly in the browser."]
+            )
+        case .appleTalk(let addr):
+            let iface = endpoint.interface.isEmpty ? "wasm0" : endpoint.interface
+            guard iface == "wasm0" else {
+                throw NSError(
+                    domain: "TimbuktuService",
+                    code: -1,
+                    userInfo: [NSLocalizedDescriptionKey: "Timbuktu on \(iface) requires the native desktop app."]
+                )
+            }
+            _ = try await WASIVirtualEnvironment.node.start()
+            let provider = TimbuktuAppleTalkTransportProvider(
+                node: WASIVirtualEnvironment.node,
+                hostAddress: addr
+            )
+            // Keep the shared virtual EtherTalk Phase 2 node alive across sessions;
+            // `TimbuktuAppleTalkTransportProvider` owns and closes its per-call sockets.
+            return (provider, {})
+        }
     }
 }
 
@@ -544,35 +593,104 @@ extension ARAPSharingService {
 // MARK: - TimeServerService WASI Backend (TimeLord DDP + SNTP Virtual UDP :123)
 
 private final class WASITimeServerRuntime {
-    var timeLord: TimeLordServer?
     var sntpSocket: WASIVNetUDPSocket?
     var sntpTask: Task<Void, Never>?
 }
 
 extension TimeServerService {
+    /// Starts the genuine AppleTalk ATP `TimeLordServer` (`<name>:TimeLord@<zone>`) on
+    /// `WASIVirtualEnvironment.node` (`wasm0`) AND (when enabled) the RFC 4330 SNTP/NTP
+    /// UDP responder on `10.0.2.1:<port>` via `WASIVNetUDPSocket`
+    /// (*Inside AppleTalk, 2nd Ed.* Ch. 7 & Ch. 9; RFC 4330).
     func start(availableInterfaces: [String], useXPC: Bool = false, allowEphemeralPort: Bool = false) {
-        _ = (availableInterfaces, useXPC, allowEphemeralPort)
-        guard !isRunning && !isStarting else { return }
-        isStarting = true
+        _ = useXPC
+        guard !isRunning, !isStarting else { return }
         errorMessage = ""
-        statusMessage = "Starting Time Server on wasm0 + 10.0.2.1:123..."
+        timeLordWarning = ""
+        sntpWarning = ""
 
+        guard enableTimeLord || enableSNTP else {
+            errorMessage = "Enable TimeLord over AppleTalk or SNTP over virtual UDP to start Network Time Server."
+            return
+        }
+
+        let validInterfaces = availableInterfaces.filter { !$0.isEmpty && $0 != "(none)" }
+        let effectiveInterface: String
+        if !selectedInterface.isEmpty && validInterfaces.contains(selectedInterface) {
+            effectiveInterface = selectedInterface
+        } else if let first = validInterfaces.first {
+            effectiveInterface = first
+            selectedInterface = first
+        } else {
+            effectiveInterface = "wasm0"
+            selectedInterface = "wasm0"
+        }
+
+        if enableTimeLord && effectiveInterface != "wasm0" {
+            errorMessage = "Network Time Server on \(effectiveInterface) requires the native desktop app."
+            return
+        }
+
+        let requestedSNTPPort = parsedSNTPPort ?? TimeServerServiceConfiguration.Defaults.sntpPort
+        let serviceConfig = TimeServerServiceConfiguration(
+            enableTimeLord: enableTimeLord,
+            enableSNTP: enableSNTP,
+            serverName: serverName,
+            zone: zone,
+            timeZoneMode: timeZoneMode,
+            socket: timeLordSocket,
+            sntpHost: sntpHost,
+            sntpPort: requestedSNTPPort,
+            sntpStratum: sntpStratum
+        )
+        if !allowEphemeralPort {
+            autoStart = true
+        }
+        persistConfig()
+
+        isStarting = true
+        statusMessage = "Starting Network Time Server..."
+
+        let tlConfig = serviceConfig.buildTimeLordConfiguration()
+        let wantsTimeLord = enableTimeLord
+        let wantsSNTP = enableSNTP
         let runtime = WASITimeServerRuntime()
         platformRuntime = runtime
 
-        Task { @MainActor [weak self] in
+        serviceTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            do {
-                let tlConfig = TimeLordServerConfiguration(
-                    serverName: self.serverName.isEmpty ? "AfterTalk Time" : self.serverName
-                )
-                let tl = TimeLordServer(node: WASIVirtualEnvironment.node, configuration: tlConfig)
-                let bound = try await tl.start()
-                runtime.timeLord = tl
 
-                if let udpSock = try? WASIVNetUDPSocket.open(port: 123) {
+            var activeTimeLord: TimeLordServer?
+            if wantsTimeLord {
+                do {
+                    _ = try await WASIVirtualEnvironment.node.start()
+                    let server = TimeLordServer(
+                        node: WASIVirtualEnvironment.node,
+                        configuration: tlConfig
+                    )
+                    let bound = try await server.start()
+                    guard !Task.isCancelled else {
+                        await server.stop()
+                        return
+                    }
+                    activeTimeLord = server
+                    self.timeLordServer = server
+                    self.timeLordRunning = true
+                    self.timeLordInterface = effectiveInterface
+                    self.timeLordAddress = "\(bound.network).\(bound.node).\(bound.socket)"
+                    WASIVirtualEnvironment.shared.triggerNBPRefresh()
+                } catch {
+                    self.timeLordWarning = PlatinumForm.friendlyError(error)
+                }
+            }
+
+            if wantsSNTP {
+                do {
+                    let udpSock = try WASIVNetUDPSocket.open(port: requestedSNTPPort)
                     runtime.sntpSocket = udpSock
-                    runtime.sntpTask = Task {
+                    self.sntpRunning = true
+                    self.sntpBoundPort = requestedSNTPPort
+                    runtime.sntpTask = Task { [weak self] in
                         for await dg in udpSock.incoming {
                             guard let req = SNTPPacket.parse(dg.data) else { continue }
                             let now = Date()
@@ -582,55 +700,437 @@ extension TimeServerService {
                                 transmitTime: now
                             ) else { continue }
                             udpSock.send(to: dg.sourceHost, port: dg.sourcePort, data: reply.encode())
+                            await MainActor.run { [weak self] in
+                                guard let self else { return }
+                                self.sntpRequests &+= 1
+                            }
                         }
                     }
+                } catch {
+                    self.sntpWarning = PlatinumForm.friendlyError(error)
                 }
+            }
 
-                self.isStarting = false
-                self.isRunning = true
-                self.errorMessage = ""
-                self.statusMessage = "Active · TimeLord \(bound.network).\(bound.node) + SNTP 10.0.2.1:123"
-            } catch {
+            guard activeTimeLord != nil || runtime.sntpSocket != nil else {
                 self.isStarting = false
                 self.isRunning = false
-                self.errorMessage = error.localizedDescription
-                self.statusMessage = "Network Time Server failed to start."
+                self.errorMessage = !self.timeLordWarning.isEmpty ? self.timeLordWarning : self.sntpWarning
+                self.statusMessage = "Network Time Server stopped."
+                return
+            }
+
+            self.isStarting = false
+            self.isRunning = true
+            self.updateStatusSummary()
+
+            while !Task.isCancelled && self.isRunning {
+                if let server = activeTimeLord {
+                    guard self.timeLordServer === server else { break }
+                    let snap = await server.snapshot()
+                    guard self.timeLordServer === server else { break }
+                    self.applyTimeLordSnapshot(snap)
+                }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+
+            runtime.sntpTask?.cancel()
+            runtime.sntpSocket?.close()
+            if let server = activeTimeLord {
+                await server.stop()
+                if self.timeLordServer === server {
+                    self.timeLordServer = nil
+                }
+            }
+            if self.platformRuntime === runtime {
+                self.platformRuntime = nil
+                self.isStarting = false
+                self.isRunning = false
+                self.timeLordRunning = false
+                self.timeLordAddress = ""
+                self.timeLordInterface = ""
+                self.sntpRunning = false
+                self.sntpBoundPort = nil
+                self.timeLordRequests = 0
+                self.sntpRequests = 0
+                self.recentSyncs = []
+                if self.errorMessage.isEmpty {
+                    self.statusMessage = "Network Time Server is off."
+                } else {
+                    self.statusMessage = "Network Time Server stopped."
+                }
+                WASIVirtualEnvironment.shared.triggerNBPRefresh()
             }
         }
     }
 
     func stop(persistStop: Bool = true) {
-        let runtime = platformRuntime as? WASITimeServerRuntime
-        platformRuntime = nil
-        runtime?.sntpTask?.cancel()
-        runtime?.sntpSocket?.close()
-        if let tl = runtime?.timeLord {
-            Task { await tl.stop() }
-        }
-        isRunning = false
-        isStarting = false
-        errorMessage = ""
-        statusMessage = "Network Time Server is off."
         if persistStop {
             autoStart = false
             persistConfig()
         }
+        guard isRunning || isStarting || timeLordServer != nil || platformRuntime != nil else {
+            statusMessage = "Network Time Server is off."
+            return
+        }
+        statusMessage = "Stopping Network Time Server..."
+        isRunning = false
+        isStarting = false
+        serviceTask?.cancel()
+        serviceTask = nil
+
+        let runtime = platformRuntime as? WASITimeServerRuntime
+        platformRuntime = nil
+        runtime?.sntpTask?.cancel()
+        runtime?.sntpSocket?.close()
+
+        let tl = timeLordServer
+        timeLordServer = nil
+        if let tl {
+            Task {
+                await tl.stop()
+                await MainActor.run {
+                    WASIVirtualEnvironment.shared.triggerNBPRefresh()
+                }
+            }
+        }
+
+        timeLordRunning = false
+        timeLordAddress = ""
+        timeLordInterface = ""
+        sntpRunning = false
+        sntpBoundPort = nil
+        timeLordRequests = 0
+        sntpRequests = 0
+        recentSyncs = []
+        errorMessage = ""
+        statusMessage = "Network Time Server is off."
+    }
+
+    private func applyTimeLordSnapshot(_ timeLord: TimeLordServerSnapshot) {
+        timeLordRequests = timeLord.requestsServed
+
+        var rows: [UnifiedTimeSyncRow] = []
+        rows.reserveCapacity(timeLord.recentSyncs.count)
+        for rec in timeLord.recentSyncs {
+            let client = rec.clientName.map { "\($0) (\(rec.clientAddress))" } ?? rec.clientAddress
+            let detail = rec.context.map { "ATP · \($0.rawValue)" } ?? "ATP · \(timeLord.timeZoneMode.displayName)"
+            rows.append(UnifiedTimeSyncRow(
+                id: "tl-\(rec.id)",
+                protocolLabel: "TimeLord",
+                clientLabel: client,
+                detailLabel: detail,
+                timestamp: rec.timestamp
+            ))
+        }
+        rows.sort { $0.timestamp > $1.timestamp }
+        if rows.count > 50 {
+            rows.removeLast(rows.count - 50)
+        }
+        recentSyncs = rows
     }
 }
 
 // MARK: - PrintSharingService WASI Backend
 
 extension PrintSharingService {
-    func start(availableInterfaces: [String], useXPC: Bool = false, allowEphemeralPort: Bool = false) {
-        _ = (availableInterfaces, useXPC, allowEphemeralPort)
-        errorMessage = "Virtual Print Server requires the native desktop app."
+    /// Sanitizes a PostScript `%%Title:` or fallback job name into a clean `.pdf` download filename.
+    ///
+    /// Strips control characters and path separators, collapses whitespace, and always guarantees
+    /// a `.pdf` suffix (never `.ps`).
+    private nonisolated static func makeSafePDFFilename(title: String?, printerName: String) -> String {
+        let raw = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var stem = raw.isEmpty ? printerName : raw
+        if stem.lowercased().hasSuffix(".pdf") {
+            stem = String(stem.dropLast(4))
+        } else if stem.lowercased().hasSuffix(".ps") {
+            stem = String(stem.dropLast(3))
+        }
+        let forbidden: Set<Character> = ["/", "\\", ":", "*", "?", "\"", "<", ">", "|"]
+        var cleaned = ""
+        var prevUnderscore = false
+        for scalar in stem.unicodeScalars {
+            let ch = Character(scalar)
+            if scalar.value < 0x20 || scalar.value == 0x7F || forbidden.contains(ch) {
+                if !prevUnderscore && !cleaned.isEmpty {
+                    cleaned.append("_")
+                    prevUnderscore = true
+                }
+            } else if ch.isWhitespace {
+                if !prevUnderscore && !cleaned.isEmpty {
+                    cleaned.append(" ")
+                    prevUnderscore = true
+                }
+            } else {
+                cleaned.append(ch)
+                prevUnderscore = false
+            }
+        }
+        let trimmed = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: " ._"))
+        let base = trimmed.isEmpty ? "AfterTalk_Print_Job" : String(trimmed.prefix(80))
+        return "\(base).pdf"
     }
 
+    /// Escapes a string as a JSON literal for the browser print-job metadata bridge.
+    private nonisolated static func jsonEscape(_ value: String) -> String {
+        var out = "\""
+        for ch in value {
+            switch ch {
+            case "\"": out += "\\\""
+            case "\\": out += "\\\\"
+            case "\n": out += "\\n"
+            case "\r": out += "\\r"
+            case "\t": out += "\\t"
+            default:
+                if let scalar = ch.unicodeScalars.first, scalar.value < 0x20 {
+                    out += String(format: "\\u%04x", scalar.value)
+                } else {
+                    out.append(ch)
+                }
+            }
+        }
+        out += "\""
+        return out
+    }
+
+    /// Starts real AppleTalk PAP virtual printer(s) (`PAPMultiPrinterServer` / `PAPServer`)
+    /// directly on `WASIVirtualEnvironment.node` (`wasm0`), registering `<PrinterName>:<NBPType>@*`
+    /// on the node's Names Information Socket (DDP socket 2; *Inside AppleTalk, 2nd Ed.*
+    /// Ch. 7 pp. 7-9–7-18, Ch. 10 pp. 10-4–10-20, Ch. 14 pp. 14-7–14-33).
+    ///
+    /// Received LaserWriter PostScript jobs are handed to the browser host via
+    /// `aftertalk_print_job_received` for lazy-loaded Ghostscript WASM conversion to PDF;
+    /// ImageWriter II/LQ and HP DeskWriter jobs are decoded in pure Swift to PDF 1.4 before
+    /// delivery to the same browser PDF download/cache pipeline.
+    func start(availableInterfaces: [String], useXPC: Bool = false, allowEphemeralPort: Bool = false) {
+        _ = (useXPC, allowEphemeralPort)
+        guard !isRunning, !isStarting else { return }
+        errorMessage = ""
+
+        let selectedTypes = enabledPrinterTypes
+        guard !selectedTypes.isEmpty else {
+            if enableLPR {
+                errorMessage = "RFC 1179 LPR over TCP requires the native desktop app; enable an AppleTalk printer (e.g. LaserWriter)."
+            } else {
+                errorMessage = "Enable at least one virtual AppleTalk printer type."
+            }
+            return
+        }
+
+        let validInterfaces = availableInterfaces.filter { $0 == "wasm0" }
+        let interfaceName = validInterfaces.first ?? "wasm0"
+        selectedInterface = interfaceName
+        // Browser print server always delivers converted PDFs to the user.
+        destinationKind = PrintDestinationKind.savePDF.rawValue
+        if outputDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            outputDirectory = "/Downloads/AfterTalk Prints"
+        }
+
+        let cleanName = printerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveBaseName = cleanName.isEmpty ? PrintServerServiceConfiguration.Defaults.printerName : cleanName
+        let serviceConfig = PrintServerServiceConfiguration(
+            printerName: effectiveBaseName,
+            printerTypes: selectedTypes,
+            zone: zone,
+            maxConcurrentJobs: maxConcurrentJobs,
+            greenBarPaper: imageWriterGreenBar,
+            enableLPR: false,
+            lprOnly: false,
+            idleStatus: idleStatus,
+            busyStatus: busyStatus
+        )
+        let papConfigs = serviceConfig.buildPAPConfigurations()
+        let greenBar = imageWriterGreenBar
+
+        isStarting = true
+        statusMessage = "Starting virtual printer(s) on \(interfaceName)..."
+
+        serverTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let resolver = self.peerNameResolver
+            var activePAP: PAPMultiPrinterServer?
+
+            do {
+                // Ensure AfterTalk's EtherTalk Phase 2 node has completed AARP address acquisition
+                // before opening PAP Session Listening Sockets and registering NBP names.
+                _ = try await WASIVirtualEnvironment.node.start()
+                guard !Task.isCancelled else { throw CancellationError() }
+
+                let jobCallback: @Sendable (PAPReceivedJob) async -> Void = { [weak self] job in
+                    let rawTitle = job.metadata.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let title = (rawTitle?.isEmpty == false) ? rawTitle! : "\(job.printerType.displayName) Job"
+                    let peerName = await resolver?(job.sourceAddress)
+                    let from = peerName ?? "\(job.sourceAddress.network).\(job.sourceAddress.node)"
+                    let suggestedFilename = Self.makeSafePDFFilename(title: rawTitle, printerName: job.printerName)
+
+                    // Determine payload kind: LaserWriter jobs carry raw PostScript for in-browser
+                    // Ghostscript WASM conversion; raster classic printers decode in pure Swift to PDF.
+                    let payloadKind: String
+                    let payloadData: Data
+                    let initialFormat: String
+                    let initialDetail: String
+                    var conversionError: String? = nil
+
+                    switch job.printerType {
+                    case .laserWriter:
+                        payloadKind = "postscript"
+                        payloadData = job.data
+                        initialFormat = "Converting..."
+                        initialDetail = "Converting PostScript to PDF with Ghostscript..."
+                    case .imageWriterII, .imageWriterLQ:
+                        let decoder = ImageWriterDecoder(
+                            options: ImageWriterDecoderOptions(
+                                model: job.printerType == .imageWriterLQ ? .imageWriterLQ : .imageWriterII,
+                                greenBarPaper: greenBar
+                            )
+                        )
+                        let decoded = decoder.decode(job.data)
+                        if !decoded.pages.isEmpty {
+                            payloadKind = "pdf"
+                            payloadData = RasterPageEncoder.encodePDF(decoded.pages, title: title)
+                            initialFormat = "Converting..."
+                            initialDetail = "Preparing \(decoded.pages.count)-page PDF..."
+                        } else {
+                            payloadKind = "error"
+                            payloadData = Data()
+                            initialFormat = "Error"
+                            initialDetail = "ImageWriter job produced no printable pages."
+                            conversionError = initialDetail
+                        }
+                    case .deskWriter:
+                        let decoded = PCL3Decoder().decode(job.data)
+                        if !decoded.pages.isEmpty {
+                            payloadKind = "pdf"
+                            payloadData = RasterPageEncoder.encodePDF(decoded.pages, title: title)
+                            initialFormat = "Converting..."
+                            initialDetail = "Preparing \(decoded.pages.count)-page PDF..."
+                        } else {
+                            payloadKind = "error"
+                            payloadData = Data()
+                            initialFormat = "Error"
+                            initialDetail = "DeskWriter PCL3 job produced no printable pages."
+                            conversionError = initialDetail
+                        }
+                    case .styleWriter:
+                        let decoded = StyleWriterDecoder().decode(job.data)
+                        if !decoded.pages.isEmpty {
+                            payloadKind = "pdf"
+                            payloadData = RasterPageEncoder.encodePDF(decoded.pages, title: title)
+                            initialFormat = "Converting..."
+                            initialDetail = "Preparing \(decoded.pages.count)-page PDF..."
+                        } else {
+                            payloadKind = "error"
+                            payloadData = Data()
+                            initialFormat = "Error"
+                            initialDetail = "StyleWriter job could not be converted to PDF."
+                            conversionError = initialDetail
+                        }
+                    }
+
+                    let record = ReceivedPrintJobRecord(
+                        id: job.id,
+                        title: title,
+                        fromAddress: from,
+                        byteCount: job.data.count,
+                        receivedAt: job.receivedAt,
+                        format: initialFormat,
+                        detail: initialDetail,
+                        outputPath: nil,
+                        transport: .pap,
+                        printerType: job.printerType
+                    )
+
+                    await MainActor.run { [weak self] in
+                        self?.recordReceivedJob(record)
+                        if conversionError == nil {
+                            let metaJSON = "{"
+                                + "\"jobID\":\(Self.jsonEscape(job.id.uuidString)),"
+                                + "\"printerName\":\(Self.jsonEscape(job.printerName)),"
+                                + "\"printerType\":\(Self.jsonEscape(job.printerType.rawValue)),"
+                                + "\"documentTitle\":\(Self.jsonEscape(title)),"
+                                + "\"suggestedFilename\":\(Self.jsonEscape(suggestedFilename)),"
+                                + "\"fromAddress\":\(Self.jsonEscape(from)),"
+                                + "\"payloadKind\":\(Self.jsonEscape(payloadKind))"
+                                + "}"
+                            WASIAssetRegistry.notifyPrintJobReceived(metaJSON: metaJSON, data: payloadData)
+                        }
+                    }
+                }
+
+                // Inside AppleTalk Ch. 10 pp. 10-4–10-20: bind each configured printer on a distinct
+                // SLS socket on `WASIVirtualEnvironment.node` and register its NBP entity on NIS socket 2.
+                let multi = PAPMultiPrinterServer(
+                    node: WASIVirtualEnvironment.node,
+                    configurations: papConfigs,
+                    onJobReceived: jobCallback
+                )
+                self.multiServer = multi
+                let boundList = try await multi.start()
+                activePAP = multi
+
+                self.boundInterface = interfaceName
+                if let first = boundList.first {
+                    self.boundAddress = "\(first.address.network).\(first.address.node)"
+                }
+                self.activePrinterSummary = boundList.map(\.printerType.displayName).joined(separator: ", ")
+                self.isStarting = false
+                self.isRunning = true
+                let summaryNames = boundList.map(\.printerName).joined(separator: ", ")
+                self.statusMessage = "Sharing \(summaryNames) on \(interfaceName) (\(self.boundAddress))"
+
+                while !Task.isCancelled && self.isRunning {
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+            } catch is CancellationError {
+                // Normal stop
+            } catch {
+                self.errorMessage = error.localizedDescription
+            }
+
+            await activePAP?.stop()
+            self.multiServer = nil
+            self.isStarting = false
+            self.isRunning = false
+            self.boundInterface = ""
+            self.boundAddress = ""
+            self.boundLPRAddress = ""
+            self.boundLPRPort = 0
+            self.activePrinterSummary = ""
+            if self.errorMessage.isEmpty {
+                self.statusMessage = "Virtual printers are off."
+            } else {
+                self.statusMessage = "Virtual printers stopped."
+            }
+        }
+    }
+
+    /// Stops all active virtual PAP printers on `WASIVirtualEnvironment.node` and releases
+    /// their SLS sockets and NBP registrations.
     func stop(persistStop: Bool = true) {
-        _ = persistStop
+        if persistStop {
+            autoStart = false
+            persistConfig()
+        }
+        guard isRunning || isStarting || multiServer != nil else {
+            statusMessage = "Virtual printers are off."
+            return
+        }
+        statusMessage = "Stopping virtual printers..."
         isRunning = false
         isStarting = false
-        statusMessage = "Virtual printers are off."
+        serverTask?.cancel()
+        serverTask = nil
+        let activePAP = multiServer
+        multiServer = nil
+        boundInterface = ""
+        boundAddress = ""
+        boundLPRAddress = ""
+        boundLPRPort = 0
+        activePrinterSummary = ""
+        if let activePAP {
+            Task {
+                await activePAP.stop()
+            }
+        }
     }
 }
 
@@ -977,9 +1477,14 @@ extension NBPBrowseService {
                 let selfAddr = node.address
                 var dirty = false
                 for tuple in tuples {
+                    // In shared virtual LAN demo mode, hide AfterTalk's own locally hosted
+                    // AFPServer from its own Chooser AppleShare list (remote Classic Macs on
+                    // the virtual L2 switch still discover and mount AfterTalk via NBP), while
+                    // preserving locally registered services like `TimeLord` for inspection.
                     if WASIVirtualEnvironment.isVirtualLANMode,
                        let selfAddr,
-                       tuple.network == selfAddr.network && tuple.node == selfAddr.node {
+                       tuple.network == selfAddr.network && tuple.node == selfAddr.node,
+                       tuple.type == "AFPServer" {
                         continue
                     }
                     let entity = DiscoveredServer(

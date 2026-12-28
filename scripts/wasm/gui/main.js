@@ -308,6 +308,12 @@ async function boot() {
     aftertalk_p2p_start() {},
     aftertalk_p2p_stop() {},
     aftertalk_p2p_accept_signal() {},
+    aftertalk_print_job_received(_metaPtr, _metaLen, _dataPtr, _dataLen) {
+      // Standalone GUI mode does not host the virtual LAN print PDF worker.
+    },
+    aftertalk_print_job_open(_jobIDPtr, _jobIDLen, _download) {
+      // Standalone GUI mode no-op.
+    },
   };
 
   setStatus('Downloading & compiling AfterTalk WebAssembly module...');
