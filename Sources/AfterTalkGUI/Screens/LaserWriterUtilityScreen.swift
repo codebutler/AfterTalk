@@ -102,7 +102,15 @@ struct LaserWriterUtilityScreen: Screen {
         selected: LaserWriterTargetPrinter?
     ) -> Void {
         let icons = SystemIconTextures.shared
+        let rowStartY = UI.cursorPos.y
+        let rowH = UI.frameHeight
         if icons.laserWriter16 != ImTextureID_Invalid {
+            // Anchor the line origin at `rowStartY` before vertically offsetting the 16x16 icon
+            // so `SameLine` keeps "Printer:", the Combo, and buttons pinned to `rowStartY`.
+            Dummy(size: ImVec2(0, rowH))
+            SameLine(spacing: 0)
+            let iconOffsetY = max(0, ((rowH - 16) * 0.5).rounded())
+            SetCursorPosY(rowStartY + iconOffsetY)
             Image(textureID: icons.laserWriter16, size: ImVec2(16, 16))
             SameLine(spacing: 6)
         }
