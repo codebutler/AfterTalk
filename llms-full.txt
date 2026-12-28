@@ -23,6 +23,7 @@
 - [Time Server](https://codebutler.github.io/AfterTalk/docs/time/): Set a vintage Mac’s clock from the computer running AfterTalk over AppleTalk or a local IP network.
 - [NetBoot](https://codebutler.github.io/AfterTalk/docs/netboot/): Start a compatible PowerPC Mac from a system image on your network.
 - [AppleTalk Tools](https://codebutler.github.io/AfterTalk/docs/network-tools/): Inspect AppleTalk zones, NBP entities, routing tables, AEP pings, live packets, and the macOS AfterTalk Helper daemon.
+- [Customization](https://codebutler.github.io/AfterTalk/docs/customization/): Adjust Platinum Light/Dark themes, classic color schemes, toolbar buttons, and startup options.
 
 ## Developers
 
@@ -45,14 +46,7 @@ Install AfterTalk on your Mac or Linux computer, connect your vintage Mac, and t
 
 ## 1. Download and install
 
-Download AfterTalk from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases):
-
-- **macOS 26 or later (Apple Silicon & Intel)** — Open `AfterTalk-<version>-macOS.dmg`, drag **AfterTalk** to Applications and open it. (On macOS 15+, see [Build from source](https://codebutler.github.io/AfterTalk/docs/install/#build-from-source).)
-- **Debian, Ubuntu & Raspberry Pi OS** — Install `aftertalk` (desktop + CLI) or `aftertalk-cli` (headless) from AfterTalk’s APT repository, or download a `.deb` from GitHub Releases. See [Linux installation](https://codebutler.github.io/AfterTalk/docs/install/#linux).
-- **Arch Linux & Omarchy** — Build from `packaging/arch/` with `makepkg -si` or use the self-hosted Pacman repository. See [Linux installation](https://codebutler.github.io/AfterTalk/docs/install/#linux).
-- **Linux AppImage or source builds** — Portable AppImage (`x86_64` / `aarch64`) and Swift 6.2+ source builds are also available.
-
-Need full repository setup commands, checksum verification, build-from-source instructions, or update options? See [Installation](https://codebutler.github.io/AfterTalk/docs/install/).
+Follow the [Installation guide](https://codebutler.github.io/AfterTalk/docs/install/) to install AfterTalk on macOS or Linux.
 
 ## 2. Finish Setup Assistant
 
@@ -75,19 +69,9 @@ Connect over Ethernet, a TashTalk USB LocalTalk adapter, LocalTalk over UDP (for
 - **Share a folder to the vintage Mac:** [Run AfterTalk as an AppleShare server](https://codebutler.github.io/AfterTalk/docs/file-sharing/#as-a-server) so your folder appears in the Mac’s Chooser.
 - **Browse modern websites or print:** Try [Retro Proxy](https://codebutler.github.io/AfterTalk/docs/retro-proxy/) or [Printing](https://codebutler.github.io/AfterTalk/docs/printing/).
 
-## Customize appearance & toolbar
-
-Open **Settings → Application → Appearance** to adjust the desktop app:
-
-- **Theme & Platinum Variation:** Pick **System**, **Light**, or **Dark** Platinum chrome, and match your OS accent color or any of the 21 classic Mac OS 9 highlight schemes.
-- **Customize Toolbar…:** Choose which service buttons stay pinned in the toolbar (`File Sharing`, `Print Server`, and `Peers` are pinned by default; other services appear automatically while running).
-- **Startup behavior:** Configure launch at login, window visibility on launch, and compact toolbar mode under **Settings → Application → General**.
-
 # Installation
 
 https://codebutler.github.io/AfterTalk/docs/install/
-
-Download AfterTalk from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases) for macOS or Linux.
 
 ## macOS
 
@@ -184,6 +168,8 @@ Standalone `.tar.gz` archives (desktop and CLI-only) are also included on [GitHu
 - **Linux & CLI:** Upgrade through `apt` or `pacman`, or run [`aft update`](https://codebutler.github.io/AfterTalk/docs/cli/#aft-update--check-for-updates).
 
 ## More options
+
+Direct downloads for macOS (`.dmg`) and Linux (`.deb`, AppImage, and `.tar.gz` archives) are available on [GitHub Releases](https://github.com/codebutler/AfterTalk/releases).
 
 ### Build from source
 
@@ -431,6 +417,15 @@ On the vintage Mac, open **Apple menu → Chooser → AppleShare**, select your 
 ![Mac OS 9.2.2 with AfterTalk selected in the Chooser and the Shared Files disk open in the Finder](https://codebutler.github.io/AfterTalk/classic/file-sharing.png)
 
 *Mac OS 9.2.2 mounted to a folder shared by AfterTalk*
+
+### Monitor connected clients
+
+Click **Activity…** in **Settings → AppleShare** (or choose **Activity…** from the toolbar’s **File Sharing** menu) to open **AppleShare Activity**. See every connected AppleTalk, TCP/IP, or P2P user and which volumes they have open, broadcast a server message to all connected Macs, and expand **Server Info** for bound addresses, discovery status, and uptime.
+
+![AppleShare Activity window in AfterTalk showing three connected vintage Mac sessions, the broadcast message bar, and expanded Server Info](https://codebutler.github.io/AfterTalk/gui/light/appleshare-activity.png)
+![AppleShare Activity window in AfterTalk showing three connected vintage Mac sessions, the broadcast message bar, and expanded Server Info](https://codebutler.github.io/AfterTalk/gui/dark/appleshare-activity.png)
+
+*AppleShare Activity monitoring connected classic Mac clients*
 
 ### Run from Terminal
 
@@ -721,10 +716,26 @@ Push local files or folders directly to the Mac while preserving dual forks and 
 
 *Pushing files directly to a vintage Mac with Copy Items*
 
-### Audio, workstation controls & Timbuktu
+### Audio Announce & Talk (ANA & ARD 1.x)
 
-- **Announce / Talk… (ANA & ARD 1.x)** — Open **Audio Announce & Talk** for one-way broadcasts (**Announce (One-Way)**) or two-way intercom (**Talk (Two-Way)**). Select a codec (**MACE 3:1**, **8-bit PCM**, or **MACE 6:1**), pick an audio source (**Attention Chime**, **WAV File**, or **Live Microphone**), monitor **Send (TX)** and **Receive (RX)** level meters, and click **Start Announce** / **Start Talk**.
-- **Quit Applications… (ANA & ARD 1.x)** — Send a Quit Apple Event to every running application on Classic Mac OS (Finder stays open), or log out the console user on Mac OS X ARD.
+Choose **Announce / Talk…** to open **Audio Announce & Talk** for one-way broadcasts (**Announce (One-Way)**) or two-way voice intercom (**Talk (Two-Way)**). Select a codec (**MACE 3:1**, **8-bit PCM**, or **MACE 6:1**), pick an audio source (**Attention Chime**, **WAV File**, or **Live Microphone**), monitor **Send (TX)** and **Receive (RX)** level meters, and click **Start Announce** or **Start Talk**.
+
+![Audio Announce and Talk dialog in AfterTalk configured for two-way MACE 3:1 audio with a vintage Mac and live level meters](https://codebutler.github.io/AfterTalk/gui/light/remote-audio.png)
+![Audio Announce and Talk dialog in AfterTalk configured for two-way MACE 3:1 audio with a vintage Mac and live level meters](https://codebutler.github.io/AfterTalk/gui/dark/remote-audio.png)
+
+*Two-way Audio Announce & Talk with a vintage Mac*
+
+### Quit Applications (ANA & ARD 1.x)
+
+Choose **Quit Applications…** to send a Quit Apple Event to every running application on Classic Mac OS (Finder stays open), or log out the console user on Mac OS X ARD.
+
+![Quit Applications confirmation dialog in AfterTalk prompting before quitting all running applications on a remote Mac](https://codebutler.github.io/AfterTalk/gui/light/remote-quit-apps.png)
+![Quit Applications confirmation dialog in AfterTalk prompting before quitting all running applications on a remote Mac](https://codebutler.github.io/AfterTalk/gui/dark/remote-quit-apps.png)
+
+*Quit Applications confirmation alert for a remote Mac*
+
+### Workstation controls & Timbuktu
+
 - **Info… & Message… (ANA & ARD 1.x)** — Inspect remote hardware, network, running apps, and mounted volumes (**Computer Info**), or pop up an administrator alert dialog (**Send Message**).
 - **Lock Screen… / Unlock Screen (ANA & ARD 1.x)** — Engage or release the Screen Curtain with an optional custom message.
 - **Workstation management (ANA & ARD 1.x):** **Open Application…**, **Empty Trash**, **Log Out User**, **Sleep Computer…**, **Restart Computer…**, and **Shut Down Computer…**.
@@ -765,7 +776,12 @@ Program Linking lets AfterTalk send Apple events to Finder and other scriptable 
 
 1. In AfterTalk, choose **Network → Program Linking…** on macOS, or **Utilities → Program Linking…** in the toolbar.
 2. Select the Mac under **Program Linking Hosts** and sign in with the account you allowed.
-3. Select an application and open the **Scripting Dictionary (GetAETE)** tab to see its commands and their parameters.
+3. Select an application under **Linkable Applications** to send remote Finder or Apple events directly, or open the **Scripting Dictionary (GetAETE)** tab to browse its commands and parameters.
+
+![Program Linking window in AfterTalk showing discovered vintage Mac hosts, linkable applications, remote actions, and the Apple Event log](https://codebutler.github.io/AfterTalk/gui/light/program-linking.png)
+![Program Linking window in AfterTalk showing discovered vintage Mac hosts, linkable applications, remote actions, and the Apple Event log](https://codebutler.github.io/AfterTalk/gui/dark/program-linking.png)
+
+*Program Linking browser and remote Apple Event actions in AfterTalk*
 
 ## Run a script
 
@@ -1009,6 +1025,15 @@ Select **Non-Seed** to learn network numbers and zones from the existing router.
 
 To connect directly with another AfterTalk user without manual port forwarding or static IPs, use [Internet Peering](https://codebutler.github.io/AfterTalk/docs/peers/) instead.
 
+## Monitor ports, routes & zones
+
+Click **Activity…** in **Settings → Router** (or choose **Activity…** from the toolbar’s **Router** menu) to open **Router Activity**. Inspect live port status and packet counters under **Ports**, learned RTMP/AURP networks under **Routing Table**, ZIP zone mappings under **Zones**, and router lifecycle events under **Log**.
+
+![Router Activity window in AfterTalk showing active EtherTalk, LocalTalk over UDP, and AURP ports with live packet counters](https://codebutler.github.io/AfterTalk/gui/light/router-activity.png)
+![Router Activity window in AfterTalk showing active EtherTalk, LocalTalk over UDP, and AURP ports with live packet counters](https://codebutler.github.io/AfterTalk/gui/dark/router-activity.png)
+
+*Router Activity showing live ports, routes, zones, and packet counters*
+
 ## Start a router from Terminal
 
 This example joins Ethernet to LocalTalk over UDP. Replace `en0` with your Ethernet interface and use network numbers available in your setup:
@@ -1163,6 +1188,11 @@ AfterTalk can start compatible PowerPC Macs from a system image on your network 
 
 Click **Start** in NetBoot settings, then **Activity…**. Hold **N** as you power on the Mac, or select **Network Disk** in the **Startup Disk** control panel and click **Restart**. Watch NetBoot Activity for the Mac’s request, the transfer of its startup files and the connection to its system disk.
 
+![NetBoot Activity window in AfterTalk showing live TFTP, BSDP SELECT, BSDP LIST, and NetBoot 1.0 client events](https://codebutler.github.io/AfterTalk/gui/light/netboot-activity.png)
+![NetBoot Activity window in AfterTalk showing live TFTP, BSDP SELECT, BSDP LIST, and NetBoot 1.0 client events](https://codebutler.github.io/AfterTalk/gui/dark/netboot-activity.png)
+
+*NetBoot Activity tracking BSDP, NetBoot 1.0, and TFTP transfers*
+
 ![The Startup Disk control panel on Mac OS 9.2.2 with Network Disk selected for NetBoot](https://codebutler.github.io/AfterTalk/classic/startup-disk.png)
 
 *Selecting Network Disk in the Mac OS 9.2.2 Startup Disk control panel*
@@ -1228,6 +1258,11 @@ On macOS, **Helper Monitor** connects over XPC to the background `AfterTalkHelpe
 - **Connections tab:** Lists every active session proxied through the helper (**Protocol** — `TCP/IP` or `AppleTalk` — **Server**, **Started**, and **Session** ID).
 - **Log tab:** Streams the last 500 timestamped helper log entries with **Copy Log** and **Clear Log** buttons.
 
+![Helper Monitor window in AfterTalk showing a connected AfterTalk Helper daemon with active TCP/IP and AppleTalk sessions](https://codebutler.github.io/AfterTalk/gui/light/helper-monitor.png)
+![Helper Monitor window in AfterTalk showing a connected AfterTalk Helper daemon with active TCP/IP and AppleTalk sessions](https://codebutler.github.io/AfterTalk/gui/dark/helper-monitor.png)
+
+*Helper Monitor displaying active sessions in AfterTalk Helper*
+
 ## Diagnostics from Terminal
 
 Every diagnostic view has a matching `aft talk` command. Replace `en0` with your Ethernet interface, or swap `--interface en0` for `--ltoudp`, `--serial-device /dev/cu.usbserial-...`, or `--aurp host`:
@@ -1250,6 +1285,46 @@ aft talk sniff --interface en0 --filter nbp,asp,zip --hex
 ```
 
 To check TCP/IP discovery protocols as well, run `aft talk discover --slp` (for Mac OS 8.5–9 Network Browser) or `aft talk discover --bonjour` (for Mac OS X). See [`aft talk`](https://codebutler.github.io/AfterTalk/docs/cli/#aft-talk--appletalk-diagnostics--dial-in) in the [CLI reference](https://codebutler.github.io/AfterTalk/docs/cli/) for all discovery, ping, resolve, and packet-sniffer flags. For common connection problems, see [Troubleshooting](https://codebutler.github.io/AfterTalk/docs/troubleshooting/).
+
+# Customization
+
+https://codebutler.github.io/AfterTalk/docs/customization/
+
+AfterTalk’s desktop interface follows classic Mac OS 9 Appearance Manager conventions and lets you tailor its theme, highlight color, pinned toolbar services, and startup behavior under **Settings → Application**.
+
+## Theme & Platinum Variation
+
+Open **Settings → Application → Appearance** to configure how AfterTalk looks:
+
+- **Theme:** Pick **System** (follows your macOS or Linux desktop appearance automatically), **Light** (classic Mac OS 9 Platinum chrome and white document surfaces), or **Dark** (Dark Platinum chrome and dark document surfaces).
+- **Platinum Variation:** Match your **System** accent color (macOS accent or Linux Omarchy/GNOME accent) or choose any of the 21 classic Mac OS 9 highlight schemes (`Silver`, `Azul`, `Black & White`, `Bondi`, `Copper`, `Crimson`, `Emerald`, `French Blue`, `Gold`, `Ivy`, `Lavender`, `Magenta`, `Nutmeg`, `Pistachio`, `Plum`, `Poppy`, `Rose`, `Sapphire`, `Sunny`, `Teal`, and `Turquoise`).
+
+![Application appearance settings in AfterTalk showing Theme radio buttons, Customize Toolbar, and classic Platinum Variation color schemes](https://codebutler.github.io/AfterTalk/gui/light/settings-application.png)
+![Application appearance settings in AfterTalk showing Theme radio buttons, Customize Toolbar, and classic Platinum Variation color schemes](https://codebutler.github.io/AfterTalk/gui/dark/settings-application.png)
+
+*Settings → Application → Appearance in AfterTalk*
+
+## Customize toolbar
+
+Click **Customize Toolbar…** in **Settings → Application → Appearance** (or choose **View → Customize Toolbar…**) to pick which service buttons stay pinned on the AfterTalk toolbar.
+
+- **Pinned by default:** `File Sharing`, `Print Server`, and `Peers`.
+- **Automatic visibility:** Unchecked services (`Proxy`, `Router`, `MacIP`, `Time`, `NetBoot`, `Dial-In`, and `MCP`) still appear automatically on the toolbar whenever they are running.
+- Click **Reset to Defaults** to restore the default pinned buttons.
+
+![Customize Toolbar dialog in AfterTalk with checkboxes for pinning service buttons to the toolbar](https://codebutler.github.io/AfterTalk/gui/light/customize-toolbar.png)
+![Customize Toolbar dialog in AfterTalk with checkboxes for pinning service buttons to the toolbar](https://codebutler.github.io/AfterTalk/gui/dark/customize-toolbar.png)
+
+*Customize Toolbar dialog in AfterTalk*
+
+## Startup, privacy & updates
+
+Switch to **Settings → Application → General** to configure desktop startup and maintenance options:
+
+- **Startup:** Enable **Launch AfterTalk automatically at login**, choose whether to **Open AfterTalk window on launch**, or **Start in compact toolbar mode**.
+- **Privacy:** Opt in or out of anonymous usage telemetry and anonymized crash reports.
+- **Software Update:** Toggle automatic update checks or click **Check Now…** to check immediately.
+- **Setup Assistant:** Click **Open Setup Assistant…** anytime to revisit system integration, sharing services, virtual printers, Peers, or MCP setup.
 
 # CLI reference
 
@@ -1717,6 +1792,15 @@ To require the desktop app’s approval and access policies (failing instead of 
 ![Agent Setup Instructions window in AfterTalk showing syntax-highlighted MCP JSON configuration, stdio command, and local HTTP URL](https://codebutler.github.io/AfterTalk/gui/dark/mcp-agent-instructions.png)
 
 *Agent Setup Instructions in AfterTalk*
+
+### Monitor tool calls
+
+Click **Activity…** in **Settings → MCP** (or open it from the toolbar’s **MCP** menu) to watch AI assistant tool calls in real time — including the timestamp, client name, tool operation, and target details — or click **Clear** to reset the log.
+
+![MCP Activity window in AfterTalk listing recent AI assistant tool calls from Claude Code and Claude Desktop](https://codebutler.github.io/AfterTalk/gui/light/mcp-activity.png)
+![MCP Activity window in AfterTalk listing recent AI assistant tool calls from Claude Code and Claude Desktop](https://codebutler.github.io/AfterTalk/gui/dark/mcp-activity.png)
+
+*MCP Activity auditing recent AI assistant tool calls*
 
 > **macOS path note:** To put `aft` on your `PATH` (`/usr/local/bin/aft`) with one click, open **File → Setup Assistant…** and click **Install Command…** under **System Integration**. If `aft` is still not found (for example in GUI apps like Claude Desktop, Cursor, or VS Code that don’t inherit your shell `PATH`), replace `aft` with `/Applications/AfterTalk.app/Contents/MacOS/aft` — or click **Agent Instructions…** in **Settings → MCP** to copy snippets pre-filled with your exact executable path.
 
