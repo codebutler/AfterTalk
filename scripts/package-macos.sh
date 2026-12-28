@@ -784,13 +784,42 @@ if [[ "$UNSIGNED" == "0" ]]; then
   codesign --display --entitlements - "$FS_APPEX" \
     | grep -q "com.apple.developer.fskit.fsmodule"
 
+run_syspolicy_check() {
+  local mode="$1"
+  local target="$2"
+  if ! command -v syspolicy_check >/dev/null 2>&1; then
+    return 0
+  fi
+  local out_file="${WORK_DIR}/syspolicy-${mode}.txt"
+  local rc=0
+  syspolicy_check "$mode" "$target" >"$out_file" 2>&1 || rc=$?
+  cat "$out_file"
+  if [[ "$rc" -eq 0 ]]; then
+    return 0
+  fi
+  # Virtualized GitHub Actions macOS 26 runners can fail XProtect scanning with
+  # exit 70 ("Internal Xprotect Error"). Allow continuing ONLY when that is the
+  # sole fatal error reported; fail hard on any real signature, entitlement, or
+  # notarization ticket error.
+  if grep -q "Internal Xprotect Error" "$out_file"; then
+    local fatal_count xprotect_count
+    fatal_count="$(grep -c "Severity: Fatal" "$out_file" || true)"
+    xprotect_count="$(grep -c "Internal Xprotect Error" "$out_file" || true)"
+    if [[ "$fatal_count" -gt 0 && "$fatal_count" -eq "$xprotect_count" ]]; then
+      echo "Warning: Ignoring virtualized macOS runner 'Internal Xprotect Error' (exit ${rc}); continuing with notarytool, stapler, and spctl verification." >&2
+      return 0
+    fi
+  fi
+  return "$rc"
+}
+
   # 5f. Notarize and staple AfterTalk.app BEFORE building the .dmg so the app bundle itself
   #     carries a stapled notarization ticket (required by `syspolicy_check distribution` and
   #     offline Gatekeeper verification after dragging AfterTalk.app out of the .dmg).
   if [[ "$SKIP_NOTARIZE" == "0" ]]; then
     if command -v syspolicy_check >/dev/null 2>&1; then
       echo "==> Running pre-notarization syspolicy_check on AfterTalk.app..."
-      syspolicy_check notary-submission "$STAGE_APP"
+      run_syspolicy_check notary-submission "$STAGE_APP"
     fi
 
     APP_ZIP="${WORK_DIR}/AfterTalk.zip"
@@ -929,9 +958,7 @@ if [[ "$UNSIGNED" == "0" ]]; then
     echo "==> Smoke test: validating stapled ticket, spctl, and syspolicy_check on mounted AfterTalk.app..."
     xcrun stapler validate "$MOUNTED_APP"
     spctl --assess --type execute -vvv "$MOUNTED_APP"
-    if command -v syspolicy_check >/dev/null 2>&1; then
-      syspolicy_check distribution "$MOUNTED_APP"
-    fi
+    run_syspolicy_check distribution "$MOUNTED_APP"
   fi
 fi
 
