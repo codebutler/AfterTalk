@@ -76,23 +76,13 @@ final class StatusBarController {
             states: serviceStates
         )
 
-        let showsCheckForUpdates: Bool = {
-            #if AFTERTALK_MAC_APP_STORE
-            return false
-            #else
-            return appState.updateService.showsUpdateUI
-            #endif
-        }()
-
         let snapshot = StatusBarMenuSnapshot(
             isMainWindowVisible: appState.showMainWindow,
             savedServers: savedServers.map {
                 StatusBarMenuItemRef(id: $0.key, title: PlatinumForm.formatSavedServer($0))
             },
             visibleServices: visibleServices,
-            serviceStates: serviceStates,
-            showsCheckForUpdates: showsCheckForUpdates,
-            canCheckForUpdates: PlatformBridge.supportsSoftwareUpdates
+            serviceStates: serviceStates
         )
 
         let descriptors = StatusBarMenuBuilder.buildDescriptors(from: snapshot)
@@ -125,10 +115,6 @@ final class StatusBarController {
                     case .openSettings:
                         Application.activate()
                         appState.openSettingsWindow()
-                    case .checkForUpdates:
-                        guard PlatformBridge.supportsSoftwareUpdates else { return }
-                        Application.activate()
-                        appState.checkForUpdates()
                     case .quit:
                         onQuit()
                     }

@@ -1173,7 +1173,7 @@ async function main() {
     console.log('==> Live WASI StatusBarController tray menu (checked):', JSON.stringify(trayMenuInfo));
     if (!trayMenuInfo.visible) throw new Error('Expected #tray-menu to open when clicking #tray-aftertalk-btn');
     const trayTitles = trayMenuInfo.items.map((i) => i.title);
-    for (const required of ['Show AfterTalk', 'Saved Servers', 'Services', 'Settings...', 'Check for Updates...', 'Quit AfterTalk']) {
+    for (const required of ['Show AfterTalk', 'Saved Servers', 'Services', 'Settings...', 'Quit AfterTalk']) {
       if (!trayTitles.some((t) => t.includes(required))) {
         throw new Error(`Expected live StatusBarController tray menu item "${required}", got: ${JSON.stringify(trayTitles)}`);
       }
@@ -1192,6 +1192,7 @@ async function main() {
       'Customize Toolbar...',
       'Setup Assistant...',
       'Bring All to Front',
+      'Check for Updates...',
     ]) {
       if (trayTitles.includes(removed)) {
         throw new Error(`Expected removed tray menu item "${removed}" to be absent, got: ${JSON.stringify(trayTitles)}`);
@@ -1208,10 +1209,6 @@ async function main() {
     }
     if (!firstSavedServer || firstSavedServer.role !== 'item' || !firstSavedServer.title.includes('Quadra 650') || firstSavedServer.id <= 0) {
       throw new Error(`Expected flat "Quadra 650" item under Saved Servers header, got: ${JSON.stringify(firstSavedServer)}`);
-    }
-    const updatesItem = trayMenuInfo.items.find((i) => i.title === 'Check for Updates...');
-    if (!updatesItem || !updatesItem.disabled) {
-      throw new Error(`Expected "Check for Updates..." to be present and disabled on web, got: ${JSON.stringify(updatesItem)}`);
     }
     await cdp.screenshot(path.join(shotsDir, '13-tray-menu-light.png'));
     console.log('==> Captured 13-tray-menu-light.png');

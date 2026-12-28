@@ -164,6 +164,7 @@ final class ToolbarAndMenuBarTests: XCTestCase {
             "Customize Toolbar...",
             "Setup Assistant...",
             "Bring All to Front",
+            "Check for Updates...",
             "Network Assistant",
         ] {
             XCTAssertFalse(
@@ -173,11 +174,10 @@ final class ToolbarAndMenuBarTests: XCTestCase {
         }
 
         // Footer items after separator
-        let tail = Array(items.suffix(4))
+        let tail = Array(items.suffix(3))
         XCTAssertEqual(tail, [
             .separator,
             .action(id: .openSettings, title: "Settings...", isChecked: nil, isEnabled: true),
-            .action(id: .checkForUpdates, title: "Check for Updates...", isChecked: nil, isEnabled: true),
             .action(id: .quit, title: "Quit AfterTalk", isChecked: nil, isEnabled: true),
         ])
     }
@@ -219,26 +219,5 @@ final class ToolbarAndMenuBarTests: XCTestCase {
             return nil
         }
         XCTAssertEqual(serviceActions, ToolbarServiceButton.allCases)
-    }
-
-    func testStatusBarMenuDisablesCheckForUpdatesOnWebAndOmitsOnMacAppStore() {
-        let webSnapshot = StatusBarMenuSnapshot(
-            showsCheckForUpdates: true,
-            canCheckForUpdates: false
-        )
-        let webItems = StatusBarMenuBuilder.buildDescriptors(from: webSnapshot)
-        XCTAssertTrue(webItems.contains(
-            .action(id: .checkForUpdates, title: "Check for Updates...", isChecked: nil, isEnabled: false)
-        ))
-
-        let masSnapshot = StatusBarMenuSnapshot(
-            showsCheckForUpdates: false,
-            canCheckForUpdates: false
-        )
-        let masItems = StatusBarMenuBuilder.buildDescriptors(from: masSnapshot)
-        XCTAssertFalse(masItems.contains { item in
-            if case .action(.checkForUpdates, _, _, _) = item { return true }
-            return false
-        })
     }
 }

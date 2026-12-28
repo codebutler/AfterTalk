@@ -193,23 +193,17 @@ public struct StatusBarMenuSnapshot: Sendable, Equatable {
     public let savedServers: [StatusBarMenuItemRef]
     public let visibleServices: [ToolbarServiceButton]
     public let serviceStates: [ToolbarServiceButton: ToolbarServiceRuntimeState]
-    public let showsCheckForUpdates: Bool
-    public let canCheckForUpdates: Bool
 
     public init(
         isMainWindowVisible: Bool = true,
         savedServers: [StatusBarMenuItemRef] = [],
         visibleServices: [ToolbarServiceButton] = Array(ToolbarServiceButton.allCases.filter { ToolbarServiceButton.defaultPinned.contains($0) }),
-        serviceStates: [ToolbarServiceButton: ToolbarServiceRuntimeState] = [:],
-        showsCheckForUpdates: Bool = true,
-        canCheckForUpdates: Bool = true
+        serviceStates: [ToolbarServiceButton: ToolbarServiceRuntimeState] = [:]
     ) {
         self.isMainWindowVisible = isMainWindowVisible
         self.savedServers = savedServers
         self.visibleServices = visibleServices
         self.serviceStates = serviceStates
-        self.showsCheckForUpdates = showsCheckForUpdates
-        self.canCheckForUpdates = canCheckForUpdates
     }
 }
 
@@ -219,7 +213,6 @@ public enum StatusBarMenuActionID: Sendable, Equatable {
     case connectSavedServer(index: Int)
     case toggleService(ToolbarServiceButton)
     case openSettings
-    case checkForUpdates
     case quit
 }
 
@@ -274,14 +267,6 @@ public enum StatusBarMenuBuilder {
         // Footer
         items.append(.separator)
         items.append(.action(id: .openSettings, title: "Settings...", isChecked: nil, isEnabled: true))
-        if snapshot.showsCheckForUpdates {
-            items.append(.action(
-                id: .checkForUpdates,
-                title: "Check for Updates...",
-                isChecked: nil,
-                isEnabled: snapshot.canCheckForUpdates
-            ))
-        }
         items.append(.action(id: .quit, title: "Quit AfterTalk", isChecked: nil, isEnabled: true))
 
         return items
