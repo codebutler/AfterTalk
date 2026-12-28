@@ -29,6 +29,8 @@ const MIME = {
   '.ttf': 'font/ttf',
   '.rom': 'application/octet-stream',
   '.dsk': 'application/octet-stream',
+  '.hda': 'application/octet-stream',
+  '.bin': 'application/octet-stream',
   '.img': 'application/octet-stream',
 };
 
@@ -328,7 +330,16 @@ async function main() {
     await cdp.screenshot(path.join(shotsDir, '01-desktop-initial-light.png'));
     console.log('==> Captured 01-desktop-initial-light.png');
 
-    // 2. Confirm System 7.5.5 boots AUTOMATICALLY on page load (zero clicks required!)
+    // 2. Confirm all 4 Classic Mac desktop icons are rendered, and ONLY System 7.5.5 auto-starts!
+    const iconRail = await cdp.eval(`
+      Array.from(document.querySelectorAll('#desktop-icons [data-icon-id]')).map((el) => el.dataset.iconId)
+    `);
+    console.log('==> Desktop icon rail:', JSON.stringify(iconRail));
+    for (const expectedId of ['aftertalk', 'system-6.0.8', 'system-7.5.5', 'mac-os-8.1', 'mac-os-9.0.4']) {
+      if (!iconRail.includes(expectedId)) {
+        throw new Error(`Expected desktop icon "${expectedId}" in icon rail, got ${JSON.stringify(iconRail)}`);
+      }
+    }
     const autoBootWait = Date.now();
     let autoStarted = false;
     while (Date.now() - autoBootWait < 10000) {
@@ -342,6 +353,12 @@ async function main() {
     }
     if (!autoStarted) {
       throw new Error('Expected System 7.5.5 (autoStart: true) to boot automatically on page load');
+    }
+    for (const onDemandId of ['system-6.0.8', 'mac-os-8.1', 'mac-os-9.0.4']) {
+      const m = await cdp.eval(`window.afterTalkDemo.getMachine(${JSON.stringify(onDemandId)})`);
+      if (m) {
+        throw new Error(`Expected ${onDemandId} (autoStart: false) NOT to auto-boot on load, got state=${m.state}`);
+      }
     }
 
     // 3. Wait for System 7.5.5 to finish booting & exchange live EtherTalk frames with AfterTalk!

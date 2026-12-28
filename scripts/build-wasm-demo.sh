@@ -115,7 +115,7 @@ for app_icon in website/public/app-icon.png website/public/app-icon-dark.png; do
   fi
 done
 
-# Copy browser desktop shell, L2 learning switch, COOP/COEP SW shim, and Basilisk II harness
+# Copy browser desktop shell, L2 learning switch, COOP/COEP SW shim, and emulator harnesses
 cp scripts/wasm/demo/index.html \
    scripts/wasm/demo/boot.js \
    scripts/wasm/demo/sw.js \
@@ -125,10 +125,15 @@ cp scripts/wasm/demo/index.html \
    scripts/wasm/demo/basilisk-protocol.mjs \
    scripts/wasm/demo/basilisk-ether-ring.mjs \
    scripts/wasm/demo/basilisk-prefs.mjs \
+   scripts/wasm/demo/sheepshaver-prefs.mjs \
    scripts/wasm/demo/basilisk-keymap.mjs \
    scripts/wasm/demo/basilisk-worker.mjs \
    scripts/wasm/demo/basilisk-host.mjs \
+   scripts/wasm/demo/snow-worker.mjs \
+   scripts/wasm/demo/snow-host.mjs \
    scripts/wasm/demo/happy-mac-32.png \
+   scripts/wasm/demo/system6-32.png \
+   scripts/wasm/demo/macos9-32.png \
    scripts/wasm/demo/machines.json \
    "$OUT/"
 
@@ -208,6 +213,8 @@ const MIME = {
   '.ttf': 'font/ttf',
   '.rom': 'application/octet-stream',
   '.dsk': 'application/octet-stream',
+  '.hda': 'application/octet-stream',
+  '.bin': 'application/octet-stream',
   '.img': 'application/octet-stream',
 };
 
