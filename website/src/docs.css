@@ -254,6 +254,131 @@ h1 {
   box-shadow: inset 1px 1px var(--plat-hi);
 }
 
+/*
+ * Segmented Platinum bevel tabs for Starlight <Tabs>, matching the homepage platform
+ * switcher (.platform .bevel in common.css / home.css).
+ */
+starlight-tabs {
+  margin-top: 1.25rem;
+}
+starlight-tabs .tablist-wrapper {
+  overflow-x: auto;
+  padding: 2px 0;
+}
+starlight-tabs [role='tablist'] {
+  display: inline-flex;
+  border-bottom: 0;
+  margin: 0;
+  padding: 0;
+}
+starlight-tabs .tab {
+  position: relative;
+}
+starlight-tabs .tab + .tab {
+  margin-left: -1px;
+}
+starlight-tabs .tab > [role='tab'] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 15px;
+  color: var(--plat-ink);
+  background: var(--plat-bevel);
+  border: 1px solid var(--frame);
+  border-radius: 0;
+  box-shadow:
+    inset 1px 1px 0 var(--plat-hi),
+    inset -1px -1px 0 var(--plat-lo),
+    inset 2px 2px 0 var(--plat-hi2),
+    inset -2px -2px 0 var(--plat-lo2);
+  font:
+    600 0.85rem/1.25 Inter,
+    sans-serif;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  text-decoration: none;
+  outline-offset: 2px;
+}
+starlight-tabs .tab:first-child > [role='tab'] {
+  border-radius: 2px 0 0 2px;
+}
+starlight-tabs .tab:last-child > [role='tab'] {
+  border-radius: 0 2px 2px 0;
+}
+starlight-tabs .tab > [role='tab']:hover {
+  color: var(--plat-ink);
+}
+starlight-tabs .tab > [role='tab'][aria-selected='true'] {
+  position: relative;
+  z-index: 1;
+  color: var(--plat-down-ink);
+  background: var(--plat-bevel-down);
+  box-shadow:
+    inset 1px 1px 0 var(--plat-down-lo),
+    inset -1px -1px 0 var(--plat-down-hi),
+    inset 2px 2px 0 var(--plat-down-lo2),
+    inset -2px -2px 0 var(--plat-down-hi2);
+  font-weight: 600;
+}
+starlight-tabs .tab > [role='tab'][aria-selected='true']:hover {
+  color: var(--plat-down-ink);
+}
+starlight-tabs .tab > [role='tab']:focus-visible {
+  position: relative;
+  z-index: 2;
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+starlight-tabs .tablist-wrapper ~ [role='tabpanel'] {
+  margin-top: 1rem;
+}
+@media (max-width: 520px) {
+  starlight-tabs .tab > [role='tab'] {
+    padding: 6px 9px;
+    font-size: 0.78rem;
+  }
+}
+
+/* Clean, unobtrusive Platinum-aligned disclosures for optional details. */
+.sl-markdown-content details:not(:where(.not-content *)) {
+  border: 1px solid var(--line);
+  border-inline-start: 1px solid var(--line);
+  background: var(--paper);
+  padding: 0;
+}
+.sl-markdown-content details + details:not(:where(.not-content *)) {
+  margin-top: 0.65rem;
+}
+.sl-markdown-content details:not([open]):hover:not(:where(.not-content *)),
+.sl-markdown-content details:has(> summary:hover):not(:where(.not-content *)) {
+  border-color: var(--line);
+}
+.sl-markdown-content details > summary:not(:where(.not-content *)) {
+  margin: 0;
+  padding: 0.65rem 0.9rem;
+  font-size: 0.94rem;
+  font-weight: 600;
+  color: var(--ink);
+  transition: background-color 0.12s ease;
+}
+.sl-markdown-content details > summary:hover:not(:where(.not-content *)) {
+  background: var(--panel);
+}
+.sl-markdown-content details[open] > summary:not(:where(.not-content *)) {
+  margin-bottom: 0;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.sl-markdown-content details[open] > :not(summary):not(:where(.not-content *)) {
+  margin-inline: 1rem;
+}
+.sl-markdown-content details[open] > summary + :not(:where(.not-content *)) {
+  margin-top: 0.9rem;
+}
+.sl-markdown-content details[open] > :last-child:not(summary):not(:where(.not-content *)) {
+  margin-bottom: 1rem;
+}
+
 /* Square, unshadowed Previous and Next links, like Platinum list cells. */
 .pagination-links a {
   border-radius: 0;

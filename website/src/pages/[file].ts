@@ -1,5 +1,6 @@
 import { getCollection } from 'astro:content';
 import type { APIRoute } from 'astro';
+import { fromHtml } from 'hast-util-from-html';
 import { unified } from 'unified';
 import parse from 'remark-parse';
 import stringify from 'remark-stringify';
@@ -13,14 +14,69 @@ export function getStaticPaths() {
   return ['llms.txt', 'llms-full.txt'].map((file) => ({ params: { file } }));
 }
 
-// Expand MDX compatibility components to plain GFM tables for offline/LLM text readers.
+function extractText(node: { type: string; value?: string; children?: unknown[] }): string {
+  if (node.type === 'text') return node.value ?? '';
+  if (!Array.isArray(node.children)) return '';
+  return node.children
+    .map((child) => extractText(child as { type: string; value?: string; children?: unknown[] }))
+    .join('');
+}
+
+function parseSingleTag(line: string) {
+  const fragment = fromHtml(line, { fragment: true });
+  const first = fragment.children.find((child) => child.type === 'element');
+  return first?.type === 'element' ? first : null;
+}
+
+// Expand MDX components and disclosure tags to plain GFM for offline/LLM text readers.
 function expandMdx(body: string, id: string): string {
-  if (id !== 'docs/compatibility') return body;
-  return body
-    .replace(/^import\s+.*$/gm, '')
-    .replace('<CompatibilityMatrix section="vintage" />', renderVintageMarkdownTable())
-    .replace('<CompatibilityMatrix section="hosts" />', renderHostMarkdownTable())
-    .trim();
+  if (id !== 'docs/compatibility' && id !== 'docs/install') return body;
+  const out: string[] = [];
+  let inFence = false;
+  for (const line of body.split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('```')) {
+      inFence = !inFence;
+      out.push(line);
+      continue;
+    }
+    if (inFence) {
+      out.push(line);
+      continue;
+    }
+    if (trimmed.startsWith('import ')) continue;
+    if (trimmed === '<CompatibilityMatrix section="vintage" />') {
+      out.push(renderVintageMarkdownTable());
+      continue;
+    }
+    if (trimmed === '<CompatibilityMatrix section="hosts" />') {
+      out.push(renderHostMarkdownTable());
+      continue;
+    }
+    if (
+      trimmed === '<Tabs>' ||
+      trimmed === '</Tabs>' ||
+      trimmed === '</TabItem>' ||
+      trimmed === '</details>'
+    ) {
+      continue;
+    }
+    if (trimmed.startsWith('<details')) continue;
+    if (trimmed.startsWith('<TabItem ')) {
+      const el = parseSingleTag(trimmed);
+      const label = typeof el?.properties?.label === 'string' ? el.properties.label : '';
+      if (label) out.push(`### ${label}`);
+      continue;
+    }
+    if (trimmed.startsWith('<summary>') && trimmed.endsWith('</summary>')) {
+      const el = parseSingleTag(trimmed);
+      const title = el ? extractText(el).trim() : '';
+      if (title) out.push(`### ${title}`);
+      continue;
+    }
+    out.push(line);
+  }
+  return out.join('\n').trim();
 }
 
 // Resolve guide links for offline readers without rewriting URLs inside code examples.

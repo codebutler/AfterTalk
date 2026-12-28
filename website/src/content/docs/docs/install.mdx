@@ -1,0 +1,142 @@
+---
+title: Installation
+description: Install AfterTalk on macOS or Linux, keep it updated, or build from source.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Download AfterTalk from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases) for macOS or Linux.
+
+## macOS
+
+1. Download `AfterTalk-<version>-macOS.dmg` from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases) *(signed and notarized, macOS 26+, Apple Silicon & Intel)*.
+2. Open the disk image and drag **AfterTalk** to **Applications**.
+3. Launch AfterTalk and follow **Setup Assistant** to install the background Helper (for Ethernet AppleTalk and Finder mounts) and optionally add the `aft` CLI to your `PATH` with one click.
+
+## Linux
+
+Choose your distribution or portable format:
+
+<Tabs>
+<TabItem label="Debian / Ubuntu / Pi">
+
+Add AfterTalk’s APT repository (`amd64` and `arm64`) and install:
+
+```bash
+sudo install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/apt/aftertalk-archive-keyring.gpg \
+  | sudo tee /etc/apt/keyrings/aftertalk-archive-keyring.gpg >/dev/null
+
+sudo tee /etc/apt/sources.list.d/aftertalk.sources >/dev/null <<'EOF'
+Types: deb
+URIs: https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/apt
+Suites: stable
+Components: main
+Signed-By: /etc/apt/keyrings/aftertalk-archive-keyring.gpg
+EOF
+
+sudo apt update && sudo apt install aftertalk
+```
+
+For a headless Raspberry Pi or server, install `aftertalk-cli` instead (`sudo apt install aftertalk-cli`). Direct `.deb` downloads are also available on [GitHub Releases](https://github.com/codebutler/AfterTalk/releases).
+
+</TabItem>
+<TabItem label="Arch Linux">
+
+Build and install from [`packaging/arch/`](https://github.com/codebutler/AfterTalk/tree/main/packaging/arch) (or use `PKGBUILD-bin` for the prebuilt binary without installing Swift):
+
+```bash
+git clone https://github.com/codebutler/AfterTalk.git
+cd AfterTalk/packaging/arch
+makepkg -si
+```
+
+<details>
+<summary>Or install from the self-hosted Pacman repository</summary>
+
+Import the signing key, add `[aftertalk]` to `/etc/pacman.conf`, and install with `pacman` (`x86_64` and `aarch64`):
+
+```bash
+curl -fsSL https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/aftertalk-archive-keyring.gpg \
+  -o /tmp/aftertalk-archive-keyring.gpg
+KEY_FPR="$(gpg --show-keys --with-colons /tmp/aftertalk-archive-keyring.gpg | awk -F: '/^fpr/ { print $10; exit }')"
+sudo pacman-key --add /tmp/aftertalk-archive-keyring.gpg
+sudo pacman-key --lsign-key "$KEY_FPR"
+rm -f /tmp/aftertalk-archive-keyring.gpg
+
+sudo tee -a /etc/pacman.conf >/dev/null <<'EOF'
+
+[aftertalk]
+SigLevel = Required DatabaseOptional
+Server = https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev/arch/$arch
+EOF
+
+sudo pacman -Syu aftertalk
+```
+
+</details>
+
+</TabItem>
+<TabItem label="AppImage & Tarball">
+
+Download `AfterTalk-<version>-linux-<arch>.AppImage` (`x86_64` or `aarch64`) from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases) and run it directly:
+
+```bash
+chmod +x AfterTalk-<version>-linux-x86_64.AppImage
+./AfterTalk-<version>-linux-x86_64.AppImage
+```
+
+Standalone `.tar.gz` archives (desktop and CLI-only) are also included on [GitHub Releases](https://github.com/codebutler/AfterTalk/releases).
+
+</TabItem>
+</Tabs>
+
+## Updates
+
+- **macOS:** Checks for updates automatically (**Settings → Application → General** or **Check for Updates…**).
+- **Linux & CLI:** Upgrade through `apt` or `pacman`, or run [`aft update`](/AfterTalk/docs/cli/#aft-update--check-for-updates).
+
+## More options
+
+<details id="build-from-source">
+<summary>Build from source</summary>
+
+Requires **Swift 6.2 or later** on macOS 15+ or Linux:
+
+```bash
+git clone https://github.com/codebutler/AfterTalk.git
+cd AfterTalk
+swift build -c release --product aft
+```
+
+- **macOS 26+ app with Finder mounts:** Install [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`), run `xcodegen generate`, and build the `AfterTalk` scheme in Xcode.
+- **macOS 15+ (CLI & desktop app without Finder mounts):** Run `swift build -c release`.
+- **Linux desktop app:** Install SDL3, OpenGL, `libpng`, and `fuse3` development packages, then run `swift build -c release`. For rootless Ethernet AppleTalk on source builds, run `sudo setcap cap_net_raw,cap_net_admin=eip .build/release/aft`.
+
+</details>
+
+<details id="verify-downloads">
+<summary>Verify downloads (SHA-256)</summary>
+
+Every release includes `SHA256SUMS.txt`:
+
+```bash
+# macOS
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+
+# Linux
+sha256sum -c SHA256SUMS.txt --ignore-missing
+```
+
+</details>
+
+<details id="privacy">
+<summary>Privacy &amp; diagnostics</summary>
+
+Release builds send minimal, anonymous launch/heartbeat counts and scrubbed crash reports (with no personal data, IP addresses, filenames, or AppleTalk names) to help keep AfterTalk reliable.
+
+You can turn either setting off anytime under **Settings → Application → General → Privacy**, or opt out in headless and scripted environments with `AFTERTALK_NO_TELEMETRY=1` or `DO_NOT_TRACK=1`.
+
+</details>
+
+Once installed, continue with [Quick start](/AfterTalk/docs/start/), [Connections](/AfterTalk/docs/transports/), [CLI reference](/AfterTalk/docs/cli/), or [WebAssembly](/AfterTalk/docs/embed/).

@@ -381,7 +381,7 @@ Check GitHub Releases against your installed version and print channel-specific 
 
 ### Linux & Raspberry Pi (`systemd`)
 
-Install `aftertalk-cli` from the [APT repository](/AfterTalk/docs/install/#debian-ubuntu--raspberry-pi-os) (which grants `cap_net_raw` and `cap_net_admin` to `/usr/bin/aft`), then create a systemd service unit:
+Install `aftertalk-cli` from the [APT repository](/AfterTalk/docs/install/#linux) (which grants `cap_net_raw` and `cap_net_admin` to `/usr/bin/aft`), then create a systemd service unit:
 
 ```ini title="/etc/systemd/system/aftertalk-afp.service"
 [Unit]
