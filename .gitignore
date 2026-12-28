@@ -29,5 +29,6 @@ scripts/wasm/**/*.rom
 scripts/wasm/**/*.dsk
 scripts/wasm/**/*.img
 scripts/wasm/**/*.wasm
+!scripts/wasm/demo/vendor/ghostty/ghostty-vt.wasm
 __pycache__/
 *.pyc

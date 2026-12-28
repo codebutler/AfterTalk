@@ -116,8 +116,9 @@ for app_icon in website/public/app-icon.png website/public/app-icon-dark.png; do
 done
 
 # Copy browser desktop shell, L2 learning switch, virtual TCP/IP stack (`vnet/`),
-# browser P2P fabric (`p2p-bridge.mjs`), COOP/COEP SW shim, and emulator harnesses
-mkdir -p "$OUT/vnet"
+# browser P2P fabric (`p2p-bridge.mjs`), Ghostty terminal + YoreFS, COOP/COEP SW shim,
+# and emulator harnesses
+mkdir -p "$OUT/vnet" "$OUT/vendor/ghostty"
 cp scripts/wasm/demo/index.html \
    scripts/wasm/demo/boot.js \
    scripts/wasm/demo/sw.js \
@@ -125,6 +126,10 @@ cp scripts/wasm/demo/index.html \
    scripts/wasm/demo/persistence.mjs \
    scripts/wasm/demo/desktop.mjs \
    scripts/wasm/demo/aftertalk-host.mjs \
+   scripts/wasm/demo/yorefs.mjs \
+   scripts/wasm/demo/aft-cli.mjs \
+   scripts/wasm/demo/terminal-shell.mjs \
+   scripts/wasm/demo/terminal-host.mjs \
    scripts/wasm/demo/fs-access-bridge.mjs \
    scripts/wasm/demo/webaudio-ana.mjs \
    scripts/wasm/demo/gs-worker.mjs \
@@ -145,8 +150,13 @@ cp scripts/wasm/demo/index.html \
    scripts/wasm/demo/happy-mac-32.png \
    scripts/wasm/demo/system6-32.png \
    scripts/wasm/demo/macos9-32.png \
+   scripts/wasm/demo/terminal-32.png \
    scripts/wasm/demo/machines.json \
    "$OUT/"
+cp scripts/wasm/demo/vendor/ghostty/ghostty.mjs \
+   scripts/wasm/demo/vendor/ghostty/ghostty-vt.wasm \
+   scripts/wasm/demo/vendor/ghostty/LICENSE \
+   "$OUT/vendor/ghostty/"
 cp scripts/wasm/demo/vnet/codecs.mjs \
    scripts/wasm/demo/vnet/dhcp.mjs \
    scripts/wasm/demo/vnet/dns.mjs \

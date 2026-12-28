@@ -114,18 +114,14 @@ final class ToolbarAndMenuBarTests: XCTestCase {
 
     func testStatusBarMenuOmitsSavedServersSectionWhenEmpty() {
         let snapshot = StatusBarMenuSnapshot(
-            isCompactMode: true,
+            isMainWindowVisible: true,
             savedServers: [],
-            mountedVolumes: [
-                StatusBarMenuItemRef(id: "vol-1", title: "Macintosh HD"),
-            ],
             visibleServices: [.appleShare, .printing, .peers],
             serviceStates: [
                 .appleShare: ToolbarServiceRuntimeState(isRunning: true, canToggle: true),
                 .printing: ToolbarServiceRuntimeState(isStarting: true, canToggle: true),
                 .peers: ToolbarServiceRuntimeState(isRunning: false, canToggle: true),
-            ],
-            supportsHelperDaemon: true
+            ]
         )
 
         let items = StatusBarMenuBuilder.buildDescriptors(from: snapshot)
@@ -135,61 +131,71 @@ final class ToolbarAndMenuBarTests: XCTestCase {
             if case .sectionHeader(let title) = item { return title }
             return nil
         }
-        XCTAssertEqual(headers, ["Mounted Volumes", "Services", "Utilities"])
+        XCTAssertEqual(headers, ["Services"])
 
-        // Top quick items
-        XCTAssertEqual(items[0], .action(id: .openChooser, title: "Chooser...", isChecked: nil, isEnabled: true))
-        XCTAssertEqual(items[1], .action(id: .openServerAddress, title: "Server Address...", isChecked: nil, isEnabled: true))
-        XCTAssertEqual(items[2], .action(id: .toggleCompactMode, title: "Compact Mode", isChecked: true, isEnabled: true))
-
-        // Mounted Volumes section includes header, window opener, and direct 1-click volume
-        XCTAssertTrue(items.contains(.action(id: .openMountedVolumes, title: "Mounted Volumes...", isChecked: nil, isEnabled: true)))
-        XCTAssertTrue(items.contains(.action(id: .revealMountedVolume(index: 0), title: "Macintosh HD", isChecked: nil, isEnabled: true)))
+        // Top Show AfterTalk toggle item with checkmark when shown
+        XCTAssertEqual(items[0], .action(id: .toggleMainWindow, title: "Show AfterTalk", isChecked: true, isEnabled: true))
+        XCTAssertEqual(items[1], .sectionHeader(title: "Services"))
 
         // Services section mirrors toolbar list with running checkmark & starting suffix
         XCTAssertTrue(items.contains(.action(id: .toggleService(.appleShare), title: "AppleShare", isChecked: true, isEnabled: true)))
         XCTAssertTrue(items.contains(.action(id: .toggleService(.printing), title: "Virtual Printers (Starting...)", isChecked: false, isEnabled: true)))
         XCTAssertTrue(items.contains(.action(id: .toggleService(.peers), title: "Peer Sharing", isChecked: false, isEnabled: true)))
 
-        // Utilities section includes Helper Monitor on macOS and excludes Network Assistant
-        XCTAssertTrue(items.contains(.action(id: .openNetworkInspector, title: "Network Inspector...", isChecked: nil, isEnabled: true)))
-        XCTAssertTrue(items.contains(.action(id: .openPacketMonitor, title: "Packet Monitor...", isChecked: nil, isEnabled: true)))
-        XCTAssertTrue(items.contains(.action(id: .openProgramLinking, title: "Program Linking...", isChecked: nil, isEnabled: true)))
-        XCTAssertTrue(items.contains(.action(id: .openHelperMonitor, title: "Helper Monitor...", isChecked: nil, isEnabled: true)))
-        XCTAssertTrue(items.contains(.action(id: .bringAllToFront, title: "Bring All to Front", isChecked: nil, isEnabled: true)))
-        XCTAssertFalse(items.contains { item in
-            if case .action(_, let title, _, _) = item { return title.contains("Network Assistant") }
-            return false
-        })
+        let allTitles = items.compactMap { item -> String? in
+            switch item {
+            case .action(_, let title, _, _): return title
+            case .sectionHeader(let title): return title
+            case .separator: return nil
+            }
+        }
+        for removed in [
+            "Chooser...",
+            "Server Address...",
+            "Saved Servers",
+            "Mounted Volumes",
+            "Mounted Volumes...",
+            "Compact Mode",
+            "Utilities",
+            "Network Inspector...",
+            "Packet Monitor...",
+            "Program Linking...",
+            "Helper Monitor...",
+            "Customize Toolbar...",
+            "Setup Assistant...",
+            "Bring All to Front",
+            "Check for Updates...",
+            "Network Assistant",
+        ] {
+            XCTAssertFalse(
+                allTitles.contains(where: { $0.contains(removed) }),
+                "Removed or empty tray menu item \"\(removed)\" should not appear in descriptors"
+            )
+        }
 
         // Footer items after separator
-        let tail = Array(items.suffix(6))
+        let tail = Array(items.suffix(3))
         XCTAssertEqual(tail, [
             .separator,
-            .action(id: .openCustomizeToolbar, title: "Customize Toolbar...", isChecked: nil, isEnabled: true),
-            .action(id: .openSetupAssistant, title: "Setup Assistant...", isChecked: nil, isEnabled: true),
             .action(id: .openSettings, title: "Settings...", isChecked: nil, isEnabled: true),
-            .action(id: .checkForUpdates, title: "Check for Updates...", isChecked: nil, isEnabled: true),
             .action(id: .quit, title: "Quit AfterTalk", isChecked: nil, isEnabled: true),
         ])
     }
 
-    func testStatusBarMenuIncludesSavedServersAllTenServicesAndHidesHelperOnLinux() {
+    func testStatusBarMenuIncludesSavedServersSectionAllTenServicesAndUncheckedShowAfterTalk() {
         let allStates = Dictionary(
             uniqueKeysWithValues: ToolbarServiceButton.allCases.map {
                 ($0, ToolbarServiceRuntimeState(isRunning: $0 == .mcp, canToggle: true))
             }
         )
         let snapshot = StatusBarMenuSnapshot(
-            isCompactMode: false,
+            isMainWindowVisible: false,
             savedServers: [
                 StatusBarMenuItemRef(id: "s1", title: "Quadra 800"),
                 StatusBarMenuItemRef(id: "s2", title: "PowerMac G4"),
             ],
-            mountedVolumes: [],
             visibleServices: ToolbarServiceButton.allCases,
-            serviceStates: allStates,
-            supportsHelperDaemon: false
+            serviceStates: allStates
         )
 
         let items = StatusBarMenuBuilder.buildDescriptors(from: snapshot)
@@ -197,11 +203,15 @@ final class ToolbarAndMenuBarTests: XCTestCase {
             if case .sectionHeader(let title) = item { return title }
             return nil
         }
-        XCTAssertEqual(headers, ["Saved Servers", "Mounted Volumes", "Services", "Utilities"])
+        XCTAssertEqual(headers, ["Saved Servers", "Services"])
 
-        // Direct 1-click saved server items (flat, no nested submenu)
-        XCTAssertTrue(items.contains(.action(id: .connectSavedServer(index: 0), title: "Quadra 800", isChecked: nil, isEnabled: true)))
-        XCTAssertTrue(items.contains(.action(id: .connectSavedServer(index: 1), title: "PowerMac G4", isChecked: nil, isEnabled: true)))
+        // Show AfterTalk is unchecked when main window is hidden
+        XCTAssertEqual(items[0], .action(id: .toggleMainWindow, title: "Show AfterTalk", isChecked: false, isEnabled: true))
+
+        // Direct 1-click saved server items (flat top-level section)
+        XCTAssertEqual(items[1], .sectionHeader(title: "Saved Servers"))
+        XCTAssertEqual(items[2], .action(id: .connectSavedServer(index: 0), title: "Quadra 800", isChecked: nil, isEnabled: true))
+        XCTAssertEqual(items[3], .action(id: .connectSavedServer(index: 1), title: "PowerMac G4", isChecked: nil, isEnabled: true))
 
         // All 10 services present in canonical order
         let serviceActions = items.compactMap { item -> ToolbarServiceButton? in
@@ -209,32 +219,5 @@ final class ToolbarAndMenuBarTests: XCTestCase {
             return nil
         }
         XCTAssertEqual(serviceActions, ToolbarServiceButton.allCases)
-
-        // Helper Monitor omitted on Linux (supportsHelperDaemon == false)
-        XCTAssertFalse(items.contains { item in
-            if case .action(.openHelperMonitor, _, _, _) = item { return true }
-            return false
-        })
-    }
-
-    func testStatusBarMenuDisablesCheckForUpdatesOnWebAndOmitsOnMacAppStore() {
-        let webSnapshot = StatusBarMenuSnapshot(
-            showsCheckForUpdates: true,
-            canCheckForUpdates: false
-        )
-        let webItems = StatusBarMenuBuilder.buildDescriptors(from: webSnapshot)
-        XCTAssertTrue(webItems.contains(
-            .action(id: .checkForUpdates, title: "Check for Updates...", isChecked: nil, isEnabled: false)
-        ))
-
-        let masSnapshot = StatusBarMenuSnapshot(
-            showsCheckForUpdates: false,
-            canCheckForUpdates: false
-        )
-        let masItems = StatusBarMenuBuilder.buildDescriptors(from: masSnapshot)
-        XCTAssertFalse(masItems.contains { item in
-            if case .action(.checkForUpdates, _, _, _) = item { return true }
-            return false
-        })
     }
 }

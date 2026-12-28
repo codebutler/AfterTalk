@@ -68,6 +68,7 @@ export function createWasiShim(options = {}) {
   };
   ensureDir('/', false);
   ensureDir('/tmp', false);
+  ensureDir('/Volumes', false);
   ensureDir('/home', false);
   ensureDir('/home/aftertalk', false);
   ensureDir('/home/aftertalk/.config', false);
@@ -611,6 +612,12 @@ export function createWasiShim(options = {}) {
     },
     writeFile(path, bytes) {
       const norm = normalizePath(path);
+      const existing = vfs.get(norm);
+      if (existing && existing.type === 'dir') {
+        const err = new Error(`EISDIR: illegal operation on a directory, open '${norm}'`);
+        err.code = 'EISDIR';
+        throw err;
+      }
       ensureDir(parentDir(norm));
       const node = { type: 'file', data: new Uint8Array(bytes), mtime: nowNs() };
       vfs.set(norm, node);
@@ -620,6 +627,146 @@ export function createWasiShim(options = {}) {
       const node = vfs.get(normalizePath(path));
       if (!node || node.type !== 'file') return null;
       return node.data ? node.data.slice() : new Uint8Array(0);
+    },
+    stat(path) {
+      const norm = normalizePath(path);
+      const node = vfs.get(norm);
+      if (!node) return null;
+      return {
+        path: norm,
+        type: node.type,
+        size: node.type === 'file' ? (node.data ? node.data.byteLength : 0) : 0,
+        mtimeMs: Number((node.mtime ?? 0n) / 1_000_000n),
+      };
+    },
+    listDir(path) {
+      const norm = normalizePath(path);
+      const node = vfs.get(norm);
+      if (!node) return null;
+      if (node.type !== 'dir') {
+        const err = new Error(`ENOTDIR: not a directory, scandir '${norm}'`);
+        err.code = 'ENOTDIR';
+        throw err;
+      }
+      return listChildren(norm)
+        .map(({ name, node: child }) => ({
+          name,
+          type: child.type,
+          size: child.type === 'file' ? (child.data ? child.data.byteLength : 0) : 0,
+          mtimeMs: Number((child.mtime ?? 0n) / 1_000_000n),
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+    },
+    mkdir(path, { recursive = false } = {}) {
+      const norm = normalizePath(path);
+      const existing = vfs.get(norm);
+      if (existing) {
+        if (recursive && existing.type === 'dir') return;
+        const err = new Error(`EEXIST: file already exists, mkdir '${norm}'`);
+        err.code = 'EEXIST';
+        throw err;
+      }
+      const pDir = parentDir(norm);
+      if (!recursive) {
+        const parentNode = vfs.get(pDir);
+        if (!parentNode) {
+          const err = new Error(`ENOENT: no such file or directory, mkdir '${norm}'`);
+          err.code = 'ENOENT';
+          throw err;
+        }
+        if (parentNode.type !== 'dir') {
+          const err = new Error(`ENOTDIR: not a directory, mkdir '${norm}'`);
+          err.code = 'ENOTDIR';
+          throw err;
+        }
+      }
+      ensureDir(norm, true);
+    },
+    unlink(path) {
+      const norm = normalizePath(path);
+      const node = vfs.get(norm);
+      if (!node) {
+        const err = new Error(`ENOENT: no such file or directory, unlink '${norm}'`);
+        err.code = 'ENOENT';
+        throw err;
+      }
+      if (node.type === 'dir') {
+        const err = new Error(`EISDIR: illegal operation on a directory, unlink '${norm}'`);
+        err.code = 'EISDIR';
+        throw err;
+      }
+      vfs.delete(norm);
+      emitDelete(norm);
+    },
+    rmdir(path, { recursive = false } = {}) {
+      const norm = normalizePath(path);
+      if (norm === '/') {
+        const err = new Error(`EBUSY: cannot remove root directory '/'`);
+        err.code = 'EBUSY';
+        throw err;
+      }
+      const node = vfs.get(norm);
+      if (!node) {
+        const err = new Error(`ENOENT: no such file or directory, rmdir '${norm}'`);
+        err.code = 'ENOENT';
+        throw err;
+      }
+      if (node.type !== 'dir') {
+        const err = new Error(`ENOTDIR: not a directory, rmdir '${norm}'`);
+        err.code = 'ENOTDIR';
+        throw err;
+      }
+      const children = listChildren(norm);
+      if (children.length > 0 && !recursive) {
+        const err = new Error(`ENOTEMPTY: directory not empty, rmdir '${norm}'`);
+        err.code = 'ENOTEMPTY';
+        throw err;
+      }
+      const prefix = norm + '/';
+      const toDelete = [];
+      for (const k of vfs.keys()) {
+        if (k === norm || k.startsWith(prefix)) toDelete.push(k);
+      }
+      // Delete deepest paths first
+      toDelete.sort((a, b) => b.length - a.length);
+      for (const k of toDelete) {
+        vfs.delete(k);
+        emitDelete(k);
+      }
+    },
+    rename(oldPath, newPath) {
+      const src = normalizePath(oldPath);
+      const dst = normalizePath(newPath);
+      const node = vfs.get(src);
+      if (!node) {
+        const err = new Error(`ENOENT: no such file or directory, rename '${src}'`);
+        err.code = 'ENOENT';
+        throw err;
+      }
+      if (src === dst) return;
+      ensureDir(parentDir(dst), true);
+      if (node.type === 'dir') {
+        const prefix = src + '/';
+        const moved = [];
+        for (const [k, v] of vfs.entries()) {
+          if (k === src || k.startsWith(prefix)) moved.push([k, v]);
+        }
+        for (const [p] of moved) {
+          vfs.delete(p);
+          emitDelete(p);
+        }
+        for (const [p, v] of moved) {
+          const suffix = p === src ? '' : p.slice(src.length);
+          const nextPath = dst + suffix;
+          vfs.set(nextPath, v);
+          emitPut(nextPath, v);
+        }
+      } else {
+        vfs.delete(src);
+        emitDelete(src);
+        vfs.set(dst, node);
+        emitPut(dst, node);
+      }
     },
     hydrateEntries(entries) {
       for (const entry of entries || []) {

@@ -83,7 +83,7 @@ struct AboutDialog: Screen {
             SetCursorPosX(startX + floor((availW - titleSize.x) * 0.5))
             Text(title)
 
-            // Centered Geneva version, concise tagline & author credit
+            // Centered Geneva version, concise tagline, author credit & repository link
             WithFont(AppFonts.geneva ?? AppFonts.charcoal) {
                 let versionText = "Version \(appVersion)"
                 let verSize = UI.calcTextSize(versionText)
@@ -103,6 +103,15 @@ struct AboutDialog: Screen {
                 let authorSize = UI.calcTextSize(author)
                 SetCursorPosX(startX + floor((availW - authorSize.x) * 0.5))
                 Text(author)
+
+                let repoLabel = "github.com/codebutler/AfterTalk"
+                let repoSize = UI.calcTextSize(repoLabel)
+                SetCursorPosX(startX + floor((availW - repoSize.x) * 0.5))
+                TextLink(repoLabel) {
+                    if let url = URL(string: "https://github.com/codebutler/AfterTalk") {
+                        PlatformBridge.openURL(url)
+                    }
+                }
             }
 
             Spacing()
@@ -113,7 +122,7 @@ struct AboutDialog: Screen {
             WithFont(AppFonts.geneva ?? AppFonts.charcoal) {
                 TextWrapped("AppleTalk, AFP file sharing, printing, remote control, retro web proxy & peer sharing.")
                 Spacing()
-                Caption("MIT License · github.com/codebutler/AfterTalk", wrapped: true)
+                Caption("MIT License", wrapped: true)
             }
 
             Spacing()

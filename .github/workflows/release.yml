@@ -613,31 +613,10 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          DEB_VERSION="${VERSION//-/\~}"
           cat > release-notes.md <<EOF
-          ## AfterTalk ${TAG}
+          See the **[AfterTalk installation guide](https://codebutler.github.io/AfterTalk/docs/install/)** for macOS, Linux, and browser demo instructions.
 
-          ### Downloads & Installation
-
-          - **macOS (Universal Apple Silicon & Intel, Developer ID Signed & Notarized):** Download \`AfterTalk-${VERSION}-macOS.dmg\`, drag **AfterTalk.app** to **Applications**, and enable **AfterTalk File System** in **System Settings → General → Login Items & Extensions → File System Extensions** for native Finder FSKit mounting. The \`aft\` CLI is bundled at \`/Applications/AfterTalk.app/Contents/MacOS/aft\`.
-          - **Raspberry Pi (64-bit) & Headless Debian / Ubuntu (\`arm64\` & \`amd64\`, glibc 2.36+ — Bookworm, Trixie, Ubuntu 22.04+/24.04+):** Zero GUI dependencies, statically linked Swift runtime (no Swift install required):
-            \`\`\`bash
-            sudo apt install ./aftertalk-cli_${DEB_VERSION}_arm64.deb   # or _amd64.deb
-            \`\`\`
-            Or extract the standalone CLI tarball \`AfterTalk-CLI-${VERSION}-linux-aarch64.tar.gz\` / \`AfterTalk-CLI-${VERSION}-linux-x86_64.tar.gz\`.
-          - **Desktop Debian / Ubuntu / Raspberry Pi OS Desktop (\`amd64\` & \`arm64\`, glibc 2.36+):** Includes both Platinum GUI (\`AfterTalkGUI\` with OpenGL 3.3 Core + automatic OpenGL ES 3.0 fallback on Raspberry Pi 4/5 V3D) and \`aft\` CLI:
-            \`\`\`bash
-            sudo apt install ./aftertalk_${DEB_VERSION}_amd64.deb   # or _arm64.deb
-            \`\`\`
-          - **Arch Linux / Omarchy (\`x86_64\` & \`aarch64\`):** Uses \`AfterTalk-${VERSION}-linux-<arch>.tar.gz\` via \`packaging/arch/PKGBUILD-bin\` (\`aftertalk-bin\`).
-          - **Generic Linux Tarball:** Extract \`AfterTalk-${VERSION}-linux-x86_64.tar.gz\` or \`AfterTalk-${VERSION}-linux-aarch64.tar.gz\`. To enable rootless native EtherTalk (\`AF_PACKET\`), run \`sudo setcap cap_net_raw,cap_net_admin=eip /usr/bin/aft /usr/bin/AfterTalkGUI\`.
-          - **WebAssembly Embed:** \`AfterTalkEmbed-${VERSION}.wasm\` (shrunk with \`wasm-opt -Oz\` and verified against all station proofs).
-
-          ### Checksum Verification
-
-          \`\`\`bash
-          sha256sum -c SHA256SUMS.txt --ignore-missing
-          \`\`\`
+          Verify downloads with \`sha256sum -c SHA256SUMS.txt --ignore-missing\`.
           EOF
 
           shopt -s nullglob
@@ -993,24 +972,30 @@ jobs:
           echo "Published signed Pacman repository to ${R2_PUBLIC_URL:-https://pub-742393e1cc9f4f34954b771bd0b10935.r2.dev}/arch/"
 
   # Optional gated Homebrew Tap cask updater (codebutler/homebrew-tap).
-  # Runs only on stable tagged releases when HOMEBREW_TAP_TOKEN is configured,
-  # so releases never fail when the tap token is unset.
+  # Runs only on stable tagged releases when HOMEBREW_TAP_DEPLOY_KEY or
+  # HOMEBREW_TAP_TOKEN is configured, so releases never fail when unset.
   homebrew-cask:
-    name: Update Homebrew cask (optional, HOMEBREW_TAP_TOKEN gated)
+    name: Update Homebrew cask (optional, deploy key / token gated)
     needs: [prepare, macos-dmg, github-release]
     if: ${{ needs.prepare.outputs.dry_run != 'true' && needs.prepare.outputs.prerelease != 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - name: Check Homebrew tap token
+      - name: Check Homebrew tap credentials
         id: checks
         env:
-          HAS_HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+          HAS_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY != '' }}
+          HAS_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
         run: |
-          if [ "$HAS_HOMEBREW_TAP_TOKEN" != "true" ]; then
-            echo "HOMEBREW_TAP_TOKEN secret not configured; skipping Homebrew tap update."
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-          else
+          if [ "$HAS_DEPLOY_KEY" = "true" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "auth_mode=deploy_key" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_TOKEN" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "auth_mode=token" >> "$GITHUB_OUTPUT"
+          else
+            echo "Neither HOMEBREW_TAP_DEPLOY_KEY nor HOMEBREW_TAP_TOKEN is configured; skipping Homebrew tap update."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "auth_mode=none" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Download macOS .dmg artifact
@@ -1046,8 +1031,17 @@ jobs:
           echo "sha256=${DMG_SHA256}" >> "$GITHUB_OUTPUT"
           echo "Resolved SHA-256 for AfterTalk-${VERSION}-macOS.dmg: ${DMG_SHA256}"
 
-      - name: Checkout codebutler/homebrew-tap
-        if: steps.checks.outputs.enabled == 'true'
+      - name: Checkout codebutler/homebrew-tap (deploy key)
+        if: steps.checks.outputs.auth_mode == 'deploy_key'
+        uses: actions/checkout@v4
+        with:
+          repository: codebutler/homebrew-tap
+          ref: main
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          path: homebrew-tap
+
+      - name: Checkout codebutler/homebrew-tap (token)
+        if: steps.checks.outputs.auth_mode == 'token'
         uses: actions/checkout@v4
         with:
           repository: codebutler/homebrew-tap

@@ -1,0 +1,375 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { createWasiShim } from '../gui/wasi-shim.js';
+import {
+  DemoPersistenceStore,
+  createMemoryPersistenceBackend,
+  shouldPersistPath,
+} from './persistence.mjs';
+import {
+  YoreFS,
+  createAFPMountBackend,
+  createWasiVfsBackend,
+  mountAFPVolume,
+  normalizePath,
+} from './yorefs.mjs';
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+/**
+ * In-memory mock WASI MCP AFP server backing `afp_connect`, `afp_disconnect`,
+ * `afp_volumes`, `afp_ls`, `afp_stat`, `afp_read_file`, `afp_write_file`,
+ * and `afp_manage_entry` with full binary base64 round-trip fidelity.
+ */
+function createMockAFPMCP(initialVolumes = {}) {
+  let nextSid = 1;
+  const sessions = new Map();
+  const volumes = new Map();
+  for (const [volName, tree] of Object.entries(initialVolumes)) {
+    const map = new Map([['/', { type: 'dir', mtime: 1700000000 }]]);
+    for (const [p, entry] of Object.entries(tree)) {
+      const norm = normalizePath(p);
+      if (entry.type === 'dir') {
+        map.set(norm, { type: 'dir', mtime: entry.mtime || 1700000000 });
+      } else {
+        const bytes = typeof entry.data === 'string'
+          ? enc.encode(entry.data)
+          : new Uint8Array(entry.data || []);
+        map.set(norm, {
+          type: 'file',
+          data: bytes,
+          fileType: entry.fileType || 'TEXT',
+          creator: entry.creator || 'ttxt',
+          resourceForkLength: entry.resourceForkLength || 0,
+          mtime: entry.mtime || 1700000000,
+        });
+      }
+    }
+    volumes.set(volName, map);
+  }
+
+  const calls = [];
+  const wrapOK = (obj) => ({
+    content: [{ type: 'text', text: JSON.stringify(obj) }],
+    isError: false,
+  });
+  const wrapErr = (msg) => ({
+    content: [{ type: 'text', text: JSON.stringify({ error: msg }) }],
+    isError: true,
+  });
+
+  async function callMCPTool(name, args = {}) {
+    calls.push({ name, args });
+
+    if (name === 'afp_connect') {
+      const sid = `afp-${nextSid++}`;
+      const volList = Array.from(volumes.keys());
+      const opened = args.volume || volList[0] || null;
+      if (opened && !volumes.has(opened)) {
+        return wrapErr(`Volume '${opened}' not found`);
+      }
+      sessions.set(sid, {
+        serverName: args.server_name || args.server || 'AfterTalk',
+        readOnly: Boolean(args.read_only),
+        volume: opened,
+      });
+      return wrapOK({
+        session_id: sid,
+        server_name: args.server_name || args.server || 'AfterTalk',
+        address: '65280.42.250',
+        read_only: Boolean(args.read_only),
+        volumes: volList.map((v) => ({ name: v, has_password: false })),
+        opened_volume: opened,
+      });
+    }
+
+    if (name === 'afp_disconnect') {
+      sessions.delete(args.session_id);
+      return wrapOK({ session_id: args.session_id, disconnected: true });
+    }
+
+    const sess = sessions.get(args.session_id);
+    if (!sess) return wrapErr(`No active session '${args.session_id}'`);
+    const volName = args.volume || sess.volume;
+    const store = volumes.get(volName);
+    if (!store) return wrapErr(`Unknown volume '${volName}'`);
+
+    if (name === 'afp_volumes') {
+      if (args.action === 'stats') {
+        return wrapOK({
+          session_id: args.session_id,
+          volume: volName,
+          total_bytes: 100 * 1024 * 1024,
+          free_bytes: 64 * 1024 * 1024,
+          block_size: 4096,
+          read_only: sess.readOnly,
+        });
+      }
+      if (args.action === 'open') {
+        sess.volume = volName;
+        return wrapOK({ session_id: args.session_id, volume: volName, opened: true });
+      }
+      return wrapOK({
+        session_id: args.session_id,
+        volumes: Array.from(volumes.keys()).map((v) => ({ name: v, has_password: false })),
+      });
+    }
+
+    if (name === 'afp_ls') {
+      const dir = normalizePath(args.path || '/');
+      const dirNode = store.get(dir);
+      if (!dirNode || dirNode.type !== 'dir') return wrapErr(`Directory not found: ${dir}`);
+      const prefix = dir === '/' ? '/' : `${dir}/`;
+      const entries = [];
+      for (const [k, node] of store.entries()) {
+        if (k === dir || !k.startsWith(prefix)) continue;
+        const rest = k.slice(prefix.length);
+        if (rest.includes('/')) continue;
+        entries.push({
+          name: rest,
+          is_directory: node.type === 'dir',
+          data_fork_length: node.type === 'file' ? node.data.byteLength : 0,
+          resource_fork_length: node.resourceForkLength || 0,
+          file_type: node.fileType || null,
+          creator: node.creator || null,
+          is_invisible: false,
+          modified_timestamp: node.mtime,
+        });
+      }
+      return wrapOK({ volume: volName, path: dir, entries });
+    }
+
+    if (name === 'afp_stat') {
+      const p = normalizePath(args.path || '/');
+      const node = store.get(p);
+      if (!node) return wrapErr(`Object not found (-5018): ${p}`);
+      return wrapOK({
+        volume: volName,
+        path: p,
+        entry: {
+          name: p === '/' ? volName : p.split('/').pop(),
+          is_directory: node.type === 'dir',
+          data_fork_length: node.type === 'file' ? node.data.byteLength : 0,
+          resource_fork_length: node.resourceForkLength || 0,
+          file_type: node.fileType || null,
+          creator: node.creator || null,
+          is_invisible: false,
+          modified_timestamp: node.mtime,
+        },
+      });
+    }
+
+    if (name === 'afp_read_file') {
+      const p = normalizePath(args.path);
+      const node = store.get(p);
+      if (!node || node.type !== 'file') return wrapErr(`Object not found (-5018): ${p}`);
+      const offset = args.offset || 0;
+      const length = Math.min(args.length ?? node.data.byteLength, 512 * 1024);
+      const slice = node.data.subarray(offset, Math.min(node.data.byteLength, offset + length));
+      if (args.encoding === 'base64') {
+        return wrapOK({
+          volume: volName,
+          path: p,
+          encoding: 'base64',
+          total_bytes: node.data.byteLength,
+          bytes_returned: slice.byteLength,
+          content: Buffer.from(slice).toString('base64'),
+        });
+      }
+      return wrapOK({
+        volume: volName,
+        path: p,
+        encoding: 'utf8',
+        total_bytes: node.data.byteLength,
+        bytes_returned: slice.byteLength,
+        content: dec.decode(slice),
+      });
+    }
+
+    if (name === 'afp_write_file') {
+      if (sess.readOnly) return wrapErr('Read-only session');
+      const p = normalizePath(args.path);
+      const data = args.encoding === 'base64'
+        ? new Uint8Array(Buffer.from(args.content || '', 'base64'))
+        : enc.encode(args.content || '');
+      store.set(p, {
+        type: 'file',
+        data,
+        fileType: 'TEXT',
+        creator: 'ttxt',
+        mtime: 1700000100,
+      });
+      return wrapOK({ session_id: args.session_id, path: p, bytes_written: data.byteLength });
+    }
+
+    if (name === 'afp_manage_entry') {
+      if (sess.readOnly) return wrapErr('Read-only session');
+      const p = normalizePath(args.path);
+      if (args.action === 'mkdir') {
+        store.set(p, { type: 'dir', mtime: 1700000100 });
+        return wrapOK({ ok: true });
+      }
+      if (args.action === 'delete') {
+        if (!store.has(p)) return wrapErr(`Object not found (-5018): ${p}`);
+        store.delete(p);
+        return wrapOK({ ok: true });
+      }
+      if (args.action === 'rename') {
+        const node = store.get(p);
+        if (!node) return wrapErr(`Object not found (-5018): ${p}`);
+        const parent = p.slice(0, p.lastIndexOf('/')) || '/';
+        const next = parent === '/' ? `/${args.destination}` : `${parent}/${args.destination}`;
+        store.delete(p);
+        store.set(next, node);
+        return wrapOK({ ok: true });
+      }
+    }
+
+    return wrapErr(`Unsupported mock MCP tool '${name}'`);
+  }
+
+  return { callMCPTool, calls, sessions, volumes };
+}
+
+test('YoreFS shares persisted WASI VFS and excludes /Volumes from IndexedDB persistence', async () => {
+  const wasi = createWasiShim();
+  const backend = createMemoryPersistenceBackend();
+  const persistence = new DemoPersistenceStore({
+    profileConfig: { profileId: 'test', dbName: 'test', ephemeral: false, storagePrefix: '' },
+    backend,
+    storage: null,
+    debounceMs: 5,
+  });
+  await persistence.open();
+  wasi.setMutationObserver((ev) => persistence.recordVfsMutation(ev));
+
+  const yorefs = new YoreFS({ rootBackend: createWasiVfsBackend(wasi) });
+
+  await yorefs.mkdir('/home/aftertalk/notes', { recursive: true });
+  await yorefs.writeFile('/home/aftertalk/notes/hello.txt', 'Classic Mac OS!\n');
+  await persistence.flush();
+
+  assert.equal(await yorefs.readText('/home/aftertalk/notes/hello.txt'), 'Classic Mac OS!\n');
+  assert.equal(shouldPersistPath('/home/aftertalk/notes/hello.txt'), true);
+  assert.equal(shouldPersistPath('/Volumes'), false);
+  assert.equal(shouldPersistPath('/Volumes/AfterTalk Shared/ReadMe.txt'), false);
+
+  // Hydrate into a fresh WASI shim and confirm persistence round-trip
+  const wasi2 = createWasiShim();
+  await persistence.hydrateVfs(wasi2);
+  const yorefs2 = new YoreFS({ rootBackend: createWasiVfsBackend(wasi2) });
+  assert.equal(await yorefs2.readText('/home/aftertalk/notes/hello.txt'), 'Classic Mac OS!\n');
+});
+
+test('YoreFS mount, unmount, synthetic /Volumes listing, and live AFP backend round-trip', async () => {
+  const wasi = createWasiShim();
+  const mountEvents = [];
+  const yorefs = new YoreFS({
+    rootBackend: createWasiVfsBackend(wasi),
+    onMountChange: (m) => mountEvents.push(m.length),
+  });
+
+  const mock = createMockAFPMCP({
+    'AfterTalk Shared': {
+      '/ReadMe.txt': { type: 'file', data: 'Welcome to AfterTalk Shared!\n', fileType: 'TEXT', creator: 'ttxt' },
+      '/Docs': { type: 'dir' },
+      '/Docs/Guide.txt': { type: 'file', data: 'AppleTalk Phase 2 Guide\n' },
+    },
+  });
+
+  const mountRec = await mountAFPVolume(yorefs, {
+    callMCPTool: mock.callMCPTool,
+    server: 'AfterTalk',
+    volume: 'AfterTalk Shared',
+  });
+  assert.equal(mountRec.path, '/Volumes/AfterTalk Shared');
+  assert.equal(mountRec.server, 'AfterTalk');
+  assert.equal(mountRec.volume, 'AfterTalk Shared');
+  assert.equal(mountEvents[mountEvents.length - 1], 1);
+
+  // `/Volumes` lists the mounted AFP volume
+  const volEntries = await yorefs.readdir('/Volumes');
+  assert.equal(volEntries.length, 1);
+  assert.equal(volEntries[0].name, 'AfterTalk Shared');
+  assert.equal(volEntries[0].isMount, true);
+
+  // Listing & reading files inside the AFP mount
+  const rootEntries = await yorefs.readdir('/Volumes/AfterTalk Shared');
+  assert.deepEqual(rootEntries.map((e) => e.name), ['Docs', 'ReadMe.txt']);
+  assert.equal(
+    await yorefs.readText('/Volumes/AfterTalk Shared/ReadMe.txt'),
+    'Welcome to AfterTalk Shared!\n',
+  );
+
+  // Cross-mount copy: AFP -> local persisted VFS
+  await yorefs.cp('/Volumes/AfterTalk Shared/ReadMe.txt', '/home/aftertalk/readme-copy.txt');
+  assert.equal(await yorefs.readText('/home/aftertalk/readme-copy.txt'), 'Welcome to AfterTalk Shared!\n');
+
+  // Cross-mount copy: local VFS -> AFP mount + write + stat + rename + delete
+  await yorefs.writeFile('/home/aftertalk/upload.txt', 'From Ghostty Terminal\n');
+  await yorefs.cp('/home/aftertalk/upload.txt', '/Volumes/AfterTalk Shared/Docs');
+  assert.equal(
+    await yorefs.readText('/Volumes/AfterTalk Shared/Docs/upload.txt'),
+    'From Ghostty Terminal\n',
+  );
+
+  // Same-directory rename uses native AFP FPRename
+  await yorefs.mv(
+    '/Volumes/AfterTalk Shared/Docs/upload.txt',
+    '/Volumes/AfterTalk Shared/Docs/renamed.txt',
+  );
+  assert.equal(await yorefs.stat('/Volumes/AfterTalk Shared/Docs/upload.txt'), null);
+  assert.equal(
+    await yorefs.readText('/Volumes/AfterTalk Shared/Docs/renamed.txt'),
+    'From Ghostty Terminal\n',
+  );
+
+  // Refuses rm directly on active mount point
+  await assert.rejects(() => yorefs.rm('/Volumes/AfterTalk Shared', { recursive: true }), /umount/i);
+
+  // Recursive rm on subdirectory inside AFP mount
+  await yorefs.rm('/Volumes/AfterTalk Shared/Docs', { recursive: true });
+  assert.equal(await yorefs.stat('/Volumes/AfterTalk Shared/Docs'), null);
+
+  // Unmount disconnects AFP session cleanly
+  const unmounted = await yorefs.unmount('/Volumes/AfterTalk Shared');
+  assert.equal(unmounted, true);
+  assert.equal(yorefs.listMounts().length, 0);
+  assert.equal(mock.sessions.size, 0);
+  assert.equal(mountEvents[mountEvents.length - 1], 0);
+});
+
+test('YoreFS AFP backend enforces read-only mounts and supports multi-chunk binary reads', async () => {
+  const bigPayload = new Uint8Array(600 * 1024);
+  for (let i = 0; i < bigPayload.length; i++) bigPayload[i] = i & 0xff;
+
+  const mock = createMockAFPMCP({
+    'Macintosh HD': {
+      '/Big.bin': { type: 'file', data: bigPayload, fileType: 'BINA', creator: 'hdx ' },
+    },
+  });
+
+  const wasi = createWasiShim();
+  const yorefs = new YoreFS({ rootBackend: createWasiVfsBackend(wasi) });
+  const backend = await createAFPMountBackend({
+    callMCPTool: mock.callMCPTool,
+    server: 'Quadra 650',
+    volume: 'Macintosh HD',
+    readOnly: true,
+  });
+  yorefs.mount('/Volumes/Macintosh HD', backend);
+
+  const readBack = await yorefs.readFile('/Volumes/Macintosh HD/Big.bin');
+  assert.equal(readBack.byteLength, bigPayload.byteLength);
+  assert.equal(readBack[0], 0);
+  assert.equal(readBack[512 * 1024], 0);
+  assert.equal(readBack[bigPayload.length - 1], (bigPayload.length - 1) & 0xff);
+
+  await assert.rejects(
+    () => yorefs.writeFile('/Volumes/Macintosh HD/test.txt', 'nope'),
+    /Read-only/i,
+  );
+  await yorefs.unmount('/Volumes/Macintosh HD');
+});
