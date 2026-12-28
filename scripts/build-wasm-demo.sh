@@ -129,6 +129,10 @@ else
     if [[ -f "$BASILISK_SRC/System-7.5.HD.dsk" ]]; then
       cp "$BASILISK_SRC/System-7.5.HD.dsk" "$OUT/machines/basiliskii/System-7.5-v2.HD.dsk"
     fi
+    # Optionally stage local Mac OS 8.1 disk image if MACOS81_DISK_PATH is provided
+    if [[ -n "${MACOS81_DISK_PATH:-}" && -f "$MACOS81_DISK_PATH" ]]; then
+      cp "$MACOS81_DISK_PATH" "$OUT/machines/basiliskii/MacOS-8.1-v1.HD.dsk"
+    fi
     # Remove Basilisk II ExtFS (`File System Manager`) and stale `Users & Groups Data File`
     # from the staged throwaway copy (never modifying the source image) so System 7.5.5
     # Personal File Sharing can start cleanly out of the box without hitting ExtFS PDS errors.

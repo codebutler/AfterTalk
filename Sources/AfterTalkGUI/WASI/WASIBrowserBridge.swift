@@ -768,6 +768,11 @@ func aftertalk_trigger_nbp_refresh() {
     guard g_runtimeReady else { return }
     MainActor.assumeIsolated {
         WASIVirtualEnvironment.shared.triggerNBPRefresh()
+        if let appState = g_appState,
+           appState.selectedChooserService == .remoteControl,
+           !appState.isDiscoveringRemoteControl {
+            appState.refreshRemoteControlHosts()
+        }
     }
     _ = WASIReactorExecutor.shared.poll(budget: 1_000)
 }

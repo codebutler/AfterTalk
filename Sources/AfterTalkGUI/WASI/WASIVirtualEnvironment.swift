@@ -9,6 +9,7 @@
 import Foundation
 import AFPProtocol
 import AFPServer
+import AppleNetworkAssistant
 import AppleTalkCore
 import ClassicMacArchives
 import SwiftImGui
@@ -476,13 +477,13 @@ actor WASINodeSocketIO: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, AppleTal
         if let preferred = preferredSocket,
            preferred != 0, preferred != 255, preferred != 1, preferred != 2, preferred != 4 {
             do {
-                socket = try await node.openSocket(preferred)
+                socket = try await node.openSocket(preferred, capacity: 256)
                 return
             } catch AppleTalkNodeError.socketInUse {
                 // Fall back to any free dynamic DDP socket.
             }
         }
-        socket = try await node.openSocket()
+        socket = try await node.openSocket(nil, capacity: 256)
     }
 
     func close() async {
@@ -579,7 +580,8 @@ final class WASIVirtualEnvironment {
     nonisolated(unsafe) static var isVirtualLANMode: Bool = false
 
     /// Real `QueuedFrameDevice` (`RawFrameDevice`) transmitting EtherTalk frames via `aftertalk_eth_tx`.
-    nonisolated static let frameDevice: QueuedFrameDevice = QueuedFrameDevice(capacity: 512) { frame in
+    /// Capacity 1024 accommodates rapid multi-machine AppleTalk bursts and ANA 32-packet screen updates.
+    nonisolated static let frameDevice: QueuedFrameDevice = QueuedFrameDevice(capacity: 1024) { frame in
         WASIVirtualEnvironment.ethTxCount &+= 1
         frame.withUnsafeBytes { buf in
             aftertalk_eth_tx(buf.baseAddress, Int32(buf.count))
@@ -593,6 +595,8 @@ final class WASIVirtualEnvironment {
         // (preserves the full 10-probe sequence from Inside AppleTalk Ch. 2 p. 2-15 while keeping
         // cold browser boot snappy).
         limits.aarpProbeIntervalSeconds = 0.04
+        // 256-datagram per-socket queue ensures ANA 32-packet screen bursts never overflow in WASM.
+        limits.socketQueue = 256
         return AppleTalkNode(device: frameDevice, mac: virtualMAC, limits: limits)
     }()
 
@@ -773,6 +777,17 @@ final class WASIVirtualEnvironment {
         let printers = appState?.discoveredPrinters ?? []
         let allEntries = appState?.nbpBrowser.allEntries ?? []
         let sessions = (appState?.browserSessions.filter(\.isOpen) ?? []).map { escape($0.volumeName) }
+        let anaMachines = (appState?.anaService.machines ?? []).map { m in
+            "{\"name\":\(escape(m.endpoint.name)),\"zone\":\(escape(m.endpoint.zone)),\"address\":\(escape(m.endpoint.addressString)),\"statusText\":\(escape(m.statusText)),\"isScreenLocked\":\(m.isScreenLocked ? "true" : "false")}"
+        }
+        let anaWindows = (appState?.anaService.remoteWindows ?? []).map { w in
+            "{\"computerName\":\(escape(w.computerName)),\"isOpen\":\(w.isOpen ? "true" : "false"),\"isControlMode\":\(w.isControlMode ? "true" : "false"),\"frameCount\":\(w.frameCount),\"screenWidth\":\(w.screenWidth),\"screenHeight\":\(w.screenHeight),\"statusText\":\(escape(w.statusText))}"
+        }
+        let chooserService: String = switch appState?.selectedChooserService {
+        case .printers: "printers"
+        case .remoteControl: "remoteControl"
+        default: "appleShare"
+        }
         return "{"
             + "\"mac\":\(escape(macStr)),"
             + "\"nodeAddress\":\(addrJSON),"
@@ -780,9 +795,12 @@ final class WASIVirtualEnvironment {
             + "\"ethRxCount\":\(Self.ethRxCount),"
             + "\"serverName\":\(escape(hostedServerName)),"
             + "\"serverRunning\":\(serverRunning ? "true" : "false"),"
+            + "\"selectedChooserService\":\(escape(chooserService)),"
             + "\"discoveredServers\":\(encodeServers(servers)),"
             + "\"discoveredPrinters\":\(encodeServers(printers)),"
             + "\"allNBPEntries\":\(encodeServers(allEntries)),"
+            + "\"discoveredRemoteControl\":[\(anaMachines.joined(separator: ","))],"
+            + "\"anaRemoteWindows\":[\(anaWindows.joined(separator: ","))],"
             + "\"browserSessions\":[\(sessions.joined(separator: ","))]"
             + "}"
     }

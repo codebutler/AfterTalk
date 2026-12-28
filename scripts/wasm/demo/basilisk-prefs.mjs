@@ -9,6 +9,8 @@ export function buildBasiliskPrefs(opts = {}) {
   const w = opts.screenW ?? 640;
   const h = opts.screenH ?? 480;
   const ram = opts.ramsize ?? 16 * 1024 * 1024;
+  const modelid = opts.modelid ?? null;
+  const cpu = opts.cpu ?? null;
   const nosound = opts.nosound === true;
   const nocdrom = opts.nocdrom !== false;
   const appletalk = opts.appletalk !== false;
@@ -22,6 +24,8 @@ export function buildBasiliskPrefs(opts = {}) {
     ...extras.map((p) => `disk ${p}`),
     `screen win/${w}/${h}`,
     `ramsize ${ram}`,
+    ...(modelid !== null ? [`modelid ${modelid}`] : []),
+    ...(cpu !== null ? [`cpu ${cpu}`] : []),
     ...(extfs ? [`extfs ${extfs}`] : []),
     'ether js',
     `appletalk ${appletalk}`,
