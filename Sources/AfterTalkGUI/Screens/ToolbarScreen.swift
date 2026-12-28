@@ -211,14 +211,11 @@ struct MainToolbarStrip: Screen {
             }
 
             // 1. Finder / Mounts (32x32 full color)
-            let labels = appState.mountLabels
-            let mounted = appState.fskitService.mountedVolumes
             PlatinumBevelButton(
                 "tb_finder",
                 icon: icons.finder32,
                 iconSize: 32,
-                size: btnSize,
-                tooltip: mounted.isEmpty ? labels.toolbarTooltipEmpty : labels.toolbarTooltipMounted(count: mounted.count)
+                size: btnSize
             ) { [self] in
                 renderMountsMenuItems()
             }
@@ -233,8 +230,7 @@ struct MainToolbarStrip: Screen {
                     icon: icons.serviceIcon32(for: service, active: state.isActiveForIcon),
                     iconSize: 32,
                     size: btnSize,
-                    badgeCount: state.pendingBadgeCount,
-                    tooltip: tooltip(for: service, state: state)
+                    badgeCount: state.pendingBadgeCount
                 ) { [self] in
                     renderServiceMenuItems(service, state: state)
                 }
@@ -248,8 +244,7 @@ struct MainToolbarStrip: Screen {
                 "tb_utilities",
                 icon: icons.appleTalk32,
                 iconSize: 32,
-                size: btnSize,
-                tooltip: "Utilities & Settings"
+                size: btnSize
             ) { [self] in
                 renderUtilitiesMenuItems()
             }
@@ -264,16 +259,13 @@ struct MainToolbarStrip: Screen {
         width: Float,
         labelFont: UnsafeMutablePointer<ImFont>?
     ) -> Void {
-        let labels = appState.mountLabels
-        let mounted = appState.fskitService.mountedVolumes
         PlatinumBevelButton(
             "tb_finder",
             label: "Mounts",
             labelFont: labelFont,
             icon: icons.finder16,
             iconSize: 16,
-            size: ImVec2(width, Self.expandedButtonHeight),
-            tooltip: mounted.isEmpty ? labels.toolbarTooltipEmpty : labels.toolbarTooltipMounted(count: mounted.count)
+            size: ImVec2(width, Self.expandedButtonHeight)
         ) { [self] in
             renderMountsMenuItems()
         }
@@ -290,8 +282,7 @@ struct MainToolbarStrip: Screen {
             labelFont: labelFont,
             icon: icons.appleTalk16,
             iconSize: 16,
-            size: ImVec2(width, Self.expandedButtonHeight),
-            tooltip: "Utilities & Settings"
+            size: ImVec2(width, Self.expandedButtonHeight)
         ) { [self] in
             renderUtilitiesMenuItems()
         }
@@ -313,8 +304,7 @@ struct MainToolbarStrip: Screen {
             icon: icons.serviceIcon16(for: service, active: isActive),
             iconSize: 16,
             size: ImVec2(width, Self.expandedButtonHeight),
-            badgeCount: state.pendingBadgeCount,
-            tooltip: tooltip(for: service, state: state)
+            badgeCount: state.pendingBadgeCount
         ) { [self] in
             renderServiceMenuItems(service, state: state)
         }
@@ -505,44 +495,6 @@ struct MainToolbarStrip: Screen {
             MenuItem("MCP Settings...") {
                 appState.openMCPSettingsWindow()
             }
-        }
-    }
-
-    private func tooltip(for service: ToolbarServiceButton, state: ToolbarServiceRuntimeState) -> String {
-        switch service {
-        case .printing:
-            if state.isRunning {
-                let jobs = appState.printSharingService.receivedJobs.count
-                if jobs > 0 {
-                    return "Print Server (Running · \(PlatinumForm.plural(jobs, "Job")))"
-                }
-                return "Print Server (Running)"
-            }
-            if state.isStarting { return "Print Server (Starting...)" }
-            return "Print Server (Stopped)"
-
-        case .peers:
-            let snap = appState.p2pService.snapshot
-            if snap.pendingRequestCount > 0 {
-                return "Peers (\(PlatinumForm.plural(snap.pendingRequestCount, "Pending Request")))"
-            }
-            if snap.isRunning {
-                return "Peers (\(PlatinumForm.plural(snap.onlinePeerCount, "Online")))"
-            }
-            if state.isStarting { return "Peers (Starting...)" }
-            return "Peers (Stopped)"
-
-        case .mcp:
-            if state.pendingBadgeCount > 0 {
-                return "MCP (\(PlatinumForm.plural(state.pendingBadgeCount, "Pending Approval")))"
-            }
-            return state.isRunning ? "MCP (Running)" : "MCP (Stopped)"
-
-        default:
-            if state.isRunning { return "\(service.toolbarLabel) (Running)" }
-            if state.isStarting { return "\(service.toolbarLabel) (Starting...)" }
-            if state.hasError { return "\(service.toolbarLabel) (Error)" }
-            return "\(service.toolbarLabel) (Stopped)"
         }
     }
 }
