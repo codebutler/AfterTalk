@@ -143,6 +143,8 @@ export async function startAfterTalkHost({
   assetRoot = './assets/',
   lanMode = true,
   transparent = true,
+  vnetRouter = null,
+  p2pBridge = null,
   onEthTx,
   onPrintJobReceived,
   onPrintJobOpen,
@@ -250,6 +252,193 @@ export async function startAfterTalkHost({
       const copy = new Uint8Array(memory.buffer, framePtr, frameLen).slice();
       queueMicrotask(() => onEthTx(copy));
     },
+    // --- Virtual TCP/IP Stack Host Bridge (`VirtualTCPIPRouter` at 10.0.2.1/24) ---
+    aftertalk_vnet_tcp_listen(port) {
+      if (!vnetRouter) return -1;
+      const listenerId = vnetRouter.listenTcp(port, (conn) => {
+        conn.onData = (bytes) => {
+          if (!exports?.aftertalk_vnet_on_tcp_data) return;
+          const copy = bytes.slice();
+          queueMicrotask(() => {
+            withWasmBytes(copy, (dPtr, dLen) => {
+              exports.aftertalk_vnet_on_tcp_data(conn.id, dPtr, dLen);
+            });
+          });
+        };
+        conn.onClose = (isError) => {
+          if (!exports?.aftertalk_vnet_on_tcp_close) return;
+          queueMicrotask(() => {
+            exports.aftertalk_vnet_on_tcp_close(conn.id, isError ? 1 : 0);
+          });
+        };
+        if (exports?.aftertalk_vnet_on_tcp_accept) {
+          const hostBytes = encoder.encode(conn.remoteIpStr || '10.0.2.x');
+          const rPort = conn.remotePort || 0;
+          queueMicrotask(() => {
+            withWasmBytes(hostBytes, (hPtr, hLen) => {
+              exports.aftertalk_vnet_on_tcp_accept(listenerId, conn.id, hPtr, hLen, rPort);
+            });
+          });
+        }
+      });
+      return listenerId;
+    },
+    aftertalk_vnet_tcp_unlisten(listenerId) {
+      vnetRouter?.unlistenTcp(listenerId);
+    },
+    aftertalk_vnet_tcp_connect(hostPtr, hostLen, port) {
+      if (!vnetRouter) return -1;
+      const host = readUTF8(hostPtr, hostLen);
+      let connId = -1;
+      connId = vnetRouter.connectTcp(host, port, {
+        onConnect: (ok) => {
+          if (!exports?.aftertalk_vnet_on_tcp_connected) return;
+          const id = connId;
+          queueMicrotask(() => exports.aftertalk_vnet_on_tcp_connected(id, ok ? 1 : 0));
+        },
+        onData: (bytes) => {
+          if (!exports?.aftertalk_vnet_on_tcp_data) return;
+          const id = connId;
+          const copy = bytes.slice();
+          queueMicrotask(() => {
+            withWasmBytes(copy, (dPtr, dLen) => {
+              exports.aftertalk_vnet_on_tcp_data(id, dPtr, dLen);
+            });
+          });
+        },
+        onClose: (isError) => {
+          if (!exports?.aftertalk_vnet_on_tcp_close) return;
+          const id = connId;
+          queueMicrotask(() => exports.aftertalk_vnet_on_tcp_close(id, isError ? 1 : 0));
+        },
+      });
+      return connId;
+    },
+    aftertalk_vnet_tcp_send(connId, dataPtr, dataLen) {
+      if (!vnetRouter || !dataPtr || dataLen <= 0) return -1;
+      const copy = new Uint8Array(memory.buffer, dataPtr, dataLen).slice();
+      queueMicrotask(() => vnetRouter.sendTcp(connId, copy));
+      return dataLen;
+    },
+    aftertalk_vnet_tcp_close(connId) {
+      if (!vnetRouter) return;
+      queueMicrotask(() => vnetRouter.closeTcp(connId));
+    },
+    aftertalk_vnet_udp_open(port, mcastPtr, mcastLen) {
+      if (!vnetRouter) return -1;
+      const rawGroups = readUTF8(mcastPtr, mcastLen);
+      const multicastGroups = rawGroups ? rawGroups.split(',').map((s) => s.trim()).filter(Boolean) : [];
+      let sockId = -1;
+      sockId = vnetRouter.openUdp({
+        port,
+        multicastGroups,
+        onDatagram: ({ srcIp, srcPort, data }) => {
+          if (!exports?.aftertalk_vnet_on_udp_data) return;
+          const id = sockId;
+          const hostBytes = encoder.encode(srcIp || '0.0.0.0');
+          const copy = data.slice();
+          queueMicrotask(() => {
+            withWasmBytes(hostBytes, (hPtr, hLen) => {
+              withWasmBytes(copy, (dPtr, dLen) => {
+                exports.aftertalk_vnet_on_udp_data(id, hPtr, hLen, srcPort || 0, dPtr, dLen);
+              });
+            });
+          });
+        },
+      });
+      return sockId;
+    },
+    aftertalk_vnet_udp_send(sockId, hostPtr, hostLen, port, dataPtr, dataLen) {
+      if (!vnetRouter) return -1;
+      const host = readUTF8(hostPtr, hostLen);
+      const copy = dataPtr && dataLen > 0 ? new Uint8Array(memory.buffer, dataPtr, dataLen).slice() : new Uint8Array(0);
+      queueMicrotask(() => vnetRouter.sendUdp(sockId, host, port, copy));
+      return copy.byteLength;
+    },
+    aftertalk_vnet_udp_close(sockId) {
+      vnetRouter?.closeUdp(sockId);
+    },
+    aftertalk_vnet_macip_register(ipPtr, ipLen) {
+      if (!vnetRouter) return -1;
+      const ip = readUTF8(ipPtr, ipLen);
+      const ok = vnetRouter.registerMacIPHost(ip, (rawIpPacket) => {
+        if (!exports?.aftertalk_vnet_on_macip_rx) return;
+        const copy = rawIpPacket.slice();
+        queueMicrotask(() => {
+          withWasmBytes(copy, (pPtr, pLen) => {
+            exports.aftertalk_vnet_on_macip_rx(pPtr, pLen);
+          });
+        });
+      });
+      return ok ? 0 : -1;
+    },
+    aftertalk_vnet_macip_unregister(ipPtr, ipLen) {
+      if (!vnetRouter) return;
+      const ip = readUTF8(ipPtr, ipLen);
+      vnetRouter.unregisterMacIPHost(ip);
+    },
+    aftertalk_vnet_macip_tx(pktPtr, pktLen) {
+      if (!vnetRouter || !pktPtr || pktLen < 20) return -1;
+      const copy = new Uint8Array(memory.buffer, pktPtr, pktLen).slice();
+      queueMicrotask(() => vnetRouter.injectRawIPv4(copy));
+      return pktLen;
+    },
+    aftertalk_vnet_http_fetch(reqId, methodPtr, methodLen, urlPtr, urlLen) {
+      const method = readUTF8(methodPtr, methodLen) || 'GET';
+      const url = readUTF8(urlPtr, urlLen);
+      if (!url) return -1;
+      (async () => {
+        try {
+          const res = await fetch(url, { method, mode: 'cors', credentials: 'omit' });
+          const ct = res.headers.get('content-type') || 'text/html; charset=utf-8';
+          const body = new Uint8Array(await res.arrayBuffer());
+          const ctBytes = encoder.encode(ct);
+          const errBytes = new Uint8Array(0);
+          withWasmBytes(ctBytes, (cPtr, cLen) => {
+            withWasmBytes(body, (bPtr, bLen) => {
+              withWasmBytes(errBytes, (ePtr, eLen) => {
+                exports.aftertalk_vnet_on_http_fetch_done?.(reqId, res.status, cPtr, cLen, bPtr, bLen, ePtr, eLen);
+              });
+            });
+          });
+        } catch (err) {
+          const ctBytes = encoder.encode('text/plain');
+          const empty = new Uint8Array(0);
+          const errBytes = encoder.encode(String(err?.message || err || 'Fetch failed'));
+          withWasmBytes(ctBytes, (cPtr, cLen) => {
+            withWasmBytes(empty, (bPtr, bLen) => {
+              withWasmBytes(errBytes, (ePtr, eLen) => {
+                exports.aftertalk_vnet_on_http_fetch_done?.(reqId, 502, cPtr, cLen, bPtr, bLen, ePtr, eLen);
+              });
+            });
+          });
+        }
+      })();
+      return 0;
+    },
+
+    // --- Browser P2P Fabric Host Bridge (`BrowserP2PBridge`) ---
+    aftertalk_p2p_start(namePtr, nameLen, zonePtr, zoneLen) {
+      if (!p2pBridge) return;
+      const displayName = readUTF8(namePtr, nameLen);
+      const zoneName = readUTF8(zonePtr, zoneLen);
+      queueMicrotask(() => p2pBridge.start({ displayName, zoneName }));
+    },
+    aftertalk_p2p_stop() {
+      if (!p2pBridge) return;
+      queueMicrotask(() => p2pBridge.stop());
+    },
+    aftertalk_p2p_accept_signal(codePtr, codeLen) {
+      if (!p2pBridge) return;
+      const code = readUTF8(codePtr, codeLen);
+      queueMicrotask(() => {
+        p2pBridge.acceptWebRTCSignal(code).catch((err) => {
+          console.warn('[AfterTalk P2P] Signal error:', err);
+        });
+      });
+    },
+
+    // --- Print Server PDF Conversion Host Bridge (`PrintPDFManager`) ---
     aftertalk_print_job_received(metaPtr, metaLen, dataPtr, dataLen) {
       if (!onPrintJobReceived) return;
       const metaText = readUTF8(metaPtr, metaLen);
@@ -325,6 +514,24 @@ export async function startAfterTalkHost({
 
   if (typeof exports.wasi_gui_set_lan_mode === 'function') {
     exports.wasi_gui_set_lan_mode(lanMode ? 1 : 0);
+  }
+
+  // Push browser P2P peer updates into WASI `P2PManager` whenever peers join/leave.
+  function pushP2PSnapshot(snap) {
+    if (!exports?.aftertalk_p2p_on_state_json || !snap) return;
+    const jsonBytes = encoder.encode(JSON.stringify(snap));
+    queueMicrotask(() => {
+      withWasmBytes(jsonBytes, (ptr, len) => {
+        exports.aftertalk_p2p_on_state_json(ptr, len);
+      });
+    });
+  }
+  if (p2pBridge) {
+    const prevHandler = p2pBridge.onEvent;
+    p2pBridge.onEvent = (ev) => {
+      prevHandler?.(ev);
+      pushP2PSnapshot(ev?.snapshot ?? p2pBridge.snapshot());
+    };
   }
 
   let logicalWidth = 720;
@@ -699,6 +906,13 @@ export async function startAfterTalkHost({
         withWasmBytes(dataBytes, (dPtr, dLen) => {
           exports.wasi_gui_drop_file(nPtr, nLen, dPtr, dLen);
         });
+      });
+    },
+    serviceAction(serviceName, start = true, openWindow = 0) {
+      if (typeof exports?.aftertalk_demo_service_action !== 'function') return false;
+      const bytes = encoder.encode(String(serviceName || ''));
+      return withWasmBytes(bytes, (ptr, len) => {
+        return exports.aftertalk_demo_service_action(ptr, len, start ? 1 : 0, Number(openWindow) || 0) !== 0;
       });
     },
     getStatus() {

@@ -293,6 +293,21 @@ async function boot() {
     aftertalk_eth_tx(_framePtr, _frameLen) {
       // Standalone GUI mode has no external virtual Ethernet peers; frames drop cleanly.
     },
+    aftertalk_vnet_tcp_listen() { return -1; },
+    aftertalk_vnet_tcp_unlisten() {},
+    aftertalk_vnet_tcp_connect() { return -1; },
+    aftertalk_vnet_tcp_send() { return -1; },
+    aftertalk_vnet_tcp_close() {},
+    aftertalk_vnet_udp_open() { return -1; },
+    aftertalk_vnet_udp_send() { return -1; },
+    aftertalk_vnet_udp_close() {},
+    aftertalk_vnet_macip_register() { return -1; },
+    aftertalk_vnet_macip_unregister() {},
+    aftertalk_vnet_macip_tx() { return -1; },
+    aftertalk_vnet_http_fetch() { return -1; },
+    aftertalk_p2p_start() {},
+    aftertalk_p2p_stop() {},
+    aftertalk_p2p_accept_signal() {},
     aftertalk_print_job_received(_metaPtr, _metaLen, _dataPtr, _dataLen) {
       // Standalone GUI mode does not host the virtual LAN print PDF worker.
     },
