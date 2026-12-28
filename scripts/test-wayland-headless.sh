@@ -9,9 +9,14 @@
 # Options:
 #   --out <path>          Output PNG path for the live Sway grim capture
 #                         (default: /tmp/wayland-sway-multiwindow.png)
+#   --out-dark <path>     Optional second output PNG path for Dark mode (--docker --hero)
+#   --nautilus-out <path> Output PNG path for the standalone transparent-corner
+#                         Ubuntu Files (Nautilus) window capture in --hero mode
+#                         (default: website/public/gui/<appearance>/linux-nautilus-mounted.png)
 #   --hero                Capture the 4-window README/website hero layout matching
 #                         docs/screenshots/aftertalk-action.png (2720x1530 HiDPI)
-#                         with real GNOME Files (Nautilus) showing PowerMac G4 HD
+#                         with real GNOME Files (Nautilus) showing PowerMac G4 HD,
+#                         plus standalone window-only Nautilus PNGs for docs
 #   --appearance <mode>   Platinum appearance for --hero: light (default) or dark
 #   --skip-build          Skip `swift build` and `swift test --filter SwiftImGuiTests`
 #   --docker              Run inside an Ubuntu 24.04 Swift 6.4.4 Docker container
@@ -32,6 +37,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_PATH="/tmp/wayland-sway-multiwindow.png"
 OUT_DARK_PATH=""
+NAUTILUS_OUT_PATH=""
 HERO_MODE=0
 APPEARANCE="light"
 SKIP_BUILD=0
@@ -46,6 +52,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --out-dark)
       OUT_DARK_PATH="$2"
+      shift 2
+      ;;
+    --nautilus-out)
+      NAUTILUS_OUT_PATH="$2"
       shift 2
       ;;
     --hero)
@@ -151,6 +161,10 @@ if [[ "$USE_DOCKER" == "1" ]]; then
     "
   echo "==> Live Wayland screenshot saved to: $OUT_ABS"
   [[ -n "$OUT_DARK_PATH" ]] && echo "==> Live Wayland dark screenshot saved to: $OUT_DARK_ABS"
+  if [[ "$HERO_MODE" == "1" ]]; then
+    echo "==> Standalone Nautilus screenshot saved to: $ROOT_DIR/website/public/gui/${APPEARANCE}/linux-nautilus-mounted.png"
+    [[ -n "$OUT_DARK_PATH" ]] && echo "==> Standalone Nautilus dark screenshot saved to: $ROOT_DIR/website/public/gui/dark/linux-nautilus-mounted.png"
+  fi
   exit 0
 fi
 
@@ -838,6 +852,169 @@ fi
 
 echo "==> Capturing live Sway compositor screenshot with grim..."
 grim "$OUT_PATH"
+
+if [[ "$HERO_MODE" == "1" ]]; then
+  if [[ -z "$NAUTILUS_OUT_PATH" ]]; then
+    NAUTILUS_OUT_PATH="$ROOT_DIR/website/public/gui/${APPEARANCE}/linux-nautilus-mounted.png"
+  fi
+  mkdir -p "$(dirname "$NAUTILUS_OUT_PATH")"
+
+  NAUT_GEOM="$(python3 - "$TREE_JSON" <<'PY'
+import json, sys
+tree = json.load(open(sys.argv[1]))
+rect = None
+def walk(node):
+    global rect
+    if node.get("app_id") == "org.gnome.Nautilus" and "PowerMac G4 HD" in (node.get("name") or ""):
+        rect = node.get("rect")
+        return
+    for k in ("nodes", "floating_nodes"):
+        for c in node.get(k, []):
+            walk(c)
+walk(tree)
+if not rect:
+    sys.exit(1)
+print(f"{rect['x']},{rect['y']} {rect['width']}x{rect['height']}")
+PY
+)"
+  echo "==> Capturing standalone Ubuntu Files (Nautilus) window (${NAUT_GEOM}) via two-background alpha matte..."
+  swaymsg 'output HEADLESS-1 bg #000000 solid_color' >/dev/null
+  sleep 0.3
+  grim -g "$NAUT_GEOM" "$WORK_DIR/nautilus-black.png"
+  swaymsg 'output HEADLESS-1 bg #ffffff solid_color' >/dev/null
+  sleep 0.3
+  grim -g "$NAUT_GEOM" "$WORK_DIR/nautilus-white.png"
+
+  python3 - "$WORK_DIR/nautilus-black.png" "$WORK_DIR/nautilus-white.png" "$NAUTILUS_OUT_PATH" <<'PY'
+import os, struct, sys, zlib
+
+def read_png(path):
+    with open(path, "rb") as f:
+        data = f.read()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", f"Not PNG: {path}"
+    pos = 8
+    idat = bytearray()
+    w = h = bit_depth = color_type = None
+    while pos < len(data):
+        length, ctype = struct.unpack(">I4s", data[pos:pos+8])
+        chunk = data[pos+8:pos+8+length]
+        pos += 12 + length
+        if ctype == b"IHDR":
+            w, h, bit_depth, color_type, comp, flt, interlace = struct.unpack(">IIBBBBB", chunk)
+            assert bit_depth == 8 and comp == 0 and flt == 0 and interlace == 0
+            assert color_type in (2, 6), f"Unsupported color_type {color_type}"
+        elif ctype == b"IDAT":
+            idat.extend(chunk)
+        elif ctype == b"IEND":
+            break
+    raw = zlib.decompress(bytes(idat))
+    bpp = 3 if color_type == 2 else 4
+    stride = w * bpp
+    rows = []
+    prev = bytearray(stride)
+    idx = 0
+    for _ in range(h):
+        ftype = raw[idx]
+        idx += 1
+        cur = bytearray(raw[idx:idx+stride])
+        idx += stride
+        if ftype == 1:
+            for i in range(bpp, stride):
+                cur[i] = (cur[i] + cur[i - bpp]) & 0xFF
+        elif ftype == 2:
+            for i in range(stride):
+                cur[i] = (cur[i] + prev[i]) & 0xFF
+        elif ftype == 3:
+            for i in range(stride):
+                a = cur[i - bpp] if i >= bpp else 0
+                cur[i] = (cur[i] + ((a + prev[i]) >> 1)) & 0xFF
+        elif ftype == 4:
+            for i in range(stride):
+                a = cur[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                cur[i] = (cur[i] + pr) & 0xFF
+        elif ftype != 0:
+            raise ValueError(f"Unknown PNG filter {ftype}")
+        rows.append(cur)
+        prev = cur
+    return w, h, bpp, rows
+
+def write_rgba_png(path, w, h, rows):
+    def chunk(ctype, payload):
+        crc = zlib.crc32(ctype + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + ctype + payload + struct.pack(">I", crc)
+    raw = bytearray()
+    for row in rows:
+        raw.append(1)  # Sub filter
+        raw.extend(row[:4])
+        for i in range(4, len(row)):
+            raw.append((row[i] - row[i - 4]) & 0xFF)
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+        + chunk(b"IEND", b"")
+    )
+    with open(path, "wb") as f:
+        f.write(png)
+
+wb, hb, bppb, rows_b = read_png(sys.argv[1])
+ww, hw, bppw, rows_w = read_png(sys.argv[2])
+assert (wb, hb) == (ww, hw), f"Mismatched dimensions: {(wb, hb)} vs {(ww, hw)}"
+
+out_rows = []
+for y in range(hb):
+    rb = rows_b[y]
+    rw = rows_w[y]
+    out = bytearray(wb * 4)
+    for x in range(wb):
+        ib = x * bppb
+        iw = x * bppw
+        io = x * 4
+        br, bg, bb = rb[ib], rb[ib+1], rb[ib+2]
+        wr, wg, wb_c = rw[iw], rw[iw+1], rw[iw+2]
+        diff = ((wr - br) + (wg - bg) + (wb_c - bb)) / 3.0
+        alpha = 1.0 - diff / 255.0
+        if alpha <= 0.002:
+            continue
+        elif alpha >= 0.998:
+            out[io] = br
+            out[io+1] = bg
+            out[io+2] = bb
+            out[io+3] = 255
+        else:
+            out[io] = min(255, int(round(br / alpha)))
+            out[io+1] = min(255, int(round(bg / alpha)))
+            out[io+2] = min(255, int(round(bb / alpha)))
+            out[io+3] = max(1, min(254, int(round(alpha * 255.0))))
+    out_rows.append(out)
+
+assert out_rows[0][3] < 128, f"Expected translucent/transparent top-left corner, got alpha={out_rows[0][3]}"
+assert out_rows[hb // 2][(wb // 2) * 4 + 3] == 255, "Expected opaque center pixel"
+# Trim any clipped outer GTK4 CSD shadow pixels outside the rounded corners (pure black shadow
+# composited over black has Br=Bg=Bb=0, whereas the actual Nautilus window border is >= 45).
+for cy in range(36):
+    for ry in (cy, hb - 1 - cy):
+        row_o = out_rows[ry]
+        rb = rows_b[ry]
+        for cx in range(36):
+            for rx in (cx, wb - 1 - cx):
+                io = rx * 4
+                ib = rx * bppb
+                if row_o[io + 3] < 255 and rb[ib] <= 6 and rb[ib + 1] <= 6 and rb[ib + 2] <= 6:
+                    row_o[io] = row_o[io + 1] = row_o[io + 2] = row_o[io + 3] = 0
+assert out_rows[0][3] == 0, f"Expected clean transparent top-left corner after shadow trim, got alpha={out_rows[0][3]}"
+write_rgba_png(sys.argv[3], wb, hb, out_rows)
+size = os.path.getsize(sys.argv[3])
+assert size > 10_000 and wb >= 1000 and hb >= 500
+print(f"PASS: Captured standalone Nautilus window {sys.argv[3]} ({wb}x{hb}, {size} bytes)")
+PY
+fi
 
 python3 - "$OUT_PATH" <<'PY'
 import os, struct, sys, zlib

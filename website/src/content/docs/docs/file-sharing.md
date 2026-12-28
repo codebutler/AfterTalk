@@ -80,6 +80,11 @@ Requires **macOS 26 or later** and AfterTalk installed in `/Applications`.
 
 *Two vintage Mac disks mounted in the macOS Finder*
 
+![macOS Finder window showing PowerMac G4 HD mounted in the sidebar under Locations with classic Mac folders and files](/AfterTalk/gui/light/macos-finder-mounted.png)
+![macOS Finder window showing PowerMac G4 HD mounted in the sidebar under Locations with classic Mac folders and files](/AfterTalk/gui/dark/macos-finder-mounted.png)
+
+*A vintage Mac’s disk mounted natively in the macOS Finder*
+
 You can also mount TCP/IP AFP servers directly from Terminal (using Keychain credentials):
 
 ```bash
@@ -93,6 +98,11 @@ Eject the disk in Finder before shutting down the vintage Mac.
 
 1. Install `fuse3` (for example `sudo apt install fuse3`) and verify readiness under **Settings → FUSE Mounts**.
 2. Connect from AfterTalk’s Chooser, select a volume, choose **File Manager (FUSE)** under **Open with**, and click **Mount**.
+
+![Ubuntu Files (Nautilus) window showing PowerMac G4 HD mounted in the sidebar via FUSE 3 with classic Mac folders and files](/AfterTalk/gui/light/linux-nautilus-mounted.png)
+![Ubuntu Files (Nautilus) window showing PowerMac G4 HD mounted in the sidebar via FUSE 3 with classic Mac folders and files](/AfterTalk/gui/dark/linux-nautilus-mounted.png)
+
+*A vintage Mac’s disk mounted natively in Ubuntu Files (Nautilus) via FUSE 3*
 
 For headless Linux systems, mount with `aft afp mount` and unmount with `fusermount3 -u`:
 
