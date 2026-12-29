@@ -303,7 +303,7 @@ In AfterTalk, configure protocol mode (`Auto (ARAP & PPP)` / `ARAP Only` / `PPP 
 
 ### Serverless P2P Trusted Peers (`aft p2p`)
 
-Connect AfterTalk instances (native macOS/Linux desktop, `aft`, and the browser `/demo/`) and bridged Classic Macs over the Internet without port forwarding or a central server. Uses persistent Ed25519/X25519 identities, Trystero/Nostr signaling, standard WebRTC DataChannels (`libdatachannel` native ↔ browser `RTCPeerConnection` with STUN/TURN), automatic network-range collision remapping, and strict exterior isolation (never transit-bridges Peer A ↔ Peer B, P2P ↔ AURP, or AURP ↔ AURP; `--bridge` only bridges a trusted peer to your own local physical LAN ports):
+Connect AfterTalk instances (native macOS/Linux desktop, `aft`, and the browser `/demo/`) and bridged Classic Macs over the Internet without port forwarding or a central server. Uses persistent Ed25519/X25519 identities, Trystero/Nostr signaling, standard WebRTC DataChannels (`libdatachannel` native ↔ browser `RTCPeerConnection` with STUN/TURN), automatic network-range collision remapping, and strict exterior isolation (never transit-bridges Peer A ↔ Peer B, P2P ↔ AURP, or AURP ↔ AURP; `--bridge` only bridges a trusted peer to your own directly connected local segments and never leaks remote networks learned from external routers such as Apple Internet Router or GlobalTalk):
 
 ```bash
 # Show your persistent Peer Code (aft1...), URI, and short fingerprint

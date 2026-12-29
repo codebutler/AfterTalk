@@ -41,6 +41,8 @@ public enum P2PControlMessage: Codable, Equatable, Sendable {
 
 // MARK: - P2P Wire-Level Policy Filter
 
+/// Wire-level inbound DDP/NBP policy filter enforced on `P2PRouterPort` before handing datagrams
+/// to `AppleTalkRouter` (*Inside AppleTalk, 2nd Ed.*, Ch. 7 pp. 7-4–7-6, 7-14–7-17).
 public enum P2PPacketPolicyFilter {
     /// Inspect an inbound DDP datagram from a P2P peer and enforce `allowAppleShare` / `allowPrinting`
     /// on NBP lookups/replies as well as ATP/ASP/PAP traffic.
@@ -55,11 +57,12 @@ public enum P2PPacketPolicyFilter {
         case DDPConstants.protocolNBP:
             // Inspect NBP tuple type strings when filtering is selective
             if policy.allowAppleShare && policy.allowPrinting { return true }
-            if let entityType = extractFirstNBPEntityType(datagram.payload)?.lowercased() {
-                if entityType.contains("afpserver") && !policy.allowAppleShare {
+            if let entityType = extractFirstNBPEntityType(datagram.payload) {
+                let lowered = entityType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if lowered.contains("afpserver") && !policy.allowAppleShare {
                     return false
                 }
-                if (entityType.contains("laserwriter") || entityType.contains("imagewriter")) && !policy.allowPrinting {
+                if isClassicPrinterNBPEntityType(lowered) && !policy.allowPrinting {
                     return false
                 }
             }
@@ -70,6 +73,29 @@ public enum P2PPacketPolicyFilter {
         }
     }
 
+    /// Returns `true` if `entityType` matches any Classic Mac AppleTalk printer NBP type
+    /// (case-insensitive per *Inside AppleTalk, 2nd Ed.*, Ch. 7 pp. 7-4–7-6, Ch. 10 pp. 10-19–10-21):
+    /// - PostScript LaserWriter (`"LaserWriter"`, `"LaserWriter_CSCP"`)
+    /// - Apple ImageWriter II & LQ (`"ImageWriter"`, `"LQ"` per `LQ AppleTalk ImageWriter` `STR -4096`)
+    /// - HP DeskWriter (`"DeskWriter"` per `DW 3.1 (AppleTalk)` `STR -4096`)
+    /// - Apple Color StyleWriter / GrayShare / Printer Share (`"StyleWriter"`, `"StyleWriter1200"`,
+    ///   `"ColorStyleWriter2400"`, `"ColorStyleWriterPro"`, `"GrayShare"`, `"Printer Share"`)
+    public static func isClassicPrinterNBPEntityType(_ entityType: String) -> Bool {
+        let lowered = entityType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lowered == "lq" {
+            return true
+        }
+        return lowered.contains("laserwriter")
+            || lowered.contains("imagewriter")
+            || lowered.contains("deskwriter")
+            || lowered.contains("stylewriter")
+            || lowered.contains("grayshare")
+            || lowered.contains("printer share")
+            || lowered.contains("printershare")
+    }
+
+    /// Extracts the first NBP tuple's entity type Pascal string from an NBP packet payload
+    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 7 Fig. 7-2 p. 7-15).
     public static func extractFirstNBPEntityType(_ payload: Data) -> String? {
         guard payload.count >= 10 else { return nil }
         let bytes = Array(payload)
