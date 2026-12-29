@@ -737,8 +737,15 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         let dirPath = try resolveExistingPath(directoryID: directoryID, path: path)
         let fullPath = try contained(dirPath)
 
-        guard FileManager.default.fileExists(atPath: fullPath.path) else {
+        // Inside AppleTalk, 2nd Ed., Ch. 13, FPEnumerate, pp. 13-73–13-74:
+        // Return kFPDirNotFound (-5007) if the path does not exist, and
+        // kFPObjectTypeErr (-5025) if it points to a file rather than a directory.
+        var isDir: ObjCBool = false
+        guard unsafe FileManager.default.fileExists(atPath: fullPath.path, isDirectory: &isDir) else {
             throw AFPVolumeError.dirNotFound
+        }
+        guard isDir.boolValue else {
+            throw AFPVolumeError(.objectTypeErr, "Cannot enumerate a file")
         }
 
         let contents: [URL]
