@@ -279,9 +279,13 @@ final class AppState {
     var networkMonitor: DarwinNetworkInterfaceMonitor?
     #endif
 
+    /// True when launched with `--mock` or `AFTERTALK_MOCK=1` for hermetically offline UI iteration.
+    let isInteractiveMockMode: Bool
+
     // MARK: - Init & Preferences
 
-    init() {
+    init(isInteractiveMockMode: Bool = false) {
+        self.isInteractiveMockMode = isInteractiveMockMode
         let defaults = UserDefaults.standard
         if let stored = defaults.object(forKey: Self.schemeDefaultsKey) as? Int,
            stored >= 0, stored < platinumSchemes.count {
@@ -401,19 +405,22 @@ final class AppState {
 
         #if os(macOS)
         // Observe macOS network interface/link changes automatically via SCDynamicStore
-        let monitor = DarwinNetworkInterfaceMonitor { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let previous = self.availableInterfaces
-                NetworkInterfaceDisplay.invalidateCache()
-                self.refreshInterfaces()
-                if self.availableInterfaces != previous && self.appleTalkBrowsingMode == 1 && self.isChooserBodyVisible {
-                    self.restartDiscovery()
+        // (disabled in interactive mock mode so real NIC/Bonjour/AppleTalk events never leak in)
+        if !isInteractiveMockMode {
+            let monitor = DarwinNetworkInterfaceMonitor { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let previous = self.availableInterfaces
+                    NetworkInterfaceDisplay.invalidateCache()
+                    self.refreshInterfaces()
+                    if self.availableInterfaces != previous && self.appleTalkBrowsingMode == 1 && self.isChooserBodyVisible {
+                        self.restartDiscovery()
+                    }
                 }
             }
+            monitor.start()
+            networkMonitor = monitor
         }
-        monitor.start()
-        networkMonitor = monitor
         #endif
     }
 
@@ -712,6 +719,10 @@ final class AppState {
 
     /// Start every background service whose persisted `autoStart` / `isEnabled` state is true.
     func startPersistedBackgroundServices() {
+        if ProcessInfo.processInfo.environment["AFTERTALK_MOCK"] == "1"
+            || CommandLine.arguments.contains("--mock") {
+            return
+        }
         if availableInterfaces.isEmpty {
             refreshInterfaces()
         }

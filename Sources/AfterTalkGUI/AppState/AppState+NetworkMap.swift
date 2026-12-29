@@ -16,6 +16,18 @@ import AppleNetworkAssistant
 import MacIPGateway
 import PAPProtocol
 import ARAPServer
+import PPCToolbox
+import TimbuktuProtocol
+
+/// Capability flags controlling which `#348` Classic Mac clipboard actions appear
+/// in the Network Map right-click context menu and Get Info inspector modal.
+struct NetworkMapClipboardCapabilities: Equatable {
+    let canPull: Bool
+    let canPush: Bool
+    let canTypeKeystrokes: Bool
+
+    var hasAny: Bool { canPull || canPush || canTypeKeystrokes }
+}
 
 /// Pixel-crisp 5x5 square transceiver LED state for a Network Map node card.
 enum NetworkMapLEDMode: Equatable {
@@ -41,8 +53,17 @@ struct NetworkMapPacketPulse {
 final class NetworkMapViewState {
     var orientation: NetworkMapOrientation = NetworkMapOrientation.load()
     var selectedNodeID: String?
+    /// When non-nil alongside `selectedNodeID`, keyboard Tab focus is on that specific mini service icon inside the card.
+    var focusedServiceCapability: NetworkMapServiceCapability?
     /// True only during keyboard navigation (`Tab`, arrows); cleared immediately on mouse click.
     var isKeyboardFocusVisible: Bool = false
+    /// ImGui item ID of the 1x1 focus sentinel bridging Tab/Shift+Tab between Toolbar and Network Map.
+    var focusSentinelID: ImGuiID = 0
+    /// Exact ImGui item IDs of the first (`Connect...`) and last (`Chooser`) focusable toolbar controls.
+    var firstToolbarNavID: ImGuiID = 0
+    var lastToolbarNavID: ImGuiID = 0
+    /// 1-frame guard preventing immediate re-capture on the exact frame we Tab out of the map to the Toolbar.
+    var justExitedMapFrames: Int = 0
 
     // Context menu (#349) & Unified Platinum Get Info inspector modal state
     var contextMenuNodeID: String?
@@ -50,11 +71,19 @@ final class NetworkMapViewState {
     var contextMenuAnchor: ImVec2?
     var inspectorNodeID: String?
     @State var isInspectorOpen: Bool = false
+    /// Compact feedback string from the most recent Network Map clipboard action.
+    var clipboardStatusText: String = ""
+    /// Demo/mock-only FPGetSrvrInfo & OS metadata hints keyed by lowercased server name
+    /// (empty in real live discovery; populated by `seedCanonicalMockTopology` so System 6 / 7 / OS 9 icons demo cleanly).
+    var demoDeviceHints: [String: (osVersion: String?, machineType: String?, afpVersions: [String])] = [:]
 
     // Camera (world coordinate at viewport center + zoom scale)
     var zoom: Float = 1.0
     var panX: Float = 0.0
     var panY: Float = 0.0
+    /// Smooth-scroll target pan when keyboard-focusing an off-screen node (nil at rest -> 0% idle CPU).
+    var targetPanX: Float? = nil
+    var targetPanY: Float? = nil
     var hasFittedOnce: Bool = false
     var hasManualCamera: Bool = false
     var lastTopologyKey: String = ""
@@ -67,6 +96,11 @@ final class NetworkMapViewState {
     var dragStartPan: ImVec2 = ImVec2(0, 0)
     var didDragBeyondThreshold: Bool = false
 
+    // Interactive Platinum CDEF 24 canvas scrollbar drag state (0 = horizontal, 1 = vertical)
+    var draggingScrollbarAxis: Int? = nil
+    var scrollbarDragStartMouse: ImVec2 = ImVec2(0, 0)
+    var scrollbarDragStartPan: ImVec2 = ImVec2(0, 0)
+
     // Live packet pulses & 5x5 transceiver LEDs (strictly 0% idle CPU when counters are quiet)
     private var lastNodeCounters: [String: UInt64] = [:]
     private(set) var activePulses: [NetworkMapPacketPulse] = []
@@ -75,13 +109,106 @@ final class NetworkMapViewState {
     private static let ledBlinkSeconds: Double = 0.26
     private static let pulseSpeedWorldPerSecond: Double = 260.0
 
-    /// True whenever an active pulse or LED blink needs animation frames; false at rest (0% idle CPU).
+    /// True whenever an active pulse, LED blink, or smooth camera pan needs animation frames; false at rest (0% idle CPU).
     var hasActiveAnimations: Bool {
-        !activePulses.isEmpty || !nodeLEDs.isEmpty || !pendingReturnPulses.isEmpty
+        !activePulses.isEmpty
+            || !nodeLEDs.isEmpty
+            || !pendingReturnPulses.isEmpty
+            || targetPanX != nil
+            || targetPanY != nil
+    }
+
+    /// Cancels any active smooth-scroll camera transition (called on manual pan, scroll, pinch, or Fit).
+    func cancelSmoothPan() {
+        targetPanX = nil
+        targetPanY = nil
+    }
+
+    /// Smoothly pans the camera (when zoomed/scrolled) so `nodeID` is comfortably visible inside `viewport`.
+    /// Does nothing if the node is already completely visible inside the safe viewport margin.
+    func ensureNodeVisible(_ nodeID: String, layout: NetworkMapLayout, viewport: ImVec2) {
+        guard viewport.x > 60, viewport.y > 60,
+              let item = layout.nodes.first(where: { $0.id == nodeID }) else { return }
+        let z = max(0.1, zoom)
+        let curPanX = targetPanX ?? panX
+        let curPanY = targetPanY ?? panY
+
+        let padLeft: Float = 28 / z
+        let padRight: Float = 36 / z // Room for right vertical scrollbar
+        let padTop: Float = 28 / z
+        let padBottom: Float = 56 / z // Room for bottom-left map controls
+
+        let halfW = (viewport.x * 0.5) / z
+        let halfH = (viewport.y * 0.5) / z
+        let visMinX = curPanX - halfW + padLeft
+        let visMaxX = curPanX + halfW - padRight
+        let visMinY = curPanY - halfH + padTop
+        let visMaxY = curPanY + halfH - padBottom
+
+        let nodeMinX = Float(item.rect.minX)
+        let nodeMaxX = Float(item.rect.maxX)
+        let nodeMinY = Float(item.rect.minY)
+        let nodeMaxY = Float(item.rect.maxY)
+
+        var nextPanX = curPanX
+        var nextPanY = curPanY
+
+        if visMaxX > visMinX {
+            if nodeMinX < visMinX {
+                nextPanX -= (visMinX - nodeMinX)
+            } else if nodeMaxX > visMaxX {
+                nextPanX += (nodeMaxX - visMaxX)
+            }
+        } else {
+            nextPanX = Float(item.rect.midX)
+        }
+
+        if visMaxY > visMinY {
+            if nodeMinY < visMinY {
+                nextPanY -= (visMinY - nodeMinY)
+            } else if nodeMaxY > visMaxY {
+                nextPanY += (nodeMaxY - visMaxY)
+            }
+        } else {
+            nextPanY = Float(item.rect.midY)
+        }
+
+        if abs(nextPanX - curPanX) > 1.0 || abs(nextPanY - curPanY) > 1.0 {
+            targetPanX = nextPanX
+            targetPanY = nextPanY
+            hasManualCamera = true
+        }
+    }
+
+    /// Advances smooth keyboard-focus camera panning toward `(targetPanX, targetPanY)`, settling cleanly to zero idle CPU.
+    func tickSmoothCamera(deltaTime: Float) {
+        guard targetPanX != nil || targetPanY != nil else { return }
+        let dt = min(max(deltaTime, 0.001), 0.1)
+        let alpha = min(1.0, 1.0 - exp(-15.0 * dt))
+
+        if let tx = targetPanX {
+            let dx = tx - panX
+            if abs(dx) < 0.4 {
+                panX = tx
+                targetPanX = nil
+            } else {
+                panX += dx * alpha
+            }
+        }
+        if let ty = targetPanY {
+            let dy = ty - panY
+            if abs(dy) < 0.4 {
+                panY = ty
+                targetPanY = nil
+            } else {
+                panY += dy * alpha
+            }
+        }
     }
 
     /// Requests a clean auto-fit on the next render frame.
     func requestFit() {
+        cancelSmoothPan()
         hasFittedOnce = false
         hasManualCamera = false
     }
@@ -89,6 +216,7 @@ final class NetworkMapViewState {
     /// Computes and applies an exact auto-fit camera framing `bounds` cleanly inside `viewport`.
     func fit(bounds: NetworkMapRect, in viewport: ImVec2) {
         guard viewport.x > 40, viewport.y > 40 else { return }
+        cancelSmoothPan()
         let padX: Float = 26
         let padTop: Float = 20
         let padBottom: Float = 44 // Leave comfortable breathing room above the bottom legend & zoom controls
@@ -386,12 +514,12 @@ extension AppState {
         }
 
         // Index known AFP machineType / afpVersion hints from active client sessions by server name
-        var knownAFPMachineByName: [String: (machineType: String, afpVersions: [String])] = [:]
+        var knownAFPMachineByName: [String: (osVersion: String?, machineType: String?, afpVersions: [String])] = networkMapState.demoDeviceHints
         for (_, notice) in clientNoticeStates {
             let key = notice.serverName.lowercased()
             guard !key.isEmpty else { continue }
             let vers = notice.afpVersionString.isEmpty ? [] : [notice.afpVersionString]
-            knownAFPMachineByName[key] = (notice.machineType, vers)
+            knownAFPMachineByName[key] = (nil, notice.machineType, vers)
         }
 
         // 3. AppleTalk NBP entities (Chooser AFP + Printers + full NBP browse + Network Inspector entities)
@@ -456,6 +584,7 @@ extension AppState {
                 interfaceName: iface,
                 isAFP: forceAFP || afpIDs.contains(entry.id) || entry.type.caseInsensitiveCompare("AFPServer") == .orderedSame,
                 isPrinter: forcePrinter || printerIDs.contains(entry.id),
+                osVersion: hint?.osVersion,
                 machineType: hint?.machineType,
                 afpVersions: hint?.afpVersions ?? []
             ))
@@ -480,6 +609,7 @@ extension AppState {
                 interfaceName: iface,
                 isAFP: ent.type.caseInsensitiveCompare("AFPServer") == .orderedSame,
                 isPrinter: ClassicPrinterType.from(nbpType: ent.type) != nil,
+                osVersion: hint?.osVersion,
                 machineType: hint?.machineType,
                 afpVersions: hint?.afpVersions ?? []
             ))
@@ -541,8 +671,9 @@ extension AppState {
                 return nil
             }()
 
-            let osVersion = matchedANA?.inventory?.osVersion ?? host.anaEndpoint?.osVersion
-            let machineModel = matchedANA?.inventory?.machineModel
+            let hint = knownAFPMachineByName[host.name.lowercased()]
+            let osVersion = matchedANA?.inventory?.osVersion ?? host.anaEndpoint?.osVersion ?? hint?.osVersion
+            let machineModel = matchedANA?.inventory?.machineModel ?? hint?.machineType
 
             return NetworkMapRemoteHostInput(
                 id: host.id,
@@ -585,6 +716,56 @@ extension AppState {
             )
             var seenPeerIDs = Set<String>()
 
+            // Extract services hosted directly by a remote AfterTalk peer itself (matching its displayName
+            // on `p2p:<peerID>`) so they appear as little clickable service icons right on the peer card
+            // while preserving the peer's AppleTalk address & AFP/PAP source IDs for direct connections.
+            struct PeerHostedServiceInfo {
+                var services: [NetworkMapServiceCapability] = []
+                var network: UInt16?
+                var node: UInt8?
+                var interfaceName: String?
+                var afpServerID: String?
+                var printerID: String?
+            }
+            func extractPeerHostedServices(peerID: String, displayName: String) -> PeerHostedServiceInfo {
+                let peerIface = "p2p:\(peerID)".lowercased()
+                let lowerName = displayName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                var info = PeerHostedServiceInfo()
+                var kept: [NetworkMapNBPEntityInput] = []
+                kept.reserveCapacity(nbpInputs.count)
+
+                for ent in nbpInputs {
+                    let matchesPeer = ent.interfaceName.lowercased() == peerIface
+                        && !lowerName.isEmpty
+                        && ent.object.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lowerName
+                    if matchesPeer {
+                        if info.network == nil {
+                            info.network = ent.network
+                            info.node = ent.node
+                            info.interfaceName = ent.interfaceName
+                        }
+                        let lowerType = ent.type.lowercased()
+                        if ent.isAFP || lowerType == "afpserver" {
+                            if !info.services.contains(.afp) { info.services.append(.afp) }
+                            if info.afpServerID == nil { info.afpServerID = ent.id }
+                        } else if ent.isPrinter || ClassicPrinterType.from(nbpType: ent.type) != nil {
+                            if !info.services.contains(.pap) { info.services.append(.pap) }
+                            if info.printerID == nil { info.printerID = ent.id }
+                        } else if lowerType == "timelord" {
+                            if !info.services.contains(.time) { info.services.append(.time) }
+                        } else if lowerType == "ppctoolbox" {
+                            if !info.services.contains(.ppc) { info.services.append(.ppc) }
+                        } else if lowerType == "ipgateway" {
+                            if !info.services.contains(.macIP) { info.services.append(.macIP) }
+                        }
+                    } else {
+                        kept.append(ent)
+                    }
+                }
+                nbpInputs = kept
+                return info
+            }
+
             for peer in p2pSnap.trustedPeers {
                 let connState = p2pSnap.connectionStates[peer.peerID] ?? .offline
                 guard connState.isConnected else { continue }
@@ -612,6 +793,7 @@ extension AppState {
                     }
                 }
                 let pktCount = routerPortsByID["p2p:\(peer.peerID.lowercased())"].map { $0.rxPackets &+ $0.txPackets } ?? 0
+                let hosted = extractPeerHostedServices(peerID: peer.peerID, displayName: peer.displayName)
 
                 p2pInputs.append(NetworkMapP2PPeerInput(
                     peerID: peer.peerID,
@@ -623,6 +805,12 @@ extension AppState {
                     stateLabel: label,
                     virtualNetworks: vNets,
                     remoteZones: peer.zoneName.isEmpty ? [] : [peer.zoneName],
+                    hostedServices: hosted.services,
+                    hostedAppleTalkNetwork: hosted.network,
+                    hostedAppleTalkNode: hosted.node,
+                    hostedInterfaceName: hosted.interfaceName,
+                    hostedAFPServerID: hosted.afpServerID,
+                    hostedPrinterID: hosted.printerID,
                     packetCounter: pktCount
                 ))
             }
@@ -642,15 +830,23 @@ extension AppState {
                         return (false, nil, connState.displayLabel)
                     }
                 }()
+                let guestName = card?.displayName ?? "Guest Peer"
+                let hosted = extractPeerHostedServices(peerID: guestID, displayName: guestName)
                 p2pInputs.append(NetworkMapP2PPeerInput(
                     peerID: guestID,
-                    displayName: card?.displayName ?? "Guest Peer",
+                    displayName: guestName,
                     zoneName: card?.zoneName ?? "",
                     isConnected: true,
                     isRelayed: isRelayed,
                     latencyMs: latencyMs,
                     stateLabel: label,
-                    remoteZones: (card?.zoneName.isEmpty == false) ? [card!.zoneName] : []
+                    remoteZones: (card?.zoneName.isEmpty == false) ? [card!.zoneName] : [],
+                    hostedServices: hosted.services,
+                    hostedAppleTalkNetwork: hosted.network,
+                    hostedAppleTalkNode: hosted.node,
+                    hostedInterfaceName: hosted.interfaceName,
+                    hostedAFPServerID: hosted.afpServerID,
+                    hostedPrinterID: hosted.printerID
                 ))
             }
         }
@@ -748,6 +944,9 @@ extension AppState {
 
     /// Opens the Platinum Get Info inspector floating window for a Network Map node.
     func openNetworkMapInspector(for node: NetworkMapNode) {
+        if networkMapState.inspectorNodeID != node.id {
+            networkMapState.clipboardStatusText = ""
+        }
         networkMapState.selectedNodeID = node.id
         networkMapState.inspectorNodeID = node.id
         networkMapState.isInspectorOpen = true
@@ -758,6 +957,7 @@ extension AppState {
     func closeNetworkMapInspector() {
         networkMapState.isInspectorOpen = false
         networkMapState.inspectorNodeID = nil
+        networkMapState.clipboardStatusText = ""
         if case .networkMapInspector = _focusedWindow {
             _focusedWindow = nil
         }
@@ -832,22 +1032,187 @@ extension AppState {
         openPrintersWindow()
     }
 
-    /// Opens Remote Control (ANA Observe / Timbuktu / Program Linking) for a workstation card in the Network Map.
+    /// Resolves the live unified `RemoteControlHost` matching a Network Map device node.
+    func remoteControlHost(for node: NetworkMapNode) -> RemoteControlHost? {
+        if let id = node.remoteControlHostID,
+           let direct = remoteControlHosts.first(where: { $0.id == id }) {
+            return direct
+        }
+        if let net = node.appleTalkNetwork, let nd = node.appleTalkNode {
+            if let byAddr = remoteControlHosts.first(where: { host in
+                let hNet = host.anaEndpoint?.network ?? host.timbuktuEndpoint?.network ?? host.programLinkingEndpoint?.network
+                let hNode = host.anaEndpoint?.node ?? host.timbuktuEndpoint?.node ?? host.programLinkingEndpoint?.node
+                return hNet == net && hNode == nd
+            }) {
+                return byAddr
+            }
+        }
+        let needle = node.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return nil }
+        return remoteControlHosts.first { $0.name.lowercased() == needle }
+    }
+
+    /// Resolves a Program Linking clipboard target (AppleTalk ADSP or `eppc://` TCP) for a Network Map node.
+    private func resolvedPPCClipboardTarget(
+        for node: NetworkMapNode,
+        host: RemoteControlHost?
+    ) -> RemoteClipboardTarget? {
+        if let ppcEP = host?.programLinkingEndpoint {
+            if ppcEP.isEPPCTCP, let ip = ppcEP.ipAddress, !ip.isEmpty {
+                return .ppcEPPC(
+                    host: ip,
+                    port: ppcEP.port ?? PPCConstants.defaultEPPCPort,
+                    auth: ppcService.currentAuth
+                )
+            }
+            if let existing = ppcService.hosts.first(where: { $0.id == ppcEP.id }) {
+                return .ppcAppleTalk(host: existing, auth: ppcService.currentAuth)
+            }
+            if let net = ppcEP.network, let nd = ppcEP.node, let sock = ppcEP.socket {
+                let entry = PPCHostEntry(
+                    host: PPCHost(
+                        name: ppcEP.name,
+                        zone: ppcEP.zone.isEmpty ? "*" : ppcEP.zone,
+                        address: AppleTalkAddress(network: net, node: nd, socket: sock)
+                    ),
+                    interface: ppcEP.interface.isEmpty ? selectedInterfaceName : ppcEP.interface
+                )
+                return .ppcAppleTalk(host: entry, auth: ppcService.currentAuth)
+            }
+        }
+        if let matched = matchingPPCHost(forComputerName: node.title) {
+            return .ppcAppleTalk(host: matched, auth: ppcService.currentAuth)
+        }
+        if node.services.contains(.ppc), let net = node.appleTalkNetwork, let nd = node.appleTalkNode {
+            if let byAddr = ppcService.hosts.first(where: { $0.address.network == net && $0.address.node == nd }) {
+                return .ppcAppleTalk(host: byAddr, auth: ppcService.currentAuth)
+            }
+            let entry = PPCHostEntry(
+                host: PPCHost(
+                    name: node.title,
+                    zone: node.zone.isEmpty ? "*" : node.zone,
+                    address: AppleTalkAddress(network: net, node: nd, socket: 251)
+                ),
+                interface: node.interfaceName ?? selectedInterfaceName
+            )
+            return .ppcAppleTalk(host: entry, auth: ppcService.currentAuth)
+        }
+        return nil
+    }
+
+    /// Returns which `#348` Classic Mac clipboard actions apply to a Network Map node
+    /// based on its live PPC / Timbuktu / ANA capabilities (shared by context menu & Get Info).
+    func networkMapClipboardCapabilities(for node: NetworkMapNode) -> NetworkMapClipboardCapabilities {
+        guard node.kind.isDevice && !node.isDedicatedPrinter else {
+            return NetworkMapClipboardCapabilities(canPull: false, canPush: false, canTypeKeystrokes: false)
+        }
+        let host = remoteControlHost(for: node)
+        let hasTimbuktu = (host.flatMap { timbuktuHost(for: $0) } != nil) || node.services.contains(.timbuktu)
+        let hasPPC = (resolvedPPCClipboardTarget(for: node, host: host) != nil) || node.services.contains(.ppc)
+        let hasANA = (host.flatMap { anaMachine(for: $0) } != nil) || node.services.contains(.ana)
+        let canPullPush = hasTimbuktu || hasPPC
+        let canType = hasANA || hasTimbuktu
+        return NetworkMapClipboardCapabilities(
+            canPull: canPullPush,
+            canPush: canPullPush,
+            canTypeKeystrokes: canType
+        )
+    }
+
+    /// Pulls the Classic Mac clipboard from a Network Map node into the host clipboard
+    /// via Timbuktu Service 4 or Program Linking (`AppState+Clipboard.swift`).
+    func pullClipboardFromNetworkMapNode(_ node: NetworkMapNode) {
+        let host = remoteControlHost(for: node)
+        if let tbEntry = host.flatMap({ timbuktuHost(for: $0) }) {
+            pullClipboard(from: .timbuktu(entry: tbEntry)) { [weak self] status in
+                self?.networkMapState.clipboardStatusText = status
+            }
+            return
+        }
+        if let ppcTarget = resolvedPPCClipboardTarget(for: node, host: host) {
+            pullClipboard(from: ppcTarget) { [weak self] status in
+                self?.networkMapState.clipboardStatusText = status
+            }
+            return
+        }
+        networkMapState.clipboardStatusText = "Pull requires Program Linking or Timbuktu"
+    }
+
+    /// Pushes the host clipboard to a Network Map node via Timbuktu Service 4 or
+    /// Program Linking (`AppState+Clipboard.swift`).
+    func pushClipboardToNetworkMapNode(_ node: NetworkMapNode) {
+        let host = remoteControlHost(for: node)
+        if let tbEntry = host.flatMap({ timbuktuHost(for: $0) }) {
+            pushClipboard(to: .timbuktu(entry: tbEntry)) { [weak self] status in
+                self?.networkMapState.clipboardStatusText = status
+            }
+            return
+        }
+        if let ppcTarget = resolvedPPCClipboardTarget(for: node, host: host) {
+            pushClipboard(to: ppcTarget) { [weak self] status in
+                self?.networkMapState.clipboardStatusText = status
+            }
+            return
+        }
+        networkMapState.clipboardStatusText = "Push requires Program Linking or Timbuktu"
+    }
+
+    /// Types the host text clipboard as ADB keystrokes into a Network Map node's
+    /// active ANA or Timbuktu Control session (opening Control mode if needed).
+    func typeClipboardToNetworkMapNode(_ node: NetworkMapNode) {
+        let host = remoteControlHost(for: node)
+
+        // Prefer an already-open ANA Control/Observe window, or open ANA Control mode
+        if let machine = host.flatMap({ anaMachine(for: $0) }) {
+            if let existing = anaService.remoteWindows.first(where: { $0.machineID == machine.id && $0.isOpen }) {
+                if !existing.isControlMode {
+                    existing.isControlMode = true
+                }
+                SetWindowFocus.now(existing.windowID)
+                anaService.typeClipboard(to: existing)
+                networkMapState.clipboardStatusText = existing.clipboardStatusText
+                return
+            }
+            let iface = machine.endpoint.interface
+            let useXPC = (!iface.isEmpty && iface != "udp") ? shouldUseHelper(forInterface: iface) : false
+            anaService.openRemoteScreen(for: machine, controlMode: true, useHelper: useXPC)
+            if let win = anaService.remoteWindows.first(where: { $0.machineID == machine.id && $0.isOpen }) {
+                anaService.typeClipboard(to: win)
+                networkMapState.clipboardStatusText = win.clipboardStatusText
+            } else {
+                networkMapState.clipboardStatusText = "Opening Control session to type clipboard..."
+            }
+            return
+        }
+
+        // Fallback to Timbuktu Pro Remote Control keystroke typing
+        if let tbEntry = host.flatMap({ timbuktuHost(for: $0) }) {
+            if let existing = timbuktuService.remoteWindows.first(where: { $0.hostID == tbEntry.id && $0.isOpen }) {
+                if existing.isControlMode {
+                    SetWindowFocus.now(existing.windowID)
+                    timbuktuService.typeClipboard(to: existing)
+                    networkMapState.clipboardStatusText = existing.clipboardStatusText
+                    return
+                }
+            }
+            timbuktuService.promptAndOpenRemoteScreen(for: tbEntry, controlMode: true)
+            if let win = timbuktuService.remoteWindows.first(where: { $0.hostID == tbEntry.id && $0.isOpen }),
+               win.isControlMode {
+                timbuktuService.typeClipboard(to: win)
+                networkMapState.clipboardStatusText = win.clipboardStatusText
+            } else {
+                networkMapState.clipboardStatusText = "Opening Timbuktu Control session..."
+            }
+            return
+        }
+
+        networkMapState.clipboardStatusText = "Type keystrokes requires ANA or Timbuktu"
+    }
+
+    /// Opens Remote Control (ANA Observe / Timbuktu) directly for a workstation card in the Network Map
+    /// without ever switching the main window into the Chooser.
     func openRemoteControlForNetworkMapNode(_ node: NetworkMapNode) {
-        let host: RemoteControlHost? = {
-            if let id = node.remoteControlHostID,
-               let direct = remoteControlHosts.first(where: { $0.id == id }) {
-                return direct
-            }
-            if let net = node.appleTalkNetwork, let nd = node.appleTalkNode {
-                return remoteControlHosts.first(where: { host in
-                    let hNet = host.anaEndpoint?.network ?? host.timbuktuEndpoint?.network ?? host.programLinkingEndpoint?.network
-                    let hNode = host.anaEndpoint?.node ?? host.timbuktuEndpoint?.node ?? host.programLinkingEndpoint?.node
-                    return hNet == net && hNode == nd
-                })
-            }
-            return nil
-        }()
+        let host = remoteControlHost(for: node)
 
         if let host {
             selectRemoteControlHost(host)
@@ -866,7 +1231,62 @@ extension AppState {
                 return
             }
         }
-        openRemoteControlWindow()
+
+        // Direct Timbuktu fallback when a node advertises `Timbuktu Host` via NBP/TCP
+        if node.services.contains(.timbuktu) {
+            if let net = node.appleTalkNetwork, let nd = node.appleTalkNode {
+                let ep = TimbuktuEndpoint(
+                    name: node.title,
+                    nbpType: "Timbuktu Host",
+                    zone: node.zone.isEmpty ? "*" : node.zone,
+                    address: .appleTalk(AppleTalkAddress(network: net, node: nd, socket: 141)),
+                    interface: node.interfaceName ?? selectedInterfaceName
+                )
+                let entry = TimbuktuHostEntry(endpoint: ep)
+                timbuktuService.promptAndOpenRemoteScreen(for: entry, controlMode: false)
+                return
+            }
+            if let ip = node.tcpHost, !ip.isEmpty {
+                let ep = TimbuktuEndpoint(
+                    name: node.title,
+                    nbpType: "Timbuktu Host",
+                    zone: node.zone.isEmpty ? "*" : node.zone,
+                    address: .ip(host: ip, udpPort: TimbuktuConstants.defaultUDPPort),
+                    interface: ""
+                )
+                let entry = TimbuktuHostEntry(endpoint: ep)
+                timbuktuService.promptAndOpenRemoteScreen(for: entry, controlMode: false)
+                return
+            }
+        }
+
+        // Never jump to the Chooser from a Network Map icon click — open Get Info instead.
+        openNetworkMapInspector(for: node)
+    }
+
+    /// Opens the standalone Program Linking window directly for a Network Map node supporting PPC.
+    func openProgramLinkingForNetworkMapNode(_ node: NetworkMapNode) {
+        if let host = remoteControlHost(for: node), let ppcEP = host.programLinkingEndpoint {
+            openProgramLinkingWindow(for: ppcEP)
+            return
+        }
+        if let net = node.appleTalkNetwork, let nd = node.appleTalkNode {
+            let ep = RemoteControlProgramLinkingEndpoint(
+                id: "ppc:\(node.id)",
+                name: node.title,
+                zone: node.zone.isEmpty ? "*" : node.zone,
+                network: net,
+                node: nd,
+                socket: 70,
+                ipAddress: nil,
+                port: nil,
+                interface: node.interfaceName ?? selectedInterfaceName,
+                addressString: "\(net).\(nd)"
+            )
+            openProgramLinkingWindow(for: ep)
+            return
+        }
+        openProgramLinkingWindow()
     }
 
     /// Opens AppleTalk Tools -> Ping pre-filled with the selected Network Map node's address.
@@ -1007,6 +1427,7 @@ extension AppState {
 
     /// Triggers a live refresh across AppleTalk NBP, Bonjour, SLP, and Remote Control discovery.
     func refreshNetworkMapDiscovery() {
+        guard !isInteractiveMockMode else { return }
         startBonjourDiscovery()
         if appleTalkBrowsingMode == 1 {
             restartDiscovery()

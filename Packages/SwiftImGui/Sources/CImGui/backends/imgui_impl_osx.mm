@@ -889,6 +889,16 @@ static bool ImGui_ImplOSX_HandleEvent(NSEvent* event, NSView* view)
         return io.WantCaptureMouse;
     }
 
+    if (event.type == NSEventTypeMagnify)
+    {
+        NSPoint mousePoint = event.locationInWindow;
+        mousePoint = [view convertPoint:mousePoint fromView:nil];
+        if (![view isFlipped])
+            mousePoint.y = view.bounds.size.height - mousePoint.y;
+        io.AddMousePosEvent((float)mousePoint.x, (float)mousePoint.y);
+        return io.WantCaptureMouse;
+    }
+
     if (event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp)
     {
         if ([event isARepeat])
@@ -955,7 +965,7 @@ static void ImGui_ImplOSX_AddTrackingArea(NSView* _Nonnull view)
     ImGuiContext* ownerCtx = bd->Context;
     __weak NSView* weakView = view;
     NSEventMask eventMask = 0;
-    eventMask |= NSEventMaskMouseMoved | NSEventMaskScrollWheel;
+    eventMask |= NSEventMaskMouseMoved | NSEventMaskScrollWheel | NSEventMaskMagnify;
     eventMask |= NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp | NSEventMaskLeftMouseDragged;
     eventMask |= NSEventMaskRightMouseDown | NSEventMaskRightMouseUp | NSEventMaskRightMouseDragged;
     eventMask |= NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp | NSEventMaskOtherMouseDragged;
@@ -978,7 +988,7 @@ static void ImGui_ImplOSX_AddTrackingArea(NSView* _Nonnull view)
                 ImGui::SetCurrentContext(prevCtx);
                 return nil;
             }
-            if (event.type == NSEventTypeMouseMoved || event.type == NSEventTypeScrollWheel)
+            if (event.type == NSEventTypeMouseMoved || event.type == NSEventTypeScrollWheel || event.type == NSEventTypeMagnify)
             {
                 if (curBd) curBd->HadMouseInside = true;
             }

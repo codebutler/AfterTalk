@@ -228,7 +228,11 @@ final class NetworkMapModelTests: XCTestCase {
         )
         XCTAssertEqual(
             NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp, .ana], fabric: .etherTalk, osVersionBCD: 0x0860),
-            .macOS9
+            .macOS8
+        )
+        XCTAssertEqual(
+            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .p2p, osVersion: "Mac OS 8.6"),
+            .macOS8
         )
         XCTAssertEqual(
             NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp, .ana], fabric: .etherTalk, osVersionBCD: 0x0922),
@@ -736,5 +740,58 @@ final class NetworkMapModelTests: XCTestCase {
                 XCTAssertEqual(NetworkMapLayout.interpolate(path: path, at: 1.0), path.last)
             }
         }
+    }
+
+    // MARK: - #348 Clipboard Sync & Typing Capability Matrix
+
+    func testNodeClipboardCapabilitiesMatchProtocols() {
+        let ppcOnly = NetworkMapNode(
+            id: "dev:ppc", kind: .localDevice, fabric: .etherTalk, icon: .macOS9,
+            title: "PowerMac G4", subtitle: "", services: [.afp, .ppc]
+        )
+        XCTAssertTrue(ppcOnly.supportsClipboardSync)
+        XCTAssertFalse(ppcOnly.supportsClipboardTyping)
+
+        let anaOnly = NetworkMapNode(
+            id: "dev:ana", kind: .localDevice, fabric: .etherTalk, icon: .macSystem7,
+            title: "Quadra 700", subtitle: "", services: [.afp, .ana]
+        )
+        XCTAssertFalse(anaOnly.supportsClipboardSync)
+        XCTAssertTrue(anaOnly.supportsClipboardTyping)
+
+        let anaAndPPC = NetworkMapNode(
+            id: "dev:anappc", kind: .localDevice, fabric: .etherTalk, icon: .macOS9,
+            title: "Quadra 800", subtitle: "", services: [.afp, .ana, .ppc]
+        )
+        XCTAssertTrue(anaAndPPC.supportsClipboardSync)
+        XCTAssertTrue(anaAndPPC.supportsClipboardTyping)
+
+        let timbuktu = NetworkMapNode(
+            id: "dev:tb", kind: .localDevice, fabric: .etherTalk, icon: .macSystem7,
+            title: "SE/30", subtitle: "", services: [.timbuktu]
+        )
+        XCTAssertTrue(timbuktu.supportsClipboardSync)
+        XCTAssertTrue(timbuktu.supportsClipboardTyping)
+
+        let afpOnly = NetworkMapNode(
+            id: "dev:afp", kind: .localDevice, fabric: .tcpIP, icon: .fileServer,
+            title: "Netatalk", subtitle: "", services: [.afp]
+        )
+        XCTAssertFalse(afpOnly.supportsClipboardSync)
+        XCTAssertFalse(afpOnly.supportsClipboardTyping)
+
+        let printer = NetworkMapNode(
+            id: "dev:prn", kind: .localDevice, fabric: .etherTalk, icon: .printer,
+            title: "LaserWriter 16/600 PS", subtitle: "", services: [.pap]
+        )
+        XCTAssertFalse(printer.supportsClipboardSync)
+        XCTAssertFalse(printer.supportsClipboardTyping)
+
+        let hub = NetworkMapNode(
+            id: NetworkMapSnapshot.hubNodeID, kind: .hub, fabric: .etherTalk, icon: .aftertalk,
+            title: "AfterTalk", subtitle: "", services: [.afp, .ppc, .ana, .timbuktu]
+        )
+        XCTAssertFalse(hub.supportsClipboardSync)
+        XCTAssertFalse(hub.supportsClipboardTyping)
     }
 }

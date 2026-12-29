@@ -1,7 +1,7 @@
 // ChooserScreen.swift
 // AfterTalkGUI
 //
-// Authentic Classic Mac OS 9 Platinum Chooser — resizable split dialog:
+// Authentic Classic Mac OS 9 Platinum Chooser — frameless resizable split body:
 // - Left column: classic Mac OS 9 Chooser 2-column icon well (AppleShare, Printers,
 //   Remote Control); splits to show "AppleTalk Zones:" only when 2+ zones exist
 //   (matching authentic Classic Mac OS Chooser behavior).
@@ -9,13 +9,13 @@
 //   - AppleShare: unified file server list ("On Network" + "Saved Servers"), keyboard
 //     Up/Down navigation, Enter/double-click connect.
 //   - Printers: AppleTalk printer list (LaserWriter, ImageWriter II/LQ, HP DeskWriter,
-//     Color StyleWriter) with live PAP status & Print File...
+//     Color StyleWriter) with live PAP printing & right-click status refresh.
 //   - Remote Control: unified multi-interface host list merging ANA / ARD ("MLS 2.0"
-//     across all Settings-selected interfaces + IPv4 UDP 3283) and Program Linking
-//     ("PPCToolBox" + eppc:// TCP 3031) with Observe, Control, Program Linking, Add IP,
-//     Info, Message, Lock/Unlock, and Admin actions.
-// - Responsive footer button bar pinned cleanly above the Platinum WDEF grow box
-//   (which ImGui's Platinum WDEF already reserves in `contentRegionAvail.y`).
+//     across all Settings-selected interfaces + IPv4 UDP 3283), Timbuktu, and Program
+//     Linking ("PPCToolBox" + eppc:// TCP 3031) with Observe, Control, Program Linking,
+//     Add IP, Info, Message, Lock/Unlock, and Admin actions.
+// - Runs cleanly directly beneath the unified top toolbar (zero bottom footer bar,
+//   zero status bar, zero horizontal dividers).
 
 import Foundation
 import SwiftImGui
@@ -29,23 +29,15 @@ import AppleNetworkAssistant
 struct ChooserBodyView: Screen {
     let state: AppState
 
-    private static let anaSoftwareLinks: [ExternalLinkItem] = [
-        ExternalLinkItem(
-            label: "Apple Network Assistant 4.0.3",
-            url: "https://macintoshgarden.org/apps/apple-network-assistant-403"
-        ),
-        ExternalLinkItem(
-            label: "Apple Remote Desktop 1.2",
-            url: "https://macintoshgarden.org/apps/apple-remote-desktop-12"
-        ),
-    ]
-
     private var ana: ANAService { state.anaService }
     private var tb: TimbuktuService { state.timbuktuService }
 
     // Left column fits the 2-column classic Chooser icon grid even with a vertical scrollbar.
     private let leftWidth: Float = 192
     private let columnGutter: Float = 12
+    private let outerPadX: Float = 8
+    private let outerPadTop: Float = 4
+    private let outerPadBottom: Float = 8
 
     private let nonScrollingChildFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoScrollbar.rawValue |
@@ -103,34 +95,35 @@ struct ChooserBodyView: Screen {
         }
         handleChooserTypeAheadIfFocused(service: service, rows: rows)
 
-        // Responsive Platinum two-column split layout pinned above footer + WDEF grow box.
+        // Frameless edge-to-edge Platinum two-column split layout directly beneath the unified
+        // top toolbar (zero bottom footer bar, zero status bar, zero horizontal dividers).
         // Note: `avail.y` already excludes the 15pt Platinum grow gutter via `DecoOuterSizeY2`.
         ContentRegion { [self] avail in
-            let itemGap = UI.itemSpacing.y
-            // Exact height below ContentRegion: ItemSpacing.y + Spacing() + Separator(1 + ItemSpacing.y) + Spacing() + DialogButtonBar(frameHeight) + 1pt default-ring margin
-            let footerReserve = (itemGap * 4 + 1 + UI.frameHeight + 1).rounded(.up)
-            let bodyHeight = max(180, avail.y - footerReserve)
-            let rightWidth = max(320, avail.x - leftWidth - columnGutter)
+            let bodyHeight = max(180, avail.y - outerPadTop - outerPadBottom)
+            let rightWidth = max(320, avail.x - outerPadX * 2 - leftWidth - columnGutter)
 
-            Group {
-                renderLeftColumn(bodyHeight: bodyHeight)
+            Child(
+                "##chooser_frameless_body",
+                size: ImVec2(avail.x, avail.y),
+                childFlags: 0,
+                windowFlags: nonScrollingChildFlags
+            ) { [self] in
+                SetCursorPos(ImVec2(outerPadX, outerPadTop))
+                Group {
+                    renderLeftColumn(bodyHeight: bodyHeight)
+                }
+
+                SameLine(spacing: columnGutter)
+
+                Group {
+                    renderRightColumn(rows: rows, width: rightWidth, bodyHeight: bodyHeight)
+                }
             }
-
-            SameLine(spacing: columnGutter)
-
-            Group {
-                renderRightColumn(rows: rows, width: rightWidth, bodyHeight: bodyHeight)
-            }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(0, 0, 0, 0))
+            .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(0, 0))
         }
 
-        Spacing()
-        Separator()
-        Spacing()
-
-        renderFooter(rows: rows)
-
-        // Network Assistant & Timbuktu actions popup menu & Classic Mac OS 9 modals
-        renderANAActionsPopup()
+        // Classic Mac OS 9 Network Assistant & Timbuktu modals
         ANAActionModals(appState: state)
         TimbuktuActionModals(appState: state)
     }
@@ -248,6 +241,7 @@ struct ChooserBodyView: Screen {
             .typeAheadLabels { i in zones[i] }
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(6, 4))
     }
 
     @UIBuilder private func renderServiceTile(
@@ -305,17 +299,12 @@ struct ChooserBodyView: Screen {
         .onTap { onSelect() }
     }
 
-    // MARK: - Right Column (Service List + Status / Classic Software Links)
+    // MARK: - Right Column (Full-Height Service List)
 
     @UIBuilder private func renderRightColumn(rows: [ChooserServerRow], width: Float, bodyHeight: Float) -> Void {
-        // Exact vertical chrome inside right column so the gap above and below the
-        // single-line status / Classic Mac software footer are strictly equal (2 * ItemSpacing.y = 8pt):
-        // header ("Select a ...") + ItemSpacing.y + list + ItemSpacing.y + Spacing() + statusRowH == bodyHeight
         let itemGap = UI.itemSpacing.y
         let headerRowH = ceil(UI.calcTextSize("Ag").y) + itemGap
-        let statusRowH = ceil(UI.calcTextSize("Ag", font: AppFonts.geneva).y) + 1
-        let gapAboveStatus = itemGap * 2
-        let listHeight = max(100, bodyHeight - headerRowH - gapAboveStatus - statusRowH)
+        let listHeight = max(100, bodyHeight - headerRowH)
 
         switch state.selectedChooserService {
         case .appleShare:
@@ -327,36 +316,6 @@ struct ChooserBodyView: Screen {
         case .remoteControl:
             Text("Select a computer:")
             renderRemoteControlList(width: width, height: listHeight)
-        }
-
-        Spacing()
-
-        // Reserved single-line status / Classic Mac software links area sized tightly to Geneva text
-        // so top spacing (below the list) and bottom spacing (above the footer separator) match cleanly.
-        Child(
-            "##chooser_status",
-            size: ImVec2(width, statusRowH),
-            childFlags: 0,
-            windowFlags: nonScrollingChildFlags
-        ) { [self] in
-            switch state.selectedChooserService {
-            case .appleShare:
-                Caption(statusLineText(rows: rows))
-            case .printers:
-                Caption(printerStatusLineText())
-            case .remoteControl:
-                if !ana.errorMessage.isEmpty {
-                    GenevaScope {
-                        Text(ana.errorMessage)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-                    }
-                } else {
-                    ClassicSoftwareLinks(
-                        prefix: "Classic Mac software:",
-                        links: Self.anaSoftwareLinks
-                    )
-                }
-            }
         }
     }
 
@@ -389,10 +348,10 @@ struct ChooserBodyView: Screen {
                     }
                 } else if state.appleTalkBrowsingMode == 0 {
                     TextDisabled("AppleTalk is inactive.")
-                    TextDisabled("Click Server Address... to connect directly.")
+                    TextDisabled("Click Connect or press Cmd+K to connect directly.")
                 } else {
                     TextDisabled("No file servers have been found.")
-                    TextDisabled("Click Server Address... to connect directly.")
+                    TextDisabled("Click Connect or press Cmd+K to connect directly.")
                 }
             } else {
                 // Authentic Mac OS 9 Chooser LDEF 0: Charcoal system font for server rows,
@@ -450,6 +409,7 @@ struct ChooserBodyView: Screen {
             }
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(6, 4))
     }
 
     private struct LiveNameCollisionInfo {
@@ -634,6 +594,7 @@ struct ChooserBodyView: Screen {
             }
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(6, 4))
     }
 
     // MARK: - Unified Remote Control Computer List (ANA/ARD + Program Linking)
@@ -657,13 +618,25 @@ struct ChooserBodyView: Screen {
                     }
                 } else if state.appleTalkBrowsingMode == 0 {
                     TextDisabled("AppleTalk is inactive.")
-                    TextDisabled("Click Add IP... to add an ANA/ARD or Program Linking host.")
+                    TextDisabled("Right-click to add an ANA/ARD or Program Linking IP host.")
                 } else {
                     TextDisabled("No Remote Control computers have been found.")
-                    TextDisabled("Click Refresh to scan or Add IP... to connect directly.")
+                    TextDisabled("Right-click to Refresh or Add IP...")
+                }
+                PopupContextWindow("##chooser_rc_empty_ctx", allowOverItems: true) { [self] in
+                    MenuItem("Add IP...") {
+                        ana.connectIPProtocol = 0
+                        ana.connectIPHostDraft = ""
+                        ana.connectIPPortDraft = "3283"
+                        ana.showConnectIPModal = true
+                    }
+                    MenuItem("Refresh", enabled: !state.isDiscoveringRemoteControl) {
+                        state.refreshRemoteControlHosts()
+                    }
                 }
             }
             .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+            .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(6, 4))
         } else {
             var countsByName: [String: Int] = [:]
             for h in hosts {
@@ -826,6 +799,16 @@ struct ChooserBodyView: Screen {
             Separator()
             renderANAAdminMenuItems(for: machine)
         }
+        Separator()
+        MenuItem("Add IP...") { [self] in
+            ana.connectIPProtocol = 0
+            ana.connectIPHostDraft = ""
+            ana.connectIPPortDraft = "3283"
+            ana.showConnectIPModal = true
+        }
+        MenuItem("Refresh", enabled: !state.isDiscoveringRemoteControl) { [self] in
+            state.refreshRemoteControlHosts()
+        }
     }
 
     @UIBuilder private func renderANAAdminMenuItems(for machine: ANALabMachine) -> Void {
@@ -889,222 +872,7 @@ struct ChooserBodyView: Screen {
         }
     }
 
-    @UIBuilder private func renderANAActionsPopup() -> Void {
-        Popup("##chooser_ana_actions") { [self] in
-            if let host = state.selectedRemoteControlHost {
-                let machine = state.anaMachine(for: host)
-                let tbEntry = state.timbuktuHost(for: host)
-                if let tbEntry {
-                    MenuItem("Send FlashNote...") { [self] in
-                        tb.flashNoteHostID = tbEntry.id
-                        tb.flashNoteDraft = ""
-                        tb.showFlashNoteModal = true
-                    }
-                    if machine != nil || host.programLinkingEndpoint != nil {
-                        Separator()
-                    }
-                }
-                if let ppcEP = host.programLinkingEndpoint {
-                    MenuItem("Program Linking...") { [self] in
-                        state.openProgramLinkingWindow(for: ppcEP)
-                    }
-                    if machine != nil {
-                        Separator()
-                    }
-                }
-                if let machine {
-                    renderANAAdminMenuItems(for: machine)
-                }
-            } else {
-                TextDisabled("Select a computer first.")
-            }
-        }
-    }
-
-    // MARK: - Responsive Footer
-
-    @UIBuilder private func renderFooter(rows: [ChooserServerRow]) -> Void {
-        // Fixed bottom-left `Map | Chooser` toggle in the exact same position as `NetworkMapView`
-        MainWindowViewModeToggle(state: state)
-        SameLine(spacing: 10)
-
-        switch state.selectedChooserService {
-        case .appleShare:
-            let enabled = canConnectServer(rows: rows)
-            DialogButtonBar(
-                trailing: [
-                    DialogButton("Server Address...", minWidth: 132) { [self] in
-                        state.openServerAddressModal()
-                    },
-                    DialogButton("OK", minWidth: 96, enabled: enabled, isDefault: enabled) { [self] in
-                        handleConnectServer(rows: rows)
-                    },
-                ],
-                spacing: 12
-            )
-
-        case .printers:
-            let hasPrinter = (state.selectedPrinter != nil)
-            let isLaserWriter = state.selectedPrinter?.type.caseInsensitiveCompare("LaserWriter") == .orderedSame
-            let canRefresh = hasPrinter && !state.isQueryingPrinterStatus && !state.isSendingPrintJob
-            let canPrint = hasPrinter && !state.isSendingPrintJob
-            DialogButtonBar(
-                trailing: [
-                    DialogButton("Utility...", minWidth: 82, enabled: isLaserWriter) { [self] in
-                        state.openLaserWriterUtilityWindow(for: state.selectedPrinter)
-                    },
-                    DialogButton("Refresh Status", minWidth: 112, enabled: canRefresh) { [self] in
-                        state.refreshSelectedPrinterStatus()
-                    },
-                    DialogButton("Print File...", minWidth: 98, enabled: canPrint, isDefault: canPrint) { [self] in
-                        state.printFileToSelectedPrinter()
-                    },
-                ],
-                spacing: 8
-            )
-
-        case .remoteControl:
-            let selected = state.selectedRemoteControlHost
-            let selectedANA = state.anaMachine(for: selected)
-            let selectedTB = state.timbuktuHost(for: selected)
-            let hasScreenControl = (selectedANA != nil || selectedTB != nil)
-            let hasActions = (selectedANA != nil || selectedTB != nil || selected?.programLinkingEndpoint != nil)
-            let leadingButtons: [DialogButton] = [
-                DialogButton("Add IP...", minWidth: 74) { [self] in
-                    ana.connectIPProtocol = 0
-                    ana.connectIPHostDraft = ""
-                    ana.connectIPPortDraft = "3283"
-                    ana.showConnectIPModal = true
-                },
-                DialogButton("Refresh", minWidth: 68, enabled: !state.isDiscoveringRemoteControl) { [self] in
-                    state.refreshRemoteControlHosts()
-                },
-            ]
-
-            if let selected, selected.isProgramLinkingOnly, let ppcEP = selected.programLinkingEndpoint {
-                DialogButtonBar(
-                    leading: leadingButtons,
-                    trailing: [
-                        DialogButton("Control...", minWidth: 74, enabled: false) {},
-                        DialogButton("Observe...", minWidth: 78, enabled: false) {},
-                        DialogButton("Program Linking...", minWidth: 128, enabled: true, isDefault: true) { [self] in
-                            state.openProgramLinkingWindow(for: ppcEP)
-                        },
-                    ],
-                    spacing: 6,
-                    minGroupGap: 8
-                )
-            } else {
-                DialogButtonBar(
-                    leading: leadingButtons,
-                    trailing: [
-                        DialogButton("Actions...", minWidth: 78, enabled: hasActions) {
-                            OpenPopup.now("##chooser_ana_actions")
-                        },
-                        DialogButton("Control...", minWidth: 76, enabled: hasScreenControl) { [self] in
-                            if let m = selectedANA {
-                                ana.openRemoteScreen(for: m, controlMode: true, useHelper: useHelper(for: m))
-                            } else if let tbEntry = selectedTB {
-                                tb.promptAndOpenRemoteScreen(for: tbEntry, controlMode: true)
-                            }
-                        },
-                        DialogButton("Observe...", minWidth: 80, enabled: hasScreenControl, isDefault: hasScreenControl) { [self] in
-                            if let m = selectedANA {
-                                ana.openRemoteScreen(for: m, controlMode: false, useHelper: useHelper(for: m))
-                            } else if let tbEntry = selectedTB {
-                                tb.promptAndOpenRemoteScreen(for: tbEntry, controlMode: false)
-                            }
-                        },
-                    ],
-                    spacing: 6,
-                    minGroupGap: 8
-                )
-            }
-        }
-    }
-
-    // MARK: - Status Lines & Actions
-
-    private var activeZoneNameForStatus: String? {
-        guard state.nbpBrowser.availableZones.count > 1,
-              state.nbpBrowser.selectedZone != "*" else {
-            return nil
-        }
-        return state.nbpBrowser.selectedZone
-    }
-
-    private func statusLineText(rows: [ChooserServerRow]) -> String {
-        let liveCount = rows.reduce(0) { acc, row in
-            switch row {
-            case .discovered, .bonjour, .slp: return acc + 1
-            case .sectionHeader, .saved: return acc
-            }
-        }
-
-        if state.appleTalkBrowsingMode == 0 {
-            if liveCount > 0 {
-                return "\(PlatinumForm.plural(liveCount, "file server")) on network. AppleTalk is inactive."
-            }
-            if state.isBonjourDiscovering || state.isSLPDiscovering {
-                return "Looking for TCP/IP file servers. AppleTalk is inactive."
-            }
-            return "AppleTalk is inactive."
-        }
-
-        let activeZone = activeZoneNameForStatus
-
-        if liveCount > 0 {
-            if let zone = activeZone {
-                return "\(PlatinumForm.plural(liveCount, "file server")) in \(zone)."
-            }
-            return "\(PlatinumForm.plural(liveCount, "file server")) on network."
-        }
-        if state.isDiscovering || state.isBonjourDiscovering || state.isSLPDiscovering {
-            if let zone = activeZone {
-                return "Looking for file servers in \(zone)..."
-            }
-            return "Looking for file servers..."
-        }
-        if let zone = activeZone {
-            return "No file servers found in \(zone)."
-        }
-        return "No file servers found on the network."
-    }
-
-    private func printerStatusLineText() -> String {
-        if state.isSendingPrintJob && !state.printJobStatusText.isEmpty {
-            return state.printJobStatusText
-        }
-        if state.selectedPrinter != nil {
-            if !state.selectedPrinterStatus.isEmpty {
-                return state.selectedPrinterStatus
-            }
-            if state.isQueryingPrinterStatus {
-                return "Checking printer status..."
-            }
-        }
-        if state.appleTalkBrowsingMode == 0 {
-            return "AppleTalk is inactive."
-        }
-        let count = state.discoveredPrinters.count
-        let activeZone = activeZoneNameForStatus
-        if count > 0 {
-            if let zone = activeZone {
-                return "\(PlatinumForm.plural(count, "printer")) in \(zone)."
-            }
-            return "\(PlatinumForm.plural(count, "printer")) on network."
-        }
-        if state.isDiscovering {
-            if let zone = activeZone {
-                return "Looking for printers in \(zone)..."
-            }
-            return "Looking for printers..."
-        }
-        if let zone = activeZone {
-            return "No printers found in \(zone)."
-        }
-        return "No printers found on the network."
-    }
+    // MARK: - Keyboard & Selection Actions
 
     private func handlePrimaryEnterAction(service: ChooserServiceKind, rows: [ChooserServerRow]) {
         switch service {
