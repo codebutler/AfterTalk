@@ -19,6 +19,11 @@ import { enterBrowserProfile, resolveProfileConfig } from './profile-lock.mjs';
 import { YoreFS, createWasiVfsBackend, mountAFPVolume } from './yorefs.mjs';
 import { createGhosttyTerminalHost } from './terminal-host.mjs';
 import { DesktopWindowManager, renderTaskbarWindows } from './ui/window-manager.mjs';
+import {
+  computeInitialAfterTalkSize,
+  computeTerminalWindowRect,
+  resolveAutoBootMachineIds,
+} from './ui/desktop-layout.mjs';
 import { createDesktopIconsController } from './ui/desktop-icons.mjs';
 import { createTrayMenuController } from './ui/tray-menu.mjs';
 import { createNetworkPopoverController } from './ui/network-popover.mjs';
@@ -424,6 +429,14 @@ export async function bootDesktop(bootOptions = {}) {
     return ok;
   }
 
+  const sys7Spec = manifest.machines.find((m) => m.id === 'system-7.5.5') || null;
+  const sys6Spec = manifest.machines.find((m) => m.id === 'system-6.0.8') || null;
+  const initialAfterTalkSize = computeInitialAfterTalkSize(
+    stageEl.clientWidth || window.innerWidth || 1440,
+    stageEl.clientHeight || Math.max(240, (window.innerHeight || 900) - 36),
+    { sys7Spec, sys6Spec },
+  );
+
   aftertalkHost = await startAfterTalkHost({
     canvas: aftertalkCanvas,
     container: stageEl,
@@ -432,6 +445,7 @@ export async function bootDesktop(bootOptions = {}) {
     lanMode: true,
     autoStartP2P: !noP2P,
     transparent: true,
+    initialAfterTalkSize,
     persistence,
     vnetRouter,
     p2pBridge,
@@ -525,14 +539,14 @@ export async function bootDesktop(bootOptions = {}) {
       winEl.id = 'window-terminal';
       winEl.dataset.domSurface = 'terminal-window';
 
-      const winW = Math.min(720, Math.max(520, stageEl.clientWidth - 160));
-      const winH = Math.min(430, Math.max(300, stageEl.clientHeight - 100));
-      const defaultLeft = Math.max(24, Math.min(stageEl.clientWidth - winW - 116, 76));
-      const defaultTop = Math.max(24, Math.min(stageEl.clientHeight - winH - 24, 92));
-      winEl.style.left = `${defaultLeft}px`;
-      winEl.style.top = `${defaultTop}px`;
-      winEl.style.width = `${winW}px`;
-      winEl.style.height = `${winH}px`;
+      const termRect = computeTerminalWindowRect({
+        stageW: stageEl.clientWidth || window.innerWidth || 1440,
+        stageH: stageEl.clientHeight || Math.max(240, (window.innerHeight || 900) - 36),
+      });
+      winEl.style.left = `${termRect.x}px`;
+      winEl.style.top = `${termRect.y}px`;
+      winEl.style.width = `${termRect.w}px`;
+      winEl.style.height = `${termRect.h}px`;
 
       winEl.innerHTML = `
         <div class="mac-titlebar">
@@ -761,12 +775,15 @@ export async function bootDesktop(bootOptions = {}) {
   // Hide boot splash once AfterTalk is live
   bootOverlay?.classList.add('hidden');
 
-  // Auto-boot any Classic Mac marked `autoStart: true` once AfterTalk's EtherTalk LAN node is ready
-  const noAutoBoot = /^(1|true|yes)$/i.test(
-    new URLSearchParams(location.search).get('noautoboot') || '',
-  );
-  const autoStartMachines = manifest.machines.filter((m) => m.autoStart === true);
-  if (!noAutoBoot && autoStartMachines.length > 0) {
+  // Auto-boot Classic Macs (System 6.0.8 + System 7.5.5 on desktop viewports, or
+  // explicit URL overrides via ?autoboot= / ?boot= / ?machine= / ?noautoboot=1)
+  // once AfterTalk's EtherTalk LAN node is ready.
+  const autoStartMachineIds = resolveAutoBootMachineIds(manifest, {
+    search: location.search,
+    stageW: stageEl.clientWidth || window.innerWidth || 1440,
+    stageH: stageEl.clientHeight || Math.max(240, (window.innerHeight || 900) - 36),
+  });
+  if (autoStartMachineIds.length > 0) {
     (async () => {
       const deadline = performance.now() + 8000;
       while (performance.now() < deadline) {
@@ -774,9 +791,9 @@ export async function bootDesktop(bootOptions = {}) {
         if (st?.nodeAddress && st?.serverRunning) break;
         await new Promise((r) => setTimeout(r, 150));
       }
-      for (const spec of autoStartMachines) {
-        if (!machineLauncher.hasMachine(spec.id)) {
-          void machineLauncher.launchMachine(spec.id);
+      for (const machineId of autoStartMachineIds) {
+        if (!machineLauncher.hasMachine(machineId)) {
+          void machineLauncher.launchMachine(machineId);
         }
       }
     })();
