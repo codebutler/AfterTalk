@@ -81,6 +81,7 @@ extension AppState {
             case .widgetGallery: return "widget_gallery"
             case .settings: return "settings"
             case .appleShareActivity: return "appleshare_activity"
+            case .backupActivity: return "backup_activity"
             case .printers: return "printers"
             case .laserWriterUtility: return "laserwriter_utility"
             case .mountedVolumes: return "mounted_volumes"
@@ -152,6 +153,7 @@ extension AppState {
                 "settings": .bool(showSettings),
                 "settings_tab": .int(Int(selectedSettingsTab)),
                 "appleshare_activity": .bool(showAppleShareActivity),
+                "backup_activity": .bool(showBackupActivity),
                 "printers": .bool(showPrinters),
                 "laserwriter_utility": .bool(showLaserWriterUtility),
                 "mounted_volumes": .bool(showMountedVolumes),
@@ -241,6 +243,7 @@ extension AppState {
             ]),
             "services": .object([
                 "file_sharing": .bool(fileSharingService.isRunning),
+                "backups": .bool(backupService.isSchedulerRunning),
                 "print_sharing": .bool(printSharingService.isRunning),
                 "airprint_bridge": .bool(printSharingService.isAirPrintRunning),
                 "router": .bool(routerService.isRunning),
@@ -278,6 +281,8 @@ extension AppState {
         case "update", "software_update", "check_for_updates": openUpdateDialog()
         case "settings": openSettingsWindow()
         case "appleshare_activity": openAppleShareActivityWindow()
+        case "backup_activity", "backups_activity": openBackupActivityWindow()
+        case "backups", "backups_settings": openBackupsSettingsWindow()
         case "printers", "printing_activity": openPrintersWindow()
         case "laserwriter_utility", "printer_utility": openLaserWriterUtilityWindow()
         case "mounted_volumes": openMountedVolumesWindow()
@@ -329,6 +334,7 @@ extension AppState {
                 case "mcp_activity": showMCPActivity = false
                 case "mcp_agent_instructions", "agent_instructions": closeMCPAgentInstructions()
                 case "appleshare_activity": showAppleShareActivity = false
+                case "backup_activity", "backups_activity": showBackupActivity = false
                 case "printers", "printing_activity": showPrinters = false
                 case "laserwriter_utility", "printer_utility":
                     showLaserWriterUtility = false

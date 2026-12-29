@@ -32,6 +32,7 @@ Complete technical, CLI, packaging, protocol, and repository reference for conne
   - [Program Linking / Remote Apple Events (`aft ppc`)](#program-linking--remote-apple-events-aft-ppc)
   - [AFP Client (`aft afp connect`)](#afp-client-aft-afp-connect)
   - [AFP Server (`aft afp serve`)](#afp-server-aft-afp-serve)
+  - [Scheduled Incremental AFP Backups (`aft afp backup`)](#scheduled-incremental-afp-backups-aft-afp-backup)
   - [Classic Mac NetBoot Server (`aft netboot`)](#classic-mac-netboot-server-aft-netboot)
   - [Classic Mac Archives, Disk Images & Resources (`aft mac`)](#classic-mac-archives-disk-images--resources-aft-mac)
   - [Software Updates (`aft update`)](#software-updates-aft-update)
@@ -780,6 +781,28 @@ Real-hardware AFP & AppleTalk quirk guards built into `aft afp serve` and `aft r
 - **Long filename & script safety (`--mac-encoding <macroman|shift-jis>`, `--unicode-normalization <nfc|nfd|preserve>`, `--fix-a-fork`):** Deterministically CNID-mangles >31-byte host filenames on AFP 2.x and preserves the full >31-char host filename across Finder `FPMoveAndRename` drag-moves; supports Shift-JIS trail-byte-safe folding/truncation and optional automatic Type/Creator restoration without overwriting existing FinderInfo.
 - **L2/DDP Wire Doctor & TashTalk guards:** Tolerates BlueSCSI Wi-Fi DaynaPORT 4-byte-padded 802.3 LLC lengths by slicing against the inner DDP length, drops bogus Linux 6.9+ `0.0` source datagrams, uses Extended/Long DDP for LocalTalk NBP lookups targeting ImageWriter LocalTalk cards, bootstraps non-seed Ethernet router ports via ZIP `GetNetInfo`, and recovers TashTalk USB hotplug disconnects cleanly.
 
+### Scheduled Incremental AFP Backups (`aft afp backup`)
+
+Protect aging vintage Mac SCSI drives with automated incremental AFP pull-backups into timestamped local snapshot directories (`<dest>/<YYYY-MM-DD_HHMMSS>/<VolumeName>/` + `manifest.json` + `latest` symlink). Unchanged files (matching AFP modification timestamp, data/resource fork lengths, and 32-byte FinderInfo against the previous snapshot manifest) are hard-linked (including companion `._` AppleDouble sidecars on Linux), while new or modified files preserve 100% of data forks, resource forks, 32-byte FinderInfo, Type/Creator codes, and creation/modification dates:
+
+```bash
+# One-shot incremental backup over TCP/IP (ideal for cron)
+aft afp backup --host 192.168.1.54 --user alex --password-stdin \
+  --volume "Macintosh HD" --dest ~/VintageBackups/PowerMacG4 --keep 14
+
+# Dry-run change summary over EtherTalk without modifying disk
+aft afp backup --transport ethertalk --interface en0 --host 65280.88.250 \
+  --guest --volume "Macintosh HD" --dest ~/VintageBackups/Quadra800 --dry-run
+
+# Continuous foreground scheduler daemon (hourly, daily, or weekly) for Raspberry Pi / systemd
+AFTERTALK_PASSWORD="secret" aft afp backup --host 192.168.1.54 --user alex \
+  --volume "Macintosh HD" --dest /srv/backups/g4 --schedule daily --keep 30
+
+# List existing snapshots and check overdue health (supports --json and --overdue-hours)
+aft afp backup --dest ~/VintageBackups/Quadra800 --list-snapshots --overdue-hours 36
+```
+
+In the AfterTalk desktop app, configure vintage Mac backup targets and schedules under **Settings → Backups** and monitor live progress, snapshot history, and overdue warnings in **Backup Activity**. Over MCP, manage scheduled backups through `service_start(kind: "backup")`, `service_status`, and `service_action` (`list_jobs`, `add_job`, `remove_job`, `run_now`, `cancel`, `list_snapshots`, `refresh`).
 ### Classic Mac NetBoot Server (`aft netboot`)
 
 Boot New World ROM PowerPC Macs (iMac G3, B&W G3, Power Mac G4, iBook, PowerBook G3/G4) diskless over Ethernet (hold `N` at startup) using ProxyDHCP Apple BSDP (`AAPLBSDPC`), read-only TFTP (`Mac OS ROM`), and AfterTalk's integrated `AFPServer` over TCP/DSI:
