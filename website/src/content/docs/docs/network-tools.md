@@ -5,7 +5,7 @@ description: Inspect AppleTalk zones, NBP entities, routing tables, AEP pings, l
 
 AfterTalk includes built-in AppleTalk diagnostic tools modeled on classic Mac utilities like [InterPoll](https://macintoshgarden.org/apps/apple-inter-poll), alongside a live interactive **Network Map** in the main AfterTalk window. Use them to visualize every fabric and vintage Mac on your network, verify cables and routers, see every service advertised on your network, drop files straight onto vintage Macs and printers, test round-trip latency, and decode live AppleTalk packets.
 
-## Live Network Map, Vintage Hardware Icons & Drag-and-Drop
+## Live Network Map & Drag-and-Drop
 
 Switch between **Map** (`⌘1`) and **Chooser** (`⌘2`) in the main AfterTalk window to view a live 3-level orthogonal topology across EtherTalk, LocalTalk, TCP/IP, MacIP, P2P WebRTC peers, RTMP/AURP routers, and ARAP Dial-In clients.
 
