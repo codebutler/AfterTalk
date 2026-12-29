@@ -31,9 +31,9 @@ classic Platinum windows, in Finder on macOS 26 or later, or in your Linux file 
 Classic apps keep their icons and the information they need to run. You can unpack old
 archives, browse disk images and save a whole app as a single file for safekeeping.
 
-Share files with Macs from System 6 through Mac OS 9, with early Mac OS X releases
-(10.0–10.7, including native Time Machine AFP backups via `_adisk._tcp`), and even with
-an Apple IIgs.
+Share files with Macs from System 6 through Mac OS 9, Apple A/UX 3.1.1 (EtherTalk Phase 2 /
+AFP 2.0–2.1), early Mac OS X releases (10.0–10.7, including native Time Machine AFP backups via
+`_adisk._tcp`), and even with an Apple IIgs.
 
 [Open a shared disk](docs/REFERENCE.md#afp-client-aft-afp-connect) ·
 [Share a folder](docs/REFERENCE.md#afp-server-aft-afp-serve) ·

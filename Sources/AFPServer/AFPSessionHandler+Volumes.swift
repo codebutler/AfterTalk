@@ -52,7 +52,7 @@ extension AFPSessionHandler {
         do {
             var reader = AFPRequestReader(payload, at: 2)
             let bitmap = try reader.u16()
-            let volumeName = try reader.string(utf8: isAFP3)
+            let volumeName = try reader.string(utf8: isAFP3, encoding: config.macEncoding)
             reader.alignEven()
             // The volume password: 8 bytes, null-padded, when sent.
             let password = reader.remaining >= 8 ? try reader.take(8) : nil
@@ -293,12 +293,14 @@ extension AFPSessionHandler {
         if bitmap & 0x0020 != 0 {  // Bit 5: Volume ID (2B)
             response.append(contentsOf: entry.volumeID.bigEndianBytes)
         }
-        let sizes = Self.volumeSizes(free: info.freeBytes, total: info.totalBytes)
-        if bitmap & 0x0040 != 0 {  // Bit 6: Bytes free (4B, clamped to Int32.max for Classic Mac safety)
-            response.append(contentsOf: sizes.free.bigEndianBytes)
+        // Apply per-volume legacy 2 GB / 4 GB free-space capping (Netatalk #3038) so System 7
+        // and Mac OS 8–9 / AppleShare 3.7.4 receive consistent, non-overflowing 32-bit & 64-bit sizes.
+        let sizes = entry.legacyVolumeSizeCap.apply(free: info.freeBytes, total: info.totalBytes)
+        if bitmap & 0x0040 != 0 {  // Bit 6: Bytes free (4B)
+            response.append(contentsOf: sizes.free32.bigEndianBytes)
         }
-        if bitmap & 0x0080 != 0 {  // Bit 7: Bytes total (4B, clamped to Int32.max for Classic Mac safety)
-            response.append(contentsOf: sizes.total.bigEndianBytes)
+        if bitmap & 0x0080 != 0 {  // Bit 7: Bytes total (4B)
+            response.append(contentsOf: sizes.total32.bigEndianBytes)
         }
 
         // Bit 8 (0x0100): Volume Name offset (2B placeholder patched after bits 9..11 so
@@ -311,20 +313,18 @@ extension AFPSessionHandler {
             nameOffsetPos = nil
         }
 
-        let extFree = info.freeBytes
-        let extTotal = max(info.totalBytes, info.freeBytes)
         if bitmap & 0x0200 != 0 {  // Bit 9: Extended Bytes Free (8B BE UInt64, AFP 2.2+)
-            response.append(contentsOf: extFree.bigEndianBytes)
+            response.append(contentsOf: sizes.extFree.bigEndianBytes)
         }
         if bitmap & 0x0400 != 0 {  // Bit 10: Extended Bytes Total (8B BE UInt64, AFP 2.2+)
-            response.append(contentsOf: extTotal.bigEndianBytes)
+            response.append(contentsOf: sizes.extTotal.bigEndianBytes)
         }
         if bitmap & 0x0800 != 0 {  // Bit 11: Block size (4B BE UInt32, AFP 2.2+)
             response.append(contentsOf: info.blockSize.bigEndianBytes)
         }
 
         // Patch Volume Name offset (relative to byte 2, after the 2-byte bitmap) and append Pascal string.
-        // On AFP 3.0+, volume name is UTF-8 (up to 255 bytes); on AFP 1.1–2.2, MacRoman (max 27 bytes).
+        // On AFP 3.0+, volume name is UTF-8 (up to 255 bytes); on AFP 1.1–2.2, configured Mac script (max 27 bytes).
         if let offsetPos = nameOffsetPos {
             let nameOffset = UInt16(response.count - 2)
             response[offsetPos] = UInt8((nameOffset >> 8) & 0xFF)
@@ -334,9 +334,9 @@ extension AFPSessionHandler {
                 response.append(UInt8(utf8Bytes.count))
                 response.append(contentsOf: utf8Bytes)
             } else {
-                let nameBytes = MacRomanCodec.encode(entry.name) ?? Data()
-                response.append(UInt8(min(nameBytes.count, 27)))
-                response.append(nameBytes.prefix(27))
+                let nameBytes = config.macEncoding.encodeTruncated(entry.name, maxBytes: 27)
+                response.append(UInt8(nameBytes.count))
+                response.append(nameBytes)
             }
         }
 
@@ -379,7 +379,11 @@ extension AFPSessionHandler {
             reqCount = try reader.u16()
             startIndex = try reader.u16()
             maxReply = try reader.u16()
-            pathname = try reader.pathname(allowUTF8: isAFP3)
+            pathname = try reader.pathname(
+                allowUTF8: isAFP3,
+                encoding: config.macEncoding,
+                normalization: config.unicodeNormalization
+            )
         } catch {
             return failure(error, default: .paramErr)
         }
@@ -401,7 +405,19 @@ extension AFPSessionHandler {
 
         do {
             let (directory, name) = try await resolve(entry, directoryID, pathname)
-            let items = try await entry.volume.enumerate(directoryID: directory, path: name)
+            let rawItems = try await entry.volume.enumerate(directoryID: directory, path: name)
+
+            // Inside AppleTalk, 2nd Ed., Ch. 13, FPEnumerate, p. 13-74:
+            // If File Bitmap is 0, enumerate only directory offspring (StartIndex indexes directories);
+            // if Directory Bitmap is 0, enumerate only file offspring (StartIndex indexes files).
+            let items: [ServerFileInfo]
+            if fileBitmap == 0 {
+                items = rawItems.filter(\.isDirectory)
+            } else if dirBitmap == 0 {
+                items = rawItems.filter { !$0.isDirectory }
+            } else {
+                items = rawItems
+            }
 
             // Apply startIndex and count
             let startIdx = max(1, Int(startIndex)) - 1  // AFP uses 1-based indexing
@@ -496,7 +512,11 @@ extension AFPSessionHandler {
                 startIndex = Int(Int16(bitPattern: try reader.u16()))
                 maxReply = Int(Int16(bitPattern: try reader.u16()))
             }
-            pathname = try reader.pathname(allowUTF8: true)
+            pathname = try reader.pathname(
+                allowUTF8: true,
+                encoding: config.macEncoding,
+                normalization: config.unicodeNormalization
+            )
         } catch {
             return failure(error, default: .paramErr)
         }
@@ -515,7 +535,18 @@ extension AFPSessionHandler {
 
         do {
             let (directory, name) = try await resolve(entry, directoryID, pathname)
-            let items = try await entry.volume.enumerate(directoryID: directory, path: name)
+            let rawItems = try await entry.volume.enumerate(directoryID: directory, path: name)
+
+            // Inside AppleTalk, 2nd Ed., Ch. 13, FPEnumerate, p. 13-74 & Apple Filing Protocol Reference:
+            // If File Bitmap is 0, enumerate only directories; if Directory Bitmap is 0, only files.
+            let items: [ServerFileInfo]
+            if fileBitmap == 0 {
+                items = rawItems.filter(\.isDirectory)
+            } else if dirBitmap == 0 {
+                items = rawItems.filter { !$0.isDirectory }
+            } else {
+                items = rawItems
+            }
 
             let startIdx = startIndex - 1
             if startIdx >= items.count {
@@ -584,7 +615,11 @@ extension AFPSessionHandler {
             directoryID = try reader.u32()
             fileBitmap = try reader.u16()
             dirBitmap = try reader.u16()
-            pathname = try reader.pathname(allowUTF8: isAFP3)
+            pathname = try reader.pathname(
+                allowUTF8: isAFP3,
+                encoding: config.macEncoding,
+                normalization: config.unicodeNormalization
+            )
         } catch {
             return failure(error, default: .paramErr)
         }
@@ -653,7 +688,11 @@ extension AFPSessionHandler {
             let volumeID = try reader.u16()
             let directoryID = try reader.u32()
             let bitmap = try reader.u16()
-            let pathname = try reader.pathname(allowUTF8: isAFP3)
+            let pathname = try reader.pathname(
+                allowUTF8: isAFP3,
+                encoding: config.macEncoding,
+                normalization: config.unicodeNormalization
+            )
             reader.alignEven()
             let parameters = Data(try reader.take(reader.remaining))
             guard let entry = openVolumeEntry(volumeID) else { return .error(AFPServerResultCode.paramErr.rawValue) }
@@ -827,16 +866,21 @@ extension AFPSessionHandler {
 
         // Append variable-length names at end and patch offsets relative to start of parameters
         let baseOffset = includePadByte ? 2 : 1
-        let nameBytes = MacRomanCodec.encode(item.name) ?? MacRomanCodec.encodeWithReplacement(item.name)
 
         if let offsetPos = longNameOffset {
             let relativeOffset = UInt16(entry.count - baseOffset)
             entry[offsetPos] = UInt8((relativeOffset >> 8) & 0xFF)
             entry[offsetPos + 1] = UInt8(relativeOffset & 0xFF)
 
-            // Long name (Pascal string, up to 31 chars)
-            entry.append(UInt8(min(nameBytes.count, 31)))
-            entry.append(nameBytes.prefix(31))
+            // Long name (Pascal string, up to 31 bytes in configured Mac script encoding;
+            // >31-byte host names are CNID-mangled `#<HEX>[.<ext>]` per Netatalk #3574).
+            let longNameBytes = AFPLongNameMangler.mangledWireBytes(
+                for: item.name,
+                nodeID: item.nodeID,
+                encoding: config.macEncoding
+            )
+            entry.append(UInt8(longNameBytes.count))
+            entry.append(longNameBytes)
         }
 
         if let offsetPos = shortNameOffset {
@@ -844,9 +888,10 @@ extension AFPSessionHandler {
             entry[offsetPos] = UInt8((relativeOffset >> 8) & 0xFF)
             entry[offsetPos + 1] = UInt8(relativeOffset & 0xFF)
 
-            // Short name (Pascal string, up to 12 chars - 8.3 format)
-            entry.append(UInt8(min(nameBytes.count, 12)))
-            entry.append(nameBytes.prefix(12))
+            // Short name (Pascal string, up to 12 bytes - 8.3 format, multi-byte safe)
+            let shortNameBytes = config.macEncoding.encodeTruncated(item.name, maxBytes: 12)
+            entry.append(UInt8(shortNameBytes.count))
+            entry.append(shortNameBytes)
         }
 
         if let offsetPos = utf8NameOffset {
@@ -854,8 +899,13 @@ extension AFPSessionHandler {
             entry[offsetPos] = UInt8((relativeOffset >> 8) & 0xFF)
             entry[offsetPos + 1] = UInt8(relativeOffset & 0xFF)
 
-            // AFP 3.0+ UTF8Name: TextEncodingHint (4B = 0x08000103) + Length (2B BE) + NFD UTF-8 bytes
-            let utf8Bytes = Array(AFPPathname.wireUTF8Bytes(for: item.name).prefix(Int(UInt16.max)))
+            // AFP 3.0+ UTF8Name: TextEncodingHint (4B = 0x08000103) + Length (2B BE) + UTF-8 bytes
+            let utf8Bytes = Array(
+                AFPPathname.wireUTF8Bytes(
+                    for: item.name,
+                    normalization: config.unicodeNormalization
+                ).prefix(Int(UInt16.max))
+            )
             entry.append(contentsOf: Self.utf8TextEncodingHint.bigEndianBytes)
             entry.append(contentsOf: UInt16(utf8Bytes.count).bigEndianBytes)
             entry.append(contentsOf: utf8Bytes)

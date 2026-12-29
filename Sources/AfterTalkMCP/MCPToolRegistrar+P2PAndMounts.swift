@@ -73,7 +73,7 @@ extension MCPToolRegistrar {
                 action: try reqString(args, "action"),
                 peerID: args["peer_id"]?.stringValue,
                 greeting: args["greeting"]?.stringValue,
-                expiresHours: args["expires_hours"]?.doubleValue,
+                expiresHours: args["expires_hours"]?.numericDoubleValue,
                 permissions: args["permissions"]?.objectValue,
                 shareOverrides: shareMap
             ))

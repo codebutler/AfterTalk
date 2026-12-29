@@ -282,8 +282,8 @@ extension AFPSessionHandler {
             }
 
             let sorted = children.sorted { lhs, rhs in
-                let lhsFold = MacRomanFastRelString.foldKey(lhs.name)
-                let rhsFold = MacRomanFastRelString.foldKey(rhs.name)
+                let lhsFold = config.macEncoding.foldKey(lhs.name)
+                let rhsFold = config.macEncoding.foldKey(rhs.name)
                 if lhsFold != rhsFold {
                     return lhsFold.lexicographicallyPrecedes(rhsFold)
                 }
@@ -432,12 +432,16 @@ extension AFPSessionHandler {
             }
         }
 
-        // Bit 6 (0x0040): MacRoman Long Name — authentic ASIP 6.2.0 `FastRelString` case-insensitive
-        // full equality (bit 31 == 0) or folded substring match (bit 31 == 1) (*AFP 2.1* pp. 23–24).
+        // Bit 6 (0x0040): Classic Mac Long Name — script-aware case-insensitive full equality
+        // (bit 31 == 0) or folded substring match (bit 31 == 1) (*AFP 2.1* pp. 23–24).
         if low & AFPCatSearchBitmap.longName != 0 {
-            let rawItemBytes = MacRomanCodec.encode(item.name) ?? MacRomanCodec.encodeWithReplacement(item.name)
-            let foldedItem = MacRomanFastRelString.foldBytes(Array(rawItemBytes.prefix(31)))
-            let foldedTarget = MacRomanFastRelString.foldBytes(spec1.longNameBytes)
+            let wireItemBytes = AFPLongNameMangler.mangledWireBytes(
+                for: item.name,
+                nodeID: item.nodeID,
+                encoding: config.macEncoding
+            )
+            let foldedItem = config.macEncoding.foldBytes(Array(wireItemBytes))
+            let foldedTarget = config.macEncoding.foldBytes(spec1.longNameBytes)
             if request.isPartialNameMatch {
                 if !Self.containsSubsequence(foldedItem, foldedTarget) { return false }
             } else {

@@ -213,8 +213,15 @@ Subcommands: `talk`, `afp`, `print`, `ppc`, `macip`, `time`, `netboot`, `router`
 ```bash
 aft talk zones --interface vmenet0
 aft talk zones --ltoudp                                   # Zero-privilege LToUDP (239.192.76.84:1954)
-aft talk zones --serial-device /dev/cu.usbserial-FT1234   # Native TashTalk USB LocalTalk (1 Mbps, RTS/CTS)
+aft talk zones --serial-device auto                       # Auto-discover TashTalk v2 USB LocalTalk via Self-ID (0x04)
+aft talk zones --serial-device /dev/cu.usbserial-FT1234   # Explicit TashTalk USB LocalTalk (1 Mbps, RTS/CTS)
 aft talk zones --aurp router.example.com                  # Remote AIR / jrouter / GlobalTalk peer (UDP 387)
+```
+
+**Probe attached TashTalk v2 USB LocalTalk bridges** (Self-ID `0x04` → `0x00 0xFB 'TT'vvv`):
+```bash
+aft talk tashtalk
+aft talk tashtalk --timeout-ms 500 --json
 ```
 
 **Discover servers & NBP entities** (Chooser / InterPoll-style):
@@ -373,13 +380,15 @@ aft router start \
   --port ltoudp:200:LocalTalk
 
 # Bridge a real LocalTalk/PhoneNET Mac via TashTalk USB adapter (net 300) to EtherTalk
+# (omit the device path or use `tashtalk@auto:...` to auto-discover via TashTalk v2 Self-ID,
+#  with automatic USB hotplug reconnect recovery enabled by default; pass `--no-tashtalk-hotplug` to disable)
 aft router start \
   --port en0:100-105:Engineering \
-  --port tashtalk@/dev/cu.usbserial-FT1234:300:PhoneNET
+  --port tashtalk@auto:300:PhoneNET
 
-# Soft-seed or non-seed Ethernet + connect an AURP exterior router peer (UDP 387)
+# Non-seed Ethernet (bootstraps via ZIP GetNetInfo) + AURP exterior router peer (UDP 387)
 aft router start \
-  --port en0:softseed:100-105:Engineering \
+  --port en0:nonseed \
   --aurp-peer air.globaltalk.example:387
 
 # Bridge two rootless QEMU L2 hubs (multi-zone lab with zero sudo)
@@ -723,10 +732,25 @@ aft afp serve --tcp-only --time-machine --quota-mb 512000 \
 # Zero-privilege LToUDP (239.192.76.84:1954)
 aft afp serve --ltoudp --name "AfterTalk" --volume /path/to/share:Share
 
-# Native TashTalk USB LocalTalk (1 Mbps UART + RTS/CTS)
-aft afp serve --transport tashtalk --serial-device /dev/cu.usbserial-FT1234 \
+# Native TashTalk USB LocalTalk (1 Mbps UART + RTS/CTS; use `--serial-device auto` for v2 Self-ID)
+aft afp serve --transport tashtalk --serial-device auto \
   --name "AfterTalk" --volume /path/to/share:Share
+
+# Real-hardware interop quirk guards: System 7 / Mac OS 8–9 2 GB or 4 GB free-space cap,
+# strict per-transport UAM policy (classic UAMs on AppleTalk, DHX2-only on TCP/IP),
+# MacJapanese Shift-JIS script encoding, NFC/NFD normalization, and Fix-a-Fork Type/Creator restoration
+aft afp serve --interface en0 --tcp --name "Retro Studio" \
+  --auth-user alex --auth-pass secret \
+  --legacy-volume-cap 2gb --uam-policy strict-tcp \
+  --mac-encoding shift-jis --unicode-normalization nfc --fix-a-fork \
+  --volume /path/to/share:Share
 ```
+
+Real-hardware AFP & AppleTalk quirk guards built into `aft afp serve` and `aft router`:
+- **Legacy free-space caps (`--legacy-volume-cap <none|2gb|4gb>`):** Caps both 32-bit and 64-bit `FPGetVolParms` / `FPOpenVol` space fields to 2 GiB − 1 (System 7) or 4 GiB − 4 KiB (System 7.5–Mac OS 9 / AppleShare 3.7.4), alongside automatic AppleShare 3.7.4 ASP single-packet `<= 578B` `FPGetSrvrInfo` framing and `volumeIconOffset >= 0x2A` `ICN#` safety.
+- **Per-transport UAM policies (`--uam-policy <uniform|strict-tcp|modern-tcp>`, `--appletalk-uams`, `--tcp-uams`):** Allow Guest / Cleartext / 2-Way Randnum on LocalTalk and EtherTalk while enforcing `DHX2` on TCP/IP.
+- **Long filename & script safety (`--mac-encoding <macroman|shift-jis>`, `--unicode-normalization <nfc|nfd|preserve>`, `--fix-a-fork`):** Deterministically CNID-mangles >31-byte host filenames on AFP 2.x and preserves the full >31-char host filename across Finder `FPMoveAndRename` drag-moves; supports Shift-JIS trail-byte-safe folding/truncation and optional automatic Type/Creator restoration without overwriting existing FinderInfo.
+- **L2/DDP Wire Doctor & TashTalk guards:** Tolerates BlueSCSI Wi-Fi DaynaPORT 4-byte-padded 802.3 LLC lengths by slicing against the inner DDP length, drops bogus Linux 6.9+ `0.0` source datagrams, uses Extended/Long DDP for LocalTalk NBP lookups targeting ImageWriter LocalTalk cards, bootstraps non-seed Ethernet router ports via ZIP `GetNetInfo`, and recovers TashTalk USB hotplug disconnects cleanly.
 
 ### Classic Mac NetBoot Server (`aft netboot`)
 
@@ -983,7 +1007,7 @@ All R2, Sparkle, GPG, and Sentry upload steps are gracefully gated so dry-run or
 - Desktop database (DTDB) icon & application mapping support
 
 ### Protocol Support
-- AFP 1.1 (System 6.0.x AppleShare, AppleShare Workstation Boot, Apple IIgs GS/OS), AFP 2.0 (including 6-byte `ProDOS Info` for Apple IIgs GS/OS), 2.1, 2.2, and AFP 3.0 / 3.1 / 3.2 (`AFPX03` / `AFP3.1` / `AFP3.2` over TCP/DSI for Mac OS X 10.0–10.6: `FPLoginExt`, DHX2 UAM, UTF-8 long filenames with NFC/NFD normalization, 64-bit `>2 GB` `FPReadExt`/`FPWriteExt`/`FPByteRangeLockExt`/`FPSetForkParms`, `FPEnumerateExt`/`FPEnumerateExt2`, `FPGetSessionToken`/`FPDisconnectOldSession`, and 64-bit volume capacities) — client & server
+- AFP 1.1 (System 6.0.x AppleShare, AppleShare Workstation Boot, Apple IIgs GS/OS), AFP 2.0 (including 6-byte `ProDOS Info` for Apple IIgs GS/OS and Apple A/UX 3.1.1), 2.1 (System 7.x & Apple A/UX 3.1.1 — A/UX 3.1.1 EtherTalk Phase 2 / NBP / AEP / AFP 2.0–2.1 / PAP / MacIP compatibility is spec-audited and wire-loopback verified; live Snow/hardware verification pending), 2.2, and AFP 3.0 / 3.1 / 3.2 (`AFPX03` / `AFP3.1` / `AFP3.2` over TCP/DSI for Mac OS X 10.0–10.6: `FPLoginExt`, DHX2 UAM, UTF-8 long filenames with NFC/NFD normalization, 64-bit `>2 GB` `FPReadExt`/`FPWriteExt`/`FPByteRangeLockExt`/`FPSetForkParms`, `FPEnumerateExt`/`FPEnumerateExt2`, `FPGetSessionToken`/`FPDisconnectOldSession`, and 64-bit volume capacities) — client & server
 - AFP server messages (`FPGetSrvrMsg`, MacRoman & AFP 3.0+ UTF-8) and asynchronous ASP/DSI Attention notifications (login greetings, live server broadcasts, ASIP 6.2.0 shutdown countdown cadence, cancellations, targeted user disconnect, `0x3001` server notifications, and disconnect/crash notices)
 - MacRoman & UTF-8 (`kFPUTF8Name`) filename encoding and AppleDouble format
 

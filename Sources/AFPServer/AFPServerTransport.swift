@@ -132,6 +132,10 @@ public protocol AFPServerSession: Sendable {
     /// disallowed over Classic AppleTalk/ASP (`false`).
     var supportsAFP3: Bool { get }
 
+    /// Underlying wire transport class (`.localTalk`, `.etherTalk`, or `.tcp`), used by
+    /// ``AFPTransportUAMPolicy`` to enforce per-transport UAM rules (`Netatalk #3280`).
+    var transportKind: AFPTransportKind { get }
+
     /// Maximum single-reply payload size (in bytes) supported by this session's transport
     /// (`kATPMaxTransactionPayload` = 4,624 bytes for ASP/ATP; `131_072` bytes for DSI/TCP).
     var maxReplyQuantum: Int { get }
@@ -153,6 +157,9 @@ extension AFPServerSession {
     public var sessionOrigin: AFPSessionOrigin { .localLAN }
     public func closeReason() async -> AFPServerSessionEndReason { .clientClosed }
     public var supportsAFP3: Bool { true }
+    public var transportKind: AFPTransportKind {
+        (supportsAFP3 && workstationAddress == nil) ? .tcp : .etherTalk
+    }
     public var maxReplyQuantum: Int { kATPMaxTransactionPayload }
     public func setSleepMode(duration: Duration?) async {}
 }
