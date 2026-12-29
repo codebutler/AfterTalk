@@ -312,16 +312,21 @@ struct MacCommand: AsyncParsableCommand {
 
         @OptionGroup var parent: MacCommand
 
-        @Argument(help: "Input .bin, .hqx, or .sit archive file")
+        @Argument(help: "Input .bin, .hqx, .sit, .zip, or disk image archive file")
         var input: String
 
         @Option(name: [.short, .long], help: "Output directory (default: current directory)")
         var outputDir: String?
 
+        @Flag(name: [.short, .long], help: "Recursively peel all nested Classic Mac archive and disk-image layers")
+        var recursive: Bool = false
+
+        @Option(name: .long, help: "Maximum nested archive layers when using --recursive (default: 4)")
+        var maxDepth: Int = 4
+
         func run() async throws {
             parent.root.globalOptions.configureLogging()
             let inputURL = MacCommandHelpers.expandURL(input)
-            let data = try MacCommandHelpers.readFileData(at: inputURL)
 
             let destDir: URL
             if let outputDir, !outputDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -330,6 +335,20 @@ struct MacCommand: AsyncParsableCommand {
                 destDir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
             }
             try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
+
+            if recursive {
+                let options = ClassicMacUnpackOptions(maxDepth: max(1, min(16, maxDepth)))
+                let result = try ClassicMacUnpacker.unpack(fileURL: inputURL, options: options)
+                let summary = try ClassicMacLocalUnpackWriter.write(result, to: destDir, wrapMultipleRoots: true)
+                print("Unpacked [\(result.layerChainSummary)] -> \(destDir.path)")
+                print("  Extracted \(summary.filesWritten) file\(summary.filesWritten == 1 ? "" : "s"), \(summary.directoriesCreated) folder\(summary.directoriesCreated == 1 ? "" : "s") (\(SizeFormatter.formatLong(summary.totalBytes)))")
+                for warning in result.warnings {
+                    print("  Note: \(warning.sanitizedForDisplay())")
+                }
+                return
+            }
+
+            let data = try MacCommandHelpers.readFileData(at: inputURL)
 
             // StuffIt archive (.sit)
             if StuffItArchive.isStuffIt(data) {
@@ -768,7 +787,7 @@ struct MacCommand: AsyncParsableCommand {
 
 // MARK: - Shared Helpers for `aft mac`
 
-private enum MacCommandHelpers {
+enum MacCommandHelpers {
     struct LoadedForks {
         let displayName: String
         let dataFork: Data

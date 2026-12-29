@@ -60,6 +60,17 @@ enum ResourcePreviewKind: Equatable {
     case styledText
 }
 
+/// Compact completion summary shown in a dismissible Mac OS 9 Platinum CDEF 21
+/// placard strip inside the File Browser after a local or remote multi-layer unpack.
+struct UnpackSummaryNotice: Equatable, Sendable {
+    let sourceName: String
+    let layerChain: String
+    let filesWritten: Int
+    let directoriesCreated: Int
+    let totalBytes: Int64
+    let warnings: [String]
+}
+
 /// Manages state for one open volume/folder browser window
 @MainActor
 final class BrowserSession: Identifiable {
@@ -149,6 +160,8 @@ final class BrowserSession: Identifiable {
 
     /// Demo/QA hook for automated screenshot capture to open a context menu on a specific node.
     var demoOpenContextMenuNodeID: UInt32? = nil
+    /// Demo/QA hook for automated screenshot capture to open the empty-space context menu.
+    var demoOpenEmptyContextMenu: Bool = false
 
     var windowTitle: String {
         if pathComponents.isEmpty {
@@ -707,11 +720,13 @@ final class BrowserSession: Identifiable {
     /// File transfer progress & telemetry
     @State var isTransferring: Bool = false
     @State var transferFileName: String = ""
+    @State var transferDetailText: String = ""
     @State var transferProgress: Float = 0
     @State var transferBytesDone: Int64 = 0
     @State var transferBytesTotal: Int64 = 0
     @State var transferRateBytesPerSec: Double = 0
     @State var transferStatusLabel: String = "Transferring..."
+    @State var unpackSummary: UnpackSummaryNotice? = nil
 
     func cancelTransfer() {
         transferTask?.cancel()

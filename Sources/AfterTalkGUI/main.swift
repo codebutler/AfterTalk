@@ -382,6 +382,24 @@ MainActor.assumeIsolated {
                     }
                 }
             }
+            NativeMenuItem("Unpack Local Archive Here...", isEnabled: {
+                hasBrowser()
+                    && appState.focusedSession?.isReadOnly == false
+                    && appState.focusedSession?.isTransferring == false
+            }) {
+                guard let session = appState.focusedSession else { return }
+                PlatformBridge.chooseOpenURLsAsync(
+                    title: "Unpack Local Classic Mac Archive",
+                    prompt: "Unpack Here",
+                    canChooseFiles: true,
+                    canChooseDirectories: false,
+                    allowsMultipleSelection: false
+                ) { urls in
+                    if let url = urls.first {
+                        session.unpackLocalArchive(at: url)
+                    }
+                }
+            }
             NativeMenuItem("Export as MacBinary (.bin)...", isEnabled: {
                 hasSingleFileSelection() && appState.focusedSession?.isTransferring == false
             }) {

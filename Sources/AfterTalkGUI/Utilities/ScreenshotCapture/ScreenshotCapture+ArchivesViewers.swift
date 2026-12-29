@@ -1154,4 +1154,98 @@ extension ScreenshotCapture {
         PlatformBridge.exitProcess(0)
     }
 
+    // MARK: - Recursive Multi-Layer Archive Unpacker Capture (Issue #340)
+
+    /// Captures Light & Dark 2x Retina headless offscreen Metal screenshots of the File Browser
+    /// recursive multi-layer archive unpack UI:
+    /// 1) File Browser with dismissible Platinum CDEF 21 Unpack Summary Banner + remote archive
+    ///    context menu showing "Unpack All Layers Here"
+    /// 2) File Browser empty-space context menu showing "Unpack Local Archive Here..."
+    static func runRecursiveUnpackCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.selectScheme(0) // Classic Mac OS 9 Platinum
+        appState.stopDiscovery()
+        appState.bonjourBrowser.clearResults()
+        appState.showMainWindow = false
+
+        let baseDate = Date(timeIntervalSince1970: 943_920_000) // Nov 30, 1999
+        let items: [AFPFileInfo] = [
+            makeDemoItem(nodeID: 10, parentID: 2, name: "Marathon Infinity Disk", isDir: true, label: 5, loc: (24, 18), offspring: 14, modDate: baseDate.addingTimeInterval(3600)),
+            makeDemoItem(nodeID: 11, parentID: 2, name: "ResEdit_2.1.3.sit.hqx", isDir: false, type: "TEXT", creator: "BnHq", label: 0, loc: (146, 18), dataLen: 612_400, rsrcLen: 0, modDate: baseDate),
+            makeDemoItem(nodeID: 12, parentID: 2, name: "System_7.5.3.img.sit.bin", isDir: false, type: "mBIN", creator: "SIT!", label: 6, loc: (268, 18), dataLen: 1_942_120, rsrcLen: 0, modDate: baseDate),
+            makeDemoItem(nodeID: 13, parentID: 2, name: "SimpleText_1.4.sit", isDir: false, type: "SITD", creator: "SIT!", label: 0, loc: (390, 18), dataLen: 184_320, rsrcLen: 4096, modDate: baseDate),
+            makeDemoItem(nodeID: 14, parentID: 2, name: "Read Me First", isDir: false, type: "TEXT", creator: "ttxt", label: 0, loc: (24, 110), dataLen: 4096, rsrcLen: 0, modDate: baseDate),
+        ]
+
+        let client = AFPClient(transport: DemoNoOpAFPTransport())
+        let session = BrowserSession(
+            client: client,
+            volumeID: 1,
+            volumeName: "Macintosh HD",
+            serverName: "Power Mac G4",
+            ownsVolume: false
+        )
+        var volInfo = AFPVolumeInfo()
+        volInfo.volumeID = 1
+        volInfo.name = "Macintosh HD"
+        volInfo.totalBytes = 2_147_483_648
+        volInfo.freeBytes = 1_620_000_000
+        session.volumeInfo = volInfo
+        var dirFI = FinderInfo(isDirectory: true)
+        dirFI.windowRect = (top: 64, left: 64, bottom: 480, right: 640)
+        session.directoryFinderInfo = dirFI
+        session.items = items
+        session.viewMode = .list
+        session.rebuildListRows()
+        session.unpackSummary = UnpackSummaryNotice(
+            sourceName: "Marathon_Infinity.img.sit.hqx",
+            layerChain: "BinHex 4.0 -> StuffIt 5 -> Disk Copy 4.2",
+            filesWritten: 14,
+            directoriesCreated: 3,
+            totalBytes: 2_516_582,
+            warnings: []
+        )
+        appState.browserSessions = [session]
+
+        let modes: [(AppearanceMode, String)] = [
+            (.light, "light"),
+            (.dark, "dark"),
+        ]
+
+        // 0. Unobstructed File Browser with Platinum CDEF 21 Unpack Summary Banner (Light & Dark)
+        session.selectedNodeIDs = [10]
+        for (mode, suffix) in modes {
+            appState.selectAppearanceMode(mode)
+            SetWindowFocus.now("###browser_\(session.id)")
+            await waitFrames(300)
+            await snap("recursive-unpack-banner-\(suffix).png", in: outputDir, focusedOnly: true)
+        }
+
+        // 1. Remote archive context menu showing "Unpack All Layers Here" (Light & Dark)
+        session.selectedNodeIDs = [11]
+        for (mode, suffix) in modes {
+            appState.selectAppearanceMode(mode)
+            SetWindowFocus.now("###browser_\(session.id)")
+            await waitFrames(200)
+            session.demoOpenContextMenuNodeID = 11
+            await waitFrames(350)
+            await snap("recursive-unpack-remote-\(suffix).png", in: outputDir, focusedOnly: true)
+        }
+
+        // 2. Empty-space context menu showing "Unpack Local Archive Here..." (Light & Dark)
+        session.selectedNodeIDs = []
+        for (mode, suffix) in modes {
+            appState.selectAppearanceMode(mode)
+            SetWindowFocus.now("###browser_\(session.id)")
+            await waitFrames(200)
+            session.demoOpenEmptyContextMenu = true
+            await waitFrames(350)
+            await snap("recursive-unpack-local-\(suffix).png", in: outputDir, focusedOnly: true)
+        }
+
+        session.isOpen = false
+        appState.browserSessions = []
+        await waitFrames(150)
+        PlatformBridge.exitProcess(0)
+    }
+
 }

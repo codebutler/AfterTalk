@@ -71,6 +71,7 @@ struct AfterTalkMCPTests {
         #expect(toolNames.contains("mac_read_resource"))
         #expect(toolNames.contains("mac_get_icon"))
         #expect(toolNames.contains("mac_encode_archive"))
+        #expect(toolNames.contains("mac_unpack_archive"))
         #expect(toolNames.contains("mac_decode_media"))
         #expect(toolNames.contains("print_printers"))
         #expect(toolNames.contains("print_send"))
@@ -412,6 +413,51 @@ struct AfterTalkMCPTests {
         )
         #expect(rmRes.isError != true)
 
+        // 6b. mac_unpack_archive E2E: unpack nested .zip.bin.hqx straight onto the live AFPServerCore volume
+        let e2eApp = ClassicMacFile(
+            filename: "RetroApp",
+            fileType: FourCharCode("APPL"),
+            creator: FourCharCode("RAPP"),
+            finderFlags: [.hasBundle, .hasCustomIcon],
+            dataFork: Data("RetroApp AFP E2E data".utf8),
+            resourceFork: Data([0x00, 0x00, 0x01, 0x00, 0xCA, 0xFE, 0xBA, 0xBE])
+        )
+        let e2eZip = try MacZipArchive.encode(e2eApp, compress: true)
+        let e2eBin = MacBinary.encode(ClassicMacFile(filename: "RetroApp.zip", dataFork: e2eZip), version: .v3)
+        let e2eHqx = BinHex4.encode(ClassicMacFile(filename: "RetroApp.zip.bin", dataFork: e2eBin))
+        let e2eTempDir = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-mcp-unpack-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: e2eTempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: e2eTempDir) }
+        let e2eArchivePath = e2eTempDir.appendingPathComponent("RetroApp.zip.bin.hqx").path
+        try e2eHqx.write(to: URL(fileURLWithPath: e2eArchivePath))
+
+        let unpackRes = try await client.callTool(
+            name: "mac_unpack_archive",
+            arguments: [
+                "source": .object(["kind": .string("local"), "path": .string(e2eArchivePath)]),
+                "destination": .object(["kind": .string("afp"), "session_id": .string(sessionID), "path": .string("/Unpacked")]),
+                "dry_run": .bool(false),
+            ]
+        )
+        #expect(unpackRes.isError != true)
+        let unpackJSON = try decodeToolJSON(unpackRes.content)
+        #expect(unpackJSON["layer_chain"]?.stringValue == "BinHex 4.0 → MacBinary III → Mac .zip")
+        #expect(unpackJSON["files_written"]?.intValue == 1)
+
+        let unpackedStatRes = try await client.callTool(
+            name: "afp_stat",
+            arguments: [
+                "session_id": .string(sessionID),
+                "path": .string("/Unpacked/RetroApp"),
+            ]
+        )
+        #expect(unpackedStatRes.isError != true)
+        let unpackedStatJSON = try decodeToolJSON(unpackedStatRes.content)
+        #expect(unpackedStatJSON["data_fork_bytes"]?.intValue == e2eApp.dataFork.count)
+        #expect(unpackedStatJSON["resource_fork_bytes"]?.intValue == e2eApp.resourceFork.count)
+        #expect(unpackedStatJSON["file_type"]?.stringValue == "APPL")
+        #expect(unpackedStatJSON["creator"]?.stringValue == "RAPP")
+
         // 7. afp_disconnect
         let discRes = try await client.callTool(name: "afp_disconnect", arguments: ["session_id": .string(sessionID)])
         #expect(discRes.isError != true)
@@ -493,6 +539,46 @@ struct AfterTalkMCPTests {
         #expect(parsedZip.hasMacOSXMetadata)
         #expect(parsedZip.entries.first?.finderInfo?.fileType == FourCharCode("APPL"))
         #expect(!(parsedZip.entries.first?.resourceFork.isEmpty ?? true))
+
+        // Recursive unpack dry-run on nested Mac .zip -> BinHex 4.0 (.hqx) -> MacBinary III (.bin)
+        let nestedBin = MacBinary.encode(ClassicMacFile(
+            filename: "RetroApp.zip",
+            fileType: FourCharCode("ZIP "),
+            creator: FourCharCode("SIT!"),
+            dataFork: zipData
+        ), version: .v3)
+        let nestedHqx = BinHex4.encode(ClassicMacFile(
+            filename: "RetroApp.zip.bin",
+            fileType: FourCharCode("mBIN"),
+            creator: FourCharCode("SIT!"),
+            dataFork: nestedBin
+        ))
+        let nestedPath = tempDir.appendingPathComponent("RetroApp.zip.bin.hqx").path
+        try nestedHqx.write(to: URL(fileURLWithPath: nestedPath))
+
+        let dryRunRes = try await backend.unpackArchive(
+            source: .local(path: nestedPath),
+            destination: nil,
+            dryRun: true
+        )
+        #expect(dryRunRes.objectValue?["dry_run"]?.boolValue == true)
+        #expect(dryRunRes.objectValue?["layer_chain"]?.stringValue == "BinHex 4.0 → MacBinary III → Mac .zip")
+        #expect(dryRunRes.objectValue?["file_count"]?.intValue == 1)
+
+        // Recursive unpack to local directory preserving data fork, resource fork, and FinderInfo
+        let unpackOutDir = tempDir.appendingPathComponent("unpacked_out", isDirectory: true).path
+        let localUnpackRes = try await backend.unpackArchive(
+            source: .local(path: nestedPath),
+            destination: .local(path: unpackOutDir),
+            dryRun: false
+        )
+        #expect(localUnpackRes.objectValue?["dry_run"]?.boolValue == false)
+        #expect(localUnpackRes.objectValue?["destination_kind"]?.stringValue == "local")
+        #expect(localUnpackRes.objectValue?["files_written"]?.intValue == 1)
+        let unpackedAppPath = URL(fileURLWithPath: unpackOutDir).appendingPathComponent("RetroApp").path
+        #expect(FileManager.default.fileExists(atPath: unpackedAppPath))
+        #expect(MetadataPreserver.getFinderInfo(at: unpackedAppPath)?.fileType == FourCharCode("APPL"))
+        #expect(!(MetadataPreserver.readResourceFork(at: unpackedAppPath)?.isEmpty ?? true))
 
         await backend.shutdown()
     }
@@ -1629,6 +1715,7 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func readResource(target: FileTarget, resourceType: String, resourceID: Int16, format: String) async throws -> (payload: Value, mediaContent: [Tool.Content]) { (.object([:]), []) }
     func getIcon(target: FileTarget?, sessionID: String?, creator: String?, fileType: String?, size: Int) async throws -> (payload: Value, pngData: Data) { (.object([:]), Data()) }
     func encodeArchive(source: FileTarget, outputLocalPath: String, format: String, macBinaryVersion: Int?) async throws -> Value { .object([:]) }
+    func unpackArchive(source: FileTarget, destination: FileTarget?, maxDepth: Int, maxTotalBytes: Int64, maxFileCount: Int, unpackDiskImages: Bool, unpackZip: Bool, strictDepth: Bool, dryRun: Bool, wrapMultipleRoots: Bool, clearHasBeenInited: Bool, createParents: Bool) async throws -> Value { .object([:]) }
     func queryTime(protocolMode: String, target: String?, transport: TransportSpec?, zone: String?, port: UInt16?, ntpVersion: UInt8?, localTime: Bool, timeoutSeconds: Double) async throws -> Value { .object([:]) }
     func queryPrinters(printer: String?, transport: TransportSpec?, zone: String?, printerTypes: [String]?, queryStatus: Bool) async throws -> Value { .object([:]) }
     func sendPrintJob(printer: String, localPath: String?, textContent: String?, postscriptContent: String?, printerType: String?, transport: TransportSpec?, zone: String?, color: Bool) async throws -> Value { .object([:]) }

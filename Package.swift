@@ -277,6 +277,7 @@ var packageTargets: [Target] = [
         dependencies: [
             "AFPProtocol",
             "AppleTalkCore",
+            "ClassicMacArchives",
             "Utilities",
             "Shared",
             .product(name: "Logging", package: "swift-log"),

@@ -56,6 +56,9 @@ struct FileBrowserScreen: Screen {
                         ServerNoticeBanner(session: session, noticeState: notices)
                     }
                 }
+                if session.unpackSummary != nil {
+                    UnpackSummaryBanner(session: session)
+                }
 
                 switch session.viewMode {
                 case .icon:
@@ -81,6 +84,15 @@ struct FileBrowserScreen: Screen {
                     Popup("##browser_demo_ctx_\(demoItem.nodeID)") { [self] in
                         fileContextMenuItems(item: demoItem)
                     }
+                }
+                if session.demoOpenEmptyContextMenu {
+                    let _ = {
+                        session.demoOpenEmptyContextMenu = false
+                        OpenPopup.now("##browser_demo_empty_ctx")
+                    }()
+                }
+                Popup("##browser_demo_empty_ctx") { [self] in
+                    emptySpaceContextMenuItems()
                 }
             }
             .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(0, 0))
@@ -615,6 +627,26 @@ struct FileBrowserScreen: Screen {
                         }
                     }
                 }
+                if archiveFormat != nil {
+                    MenuItem(
+                        session.isReadOnly ? "Unpack All Layers to Folder..." : "Unpack All Layers Here",
+                        enabled: !session.isTransferring
+                    ) { [self] in
+                        let session = self.session
+                        if session.isReadOnly {
+                            PlatformBridge.chooseExportDirectoryAsync(
+                                title: "Unpack All Archive Layers",
+                                prompt: "Unpack Here"
+                            ) { dirURL in
+                                if let dirURL {
+                                    session.unpackAllLayersRemoteItem(item, toLocalDirectory: dirURL)
+                                }
+                            }
+                        } else {
+                            session.unpackAllLayersRemoteItem(item)
+                        }
+                    }
+                }
             }
         }
         Separator()
@@ -684,6 +716,20 @@ struct FileBrowserScreen: Screen {
             ) { urls in
                 if !urls.isEmpty {
                     session.uploadURLs(urls, autoDecodeArchives: autoDecode)
+                }
+            }
+        }
+        MenuItem("Unpack Local Archive Here...", enabled: !session.isReadOnly && !session.isTransferring) { [self] in
+            let session = self.session
+            PlatformBridge.chooseOpenURLsAsync(
+                title: "Unpack Local Classic Mac Archive",
+                prompt: "Unpack Here",
+                canChooseFiles: true,
+                canChooseDirectories: false,
+                allowsMultipleSelection: false
+            ) { urls in
+                if let url = urls.first {
+                    session.unpackLocalArchive(at: url)
                 }
             }
         }
