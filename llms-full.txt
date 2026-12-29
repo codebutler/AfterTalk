@@ -1381,11 +1381,27 @@ See [`aft netboot`](https://codebutler.github.io/AfterTalk/docs/cli/#aft-netboot
 
 https://codebutler.github.io/AfterTalk/docs/network-tools/
 
-AfterTalk includes built-in AppleTalk diagnostic tools modeled on classic Mac utilities like [InterPoll](https://macintoshgarden.org/apps/apple-inter-poll), alongside a live interactive **Network Map** in the main AfterTalk window. Use them to verify cables and routers, see every service advertised on your network, drop files straight onto vintage Macs and printers, test round-trip latency, and decode live AppleTalk packets.
+AfterTalk includes built-in AppleTalk diagnostic tools modeled on classic Mac utilities like [InterPoll](https://macintoshgarden.org/apps/apple-inter-poll), alongside a live interactive **Network Map** in the main AfterTalk window. Use them to visualize every fabric and vintage Mac on your network, verify cables and routers, see every service advertised on your network, drop files straight onto vintage Macs and printers, test round-trip latency, and decode live AppleTalk packets.
 
 ## Live Network Map & Drag-and-Drop
 
 Switch between **Map** (`⌘1`) and **Chooser** (`⌘2`) in the main AfterTalk window to view a live 3-level orthogonal topology across EtherTalk, LocalTalk, TCP/IP, MacIP, P2P WebRTC peers, RTMP/AURP routers, and ARAP Dial-In clients.
+
+### Automatic Vintage Hardware Icons
+
+AfterTalk automatically matches discovered Macs and printers to 32×32 Classic Mac Platinum hardware silhouettes (**Compact Mac**, **LC Pizza Box**, **Desktop Mac**, **Beige Tower**, **All-in-One Performa**, **PowerBook**, **iMac G3**, **iBook**, **G3/G4/G5 Tower**, **Mac mini G4**, **Apple IIgs**, **LaserWriter**, **ImageWriter**, and **StyleWriter / DeskWriter**):
+
+- **Bonjour `_device-info._tcp` (zero auth):** Passively reads `model=...` TXT records (`PowerMac3,6`, `PowerMac10,1`, `PowerBook6,5`, `iMac`, `Xserve`).
+- **Apple `Gestalt('mach')` & model heuristics:** Maps Apple machine IDs (e.g., LC II, Quadra 840AV, PowerBook 540c) and classic model names/hostnames to the matching chassis.
+- **Printers (zero auth via NBP & PAP):** Distinguishes **ImageWriter II / LQ**, **StyleWriter / DeskWriter**, and **LaserWriter** from NBP types and PAP `product` queries.
+- **OS-era fallback & manual picker:** Stock Classic Macs fall back to OS-era icons (System 6, System 7, Mac OS 8, Mac OS 9). Press `⌘I` (or double-click a node) to open **Get Info**, then click its 32×32 icon to pick any vintage silhouette or reset to **Automatic**.
+
+![Live Network Map in AfterTalk showing vintage Mac and printer hardware icons across EtherTalk, LocalTalk, and P2P](https://codebutler.github.io/AfterTalk/gui/light/network-map.png)
+![Live Network Map in AfterTalk showing vintage Mac and printer hardware icons across EtherTalk, LocalTalk, and P2P](https://codebutler.github.io/AfterTalk/gui/dark/network-map.png)
+
+*Live Network Map in AfterTalk with automatic vintage Mac and printer hardware icons*
+
+### Drag-and-Drop onto Network Map Nodes
 
 You can drag files and folders from your OS (macOS Finder, Linux file manager, or browser) — or drag items directly out of an open AFP File Browser or Disk Image Browser window — onto any capable Network Map node:
 
@@ -1534,6 +1550,21 @@ Click **Customize Toolbar…** in **Settings → Application → Appearance** (o
 ![Customize Toolbar dialog in AfterTalk with checkboxes for pinning service buttons to the toolbar](https://codebutler.github.io/AfterTalk/gui/dark/customize-toolbar.png)
 
 *Customize Toolbar dialog in AfterTalk*
+
+## Custom host & printer icons
+
+AfterTalk automatically assigns hardware-specific 32×32 Classic Mac Platinum icons in both the **Network Map** and **Chooser** using Bonjour `_device-info._tcp`, Apple `Gestalt('mach')`, NBP/PAP printer queries, and classic model heuristics (falling back to OS-era icons for generic hosts).
+
+To override any machine or printer’s icon manually:
+
+1. Select the host on the **Network Map** and press `Cmd+I` (or right-click → **Get Info**).
+2. Click the 32×32 host icon in the top-left of the **Get Info** header to open **Choose Icon**.
+3. Pick any vintage Mac, Apple IIgs, or printer silhouette — your choice is persisted per host (keyed by MAC address, AppleTalk address, TCP host, or hostname) across both the Network Map and Chooser. Click **Reset to Automatic** anytime to revert to automatic detection.
+
+![Choose Icon dialog in AfterTalk displaying vintage Macintosh, Apple IIgs, and classic printer silhouettes](https://codebutler.github.io/AfterTalk/gui/light/choose-icon.png)
+![Choose Icon dialog in AfterTalk displaying vintage Macintosh, Apple IIgs, and classic printer silhouettes](https://codebutler.github.io/AfterTalk/gui/dark/choose-icon.png)
+
+*Choose Icon picker opened from a host’s Get Info window*
 
 ## Startup, privacy & updates
 
