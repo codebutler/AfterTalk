@@ -20,6 +20,7 @@ import Testing
 @testable import AppleTalkCore
 @testable import AppleTalkRouter
 @testable import AppleTalkP2P
+import AFPServer
 
 /// Deterministic in-memory L2 Ethernet switch connecting `QueuedFrameDevice` ports for
 /// zero-root end-to-end EtherTalk + AppleTalkRouter + P2PManager tests.
@@ -907,5 +908,206 @@ struct P2PAutoLANBridgeTests {
         #expect(fallbackSnap.autoLANBridgeStatus.state == .fallbackStandalone)
         #expect(fallbackSnap.autoLANBridgeStatus.detail?.contains("BPF permission denied") == true)
         #expect(!fallbackSnap.autoLANBridgeStatus.summaryText.contains("·"))
+    }
+
+    // MARK: - 6. Standalone Remote P2P Peer Hosting AFPServerCore Across Auto-Bridge
+
+    @Test("Auto soft-seed bridge discovers standalone remote Peer B AFPServerCore via routed NBP FwdReq -> LkUp")
+    func standaloneRemotePeerAFPServerDiscoveryAcrossAutoBridge() async throws {
+        // Host A bridges a local EtherTalk LAN via auto soft-seed (no manual router).
+        // Peer B is a standalone P2P node (no local AppleTalkRouter) hosting AFPServerCore
+        // on its P2PAppleTalkService in zone "RemoteFriend".
+        let lanSwitch = AutoBridgeTestSwitch()
+        let hostAMac: [UInt8] = [0x02, 0xEE, 0x10, 0x00, 0x00, 0x01]
+        let classicMac: [UInt8] = [0x02, 0xEE, 0x10, 0x00, 0x00, 0x02]
+        let hostADev = lanSwitch.attachDevice(mac: hostAMac)
+        let classicMacDev = lanSwitch.attachDevice(mac: classicMac)
+        defer {
+            hostADev.close()
+            classicMacDev.close()
+        }
+
+        let idA = try NodeIdentity()
+        let idB = try NodeIdentity()
+        let storeA = TrustStore(storageURL: nil)
+        let storeB = TrustStore(storageURL: nil)
+        _ = storeA.recordIncomingRequest(
+            peerID: idB.peerID,
+            encryptionPublicKeyHex: idB.encryptionPublicKey.p2pHexString,
+            displayName: "PeerB-Server",
+            zoneName: "RemoteFriend",
+            note: "",
+            inviteToken: nil,
+            privacyPolicy: .directoryAndCodes
+        )
+        _ = storeA.approveIncoming(
+            peerID: idB.peerID,
+            permissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: true)
+        )
+        _ = storeB.recordIncomingRequest(
+            peerID: idA.peerID,
+            encryptionPublicKeyHex: idA.encryptionPublicKey.p2pHexString,
+            displayName: "PeerA-Bridge",
+            zoneName: "HomeLAN",
+            note: "",
+            inviteToken: nil,
+            privacyPolicy: .directoryAndCodes
+        )
+        _ = storeB.approveIncoming(
+            peerID: idA.peerID,
+            permissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: false)
+        )
+
+        let signalingHub = InMemorySignalingHub()
+        let peerNetwork = InMemoryPeerNetwork()
+
+        let managerA = P2PManager(
+            identity: idA,
+            trustStore: storeA,
+            config: P2PNodeConfig(
+                displayName: "PeerA-Bridge",
+                zoneName: "HomeLAN",
+                visibility: .unlisted,
+                powDifficulty: 4,
+                autoLANBridge: P2PAutoLANBridgeConfig(enabled: true, interfaces: ["en0"])
+            ),
+            signaling: InMemorySignalingClient(hub: signalingHub),
+            inMemoryPeerNetwork: peerNetwork,
+            enableSTUN: false,
+            autoLANBridgeRouterFactory: { cfg in
+                let ethCfg = try #require(cfg.ports.first)
+                return AppleTalkRouter(
+                    config: cfg,
+                    ports: [EtherTalkRouterPort(config: ethCfg, device: hostADev, mac: hostAMac, probeCount: 2, probeInterval: .milliseconds(5))]
+                )
+            },
+            autoLANBridgeSoftSeedTimeout: .milliseconds(60)
+        )
+
+        let managerB = P2PManager(
+            identity: idB,
+            trustStore: storeB,
+            config: P2PNodeConfig(
+                displayName: "PeerB-Server",
+                zoneName: "RemoteFriend",
+                visibility: .unlisted,
+                powDifficulty: 4,
+                autoLANBridge: P2PAutoLANBridgeConfig(enabled: false)
+            ),
+            signaling: InMemorySignalingClient(hub: signalingHub),
+            inMemoryPeerNetwork: peerNetwork,
+            enableSTUN: false
+        )
+
+        // Host a real AFPServerCore directly on standalone Peer B's P2PAppleTalkService!
+        let shareDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-p2p-standalone-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: shareDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: shareDir) }
+        try Data("Hello from standalone Peer B!".utf8)
+            .write(to: shareDir.appendingPathComponent("HelloFromPeerB.txt"))
+
+        let serverCfg = AFPServerConfig(
+            serverName: "PeerB-Server",
+            interface: "p2p",
+            localNode: idB.defaultVirtualNode,
+            network: idB.defaultVirtualNetwork,
+            enableAppleTalk: true,
+            enableTCP: false,
+            allowGuest: true
+        )
+        let volume = LocalFilesystemVolume(name: "P2PShare", volumeID: 1, rootPath: shareDir, readOnly: false)
+        let peerBIO = managerB.datagramService
+        let afpServer = try await AFPServerCore(
+            config: serverCfg,
+            volumes: [volume],
+            ioFactory: { peerBIO }
+        )
+        let afpServerTask = Task { _ = try? await afpServer.start() }
+        await afpServer.waitUntilListening()
+        defer {
+            afpServerTask.cancel()
+            Task { await afpServer.stop() }
+        }
+
+        await managerA.start()
+        await managerB.start()
+        defer {
+            Task {
+                await managerA.stop()
+                await managerB.stop()
+            }
+        }
+
+        // Wait for Host A's auto-bridge to seed HomeLAN AND learn Peer B's standalone
+        // control announcement ("RemoteFriend") over the reliable "ctrl" channel.
+        var converged = false
+        let convDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < convDeadline {
+            if let snap = await managerA.activeBridgeRouterSnapshot() {
+                let hasLocal = snap.ports.contains { $0.id == "en0" && $0.isSeeded }
+                let hasRemoteZone = snap.zones.contains { $0.zoneName == "RemoteFriend" }
+                if hasLocal && hasRemoteZone {
+                    converged = true
+                    break
+                }
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(converged, "Host A auto-bridge must learn standalone Peer B's zone 'RemoteFriend' from ctrl route sync")
+
+        // Boot a simulated local Classic Mac on Host A's LAN via real AARP + ZIP GetNetInfo/GetZoneList
+        let localMacService = LocalAppleTalkService(device: classicMacDev, mac: classicMac)
+        let (localMacAT, localDisc) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+            interface: "en0",
+            io: localMacService,
+            replySocket: 0x26,
+            fetchZoneList: true,
+            probeTimeout: .seconds(2),
+            queryTimeout: .seconds(2)
+        )
+        #expect(localDisc.myZone == "HomeLAN")
+        #expect(localDisc.zones.contains("RemoteFriend"), "Local Classic Mac must see standalone Peer B's zone via ZIP GetZoneList")
+
+        let routerAddr = try #require(localDisc.router?.address)
+
+        // Classic Mac sends NBP BrRq for =:AFPServer@RemoteFriend to Host A's auto-started router
+        // -> Host A routes as NBP FwdReq (fn=4) to Peer B
+        // -> Peer B P2PAppleTalkService rewrites FwdReq -> LkUp (fn=2)
+        // -> Peer B ASPServer matches localZoneName() == "RemoteFriend" and replies LkUp-Reply!
+        let brRq = NBPBuilder.broadcastRequestPacket(
+            object: "=",
+            type: "AFPServer",
+            zone: "RemoteFriend",
+            id: 0x42,
+            address: AppleTalkAddress(network: localMacAT.network, node: localMacAT.node, socket: 0x26)
+        )
+        try await localMacService.sendDDP(
+            destination: AppleTalkAddress(network: routerAddr.network, node: routerAddr.node, socket: NBPConstants.nisSocket),
+            sourceSocket: 0x26,
+            protocolType: DDPConstants.protocolNBP,
+            payload: brRq
+        )
+
+        var discoveredPeerB: AppleTalkAddress?
+        let nbpDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < nbpDeadline && discoveredPeerB == nil {
+            let nextPkt = try await withThrowingTaskGroup(of: AppleTalkDatagram?.self) { group in
+                group.addTask { try await localMacService.readDDP() }
+                group.addTask {
+                    try await Task.sleep(for: .milliseconds(300))
+                    return nil
+                }
+                let first = try await group.next() ?? nil
+                group.cancelAll()
+                return first
+            }
+            if let pkt = nextPkt,
+               pkt.protocolType == DDPConstants.protocolNBP,
+               let match = NBPParser.parseLookupReply(pkt.payload).first(where: { $0.object == "PeerB-Server" && $0.type == "AFPServer" }) {
+                discoveredPeerB = AppleTalkAddress(network: match.network, node: match.node, socket: match.socket)
+            }
+        }
+        #expect(discoveredPeerB != nil, "Classic Mac must discover standalone Peer B's AFPServerCore across auto soft-seed bridge")
     }
 }

@@ -577,6 +577,9 @@ struct P2PCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "Grant Local LAN Bridge permission when auto-approving incoming peers")
         var bridgeLan: Bool = false
 
+        @Option(name: .long, help: "Optional Peer Code (aft1...) or Invite URI to send a Trust Request to on startup (repeatable)")
+        var trust: [String] = []
+
         @Flag(name: .long, help: "Emit newline-delimited JSON status events on stdout")
         var statusJson: Bool = false
 
@@ -675,6 +678,26 @@ struct P2PCommand: AsyncParsableCommand {
             }
 
             await manager.start()
+
+            if !trust.isEmpty {
+                // Allow signaling relay connection(s) to complete before publishing sealed Trust Request(s)
+                for _ in 0..<40 {
+                    if await manager.snapshot().connectedRelayCount > 0 { break }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                for ref in trust {
+                    do {
+                        let req = try await manager.sendTrustRequest(peerReference: ref, note: note)
+                        if !statusJson {
+                            print("[TRUST] Sent Trust Request to \(req.displayName) [\(req.fingerprint)].")
+                        }
+                    } catch {
+                        if !statusJson {
+                            print("[TRUST ERROR] Failed to send Trust Request: \(error.localizedDescription)")
+                        }
+                    }
+                }
+            }
 
             func emitJSON(_ dict: [String: Any]) {
                 guard statusJson,

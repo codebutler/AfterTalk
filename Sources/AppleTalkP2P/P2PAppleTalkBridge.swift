@@ -458,6 +458,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     }
 
     private var localAddress: AppleTalkAddress
+    private var localZone: String
     private var peers: [String: AttachedPeer] = [:]
     private var pendingDatagrams: [AppleTalkDatagram] = []
     private var readWaiters: [(id: UUID, cont: CheckedContinuation<AppleTalkDatagram?, any Error>)] = []
@@ -469,8 +470,21 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     private var isDrainingEgress = false
     private var onLearnedPeerNetwork: (@Sendable (String, UInt16) -> Void)?
 
-    public init(virtualNetwork: UInt16, localNode: UInt8 = 1) {
+    public init(virtualNetwork: UInt16, localNode: UInt8 = 1, localZone: String = "AfterTalk") {
         self.localAddress = AppleTalkAddress(network: virtualNetwork, node: localNode, socket: 0)
+        self.localZone = localZone
+    }
+
+    /// Updates the local AppleTalk zone name advertised by this standalone P2P node so
+    /// locally hosted services (`AFPServerCore`, `PAPServer`, etc.) match named-zone NBP
+    /// queries routed from bridged remote peers (*Inside AppleTalk, 2nd Ed.*, Ch. 8 p. 8-19).
+    public func setLocalZone(_ zone: String) {
+        self.localZone = zone
+    }
+
+    public func localZoneName() async -> String? {
+        let trimmed = localZone.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// Updates the active LAN game lobby DDP sockets promoted to `.realtimeGame` priority
@@ -711,13 +725,42 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         guard isOpen, var peer = peers[peerID], let parsed = DDPHelper.parse(raw, lapType: 2) else { return }
         guard P2PPacketPolicyFilter.shouldAcceptInbound(parsed, policy: peer.policy) else { return }
         let rewritten = peer.remapper.rewriteIngress(parsed)
+        var learnedNets: [UInt16] = []
         if rewritten.source.network != 0 {
-            let inserted = peer.knownNetworks.insert(rewritten.source.network).inserted
-            peers[peerID] = peer
-            if inserted {
-                onLearnedPeerNetwork?(peerID, rewritten.source.network)
+            learnedNets.append(rewritten.source.network)
+        }
+
+        // Virtual router boundary for standalone P2P nodes (*Inside AppleTalk, 2nd Ed.*,
+        // Ch. 8 pp. 8-19–8-20): when a bridged remote peer's `AppleTalkRouter` forwards an
+        // NBP `FwdReq` (function 4) or `BrRq` (function 1) addressed to our virtual network
+        // (`(localAddress.network, 0x00, 2)`), convert it into an NBP `LkUp` (function 2)
+        // preserving the NBP ID and requester tuple so locally hosted services (`AFPServerCore`,
+        // `PAPServer`, `TimeServer`) respond directly to the Classic Mac requester!
+        var effectivePayload = rewritten.payload
+        if rewritten.protocolType == DDPConstants.protocolNBP,
+           rewritten.destination.socket == NBPConstants.nisSocket,
+           (rewritten.destination.network == localAddress.network || rewritten.destination.network == 0),
+           let nbpReq = NBPParser.parseSingleTupleRequest(rewritten.payload) {
+            if nbpReq.tuple.network != 0 {
+                learnedNets.append(nbpReq.tuple.network)
+            }
+            if nbpReq.function == NBPConstants.fwdReq || nbpReq.function == NBPConstants.brRq,
+               let lkUpPayload = NBPBuilder.rewriteFunction(rewritten.payload, to: NBPConstants.lookup) {
+                effectivePayload = lkUpPayload
             }
         }
+
+        var newlyLearned: [UInt16] = []
+        for net in learnedNets where peer.knownNetworks.insert(net).inserted {
+            newlyLearned.append(net)
+        }
+        if !newlyLearned.isEmpty {
+            peers[peerID] = peer
+            for net in newlyLearned {
+                onLearnedPeerNetwork?(peerID, net)
+            }
+        }
+
         let dgram = AppleTalkDatagram(
             sourceNet: rewritten.source.network,
             sourceNode: rewritten.source.node,
@@ -726,7 +769,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
             destinationNode: rewritten.destination.node,
             destinationSocket: rewritten.destination.socket,
             protocolType: rewritten.protocolType,
-            payload: rewritten.payload,
+            payload: effectivePayload,
             linkSource: nil
         )
         if !readWaiters.isEmpty {

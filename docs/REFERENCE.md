@@ -335,6 +335,7 @@ aft p2p run --visibility discoverable --name "Eric's Mac" --zone "Eric's Lab"
 aft p2p run --visibility public --name "Eric's Mac" --share "Public=~/Public"
 aft p2p run --interface en0 --interface ltoudp   # bridge specific local AppleTalk interfaces (soft-seed)
 aft p2p run --no-auto-lan-bridge                 # opt out of automatic soft-seed local LAN bridging
+aft p2p run --trust aft1...                      # send a Trust Request on startup (repeatable)
 
 # Encrypted passphrase-protected identity backup & restore
 aft p2p export --out ~/aftertalk-id.aftkey --passphrase "<passphrase>"

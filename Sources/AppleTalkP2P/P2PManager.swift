@@ -273,6 +273,8 @@ public actor P2PManager {
     private var autoManagedBridgeSignature: String?
     private var autoBridgeStatus: P2PAutoLANBridgeStatus
     private var bridgeReconcileGeneration: UInt64 = 0
+    private var isReconcilingAutoBridge = false
+    private var needsAnotherAutoBridgeReconcile = false
     private var autoBridgeProbeNotifyTask: Task<Void, Never>?
     private let localInterfacesProvider: @Sendable () async -> [String]
     private let autoLANBridgeRouterFactory: AutoLANBridgeRouterFactory
@@ -343,7 +345,8 @@ public actor P2PManager {
         self.autoBridgeStatus = config.autoLANBridge.enabled ? .standby : .disabled
         self.datagramService = P2PAppleTalkService(
             virtualNetwork: identity.defaultVirtualNetwork,
-            localNode: identity.defaultVirtualNode
+            localNode: identity.defaultVirtualNode,
+            localZone: config.zoneName
         )
 
         let (stream, cont) = AsyncStream.makeStream(of: P2PNotificationEvent.self)
@@ -442,7 +445,19 @@ public actor P2PManager {
     ///   gracefully to standalone `P2PAppleTalkService` without breaking P2P.
     private func reconcileAutoLANBridge() async {
         bridgeReconcileGeneration &+= 1
-        let gen = bridgeReconcileGeneration
+        if isReconcilingAutoBridge {
+            needsAnotherAutoBridgeReconcile = true
+            return
+        }
+        isReconcilingAutoBridge = true
+        defer { isReconcilingAutoBridge = false }
+        repeat {
+            needsAnotherAutoBridgeReconcile = false
+            await performSingleAutoLANBridgeReconcile(generation: bridgeReconcileGeneration)
+        } while needsAnotherAutoBridgeReconcile
+    }
+
+    private func performSingleAutoLANBridgeReconcile(generation gen: UInt64) async {
 
         // 1. User-managed router always takes precedence; never start a competing auto-bridge.
         if let userRouter = userAttachedRouter {
@@ -809,6 +824,12 @@ public actor P2PManager {
         let oldBridge = config.autoLANBridge
         let oldZone = config.zoneName
         mutate(&config)
+        if config.zoneName != oldZone {
+            await datagramService.setLocalZone(config.zoneName)
+            for session in activeSessions.values where session.routerPort == nil {
+                await sendStandaloneControlAnnouncement(on: session.linkFanout)
+            }
+        }
         if isRunning && config.visibility != oldVis {
             await publishPresenceIfVisible()
         }
@@ -1421,6 +1442,7 @@ public actor P2PManager {
               signal.fromPeerID == peerID.lowercased() else {
             return
         }
+        p2pLogger.debug("Pairwise signal \(signal.kind.rawValue) nonce=\(signal.sessionNonce) from \(peerID.prefix(12))")
 
         switch signal.kind {
         case .offer, .iceRestart:
@@ -1744,6 +1766,14 @@ public actor P2PManager {
             }
         }
 
+        // If this peer session is running in standalone mode (no local P2PRouterPort attached),
+        // announce our virtual network and AppleTalk zone on the reliable "ctrl" channel so a
+        // remote peer with Local LAN Bridging enabled immediately advertises our zone and routes
+        // Classic Mac Chooser/NBP/AFP/PAP traffic to our hosted services!
+        if session.routerPort == nil {
+            await sendStandaloneControlAnnouncement(on: fanout)
+        }
+
         activeSessions[key] = session
         let origin: AFPSessionOrigin = isPublicGuest
             ? .p2pPublicGuest(peerID: key, displayName: displayName)
@@ -1752,6 +1782,36 @@ public actor P2PManager {
         trustStore.touchLastSeen(peerID: key)
         notifCont.yield(.peerConnected(peerID: key, displayName: displayName, relayed: fanout.isRelayed))
         notifCont.yield(.snapshotChanged)
+    }
+
+    /// Announces this standalone P2P node's virtual network and AppleTalk zone over the
+    /// reliable `"ctrl"` channel so remote peers whose local AppleTalk LAN is bridged via
+    /// `AppleTalkRouter` learn our zone and virtual network even when we do not bridge a LAN.
+    private func sendStandaloneControlAnnouncement(on fanout: PeerChannelLinkFanout) async {
+        let zone = config.zoneName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? RouterPortConfig.defaultZoneName
+            : config.zoneName
+        let hello = P2PControlMessage.hello(
+            peerID: identity.peerID,
+            displayName: config.displayName,
+            zoneName: zone,
+            virtualNetwork: identity.defaultVirtualNetwork,
+            localNode: identity.defaultVirtualNode
+        )
+        let routeSync = P2PControlMessage.routesSync(routes: [
+            P2PRouteAdvertisement(
+                networkStart: identity.defaultVirtualNetwork,
+                networkEnd: identity.defaultVirtualNetwork,
+                distance: 1,
+                zones: [zone]
+            ),
+        ])
+        if let helloData = try? JSONEncoder().encode(hello) {
+            try? await fanout.upstream.sendControl(helloData)
+        }
+        if let syncData = try? JSONEncoder().encode(routeSync) {
+            try? await fanout.upstream.sendControl(syncData)
+        }
     }
 
     private func makeRouterPort(
