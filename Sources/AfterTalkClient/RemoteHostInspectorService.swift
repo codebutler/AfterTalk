@@ -829,7 +829,7 @@ public enum RemoteHostInspectorService {
                 configuration: cfg
             )
             await io.close()
-            return RemoteHostPingInfo(statistics: result.statistics)
+            return RemoteHostPingInfo(statistics: result.statistics, replies: result.replies)
         } catch {
             await io.close()
             return nil

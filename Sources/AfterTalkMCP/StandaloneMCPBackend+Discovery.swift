@@ -69,25 +69,27 @@ extension StandaloneMCPBackend {
         zone: String?,
         probeAFP: Bool,
         groupByMachine: Bool,
-        timeoutSeconds: Double
+        timeoutSeconds: Double,
+        gamesOnly: Bool = false
     ) async throws -> Value {
         let lowerType = transport?.type?.lowercased()
         let timeoutDur = Duration.milliseconds(max(250, Int((timeoutSeconds * 1000.0).rounded())))
 
         var nbpEntities: [Value] = []
+        var gameLobbies: [Value] = []
         var zones: [String] = []
         var bonjourList: [Value] = []
         var slpList: [Value] = []
         var p2pPeers: [Value] = []
 
         // 1. Bonjour (_afpovertcp._tcp)
-        if lowerType == nil || lowerType == "bonjour" || lowerType == "tcp" {
+        if !gamesOnly && (lowerType == nil || lowerType == "bonjour" || lowerType == "tcp") {
             let found = await AFPServerProber.discoverBonjour(timeout: min(timeoutDur, .seconds(2)), probeServers: probeAFP)
             bonjourList = found.map { MCPValueCodec.encodeValue($0) }
         }
 
         // 2. SLP (UDP 427)
-        if lowerType == nil || lowerType == "slp" || lowerType == "tcp" {
+        if !gamesOnly && (lowerType == nil || lowerType == "slp" || lowerType == "tcp") {
             if let found = try? await AFPServerProber.discoverSLP(timeout: min(timeoutDur, .seconds(2))) {
                 slpList = found.map { srv in
                     .object([
@@ -134,8 +136,9 @@ extension StandaloneMCPBackend {
             if let tx = try? resolveAppleTalkTransport(transport),
                let opened = try? await openDatagramIO(transport: tx, replySocket: 0x20) {
                 do {
-                    let effectiveType = nbpType ?? "AFPServer"
+                    let effectiveType = gamesOnly ? "=" : (nbpType ?? "AFPServer")
                     let effectiveObject = nbpObject ?? "="
+                    let effectiveAllZones = (zone == "*") || (gamesOnly && zone == nil)
                     let (_, inspection) = try await AppleTalkZoneDiscovery.inspectNetwork(
                         interface: opened.interface,
                         io: opened.io,
@@ -143,7 +146,7 @@ extension StandaloneMCPBackend {
                         object: effectiveObject,
                         type: effectiveType,
                         targetZone: zone == "*" ? nil : zone,
-                        queryAllZones: zone == "*",
+                        queryAllZones: effectiveAllZones,
                         probeTimeout: .milliseconds(350),
                         queryTimeout: timeoutDur,
                         lookupTimeout: timeoutDur
@@ -151,7 +154,10 @@ extension StandaloneMCPBackend {
                     await opened.io.close()
                     zones = inspection.zones
                     var entityValues: [Value] = []
-                    for entity in inspection.entities {
+                    let filteredEntities = gamesOnly
+                        ? inspection.entities.filter(\.isGameLobby)
+                        : inspection.entities
+                    for entity in filteredEntities {
                         let addrStr = "\(entity.network).\(entity.node).\(entity.socket)"
                         entityValues.append(.object([
                             "object": .string(entity.object),
@@ -163,6 +169,18 @@ extension StandaloneMCPBackend {
                             "node": .int(Int(entity.node)),
                             "socket": .int(Int(entity.socket)),
                         ]))
+                        if entity.isGameLobby {
+                            gameLobbies.append(.object([
+                                "game_title": .string(entity.friendlyTypeName),
+                                "lobby_name": .string(entity.object),
+                                "nbp_type": .string(entity.type),
+                                "zone": .string(entity.zone),
+                                "address": .string(addrStr),
+                                "network": .int(Int(entity.network)),
+                                "node": .int(Int(entity.node)),
+                                "socket": .int(Int(entity.socket)),
+                            ]))
+                        }
                     }
                     nbpEntities = entityValues
                 } catch {
@@ -176,6 +194,7 @@ extension StandaloneMCPBackend {
         var result: [String: Value] = [
             "zones": .array(zones.map { .string($0) }),
             "nbp_entities": .array(nbpEntities),
+            "game_lobbies": .array(gameLobbies),
             "bonjour_servers": .array(bonjourList),
             "slp_servers": .array(slpList),
             "p2p_peers": .array(p2pPeers),
@@ -395,17 +414,32 @@ extension StandaloneMCPBackend {
             out["mac_vendor"] = .string(vendor)
         }
         if let ping = hostInfo.ping {
-            out["ping"] = .object([
+            var pingObj: [String: Value] = [
                 "transmitted": .int(ping.transmitted),
                 "received": .int(ping.received),
                 "loss_percent": .double(ping.lossPercent),
                 "min_ms": ping.minMs.map { .double($0) } ?? .null,
                 "avg_ms": ping.avgMs.map { .double($0) } ?? .null,
                 "max_ms": ping.maxMs.map { .double($0) } ?? .null,
-            ])
+            ]
+            if let jitter = ping.jitterMs {
+                pingObj["jitter_ms"] = .double(jitter)
+            }
+            if let risk = ping.lockstepStallRisk {
+                pingObj["lockstep_stall_risk"] = .bool(risk)
+            }
+            out["ping"] = .object(pingObj)
         }
         if let afp = hostInfo.afp {
             out["afp"] = MCPValueCodec.encodeValue(afp)
+        }
+        if let detectedIcon = VintageHardwareIconCatalog.detectAutomaticHardwareIcon(
+            isDedicatedPrinter: false,
+            machineType: hostInfo.bestMachineType,
+            displayName: hostInfo.title,
+            nbpTypes: hostInfo.nbpEntities.map(\.type)
+        ) {
+            out["hardware_icon"] = .string(detectedIcon.rawValue)
         }
         if let ana = hostInfo.ana {
             out["ana"] = MCPValueCodec.encodeValue(ana)

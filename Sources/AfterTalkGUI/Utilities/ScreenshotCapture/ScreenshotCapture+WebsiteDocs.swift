@@ -198,6 +198,7 @@ extension ScreenshotCapture {
         // Seed realistic ANA/ARD lab for Remote Audio & Quit Applications dialogs
         let ana = appState.anaService
         ana.seedDemoLab()
+        appState.backupService.seedDemo()
         appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned
 
         func captureSuite(in themeDir: URL, mode: AppearanceMode) async {
@@ -243,8 +244,25 @@ extension ScreenshotCapture {
             appState.showMCPActivity = false
             await waitFrames(150)
 
+            // 4b. Scheduled Backups (Settings & Activity)
+            appState.backupService.seedDemo()
+            appState.selectedSettingsTab = 13
+            appState.showSettings = true
+            SetWindowFocus.now(AfterTalkWindowID.settings)
+            await waitFrames(350)
+            await snap("settings-backups.png", in: themeDir, focusedOnly: true)
+            appState.showSettings = false
+            await waitFrames(150)
+
+            appState.showBackupActivity = true
+            SetWindowFocus.now(AfterTalkWindowID.backupActivity)
+            await waitFrames(350)
+            await snap("backup-activity.png", in: themeDir, focusedOnly: true)
+            appState.showBackupActivity = false
+            await waitFrames(150)
+
             // 5. NetBoot Activity (re-seed after startup rescan so discoveredImages stays populated)
-            appState.netBootService.seedDemo(withNetBoot1: true)
+            appState.netBootService.seedDemo(withNetBoot1: true, withApple2: true)
             appState.netBootService.activityFilterIndex = 0
             appState.showNetBootActivity = true
             SetWindowFocus.now(AfterTalkWindowID.netBootActivity)
@@ -324,6 +342,87 @@ extension ScreenshotCapture {
         ppc.isDemoMode = false
         ppc.hosts = []
         appState.pinnedToolbarServices = savedPinned
+        appState.selectAppearanceMode(initialMode)
+        appState.appearanceOverride = initialAppearance
+        appState.applyCurrentAppearance()
+        await waitFrames(150)
+        Application.quit()
+    }
+
+    /// Targeted Light & Dark 2× Retina headless Metal capture for Scheduled Backups
+    /// (`light/backup-activity.png`, `dark/backup-activity.png`,
+    ///  `light/settings-backups.png`, `dark/settings-backups.png`).
+    static func runBackupCaptureSequence(appState: AppState, outputDir: URL) async {
+        let initialAppearance = appState.appearanceOverride
+        let initialMode = appState.currentAppearanceMode
+        let initialSavedServers = appState.savedServerStore.servers
+
+        appState.stopDiscovery()
+        appState.bonjourBrowser.clearResults()
+        appState.slpBrowser.clearResults()
+        appState.discoveryError = ""
+        appState.showMainWindow = false
+        appState.showSettings = false
+        appState.showBackupActivity = false
+        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.savedServerStore.seedDemo([
+            SavedServer(
+                name: "Quadra 800",
+                transportType: "ethertalk",
+                host: "65280.88.250",
+                port: 548,
+                interface: "en0",
+                isGuest: false,
+                username: "alex",
+                lastVolume: "Macintosh HD"
+            ),
+            SavedServer(
+                name: "Power Mac G4",
+                transportType: "tcp",
+                host: "192.168.1.54",
+                port: 548,
+                interface: nil,
+                isGuest: false,
+                username: "akira",
+                lastVolume: "Studio HD"
+            ),
+        ])
+
+        let fm = FileManager.default
+        let lightDir = outputDir.appendingPathComponent("light", isDirectory: true)
+        let darkDir = outputDir.appendingPathComponent("dark", isDirectory: true)
+        try? fm.createDirectory(at: lightDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: darkDir, withIntermediateDirectories: true)
+
+        func capturePair(in themeDir: URL, mode: AppearanceMode) async {
+            appState.selectAppearanceMode(mode)
+            appState.selectScheme(10)
+            appState.backupService.seedDemo()
+            await waitFrames(300)
+
+            // 1. Settings -> Backups
+            appState.selectedSettingsTab = 13
+            appState.showSettings = true
+            SetWindowFocus.now(AfterTalkWindowID.settings)
+            await waitFrames(350)
+            await snap("settings-backups.png", in: themeDir, focusedOnly: true)
+            appState.showSettings = false
+            await waitFrames(150)
+
+            // 2. Backup Activity monitor window
+            appState.backupService.seedDemo()
+            appState.showBackupActivity = true
+            SetWindowFocus.now(AfterTalkWindowID.backupActivity)
+            await waitFrames(350)
+            await snap("backup-activity.png", in: themeDir, focusedOnly: true)
+            appState.showBackupActivity = false
+            await waitFrames(150)
+        }
+
+        await capturePair(in: lightDir, mode: .light)
+        await capturePair(in: darkDir, mode: .dark)
+
+        appState.savedServerStore.seedDemo(initialSavedServers)
         appState.selectAppearanceMode(initialMode)
         appState.appearanceOverride = initialAppearance
         appState.applyCurrentAppearance()

@@ -1,17 +1,20 @@
 // NetBootSharingService.swift
 // AfterTalkGUI
 //
-// In-app Classic Mac NetBoot server service managing:
-// - Read-only TFTP server (RFC 1350 + RFC 2347/2348/2349, default UDP 69) for `Mac OS ROM`
-// - Safe ProxyDHCP BSDP responder (`AAPLBSDPC`, default UDP 67, `yiaddr == 0.0.0.0`)
-// - Optional strictly-filtered Classic NetBoot 1.0 BOOTP responder (`macnc`, disabled by default)
-// - Integrated AFP-over-TCP (DSI, default port 548) serving shared `.img` + per-client shadows.
+// In-app Classic Mac & Apple II NetBoot server service managing:
+// - PowerPC New World Macs: Read-only TFTP (`Mac OS ROM`), safe ProxyDHCP BSDP (`AAPLBSDPC`),
+//   optional filtered NetBoot 1.0 BOOTP (`macnc`), and integrated AFP-over-TCP (DSI 548)
+// - Apple IIgs & Apple IIe: `a2boot` AppleTalk NBP/ATP Stage 0–2 boot-block responder
+//   (`Apple //gs`, `Apple //e Boot`, `ProDOS16 Image`) paired with AppleTalk AFP 1.1/2.0 + ProDOS metadata.
 
 import Foundation
+import AppleTalkCore
+import AFPProtocol
 import NetBootServer
 import SwiftImGui
 
 private struct PersistedNetBootConfig: Codable {
+    var enablePowerPCNetBoot: Bool?
     var imagesDirectory: String
     var serverIPText: String
     var serverName: String
@@ -24,9 +27,20 @@ private struct PersistedNetBootConfig: Codable {
     var netBoot1MaskText: String
     var netBoot1ReservationsText: String
     var autoStart: Bool?
+
+    // Apple IIgs / Apple IIe (a2boot) persisted fields
+    var enableApple2: Bool?
+    var apple2BootDirectory: String?
+    var apple2Interface: String?
+    var apple2Zone: String?
+    var apple2SocketText: String?
+    var apple2EnableAFP: Bool?
+    var apple2AFPVolumeDirectory: String?
+    var apple2AFPVolumeName: String?
+    var apple2AFPAllowGuest: Bool?
 }
 
-/// Unified activity table row merging BSDP/BOOTP boot events and TFTP transfers.
+/// Unified activity table row merging BSDP/BOOTP, TFTP, and Apple II `a2boot` boot events.
 struct NetBootActivityRow: Sendable, Equatable, Identifiable {
     let id: String
     let protocolLabel: String
@@ -40,6 +54,11 @@ struct NetBootActivityRow: Sendable, Equatable, Identifiable {
 final class NetBootSharingService {
     private static let defaultsKey = "AfterTalkGUI.NetBootConfig.v1"
 
+    /// Settings NetBoot sub-tab selection (`0` = PowerPC Macs, `1` = Apple IIgs / IIe).
+    @State var selectedModeTab: Int32 = 0
+
+    // PowerPC New World Mac NetBoot configuration
+    @State var enablePowerPCNetBoot: Bool = true
     @State var imagesDirectory: String = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("NetBoot")
         .path
@@ -57,6 +76,19 @@ final class NetBootSharingService {
     @State var netBoot1MaskText: String = NetBootServerConfiguration.Defaults.netBoot1SubnetMask.description
     @State var netBoot1ReservationsText: String = ""
 
+    // Apple IIgs / Apple IIe (`a2boot`) configuration
+    @State var enableApple2: Bool = false
+    @State var apple2BootDirectory: String = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("NetBoot/a2boot")
+        .path
+    @State var apple2Interface: String = ""
+    @State var apple2Zone: String = "*"
+    @State var apple2SocketText: String = "\(A2BootConstants.defaultSocket)"
+    @State var apple2EnableAFP: Bool = true
+    @State var apple2AFPVolumeDirectory: String = ""
+    @State var apple2AFPVolumeName: String = A2BootConstants.defaultAFPVolumeName
+    @State var apple2AFPAllowGuest: Bool = true
+
     /// Non-UI advanced options wired to `NetBootServerConfiguration.build` for MCP parity.
     var clientsDirectory: String = ""
     var bindHost: String = NetBootServerConfiguration.Defaults.bindHost
@@ -68,6 +100,9 @@ final class NetBootSharingService {
     var netBoot1RouterText: String = ""
     var netBoot1DNSText: String = ""
     var netBoot1LeaseSeconds: UInt32 = NetBootServerConfiguration.Defaults.netBoot1LeaseSeconds
+    var apple2ProDOS16BootBlocksPath: String = ""
+    var apple2IIeBootBlocksPath: String = ""
+    var apple2ProDOS16ImagePath: String = ""
 
     @State var isRunning: Bool = false
     @State var isStarting: Bool = false
@@ -86,9 +121,20 @@ final class NetBootSharingService {
     @State var tftpTransfersCompleted: UInt64 = 0
     @State var tftpBytesSent: UInt64 = 0
 
+    // Live Apple II (`a2boot`) state
+    @State var apple2Running: Bool = false
+    @State var apple2BoundAddress: String = ""
+    @State var apple2RegisteredNBPTypes: [String] = []
+    @State var apple2BootFiles: [A2BootFileInfo] = []
+    @State var apple2BlocksServed: UInt64 = 0
+    @State var apple2BytesServed: UInt64 = 0
+    @State var apple2CompletedBoots: UInt64 = 0
+    @State var apple2AFPRunning: Bool = false
+    @State var apple2AFPConnectedClients: Int = 0
+
     @State var discoveredImages: [NetBootImageSet] = []
     @State var recentActivity: [NetBootActivityRow] = []
-    @State var activityFilterIndex: Int32 = 0 // 0 = All, 1 = BSDP, 2 = TFTP, 3 = NetBoot 1.0
+    @State var activityFilterIndex: Int32 = 0 // 0 = All, 1 = BSDP, 2 = TFTP, 3 = NetBoot 1.0, 4 = Apple II
 
     private var clearedActivityBefore: Date? = nil
 
@@ -102,6 +148,14 @@ final class NetBootSharingService {
 
     var resolvedImagesDirectoryURL: URL {
         URL(fileURLWithPath: Self.expandUserPath(imagesDirectory), isDirectory: true)
+    }
+
+    var resolvedApple2BootDirectoryURL: URL {
+        let trimmed = apple2BootDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return URL(fileURLWithPath: Self.expandUserPath(trimmed), isDirectory: true)
+        }
+        return resolvedImagesDirectoryURL
     }
 
     var resolvedClientsDirectoryURL: URL {
@@ -136,6 +190,13 @@ final class NetBootSharingService {
         return v
     }
 
+    var parsedApple2Socket: UInt8? {
+        let trimmed = apple2SocketText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return A2BootConstants.defaultSocket }
+        guard let v = UInt8(trimmed), v > 0, v < 255, v != 2 else { return nil }
+        return v
+    }
+
     var parsedNetBoot1Range: NetBoot1IPRange? {
         let trimmed = netBoot1RangeText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -163,28 +224,38 @@ final class NetBootSharingService {
     }
 
     var hasPrivilegedPort: Bool {
-        (parsedTFTPPort ?? 69) < 1024 || (parsedBSDPPort ?? 67) < 1024
+        enablePowerPCNetBoot && ((parsedTFTPPort ?? 69) < 1024 || (parsedBSDPPort ?? 67) < 1024)
     }
 
     var canStart: Bool {
         guard !isRunning, !isStarting else { return false }
-        guard !imagesDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        guard parsedServerIP != nil, parsedTFTPPort != nil, parsedBSDPPort != nil else { return false }
-        if startAFPServer && parsedAFPPort == nil { return false }
-        if enableNetBoot1 {
-            guard NetBootIPv4(string: netBoot1MaskText) != nil else { return false }
-            let res = parsedNetBoot1Reservations
-            if res.invalidToken != nil { return false }
-            let hasRange = parsedNetBoot1Range != nil
-            let hasRangeText = !netBoot1RangeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            if hasRangeText && !hasRange { return false }
-            if !hasRange && res.map.isEmpty { return false }
+        guard enablePowerPCNetBoot || enableApple2 else { return false }
+        if enablePowerPCNetBoot {
+            guard !imagesDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+            guard parsedServerIP != nil, parsedTFTPPort != nil, parsedBSDPPort != nil else { return false }
+            if startAFPServer && parsedAFPPort == nil { return false }
+            if enableNetBoot1 {
+                guard NetBootIPv4(string: netBoot1MaskText) != nil else { return false }
+                let res = parsedNetBoot1Reservations
+                if res.invalidToken != nil { return false }
+                let hasRange = parsedNetBoot1Range != nil
+                let hasRangeText = !netBoot1RangeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if hasRangeText && !hasRange { return false }
+                if !hasRange && res.map.isEmpty { return false }
+            }
+        }
+        if enableApple2 {
+            let hasBootDir = !apple2BootDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let hasFallback = !imagesDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            guard hasBootDir || hasFallback else { return false }
+            guard parsedApple2Socket != nil else { return false }
         }
         return true
     }
 
     func persistConfig() {
         let cfg = PersistedNetBootConfig(
+            enablePowerPCNetBoot: enablePowerPCNetBoot,
             imagesDirectory: imagesDirectory,
             serverIPText: serverIPText,
             serverName: serverName,
@@ -196,7 +267,16 @@ final class NetBootSharingService {
             netBoot1RangeText: netBoot1RangeText,
             netBoot1MaskText: netBoot1MaskText,
             netBoot1ReservationsText: netBoot1ReservationsText,
-            autoStart: autoStart
+            autoStart: autoStart,
+            enableApple2: enableApple2,
+            apple2BootDirectory: apple2BootDirectory,
+            apple2Interface: apple2Interface,
+            apple2Zone: apple2Zone,
+            apple2SocketText: apple2SocketText,
+            apple2EnableAFP: apple2EnableAFP,
+            apple2AFPVolumeDirectory: apple2AFPVolumeDirectory,
+            apple2AFPVolumeName: apple2AFPVolumeName,
+            apple2AFPAllowGuest: apple2AFPAllowGuest
         )
         if let data = try? JSONEncoder().encode(cfg) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
@@ -208,6 +288,7 @@ final class NetBootSharingService {
               let cfg = try? JSONDecoder().decode(PersistedNetBootConfig.self, from: data) else {
             return
         }
+        enablePowerPCNetBoot = cfg.enablePowerPCNetBoot ?? true
         imagesDirectory = cfg.imagesDirectory
         if !cfg.serverIPText.isEmpty {
             serverIPText = cfg.serverIPText
@@ -222,6 +303,24 @@ final class NetBootSharingService {
         netBoot1MaskText = cfg.netBoot1MaskText
         netBoot1ReservationsText = cfg.netBoot1ReservationsText
         autoStart = cfg.autoStart ?? false
+
+        enableApple2 = cfg.enableApple2 ?? false
+        if let dir = cfg.apple2BootDirectory, !dir.isEmpty {
+            apple2BootDirectory = dir
+        }
+        apple2Interface = cfg.apple2Interface ?? ""
+        if let z = cfg.apple2Zone, !z.isEmpty {
+            apple2Zone = z
+        }
+        if let s = cfg.apple2SocketText, !s.isEmpty {
+            apple2SocketText = s
+        }
+        apple2EnableAFP = cfg.apple2EnableAFP ?? true
+        apple2AFPVolumeDirectory = cfg.apple2AFPVolumeDirectory ?? ""
+        if let v = cfg.apple2AFPVolumeName, !v.isEmpty {
+            apple2AFPVolumeName = v
+        }
+        apple2AFPAllowGuest = cfg.apple2AFPAllowGuest ?? true
     }
 
     private static func expandUserPath(_ path: String) -> String {
@@ -235,7 +334,7 @@ final class NetBootSharingService {
         return path
     }
 
-    /// Scan `imagesDirectory` for `.nbi` bundles / Classic Mac `Mac OS ROM` + `.img` sets.
+    /// Scan `imagesDirectory` for PowerPC `.nbi` sets and `apple2BootDirectory` for Apple II `a2boot` files.
     func rescanImages() {
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -243,8 +342,16 @@ final class NetBootSharingService {
         }
     }
 
-    /// Re-scan `imagesDirectory` (and push updated images to the live BSDP responder when running).
+    /// Re-scan PowerPC `.nbi` bundles and Apple II `a2boot` files (pushing updates live when running).
     func reloadImages() async -> [NetBootImageSet] {
+        let a2Store = A2BootBlockStore.load(
+            fromDirectory: resolvedApple2BootDirectoryURL,
+            proDOS16BootBlocksOverride: apple2ProDOS16BootBlocksPath.isEmpty ? nil : URL(fileURLWithPath: Self.expandUserPath(apple2ProDOS16BootBlocksPath)),
+            appleIIeBootBlocksOverride: apple2IIeBootBlocksPath.isEmpty ? nil : URL(fileURLWithPath: Self.expandUserPath(apple2IIeBootBlocksPath)),
+            proDOS16ImageOverride: apple2ProDOS16ImagePath.isEmpty ? nil : URL(fileURLWithPath: Self.expandUserPath(apple2ProDOS16ImagePath))
+        )
+        self.apple2BootFiles = a2Store.metadata
+
         if let activeCoordinator {
             let images = await activeCoordinator.reloadImages()
             self.discoveredImages = images
@@ -256,18 +363,45 @@ final class NetBootSharingService {
         return images
     }
 
-    func start(allowEphemeralPort: Bool = false) {
+    func start(
+        availableInterfaces: [String] = [],
+        useXPC: Bool = false,
+        allowEphemeralPort: Bool = false
+    ) {
         guard !isRunning, !isStarting else { return }
         errorMessage = ""
 
-        let expandedDir = Self.expandUserPath(imagesDirectory)
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: expandedDir, isDirectory: &isDir), isDir.boolValue else {
-            errorMessage = "Images folder does not exist: \(expandedDir)"
+        guard enablePowerPCNetBoot || enableApple2 else {
+            errorMessage = "Enable PowerPC NetBoot and/or Apple IIgs / IIe NetBoot before starting."
             return
         }
+
+        let expandedDir = Self.expandUserPath(imagesDirectory)
+        if enablePowerPCNetBoot {
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: expandedDir, isDirectory: &isDir), isDir.boolValue else {
+                errorMessage = "Images folder does not exist: \(expandedDir)"
+                return
+            }
+        }
+
+        let expandedA2Dir = Self.expandUserPath(
+            apple2BootDirectory.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? imagesDirectory
+                : apple2BootDirectory
+        )
+        if enableApple2 {
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: expandedA2Dir, isDirectory: &isDir), isDir.boolValue else {
+                errorMessage = "Apple II boot folder does not exist: \(expandedA2Dir)"
+                return
+            }
+        }
+
         let tPort: UInt16
-        if let p = parsedTFTPPort {
+        if !enablePowerPCNetBoot {
+            tPort = NetBootServerConfiguration.Defaults.tftpPort
+        } else if let p = parsedTFTPPort {
             tPort = p
         } else if allowEphemeralPort && tftpPortText.trimmingCharacters(in: .whitespacesAndNewlines) == "0" {
             tPort = 0
@@ -275,8 +409,11 @@ final class NetBootSharingService {
             errorMessage = "Enter valid UDP ports (1–65535) for TFTP and BSDP."
             return
         }
+
         let bPort: UInt16
-        if let p = parsedBSDPPort {
+        if !enablePowerPCNetBoot {
+            bPort = NetBootServerConfiguration.Defaults.bsdpPort
+        } else if let p = parsedBSDPPort {
             bPort = p
         } else if allowEphemeralPort && bsdpPortText.trimmingCharacters(in: .whitespacesAndNewlines) == "0" {
             bPort = 0
@@ -284,8 +421,9 @@ final class NetBootSharingService {
             errorMessage = "Enter valid UDP ports (1–65535) for TFTP and BSDP."
             return
         }
+
         let aPort: UInt16
-        if startAFPServer {
+        if enablePowerPCNetBoot && startAFPServer {
             if let p = parsedAFPPort {
                 aPort = p
             } else if allowEphemeralPort && afpPortText.trimmingCharacters(in: .whitespacesAndNewlines) == "0" {
@@ -303,10 +441,17 @@ final class NetBootSharingService {
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
 
+        let effectiveA2Iface: String = {
+            let trimmed = apple2Interface.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+            return availableInterfaces.first ?? ""
+        }()
+
         let config: NetBootServerConfiguration
         do {
             config = try NetBootServerConfiguration.build(
-                imagesDirectoryPath: expandedDir,
+                enablePowerPCNetBoot: enablePowerPCNetBoot,
+                imagesDirectoryPath: enablePowerPCNetBoot ? expandedDir : expandedA2Dir,
                 clientsDirectoryPath: clientsDirectory.isEmpty ? nil : clientsDirectory,
                 serverIP: serverIPText,
                 bindHost: bindHost,
@@ -320,20 +465,33 @@ final class NetBootSharingService {
                 afpUsername: afpUsername,
                 afpPassword: afpPassword,
                 defaultShadowSizeBytes: defaultShadowSizeBytes,
-                enableNetBoot1: enableNetBoot1,
+                enableNetBoot1: enablePowerPCNetBoot && enableNetBoot1,
                 netBoot1IPRange: netBoot1RangeText.isEmpty ? nil : netBoot1RangeText,
                 netBoot1Reservations: reservationSpecs,
                 netBoot1SubnetMask: netBoot1MaskText,
                 netBoot1Router: netBoot1RouterText.isEmpty ? nil : netBoot1RouterText,
                 netBoot1DNS: netBoot1DNSText.isEmpty ? nil : netBoot1DNSText,
-                netBoot1LeaseSeconds: netBoot1LeaseSeconds
+                netBoot1LeaseSeconds: netBoot1LeaseSeconds,
+                enableApple2: enableApple2,
+                apple2BootDirectoryPath: expandedA2Dir,
+                apple2Interface: effectiveA2Iface,
+                apple2ServerName: serverName,
+                apple2Zone: apple2Zone,
+                apple2Socket: parsedApple2Socket,
+                apple2ProDOS16BootBlocksPath: apple2ProDOS16BootBlocksPath.isEmpty ? nil : apple2ProDOS16BootBlocksPath,
+                apple2IIeBootBlocksPath: apple2IIeBootBlocksPath.isEmpty ? nil : apple2IIeBootBlocksPath,
+                apple2ProDOS16ImagePath: apple2ProDOS16ImagePath.isEmpty ? nil : apple2ProDOS16ImagePath,
+                apple2EnableAFP: apple2EnableAFP,
+                apple2AFPVolumeDirectoryPath: apple2AFPVolumeDirectory.isEmpty ? nil : apple2AFPVolumeDirectory,
+                apple2AFPVolumeName: apple2AFPVolumeName,
+                apple2AFPAllowGuest: apple2AFPAllowGuest
             )
         } catch {
             errorMessage = error.localizedDescription
             return
         }
 
-        if config.netBoot1.isEnabled && config.netBoot1.ipRange == nil && config.netBoot1.reservations.isEmpty {
+        if config.enablePowerPCNetBoot && config.netBoot1.isEnabled && config.netBoot1.ipRange == nil && config.netBoot1.reservations.isEmpty {
             errorMessage = "NetBoot 1.0 BOOTP requires a non-overlapping IP range or MAC=IP reservation."
             return
         }
@@ -345,9 +503,27 @@ final class NetBootSharingService {
         isStarting = true
         statusMessage = "Starting NetBoot Server..."
 
+        let shouldUseXPC = useXPC
+        let a2BindSocket = config.apple2.socket ?? A2BootConstants.defaultSocket
+        let ioFactory: (@Sendable (String) throws -> (io: any AppleTalkDatagramIO, interfaceSpec: String)) = { iface in
+            let lower = iface.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let isNonEtherTalk = TashTalkConstants.isTashTalkInterface(iface)
+                || lower == "ltoudp" || lower.hasPrefix(LToUDPConstants.interfacePrefix)
+                || lower.hasPrefix(AURPConstants.interfacePrefix)
+            #if os(macOS)
+            if shouldUseXPC && !isNonEtherTalk {
+                let effective = iface.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "en0" : iface
+                return (XPCDDPDatagramIO(socket: a2BindSocket), effective)
+            }
+            #else
+            _ = (shouldUseXPC, isNonEtherTalk, a2BindSocket)
+            #endif
+            return A2BootTransportFactory.makeDatagramIO(for: iface)
+        }
+
         serviceTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let coord = NetBootServerCoordinator(configuration: config)
+            let coord = NetBootServerCoordinator(configuration: config, appleTalkIOFactory: ioFactory)
             do {
                 let initial = try await coord.start()
                 self.coordinator = coord
@@ -375,6 +551,11 @@ final class NetBootSharingService {
             self.boundAFPPort = nil
             self.afpRunning = false
             self.afpConnectedClients = 0
+            self.apple2Running = false
+            self.apple2BoundAddress = ""
+            self.apple2RegisteredNBPTypes = []
+            self.apple2AFPRunning = false
+            self.apple2AFPConnectedClients = 0
             self.statusMessage = self.errorMessage.isEmpty ? "NetBoot Server is off." : "NetBoot Server stopped."
         }
     }
@@ -406,6 +587,11 @@ final class NetBootSharingService {
         boundAFPPort = nil
         afpRunning = false
         afpConnectedClients = 0
+        apple2Running = false
+        apple2BoundAddress = ""
+        apple2RegisteredNBPTypes = []
+        apple2AFPRunning = false
+        apple2AFPConnectedClients = 0
     }
 
     private func applySnapshot(_ snap: NetBootServerSnapshot) {
@@ -421,6 +607,24 @@ final class NetBootSharingService {
         netBoot1Count = snap.bsdp?.netBoot1Count ?? 0
         tftpTransfersCompleted = snap.tftp?.transfersCompleted ?? 0
         tftpBytesSent = snap.tftp?.totalBytesSent ?? 0
+
+        if let a2 = snap.apple2 {
+            apple2Running = a2.isRunning
+            apple2BoundAddress = a2.boundAddress ?? ""
+            apple2RegisteredNBPTypes = a2.registeredNBPTypes
+            apple2BootFiles = a2.bootFiles
+            apple2BlocksServed = a2.blocksServed
+            apple2BytesServed = a2.bytesServed
+            apple2CompletedBoots = a2.completedBoots
+            apple2AFPRunning = a2.afpRunning
+            apple2AFPConnectedClients = a2.afpConnectedClients
+        } else {
+            apple2Running = false
+            apple2BoundAddress = ""
+            apple2RegisteredNBPTypes = []
+            apple2AFPRunning = false
+            apple2AFPConnectedClients = 0
+        }
 
         var rows: [NetBootActivityRow] = []
         if let bsdp = snap.bsdp {
@@ -447,6 +651,18 @@ final class NetBootSharingService {
                 ))
             }
         }
+        if let a2 = snap.apple2 {
+            for rec in a2.recentActivity {
+                rows.append(NetBootActivityRow(
+                    id: "a2boot-\(rec.id)",
+                    protocolLabel: "a2boot",
+                    clientLabel: rec.clientAddress,
+                    hardwareOrIPLabel: rec.stageLabel,
+                    detailLabel: rec.detail,
+                    timestamp: rec.timestamp
+                ))
+            }
+        }
         rows.sort { $0.timestamp > $1.timestamp }
         if let cutoff = clearedActivityBefore {
             rows.removeAll { $0.timestamp <= cutoff }
@@ -460,6 +676,9 @@ final class NetBootSharingService {
         if let bp = boundBSDPPort { parts.append("BSDP :\(bp)") }
         if let tp = boundTFTPPort { parts.append("TFTP :\(tp)") }
         if afpRunning, let ap = boundAFPPort { parts.append("AFP :\(ap)") }
+        if apple2Running {
+            parts.append(apple2BoundAddress.isEmpty ? "a2boot" : "a2boot \(apple2BoundAddress)")
+        }
         statusMessage = parts.isEmpty ? "NetBoot Server is on." : parts.joined(separator: " · ")
     }
 
@@ -470,9 +689,10 @@ final class NetBootSharingService {
     }
 
     /// Seed deterministic demo state for Platinum screenshot QA.
-    func seedDemo(withNetBoot1: Bool = false) {
+    func seedDemo(withNetBoot1: Bool = false, withApple2: Bool = false) {
         let now = Date()
-        imagesDirectory = "/Users/eric/NetBoot"
+        enablePowerPCNetBoot = true
+        imagesDirectory = "/Users/classic/NetBoot"
         serverIPText = "192.168.1.42"
         serverName = "AfterTalk NetBoot"
         tftpPortText = "69"
@@ -483,6 +703,16 @@ final class NetBootSharingService {
         netBoot1RangeText = withNetBoot1 ? "192.168.1.240-192.168.1.249" : ""
         netBoot1MaskText = "255.255.255.0"
         netBoot1ReservationsText = withNetBoot1 ? "00:05:02:8a:14:c2=192.168.1.241" : ""
+
+        enableApple2 = withApple2
+        apple2BootDirectory = "/Users/classic/NetBoot/a2boot"
+        apple2Interface = "ltoudp:239.192.76.84:1954"
+        apple2Zone = "*"
+        apple2SocketText = "3"
+        apple2EnableAFP = true
+        apple2AFPVolumeDirectory = "/Users/classic/NetBoot/a2boot/A2FILES"
+        apple2AFPVolumeName = "Apple II Boot"
+        apple2AFPAllowGuest = true
 
         isStarting = false
         isRunning = true
@@ -497,7 +727,41 @@ final class NetBootSharingService {
         tftpTransfersCompleted = 2
         tftpBytesSent = 3_932_160
         errorMessage = ""
-        statusMessage = "BSDP :67 · TFTP :69 · AFP :548"
+
+        apple2Running = withApple2
+        apple2BoundAddress = withApple2 ? "65280.42.3" : ""
+        apple2RegisteredNBPTypes = withApple2
+            ? [A2BootConstants.nbpTypeIIgs, A2BootConstants.nbpTypeIIe, A2BootConstants.nbpTypeProDOS16Image]
+            : []
+        apple2BlocksServed = withApple2 ? 290 : 0
+        apple2BytesServed = withApple2 ? 148_480 : 0
+        apple2CompletedBoots = withApple2 ? 2 : 0
+        apple2AFPRunning = withApple2
+        apple2AFPConnectedClients = withApple2 ? 1 : 0
+        apple2BootFiles = [
+            A2BootFileInfo(
+                kind: .proDOS16BootBlocks,
+                fileName: "ProDOS16 Boot Blocks",
+                relativePath: "ProDOS16 Boot Blocks",
+                sizeBytes: 1_024
+            ),
+            A2BootFileInfo(
+                kind: .appleIIeBootBlocks,
+                fileName: "Apple :2f:2fe Boot Blocks",
+                relativePath: "Apple :2f:2fe Boot Blocks",
+                sizeBytes: 24_576
+            ),
+            A2BootFileInfo(
+                kind: .proDOS16Image,
+                fileName: "ProDOS16 Image",
+                relativePath: "ProDOS16 Image",
+                sizeBytes: 122_880
+            ),
+        ]
+
+        statusMessage = withApple2
+            ? "BSDP :67 · TFTP :69 · AFP :548 · a2boot 65280.42.3"
+            : "BSDP :67 · TFTP :69 · AFP :548"
 
         discoveredImages = [
             NetBootImageSet(
@@ -526,7 +790,34 @@ final class NetBootSharingService {
             ),
         ]
 
-        recentActivity = [
+        var rows: [NetBootActivityRow] = []
+        if withApple2 {
+            rows.append(NetBootActivityRow(
+                id: "demo-a2-1",
+                protocolLabel: "a2boot",
+                clientLabel: "65280.114.129",
+                hardwareOrIPLabel: "Apple IIgs Stage 2",
+                detailLabel: "ProDOS16 Image (240 blk, 120 KB)",
+                timestamp: now.addingTimeInterval(-6)
+            ))
+            rows.append(NetBootActivityRow(
+                id: "demo-a2-2",
+                protocolLabel: "a2boot",
+                clientLabel: "65280.114.129",
+                hardwareOrIPLabel: "Apple IIgs Stage 0/1",
+                detailLabel: "ProDOS16 Boot Blocks (2 blk, 1 KB)",
+                timestamp: now.addingTimeInterval(-9)
+            ))
+            rows.append(NetBootActivityRow(
+                id: "demo-a2-3",
+                protocolLabel: "a2boot",
+                clientLabel: "65280.78.130",
+                hardwareOrIPLabel: "Apple IIe Stage 0/1",
+                detailLabel: "Apple //e Boot Blocks (48 blk, 24 KB)",
+                timestamp: now.addingTimeInterval(-44)
+            ))
+        }
+        rows.append(contentsOf: [
             NetBootActivityRow(
                 id: "demo-nb-1",
                 protocolLabel: "TFTP",
@@ -559,7 +850,9 @@ final class NetBootSharingService {
                 detailLabel: withNetBoot1 ? "Mac OS 8.6 B&W G3 (reserved IP)" : "Mac OS 8.6 B&W G3 (ProxyDHCP)",
                 timestamp: now.addingTimeInterval(-95)
             ),
-        ]
+        ])
+        rows.sort { $0.timestamp > $1.timestamp }
+        recentActivity = rows
     }
 
     func clearDemo() {
@@ -575,6 +868,14 @@ final class NetBootSharingService {
         netBoot1Count = 0
         tftpTransfersCompleted = 0
         tftpBytesSent = 0
+        apple2Running = false
+        apple2BoundAddress = ""
+        apple2RegisteredNBPTypes = []
+        apple2BlocksServed = 0
+        apple2BytesServed = 0
+        apple2CompletedBoots = 0
+        apple2AFPRunning = false
+        apple2AFPConnectedClients = 0
         recentActivity = []
         errorMessage = ""
         statusMessage = "NetBoot Server is off."

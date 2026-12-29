@@ -17,7 +17,7 @@
 import Foundation
 public import AppleTalkCore
 import Logging
-import Utilities
+public import Utilities
 
 private let clientLogger = Logger(label: "com.codebutler.aftertalk.timbuktu.client")
 
@@ -245,6 +245,78 @@ public actor TimbuktuScreenSession {
             try await Task.sleep(for: holdDuration)
         }
         try await sendInput(.key(adbKeyCode: adbKeyCode, character: character, isKeyUp: true, modifiers: modifiers))
+    }
+
+    /// Sends an ordered sequence of Classic Mac ADB key transitions (modifier-down →
+    /// primary-key-down → primary-key-up → reverse modifier-up) over Timbuktu Control mode.
+    ///
+    /// Citation: `pef_2_Host.ScreenSharingHost.ppc.pef @ 0x10002ed8..0x100033a4`;
+    /// *Inside Macintosh: Macintosh Toolbox Essentials*, Ch. 2 Fig. 2-10.
+    public func sendKeySequence(
+        _ steps: [ClassicMacKeyEventStep],
+        stepDelay: Duration = .milliseconds(15)
+    ) async throws {
+        for (index, step) in steps.enumerated() {
+            let mods = TimbuktuModifiers(rawValue: step.modifiers.rawValue)
+            try await sendInput(.key(
+                adbKeyCode: step.adbKeyCode,
+                character: step.macRomanChar,
+                isKeyUp: step.isKeyUp,
+                modifiers: mods
+            ))
+            if stepDelay > .zero && index + 1 < steps.count {
+                try await Task.sleep(for: stepDelay)
+            }
+        }
+    }
+
+    /// Sends a curated Classic Mac special key combination (e.g. `Cmd+Shift+3`,
+    /// `Cmd+Opt+Esc`, `Cmd+Power`, `Cmd+Tab`, `F1`–`F15`, `Help`, `Clear`, `Del`)
+    /// with proper modifier down/up ordering over Timbuktu Control mode.
+    public func sendSpecialKeyCombo(_ combo: ClassicMacSpecialKeyCombo) async throws {
+        try await sendKeySequence(combo.eventSteps)
+    }
+
+    /// Resolves a named key, curated combo (e.g. `"cmd+shift+3"`, `"cmd+opt+esc"`, `"f13"`,
+    /// `"help"`, `"clear"`, `"del"`), or single character and sends it with optional
+    /// modifiers in strict modifier down/up order.
+    @discardableResult
+    public func sendKeyCombo(
+        key: String,
+        modifiers: TimbuktuModifiers = []
+    ) async throws -> (adbKeyCode: UInt8, character: UInt8, modifiers: TimbuktuModifiers) {
+        let trimmed = String(key.drop(while: { $0.isWhitespace || $0.isNewline })
+            .reversed().drop(while: { $0.isWhitespace || $0.isNewline }).reversed())
+        let adbCode: UInt8
+        let charByte: UInt8
+        var effectiveMods = modifiers
+
+        if let combo = ClassicMacSpecialKeyCombo.parse(trimmed) {
+            adbCode = combo.adbKeyCode
+            charByte = combo.macRomanChar
+            effectiveMods.formUnion(TimbuktuModifiers(rawValue: combo.modifiers.rawValue))
+        } else if let named = ClassicMacSpecialKeyCombo.resolveNamedKey(trimmed) {
+            adbCode = named.adbKeyCode
+            charByte = named.macRomanChar
+        } else if key == " " {
+            adbCode = ClassicMacADBKeyCode.space
+            charByte = 0x20
+        } else if let scalar = trimmed.unicodeScalars.first, trimmed.unicodeScalars.count == 1 {
+            let mapped = TimbuktuADBKeyMap.lookup(scalar)
+            adbCode = mapped.adbKeyCode
+            charByte = mapped.character
+            effectiveMods.formUnion(mapped.modifiers)
+        } else {
+            throw TimbuktuError.malformedPacket("Unsupported Classic Mac key '\(key)'")
+        }
+
+        let steps = ClassicMacKeySequence.build(
+            adbKeyCode: adbCode,
+            macRomanChar: charByte,
+            modifiers: ClassicMacModifiers(rawValue: effectiveMods.rawValue)
+        )
+        try await sendKeySequence(steps)
+        return (adbCode, charByte, effectiveMods)
     }
 
     /// True if the remote Timbuktu host advertised ``TimbuktuConstants/hostCapClipboard``

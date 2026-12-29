@@ -69,6 +69,7 @@ extension MCPToolRegistrar {
                 "zone": ["type": "string", "description": "AppleTalk zone filter (default '*')."],
                 "probe_afp": ["type": "boolean", "description": "Probe discovered TCP AFP servers with DSI GetStatus (default true)."],
                 "group_by_machine": ["type": "boolean", "description": "Group results into per-Mac capability cards (default true)."],
+                "games_only": ["type": "boolean", "description": "Filter NBP discovery to active Classic Mac AppleTalk LAN game lobbies (Marathon, Bolo, Spectre, NetTrek, MazeWars+, Warcraft II, Myth, Strategic Conquest, etc.)."],
                 "timeout_seconds": ["type": "number", "description": "Discovery timeout in seconds (default 3.0)."],
             ]),
             annotations: [.readOnly, .openWorld]
@@ -80,7 +81,8 @@ extension MCPToolRegistrar {
                 zone: args["zone"]?.stringValue,
                 probeAFP: args["probe_afp"]?.boolValue ?? true,
                 groupByMachine: args["group_by_machine"]?.boolValue ?? true,
-                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 3.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 3.0,
+                gamesOnly: args["games_only"]?.boolValue ?? false
             )
             return MCPValueCodec.result(val)
         }

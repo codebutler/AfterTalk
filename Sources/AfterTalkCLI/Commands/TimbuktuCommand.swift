@@ -443,6 +443,12 @@ struct TimbuktuCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Text to type on the remote Mac")
         var type: String?
 
+        @Option(name: .long, help: "Named key or Classic Mac special combo to press (e.g. 'cmd+shift+3', 'cmd+opt+esc', 'cmd+power', 'cmd+tab', 'f1'-'f15', 'help', 'clear', 'del', 'return')")
+        var key: String?
+
+        @Option(name: .long, help: "Comma-separated Classic Mac modifiers for --key/--click (command,shift,option,control,capslock)")
+        var modifiers: String?
+
         @Flag(name: .long, help: "Press Return after typing")
         var pressReturn: Bool = false
 
@@ -485,6 +491,15 @@ struct TimbuktuCommand: AsyncParsableCommand {
                 print("Saved before screenshot -> \(beforePath)")
             }
 
+            let parsedMods: TimbuktuModifiers = {
+                guard let modifiers, !modifiers.isEmpty else { return [] }
+                let names = modifiers.split(separator: ",").map(String.init)
+                if let parsed = ClassicMacModifiers.parse(names) {
+                    return TimbuktuModifiers(rawValue: parsed.rawValue)
+                }
+                return []
+            }()
+
             if let moveStr = move {
                 let (x, y) = try parsePoint(moveStr)
                 try await session.moveMouse(x: x, y: y)
@@ -492,13 +507,17 @@ struct TimbuktuCommand: AsyncParsableCommand {
             }
             if let clickStr = click {
                 let (x, y) = try parsePoint(clickStr)
-                try await session.click(x: x, y: y)
+                try await session.click(x: x, y: y, modifiers: parsedMods)
                 print("Clicked at (\(x), \(y))")
             }
             if let dblStr = doubleClick {
                 let (x, y) = try parsePoint(dblStr)
-                try await session.doubleClick(x: x, y: y)
+                try await session.doubleClick(x: x, y: y, modifiers: parsedMods)
                 print("Double-clicked at (\(x), \(y))")
+            }
+            if let keyName = key, !keyName.isEmpty {
+                let sent = try await session.sendKeyCombo(key: keyName, modifiers: parsedMods)
+                print("Sent key '\(keyName)' (ADB 0x\(String(format: "%02X", sent.adbKeyCode)), char 0x\(String(format: "%02X", sent.character)))")
             }
             if let text = type, !text.isEmpty {
                 try await session.typeText(text)

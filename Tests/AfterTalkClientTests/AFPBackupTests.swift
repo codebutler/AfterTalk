@@ -1,0 +1,577 @@
+// AFPBackupTests.swift
+// AfterTalkClientTests
+//
+// Comprehensive unit and loopback AFP server integration tests for
+// incremental AFP pull-backups, dual-fork + FinderInfo + timestamp preservation,
+// hard-linked snapshot deduplication, dry-run mode, retention pruning,
+// manifest integrity, overdue health evaluation, and async scheduler lifecycle.
+
+import Foundation
+import Testing
+import AFPProtocol
+import AFPServer
+import AFPSession
+import AppleTalkCore
+import Shared
+import Utilities
+@testable import AfterTalkClient
+
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+@Suite("AFP Scheduled Incremental Backups", .serialized)
+struct AFPBackupTests {
+
+    // MARK: - Helpers
+
+    private func makeTempDir(_ prefix: String) throws -> URL {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("aftertalk-\(prefix)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func makeFinderInfo(type: String, creator: String, flags: UInt16 = 0) -> Data {
+        var data = Data(type.utf8.prefix(4))
+        while data.count < 4 { data.append(0x20) }
+        data.append(contentsOf: creator.utf8.prefix(4))
+        while data.count < 8 { data.append(0x20) }
+        data.append(UInt8((flags >> 8) & 0xFF))
+        data.append(UInt8(flags & 0xFF))
+        data.append(Data(repeating: 0, count: 32 - data.count))
+        return data
+    }
+
+    private func inodeNumber(at url: URL) -> UInt64? {
+        #if canImport(Darwin) || canImport(Glibc)
+        var st = stat()
+        guard stat(url.path, &st) == 0 else { return nil }
+        return UInt64(st.st_ino)
+        #else
+        return nil
+        #endif
+    }
+
+    private func startLoopbackAFPServer(volumeRoot: URL, volumeName: String = "Macintosh HD") async throws -> (server: AFPServerCore, task: Task<Void, Never>, port: UInt16) {
+        let volume = LocalFilesystemVolume(
+            name: volumeName,
+            volumeID: 1,
+            rootPath: volumeRoot,
+            readOnly: false
+        )
+        let config = AFPServerConfig(
+            serverName: "Quadra 800 Test",
+            enableAppleTalk: false,
+            enableTCP: true,
+            tcpHost: "127.0.0.1",
+            tcpPort: 0,
+            advertisedTCPAddresses: ["127.0.0.1"],
+            enableBonjour: false,
+            supportedVersions: ["AFP2.2", "AFPVersion 2.1"],
+            supportedUAMs: ["No User Authent"],
+            allowGuest: true
+        )
+        let server = try await AFPServerCore(config: config, volumes: [volume])
+        let task = Task<Void, Never> { _ = try? await server.start() }
+        await server.waitUntilListening()
+        let boundPort = await server.boundTCPPort
+        let port = try #require(boundPort)
+        return (server, task, port)
+    }
+
+    private func openGuestSession(port: UInt16, readOnly: Bool = true) async throws -> AFPSession {
+        let transport = DSITransport(host: "127.0.0.1", port: port)
+        let session = AFPSession(
+            config: AFPSessionConfig(transport: .tcp(host: "127.0.0.1", port: port), readOnly: readOnly),
+            transport: transport
+        )
+        try await session.connect()
+        try await session.loginGuest()
+        return session
+    }
+
+    private func writeResourceForkOverAFP(
+        port: UInt16,
+        volumeName: String = "Macintosh HD",
+        fileName: String,
+        resourceFork: Data
+    ) async throws {
+        let session = try await openGuestSession(port: port, readOnly: false)
+        defer { Task { await session.disconnect() } }
+        try await session.openVolume(volumeName)
+        let ref = try await session.openFork(fileName, resourceFork: true, accessMode: .readWrite)
+        _ = try await session.writeFork(ref, offset: 0, data: resourceFork)
+        try await session.closeFork(ref)
+    }
+
+    private func setFinderInfoOverAFP(
+        port: UInt16,
+        volumeName: String = "Macintosh HD",
+        directoryPath: String = "/",
+        fileName: String,
+        finderInfo: Data
+    ) async throws {
+        let session = try await openGuestSession(port: port, readOnly: false)
+        defer { Task { await session.disconnect() } }
+        try await session.openVolume(volumeName)
+        if directoryPath != "/" {
+            try await session.changeDirectory(directoryPath)
+        }
+        guard let volumeID = await session.activeVolumeID else { return }
+        let info = try await session.getFileInfo(fileName)
+        try await session.afpClient.setFileDirParams(
+            volumeID: volumeID,
+            directoryID: info.parentDirectoryID,
+            path: fileName,
+            finderInfo: FinderInfo(data: finderInfo)
+        )
+    }
+
+    // MARK: - Loopback End-to-End Incremental Backup Tests
+
+    @Test("Full backup, incremental skip (hard-link), modified fork re-copy, dual-fork + FinderInfo + date preservation", .timeLimit(.minutes(1)))
+    func fullIncrementalModifiedAndMetadataPreservation() async throws {
+        let sourceRoot = try makeTempDir("afp-src")
+        let destRoot = try makeTempDir("afp-dst")
+        defer {
+            try? FileManager.default.removeItem(at: sourceRoot)
+            try? FileManager.default.removeItem(at: destRoot)
+        }
+
+        // Seed vintage Mac source tree with nested folder, dual-fork app, and text document.
+        let docsDir = sourceRoot.appendingPathComponent("Documents", isDirectory: true)
+        try FileManager.default.createDirectory(at: docsDir, withIntermediateDirectories: true)
+
+        let readmeURL = docsDir.appendingPathComponent("ReadMe.txt")
+        let readmeData = Data("Welcome to Macintosh!\r".utf8)
+        let readmeFinder = makeFinderInfo(type: "TEXT", creator: "ttxt")
+        let readmeModDate = Date(timeIntervalSince1970: 1_700_000_000)
+        try readmeData.write(to: readmeURL)
+        try FileManager.default.setAttributes([.modificationDate: readmeModDate], ofItemAtPath: readmeURL.path)
+
+        let appURL = sourceRoot.appendingPathComponent("TeachText")
+        let appData = Data([0x01, 0x02, 0x03, 0x04, 0x05])
+        let appRsrc = Data(repeating: 0x5A, count: 384)
+        let appFinder = makeFinderInfo(type: "APPL", creator: "ttxt", flags: 0x2000)
+        let appModDate = Date(timeIntervalSince1970: 1_650_000_000)
+        try appData.write(to: appURL)
+        try FileManager.default.setAttributes([.modificationDate: appModDate], ofItemAtPath: appURL.path)
+
+        let (server, serverTask, port) = try await startLoopbackAFPServer(volumeRoot: sourceRoot)
+        defer {
+            Task {
+                await server.stop()
+                serverTask.cancel()
+            }
+        }
+
+        // Seed Classic Mac FinderInfo & TeachText's resource fork via AFP so LocalFilesystemVolume
+        // serves them identically on both macOS and Linux (without creating ._ AppleDouble files
+        // inside LocalFilesystemVolume's raw-sidecar directory).
+        try await setFinderInfoOverAFP(port: port, directoryPath: "/Documents", fileName: "ReadMe.txt", finderInfo: readmeFinder)
+        try await writeResourceForkOverAFP(port: port, fileName: "TeachText", resourceFork: appRsrc)
+        try await setFinderInfoOverAFP(port: port, directoryPath: "/", fileName: "TeachText", finderInfo: appFinder)
+        try FileManager.default.setAttributes([.modificationDate: readmeModDate], ofItemAtPath: readmeURL.path)
+        try FileManager.default.setAttributes([.modificationDate: appModDate], ofItemAtPath: appURL.path)
+
+        let job = AFPBackupJobConfig(
+            id: "test-quadra",
+            name: "Quadra 800 — Macintosh HD",
+            transport: AFPBackupTransportConfig(transportType: "tcp", host: "127.0.0.1", port: port),
+            isGuest: true,
+            volumeName: "Macintosh HD",
+            remoteSubpath: "/",
+            destinationPath: destRoot.path,
+            interval: .daily,
+            maxSnapshotsToKeep: 2
+        )
+
+        // 1. Initial full backup
+        let t1 = Date(timeIntervalSince1970: 1_760_000_000)
+        let session1 = try await openGuestSession(port: port)
+        let snap1 = try await AFPBackupEngine.runBackup(session: session1, config: job, now: t1)
+        await session1.disconnect()
+
+        #expect(snap1.status == .completed)
+        #expect(snap1.filesCopied == 2)
+        #expect(snap1.filesSkipped == 0)
+        #expect(snap1.previousSnapshotID == nil)
+        #expect(snap1.errors.isEmpty)
+        #expect(snap1.bytesTransferred == Int64(readmeData.count + appData.count + appRsrc.count))
+
+        // Verify lossless metadata & dual-fork preservation on snapshot 1
+        let snap1Vol = URL(fileURLWithPath: snap1.snapshotPath, isDirectory: true)
+            .appendingPathComponent("Macintosh HD", isDirectory: true)
+        let snap1Readme = snap1Vol.appendingPathComponent("Documents/ReadMe.txt")
+        let snap1App = snap1Vol.appendingPathComponent("TeachText")
+
+        #expect(try Data(contentsOf: snap1Readme) == readmeData)
+        #expect(MetadataWriter.readFinderInfo(at: snap1Readme)?.prefix(8) == Data("TEXTttxt".utf8))
+        let snap1ReadmeMod = (try FileManager.default.attributesOfItem(atPath: snap1Readme.path)[.modificationDate] as? Date)
+        #expect(Int64((snap1ReadmeMod?.timeIntervalSince1970 ?? 0).rounded()) == Int64(readmeModDate.timeIntervalSince1970))
+
+        #expect(try Data(contentsOf: snap1App) == appData)
+        #expect(MetadataWriter.readResourceFork(at: snap1App) == appRsrc)
+        #expect(MetadataWriter.readFinderInfo(at: snap1App)?.prefix(10) == appFinder.prefix(10))
+
+        // Verify manifest.json persisted and decodes cleanly
+        let listedAfter1 = await AFPBackupEngine.listSnapshots(in: destRoot.path)
+        #expect(listedAfter1.count == 1)
+        #expect(listedAfter1[0].id == snap1.id)
+        #expect(listedAfter1[0].entries.count == 2)
+
+        // 2. Dry-run when nothing changed -> 0 copied, 2 skipped, no new snapshot created
+        let tDry = t1.addingTimeInterval(30)
+        let sessionDry = try await openGuestSession(port: port)
+        let drySnap = try await AFPBackupEngine.runBackup(session: sessionDry, config: job, dryRun: true, now: tDry)
+        await sessionDry.disconnect()
+
+        #expect(drySnap.status == .dryRun)
+        #expect(drySnap.filesCopied == 0)
+        #expect(drySnap.filesSkipped == 2)
+        #expect(drySnap.bytesTransferred == 0)
+        #expect((await AFPBackupEngine.listSnapshots(in: destRoot.path)).count == 1)
+
+        // 3. Second incremental backup with zero changes -> both files hard-linked & skipped
+        let t2 = t1.addingTimeInterval(60)
+        let session2 = try await openGuestSession(port: port)
+        let snap2 = try await AFPBackupEngine.runBackup(session: session2, config: job, now: t2)
+        await session2.disconnect()
+
+        #expect(snap2.status == .completed)
+        #expect(snap2.previousSnapshotID == snap1.id)
+        #expect(snap2.filesCopied == 0)
+        #expect(snap2.filesSkipped == 2)
+        #expect(snap2.bytesTransferred == 0)
+
+        let snap2App = URL(fileURLWithPath: snap2.snapshotPath, isDirectory: true)
+            .appendingPathComponent("Macintosh HD/TeachText")
+        #expect(MetadataWriter.readResourceFork(at: snap2App) == appRsrc)
+        if let ino1 = inodeNumber(at: snap1App), let ino2 = inodeNumber(at: snap2App) {
+            #expect(ino1 == ino2)
+        }
+
+        // 4. Modify ReadMe.txt data fork + modification date; leave TeachText untouched.
+        let updatedReadmeData = Data("Welcome to Macintosh — Revised Edition!\r".utf8)
+        let updatedModDate = Date(timeIntervalSince1970: 1_710_000_000)
+        try updatedReadmeData.write(to: readmeURL)
+        try FileManager.default.setAttributes([.modificationDate: updatedModDate], ofItemAtPath: readmeURL.path)
+
+        let t3 = t1.addingTimeInterval(120)
+        let session3 = try await openGuestSession(port: port)
+        let snap3 = try await AFPBackupEngine.runBackup(session: session3, config: job, now: t3)
+        await session3.disconnect()
+
+        #expect(snap3.status == .completed)
+        #expect(snap3.previousSnapshotID == snap2.id)
+        #expect(snap3.filesCopied == 1)
+        #expect(snap3.filesSkipped == 1)
+        #expect(snap3.bytesTransferred == Int64(updatedReadmeData.count))
+
+        let snap3Vol = URL(fileURLWithPath: snap3.snapshotPath, isDirectory: true)
+            .appendingPathComponent("Macintosh HD", isDirectory: true)
+        #expect(try Data(contentsOf: snap3Vol.appendingPathComponent("Documents/ReadMe.txt")) == updatedReadmeData)
+        #expect(MetadataWriter.readResourceFork(at: snap3Vol.appendingPathComponent("TeachText")) == appRsrc)
+
+        // Retention pruning (maxSnapshotsToKeep: 2) should have removed snap1 and kept snap3 + snap2.
+        let remaining = await AFPBackupEngine.listSnapshots(in: destRoot.path)
+        #expect(remaining.count == 2)
+        #expect(remaining.map(\.id) == [snap3.id, snap2.id])
+    }
+
+    @Test("Modified resource fork triggers incremental re-copy even if data fork size is unchanged", .timeLimit(.minutes(1)))
+    func modifiedResourceForkRecopied() async throws {
+        let sourceRoot = try makeTempDir("afp-rsrc-src")
+        let destRoot = try makeTempDir("afp-rsrc-dst")
+        defer {
+            try? FileManager.default.removeItem(at: sourceRoot)
+            try? FileManager.default.removeItem(at: destRoot)
+        }
+
+        let fileURL = sourceRoot.appendingPathComponent("HyperStack")
+        try Data("stack-data".utf8).write(to: fileURL)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)], ofItemAtPath: fileURL.path)
+
+        let (server, serverTask, port) = try await startLoopbackAFPServer(volumeRoot: sourceRoot)
+        defer {
+            Task {
+                await server.stop()
+                serverTask.cancel()
+            }
+        }
+
+        try await setFinderInfoOverAFP(port: port, fileName: "HyperStack", finderInfo: makeFinderInfo(type: "STAK", creator: "WILD"))
+        try await writeResourceForkOverAFP(port: port, fileName: "HyperStack", resourceFork: Data(repeating: 0x11, count: 100))
+
+        let job = AFPBackupJobConfig(
+            id: "rsrc-test",
+            name: "HyperCard Backup",
+            transport: AFPBackupTransportConfig(transportType: "tcp", host: "127.0.0.1", port: port),
+            isGuest: true,
+            volumeName: "Macintosh HD",
+            destinationPath: destRoot.path
+        )
+
+        let s1 = try await openGuestSession(port: port)
+        let snap1 = try await AFPBackupEngine.runBackup(session: s1, config: job, now: Date(timeIntervalSince1970: 1_760_100_000))
+        await s1.disconnect()
+        #expect(snap1.filesCopied == 1)
+
+        // Grow resource fork only over AFP (data fork untouched)
+        let newRsrc = Data(repeating: 0x22, count: 240)
+        try await writeResourceForkOverAFP(port: port, fileName: "HyperStack", resourceFork: newRsrc)
+
+        let s2 = try await openGuestSession(port: port)
+        let snap2 = try await AFPBackupEngine.runBackup(session: s2, config: job, now: Date(timeIntervalSince1970: 1_760_100_120))
+        await s2.disconnect()
+
+        #expect(snap2.filesCopied == 1)
+        #expect(snap2.filesSkipped == 0)
+        let snap2File = URL(fileURLWithPath: snap2.snapshotPath, isDirectory: true)
+            .appendingPathComponent("Macintosh HD/HyperStack")
+        #expect(MetadataWriter.readResourceFork(at: snap2File) == newRsrc)
+    }
+
+    // MARK: - Manager Persistence & Scheduler Tests
+
+    @Test("AFPBackupManager persists jobs securely and runs scheduled backup automatically", .timeLimit(.minutes(1)))
+    func managerPersistenceAndAsyncScheduler() async throws {
+        let sourceRoot = try makeTempDir("afp-mgr-src")
+        let destRoot = try makeTempDir("afp-mgr-dst")
+        let configDir = try makeTempDir("afp-mgr-cfg")
+        defer {
+            try? FileManager.default.removeItem(at: sourceRoot)
+            try? FileManager.default.removeItem(at: destRoot)
+            try? FileManager.default.removeItem(at: configDir)
+        }
+
+        try Data("Scheduled note".utf8).write(to: sourceRoot.appendingPathComponent("Note.txt"))
+
+        let (server, serverTask, port) = try await startLoopbackAFPServer(volumeRoot: sourceRoot)
+        defer {
+            Task {
+                await server.stop()
+                serverTask.cancel()
+            }
+        }
+
+        let configURL = configDir.appendingPathComponent("backups.json")
+        let manager = AFPBackupManager(
+            configURL: configURL,
+            pollInterval: .milliseconds(50)
+        )
+
+        let job = AFPBackupJobConfig(
+            id: "sched-mac",
+            name: "Scheduled Mac",
+            transport: AFPBackupTransportConfig(transportType: "tcp", host: "127.0.0.1", port: port),
+            isGuest: true,
+            volumeName: "Macintosh HD",
+            destinationPath: destRoot.path,
+            interval: .hourly,
+            enabled: true
+        )
+        _ = try await manager.upsertJob(job)
+
+        // Verify persisted JSON exists and reloads cleanly in a new manager instance
+        let reloaded = AFPBackupManager(configURL: configURL)
+        let reloadedJobs = await reloaded.listJobs()
+        #expect(reloadedJobs.count == 1)
+        #expect(reloadedJobs[0].id == "sched-mac")
+
+        // Start async scheduler -> due immediately because never backed up yet
+        await manager.startScheduler()
+        #expect(await manager.isSchedulerRunning == true)
+
+        var completed = false
+        for _ in 0..<80 {
+            let snaps = (try? await manager.listSnapshots(forJobID: "sched-mac")) ?? []
+            if !snaps.isEmpty {
+                completed = true
+                #expect(snaps[0].filesCopied == 1)
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        await manager.stopScheduler()
+        #expect(await manager.isSchedulerRunning == false)
+        #expect(completed == true)
+    }
+
+    // MARK: - Overdue Health & Change-Detection Unit Tests
+
+    @Test("Overdue warning evaluation covers healthy, overdue, never-backed-up, disabled, and manual jobs")
+    func overdueWarningCalculation() {
+        let now = Date(timeIntervalSince1970: 1_760_500_000)
+        let baseJob = AFPBackupJobConfig(
+            id: "se30",
+            name: "Macintosh SE/30",
+            transport: AFPBackupTransportConfig(host: "65280.226.254"),
+            destinationPath: "/tmp/se30",
+            interval: .daily,
+            enabled: true,
+            createdAt: now.addingTimeInterval(-86_400 * 5)
+        )
+
+        func makeSnap(completedAt: Date, status: AFPBackupSnapshotStatus = .completed) -> AFPBackupSnapshotManifest {
+            AFPBackupSnapshotManifest(
+                id: "snap-\(Int(completedAt.timeIntervalSince1970))",
+                jobID: "se30",
+                jobName: "Macintosh SE/30",
+                serverName: "SE/30",
+                volumeName: "HD",
+                remoteSubpath: "/",
+                contentSubdirectory: "HD",
+                snapshotPath: "/tmp/se30/snap",
+                previousSnapshotID: nil,
+                startedAt: completedAt.addingTimeInterval(-10),
+                completedAt: completedAt,
+                durationSeconds: 10,
+                status: status,
+                filesCopied: 5,
+                filesSkipped: 0,
+                directoriesCreated: 1,
+                bytesTransferred: 1024,
+                totalLogicalBytes: 1024,
+                errors: [],
+                entries: []
+            )
+        }
+
+        // 1. Recent backup (2 hours ago, daily window = 36h) -> healthy
+        let healthy = AFPBackupHealthEvaluator.evaluate(
+            job: baseJob,
+            snapshots: [makeSnap(completedAt: now.addingTimeInterval(-7_200))],
+            isRunning: false,
+            activeProgress: nil,
+            lastError: nil,
+            now: now
+        )
+        #expect(healthy.health == .healthy)
+        #expect(healthy.overdueWarning == nil)
+
+        // 2. Stale backup (48 hours ago, daily window = 36h) -> overdue
+        let overdue = AFPBackupHealthEvaluator.evaluate(
+            job: baseJob,
+            snapshots: [makeSnap(completedAt: now.addingTimeInterval(-172_800))],
+            isRunning: false,
+            activeProgress: nil,
+            lastError: nil,
+            now: now
+        )
+        #expect(overdue.health == .overdue)
+        #expect(overdue.overdueWarning != nil)
+        #expect((overdue.overdueBySeconds ?? 0) > 40_000)
+
+        // 3. Never backed up, created 5 days ago -> overdue
+        let neverOverdue = AFPBackupHealthEvaluator.evaluate(
+            job: baseJob,
+            snapshots: [],
+            isRunning: false,
+            activeProgress: nil,
+            lastError: nil,
+            now: now
+        )
+        #expect(neverOverdue.health == .overdue)
+        #expect(neverOverdue.overdueWarning?.contains("never") == true)
+
+        // 4. Disabled job -> disabled (never triggers overdue warning)
+        var disabledJob = baseJob
+        disabledJob.enabled = false
+        let disabledStatus = AFPBackupHealthEvaluator.evaluate(
+            job: disabledJob,
+            snapshots: [],
+            isRunning: false,
+            activeProgress: nil,
+            lastError: nil,
+            now: now
+        )
+        #expect(disabledStatus.health == .disabled)
+        #expect(disabledStatus.overdueWarning == nil)
+
+        // 5. Manual job -> neverBackedUp (never triggers overdue warning)
+        var manualJob = baseJob
+        manualJob.interval = .manual
+        let manualStatus = AFPBackupHealthEvaluator.evaluate(
+            job: manualJob,
+            snapshots: [],
+            isRunning: false,
+            activeProgress: nil,
+            lastError: nil,
+            now: now
+        )
+        #expect(manualStatus.health == .neverBackedUp)
+        #expect(manualStatus.overdueWarning == nil)
+    }
+
+    @Test("AFPBackupFileRecord change detection checks fork lengths, modification timestamp, and FinderInfo")
+    func fileRecordChangeDetection() {
+        let hexA = Data(repeating: 0xAA, count: 32).afpLowercaseHexString()
+        let hexB = Data(repeating: 0xBB, count: 32).afpLowercaseHexString()
+        let rec = AFPBackupFileRecord(
+            relativePath: "ReadMe",
+            remotePath: "ReadMe",
+            dataForkLength: 512,
+            resourceForkLength: 128,
+            modificationTimestamp: 1_700_000_000,
+            creationTimestamp: 1_600_000_000,
+            finderInfoHex: hexA,
+            fileType: "TEXT",
+            fileCreator: "ttxt",
+            action: .copied,
+            bytesTransferred: 640
+        )
+
+        #expect(rec.matchesRemote(dataForkLength: 512, resourceForkLength: 128, modificationTimestamp: 1_700_000_000, finderInfoHex: hexA))
+        #expect(!rec.matchesRemote(dataForkLength: 513, resourceForkLength: 128, modificationTimestamp: 1_700_000_000, finderInfoHex: hexA))
+        #expect(!rec.matchesRemote(dataForkLength: 512, resourceForkLength: 129, modificationTimestamp: 1_700_000_000, finderInfoHex: hexA))
+        #expect(!rec.matchesRemote(dataForkLength: 512, resourceForkLength: 128, modificationTimestamp: 1_700_000_001, finderInfoHex: hexA))
+        #expect(!rec.matchesRemote(dataForkLength: 512, resourceForkLength: 128, modificationTimestamp: 1_700_000_000, finderInfoHex: hexB))
+
+        var errRec = rec
+        errRec.action = .error
+        #expect(!errRec.matchesRemote(dataForkLength: 512, resourceForkLength: 128, modificationTimestamp: 1_700_000_000, finderInfoHex: hexA))
+    }
+
+    @Test("Hard-linking preserves companion AppleDouble sidecars (FinderInfo + ResourceFork + FileDates)")
+    func hardLinkPreservesAppleDoubleSidecar() throws {
+        let dirA = try makeTempDir("afp-ad-a")
+        let dirB = try makeTempDir("afp-ad-b")
+        defer {
+            try? FileManager.default.removeItem(at: dirA)
+            try? FileManager.default.removeItem(at: dirB)
+        }
+
+        let srcFile = dirA.appendingPathComponent("App")
+        let dstFile = dirB.appendingPathComponent("App")
+        try Data("data-fork".utf8).write(to: srcFile)
+
+        let created = Date(timeIntervalSince1970: 1_600_000_000)
+        let modified = Date(timeIntervalSince1970: 1_700_000_000)
+        let finderInfo = makeFinderInfo(type: "APPL", creator: "MACS", flags: 0x0100)
+        let rsrc = Data(repeating: 0x7E, count: 192)
+        let appleDoubleBytes = AppleDouble.build(
+            finderInfo: finderInfo,
+            resourceFork: rsrc,
+            dates: AppleDouble.FileDates(creationDate: created, modificationDate: modified)
+        )
+        let srcSidecar = MetadataWriter.appleDoubleURL(for: srcFile)
+        try appleDoubleBytes.write(to: srcSidecar)
+
+        try AFPBackupEngine.linkOrCopyWithSidecar(from: srcFile, to: dstFile)
+
+        let dstSidecar = MetadataWriter.appleDoubleURL(for: dstFile)
+        #expect(FileManager.default.fileExists(atPath: dstSidecar.path))
+        if let srcIno = inodeNumber(at: srcSidecar), let dstIno = inodeNumber(at: dstSidecar) {
+            #expect(srcIno == dstIno)
+        }
+        let parsed = try #require(AppleDouble.parse(try Data(contentsOf: dstSidecar)))
+        #expect(parsed.finderInfo?.prefix(10) == finderInfo.prefix(10))
+        #expect(parsed.resourceFork == rsrc)
+        #expect(parsed.dates?.creationDate?.timeIntervalSince1970 == created.timeIntervalSince1970)
+        #expect(parsed.dates?.modificationDate?.timeIntervalSince1970 == modified.timeIntervalSince1970)
+    }
+}

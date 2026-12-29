@@ -130,6 +130,43 @@ struct TimbuktuMCPTests {
             #expect(inputVal.objectValue?["action"]?.stringValue == "click")
             #expect(afterPNG != nil)
             #expect(afterPNG?.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
+
+            // Verify special Classic Mac key combo dispatch (`action: "key"`)
+            let (keyVal, _) = try await StandaloneMCPBackend.executeTimbuktuInput(
+                provider: host,
+                action: "key",
+                x: nil,
+                y: nil,
+                key: "cmd+shift+3",
+                text: nil,
+                modifiers: nil,
+                captureScreenshot: false,
+                settleMilliseconds: nil,
+                credentials: .guest,
+                timeout: .seconds(15)
+            )
+            #expect(keyVal.objectValue?["ok"]?.boolValue == true)
+            #expect(keyVal.objectValue?["action"]?.stringValue == "key")
+            #expect(keyVal.objectValue?["adb_key_code"]?.intValue == 0x14)
+            #expect(keyVal.objectValue?["mac_roman_char"]?.intValue == Int(UInt8(ascii: "3")))
+            #expect(keyVal.objectValue?["modifiers_raw"]?.intValue == Int(ClassicMacModifiers([.command, .shift]).rawValue))
+
+            let (f15Val, _) = try await StandaloneMCPBackend.executeTimbuktuInput(
+                provider: host,
+                action: "key",
+                x: nil,
+                y: nil,
+                key: "f15",
+                text: nil,
+                modifiers: nil,
+                captureScreenshot: false,
+                settleMilliseconds: nil,
+                credentials: .guest,
+                timeout: .seconds(15)
+            )
+            #expect(f15Val.objectValue?["ok"]?.boolValue == true)
+            #expect(f15Val.objectValue?["adb_key_code"]?.intValue == 0x71)
+            #expect(f15Val.objectValue?["mac_roman_char"]?.intValue == 0x10)
         } catch {
             await host.stop()
             throw error

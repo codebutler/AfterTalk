@@ -52,6 +52,14 @@ extension StandaloneMCPBackend {
             "zone_name": .string(cfg.zoneName),
             "visibility": .string(snap.visibility.rawValue),
             "privacy_policy": .string(cfg.privacyPolicy.rawValue),
+            "ddp_priority_queue": .object([
+                "always_on": .bool(true),
+                "realtime_dispatched": .int(Int(snap.ddpPriorityStats.realtimeDispatched)),
+                "interactive_dispatched": .int(Int(snap.ddpPriorityStats.interactiveDispatched)),
+                "background_dispatched": .int(Int(snap.ddpPriorityStats.backgroundDispatched)),
+                "background_anti_starvation_dispatched": .int(Int(snap.ddpPriorityStats.backgroundAntiStarvationDispatched)),
+                "dropped_background": .int(Int(snap.ddpPriorityStats.droppedBackground)),
+            ]),
             "connected_relays": .int(snap.connectedRelayCount),
             "relays": .array(snap.relayStatuses.map { r in
                 var relayObj: [String: Value] = [
