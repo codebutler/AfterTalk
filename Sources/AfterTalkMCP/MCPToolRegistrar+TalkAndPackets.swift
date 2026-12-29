@@ -34,7 +34,7 @@ extension MCPToolRegistrar {
             let val = try await backend.listZones(
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
                 localOnly: args["local_only"]?.boolValue ?? false,
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 2.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 2.0
             )
             return MCPValueCodec.result(val)
         }
@@ -60,7 +60,7 @@ extension MCPToolRegistrar {
                 zone: args["zone"]?.stringValue,
                 probeAFP: args["probe_afp"]?.boolValue ?? true,
                 groupByMachine: args["group_by_machine"]?.boolValue ?? true,
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 3.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 3.0
             )
             return MCPValueCodec.result(val)
         }
@@ -114,7 +114,7 @@ extension MCPToolRegistrar {
                 port: args["port"]?.intValue.flatMap { UInt16(exactly: $0) },
                 ntpVersion: args["ntp_version"]?.intValue.flatMap { UInt8(exactly: $0) },
                 localTime: args["local_time"]?.boolValue ?? false,
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 3.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 3.0
             )
             return MCPValueCodec.result(val)
         }
@@ -136,7 +136,7 @@ extension MCPToolRegistrar {
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
                 protocols: args["protocols"]?.arrayValue?.compactMap(\.stringValue),
                 maxPackets: min(500, max(1, args["max_packets"]?.intValue ?? 50)),
-                durationSeconds: min(30.0, max(0.2, args["duration_seconds"]?.doubleValue ?? 5.0)),
+                durationSeconds: min(30.0, max(0.2, args["duration_seconds"]?.numericDoubleValue ?? 5.0)),
                 includeHex: args["include_hex"]?.boolValue ?? false,
                 redactCredentials: args["redact_credentials"]?.boolValue ?? true
             )

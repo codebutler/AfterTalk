@@ -473,7 +473,7 @@ public enum MCPServiceConfigParser {
     public static func parseMacIP(_ cfg: [String: Value]) throws -> ParsedMacIPConfig {
         let socket = UInt8(clamping: cfg["socket"]?.intValue ?? Int(MacIPGatewayConfiguration.Defaults.socket))
         let mtu = cfg["mtu"]?.intValue ?? MacIPGatewayConfiguration.Defaults.mtu
-        let leaseDuration = cfg["lease_duration"]?.doubleValue ?? MacIPGatewayConfiguration.Defaults.leaseDuration
+        let leaseDuration = cfg["lease_duration"]?.numericDoubleValue ?? MacIPGatewayConfiguration.Defaults.leaseDuration
         let enableICMP = cfg["enable_icmp_proxy"]?.boolValue ?? MacIPGatewayConfiguration.Defaults.enableICMPProxy
 
         let config = try MacIPGatewayConfiguration.build(

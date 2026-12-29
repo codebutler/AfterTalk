@@ -193,7 +193,11 @@ public final class ANAUDPSocket: @unchecked Sendable {
         var yes: Int32 = 1
         _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
         #if canImport(Darwin)
-        _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &yes, socklen_t(MemoryLayout<Int32>.size))
+        // Only enable SO_REUSEPORT when explicitly sharing a static well-known port (e.g. UDP 3283);
+        // OS-assigned ephemeral ports (`bindPort == 0`) should remain exclusively owned.
+        if bindPort != 0 {
+            _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &yes, socklen_t(MemoryLayout<Int32>.size))
+        }
         #endif
         if allowBroadcast {
             _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_BROADCAST, &yes, socklen_t(MemoryLayout<Int32>.size))

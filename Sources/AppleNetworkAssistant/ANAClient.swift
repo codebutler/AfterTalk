@@ -105,6 +105,7 @@ public enum ANAClient {
         timeout: Duration = .seconds(2)
     ) async throws -> [(endpoint: ANAClientEndpoint, discovery: ANADiscoveryReply)] {
         let targetIP = try await ANAUDPSocket.resolveIPv4Async(targetHost)
+        let isUnicastTarget = targetIP != 0xFFFF_FFFF && (targetIP & 0xFF) != 0xFF
         // Classic Mac `PROC 600` (`FUN_10004a6c`) sends 0x06 discovery replies back to static UDP 3283.
         let sock = try ANAUDPSocket.openClientSocket(
             remoteIPv4: targetIP,
@@ -118,24 +119,15 @@ public enum ANAClient {
         )
         let wire = try ANAWireCodec.encodeDatagram(probe, maxPayloadSize: ANAConstants.maxUDPPayloadSize)
         try sock.send(wire, toIPv4: targetIP, port: port)
+        let probeInterval: Duration = .milliseconds(400)
         var lastProbeSent = ContinuousClock.now
 
         var resultsByKey: [String: (ANAClientEndpoint, ANADiscoveryReply)] = [:]
-        let deadline = ContinuousClock.now.advanced(by: timeout)
-        while ContinuousClock.now < deadline && !Task.isCancelled {
-            let remaining = deadline - ContinuousClock.now
-            let pollTimeout = remaining < .milliseconds(100) ? remaining : .milliseconds(100)
-            let received = try await sock.receiveOnceAsync(maxBytes: 2048, timeout: pollTimeout)
-            guard let (raw, srcIP, srcPort) = received else {
-                // Re-send the UDP discovery probe every 400 ms while waiting for an initial reply
-                // so transient packet loss or listener startup jitter never stalls discovery.
-                if resultsByKey.isEmpty, ContinuousClock.now - lastProbeSent >= .milliseconds(400) {
-                    try? sock.send(wire, toIPv4: targetIP, port: port)
-                    lastProbeSent = ContinuousClock.now
-                }
-                continue
-            }
-            guard let dgram = try? ANAWireCodec.decodeDatagram(raw) else { continue }
+
+        // Decode a single UDP reply (`0x06` unsolicited or `0x0000` RPC echoing `0x15`) and
+        // return `true` if a targeted unicast probe has been satisfied and can exit early.
+        func consumeReply(_ raw: Data, srcIP: UInt32, srcPort: UInt16) -> Bool {
+            guard let dgram = try? ANAWireCodec.decodeDatagram(raw) else { return false }
 
             let replyPayload: Data?
             if dgram.handlerID == ANAOpcodes.discoveryReply {
@@ -157,11 +149,62 @@ public enum ANAClient {
                 )
                 resultsByKey["\(hostStr):\(srcPort)"] = (ep, disc)
                 // If probing a specific unicast host, return immediately upon first reply.
-                if targetIP != 0xFFFF_FFFF && (targetIP & 0xFF) != 0xFF {
+                if isUnicastTarget {
+                    return true
+                }
+            }
+            return false
+        }
+
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while !Task.isCancelled {
+            let now = ContinuousClock.now
+            guard now < deadline else { break }
+
+            // Avoid 100ms wakeup thrashing under strict cooperative-pool contention:
+            // stay parked in `sock` until the next 400ms probe retransmit boundary while
+            // awaiting an initial reply, or for the full remaining window once collecting
+            // additional broadcast replies.
+            let waitTimeout: Duration
+            if resultsByKey.isEmpty {
+                let nextProbeAt = lastProbeSent.advanced(by: probeInterval)
+                if now >= nextProbeAt {
+                    try? sock.send(wire, toIPv4: targetIP, port: port)
+                    lastProbeSent = now
+                    waitTimeout = min(deadline - now, probeInterval)
+                } else {
+                    waitTimeout = min(deadline - now, nextProbeAt - now)
+                }
+            } else {
+                waitTimeout = deadline - now
+            }
+
+            let received = try await sock.receiveOnceAsync(maxBytes: 2048, timeout: waitTimeout)
+            guard let (raw, srcIP, srcPort) = received else {
+                // Re-send the UDP discovery probe every 400 ms while waiting for an initial reply
+                // so transient packet loss or listener startup jitter never stalls discovery.
+                let afterWait = ContinuousClock.now
+                if resultsByKey.isEmpty, afterWait < deadline, afterWait - lastProbeSent >= probeInterval {
+                    try? sock.send(wire, toIPv4: targetIP, port: port)
+                    lastProbeSent = afterWait
+                }
+                continue
+            }
+            if consumeReply(raw, srcIP: srcIP, srcPort: srcPort) {
+                break
+            }
+        }
+
+        // Always drain any already-buffered datagrams that arrived on `ANAUDPSocket.ioQueue`
+        // while this task was waiting to resume on Swift's cooperative pool as the deadline elapsed.
+        if !Task.isCancelled && !(isUnicastTarget && !resultsByKey.isEmpty) {
+            while let (raw, srcIP, srcPort) = try sock.receiveOnce(maxBytes: 2048) {
+                if consumeReply(raw, srcIP: srcIP, srcPort: srcPort) {
                     break
                 }
             }
         }
+
         return resultsByKey.values.sorted { $0.0.name.lowercased() < $1.0.name.lowercased() }
     }
 
