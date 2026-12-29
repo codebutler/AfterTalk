@@ -11,7 +11,8 @@
 //   (multi-fabric or 6+ devices on one fabric, vertical rail at gwX + 10, zero bend)
 // - Left-to-Right vertical splitter bar (`vcol`) with zero detour bends & zero chaining
 // - Active-only filtering (strictly hides disconnected P2P peers & inactive/empty ports)
-// - Wire styling (neutral solid trunk, dotted stub for Relayed P2P, solid LAN vs dashed remote)
+// - Wire styling (solid local LAN/router stubs, dashed Direct P2P/AURP/ARAP stubs,
+//   dotted Relayed P2P stubs, and always-solid colored Level 2 -> Level 3 fabric spines)
 // - Clean single-interface labels (`EtherTalk`, `LocalTalk`, `TCP/IP`, `ARAP Dial-In`),
 //   appending interface suffix only when 2+ active ports share a fabric
 // - OS-era Mac icon selection (ANA Gestalt('sysv') BCD, osVersion text, AFP version/machineType)
@@ -292,7 +293,7 @@ final class NetworkMapModelTests: XCTestCase {
         )
         XCTAssertEqual(
             NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .etherTalk, rawServiceNames: ["DeskWriter"]),
-            .printer
+            .styleWriter
         )
     }
 
@@ -404,7 +405,7 @@ final class NetworkMapModelTests: XCTestCase {
         // Mac sharing printer keeps mini printer icon alongside AFP and ANA + picks Mac OS 9 icon
         let q800 = snap.nodes.first { $0.title == "Quadra 800" }
         XCTAssertNotNil(q800)
-        XCTAssertEqual(q800?.icon, .macOS9)
+        XCTAssertEqual(q800?.icon, .macBeigeTower)
         XCTAssertFalse(q800?.isDedicatedPrinter ?? true)
         XCTAssertTrue(q800?.visibleCardServices.contains(.afp) ?? false)
         XCTAssertTrue(q800?.visibleCardServices.contains(.pap) ?? false)
@@ -585,7 +586,7 @@ final class NetworkMapModelTests: XCTestCase {
         XCTAssertTrue(sevenLR.tapDots.filter(\.isTrunk).isEmpty, "Single-gateway Left-to-Right straight trunk must remain dot-free")
     }
 
-    // MARK: - Wire Styling (Solid Local, Dashed Remote, Dotted Relayed P2P Trunk Stub)
+    // MARK: - Wire Styling (Solid Local Stubs, Dashed Remote Stubs, Dotted Relayed P2P Stub, Always-Solid Fabric Spines)
 
     func testWireStylingForDirectVsRelayedP2PAndAllFabrics() {
         let input = NetworkMapInput(
@@ -600,6 +601,7 @@ final class NetworkMapModelTests: XCTestCase {
                 NetworkMapNBPEntityInput(id: "p1", object: "Direct Mac", type: "AFPServer", zone: "DirectZone", network: 41001, node: 10, socket: 254, interfaceName: "p2p:direct", isAFP: true),
                 NetworkMapNBPEntityInput(id: "p2", object: "Relayed Mac", type: "AFPServer", zone: "RelayZone", network: 41002, node: 10, socket: 254, interfaceName: "p2p:relayed", isAFP: true),
                 NetworkMapNBPEntityInput(id: "r1", object: "Museum Server", type: "AFPServer", zone: "Museum", network: 301, node: 9, socket: 254, interfaceName: "aurp:gw1", isAFP: true),
+                NetworkMapNBPEntityInput(id: "r2", object: "Lab Annex", type: "AFPServer", zone: "Annex", network: 401, node: 9, socket: 254, interfaceName: "en0", isAFP: true),
             ],
             tcpServers: [
                 NetworkMapTCPServerInput(id: "t1", name: "Mac mini G4", host: "192.168.1.40", port: 548),
@@ -610,6 +612,7 @@ final class NetworkMapModelTests: XCTestCase {
             ],
             routerGateways: [
                 NetworkMapRouterGatewayInput(id: "gw1", label: "AURP Tunnel", isAURP: true, portID: "aurp:gw1", hopCount: 2, networkRanges: [(300, 310)], zones: ["Museum"]),
+                NetworkMapRouterGatewayInput(id: "gw2", label: "Local RTMP Router", isAURP: false, portID: "en0", hopCount: 1, networkRanges: [(400, 410)], zones: ["Annex"]),
             ],
             arapClients: [
                 NetworkMapARAPClientInput(id: "arap-1", label: "PowerBook 1400", protocolLabel: "ARAP 2.0", addressDisplay: "500.2", zone: "Dial-In", network: 500, node: 2),
@@ -620,18 +623,73 @@ final class NetworkMapModelTests: XCTestCase {
         XCTAssertEqual(snap.activeFabrics, NetworkMapFabric.allCases)
         assertBothOrientationsValid(snap)
 
-        let td = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: .topDown)
+        // Verify exact snapshot-level edge styles before layout
+        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "port:etherTalk:en0" }?.style, .solid)
+        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "port:localTalk:tt0" }?.style, .solid)
+        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "port:tcpIP:tcp" }?.style, .solid)
+        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "router:gw2" }?.style, .solid)
+        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "p2p:direct" }?.style, .dashed)
+        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "router:gw1" }?.style, .dashed)
+        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == NetworkMapSnapshot.arapGatewayNodeID }?.style, .dashed)
+        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "p2p:relayed" }?.style, .dotted)
+        XCTAssertTrue(
+            snap.edges.filter { !$0.isTrunk }.allSatisfy { $0.style == .solid },
+            "All Level 2 -> Level 3 snapshot edges (including P2P, Router, ARAP) must be solid"
+        )
 
-        // Direct P2P trunk stub is SOLID neutral; Relayed P2P trunk stub is DOTTED!
-        let directStub = td.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "p2p:direct" }
-        let relayedStub = td.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "p2p:relayed" }
-        XCTAssertEqual(directStub?.edge.style, .solid)
-        XCTAssertEqual(relayedStub?.edge.style, .dotted)
+        // Verify routed edge styles in BOTH Top-Down and Left-to-Right orientations
+        for orientation in NetworkMapOrientation.allCases {
+            let layout = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: orientation)
 
-        // Non-trunk fabric edges: LAN solid, P2P/Router/ARAP dashed!
-        let fabricEdges = td.edges.filter { !$0.edge.isTrunk }
-        XCTAssertTrue(fabricEdges.filter { $0.edge.fabric == .etherTalk || $0.edge.fabric == .localTalk || $0.edge.fabric == .tcpIP }.allSatisfy { $0.edge.style == .solid })
-        XCTAssertTrue(fabricEdges.filter { $0.edge.fabric == .p2p || $0.edge.fabric == .router || $0.edge.fabric == .arap }.allSatisfy { $0.edge.style == .dashed })
+            // Hub -> local interfaces & local non-tunneled RTMP router stubs are SOLID
+            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "port:etherTalk:en0" }?.edge.style, .solid, "EtherTalk stub in \(orientation)")
+            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "port:localTalk:tt0" }?.edge.style, .solid, "LocalTalk stub in \(orientation)")
+            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "port:tcpIP:tcp" }?.edge.style, .solid, "TCP/IP stub in \(orientation)")
+            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "router:gw2" }?.edge.style, .solid, "Local RTMP router stub in \(orientation)")
+
+            // Hub -> Direct P2P / AURP Router / ARAP Dial-In stubs are DASHED
+            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "p2p:direct" }?.edge.style, .dashed, "Direct P2P stub in \(orientation)")
+            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "router:gw1" }?.edge.style, .dashed, "AURP router stub in \(orientation)")
+            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == NetworkMapSnapshot.arapGatewayNodeID }?.edge.style, .dashed, "ARAP stub in \(orientation)")
+
+            // Hub -> Relayed P2P stub is DOTTED
+            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "p2p:relayed" }?.edge.style, .dotted, "Relayed P2P stub in \(orientation)")
+
+            // ALL Level 2 -> Level 3 Gateway/Peer -> Device edges (including under P2P, Router, ARAP) are SOLID
+            let fabricEdges = layout.edges.filter { !$0.edge.isTrunk }
+            XCTAssertFalse(fabricEdges.isEmpty)
+            for fabric in NetworkMapFabric.allCases {
+                let edgesForFabric = fabricEdges.filter { $0.edge.fabric == fabric }
+                XCTAssertFalse(edgesForFabric.isEmpty, "Expected fabric edges for \(fabric) in \(orientation)")
+                XCTAssertTrue(
+                    edgesForFabric.allSatisfy { $0.edge.style == .solid },
+                    "All Level 2 -> Level 3 edges for \(fabric) must be solid in \(orientation)"
+                )
+            }
+        }
+
+        // Single-gateway remote P2P map (solo Direct P2P and solo Relayed P2P) keeps a single uniform dashed/dotted hub->peer link
+        for isRelayed in [false, true] {
+            let soloSnap = NetworkMapSnapshot.build(from: NetworkMapInput(
+                hubName: "Studio Mac",
+                nbpEntities: [
+                    NetworkMapNBPEntityInput(id: "solo-1", object: "PowerBook G3", type: "AFPServer", zone: "Alice", network: 41001, node: 10, socket: 254, interfaceName: "p2p:solo", isAFP: true),
+                ],
+                p2pPeers: [
+                    NetworkMapP2PPeerInput(peerID: "solo", displayName: "Alice", zoneName: "Alice", isConnected: true, isRelayed: isRelayed, virtualNetworks: [41001]),
+                ]
+            ))
+            let expectedStubStyle: NetworkMapEdgeStyle = isRelayed ? .dotted : .dashed
+            for orientation in NetworkMapOrientation.allCases {
+                let layout = NetworkMapLayoutEngine.layout(snapshot: soloSnap, orientation: orientation)
+                assertStrictlyOrthogonalEdges(layout)
+                assertZeroNodeOverlaps(layout)
+                let trunkEdges = layout.edges.filter { $0.edge.isTrunk }
+                XCTAssertEqual(trunkEdges.count, 1, "Single remote gateway should emit one uniform trunk edge in \(orientation)")
+                XCTAssertEqual(trunkEdges.first?.edge.style, expectedStubStyle)
+                XCTAssertTrue(layout.edges.filter { !$0.edge.isTrunk }.allSatisfy { $0.edge.style == .solid })
+            }
+        }
 
         // ARAP Dial-In has a proper Level-2 gateway (`gw:arap`) with Level-3 `PowerBook 1400` hanging beneath it
         let arapGw = snap.nodes.first { $0.kind == .arapGateway }
@@ -817,5 +875,251 @@ final class NetworkMapModelTests: XCTestCase {
         )
         XCTAssertFalse(hub.supportsClipboardSync)
         XCTAssertFalse(hub.supportsClipboardTyping)
+    }
+
+    // MARK: - Live Per-Node & Per-Interface Packet Counter Propagation
+
+    func testNBPEntityAndPortPacketCountersPropagateWithoutMultiplication() {
+        // System 7.5.5 registers 3 NBP entities on the same (65280, 142) address over wasm0;
+        // merging them into one device card must preserve the exact per-node RX/TX counters
+        // rather than multiplying by 3, while still adding any MacIP lease counter cleanly.
+        let input = NetworkMapInput(
+            hubName: "AfterTalk",
+            localPorts: [
+                NetworkMapPortInput(
+                    id: "port:etherTalk:wasm0",
+                    label: "EtherTalk (wasm0)",
+                    fabric: .etherTalk,
+                    interfaceName: "wasm0",
+                    isActive: true,
+                    rxPacketCounter: 18,
+                    txPacketCounter: 24
+                ),
+            ],
+            nbpEntities: [
+                NetworkMapNBPEntityInput(
+                    id: "s7-afp", object: "System 7.5.5", type: "AFPServer",
+                    network: 65280, node: 142, socket: 250, interfaceName: "wasm0",
+                    isAFP: true, rxPacketCounter: 10, txPacketCounter: 12
+                ),
+                NetworkMapNBPEntityInput(
+                    id: "s7-ws", object: "System 7.5.5", type: "Workstation",
+                    network: 65280, node: 142, socket: 4, interfaceName: "wasm0",
+                    rxPacketCounter: 10, txPacketCounter: 12
+                ),
+                NetworkMapNBPEntityInput(
+                    id: "s7-ppc", object: "System 7.5.5", type: "PPCToolBox",
+                    network: 65280, node: 142, socket: 70, interfaceName: "wasm0",
+                    rxPacketCounter: 10, txPacketCounter: 12
+                ),
+                NetworkMapNBPEntityInput(
+                    id: "s6-ws", object: "System 6.0.8", type: "Workstation",
+                    network: 65280, node: 88, socket: 4, interfaceName: "wasm0",
+                    rxPacketCounter: 5, txPacketCounter: 4
+                ),
+            ],
+            remoteControlHosts: [
+                NetworkMapRemoteHostInput(
+                    id: "rc-s7", name: "System 7.5.5", zone: "*",
+                    network: 65280, node: 142, interfaceName: "wasm0",
+                    hasANA: true, rxPacketCounter: 10, txPacketCounter: 12
+                ),
+            ],
+            macIPLeases: [
+                NetworkMapMacIPLeaseInput(
+                    ipAddress: "10.0.2.201", network: 65280, node: 88,
+                    interfaceName: "wasm0", packetCounter: 7
+                ),
+            ]
+        )
+
+        let snap = NetworkMapSnapshot.build(from: input)
+
+        let portNode = snap.nodes.first { $0.id == "port:etherTalk:wasm0" }
+        XCTAssertNotNil(portNode)
+        XCTAssertEqual(portNode?.rxPacketCounter, 18)
+        XCTAssertEqual(portNode?.txPacketCounter, 24)
+        XCTAssertEqual(portNode?.packetCounter, 42)
+
+        let sys7 = snap.nodes.first { $0.title == "System 7.5.5" }
+        XCTAssertNotNil(sys7)
+        XCTAssertEqual(sys7?.rxPacketCounter, 10)
+        XCTAssertEqual(sys7?.txPacketCounter, 12)
+        XCTAssertEqual(sys7?.packetCounter, 22)
+
+        let sys6 = snap.nodes.first { $0.title == "System 6.0.8" }
+        XCTAssertNotNil(sys6)
+        XCTAssertEqual(sys6?.rxPacketCounter, 5)
+        XCTAssertEqual(sys6?.txPacketCounter, 4)
+        // 5 RX + 4 TX = 9 DDP peer packets + 7 MacIP lease packets = 16 total
+        XCTAssertEqual(sys6?.packetCounter, 16)
+
+        assertBothOrientationsValid(snap)
+        for orientation in NetworkMapOrientation.allCases {
+            let layout = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: orientation)
+            XCTAssertNotNil(layout.wirePath(fromHubTo: sys7!.id))
+            XCTAssertNotNil(layout.wirePath(fromHubTo: sys6!.id))
+            XCTAssertNotNil(layout.wirePath(fromHubTo: portNode!.id))
+        }
+    }
+
+    // MARK: - #350 AppleTalk LAN Game Lobbies & Live AEP Latency / Jitter
+
+    func testGameLobbyEntityClassificationMergingAndGatewayLatencyPropagation() {
+        let lowLatency = NetworkMapGameLatencyMetrics(
+            rttMs: 18.0,
+            jitterMs: 2.0,
+            minRttMs: 16.0,
+            maxRttMs: 21.0,
+            packetLossPercent: 0.0,
+            sampleCount: 4
+        )
+        let highJitterLatency = NetworkMapGameLatencyMetrics(
+            rttMs: 74.0,
+            jitterMs: 21.0,
+            minRttMs: 52.0,
+            maxRttMs: 96.0,
+            packetLossPercent: 0.0,
+            sampleCount: 4
+        )
+
+        let input = NetworkMapInput(
+            hubName: "My AfterTalk",
+            localPorts: [
+                NetworkMapPortInput(id: "port:etherTalk:en0", label: "EtherTalk (en0)", fabric: .etherTalk, interfaceName: "en0"),
+            ],
+            nbpEntities: [
+                // Local Mac hosting AFP + Bolo -> keeps Mac hostname "Quadra 800" and surfaces .game capability
+                NetworkMapNBPEntityInput(id: "q-afp", object: "Quadra 800", type: "AFPServer", zone: "Studio", network: 100, node: 42, socket: 250, interfaceName: "en0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "q-bolo", object: "Quadra 800", type: "Bolo", zone: "Studio", network: 100, node: 42, socket: 144, interfaceName: "en0"),
+                // Remote Mac behind P2P peer hosting Marathon 2 + Spectre Supreme
+                NetworkMapNBPEntityInput(id: "pb-afp", object: "PowerBook G3", type: "AFPServer", zone: "Alice Lab", network: 41000, node: 12, socket: 254, interfaceName: "p2p:alice-peer-01", isAFP: true),
+                NetworkMapNBPEntityInput(id: "pb-m2", object: "Alice's Match", type: "Marathon 2", zone: "Alice Lab", network: 41000, node: 12, socket: 150, interfaceName: "p2p:alice-peer-01"),
+                NetworkMapNBPEntityInput(id: "pb-sp", object: "Spectre Arena", type: "Spectre Supreme", zone: "Alice Lab", network: 41000, node: 12, socket: 151, interfaceName: "p2p:alice-peer-01"),
+            ],
+            p2pPeers: [
+                NetworkMapP2PPeerInput(
+                    peerID: "alice-peer-01",
+                    displayName: "Alice's MacBook Pro",
+                    zoneName: "Alice Lab",
+                    isConnected: true,
+                    isRelayed: false,
+                    latencyMs: 18,
+                    virtualNetworks: [41000],
+                    remoteZones: ["Alice Lab"]
+                ),
+            ],
+            gameLatencyByNodeKey: [
+                "100.42": lowLatency,
+                "41000.12": highJitterLatency,
+            ]
+        )
+
+        let snap = NetworkMapSnapshot.build(from: input)
+        XCTAssertEqual(snap.activeGameLobbies.count, 3)
+
+        let q800 = snap.nodes.first { $0.title == "Quadra 800" }
+        XCTAssertNotNil(q800)
+        XCTAssertTrue(q800?.hasActiveGameLobby == true)
+        XCTAssertTrue(q800?.visibleCardServices.contains(.game) == true)
+        XCTAssertEqual(q800?.gameLobbies.map(\.gameTitle), ["Bolo"])
+        XCTAssertEqual(q800?.gameLatency, lowLatency)
+        XCTAssertFalse(q800?.gameLatency?.isLockstepStallRisk ?? true)
+
+        let pb = snap.nodes.first { $0.title == "PowerBook G3" }
+        XCTAssertNotNil(pb)
+        XCTAssertEqual(pb?.gameLobbies.map(\.gameTitle), ["Marathon 2", "Spectre Supreme"])
+        XCTAssertTrue(pb?.gameLatency?.isLockstepStallRisk == true)
+
+        // Gateway link latency propagates worst-case child game latency
+        let peerNode = snap.nodes.first { $0.kind == .p2pPeer }
+        XCTAssertNotNil(peerNode)
+        let gwLatency = peerNode.flatMap { snap.activeGameLobbyLatency(forGatewayID: $0.id) }
+        XCTAssertEqual(gwLatency, highJitterLatency)
+        XCTAssertTrue(gwLatency?.isLockstepStallRisk == true)
+
+        assertBothOrientationsValid(snap)
+    }
+
+    func testGameLatencyMetricsComputationAndLockstepThresholds() {
+        // Low-latency LAN link: mean 12 ms, consecutive deltas |14-10|=4, |12-14|=2, |12-12|=0 -> jitter 2 ms
+        let clean = NetworkMapGameLatencyMetrics.compute(fromSamplesMs: [10.0, 14.0, 12.0, 12.0])
+        XCTAssertNotNil(clean)
+        XCTAssertEqual(clean?.rttMs ?? -1, 12.0, accuracy: 0.001)
+        XCTAssertEqual(clean?.jitterMs ?? -1, 2.0, accuracy: 0.001)
+        XCTAssertEqual(clean?.minRttMs ?? -1, 10.0, accuracy: 0.001)
+        XCTAssertEqual(clean?.maxRttMs ?? -1, 14.0, accuracy: 0.001)
+        XCTAssertEqual(clean?.packetLossPercent ?? -1, 0.0, accuracy: 0.001)
+        XCTAssertEqual(clean?.compactSummary, "12 ms (±2 ms)")
+        XCTAssertEqual(clean?.compactLinkLabel, "12 ms ±2")
+        XCTAssertFalse(clean?.isLockstepStallRisk ?? true)
+
+        // High RTT (> 60 ms) triggers lockstep stall risk even with low jitter
+        let highRTT = NetworkMapGameLatencyMetrics.compute(fromSamplesMs: [64.0, 66.0, 65.0])
+        XCTAssertTrue(highRTT?.isLockstepStallRisk == true)
+
+        // High jitter (> 15 ms) triggers lockstep stall risk even with moderate RTT
+        let highJitter = NetworkMapGameLatencyMetrics.compute(fromSamplesMs: [20.0, 50.0, 22.0, 48.0])
+        XCTAssertTrue((highJitter?.rttMs ?? 0) < 60.0)
+        XCTAssertTrue((highJitter?.jitterMs ?? 0) > 15.0)
+        XCTAssertTrue(highJitter?.isLockstepStallRisk == true)
+
+        // Packet loss >= 5% triggers lockstep stall risk
+        let lossy = NetworkMapGameLatencyMetrics.compute(fromSamplesMs: [12.0, 13.0, 12.0], timeouts: 1)
+        XCTAssertEqual(lossy?.packetLossPercent ?? 0, 25.0, accuracy: 0.01)
+        XCTAssertTrue(lossy?.isLockstepStallRisk == true)
+
+        // Empty samples returns nil
+        XCTAssertNil(NetworkMapGameLatencyMetrics.compute(fromSamplesMs: [], timeouts: 2))
+    }
+
+    func testGameLatencyMonitorZeroIdleCPUAndActiveProbing() async {
+        actor ProbeCounter {
+            var count = 0
+            private let scripted: [Double] = [14.0, 18.0, 16.0]
+            func next() -> Double {
+                let val = scripted[count % scripted.count]
+                count += 1
+                return val
+            }
+        }
+        let counter = ProbeCounter()
+
+        let monitor = NetworkMapGameLatencyMonitor(
+            pollInterval: .milliseconds(30),
+            maxWindowSize: 4,
+            probe: { _ in await counter.next() }
+        )
+
+        // Idle at startup: zero polling task, zero probes
+        let initiallyMonitoring = await monitor.isMonitoring
+        XCTAssertFalse(initiallyMonitoring)
+        let initialProbes = await counter.count
+        XCTAssertEqual(initialProbes, 0)
+
+        // Adding a game lobby target starts non-blocking periodic AEP probing
+        let target = NetworkMapGameLatencyMonitor.Target(network: 41000, node: 12, interfaceName: "p2p:alice")
+        await monitor.updateTargets([target])
+        let activeMonitoring = await monitor.isMonitoring
+        XCTAssertTrue(activeMonitoring)
+
+        // Wait until at least 2 samples arrive so jitter is computed
+        for _ in 0..<40 {
+            if let m = await monitor.metrics(forNetwork: 41000, node: 12), m.sampleCount >= 2 {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        let measured = await monitor.metrics(forNetwork: 41000, node: 12)
+        XCTAssertNotNil(measured)
+        XCTAssertGreaterThanOrEqual(measured?.sampleCount ?? 0, 2)
+        XCTAssertFalse(measured?.isLockstepStallRisk ?? true)
+
+        // Clearing targets immediately cancels polling task & resets metrics (0% idle CPU)
+        await monitor.updateTargets([])
+        let monitoringAfterClear = await monitor.isMonitoring
+        XCTAssertFalse(monitoringAfterClear)
+        let metricsAfterClear = await monitor.allMetrics()
+        XCTAssertTrue(metricsAfterClear.isEmpty)
     }
 }

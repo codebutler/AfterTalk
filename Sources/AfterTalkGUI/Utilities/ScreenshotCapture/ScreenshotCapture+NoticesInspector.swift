@@ -621,4 +621,189 @@ extension ScreenshotCapture {
         Application.quit()
     }
 
+    /// Captures Settings → AppleShare and the Add Remote AFP Volume dialog (both compatible
+    /// Saved Server compact mode and Add New Server full manual mode) in Light and Dark Platinum.
+    static func runRemoteAFPProxyCaptureSequence(appState: AppState, outputDir: URL) async {
+        let initialAppearance = appState.appearanceOverride
+        let sharing = appState.fileSharingService
+        let savedVolumes = sharing.volumes
+        let savedRunning = sharing.isRunning
+        let savedReadOnly = sharing.readOnly
+        let savedAllowGuest = sharing.allowGuest
+        let savedServerName = sharing.serverName
+        let savedTCPAddress = sharing.boundTCPAddress
+        let savedSelectedIdx = sharing.selectedVolumeIndex
+        let savedServersBackup = appState.savedServerStore.servers
+
+        appState.showMainWindow = false
+        appState.selectScheme(10) // Lavender Platinum
+        appState.p2pService.seedDemo()
+
+        // Seed both compatible TCP saved servers and an incompatible EtherTalk saved server
+        // so the picker demonstrates filtering to TCP/IP AFP servers only.
+        let demoTCPServers: [SavedServer] = [
+            SavedServer(
+                name: "Snow Leopard Mac",
+                transportType: "tcp",
+                host: "192.168.1.50",
+                port: 548,
+                interface: nil,
+                isGuest: false,
+                username: "eric",
+                lastVolume: "Macintosh HD",
+                hasSavedPassword: true
+            ),
+            SavedServer(
+                name: "Netatalk NAS",
+                transportType: "tcp",
+                host: "192.168.1.20",
+                port: 548,
+                interface: nil,
+                isGuest: true,
+                username: "",
+                lastVolume: "RetroArchive",
+                hasSavedPassword: false,
+                preferredReadOnly: true
+            ),
+        ]
+        let demoAppleTalkServer = SavedServer(
+            name: "Macintosh Quadra 650",
+            transportType: "ethertalk",
+            host: "65280.42.250",
+            port: 548,
+            interface: "en0",
+            isGuest: true,
+            username: "",
+            lastVolume: "Quadra HD"
+        )
+        appState.savedServerStore.seedDemo(demoTCPServers + [demoAppleTalkServer])
+
+        let snowLeopardCfg = RemoteAFPProxyConfig(
+            host: "192.168.1.50",
+            port: 548,
+            remoteVolume: "Macintosh HD",
+            displayName: "Snow Leopard HD",
+            isGuest: false,
+            username: "eric",
+            isReadOnly: false
+        )
+        let nasCfg = RemoteAFPProxyConfig(
+            host: "192.168.1.20",
+            port: 548,
+            remoteVolume: "RetroArchive",
+            displayName: "NAS Archive",
+            isGuest: true,
+            isReadOnly: true
+        )
+
+        sharing.serverName = "Macintosh Quadra"
+        sharing.enableTCP = true
+        sharing.boundTCPAddress = "192.168.1.42"
+        sharing.allowGuest = true
+        sharing.authUsername = "admin"
+        sharing.readOnly = false
+        sharing.isRunning = true
+        sharing.volumes = [
+            SharedVolumeConfig(
+                name: "Software Archive",
+                path: "/Users/Shared/Software Archive",
+                kind: .folder,
+                p2pAudience: .trustedReadOnly
+            ),
+            SharedVolumeConfig(
+                name: "Mac OS 9.2.2 Install",
+                path: "/Users/Shared/Images/MacOS922.iso",
+                kind: .diskImage,
+                p2pAudience: .localLANOnly
+            ),
+            SharedVolumeConfig(
+                name: snowLeopardCfg.effectiveDisplayName,
+                path: snowLeopardCfg.formattedURL(includeCredentials: false),
+                kind: .remoteAFP,
+                p2pAudience: .trustedReadWrite,
+                isReadOnly: false,
+                remoteAFPConfig: snowLeopardCfg
+            ),
+            SharedVolumeConfig(
+                name: nasCfg.effectiveDisplayName,
+                path: nasCfg.formattedURL(includeCredentials: false),
+                kind: .remoteAFP,
+                p2pAudience: .trustedReadOnly,
+                isReadOnly: true,
+                remoteAFPConfig: nasCfg
+            ),
+        ]
+        sharing.selectedVolumeIndex = 2 // Highlight "Snow Leopard HD" TCP Bridge
+
+        appState.selectedSettingsTab = 2 // AppleShare
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+
+        // 0. Light & Dark Platinum: Settings -> AppleShare with clean Add... popup button + Remove + Edit...
+        appState.appearanceOverride = .light
+        appState.applyCurrentAppearance()
+        await waitFrames(450)
+        await snap("settings-appleshare-proxy-light.png", in: outputDir, focusedOnly: true)
+
+        appState.appearanceOverride = .dark
+        appState.applyCurrentAppearance()
+        await waitFrames(450)
+        await snap("settings-appleshare-proxy-dark.png", in: outputDir, focusedOnly: true)
+
+        // 1. Light & Dark Platinum: Add Remote AFP Volume dialog with a compatible Saved Server selected (compact form)
+        sharing.openAddProxyVolumeModal(compatibleServers: demoTCPServers)
+        sharing.proxyDisplayName = "Snow Leopard HD"
+        sharing.proxyP2PAudienceIndex = 1 // Trusted Peers (Read-Only)
+        appState.appearanceOverride = .light
+        appState.applyCurrentAppearance()
+        await waitFrames(450)
+        await snap("settings-appleshare-proxy-saved-light.png", in: outputDir, focusedOnly: false)
+
+        appState.appearanceOverride = .dark
+        appState.applyCurrentAppearance()
+        await waitFrames(450)
+        await snap("settings-appleshare-proxy-saved-dark.png", in: outputDir, focusedOnly: false)
+
+        // 2. Light & Dark Platinum: Add Remote AFP Volume dialog with "Add New Server..." selected (full manual form)
+        sharing.selectAddNewServerInProxyModal()
+        sharing.proxyHost = "snowleopard.local"
+        sharing.proxyPort = "548"
+        sharing.proxyRemoteVolume = "Macintosh HD"
+        sharing.proxyDisplayName = "Snow Leopard HD"
+        sharing.proxyIsGuest = false
+        sharing.proxyUsername = "eric"
+        sharing.proxyPassword = "demo-password"
+        sharing.proxyIsReadOnly = false
+        sharing.proxyP2PAudienceIndex = 1
+        appState.appearanceOverride = .light
+        appState.applyCurrentAppearance()
+        await waitFrames(450)
+        await snap("settings-appleshare-proxy-new-light.png", in: outputDir, focusedOnly: false)
+
+        appState.appearanceOverride = .dark
+        appState.applyCurrentAppearance()
+        await waitFrames(450)
+        await snap("settings-appleshare-proxy-new-dark.png", in: outputDir, focusedOnly: false)
+
+        NativeWindowManager.shared.dismissAllModals()
+        sharing.showProxyVolumeModal = false
+        sharing.proxyPassword = ""
+        await waitFrames(250)
+
+        // Restore state
+        appState.showSettings = false
+        appState.savedServerStore.seedDemo(savedServersBackup)
+        sharing.volumes = savedVolumes
+        sharing.isRunning = savedRunning
+        sharing.readOnly = savedReadOnly
+        sharing.allowGuest = savedAllowGuest
+        sharing.serverName = savedServerName
+        sharing.boundTCPAddress = savedTCPAddress
+        sharing.selectedVolumeIndex = savedSelectedIdx
+        appState.appearanceOverride = initialAppearance
+        appState.applyCurrentAppearance()
+        await waitFrames(150)
+        Application.quit()
+    }
+
 }

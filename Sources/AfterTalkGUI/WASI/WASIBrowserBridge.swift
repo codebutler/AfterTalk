@@ -12,6 +12,7 @@ import Logging
 import CImGui
 import SwiftImGui
 import AFPProtocol
+import AfterTalkClient
 import AppleTalkP2P
 import ClassicMacArchives
 import Utilities
@@ -476,8 +477,20 @@ private struct BrowserDesktopScene: Scene {
                     }
                 }
             }
-            if ImGui.MenuItem("Get Info", "Cmd+I", false, hasBrowser) {
-                if let session = focusedSession {
+            let hasMapSel = appState.showMainWindow
+                && !appState.isMainWindowCompact
+                && appState.mainWindowViewMode == .map
+                && appState.networkMapState.selectedNodeID != nil
+            let hasChooserSel = appState.hasSelectedChooserItemForGetInfo()
+            if ImGui.MenuItem("Get Info", "Cmd+I", false, hasBrowser || hasMapSel || hasChooserSel) {
+                if hasMapSel, let selID = appState.networkMapState.selectedNodeID {
+                    let snap = appState.buildNetworkMapSnapshot()
+                    if let node = snap.node(withID: selID) {
+                        appState.openNetworkMapInspector(for: node)
+                    }
+                } else if hasChooserSel && !hasBrowser {
+                    appState.openGetInfoForSelectedChooserItem()
+                } else if let session = focusedSession {
                     if session.selectedItems.isEmpty {
                         appState.openConnectionInfo(for: session)
                     } else {
@@ -887,6 +900,7 @@ func wasi_gui_init(
                 appState.showHelperMonitor = false
                 appState.showP2PActivity = false
                 appState.showAppleShareActivity = false
+                appState.showBackupActivity = false
                 appState.showPrinters = false
                 appState.showRouterActivity = false
                 appState.showRetroProxyLog = false
@@ -947,6 +961,29 @@ func wasi_gui_frame(
             return 0
         }
         return UInt32(truncatingIfNeeded: UInt(bitPattern: ptr))
+    }
+}
+
+/// Returns `1` while the GUI has active animations (Network Map packet pulses,
+/// transceiver LEDs, or smooth camera panning) or new EtherTalk network traffic
+/// pending a redraw, and `0` when completely idle (enabling 0% idle CPU rendering).
+@_expose(wasm, "wasi_gui_needs_animation_frame")
+@_cdecl("wasi_gui_needs_animation_frame")
+func wasi_gui_needs_animation_frame() -> Int32 {
+    guard wasiRuntimeReady else { return 0 }
+    if Application.hasPendingRedraw {
+        return 1
+    }
+    return MainActor.assumeIsolated {
+        if Application.needsAnimationFrame {
+            return 1
+        }
+        if let appState = wasiAppState,
+           appState.isNetworkMapVisible,
+           appState.networkMapState.needsAnimationFrame {
+            return 1
+        }
+        return 0
     }
 }
 
@@ -1227,6 +1264,9 @@ private func closeAfterTalkWindowByRawName(_ rawName: String, appState: AppState
         return true
     case AfterTalkWindowID.appleShareActivity:
         appState.showAppleShareActivity = false
+        return true
+    case AfterTalkWindowID.backupActivity:
+        appState.showBackupActivity = false
         return true
     case AfterTalkWindowID.printers:
         appState.showPrinters = false

@@ -41,6 +41,8 @@ public enum P2PControlMessage: Codable, Equatable, Sendable {
 
 // MARK: - P2P Wire-Level Policy Filter
 
+/// Wire-level inbound DDP/NBP policy filter enforced on `P2PRouterPort` before handing datagrams
+/// to `AppleTalkRouter` (*Inside AppleTalk, 2nd Ed.*, Ch. 7 pp. 7-4–7-6, 7-14–7-17).
 public enum P2PPacketPolicyFilter {
     /// Inspect an inbound DDP datagram from a P2P peer and enforce `allowAppleShare` / `allowPrinting`
     /// on NBP lookups/replies as well as ATP/ASP/PAP traffic.
@@ -55,11 +57,12 @@ public enum P2PPacketPolicyFilter {
         case DDPConstants.protocolNBP:
             // Inspect NBP tuple type strings when filtering is selective
             if policy.allowAppleShare && policy.allowPrinting { return true }
-            if let entityType = extractFirstNBPEntityType(datagram.payload)?.lowercased() {
-                if entityType.contains("afpserver") && !policy.allowAppleShare {
+            if let entityType = extractFirstNBPEntityType(datagram.payload) {
+                let lowered = entityType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if lowered.contains("afpserver") && !policy.allowAppleShare {
                     return false
                 }
-                if (entityType.contains("laserwriter") || entityType.contains("imagewriter")) && !policy.allowPrinting {
+                if isClassicPrinterNBPEntityType(lowered) && !policy.allowPrinting {
                     return false
                 }
             }
@@ -70,6 +73,29 @@ public enum P2PPacketPolicyFilter {
         }
     }
 
+    /// Returns `true` if `entityType` matches any Classic Mac AppleTalk printer NBP type
+    /// (case-insensitive per *Inside AppleTalk, 2nd Ed.*, Ch. 7 pp. 7-4–7-6, Ch. 10 pp. 10-19–10-21):
+    /// - PostScript LaserWriter (`"LaserWriter"`, `"LaserWriter_CSCP"`)
+    /// - Apple ImageWriter II & LQ (`"ImageWriter"`, `"LQ"` per `LQ AppleTalk ImageWriter` `STR -4096`)
+    /// - HP DeskWriter (`"DeskWriter"` per `DW 3.1 (AppleTalk)` `STR -4096`)
+    /// - Apple Color StyleWriter / GrayShare / Printer Share (`"StyleWriter"`, `"StyleWriter1200"`,
+    ///   `"ColorStyleWriter2400"`, `"ColorStyleWriterPro"`, `"GrayShare"`, `"Printer Share"`)
+    public static func isClassicPrinterNBPEntityType(_ entityType: String) -> Bool {
+        let lowered = entityType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lowered == "lq" {
+            return true
+        }
+        return lowered.contains("laserwriter")
+            || lowered.contains("imagewriter")
+            || lowered.contains("deskwriter")
+            || lowered.contains("stylewriter")
+            || lowered.contains("grayshare")
+            || lowered.contains("printer share")
+            || lowered.contains("printershare")
+    }
+
+    /// Extracts the first NBP tuple's entity type Pascal string from an NBP packet payload
+    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 7 Fig. 7-2 p. 7-15).
     public static func extractFirstNBPEntityType(_ payload: Data) -> String? {
         guard payload.count >= 10 else { return nil }
         let bytes = Array(payload)
@@ -114,6 +140,9 @@ public actor P2PRouterPort: RouterPort {
     private var remoteRoutes: [P2PRouteAdvertisement] = []
 
     private var isOpen = false
+    private var gameLobbySockets: Set<UInt8> = []
+    private var egressQueue = P2PGameModePriorityQueue<Data>(maxDepth: 256)
+    private var isDrainingEgress = false
     private var ddpRxTask: Task<Void, Never>?
     private var ctrlRxTask: Task<Void, Never>?
     private var onPacketCallback: (@Sendable (IncomingRouterPacket) -> Void)?
@@ -159,6 +188,17 @@ public actor P2PRouterPort: RouterPort {
 
     public func updatePolicy(_ newPolicy: PortForwardingPolicy) {
         self.policy = newPolicy
+    }
+
+    /// Updates the set of active LAN game lobby DDP sockets promoted to `.realtimeGame`
+    /// priority by the always-on low-latency egress scheduler.
+    public func updateGameLobbySockets(_ sockets: Set<UInt8>) {
+        self.gameLobbySockets = sockets
+    }
+
+    /// Snapshot of always-on egress priority queue telemetry for diagnostics & tests.
+    public func gameModeQueueStats() -> P2PGameModeQueueStats {
+        egressQueue.stats
     }
 
     public func activeAliases() -> [NetworkRangeAlias] {
@@ -237,7 +277,18 @@ public actor P2PRouterPort: RouterPort {
             hopCount: rewritten.hopCount,
             checksum: rewritten.checksum
         )
-        try await link.sendDDP(wire)
+        let priority = P2PGameModeClassifier.classify(datagram, gameLobbySockets: gameLobbySockets)
+        egressQueue.enqueue(wire, priority: priority)
+        try await drainEgressQueue()
+    }
+
+    private func drainEgressQueue() async throws {
+        guard !isDrainingEgress else { return }
+        isDrainingEgress = true
+        defer { isDrainingEgress = false }
+        while isOpen, let next = egressQueue.dequeue() {
+            try await link.sendDDP(next.element)
+        }
     }
 
     public func pushExteriorUpdate(_ events: [AURPEventTuple]) async {
@@ -248,6 +299,7 @@ public actor P2PRouterPort: RouterPort {
     public func close() async {
         guard isOpen else { return }
         isOpen = false
+        egressQueue.removeAll()
         try? await sendControl(.goodbye)
         ddpRxTask?.cancel()
         ctrlRxTask?.cancel()
@@ -401,10 +453,29 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     private var pendingReadWaiterIDs: Set<UUID> = []
     private var cancelledReadWaiterIDs: Set<UUID> = []
     private var isOpen = true
+    private var gameLobbySockets: Set<UInt8> = []
+    private var egressQueue = P2PGameModePriorityQueue<(link: any PeerChannelLink, wire: Data)>(maxDepth: 256)
+    private var isDrainingEgress = false
     private var onLearnedPeerNetwork: (@Sendable (String, UInt16) -> Void)?
 
     public init(virtualNetwork: UInt16, localNode: UInt8 = 1) {
         self.localAddress = AppleTalkAddress(network: virtualNetwork, node: localNode, socket: 0)
+    }
+
+    /// Updates the active LAN game lobby DDP sockets promoted to `.realtimeGame` priority
+    /// by the always-on low-latency egress scheduler across all attached P2P peer links.
+    public func updateGameLobbySockets(_ sockets: Set<UInt8>) {
+        self.gameLobbySockets = sockets
+    }
+
+    /// Returns the currently registered active game lobby sockets.
+    public func activeGameLobbySockets() -> Set<UInt8> {
+        gameLobbySockets
+    }
+
+    /// Returns cumulative egress priority queue statistics for diagnostics & tests.
+    public func gameModeQueueStats() -> P2PGameModeQueueStats {
+        egressQueue.stats
     }
 
     /// Installs a callback fired whenever a P2P peer's inbound DDP header reveals a new
@@ -423,6 +494,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
 
     public func close() async {
         isOpen = false
+        egressQueue.removeAll()
         for (_, peer) in peers {
             peer.rxTask?.cancel()
         }
@@ -514,6 +586,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
 
         // Broadcast / NBP lookup -> fan out to all connected peers
         if destination.network == 0 || destination.node == 0xFF {
+            let priority = P2PGameModeClassifier.classify(datagram, gameLobbySockets: gameLobbySockets)
             for peer in peers.values {
                 let rewritten = peer.remapper.rewriteEgress(datagram)
                 let wire = DDPHelper.buildLongHeader(
@@ -522,7 +595,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
                     protocolType: rewritten.protocolType,
                     payload: rewritten.payload
                 )
-                try? await peer.link.sendDDP(wire)
+                try? await dispatchEgress(wire: wire, to: peer.link, priority: priority)
             }
             return
         }
@@ -539,11 +612,13 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
                 protocolType: rewritten.protocolType,
                 payload: rewritten.payload
             )
-            try await target.link.sendDDP(wire)
+            let priority = P2PGameModeClassifier.classify(datagram, gameLobbySockets: gameLobbySockets)
+            try await dispatchEgress(wire: wire, to: target.link, priority: priority)
             return
         }
 
         // Fallback fan-out if destination network hasn't been learned yet
+        let priority = P2PGameModeClassifier.classify(datagram, gameLobbySockets: gameLobbySockets)
         for peer in peers.values {
             let wire = DDPHelper.buildLongHeader(
                 destination: datagram.destination,
@@ -551,7 +626,21 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
                 protocolType: datagram.protocolType,
                 payload: datagram.payload
             )
-            try? await peer.link.sendDDP(wire)
+            try? await dispatchEgress(wire: wire, to: peer.link, priority: priority)
+        }
+    }
+
+    private func dispatchEgress(
+        wire: Data,
+        to link: any PeerChannelLink,
+        priority: P2PDDPPriority
+    ) async throws {
+        egressQueue.enqueue((link: link, wire: wire), priority: priority)
+        guard !isDrainingEgress else { return }
+        isDrainingEgress = true
+        defer { isDrainingEgress = false }
+        while isOpen, let next = egressQueue.dequeue() {
+            try await next.element.link.sendDDP(next.element.wire)
         }
     }
 

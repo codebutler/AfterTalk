@@ -19,6 +19,7 @@ import TimeServer
 import ARAPServer
 import NetBootServer
 import RetroProxy
+import AfterTalkClient
 import Utilities
 
 extension StandaloneMCPBackend {
@@ -103,13 +104,23 @@ extension StandaloneMCPBackend {
             packetBuffer.task = task
             services[sid] = ManagedServiceEntry(id: sid, kind: "packet_monitor", startedAt: Date(), handle: .packetMonitor)
 
-        case "afp_server":
+        case "afp_server", "file_sharing":
             let parsed = try MCPServiceConfigParser.parseAFPServer(
                 cfg,
                 defaultInterface: configuration.defaultInterface
             )
             let volumes: [any AFPServerVolume] = try parsed.volumes.enumerated().map { idx, vol in
                 let vid = UInt16(idx + 1)
+                if vol.isRemoteAFP, let proxyCfg = vol.remoteAFPConfig {
+                    return RemoteAFPProxyVolume(
+                        config: proxyCfg,
+                        volumeID: vid,
+                        forceReadOnly: vol.readOnly,
+                        legacyVolumeSizeCap: vol.legacyVolumeSizeCap,
+                        macEncoding: parsed.config.macEncoding,
+                        unicodeNormalization: parsed.config.unicodeNormalization
+                    )
+                }
                 if vol.isDiskImage {
                     return try AFPVolumeFactory.makeDiskImageVolume(
                         at: vol.localPath,
@@ -148,6 +159,20 @@ extension StandaloneMCPBackend {
                 throw err
             }
             let actualTCPPort = await server.boundTCPPort ?? parsed.config.tcpPort
+            let proxySummaries: [Value] = volumes.compactMap { vol in
+                guard vol.isRemoteAFP, let cfg = vol.remoteAFPConfig else { return nil }
+                return .object([
+                    "volume_id": .int(Int(vol.volumeID)),
+                    "display_name": .string(vol.name),
+                    "host": .string(cfg.host),
+                    "port": .int(Int(cfg.port)),
+                    "volume": .string(cfg.remoteVolume),
+                    "is_guest": .bool(cfg.isGuest),
+                    "username": cfg.isGuest ? .null : .string(cfg.username),
+                    "read_only": .bool(vol.isReadOnly),
+                    "url": .string(cfg.formattedURL(includeCredentials: false)),
+                ])
+            }
             let summary: Value = .object([
                 "server_name": .string(parsed.config.serverName),
                 "enable_appletalk": .bool(parsed.config.enableAppleTalk),
@@ -167,6 +192,7 @@ extension StandaloneMCPBackend {
                 "tcp_uams": .array(parsed.config.advertisedUAMs(for: .localLAN, transport: .tcp).map { .string($0) }),
                 "appletalk_uams": .array(parsed.config.advertisedUAMs(for: .localLAN, transport: .etherTalk).map { .string($0) }),
                 "volumes": .array(volumes.map { .string($0.name) }),
+                "proxy_volumes": .array(proxySummaries),
             ])
             services[sid] = ManagedServiceEntry(id: sid, kind: "afp_server", startedAt: Date(), handle: .afpServer(server: server, task: task, configSummary: summary))
 
@@ -353,6 +379,8 @@ extension StandaloneMCPBackend {
                     switch portCfg.kind {
                     case .etherTalk:
                         extraPorts.append(EtherTalkRouterPort(config: portCfg))
+                    case .udpEthernet:
+                        extraPorts.append(UDPEthernetRouterPort(config: portCfg))
                     case .ltoUDP:
                         extraPorts.append(LToUDPRouterPort(config: portCfg))
                     case .tashTalk:
@@ -360,7 +388,7 @@ extension StandaloneMCPBackend {
                     case .aurp:
                         extraPorts.append(AURPRouterPort(config: portCfg, passiveOnly: portCfg.passiveOnly))
                     case .p2p, .arap:
-                        throw AfterTalkMCPError.invalidArgument("ARAP bridge_ports entry '\(spec)' must be an EtherTalk, LToUDP, TashTalk, or AURP port.")
+                        throw AfterTalkMCPError.invalidArgument("ARAP bridge_ports entry '\(spec)' must be an EtherTalk, UDP Ethernet, LToUDP, TashTalk, or AURP port.")
                     }
                 }
                 arap = ARAPServer(configuration: parsed.config, bridgePorts: extraPorts)
@@ -378,6 +406,31 @@ extension StandaloneMCPBackend {
                 }
             }
             services[sid] = ManagedServiceEntry(id: sid, kind: "adsp_bridge", startedAt: Date(), handle: .adspBridge(task: task, summary: summary))
+
+        case "backup":
+            let configURL: URL? = {
+                if let raw = cfg["config_path"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+                    return URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath(raw))
+                }
+                if cfg["use_default_config"]?.boolValue == true {
+                    return AFPBackupManager.defaultConfigURL()
+                }
+                return nil
+            }()
+            let manager = AFPBackupManager(configURL: configURL)
+            if let rawJobs = cfg["jobs"]?.arrayValue {
+                for rawJob in rawJobs {
+                    guard let jobObj = rawJob.objectValue else { continue }
+                    let parsed = try MCPServiceConfigParser.parseBackupJob(jobObj)
+                    _ = try await manager.upsertJob(parsed.job, credentials: parsed.credentials)
+                }
+            }
+            if cfg["start_scheduler"]?.boolValue ?? true {
+                await manager.startScheduler()
+            } else {
+                await manager.refreshSnapshots()
+            }
+            services[sid] = ManagedServiceEntry(id: sid, kind: "backup", startedAt: Date(), handle: .backup(manager: manager))
 
         default:
             throw AfterTalkMCPError.invalidArgument("Unknown service kind '\(kind)'.")
@@ -428,6 +481,8 @@ extension StandaloneMCPBackend {
             await arap.stop()
         case .adspBridge(let task, _):
             task.cancel()
+        case .backup(let manager):
+            await manager.stopScheduler()
         }
 
         await eventBus.notifyResourceUpdated("aftertalk://services")
@@ -443,10 +498,27 @@ extension StandaloneMCPBackend {
             return await packetsResourceSnapshot()
         case .afpServer(let server, _, let summary):
             let activeSessions = await server.sessions()
+            let activeVols = await server.activeVolumes()
+            let proxyVols: [Value] = activeVols.compactMap { v in
+                guard v.isRemoteAFP, let cfg = v.remoteAFPConfig else { return nil }
+                return .object([
+                    "volume_id": .int(Int(v.volumeID)),
+                    "display_name": .string(v.name),
+                    "host": .string(cfg.host),
+                    "port": .int(Int(cfg.port)),
+                    "volume": .string(cfg.remoteVolume),
+                    "is_guest": .bool(cfg.isGuest),
+                    "username": cfg.isGuest ? .null : .string(cfg.username),
+                    "read_only": .bool(v.isReadOnly),
+                    "url": .string(cfg.formattedURL(includeCredentials: false)),
+                ])
+            }
             return .object([
                 "service_id": .string(serviceID),
                 "kind": .string("afp_server"),
                 "config": summary,
+                "volumes": .array(activeVols.map { .string($0.name) }),
+                "proxy_volumes": .array(proxyVols),
                 "active_sessions": .array(activeSessions.map { s in
                     .object([
                         "id": .int(Int(s.id)),
@@ -517,6 +589,16 @@ extension StandaloneMCPBackend {
             return encodeARAPSnapshot(await arap.snapshot(), serviceID: serviceID)
         case .adspBridge(_, let summary):
             return .object(["service_id": .string(serviceID), "kind": .string("adsp_bridge"), "config": summary])
+        case .backup(let manager):
+            let snap = await manager.snapshot()
+            return .object([
+                "service_id": .string(serviceID),
+                "kind": .string("backup"),
+                "is_scheduler_running": .bool(snap.isSchedulerRunning),
+                "overdue_count": .int(snap.overdueCount),
+                "running_count": .int(snap.runningCount),
+                "jobs": MCPValueCodec.encodeValue(snap.jobs),
+            ])
         }
     }
 
@@ -534,11 +616,14 @@ extension StandaloneMCPBackend {
             let clientsDir = p["clients_dir"]?.stringValue.map { URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath($0), isDirectory: true) }
                 ?? url.appendingPathComponent("NetBootClients", isDirectory: true)
             let shadows = NetBootClientShadowInfo.scan(clientsDirectory: clientsDir)
+            let a2Dir = p["boot_dir"]?.stringValue.map { URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath($0), isDirectory: true) } ?? url
+            let a2Files = A2BootBlockStore.load(fromDirectory: a2Dir).metadata
             return .object([
                 "images_dir": .string(url.path),
                 "images_count": .int(images.count),
                 "images": .array(images.map(encodeNetBootImage)),
                 "client_shadows": MCPValueCodec.encodeValue(shadows),
+                "apple2_boot_files": .array(a2Files.map(encodeA2BootFile)),
             ])
         }
         if serviceID.lowercased() == "arap" && lowerAction == "list_serial_ports" {
@@ -560,6 +645,20 @@ extension StandaloneMCPBackend {
                         "starttls": .string(rule.startTLS.rawValue),
                     ])
                 }),
+            ])
+        }
+
+        if serviceID.lowercased() == "backup" && lowerAction == "list_snapshots" {
+            guard let rawDest = (p["destination"]?.stringValue ?? p["dest"]?.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawDest.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("'destination' is required for stateless backup list_snapshots.")
+            }
+            let dest = MCPPathNormalizer.expandLocalPath(rawDest)
+            let snaps = await AFPBackupEngine.listSnapshots(in: dest).map { $0.withoutEntries() }
+            return .object([
+                "destination": .string(dest),
+                "count": .int(snaps.count),
+                "snapshots": MCPValueCodec.encodeValue(snaps),
             ])
         }
 
@@ -592,39 +691,99 @@ extension StandaloneMCPBackend {
             ])
 
         case (.afpServer(let server, _, _), "list_volumes"):
-            let vols = await server.activeVolumes().map { v in
-                Value.object([
+            let vols = await server.activeVolumes().map { v -> Value in
+                let kindRaw: String
+                if v.isRemoteAFP {
+                    kindRaw = AFPSharedVolumeKind.remoteAFP.rawValue
+                } else if v.isDiskImage {
+                    kindRaw = AFPSharedVolumeKind.diskImage.rawValue
+                } else {
+                    kindRaw = AFPSharedVolumeKind.folder.rawValue
+                }
+                var dict: [String: Value] = [
                     "volume_id": .int(Int(v.volumeID)),
                     "name": .string(v.name),
-                    "kind": .string(v.isDiskImage ? AFPSharedVolumeKind.diskImage.rawValue : AFPSharedVolumeKind.folder.rawValue),
+                    "kind": .string(kindRaw),
                     "is_disk_image": .bool(v.isDiskImage),
+                    "is_remote_afp": .bool(v.isRemoteAFP),
                     "is_read_only": .bool(v.isReadOnly),
                     "time_machine": .bool(v.isTimeMachineTarget),
                     "quota_mb": v.quotaMegabytes.map { .int(Int(clamping: $0)) } ?? .null,
                     "legacy_volume_cap": .string(v.legacyVolumeSizeCap.rawValue),
                     "fix_a_fork": .bool(v.autoRestoreTypeCreator),
                     "p2p_audience": .string(v.access.p2pAudience.rawValue),
-                ])
+                ]
+                if v.isRemoteAFP, let cfg = v.remoteAFPConfig {
+                    dict["remote_afp"] = .object([
+                        "host": .string(cfg.host),
+                        "port": .int(Int(cfg.port)),
+                        "volume": .string(cfg.remoteVolume),
+                        "is_guest": .bool(cfg.isGuest),
+                        "username": cfg.isGuest ? .null : .string(cfg.username),
+                        "url": .string(cfg.formattedURL(includeCredentials: false)),
+                    ])
+                }
+                return .object(dict)
             }
             return .object(["service_id": .string(serviceID), "count": .int(vols.count), "volumes": .array(vols)])
 
         case (.afpServer(let server, _, _), "add_volume"):
+            let explicitKind = p["kind"]?.stringValue?.lowercased()
+            let audience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:)) ?? .localLANOnly
+            let allowGuest = await server.config.allowGuest
+
+            if explicitKind == "remote_afp" || explicitKind == "proxy" || p["host"] != nil || p["url"] != nil {
+                let parsedProxy = try MCPServiceConfigParser.parseProxyVolumeValue(.object(p))
+                guard let proxyCfg = parsedProxy.remoteAFPConfig else {
+                    throw AfterTalkMCPError.invalidArgument("Invalid remote_afp proxy volume parameters.")
+                }
+                let vid = await server.allocateVolumeID()
+                let proxyVol = RemoteAFPProxyVolume(
+                    config: proxyCfg,
+                    volumeID: vid,
+                    forceReadOnly: parsedProxy.readOnly,
+                    legacyVolumeSizeCap: parsedProxy.legacyVolumeSizeCap,
+                    macEncoding: await server.config.macEncoding,
+                    unicodeNormalization: await server.config.unicodeNormalization
+                )
+                let access = AFPVolumeAccess(
+                    guestAllowed: allowGuest,
+                    guestReadOnly: proxyVol.isReadOnly,
+                    p2pAudience: audience
+                )
+                await server.addVolume(proxyVol, access: access)
+                return .object([
+                    "service_id": .string(serviceID),
+                    "volume_id": .int(Int(vid)),
+                    "name": .string(proxyVol.name),
+                    "kind": .string(AFPSharedVolumeKind.remoteAFP.rawValue),
+                    "is_remote_afp": .bool(true),
+                    "is_read_only": .bool(proxyVol.isReadOnly),
+                    "p2p_audience": .string(audience.rawValue),
+                    "remote_afp": .object([
+                        "host": .string(proxyCfg.host),
+                        "port": .int(Int(proxyCfg.port)),
+                        "volume": .string(proxyCfg.remoteVolume),
+                        "is_guest": .bool(proxyCfg.isGuest),
+                        "username": proxyCfg.isGuest ? .null : .string(proxyCfg.username),
+                        "url": .string(proxyCfg.formattedURL(includeCredentials: false)),
+                    ]),
+                    "ok": .bool(true),
+                ])
+            }
+
             let explicitImagePath = p["image_path"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let rawPath = (explicitImagePath ?? p["local_path"]?.stringValue ?? p["path"]?.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !rawPath.isEmpty else {
-                throw AfterTalkMCPError.invalidArgument("'local_path' (or 'image_path' / 'path') is required for add_volume.")
+                throw AfterTalkMCPError.invalidArgument("'local_path', 'image_path', or remote AFP 'host'+'volume'/'url' is required for add_volume.")
             }
             let localPath = MCPPathNormalizer.expandLocalPath(rawPath)
-            let explicitKind = p["kind"]?.stringValue?.lowercased()
             let wantsDiskImage = (explicitImagePath != nil && !explicitImagePath!.isEmpty)
                 || explicitKind == "disk_image"
                 || explicitKind == "image"
                 || p["image"]?.boolValue == true
                 || p["is_disk_image"]?.boolValue == true
                 || AFPVolumeFactory.isDiskImageFile(at: localPath)
-
-            let audience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:)) ?? .localLANOnly
-            let allowGuest = await server.config.allowGuest
 
             if wantsDiskImage {
                 let rawName = p["name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -887,10 +1046,12 @@ extension StandaloneMCPBackend {
 
         case (.netboot(let nb), "reload_images"):
             let images = await nb.reloadImages()
+            let snap = await nb.snapshot()
             return .object([
                 "service_id": .string(serviceID),
                 "images_count": .int(images.count),
                 "images": .array(images.map(encodeNetBootImage)),
+                "apple2_boot_files": .array((snap.apple2?.bootFiles ?? []).map(encodeA2BootFile)),
             ])
 
         case (.netboot(let nb), "list_images"):
@@ -899,11 +1060,14 @@ extension StandaloneMCPBackend {
             let clientsURL = nbConfig.clientsDirectory
                 ?? nbConfig.imagesDirectory.appendingPathComponent("NetBootClients", isDirectory: true)
             let shadows = NetBootClientShadowInfo.scan(clientsDirectory: clientsURL)
+            let a2Files = snap.apple2?.bootFiles
+                ?? A2BootBlockStore.load(fromDirectory: nbConfig.apple2.bootDirectory ?? nbConfig.imagesDirectory).metadata
             return .object([
                 "service_id": .string(serviceID),
                 "images_count": .int(snap.images.count),
                 "images": .array(snap.images.map(encodeNetBootImage)),
                 "client_shadows": MCPValueCodec.encodeValue(shadows),
+                "apple2_boot_files": .array(a2Files.map(encodeA2BootFile)),
             ])
 
         case (.arap(let arap), "disconnect_client"):
@@ -917,6 +1081,83 @@ extension StandaloneMCPBackend {
         case (.router(let router), "broadcast_rtmp"):
             await router.broadcastRTMPNow()
             return .object(["service_id": .string(serviceID), "action": .string("broadcast_rtmp"), "ok": .bool(true)])
+
+        case (.backup(let manager), "list_jobs"):
+            let snap = await manager.snapshot()
+            return .object([
+                "service_id": .string(serviceID),
+                "is_scheduler_running": .bool(snap.isSchedulerRunning),
+                "overdue_count": .int(snap.overdueCount),
+                "running_count": .int(snap.runningCount),
+                "jobs": MCPValueCodec.encodeValue(snap.jobs),
+            ])
+
+        case (.backup(let manager), "add_job"):
+            let parsed = try MCPServiceConfigParser.parseBackupJob(p)
+            let saved = try await manager.upsertJob(parsed.job, credentials: parsed.credentials)
+            return .object([
+                "service_id": .string(serviceID),
+                "job": MCPValueCodec.encodeValue(saved),
+                "ok": .bool(true),
+            ])
+
+        case (.backup(let manager), "remove_job"):
+            guard let jobID = p["job_id"]?.stringValue ?? p["id"]?.stringValue, !jobID.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("'job_id' is required for remove_job.")
+            }
+            await manager.removeJob(id: jobID)
+            return .object(["service_id": .string(serviceID), "job_id": .string(jobID), "removed": .bool(true), "ok": .bool(true)])
+
+        case (.backup(let manager), "run_now"):
+            guard let jobID = p["job_id"]?.stringValue ?? p["id"]?.stringValue, !jobID.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("'job_id' is required for run_now.")
+            }
+            let dryRun = p["dry_run"]?.boolValue ?? false
+            let pw = p["password_env"]?.stringValue.flatMap { ProcessInfo.processInfo.environment[$0] }
+            let vpw = p["volume_password_env"]?.stringValue.flatMap { ProcessInfo.processInfo.environment[$0] }
+            let creds: AFPBackupCredentials? = (pw != nil || vpw != nil)
+                ? AFPBackupCredentials(password: pw, volumePassword: vpw)
+                : nil
+            let manifest = try await manager.runBackupNow(jobID: jobID, dryRun: dryRun, credentials: creds)
+            return .object([
+                "service_id": .string(serviceID),
+                "job_id": .string(jobID),
+                "snapshot": MCPValueCodec.encodeValue(manifest.withoutEntries()),
+                "ok": .bool(manifest.status != .failed),
+            ])
+
+        case (.backup(let manager), "cancel"):
+            guard let jobID = p["job_id"]?.stringValue ?? p["id"]?.stringValue, !jobID.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("'job_id' is required for cancel.")
+            }
+            await manager.cancelBackup(jobID: jobID)
+            return .object(["service_id": .string(serviceID), "job_id": .string(jobID), "cancelled": .bool(true), "ok": .bool(true)])
+
+        case (.backup(let manager), "list_snapshots"):
+            if let jobID = p["job_id"]?.stringValue ?? p["id"]?.stringValue, !jobID.isEmpty {
+                let snaps = try await manager.listSnapshots(forJobID: jobID).map { $0.withoutEntries() }
+                return .object([
+                    "service_id": .string(serviceID),
+                    "job_id": .string(jobID),
+                    "count": .int(snaps.count),
+                    "snapshots": MCPValueCodec.encodeValue(snaps),
+                ])
+            }
+            guard let rawDest = (p["destination"]?.stringValue ?? p["dest"]?.stringValue), !rawDest.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("'job_id' or 'destination' is required for list_snapshots.")
+            }
+            let dest = MCPPathNormalizer.expandLocalPath(rawDest)
+            let snaps = await AFPBackupEngine.listSnapshots(in: dest).map { $0.withoutEntries() }
+            return .object([
+                "service_id": .string(serviceID),
+                "destination": .string(dest),
+                "count": .int(snaps.count),
+                "snapshots": MCPValueCodec.encodeValue(snaps),
+            ])
+
+        case (.backup(let manager), "refresh"):
+            await manager.refreshSnapshots()
+            return try await serviceStatus(serviceID: serviceID)
 
         default:
             throw AfterTalkMCPError.invalidArgument("Unsupported action '\(action)' for service kind '\(entry.kind)'.")

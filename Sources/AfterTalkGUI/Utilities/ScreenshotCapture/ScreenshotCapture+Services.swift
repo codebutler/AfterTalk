@@ -832,12 +832,18 @@ extension ScreenshotCapture {
         await snap("router-log.png", in: outputDir, focusedOnly: true)
         appState.showRouterActivity = false
 
-        // 4. Settings — Router pane showing port configuration
+        // 4. Settings — Router pane showing port configuration (with UDP Ethernet QEMU port selected)
+        appState.routerService.selectedPortIndex = 1
         appState.selectedSettingsTab = 12
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(350)
         await snap("settings-router.png", in: outputDir, focusedOnly: true)
+
+        // 4b. Settings — Router pane in editable (stopped) state so the Type combo & UDP Endpoint input are active
+        appState.routerService.isRunning = false
+        await waitFrames(250)
+        await snap("settings-router-editable.png", in: outputDir, focusedOnly: true)
         appState.showSettings = false
 
         appState.routerService.clearDemo()

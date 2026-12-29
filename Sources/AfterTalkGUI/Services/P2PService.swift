@@ -29,6 +29,50 @@ private struct PersistedP2PPreferences: Codable {
     var turnUsername: String
     var turnPassword: String
     var turnRelayOnly: Bool
+
+    init(
+        enabled: Bool,
+        displayName: String,
+        zoneName: String,
+        note: String,
+        visibility: PeerVisibility,
+        privacyPolicy: RequestPrivacyPolicy,
+        relaysText: String,
+        turnHost: String,
+        turnPort: String,
+        turnUsername: String,
+        turnPassword: String,
+        turnRelayOnly: Bool
+    ) {
+        self.enabled = enabled
+        self.displayName = displayName
+        self.zoneName = zoneName
+        self.note = note
+        self.visibility = visibility
+        self.privacyPolicy = privacyPolicy
+        self.relaysText = relaysText
+        self.turnHost = turnHost
+        self.turnPort = turnPort
+        self.turnUsername = turnUsername
+        self.turnPassword = turnPassword
+        self.turnRelayOnly = turnRelayOnly
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.enabled = try c.decode(Bool.self, forKey: .enabled)
+        self.displayName = try c.decode(String.self, forKey: .displayName)
+        self.zoneName = try c.decode(String.self, forKey: .zoneName)
+        self.note = try c.decode(String.self, forKey: .note)
+        self.visibility = try c.decode(PeerVisibility.self, forKey: .visibility)
+        self.privacyPolicy = try c.decode(RequestPrivacyPolicy.self, forKey: .privacyPolicy)
+        self.relaysText = try c.decode(String.self, forKey: .relaysText)
+        self.turnHost = try c.decode(String.self, forKey: .turnHost)
+        self.turnPort = try c.decode(String.self, forKey: .turnPort)
+        self.turnUsername = try c.decode(String.self, forKey: .turnUsername)
+        self.turnPassword = try c.decode(String.self, forKey: .turnPassword)
+        self.turnRelayOnly = try c.decode(Bool.self, forKey: .turnRelayOnly)
+    }
 }
 
 /// Timestamped P2P lifecycle, peer connection, trust, and signaling relay event shown in P2P Activity.
@@ -127,6 +171,8 @@ final class P2PService {
     private var peerCodeCopiedTask: Task<Void, Never>?
     private var statusFeedbackClearTask: Task<Void, Never>?
     private var demoMode = false
+    private var lastSyncedGameLobbyCount: Int = 0
+    private var lastSyncedGameLobbySockets: Set<UInt8> = []
 
     var onOpenPeerInChooser: ((String, String) -> Void)?
 
@@ -394,6 +440,22 @@ final class P2PService {
         Task { @MainActor [weak self] in
             await mgr.updateConfig { $0 = cfg }
             if let self { self.snapshot = await mgr.snapshot() }
+        }
+    }
+
+    /// Syncs discovered LAN game lobby sockets to `P2PManager` so the always-on low-latency
+    /// DDP priority scheduler promotes traffic on those sockets (no-op when unchanged -> 0% idle work).
+    func updateActiveGameLobbies(count: Int, sockets: Set<UInt8>) {
+        let normalized = max(0, count)
+        guard normalized != lastSyncedGameLobbyCount || sockets != lastSyncedGameLobbySockets else {
+            return
+        }
+        lastSyncedGameLobbyCount = normalized
+        lastSyncedGameLobbySockets = sockets
+        guard !demoMode, let mgr = manager else { return }
+        Task { @MainActor [weak self] in
+            await mgr.setActiveGameLobbies(count: normalized, sockets: sockets)
+            if let self, self.isEnabled { self.snapshot = await mgr.snapshot() }
         }
     }
 
@@ -844,6 +906,16 @@ final class P2PService {
     }
 
     // MARK: - Deterministic Demo Seeding for Visual QA
+
+    /// Seeds a deterministic custom demo `P2PSnapshot` (used by Network Map mock/screenshot mode)
+    /// while isolating `snapshot` from live `P2PManager` background notifications.
+    func seedCustomDemoSnapshot(_ demoSnapshot: P2PSnapshot) {
+        demoMode = true
+        notificationTask?.cancel()
+        notificationTask = nil
+        isStarting = false
+        snapshot = demoSnapshot
+    }
 
     func seedDemo() {
         demoMode = true

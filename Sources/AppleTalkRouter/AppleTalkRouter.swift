@@ -15,7 +15,8 @@ public import AppleTalkCore
 
 private let routerLogger = Logger(label: "com.codebutler.aftertalk.router")
 
-/// Built-in Phase 2 AppleTalk Internet Router bridging EtherTalk, LToUDP, and AURP ports.
+/// Built-in Phase 2 AppleTalk Internet Router bridging EtherTalk, UDP Ethernet (QEMU),
+/// LToUDP, TashTalk, ARAP, P2P, and AURP ports.
 public actor AppleTalkRouter {
     private struct ActivePort {
         let port: any RouterPort
@@ -61,7 +62,7 @@ public actor AppleTalkRouter {
     private var softSeedTasks: [String: Task<Void, Never>] = [:]
     private var nonSeedBootstrapTasks: [String: Task<Void, Never>] = [:]
 
-    /// Create a router from `AppleTalkRouterConfig` (spawns live EtherTalk/LToUDP/AURP ports on `start()`),
+    /// Create a router from `AppleTalkRouterConfig` (spawns live EtherTalk/UDP Ethernet/LToUDP/TashTalk/AURP ports on `start()`),
     /// or inject custom `RouterPort` instances for deterministic in-memory multi-port testing.
     public init(config: AppleTalkRouterConfig, ports: [any RouterPort]? = nil) {
         self.config = config
@@ -283,19 +284,22 @@ public actor AppleTalkRouter {
         nonSeedBootstrapTasks[portID]?.cancel()
         nonSeedBootstrapTasks.removeValue(forKey: portID)
 
+        let removedEntries = routingTable.entries.filter { $0.portID == portID }
         let removed = routingTable.removeRoutes(forPort: portID)
         for range in removed {
             zit.removeNetwork(range)
         }
 
-        let port = activePorts.removeValue(forKey: portID)?.port
+        let removedActive = activePorts.removeValue(forKey: portID)
+        let port = removedActive?.port
+        let sourcePortIsExterior = removedActive?.port.config.kind.isExterior ?? false
         portOrder.removeAll { $0 == portID }
 
         if let port {
             await port.close()
         }
-        if !removed.isEmpty {
-            await pushAURPDeletion(removed)
+        if !removedEntries.isEmpty {
+            await pushExteriorDeletion(for: removedEntries, sourcePortIsExterior: sourcePortIsExterior)
             await broadcastRTMPDataAllPorts()
         }
         routerLogger.info("Detached router port '\(portID)' (withdrew \(removed.count) route(s))")
@@ -424,6 +428,11 @@ public actor AppleTalkRouter {
                     config: cfg,
                     phase1TransitionEnabled: cfg.phase1TransitionEnabled || config.phase1TransitionRouting
                 ))
+            case .udpEthernet:
+                ports.append(UDPEthernetRouterPort(
+                    config: cfg,
+                    phase1TransitionEnabled: cfg.phase1TransitionEnabled || config.phase1TransitionRouting
+                ))
             case .ltoUDP:
                 #if os(WASI)
                 throw AppleTalkIOError.rawDevicesUnavailable
@@ -475,12 +484,20 @@ public actor AppleTalkRouter {
 
     private func performValidityAging() async {
         let exteriorPorts = Set(activePorts.values.filter { $0.port.config.kind.isExterior }.map(\.port.id))
+        let preEntriesByRange = Dictionary(uniqueKeysWithValues: routingTable.entries.map { ($0.networkRange, $0) })
         let deletedRanges = routingTable.ageRoutes(excludingPorts: exteriorPorts)
+        var deletedEntries: [RouteEntry] = []
         for range in deletedRanges {
             zit.removeNetwork(range)
+            if let entry = preEntriesByRange[range] {
+                deletedEntries.append(entry)
+            }
         }
-        if !deletedRanges.isEmpty {
-            await pushAURPDeletion(deletedRanges)
+        if !deletedEntries.isEmpty {
+            // Validity aging only ever deletes indirect RTMP routes (distance > 0; Inside AppleTalk
+            // 2nd Ed., Ch. 5 p. 5-23), so pushExteriorDeletion forwards ND updates to AURP peers
+            // while never pushing indirect route events to directly-connected-only P2P ports.
+            await pushExteriorDeletion(for: deletedEntries, sourcePortIsExterior: false)
         }
     }
 
@@ -654,9 +671,16 @@ public actor AppleTalkRouter {
                 return
             }
 
-            // Node 0x00 = "any router directly connected to target network" (e.g. NBP FwdReq)
+            // Node 0x00 = "any router directly connected to target network" (e.g. NBP FwdReq;
+            // Inside AppleTalk 2nd Ed., Ch. 4 p. 4-7, Ch. 5 Fig. 5-7 p. 5-26).
             if dest.node == 0x00 {
-                if route.portID != packet.portID && !isCrossPortFlowAllowed(ingress: ingress, egress: egress) {
+                if route.portID != packet.portID && !isCrossPortFlowAllowed(
+                    ingress: ingress,
+                    egress: egress,
+                    destinationRoute: route,
+                    sourceNetwork: ddp.source.network,
+                    nbpRequestorNetwork: Self.nbpRequestorNetwork(in: ddp)
+                ) {
                     recordDrop(on: packet.portID)
                     return
                 }
@@ -678,6 +702,19 @@ public actor AppleTalkRouter {
                 return
             }
 
+            // Enforce exterior isolation and P2P directly-connected-LAN-only bridging before
+            // either local broadcast delivery or egress transmission.
+            if crossingPorts && !isCrossPortFlowAllowed(
+                ingress: ingress,
+                egress: egress,
+                destinationRoute: route,
+                sourceNetwork: ddp.source.network,
+                nbpRequestorNetwork: Self.nbpRequestorNetwork(in: ddp)
+            ) {
+                recordDrop(on: packet.portID)
+                return
+            }
+
             // Directed broadcast to egress port's own net -> deliver locally AND forward out egress
             if dest.network == egress.address.network && dest.node == 0xFF {
                 await deliverLocally(packet, effectivePortID: route.portID)
@@ -693,19 +730,31 @@ public actor AppleTalkRouter {
                 isShortHeader: false
             )
             let target: RouterPortDeliveryTarget = (dest.node == 0xFF) ? .broadcast : .unicast(dest)
-            await forwardPacket(forwarded, ingressPortID: packet.portID, egressPortID: route.portID, target: target)
+            await forwardPacket(
+                forwarded,
+                ingressPortID: packet.portID,
+                egressPortID: route.portID,
+                destinationRoute: route,
+                target: target
+            )
             // If forwarding a directed broadcast onto a Phase 1 transition EtherTalk port's
             // single cable network, also emit a Phase 1 Ethernet II 0x809B broadcast so Phase 1
             // stations on the same cable receive it.
             if dest.node == 0xFF,
                egress.port.isExtended && egress.port.phase1TransitionEnabled,
                dest.network == egress.address.network {
-                await forwardPacket(forwarded, ingressPortID: packet.portID, egressPortID: route.portID, target: .phase1Broadcast)
+                await forwardPacket(
+                    forwarded,
+                    ingressPortID: packet.portID,
+                    egressPortID: route.portID,
+                    destinationRoute: route,
+                    target: .phase1Broadcast
+                )
             }
             return
         }
 
-        // 6. Remote network (distance > 0) -> check hopCount < 15, increment, forward to nextIR or AURP tunnel
+        // 6. Remote network (distance > 0) -> check hopCount < 15, increment, forward to nextIR or AURP/P2P tunnel
         guard ddp.hopCount < RTMPConstants.maxDistance else {
             hopLimitDrops += 1
             recordDrop(on: packet.portID)
@@ -722,17 +771,90 @@ public actor AppleTalkRouter {
             isShortHeader: false
         )
         let target: RouterPortDeliveryTarget = route.nextIR.map { .unicast($0) } ?? .unicast(dest)
-        await forwardPacket(forwarded, ingressPortID: packet.portID, egressPortID: route.portID, target: target)
+        await forwardPacket(
+            forwarded,
+            ingressPortID: packet.portID,
+            egressPortID: route.portID,
+            destinationRoute: route,
+            target: target
+        )
     }
 
-    /// Evaluates whether DDP traffic or NBP/route forwarding may cross between two distinct ports.
+    /// Returns `true` iff `entry` represents a directly connected local segment on a non-exterior
+    /// port (`distance == 0 && nextIR == nil` per *Inside AppleTalk, 2nd Ed.*, Ch. 5 pp. 5-8–5-9,
+    /// Fig. 5-3, and p. 5-21).
     ///
-    /// Security & GlobalTalk topology invariant: **all** exterior-to-exterior transit is
-    /// unconditionally forbidden (`.p2p <-> .p2p`, `.p2p <-> .aurp`, and `.aurp <-> .aurp`).
-    /// AfterTalk bridges local non-exterior LAN ports (EtherTalk, LToUDP, TashTalk, ARAP) to each
-    /// exterior peer (governed by `allowLocalLANBridge`), never exterior <-> exterior — eliminating
-    /// confused-deputy privilege escalation and exterior routing loops by design.
-    private func isCrossPortFlowAllowed(ingress: ActivePort, egress: ActivePort) -> Bool {
+    /// Indirect multi-hop routes (`distance >= 1` or `nextIR != nil`) learned via RTMP from an
+    /// external router on the same LAN (such as Apple Internet Router 3.0 or `jrouter` on
+    /// GlobalTalk) return `false` and must never be exported or bridged to `.p2p` exterior ports.
+    private func isDirectlyConnectedLocalRoute(_ entry: RouteEntry) -> Bool {
+        guard let port = activePorts[entry.portID] else { return false }
+        return !port.port.config.kind.isExterior && entry.distance == 0 && entry.nextIR == nil
+    }
+
+    /// Returns `true` iff `sourceNetwork` belongs to a directly connected local segment on
+    /// `ingress` (`distance == 0 && nextIR == nil` per *Inside AppleTalk, 2nd Ed.*, Ch. 5
+    /// pp. 5-8–5-9, Fig. 5-3), or is `0` (an unnumbered/startup local node on the directly
+    /// attached cable per *Inside AppleTalk, 2nd Ed.*, Ch. 4 pp. 4-6, 4-8, 4-21 "Network number
+    /// equivalence").
+    ///
+    /// Returns `false` for packets arriving on a local LAN port from a remote network behind an
+    /// external router (e.g., a remote GlobalTalk Mac routed through Apple Internet Router 3.0),
+    /// ensuring remote networks can never enter `.p2p` tunnels through local LAN bridging.
+    private func isSourceDirectlyConnected(sourceNetwork: UInt16, onIngress ingress: ActivePort) -> Bool {
+        guard !ingress.port.config.kind.isExterior else { return false }
+        // Inside AppleTalk 2nd Ed., Ch. 4 p. 4-6 & p. 4-21: network 0 denotes an unnumbered
+        // local node on the directly attached segment ("zero matches anything").
+        if sourceNetwork == 0 {
+            return true
+        }
+        guard let route = routingTable.lookup(network: sourceNetwork) else {
+            return false
+        }
+        return route.portID == ingress.port.id && route.distance == 0 && route.nextIR == nil
+    }
+
+    /// Extracts the NBP requestor's network number from single-tuple NBP request datagrams
+    /// (`BrRq`, `LkUp`, `FwdReq`; *Inside AppleTalk, 2nd Ed.*, Ch. 7 pp. 7-14–7-16, Fig. 7-2)
+    /// so cross-port isolation checks validate the true originator even when an external LAN
+    /// router rewrote the outer DDP source address on an NBP `FwdReq` (Ch. 8 p. 8-19).
+    private static func nbpRequestorNetwork(in datagram: DDPDatagram) -> UInt16? {
+        guard datagram.protocolType == DDPConstants.protocolNBP,
+              let parsed = NBPParser.parseSingleTupleRequest(datagram.payload) else {
+            return nil
+        }
+        return parsed.tuple.network
+    }
+
+    /// Evaluates whether DDP traffic or NBP forwarding may cross between two distinct ports.
+    ///
+    /// Security & GlobalTalk topology invariants:
+    /// 1. **Exterior-to-exterior transit is unconditionally forbidden** (`.p2p <-> .p2p`,
+    ///    `.p2p <-> .aurp`, and `.aurp <-> .aurp`). AfterTalk bridges local non-exterior LAN
+    ///    ports to each exterior peer (governed by `allowLocalLANBridge`), never exterior <->
+    ///    exterior — eliminating confused-deputy privilege escalation and exterior routing loops.
+    /// 2. **P2P Local LAN Bridging is strictly restricted to directly connected local segments**
+    ///    (`distance == 0 && nextIR == nil` per *Inside AppleTalk, 2nd Ed.*, Ch. 5 pp. 5-8–5-9,
+    ///    Fig. 5-3):
+    ///    - **P2P → Local LAN:** allowed only when `ingress.policy.allowLocalLANBridge == true`
+    ///      AND `destinationRoute` is directly connected (`distance == 0 && nextIR == nil`). Any
+    ///      packet targeting an indirect route via an external `nextIR` router (such as Apple
+    ///      Internet Router 3.0 or `jrouter` on GlobalTalk) is dropped.
+    ///    - **Local LAN → P2P:** allowed only when `egress.policy.allowLocalLANBridge == true`
+    ///      AND `sourceNetwork` (plus `nbpRequestorNetwork` when present on NBP `BrRq`/`FwdReq`/
+    ///      `LkUp`) originates on a directly connected segment of `ingress` (`distance == 0 &&
+    ///      nextIR == nil`, or unnumbered local `0` per *Inside AppleTalk, 2nd Ed.*, Ch. 4
+    ///      pp. 4-6, 4-8, 4-21). Any packet from a remote network behind an external router is
+    ///      dropped.
+    /// 3. **AURP exterior ports (`.aurp`)** preserve RFC 1504 multi-hop forwarding across local
+    ///    non-exterior ports while still unconditionally forbidding exterior-to-exterior transit.
+    private func isCrossPortFlowAllowed(
+        ingress: ActivePort,
+        egress: ActivePort,
+        destinationRoute: RouteEntry,
+        sourceNetwork: UInt16,
+        nbpRequestorNetwork: UInt16? = nil
+    ) -> Bool {
         let inKind = ingress.port.config.kind
         let outKind = egress.port.config.kind
         let inExt = inKind.isExterior
@@ -743,36 +865,74 @@ public actor AppleTalkRouter {
             // .p2p <-> .aurp, and .aurp <-> .aurp).
             return false
         } else if inExt && !outExt {
-            return ingress.policy.allowLocalLANBridge
+            guard ingress.policy.allowLocalLANBridge else {
+                return false
+            }
+            // P2P -> Local LAN: strictly restrict to directly connected local segments
+            // (Inside AppleTalk 2nd Ed., Ch. 5 pp. 5-8..5-9, Fig. 5-3: distance == 0, nextIR == nil).
+            // Never forward P2P packets through an external nextIR router (e.g., GlobalTalk).
+            if inKind == .p2p {
+                return destinationRoute.distance == 0 && destinationRoute.nextIR == nil
+            }
+            return true
         } else if !inExt && outExt {
-            return egress.policy.allowLocalLANBridge
+            guard egress.policy.allowLocalLANBridge else {
+                return false
+            }
+            // Local LAN -> P2P: strictly restrict to packets originating on a directly connected
+            // local segment of `ingress` (distance == 0 && nextIR == nil, or unnumbered net 0 per
+            // Inside AppleTalk 2nd Ed., Ch. 4 pp. 4-6, 4-21). Validate NBP tuple requestor too so
+            // an external LAN router cannot proxy a GlobalTalk FwdReq/BrRq using its local source.
+            if outKind == .p2p {
+                guard isSourceDirectlyConnected(sourceNetwork: sourceNetwork, onIngress: ingress) else {
+                    return false
+                }
+                if let nbpNet = nbpRequestorNetwork,
+                   !isSourceDirectlyConnected(sourceNetwork: nbpNet, onIngress: ingress) {
+                    return false
+                }
+                return true
+            }
+            return true
         }
         return true
     }
 
+    /// Forwards a routed DDP datagram from `ingressPortID` out `egressPortID` after enforcing
+    /// exterior isolation and P2P directly-connected-LAN-only guards (`Inside AppleTalk, 2nd Ed.`,
+    /// Ch. 5 Fig. 5-7 pp. 5-25–5-26).
     private func forwardPacket(
         _ datagram: DDPDatagram,
         ingressPortID: String,
         egressPortID: String,
+        destinationRoute: RouteEntry,
         target: RouterPortDeliveryTarget
     ) async {
         guard let ingress = activePorts[ingressPortID],
-              var egress = activePorts[egressPortID] else {
+              let egress = activePorts[egressPortID] else {
             recordDrop(on: ingressPortID)
             return
         }
 
-        // Enforce unconditional P2P exterior isolation and per-port LAN bridge guard
-        if ingressPortID != egressPortID && !isCrossPortFlowAllowed(ingress: ingress, egress: egress) {
+        // Enforce unconditional exterior isolation and strict P2P directly-connected-LAN-only bridging
+        if ingressPortID != egressPortID && !isCrossPortFlowAllowed(
+            ingress: ingress,
+            egress: egress,
+            destinationRoute: destinationRoute,
+            sourceNetwork: datagram.source.network,
+            nbpRequestorNetwork: Self.nbpRequestorNetwork(in: datagram)
+        ) {
             recordDrop(on: ingressPortID)
             return
         }
 
         do {
             try await egress.port.sendDDP(datagram, target: target)
-            egress.txPackets += 1
-            egress.forwardedPackets += 1
-            activePorts[egressPortID] = egress
+            // Mutate `activePorts[egressPortID]` in-place AFTER the `await` suspension point so
+            // concurrent actor-reentrant updates (`rxPackets`, `droppedPackets`, `txPackets`,
+            // `policy`) on the same port are never clobbered by a stale pre-`await` struct copy.
+            activePorts[egressPortID]?.txPackets += 1
+            activePorts[egressPortID]?.forwardedPackets += 1
             totalForwarded += 1
         } catch {
             recordDrop(on: ingressPortID)
@@ -780,11 +940,11 @@ public actor AppleTalkRouter {
     }
 
     private func transmit(_ datagram: DDPDatagram, outPort portID: String, target: RouterPortDeliveryTarget) async {
-        guard var active = activePorts[portID] else { return }
+        guard let port = activePorts[portID]?.port else { return }
         do {
-            try await active.port.sendDDP(datagram, target: target)
-            active.txPackets += 1
-            activePorts[portID] = active
+            try await port.sendDDP(datagram, target: target)
+            // Mutate in-place after `await` so concurrent counter/policy updates are preserved.
+            activePorts[portID]?.txPackets += 1
         } catch {
             routerLogger.debug("TX failed on port '\(portID)': \(error.localizedDescription)")
         }
@@ -1291,6 +1451,7 @@ public actor AppleTalkRouter {
                 id: parsed.id,
                 tuple: parsed.tuple,
                 rawPayload: ddp.payload,
+                sourceNetwork: ddp.source.network,
                 ingressPortID: packet.portID,
                 fromPhase1Frame: packet.isPhase1Frame
             )
@@ -1299,6 +1460,9 @@ public actor AppleTalkRouter {
                 id: parsed.id,
                 tuple: parsed.tuple,
                 rawPayload: ddp.payload,
+                sourceNetwork: ddp.source.network,
+                destinationNetwork: ddp.destination.network,
+                ingressPortID: packet.portID,
                 egressPortID: effectivePortID
             )
         default:
@@ -1306,10 +1470,21 @@ public actor AppleTalkRouter {
         }
     }
 
+    /// Processes an NBP Broadcast Request (`BrRq`, function 1) per *Inside AppleTalk, 2nd Ed.*,
+    /// Ch. 7 (pp. 7-10–7-11) and Ch. 8 ("NBP routing in IRs", pp. 8-18–8-20).
+    ///
+    /// Converts `BrRq` to `LkUp` on directly connected target networks (`distance == 0`) and to
+    /// `FwdReq` on remote networks (`distance >= 1`), while enforcing exterior isolation and strict
+    /// P2P directly-connected-LAN-only bridging:
+    /// - A `.p2p` peer's `BrRq` never triggers `FwdReq` toward an indirect `nextIR != nil` router
+    ///   (e.g., Apple Internet Router / GlobalTalk) and only reaches directly connected local zones.
+    /// - A remote host behind an external router (whose `sourceNetwork` or NBP `tuple.network` is
+    ///   not directly connected on `ingressPortID`) never forwards `BrRq` into `.p2p` ports.
     private func handleNBPBroadcastRequest(
         id nbpID: UInt8,
         tuple: NBPTuple,
         rawPayload: Data,
+        sourceNetwork: UInt16,
         ingressPortID: String,
         fromPhase1Frame: Bool
     ) async {
@@ -1353,7 +1528,18 @@ public actor AppleTalkRouter {
                   let egress = activePorts[route.portID] else {
                 continue
             }
-            if route.portID != ingressPortID && !isCrossPortFlowAllowed(ingress: ingress, egress: egress) {
+            // Enforce exterior isolation and P2P directly-connected-LAN-only bridging:
+            // - P2P -> Local LAN: rejects indirect routes (distance > 0 || nextIR != nil) so
+            //   GlobalTalk zones behind an external LAN router never receive FwdReq.
+            // - Local LAN -> P2P: rejects remote sources (checking both DDP source and NBP tuple
+            //   requestor network) so external GlobalTalk hosts never probe P2P peers.
+            if route.portID != ingressPortID && !isCrossPortFlowAllowed(
+                ingress: ingress,
+                egress: egress,
+                destinationRoute: route,
+                sourceNetwork: sourceNetwork,
+                nbpRequestorNetwork: tuple.network
+            ) {
                 continue
             }
 
@@ -1405,12 +1591,33 @@ public actor AppleTalkRouter {
         }
     }
 
+    /// Converts an NBP Forward Request (`FwdReq`, function 4) into a local `LkUp` (function 2)
+    /// on `egressPortID` per *Inside AppleTalk, 2nd Ed.*, Ch. 8 pp. 8-19–8-20, re-verifying
+    /// cross-port isolation as defense-in-depth when `ingressPortID != egressPortID`.
     private func handleNBPForwardRequest(
         id nbpID: UInt8,
         tuple: NBPTuple,
         rawPayload: Data,
+        sourceNetwork: UInt16,
+        destinationNetwork: UInt16,
+        ingressPortID: String,
         egressPortID: String
     ) async {
+        if ingressPortID != egressPortID {
+            guard let ingress = activePorts[ingressPortID],
+                  let egress = activePorts[egressPortID],
+                  let route = routingTable.lookup(network: destinationNetwork),
+                  isCrossPortFlowAllowed(
+                    ingress: ingress,
+                    egress: egress,
+                    destinationRoute: route,
+                    sourceNetwork: sourceNetwork,
+                    nbpRequestorNetwork: tuple.network
+                  ) else {
+                recordDrop(on: ingressPortID)
+                return
+            }
+        }
         guard let lkUpPayload = NBPBuilder.rewriteFunction(rawPayload, to: NBPConstants.lookup) else { return }
         await sendNBPLookup(payload: lkUpPayload, zone: tuple.zone, outPort: egressPortID)
     }
@@ -1527,14 +1734,20 @@ public actor AppleTalkRouter {
 
     /// Computes routes and zones eligible for exterior advertisement to `destPortID`.
     ///
-    /// Security & RFC 1504 invariants:
+    /// Security, GlobalTalk-isolation, and RFC 1504 invariants:
     /// - **Unconditionally forbids all exterior-to-exterior route re-advertisement**
     ///   (`.p2p <-> .p2p`, `.p2p <-> .aurp`, and `.aurp <-> .aurp`). AfterTalk bridges local
     ///   non-exterior LAN ports <-> each exterior peer, never exterior <-> exterior.
     /// - Exports local non-exterior LAN routes to an exterior port iff `destPolicy.allowLocalLANBridge == true`.
-    /// - Increments hop distance by `+1` per RFC 1504 / *Inside AppleTalk* Ch. 5
-    ///   (directly connected local LAN `distance == 0` -> `1`; 1-hop local routed sub-network
-    ///   `distance == 1` -> `2`) and omits routes that would reach `>= RTMPConstants.maxDistance` (`15`).
+    /// - **Strict directly-connected-LAN-only guard for `.p2p` exterior ports:** when
+    ///   `destKind == .p2p`, **ONLY** directly connected local segments (`entry.distance == 0 &&
+    ///   entry.nextIR == nil` per *Inside AppleTalk, 2nd Ed.*, Ch. 5 pp. 5-8–5-9, Fig. 5-3) are
+    ///   exported. Indirect routes (`distance >= 1` or `nextIR != nil`) learned via RTMP from an
+    ///   external router on the same LAN (e.g., Apple Internet Router 3.0 or `jrouter` on GlobalTalk)
+    ///   are never leaked to P2P peers.
+    /// - **AURP exterior ports (`.aurp`)** preserve RFC 1504 multi-hop export of local RTMP routes
+    ///   (incrementing hop distance by `+1`: directly connected `0 -> 1`, 1-hop `1 -> 2`, and
+    ///   omitting routes that would reach `>= RTMPConstants.maxDistance` (`15`)).
     /// - Fails closed when `destPortID` is unknown and no fallback kind is supplied (e.g. during
     ///   `port.open()` before `activePorts[port.id]` is registered, callers pass `fallbackKind`
     ///   and `fallbackPolicy` so initial route sync enforces the exact same isolation rules).
@@ -1563,6 +1776,13 @@ public actor AppleTalkRouter {
                 continue
             }
             if destIsExterior && !srcIsExterior && !destPolicy.allowLocalLANBridge {
+                continue
+            }
+            // P2P GlobalTalk / multi-router isolation (Inside AppleTalk 2nd Ed., Ch. 5 pp. 5-8..5-9,
+            // Fig. 5-3): P2P Local LAN Bridging exports ONLY directly connected local segments
+            // (distance == 0 && nextIR == nil), never indirect routes learned via RTMP from an
+            // external router such as Apple Internet Router or jrouter.
+            if destKind == .p2p && !isDirectlyConnectedLocalRoute(entry) {
                 continue
             }
 
@@ -1662,19 +1882,47 @@ public actor AppleTalkRouter {
         }
     }
 
-    private func pushAURPDeletion(_ deletedRanges: [AppleTalkNetworkRange]) async {
-        let events = deletedRanges.map { range in
-            AURPEventTuple(
-                eventCode: .netDeleted,
-                route: AURPRouteTuple(
-                    rangeStart: range.start,
-                    rangeEnd: range.end,
-                    isExtended: range.start != range.end,
-                    distance: 0
-                )
-            )
-        }
+    /// Pushes route-deletion (`ND`) exterior update events to eligible exterior ports while
+    /// enforcing exterior-to-exterior and P2P directly-connected-LAN-only isolation.
+    ///
+    /// - Never propagates deletions originating from an exterior port (`sourcePortIsExterior == true`)
+    ///   to other exterior ports, because exterior routes are never re-advertised across exterior ports.
+    /// - For `.p2p` exterior ports: requires `allowLocalLANBridge == true` AND filters strictly to
+    ///   directly connected local segments (`entry.distance == 0 && entry.nextIR == nil` per
+    ///   *Inside AppleTalk, 2nd Ed.*, Ch. 5 pp. 5-8–5-9, Fig. 5-3), so indirect RTMP routes
+    ///   (e.g., GlobalTalk routes learned via Apple Internet Router) never trigger `pushExteriorUpdate`
+    ///   on `.p2p` ports when added, updated, or aged out.
+    /// - For `.aurp` exterior ports: preserves RFC 1504 `ND` notifications for local non-exterior
+    ///   routes (both direct and indirect) when `allowLocalLANBridge == true`.
+    private func pushExteriorDeletion(
+        for deletedEntries: [RouteEntry],
+        sourcePortIsExterior: Bool
+    ) async {
+        // Exterior-to-exterior routes are never exported, so never push their withdrawals to other exterior ports.
+        guard !sourcePortIsExterior, !deletedEntries.isEmpty else { return }
+
         for active in activePorts.values where active.port.config.kind.isExterior {
+            guard active.policy.allowLocalLANBridge else { continue }
+            let destKind = active.port.config.kind
+            let eligibleEntries: [RouteEntry]
+            if destKind == .p2p {
+                // P2P ports only ever receive directly connected local segments (distance == 0 && nextIR == nil).
+                eligibleEntries = deletedEntries.filter { $0.distance == 0 && $0.nextIR == nil }
+            } else {
+                eligibleEntries = deletedEntries
+            }
+            guard !eligibleEntries.isEmpty else { continue }
+            let events = eligibleEntries.map { entry in
+                AURPEventTuple(
+                    eventCode: .netDeleted,
+                    route: AURPRouteTuple(
+                        rangeStart: entry.networkRange.start,
+                        rangeEnd: entry.networkRange.end,
+                        isExtended: entry.isExtended,
+                        distance: 0
+                    )
+                )
+            }
             await active.port.pushExteriorUpdate(events)
         }
     }

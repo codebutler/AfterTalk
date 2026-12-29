@@ -82,6 +82,8 @@ enum ScreenshotCapture {
                 await runAirPrintCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_WEBSITE_DOCS_CAPTURE"] == "1" {
                 await runWebsiteDocsCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_BACKUP_CAPTURE"] == "1" {
+                await runBackupCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_TOOLBAR_CAPTURE"] == "1" {
                 await runToolbarCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_SETTINGS_NAV_CAPTURE"] == "1" {
@@ -100,6 +102,8 @@ enum ScreenshotCapture {
                 await runChangePasswordCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_ANA_CAPTURE"] == "1" {
                 await runANACaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_REMOTE_CAPTURE"] == "1" {
+                await runRemoteCaptureAndKeysSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_PPC_CAPTURE"] == "1" {
                 await runPPCCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_SCRIPT_EDITOR_CAPTURE"] == "1" {
@@ -110,12 +114,16 @@ enum ScreenshotCapture {
                 await runAppleShareLiveCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_DISK_IMAGE_SHARING_CAPTURE"] == "1" {
                 await runDiskImageSharingCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_REMOTE_AFP_PROXY_CAPTURE"] == "1" {
+                await runRemoteAFPProxyCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_SERVER_MESSAGES_CAPTURE"] == "1" {
                 await runServerMessagesCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_MACPAINT_HYPERCARD_CAPTURE"] == "1" {
                 await runMacPaintHyperCardCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_QUICKLOOK_CAPTURE"] == "1" {
                 await runQuickLookCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_RESEDIT_CAPTURE"] == "1" {
+                await runResEditCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_VIEWERS_CAPTURE"] == "1" {
                 await runRichViewersCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_ARCHIVES_CAPTURE"] == "1" {

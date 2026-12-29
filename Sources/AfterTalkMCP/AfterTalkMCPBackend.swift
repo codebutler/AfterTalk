@@ -142,14 +142,18 @@ public protocol AfterTalkMCPBackend: Sendable {
         zone: String?,
         probeAFP: Bool,
         groupByMachine: Bool,
-        timeoutSeconds: Double
+        timeoutSeconds: Double,
+        gamesOnly: Bool
     ) async throws -> Value
     func probeTarget(
         target: String,
         transport: TransportSpec?,
         checks: [String]?,
         pingCount: Int,
-        payloadSize: Int
+        payloadSize: Int,
+        deep: Bool,
+        username: String?,
+        password: String?
     ) async throws -> Value
     func networkTopologySnapshot() async -> Value
 
@@ -537,6 +541,7 @@ public protocol AfterTalkMCPBackend: Sendable {
         action: String,
         x: Int?,
         y: Int?,
+        key: String?,
         text: String?,
         modifiers: [String]?,
         captureScreenshot: Bool,

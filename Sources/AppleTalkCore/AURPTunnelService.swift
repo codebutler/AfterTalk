@@ -659,6 +659,9 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
         self.localDI = ids.localDI
         self.peerDI = ids.peerDI
         self.isOpen = true
+        self.trackedInterface = interface.isEmpty
+            ? AURPConstants.interfaceString(peerHost: peerHost, peerPort: peerPort, localPort: localPort)
+            : interface
         self.receiverConnID = UInt16.random(in: 1...UInt16.max)
         self.expectedRecvSeq = 1
         self.receiverOpen = false
@@ -846,6 +849,13 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
             ddpBytes: ddpBytes
         )
         try await sendWire(packet.encode())
+        if let trackedInterface {
+            AppleTalkInterfaceTrafficRegistry.shared.recordTx(
+                interface: trackedInterface,
+                destinationNetwork: destination.network,
+                destinationNode: destination.node
+            )
+        }
     }
 
     public func sendDDPBatch(
@@ -867,12 +877,14 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
     public func readDDP() async throws -> AppleTalkDatagram? {
         guard isOpen else { throw AURPError.notOpen }
         if !pendingDatagrams.isEmpty {
-            return pendingDatagrams.removeFirst()
+            let d = pendingDatagrams.removeFirst()
+            recordTrafficRx(d)
+            return d
         }
 
         readWaiterGen &+= 1
         let gen = readWaiterGen
-        return await withTaskCancellationHandler {
+        let received = await withTaskCancellationHandler {
             await withCheckedContinuation { (cont: CheckedContinuation<AppleTalkDatagram?, Never>) in
                 if !self.isOpen {
                     cont.resume(returning: nil)
@@ -890,6 +902,22 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
             }
         } onCancel: {
             Task { await self.expireReadWaiter(generation: gen) }
+        }
+        if let received {
+            recordTrafficRx(received)
+        }
+        return received
+    }
+
+    private var trackedInterface: String?
+
+    private func recordTrafficRx(_ datagram: AppleTalkDatagram) {
+        if let trackedInterface {
+            AppleTalkInterfaceTrafficRegistry.shared.recordRx(
+                interface: trackedInterface,
+                sourceNetwork: datagram.sourceNet,
+                sourceNode: datagram.sourceNode
+            )
         }
     }
 

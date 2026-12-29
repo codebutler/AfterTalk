@@ -36,6 +36,12 @@ extension TalkCommand {
         @Flag(name: .long, help: "Discover all NBP entity types (=:=) across all discovered zones")
         var all: Bool = false
 
+        @Flag(name: .long, help: "Filter to active AppleTalk LAN game lobbies (Marathon, Bolo, Spectre, etc.)")
+        var games: Bool = false
+
+        @Flag(name: .long, help: "Measure live AEP Echo RTT/jitter for discovered game lobbies (use with --games)")
+        var ping: Bool = false
+
         @Flag(name: .long, help: "Discover AFP-over-TCP servers via SLP (UDP 427) instead of AppleTalk NBP")
         var slp: Bool = false
 
@@ -86,9 +92,9 @@ extension TalkCommand {
 
             let query = NBPDiscoverQuery(
                 name: name,
-                type: type,
+                type: games ? nil : type,
                 zone: zone,
-                all: all,
+                all: all || games,
                 timeout: timeout
             )
             let transport = parent.resolveTransport()
@@ -143,18 +149,49 @@ extension TalkCommand {
                         bonjourServers = []
                     }
 
-                    if inspection.entities.isEmpty && slpServers.isEmpty && bonjourServers.isEmpty {
-                        if query.isDefaultAFPServerMode {
+                    let entitiesToShow = games
+                        ? inspection.entities.filter(\.isGameLobby)
+                        : inspection.entities
+
+                    if entitiesToShow.isEmpty && slpServers.isEmpty && bonjourServers.isEmpty {
+                        if games {
+                            let targetZoneDesc = query.queryAllZones ? "all zones" : query.effectiveSingleZone
+                            print("No active AppleTalk LAN game lobbies found in \(targetZoneDesc).")
+                        } else if query.isDefaultAFPServerMode {
                             print("No AppleTalk servers found.")
                         } else {
                             let targetZoneDesc = query.queryAllZones ? "all zones" : query.effectiveSingleZone
                             print("No AppleTalk entities matching \(query.object):\(query.type)@\(targetZoneDesc) found.")
                         }
                     } else {
-                        if !inspection.entities.isEmpty {
-                            print(NBPDiscoverFormatter.formatTable(entities: inspection.entities) {
-                                $0.sanitizedForDisplay()
-                            })
+                        if !entitiesToShow.isEmpty {
+                            if games {
+                                var latencyByHost: [String: NetworkMapGameLatencyMetrics] = [:]
+                                if ping {
+                                    let pingClient = AEPPingClient(io: io)
+                                    let pingCfg = AEPPingConfiguration(
+                                        count: 3,
+                                        interval: .milliseconds(150),
+                                        timeout: .milliseconds(900),
+                                        payloadSize: 16,
+                                        sourceSocket: 0x20
+                                    )
+                                    var seenHosts = Set<String>()
+                                    for entity in entitiesToShow {
+                                        let hostKey = entity.nodeAddressString
+                                        guard seenHosts.insert(hostKey).inserted else { continue }
+                                        if let res = try? await pingClient.ping(target: entity.echoAddress, configuration: pingCfg),
+                                           let metrics = NetworkMapGameLatencyMetrics.compute(from: res.replies) {
+                                            latencyByHost[hostKey] = metrics
+                                        }
+                                    }
+                                }
+                                print(Self.formatGameLobbiesTable(entities: entitiesToShow, latencyByHost: latencyByHost))
+                            } else {
+                                print(NBPDiscoverFormatter.formatTable(entities: entitiesToShow) {
+                                    $0.sanitizedForDisplay()
+                                })
+                            }
                         }
                         for server in slpServers {
                             print(Self.formatSLPServer(server))
@@ -288,6 +325,51 @@ extension TalkCommand {
                 try? FileHandle.standardOutput.synchronize()
                 try await Task.sleep(for: .seconds(3))
             }
+        }
+
+        private static func formatGameLobbiesTable(
+            entities: [NBPZoneEntity],
+            latencyByHost: [String: NetworkMapGameLatencyMetrics]
+        ) -> String {
+            let sorted = NBPZoneInspectionResult.sortEntities(entities, by: .zone, ascending: true)
+            let showLatency = !latencyByHost.isEmpty
+            let rows: [(game: String, host: String, zone: String, address: String, latency: String)] = sorted.map { e in
+                let latStr: String
+                if let m = latencyByHost[e.nodeAddressString] {
+                    latStr = m.isLockstepStallRisk ? "\(m.compactSummary) [LOCKSTEP RISK]" : m.compactSummary
+                } else {
+                    latStr = "—"
+                }
+                return (
+                    game: e.friendlyTypeName.sanitizedForDisplay(),
+                    host: e.object.sanitizedForDisplay(),
+                    zone: e.zone.sanitizedForDisplay(),
+                    address: e.addressString,
+                    latency: latStr
+                )
+            }
+            func pad(_ s: String, to w: Int) -> String {
+                s.count >= w ? s : s + String(repeating: " ", count: w - s.count)
+            }
+            let gameW = max(4, rows.map(\.game.count).max() ?? 4)
+            let hostW = max(4, rows.map(\.host.count).max() ?? 4)
+            let zoneW = max(4, rows.map(\.zone.count).max() ?? 4)
+            let addrW = max(7, rows.map(\.address.count).max() ?? 7)
+            var lines: [String] = []
+            if showLatency {
+                lines.append("\(pad("GAME", to: gameW))  \(pad("HOST", to: hostW))  \(pad("ZONE", to: zoneW))  \(pad("ADDRESS", to: addrW))  AEP LATENCY")
+                lines.append("\(String(repeating: "-", count: gameW))  \(String(repeating: "-", count: hostW))  \(String(repeating: "-", count: zoneW))  \(String(repeating: "-", count: addrW))  -----------")
+                for r in rows {
+                    lines.append("\(pad(r.game, to: gameW))  \(pad(r.host, to: hostW))  \(pad(r.zone, to: zoneW))  \(pad(r.address, to: addrW))  \(r.latency)")
+                }
+            } else {
+                lines.append("\(pad("GAME", to: gameW))  \(pad("HOST", to: hostW))  \(pad("ZONE", to: zoneW))  ADDRESS")
+                lines.append("\(String(repeating: "-", count: gameW))  \(String(repeating: "-", count: hostW))  \(String(repeating: "-", count: zoneW))  \(String(repeating: "-", count: addrW))")
+                for r in rows {
+                    lines.append("\(pad(r.game, to: gameW))  \(pad(r.host, to: hostW))  \(pad(r.zone, to: zoneW))  \(r.address)")
+                }
+            }
+            return lines.joined(separator: "\n")
         }
 
         private static func formatSLPServer(_ server: SLPDiscoveredServer) -> String {
@@ -468,8 +550,9 @@ extension TalkCommand {
                     retryInterval: .milliseconds(retryMs)
                 )
 
+                let filteredBatch = games ? batch.filter(\.isGameLobby) : batch
                 let now = Date()
-                for entity in batch {
+                for entity in filteredBatch {
                     lastSeen[entity.id] = (entity, now)
                 }
                 lastSeen = lastSeen.filter { now.timeIntervalSince($0.value.seenAt) <= expiryWindow }

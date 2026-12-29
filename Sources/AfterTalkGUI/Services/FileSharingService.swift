@@ -97,6 +97,27 @@ final class FileSharingService {
     @State var volumes: [SharedVolumeConfig] = []
     @State var selectedVolumeIndex: Int32 = -1
 
+    /// In-memory password cache for bridged Remote AFP-over-TCP volumes (macOS also persists in Keychain).
+    var proxyVolumePasswords: [UUID: String] = [:]
+
+    // Modal state for adding/editing a Bridged Remote AFP (TCP) Volume in Settings -> AppleShare
+    @State var showProxyVolumeModal: Bool = false
+    var editingProxyVolumeID: UUID? = nil
+    /// Key of the currently chosen compatible TCP `SavedServer` in the Add/Edit Remote AFP Volume
+    /// modal, or `nil` when "Add New Server..." manual entry mode is active.
+    @State var proxySelectedSavedServerKey: String? = nil
+    @State var proxyHost: String = ""
+    @State var proxyPort: String = "\(RemoteAFPProxyConfig.defaultPort)"
+    @State var proxyRemoteVolume: String = ""
+    @State var proxyDisplayName: String = ""
+    @State var proxyIsGuest: Bool = true
+    @State var proxyUsername: String = ""
+    @State var proxyPassword: String = ""
+    @State var proxyHasSavedPassword: Bool = false
+    @State var proxyIsReadOnly: Bool = false
+    @State var proxyP2PAudienceIndex: Int32 = 0
+    @State var proxyModalError: String = ""
+
     @State var selectedTabIndex: Int32 = 0
     @State var showServerInfo: Bool = true
     @State var isRunning: Bool = false
@@ -130,6 +151,11 @@ final class FileSharingService {
     }
 
     func persistConfig() {
+        let sanitizedVolumes: [SharedVolumeConfig] = volumes.map { vol in
+            var copy = vol
+            copy.remoteAFPConfig = copy.remoteAFPConfig?.withoutSecrets()
+            return copy
+        }
         let cfg = PersistedFileSharingConfig(
             serverName: serverName,
             selectedInterface: selectedInterface,
@@ -138,7 +164,7 @@ final class FileSharingService {
             allowGuest: allowGuest,
             readOnly: readOnly,
             authUsername: authUsername,
-            volumes: volumes,
+            volumes: sanitizedVolumes,
             enableTCP: enableTCP,
             tcpPort: tcpPort,
             enableBonjour: enableBonjour,
@@ -179,6 +205,231 @@ final class FileSharingService {
     /// `isReadOnly`, and immutable read-only status for classic disk image volumes.
     func effectiveReadOnly(for volume: SharedVolumeConfig) -> Bool {
         readOnly || volume.isReadOnly || volume.isDiskImage
+    }
+
+    /// Resolve the stored password for a bridged Remote AFP volume from the in-memory cache
+    /// or macOS Keychain (never stored in UserDefaults JSON).
+    func resolveProxyPassword(for volumeID: UUID) -> String? {
+        if let cached = proxyVolumePasswords[volumeID], !cached.isEmpty {
+            return cached
+        }
+        return GUIKeychain.loadProxyVolumePassword(account: volumeID.uuidString)
+    }
+
+    /// Apply a compatible TCP `SavedServer` selection to the Remote AFP Volume modal,
+    /// populating host, port, auth mode, Keychain password, and (when blank) the server's last volume.
+    func applySavedServerToProxyModal(_ server: SavedServer) {
+        proxySelectedSavedServerKey = server.key
+        proxyHost = server.host
+        proxyPort = "\(server.port)"
+        proxyIsGuest = server.isGuest
+        proxyUsername = server.isGuest ? "" : server.username
+        if server.isGuest {
+            proxyPassword = ""
+            proxyHasSavedPassword = false
+        } else {
+            let stored = GUIKeychain.loadLoginPassword(account: server.key)
+                ?? GUIKeychain.loadLoginPassword(account: server.legacyKey)
+            proxyPassword = stored ?? ""
+            proxyHasSavedPassword = (stored?.isEmpty == false) || server.hasSavedPassword
+        }
+        if editingProxyVolumeID == nil {
+            proxyRemoteVolume = server.lastVolume
+            proxyDisplayName = ""
+            proxyIsReadOnly = server.preferredReadOnly
+        }
+        proxyModalError = ""
+    }
+
+    /// Switch the Remote AFP Volume modal to manual "Add New Server..." entry mode.
+    func selectAddNewServerInProxyModal() {
+        proxySelectedSavedServerKey = nil
+        proxyHost = ""
+        proxyPort = "\(RemoteAFPProxyConfig.defaultPort)"
+        proxyIsGuest = true
+        proxyUsername = ""
+        proxyPassword = ""
+        proxyHasSavedPassword = false
+        proxyModalError = ""
+    }
+
+    /// Open the Classic Platinum modal sheet to add a new bridged Remote AFP (TCP) volume.
+    /// Defaults to the first compatible TCP saved server when available, or directly to
+    /// manual "Add New Server..." mode when none exist.
+    func openAddProxyVolumeModal(compatibleServers: [SavedServer] = []) {
+        editingProxyVolumeID = nil
+        proxySelectedSavedServerKey = nil
+        proxyHost = ""
+        proxyPort = "\(RemoteAFPProxyConfig.defaultPort)"
+        proxyRemoteVolume = ""
+        proxyDisplayName = ""
+        proxyIsGuest = true
+        proxyUsername = ""
+        proxyPassword = ""
+        proxyHasSavedPassword = false
+        proxyIsReadOnly = false
+        proxyP2PAudienceIndex = 0
+        proxyModalError = ""
+        if let first = compatibleServers.first {
+            applySavedServerToProxyModal(first)
+        }
+        showProxyVolumeModal = true
+    }
+
+    /// Open the Classic Platinum modal sheet to edit an existing bridged Remote AFP (TCP) volume.
+    /// Pre-selects a matching compatible TCP saved server if one exists, otherwise opens in
+    /// "Add New Server..." manual mode with the volume's persisted settings populated.
+    func openEditProxyVolumeModal(at index: Int, compatibleServers: [SavedServer] = []) {
+        guard index >= 0, index < volumes.count else { return }
+        let vol = volumes[index]
+        guard vol.isRemoteAFP, let cfg = vol.remoteAFPConfig else { return }
+        editingProxyVolumeID = vol.id
+        proxyHost = cfg.host
+        proxyPort = "\(cfg.port)"
+        proxyRemoteVolume = cfg.remoteVolume
+        proxyDisplayName = vol.name
+        proxyIsGuest = cfg.isGuest
+        proxyUsername = cfg.username
+        proxyPassword = ""
+        proxyHasSavedPassword = !cfg.isGuest && (resolveProxyPassword(for: vol.id) != nil)
+        proxyIsReadOnly = vol.isReadOnly
+        proxyP2PAudienceIndex = Int32(AFPP2PAudience.allCases.firstIndex(of: vol.p2pAudience) ?? 0)
+        proxyModalError = ""
+        if let matching = compatibleServers.first(where: { srv in
+            srv.host.caseInsensitiveCompare(cfg.host) == .orderedSame
+                && srv.port == cfg.port
+                && srv.isGuest == cfg.isGuest
+                && (cfg.isGuest || srv.username == cfg.username)
+        }) {
+            proxySelectedSavedServerKey = matching.key
+            if !cfg.isGuest && !proxyHasSavedPassword {
+                let stored = GUIKeychain.loadLoginPassword(account: matching.key)
+                    ?? GUIKeychain.loadLoginPassword(account: matching.legacyKey)
+                proxyHasSavedPassword = (stored?.isEmpty == false) || matching.hasSavedPassword
+            }
+        } else {
+            proxySelectedSavedServerKey = nil
+        }
+        showProxyVolumeModal = true
+    }
+
+    /// Add a bridged Remote AFP-over-TCP volume, storing its optional password securely in Keychain
+    /// and registering it live on `AFPServerCore` if AppleShare is currently running.
+    @discardableResult
+    func addProxyVolume(
+        config rawConfig: RemoteAFPProxyConfig,
+        password: String? = nil,
+        p2pAudience: AFPP2PAudience = .localLANOnly
+    ) -> SharedVolumeConfig {
+        let sanitized = rawConfig.withoutSecrets()
+        let vol = SharedVolumeConfig(
+            name: sanitized.effectiveDisplayName,
+            path: sanitized.formattedURL(includeCredentials: false),
+            kind: .remoteAFP,
+            p2pAudience: p2pAudience,
+            isReadOnly: sanitized.isReadOnly,
+            remoteAFPConfig: sanitized
+        )
+        let effectivePassword = password ?? rawConfig.password
+        if !sanitized.isGuest, let effectivePassword, !effectivePassword.isEmpty {
+            proxyVolumePasswords[vol.id] = effectivePassword
+            GUIKeychain.saveProxyVolumePassword(effectivePassword, account: vol.id.uuidString)
+        }
+        errorMessage = ""
+        volumes.append(vol)
+        selectedVolumeIndex = Int32(volumes.count - 1)
+        persistConfig()
+        if isRunning, let core = serverCore {
+            let effectiveRO = effectiveReadOnly(for: vol)
+            let guestAllowed = allowGuest
+            Task { @MainActor [weak self] in
+                guard let self, self.serverCore != nil else { return }
+                await self.registerLiveVolume(vol, on: core, effectiveReadOnly: effectiveRO, guestAllowed: guestAllowed)
+            }
+        }
+        return vol
+    }
+
+    /// Add a bridged Remote AFP-over-TCP volume asynchronously (used by MCP live `add_volume`).
+    @discardableResult
+    func addProxyVolumeLive(
+        config rawConfig: RemoteAFPProxyConfig,
+        password: String? = nil,
+        p2pAudience: AFPP2PAudience = .localLANOnly
+    ) async -> (volume: SharedVolumeConfig, volumeID: UInt16?) {
+        let sanitized = rawConfig.withoutSecrets()
+        let vol = SharedVolumeConfig(
+            name: sanitized.effectiveDisplayName,
+            path: sanitized.formattedURL(includeCredentials: false),
+            kind: .remoteAFP,
+            p2pAudience: p2pAudience,
+            isReadOnly: sanitized.isReadOnly,
+            remoteAFPConfig: sanitized
+        )
+        let effectivePassword = password ?? rawConfig.password
+        if !sanitized.isGuest, let effectivePassword, !effectivePassword.isEmpty {
+            proxyVolumePasswords[vol.id] = effectivePassword
+            GUIKeychain.saveProxyVolumePassword(effectivePassword, account: vol.id.uuidString)
+        }
+        errorMessage = ""
+        volumes.append(vol)
+        selectedVolumeIndex = Int32(volumes.count - 1)
+        persistConfig()
+        if isRunning, let core = serverCore {
+            let vid = await registerLiveVolume(
+                vol,
+                on: core,
+                effectiveReadOnly: effectiveReadOnly(for: vol),
+                guestAllowed: allowGuest
+            )
+            return (vol, vid)
+        }
+        return (vol, nil)
+    }
+
+    /// Update an existing bridged Remote AFP-over-TCP volume (persisting password changes in Keychain
+    /// and re-registering the live proxy volume if AppleShare is running).
+    func updateProxyVolume(
+        id: UUID,
+        config rawConfig: RemoteAFPProxyConfig,
+        password: String?,
+        keepExistingPassword: Bool,
+        p2pAudience: AFPP2PAudience
+    ) {
+        guard let idx = volumes.firstIndex(where: { $0.id == id }) else { return }
+        let sanitized = rawConfig.withoutSecrets()
+        volumes[idx].name = sanitized.effectiveDisplayName
+        volumes[idx].path = sanitized.formattedURL(includeCredentials: false)
+        volumes[idx].kind = .remoteAFP
+        volumes[idx].isReadOnly = sanitized.isReadOnly
+        volumes[idx].p2pAudience = p2pAudience
+        volumes[idx].remoteAFPConfig = sanitized
+
+        if sanitized.isGuest {
+            proxyVolumePasswords.removeValue(forKey: id)
+            GUIKeychain.deleteProxyVolumePassword(account: id.uuidString)
+        } else if let password, !password.isEmpty {
+            proxyVolumePasswords[id] = password
+            GUIKeychain.saveProxyVolumePassword(password, account: id.uuidString)
+        } else if !keepExistingPassword {
+            proxyVolumePasswords.removeValue(forKey: id)
+            GUIKeychain.deleteProxyVolumePassword(account: id.uuidString)
+        }
+        let updated = volumes[idx]
+        persistConfig()
+
+        guard isRunning, let core = serverCore else { return }
+        let effectiveRO = effectiveReadOnly(for: updated)
+        let guestAllowed = allowGuest
+        let oldVID = liveVolumeIDs.removeValue(forKey: id)
+        Task { @MainActor [weak self] in
+            guard let self, self.serverCore != nil else { return }
+            if let oldVID {
+                self.liveVolumeMeta.remove(volumeID: oldVID)
+                await core.removeVolume(volumeID: oldVID)
+            }
+            await self.registerLiveVolume(updated, on: core, effectiveReadOnly: effectiveRO, guestAllowed: guestAllowed)
+        }
     }
 
     /// Add a shared folder from the UI. When AppleShare is already running, registers the
@@ -376,6 +627,10 @@ final class FileSharingService {
             return
         }
         let removed = volumes.remove(at: idx)
+        if removed.isRemoteAFP {
+            proxyVolumePasswords.removeValue(forKey: removed.id)
+            GUIKeychain.deleteProxyVolumePassword(account: removed.id.uuidString)
+        }
         if selectedVolumeIndex >= Int32(volumes.count) {
             selectedVolumeIndex = Int32(volumes.count) - 1
         }
@@ -407,6 +662,10 @@ final class FileSharingService {
         }()
         guard let idx = matchIndex else { return false }
         let removed = volumes.remove(at: idx)
+        if removed.isRemoteAFP {
+            proxyVolumePasswords.removeValue(forKey: removed.id)
+            GUIKeychain.deleteProxyVolumePassword(account: removed.id.uuidString)
+        }
         if selectedVolumeIndex >= Int32(volumes.count) {
             selectedVolumeIndex = Int32(volumes.count) - 1
         }
@@ -553,8 +812,10 @@ final class FileSharingService {
                     p2pAudience: vol.p2pAudience
                 ),
                 isTimeMachineTarget: vol.isTimeMachineTarget && !effectiveRO,
-                quotaMegabytes: vol.isDiskImage ? nil : vol.quotaMegabytes,
-                isDiskImage: vol.isDiskImage
+                quotaMegabytes: (vol.isDiskImage || vol.isRemoteAFP) ? nil : vol.quotaMegabytes,
+                isDiskImage: vol.isDiskImage,
+                isRemoteAFP: vol.isRemoteAFP,
+                remoteAFPConfig: vol.remoteAFPConfig?.withoutSecrets()
             )
         }
     }

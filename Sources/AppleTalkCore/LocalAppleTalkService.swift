@@ -34,6 +34,9 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     private var autoRespondToAEP: Bool
     private var sourceMac: MacAddress?
     private var localAddress: AppleTalkAddress?
+    /// Interface name recorded on `open(interface:)` for standalone native traffic accounting
+    /// (nil when `injected == true` inside `AppleTalkNode`, which tracks traffic itself).
+    private var trackedInterface: String?
     private var routerInfo: AppleTalkRouterInfo?
     /// When a passively-learned router ages out (Inside AppleTalk Ch. 5 p. 5-19: 50s).
     /// Nil for explicitly pinned routers (or when no router is configured).
@@ -164,6 +167,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
                 enableSNAPFilter: true
             )
         }
+        trackedInterface = interface
         #endif
     }
 
@@ -176,6 +180,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         device = nil
         receiveDevice = nil
         localAddress = nil
+        trackedInterface = nil
         pendingDatagrams.removeAll()
         pendingFrames.removeAll()
     }
@@ -217,6 +222,13 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         let frame = EtherTalkFramer.buildAppleTalkFrame(destination: mac, source: sourceMac, payload: ddp)
         logger.trace("TX frame (\(frame.count) bytes): \(frame.prefix(Self.loggedHeaderBytes).hex(separator: " "))")
         try device.writeFrame(frame)
+        if let trackedInterface {
+            AppleTalkInterfaceTrafficRegistry.shared.recordTx(
+                interface: trackedInterface,
+                destinationNetwork: destination.network,
+                destinationNode: destination.node
+            )
+        }
     }
 
     public func sendDDPBatch(
@@ -235,6 +247,14 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
             let frame = EtherTalkFramer.buildAppleTalkFrame(destination: mac, source: sourceMac, payload: ddp)
             logger.trace("TX frame (\(frame.count) bytes): \(frame.prefix(Self.loggedHeaderBytes).hex(separator: " "))")
             try device.writeFrame(frame)
+        }
+        if let trackedInterface, !payloads.isEmpty {
+            AppleTalkInterfaceTrafficRegistry.shared.recordTx(
+                interface: trackedInterface,
+                destinationNetwork: destination.network,
+                destinationNode: destination.node,
+                count: UInt64(payloads.count)
+            )
         }
     }
 
@@ -355,6 +375,18 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
                     payload: ddp.payload,
                     linkSource: linkSrc
                 )
+                if let trackedInterface {
+                    let isSelfEcho = localAddress.map { local in
+                        ddp.source.node == local.node && (local.network == 0 || ddp.source.network == local.network || ddp.source.network == 0)
+                    } ?? false
+                    if !isSelfEcho {
+                        AppleTalkInterfaceTrafficRegistry.shared.recordRx(
+                            interface: trackedInterface,
+                            sourceNetwork: ddp.source.network,
+                            sourceNode: ddp.source.node
+                        )
+                    }
+                }
                 if autoRespondToAEP,
                    let reply = AEPResponder.makeReply(
                        for: datagram,
@@ -506,6 +538,13 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         let frame = EtherTalkFramer.buildAppleTalkFrame(destination: destMac, source: sourceMac, payload: ddp)
         logger.trace("AEP: Echo Reply (\(reply.payload.count)B) -> \(reply.destination.network).\(reply.destination.node):\(reply.destination.socket)")
         try? device.writeFrame(frame)
+        if let trackedInterface {
+            AppleTalkInterfaceTrafficRegistry.shared.recordTx(
+                interface: trackedInterface,
+                destinationNetwork: reply.destination.network,
+                destinationNode: reply.destination.node
+            )
+        }
     }
 
     /// Send one datagram to an explicit hardware address: the direct reply
@@ -522,6 +561,13 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         let sourceAddress = AppleTalkAddress(network: localAddress?.network ?? 0, node: localAddress?.node ?? 0, socket: sourceSocket)
         let ddp = DDPHelper.buildLongHeader(destination: destination, source: sourceAddress, protocolType: protocolType, payload: payload)
         try device.writeFrame(EtherTalkFramer.buildAppleTalkFrame(destination: MacAddress(bytes: hardwareAddress), source: sourceMac, payload: ddp))
+        if let trackedInterface {
+            AppleTalkInterfaceTrafficRegistry.shared.recordTx(
+                interface: trackedInterface,
+                destinationNetwork: destination.network,
+                destinationNode: destination.node
+            )
+        }
     }
 
     /// Whether the mapping for `address` is trusted without verification.

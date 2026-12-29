@@ -11,7 +11,7 @@ Share one or more local folders as AppleShare volumes for System 6 through Mac O
 
 1. Open **Settings → AppleShare** (click **Stop** first if the server is already running).
 2. Set **Server Name** (for example `AfterTalk`) and choose the transport(s) under **Share on**.
-3. Under **Shared Folders**, add each local folder and set its **Volume Name** and optional per-folder read-only or peer access rules.
+3. Under **Shared Volumes**, click **Add…** to add a local **Folder…**, a read-only classic **Disk Image…**, or a bridged **Remote AFP Server…** (picking an existing compatible TCP saved server or choosing **Add New Server…** for Mac OS X 10.6+, Netatalk, or NAS — with zero host OS mounting, Keychain password storage, and lossless dual-fork and FinderInfo preservation), and configure each volume’s name, read-only setting, and peer access rules.
 4. Under **Access**, configure a **Username** and **Password** (or enable **Allow guests** for open read/write or read-only shares), then click **Start**.
 5. For TCP/IP clients (Mac OS 7.5+ with [AppleShare Client 3.7](https://macintoshgarden.org/apps/appleshare-client-372)+ and Mac OS X), enable **Enable TCP/IP** (port `548`), **Advertise via SLP** (Mac OS 8.5–9 Network Browser), and **Advertise via Bonjour** (Mac OS X).
 
@@ -40,7 +40,13 @@ Click **Activity…** in **Settings → AppleShare** (or choose **Activity…** 
 ```bash
 aft afp serve --interface en0 --tcp --name AfterTalk --read-only \
   --volume "$HOME/Shared Files:Shared Files"
+
+# Bridge an AFP-over-TCP-only server (Mac OS X 10.6+, Netatalk, NAS) to Classic Macs over AppleTalk
+aft afp serve --interface en0 --name "Snow Leopard Bridge" \
+  --proxy-volume "afp://alex:secret@192.168.1.50/Macintosh%20HD?name=Snow+Leopard+HD"
 ```
+
+- **AppleTalk-to-TCP AFP proxy volumes (`--proxy-volume` / **Add… → Remote AFP Server…**):** Bridge AFP-over-TCP-only servers (such as Mac OS X 10.6+ Snow Leopard or Netatalk TCP / NAS boxes) directly to System 6–Mac OS 9, Apple IIgs, and P2P friends with **zero host OS mounting**. Both data and resource forks, 32-byte FinderInfo, timestamps, and node IDs pass through losslessly over AFP with automatic upstream UAM negotiation (`DHX2`, `DHCAST128`, Randnum, Cleartext, or Guest) and transparent upstream TCP reconnect recovery.
 
 For real vintage hardware deployments, `aft afp serve` also includes built-in classic AFP compatibility guards:
 
@@ -73,6 +79,39 @@ Connect to any classic Mac, AppleShare IP, Netatalk, or Mac OS X AFP server from
 - **Carrying classic apps across non-Mac filesystems:** Right-click any item and choose **Export as MacBinary (.bin)…** to bundle both forks and Finder metadata into a single portable file (see [Archives and disk images](#archives-and-disk-images)).
 - **Previewing files & resources in place:** Double-click files or choose **View Resources** — see [File and resource viewers](#file-and-resource-viewers).
 - **Headless CLI:** For interactive or scripted transfers, use [`aft afp connect`](/AfterTalk/docs/cli/#aft-afp-connect).
+
+## Scheduled incremental backups
+
+Aging vintage Mac SCSI drives fail regularly. AfterTalk can automatically pull incremental backups from your classic Macs over AFP (AppleTalk or TCP/IP) into timestamped local snapshot folders while preserving 100% of data forks, resource forks, 32-byte FinderInfo, Type/Creator codes, and creation/modification dates.
+
+1. Open **Settings → Backups**, click **Add Target…** (to create a custom target or import a saved server with its Keychain credentials), and choose the volume, local snapshot folder, schedule (**Manual Only**, **Hourly**, **Daily**, or **Weekly**), and optional retention count.
+2. Click **Start** to enable the background backup scheduler.
+3. Click **Activity…** (or **Network → Backup Activity…**) to inspect overdue warnings, watch live incremental transfers, trigger **Back Up Now**, and click **Reveal Snapshot** on any historical snapshot.
+
+Each snapshot compares AFP modification dates, data/resource fork lengths, and 32-byte FinderInfo against the previous snapshot’s `manifest.json`. Unchanged files are hard-linked from the previous snapshot (along with companion `._*` AppleDouble sidecars on Linux), so every timestamped snapshot folder is completely browseable while staying fast and space-efficient.
+
+![Backups settings in AfterTalk showing three configured vintage Mac targets and target schedule configuration](/AfterTalk/gui/light/settings-backups.png)
+![Backups settings in AfterTalk showing three configured vintage Mac targets and target schedule configuration](/AfterTalk/gui/dark/settings-backups.png)
+
+*Scheduled Backups configuration in AfterTalk Settings*
+
+![Backup Activity window in AfterTalk showing healthy, live-running, and overdue vintage Mac backup targets with inline transfer progress and snapshot history](/AfterTalk/gui/light/backup-activity.png)
+![Backup Activity window in AfterTalk showing healthy, live-running, and overdue vintage Mac backup targets with inline transfer progress and snapshot history](/AfterTalk/gui/dark/backup-activity.png)
+
+*Backup Activity monitoring vintage Mac backup health, live progress, and snapshot history*
+
+### Run from Terminal or cron
+
+```bash
+# One-shot incremental backup (great for cron or a headless Raspberry Pi)
+aft afp backup --host 192.168.1.54 --user alex --password-stdin \
+  --volume "Macintosh HD" --dest "$HOME/Vintage Backups/PowerMacG4" --keep 14
+
+# Inspect existing snapshots and overdue health
+aft afp backup --dest "$HOME/Vintage Backups/PowerMacG4" --list-snapshots
+```
+
+See [`aft afp backup`](/AfterTalk/docs/cli/#aft-afp-backup) for `--schedule`, `--dry-run`, `--overdue-hours`, `--json`, and AppleTalk transport flags.
 
 ## Mounting shared disks
 
@@ -161,24 +200,35 @@ Sampled `'snd '` resources (Sound Manager Format 1 and HyperCard Format 2; `stdS
 
 *Playable `'snd '` sound resource with waveform and WAV export*
 
-### 3-pane Resource Fork Viewer
+### 3-pane Resource Fork Viewer & 68K Disassembler
 
-Modeled on [ResEdit](https://macintoshgarden.org/apps/resedit), the Resource Viewer transparently decompresses System `dcmp 0–3` resources across three panes (types, IDs/names, and inspector with a **Show Hex** toggle):
+Modeled on [ResEdit](https://macintoshgarden.org/apps/resedit), the Resource Viewer works on both live AppleShare files and files inside Classic HFS disk images (`.dsk`/`.img`), transparently decompressing System `dcmp 0–3` resources across three panes (types, IDs/names, and a Platinum tabbed inspector with **Preview** / **68K Disassembly** and **Hex Dump** tabs plus 1-click **Copy** and **Export…** buttons):
 
-| Resource types | Preview |
+| Resource types | Preview & Export |
 | --- | --- |
-| `ICN#`, `icl8`, `icl4`, `ics#`, `ics8`, `ics4` | 2× and 1× classic pixel-art icons with companion masks |
+| `DLOG`, `DITL`, `ALRT`, `WIND` | Interactive miniature Classic Mac dialog/alert/window wireframe (click DITL rows to highlight bounds), stage/procID/positioning metadata, **Copy Text**, **Export .txt…** |
+| `MENU`, `MBAR` | Classic Mac menu bar strip preview and decoded item table (⌘-keys, marks, submenus, QuickDraw styles) |
+| `CURS`, `crsr` | Pixel-crisp 8× and 1× cursor preview with toggleable hotspot crosshair, 1-bit mask preview, and **Export PNG…** |
+| `PAT `, `ppat` | Zoomed single tile + live tiled pattern swatch preview and **Export PNG…** |
+| `cicn`, `ICN#`, `icl8`, `icl4`, `ics#`, `ics8`, `ics4` | Zoomed and 1× pixel-art icons alongside their 1-bit transparency masks, plus **Export PNG…** |
+| `NFNT`, `FONT` | Font metrics (`ascent`/`descent`/`leading`/`widMax`), live editable sample text renderer in the actual bitmap font, and **Export PNG…** |
+| `clut`, `pltt` | Interactive color swatch grid displaying index, `#RRGGBB`, 8-bit & 16-bit QuickDraw RGB values, and Palette Manager usage/tolerance |
+| `CODE`, `DRVR`, `WDEF`, `CDEF`, `MDEF`, `LDEF`, `INIT`, `cdev` | Pure-Swift Motorola 68000 disassembler (`CODE 0` Jump Tables, `CODE` Near/Far segment headers, `DRVR` entry points, MacsBug symbols, and 839 Classic Mac A-line OS/Toolbox trap annotations) with live filter, **Copy Text**, and **Export .s…** |
 | `PICT` | Rendered QuickDraw picture with **Fit** toggle and **Export PNG…** |
 | `snd ` | Sampled waveform, **Play / Stop**, and **Export WAV…** |
 | `styl`, `TEXT` | Rendered [SimpleText](https://macintoshgarden.org/apps/simpletext) preview plus **Style Table** (offset, font, size, style bits, RGB swatch) |
-| `STR `, `STR#` | Decoded MacRoman Pascal string and numbered string lists |
-| `vers` | Parsed major/minor/bugfix version, release stage, short version, and Get Info string |
-| All other types (`CODE`, `MENU`, `DLOG`, `BNDL`, etc.) | Formatted hex and ASCII inspector |
+| `vers`, `STR `, `STR#`, `BNDL`, `FREF`, `SIZE`, `cfrg` | Structured metadata tables (BCD versions, Script Manager regions, Finder bundle mappings, MultiFinder memory flags, PowerPC/CFM-68K code fragments) |
+| All other resource types | Formatted hex and ASCII inspector with **Copy Hex**, **Export Hex…**, and **Export Raw…** |
 
-![AfterTalk Resource Viewer inspecting the resource fork of StuffIt Expander with decoded color icon preview and hex dump](/AfterTalk/gui/light/resource-viewer.png)
-![AfterTalk Resource Viewer inspecting the resource fork of StuffIt Expander with decoded color icon preview and hex dump](/AfterTalk/gui/dark/resource-viewer.png)
+![AfterTalk Resource Viewer showing an interactive miniature DLOG and DITL dialog wireframe with item bounds table and Copy and Export controls](/AfterTalk/gui/light/resource-viewer.png)
+![AfterTalk Resource Viewer showing an interactive miniature DLOG and DITL dialog wireframe with item bounds table and Copy and Export controls](/AfterTalk/gui/dark/resource-viewer.png)
 
-*3-pane Resource Fork Viewer displaying a decoded `icl8` color icon and hex dump*
+*ResEdit-style Resource Viewer rendering an interactive `'DLOG'`/`'DITL'` dialog wireframe*
+
+![AfterTalk Resource Viewer disassembling a Classic Mac 68K CODE segment with Motorola 68000 instructions, A-line Mac Toolbox trap annotations, search filter, and Export .s button](/AfterTalk/gui/light/resource-viewer-68k.png)
+![AfterTalk Resource Viewer disassembling a Classic Mac 68K CODE segment with Motorola 68000 instructions, A-line Mac Toolbox trap annotations, search filter, and Export .s button](/AfterTalk/gui/dark/resource-viewer-68k.png)
+
+*Pure-Swift Motorola 68000 disassembler with Classic Mac A-line OS and Toolbox trap comments*
 
 ### Get Info metadata inspector
 
@@ -238,8 +288,9 @@ AFTERTALK_PASSWORD="secret" aft afp unpack Marathon.img.sit.hqx "/Games" \
 aft mac inspect Fonts.sit
 aft mac decode Fonts.sit.hqx --recursive --output-dir ./Unpacked
 aft mac diskimage list Utilities.dsk
-aft mac resources SimpleText.bin
+aft mac resources SimpleText.bin --type DLOG --id 128
+aft mac disasm SimpleText.bin --type CODE --id 1 --output main.s
 aft mac icon SimpleText.bin --size 32 --output simpletext.png
 ```
 
-See [`aft afp unpack`](/AfterTalk/docs/cli/#aft-afp-unpack) and [`aft mac`](/AfterTalk/docs/cli/#aft-mac--classic-mac-archives-disk-images--resources) for every recursive unpack, encode, decode, disk image, resource, and icon flag.
+See [`aft afp unpack`](/AfterTalk/docs/cli/#aft-afp-unpack) and [`aft mac`](/AfterTalk/docs/cli/#aft-mac--classic-mac-archives-disk-images--resources) for every recursive unpack, encode, decode, disk image, resource, 68K disassembly, and icon flag.

@@ -534,6 +534,9 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
         }
 
         self.isOpen = true
+        self.trackedInterface = interface.isEmpty
+            ? LToUDPConstants.interfaceString(group: group, port: port)
+            : interface
 
         // Start background receive task so ENQ probes and passive RTMP are handled immediately
         self.rxTask = Task { [weak self] in
@@ -673,6 +676,13 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
             payload: ddpBytes
         )
         try await transmitRaw(packet.encode())
+        if let trackedInterface {
+            AppleTalkInterfaceTrafficRegistry.shared.recordTx(
+                interface: trackedInterface,
+                destinationNetwork: destination.network,
+                destinationNode: destination.node
+            )
+        }
     }
 
     public func sendDDPBatch(
@@ -718,6 +728,13 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
             payload: ddpBytes
         )
         try await transmitRaw(packet.encode())
+        if let trackedInterface {
+            AppleTalkInterfaceTrafficRegistry.shared.recordTx(
+                interface: trackedInterface,
+                destinationNetwork: destination.network,
+                destinationNode: destination.node
+            )
+        }
     }
 
     /// Explicitly transmit a long DDP (`lapType = 2`) datagram (primarily for tests/diagnostics).
@@ -747,19 +764,28 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
             payload: ddpBytes
         )
         try await transmitRaw(packet.encode())
+        if let trackedInterface {
+            AppleTalkInterfaceTrafficRegistry.shared.recordTx(
+                interface: trackedInterface,
+                destinationNetwork: destination.network,
+                destinationNode: destination.node
+            )
+        }
     }
 
     /// Read the next incoming DDP datagram, waiting up to ~20ms if none is queued.
     public func readDDP() async throws -> AppleTalkDatagram? {
         guard isOpen else { throw AppleTalkIOError.deviceNotOpen }
         if !pendingDatagrams.isEmpty {
-            return pendingDatagrams.removeFirst()
+            let d = pendingDatagrams.removeFirst()
+            recordTrafficRx(d)
+            return d
         }
 
         // Wait up to 20ms for an incoming packet (matches BPF timeout pacing without busy-spin)
         readWaiterGen &+= 1
         let gen = readWaiterGen
-        return await withTaskCancellationHandler {
+        let received = await withTaskCancellationHandler {
             await withCheckedContinuation { (cont: CheckedContinuation<AppleTalkDatagram?, Never>) in
                 if !self.isOpen {
                     cont.resume(returning: nil)
@@ -777,6 +803,22 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
             }
         } onCancel: {
             Task { await self.expireReadWaiter(generation: gen) }
+        }
+        if let received {
+            recordTrafficRx(received)
+        }
+        return received
+    }
+
+    private var trackedInterface: String?
+
+    private func recordTrafficRx(_ datagram: AppleTalkDatagram) {
+        if let trackedInterface {
+            AppleTalkInterfaceTrafficRegistry.shared.recordRx(
+                interface: trackedInterface,
+                sourceNetwork: datagram.sourceNet,
+                sourceNode: datagram.sourceNode
+            )
         }
     }
 

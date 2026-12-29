@@ -1,31 +1,37 @@
 // ResourceViewerDialog.swift
 // AfterTalkGUI
 //
-// ResEdit-style Classic Mac Resource Fork browser:
-// Lists resource types & IDs, previews icons (ICN#/icl8/icl4/ics#/ics8/ics4),
-// plays & visualizes 'snd ' audio resources, renders QuickDraw 'PICT' resources,
-// inspects SimpleText 'styl' style tables & styled text, decodes vers/STR /STR#/TEXT,
-// and displays hex/ASCII dumps.
+// Period-authentic Mac OS 8/9 Platinum ResEdit-style Resource Fork browser:
+// - Structured visual & decoded previews for DLOG/DITL, ALRT, WIND, MENU/MBAR,
+//   CURS/crsr, PAT /ppat, cicn/icl8/icl4/ICN#/ics8/ics4/ics#, NFNT/FONT,
+//   clut/pltt, vers, STR /STR#, BNDL/FREF, SIZE, cfrg, PICT, snd , styl, TEXT
+// - Pure-Swift Motorola 68000 disassembler for CODE/DRVR/WDEF/CDEF/MDEF/LDEF/INIT/cdev
+//   with Classic Mac A-line Toolbox & OS trap annotations
+// - 1-click Export (.wav, .png, .s, .txt, raw .bin) & Copy buttons
+// - Shared ResourceViewerBody reused by both live AFP BrowserSession and HFS DiskImageSession.
 
 import SwiftImGui
 import CImGui
 import AFPProtocol
+import ClassicMacArchives
 import Utilities
 import Foundation
 
+/// Top-level Resource Viewer window for live AFP `BrowserSession` files.
 @MainActor
 struct ResourceViewerDialog: Screen {
     let session: BrowserSession
     var appState: AppState? = nil
 
     @UIBuilder var body: Void {
-        if session.showResourceViewer {
-            let _ = { session.resourceSoundPlayer.updatePlaybackState() }()
-            let vpWidth = ImGui.GetMainViewport()?.pointee.Size.x ?? 1440
+        let state = session.resourceViewer
+        if state.isOpen {
+            let _ = { state.soundPlayer.updatePlaybackState() }()
+            let vpWidth = UI.io.pointee.DisplaySize.x
             let viewerPos = PlatformBridge.initialWindowPosition(for: .resourceViewer, viewportWidth: vpWidth)
-            Window("Resources — \(session.resourceViewerFileName)###rsrcviewer_\(session.id)",
-                   open: session.$showResourceViewer,
-                   size: ImVec2(740, 480),
+            Window("Resources — \(state.fileName)###rsrcviewer_\(session.id)",
+                   open: state.$isOpen,
+                   size: ImVec2(920, 580),
                    sizeCondition: .firstUseEver,
                    position: viewerPos,
                    positionCondition: .firstUseEver) { [self] in
@@ -35,59 +41,70 @@ struct ResourceViewerDialog: Screen {
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
                     session.closeResourceViewer()
                 }
-
-                if session.resourceViewerIsLoading {
-                    Spacing()
-                    Caption("Reading resource fork...")
-                    ProgressBar(fraction: -1.0, size: ImVec2(-1, 0))
-                } else if session.resourceViewerData.isEmpty {
-                    Spacing()
-                    Caption("This file has no resource fork.")
-                } else if !session.resourceViewerTypes.isEmpty {
-                    renderStructuredBrowser()
-                } else {
-                    renderRawHexFallback()
-                }
+                ResourceViewerBody(state: state)
             }
-        } else if session.resourceViewerPreviewTextureID != ImTextureID_Invalid || session.resourceSoundPlayer.isPlaying {
+        } else if state.primaryTextureID != ImTextureID_Invalid || state.soundPlayer.isPlaying {
             let _ = { session.closeResourceViewer() }()
+        }
+    }
+}
+
+/// Reusable ResEdit-style 3-pane Resource Viewer body shared by `ResourceViewerDialog`
+/// (live AFP files) and `DiskImageBrowserScreen` (HFS `.dsk`/`.img` files).
+@MainActor
+struct ResourceViewerBody: UIComponent {
+    let state: ResourceViewerState
+
+    func render() {
+        renderBody()
+    }
+
+    @UIBuilder private func renderBody() -> Void {
+        if state.isLoading {
+            Spacing()
+            Caption("Reading resource fork...")
+            ProgressBar(fraction: -1.0, size: ImVec2(-1, 0))
+        } else if state.rawForkData.isEmpty {
+            Spacing()
+            Caption("This file has no resource fork.")
+        } else if !state.resourceTypes.isEmpty {
+            renderStructuredBrowser()
+        } else {
+            renderRawHexFallback()
         }
     }
 
     @UIBuilder private func renderStructuredBrowser() -> Void {
-        Text("Resource fork: \(Formatters.formatSize(Int64(session.resourceViewerData.count)))")
+        Text("Resource fork: \(Formatters.formatSize(Int64(state.rawForkData.count)))")
             .alignTextToFramePadding()
         SameLine(spacing: 12)
-        Caption("\(session.resourceViewerTypes.count) types, \(session.resourceViewerParsed.count) resources")
+        Caption("\(state.resourceTypes.count) types, \(state.parsedResources.count) resources")
             .alignTextToFramePadding()
-        SameLine(spacing: 14)
-        Checkbox("Show Hex", value: session.$resourceViewerShowHex)
 
         Separator()
 
         ContentRegion { avail in
-            let typesWidth: Float = 116
+            let typesWidth: Float = 114
             let listWidth: Float = 178
-            let previewWidth = max(200, avail.x - typesWidth - listWidth - 16)
-            // `avail.y` already excludes the 15pt Platinum grow gutter via `DecoOuterSizeY2`.
-            let paneHeight = max(140, avail.y)
+            let previewWidth = max(240, avail.x - typesWidth - listWidth - 16)
+            let paneHeight = max(160, avail.y)
 
-            // Column 1: Resource Types (e.g. 'PICT', 'snd ', 'styl', 'vers', 'ICN#')
+            // Column 1: Resource Types ('CODE', 'DLOG', 'DITL', 'PICT', 'snd ', 'vers', ...)
             Child("##rsrc_types", size: ImVec2(typesWidth, paneHeight),
                   childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
-                let prevType = session.resourceViewerSelectedTypeIndex
+                let prevType = state.selectedTypeIndex
                 ListFontScope { [self] in
-                    SelectableList(count: session.resourceViewerTypes.count,
-                                   selection: session.$resourceViewerSelectedTypeIndex) { [self] i in
-                        let entry = session.resourceViewerTypes[i]
+                    SelectableList(count: state.resourceTypes.count,
+                                   selection: state.$selectedTypeIndex) { [self] i in
+                        let entry = state.resourceTypes[i]
                         Text("\(entry.type)  (\(entry.count))")
                     }
-                    .typeAheadLabels { i in session.resourceViewerTypes[i].type }
+                    .typeAheadLabels { i in state.resourceTypes[i].type }
                 }
                 let _ = {
-                    if session.resourceViewerSelectedTypeIndex != prevType {
-                        session.resourceViewerSelectedResIndex = 0
-                        session.updateSelectedResourcePreview()
+                    if state.selectedTypeIndex != prevType {
+                        state.selectedResIndex = 0
+                        state.updateSelectedResourcePreview()
                     }
                 }()
             }
@@ -96,13 +113,13 @@ struct ResourceViewerDialog: Screen {
             SameLine(spacing: 8)
 
             // Column 2: Resource IDs & Names for Selected Type
-            let resources = session.resourcesForSelectedType()
+            let resources = state.resourcesForSelectedType()
             Child("##rsrc_ids", size: ImVec2(listWidth, paneHeight),
                   childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
-                let prevRes = session.resourceViewerSelectedResIndex
+                let prevRes = state.selectedResIndex
                 ListFontScope { [self] in
                     SelectableList(count: resources.count,
-                                   selection: session.$resourceViewerSelectedResIndex) { i in
+                                   selection: state.$selectedResIndex) { i in
                         let r = resources[i]
                         let namePart = (r.name?.isEmpty == false) ? " \"\(r.name!)\"" : ""
                         Text("\(r.id)\(namePart)")
@@ -113,8 +130,8 @@ struct ResourceViewerDialog: Screen {
                     }
                 }
                 let _ = {
-                    if session.resourceViewerSelectedResIndex != prevRes {
-                        session.updateSelectedResourcePreview()
+                    if state.selectedResIndex != prevRes {
+                        state.updateSelectedResourcePreview()
                     }
                 }()
             }
@@ -122,63 +139,227 @@ struct ResourceViewerDialog: Screen {
 
             SameLine(spacing: 8)
 
-            // Column 3: Resource Inspector & Rich Preview
+            // Column 3: Resource Inspector, Platinum CDEF 8 Tabs & Rich Previews
             Child("##rsrc_preview", size: ImVec2(previewWidth, paneHeight),
-                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
-                let idx = Int(session.resourceViewerSelectedResIndex)
-                if idx >= 0 && idx < resources.count {
-                    let res = resources[idx]
-                    Text("Type: '\(res.type.stringValue)'   ID: \(res.id)   Size: \(Formatters.formatSize(Int64(res.data.count)))")
-                    if let name = res.name, !name.isEmpty {
-                        Caption("Name: \(name)")
-                    }
-                    Separator()
+                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue),
+                  windowFlags: ImGuiWindowFlags(ImGuiWindowFlags_NoScrollbar.rawValue | ImGuiWindowFlags_NoScrollWithMouse.rawValue)) { [self] in
+                if let res = state.currentResource() {
+                    renderInspectorHeader(res)
                     Spacing()
+                    renderInspectorTabs(res)
+                }
+            }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumWindowBgColor)
+        }
+    }
 
-                    if session.resourceViewerShowHex && session.resourceViewerPreviewKind == .none {
-                        renderHexDumpSection(res)
+    // MARK: - Inspector Header & 1-Click Copy / Export Bar
+
+    @UIBuilder private func renderInspectorHeader(_ res: ResourceFork.Resource) -> Void {
+        Text("'\(res.type.stringValue)'  ID \(res.id), \(Formatters.formatSize(Int64(res.data.count)))")
+            .alignTextToFramePadding()
+        if let name = res.name, !name.isEmpty {
+            SameLine(spacing: 10)
+            Caption("\"\(name)\"").alignTextToFramePadding()
+        }
+
+        // Action bar: 1-click Copy + format-aware Export + Export Raw
+        let showingHex = (state.decodedResource == nil || state.activeInspectorTab == 1)
+        let copyText: String = if showingHex {
+            state.selectedHexDump
+        } else if !state.selectedFormattedText.isEmpty {
+            state.selectedFormattedText
+        } else {
+            state.selectedHexDump
+        }
+        let copyLabel = state.isShowingCopyFeedback(tag: "copy_main")
+            ? "Copied!###rsrc_copy"
+            : (showingHex ? "Copy Hex###rsrc_copy" : "Copy Text###rsrc_copy")
+
+        Button(copyLabel, size: ImVec2(88, 0)) { [self] in
+            state.copyToClipboard(copyText, tag: "copy_main")
+        }
+
+        if case .sound(let sound) = state.decodedResource {
+            SameLine(spacing: 6)
+            Button("Export WAV...", size: ImVec2(106, 0)) { [self] in
+                state.exportCurrentWAV(sound: sound, res: res)
+            }
+        } else if state.canExportPNG {
+            SameLine(spacing: 6)
+            Button("Export PNG...", size: ImVec2(104, 0)) { [self] in
+                state.exportCurrentPNG(for: res)
+            }
+        } else if case .code68k(let disasm) = state.decodedResource {
+            SameLine(spacing: 6)
+            Button("Export .s...", size: ImVec2(92, 0)) { [self] in
+                state.exportText(disasm.formattedAssembly(), res: res, ext: "s", title: "Export 68K Disassembly")
+            }
+        } else if !state.selectedFormattedText.isEmpty {
+            SameLine(spacing: 6)
+            Button("Export .txt...", size: ImVec2(96, 0)) { [self] in
+                state.exportText(state.selectedFormattedText, res: res, ext: "txt", title: "Export Decoded Resource")
+            }
+        }
+
+        SameLine(spacing: 6)
+        Button("Export Raw...", size: ImVec2(96, 0)) { [self] in
+            state.exportRawBytes(for: res)
+        }
+
+        if showingHex {
+            SameLine(spacing: 6)
+            Button("Export Hex...", size: ImVec2(96, 0)) { [self] in
+                state.exportText(MacResourceDecoder.formatHexDump(res.data, limit: res.data.count), res: res, ext: "txt", title: "Export Hex Dump")
+            }
+        }
+    }
+
+    // MARK: - Platinum CDEF 8 Tabbed Inspector Pane
+
+    @UIBuilder private func renderInspectorTabs(_ res: ResourceFork.Resource) -> Void {
+        let hasStructured = (state.decodedResource != nil)
+        let primaryTabTitle: String = {
+            if case .code68k = state.decodedResource { return "68K Disassembly" }
+            return "Preview"
+        }()
+
+        if hasStructured {
+            let tabs = [primaryTabTitle, "Hex Dump"]
+            let _ = {
+                if state.activeInspectorTab < 0 || Int(state.activeInspectorTab) >= tabs.count {
+                    state.activeInspectorTab = 0
+                }
+            }()
+            ContentRegion { avail in
+                PlatinumTabView("##rsrc_tabs", tabs: tabs, selection: state.$activeInspectorTab, width: avail.x, height: max(120, avail.y)) { [self] in
+                    if state.activeInspectorTab == 0, let decoded = state.decodedResource {
+                        // Self-scrolling views (68K disassembly table, PICT, plain text) own
+                        // their own flush scrollbars; multi-section views scroll cleanly with zero extra padding.
+                        switch decoded {
+                        case .code68k, .pict, .plainText, .styledText:
+                            renderDecodedPreview(decoded, res: res)
+                        default:
+                            Child("##rsrc_tab_scroll", size: ImVec2(-1, -1)) { [self] in
+                                renderDecodedPreview(decoded, res: res)
+                            }
+                            .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(0, 0))
+                        }
                     } else {
-                        switch session.resourceViewerPreviewKind {
-                        case .sound:
-                            if let sound = session.resourceViewerDecodedSound {
-                                renderSoundPreview(sound: sound, res: res)
-                            }
-                        case .pict:
-                            renderPICTPreview(res: res)
-                        case .styledText:
-                            renderStyledTextPreview(res: res)
-                        case .icon:
-                            renderIconPreview()
-                        case .none:
-                            if !session.resourceViewerSelectedDecoded.isEmpty && !session.resourceViewerShowHex {
-                                GenevaScope {
-                                    TextWrapped(session.resourceViewerSelectedDecoded)
-                                }
-                            } else {
-                                renderHexDumpSection(res)
-                            }
-                        }
-
-                        if session.resourceViewerShowHex && session.resourceViewerPreviewKind != .none {
-                            Spacing()
-                            Separator()
-                            Spacing()
-                            renderHexDumpSection(res)
-                        }
+                        renderHexDumpWell(res)
                     }
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+        } else {
+            renderHexDumpWell(res)
+        }
+    }
+
+    // MARK: - Decoded Preview Dispatcher
+
+    @UIBuilder private func renderDecodedPreview(_ decoded: DecodedMacResource, res: ResourceFork.Resource) -> Void {
+        switch decoded {
+        case .dlog(let dlog, let ditl):
+            ResourceViewerPreviews.renderDLOG(dlog, ditl: ditl, state: state)
+        case .ditl(let ditl):
+            ResourceViewerPreviews.renderDITL(ditl, state: state)
+        case .alrt(let alrt, let ditl):
+            ResourceViewerPreviews.renderALRT(alrt, ditl: ditl, state: state)
+        case .wind(let wind):
+            ResourceViewerPreviews.renderWIND(wind)
+        case .menu(let menu):
+            ResourceViewerPreviews.renderMENU(menu)
+        case .mbar(let mbar, let menus):
+            ResourceViewerPreviews.renderMBAR(mbar, menus: menus)
+        case .curs(let curs):
+            ResourceViewerPreviews.renderCursor(
+                width: curs.width,
+                height: curs.height,
+                pixelSize: 1,
+                hotspot: curs.hotspot,
+                invertedPixels: curs.invertedPixelCount,
+                state: state
+            )
+        case .crsr(let crsr):
+            ResourceViewerPreviews.renderCursor(
+                width: crsr.width,
+                height: crsr.height,
+                pixelSize: crsr.pixelSize,
+                hotspot: crsr.hotspot,
+                invertedPixels: crsr.monochromeFallback.invertedPixelCount,
+                state: state
+            )
+        case .pat(let pat):
+            let hexRows = pat.rows.map { $0.hex(2) }.joined(separator: " ")
+            ResourceViewerPreviews.renderPattern(
+                tileWidth: 8,
+                tileHeight: 8,
+                pixelSize: 1,
+                subtitle: "Pattern bytes: \(hexRows)",
+                state: state
+            )
+        case .ppat(let ppat):
+            ResourceViewerPreviews.renderPattern(
+                tileWidth: ppat.width,
+                tileHeight: ppat.height,
+                pixelSize: ppat.pixelSize,
+                subtitle: "Color PixPat (type \(ppat.patternType), \(ppat.colorTable?.entries.count ?? 0) colors)",
+                state: state
+            )
+        case .cicn(let cicn):
+            ResourceViewerPreviews.renderIconAndMask(
+                width: cicn.width,
+                height: cicn.height,
+                subtitle: "Color Icon ('cicn', \(cicn.pixelSize)-bit, \(cicn.colorTable?.entries.count ?? 0) colors + 1-bit mask)",
+                state: state
+            )
+        case .icon(let icon, let mask):
+            ResourceViewerPreviews.renderIconAndMask(
+                width: icon.width,
+                height: icon.height,
+                subtitle: "Icon Family ('\(res.type.stringValue)')\(mask != nil ? " with 1-bit mask" : "")",
+                state: state
+            )
+        case .font(let font):
+            ResourceViewerPreviews.renderFont(font, state: state)
+        case .clut(let clut):
+            ResourceViewerPreviews.renderCLUT(clut, state: state)
+        case .pltt(let pltt):
+            ResourceViewerPreviews.renderPLTT(pltt, state: state)
+        case .vers(let vers):
+            ResourceViewerPreviews.renderVers(vers)
+        case .str(let str):
+            ResourceViewerPreviews.renderSTR(str)
+        case .strList(let list):
+            ResourceViewerPreviews.renderSTRList(list)
+        case .bndl(let bndl):
+            ResourceViewerPreviews.renderBNDL(bndl)
+        case .fref(let fref):
+            ResourceViewerPreviews.renderFREF(fref)
+        case .size(let size):
+            ResourceViewerPreviews.renderSIZE(size)
+        case .cfrg(let cfrg):
+            ResourceViewerPreviews.renderCFRG(cfrg)
+        case .code68k(let disasm):
+            ResourceViewerPreviews.renderDisassembly(disasm, state: state)
+        case .sound(let sound):
+            renderSoundPreview(sound: sound, res: res)
+        case .pict(let pict):
+            renderPICTPreview(pict: pict)
+        case .styledText(let records, let doc):
+            renderStyledTextPreview(records: records, document: doc)
+        case .plainText(let text):
+            renderPlainTextPreview(text)
         }
     }
 
     // MARK: - 'snd ' Sound Player & Waveform Preview
 
     @UIBuilder private func renderSoundPreview(sound: DecodedMacSound, res: ResourceFork.Resource) -> Void {
-        let player = session.resourceSoundPlayer
+        let player = state.soundPlayer
         let channelLabel = sound.channels == 1 ? "Mono" : (sound.channels == 2 ? "Stereo" : "\(sound.channels) ch")
         let rateLabel = "\(Formatters.formatNumber(Int64(sound.sampleRate.rounded()))) Hz"
-        let durationLabel = String(format: "%.2f s", sound.duration)
+        let durationLabel = "\(sound.duration.fixed(2)) s"
 
         GenevaScope {
             Text("Format \(sound.format) (\(sound.headerKind.rawValue)), \(sound.encoding)")
@@ -187,10 +368,9 @@ struct ResourceViewerDialog: Screen {
 
         Spacing()
 
-        // Classic Platinum recessed waveform well rendered via shared SoundWaveformView
         ContentRegion { avail in
             SoundWaveformView(
-                peaks: session.resourceViewerSoundPeaks,
+                peaks: state.soundPeaks,
                 width: max(160, avail.x - 4),
                 height: 96,
                 isPlaying: player.isPlaying,
@@ -200,32 +380,19 @@ struct ResourceViewerDialog: Screen {
 
         Spacing()
 
-        // Transport controls: Play / Stop + Export WAV
         if player.isPlaying {
             Button("Stop", size: ImVec2(82, 0)) { [self] in
-                session.resourceSoundPlayer.stop()
+                state.soundPlayer.stop()
             }
         } else {
             Button("Play", size: ImVec2(82, 0)) { [self] in
-                session.resourceSoundPlayer.play(sound)
+                state.soundPlayer.play(sound)
             }
-        }
-
-        SameLine(spacing: 8)
-
-        Button("Export WAV...", size: ImVec2(114, 0)) {
-            let baseName = (res.name?.isEmpty == false) ? res.name! : "snd_\(res.id)"
-            let defaultName = baseName.lowercased().hasSuffix(".wav") ? baseName : "\(baseName).wav"
-            PlatformBridge.exportFile(
-                title: "Export Sound as WAV",
-                defaultName: defaultName,
-                data: sound.wavData()
-            )
         }
 
         if player.isPlaying {
             SameLine(spacing: 12)
-            Caption(String(format: "Playing %.2f / %.2f s", player.currentTime, sound.duration))
+            Caption("Playing \(player.currentTime.fixed(2)) / \(sound.duration.fixed(2)) s")
                 .alignTextToFramePadding()
         } else if !player.statusMessage.isEmpty {
             Spacing()
@@ -238,50 +405,31 @@ struct ResourceViewerDialog: Screen {
 
     // MARK: - 'PICT' Image Preview
 
-    @UIBuilder private func renderPICTPreview(res: ResourceFork.Resource) -> Void {
-        let w = Int(session.resourceViewerPreviewImageSize.x)
-        let h = Int(session.resourceViewerPreviewImageSize.y)
-        let verLabel: String = {
-            if let pict = session.resourceViewerDecodedPICT {
-                let base = pict.isExtendedV2 ? "PICT v2 (Extended)" : "PICT v\(pict.version)"
-                if let qt = pict.embeddedImageFormat {
-                    return "\(base), \(qt)"
-                }
-                return base
-            }
-            return "PICT"
-        }()
+    @UIBuilder private func renderPICTPreview(pict: DecodedPICT) -> Void {
+        let w = Int(state.primaryTextureSize.x)
+        let h = Int(state.primaryTextureSize.y)
+        let base = pict.isExtendedV2 ? "PICT v2 (Extended)" : "PICT v\(pict.version)"
+        let verLabel = pict.embeddedImageFormat.map { "\(base), \($0)" } ?? base
 
         Caption("\(verLabel), \(w) x \(h) px")
             .alignTextToFramePadding()
         SameLine(spacing: 10)
-        Checkbox("Fit", value: session.$resourceViewerPICTFitToWindow)
-        SameLine(spacing: 10)
-        Button("Export PNG...", size: ImVec2(110, 0)) { [self] in
-            let session = self.session
-            let baseName = (res.name?.isEmpty == false) ? res.name! : "PICT_\(res.id)"
-            let defaultName = baseName.lowercased().hasSuffix(".png") ? baseName : "\(baseName).png"
-            PlatformBridge.chooseSaveURLAsync(title: "Export PICT as PNG", defaultName: defaultName) { url in
-                if let url {
-                    session.exportResourcePreviewPNG(to: url)
-                }
-            }
-        }
+        Checkbox("Fit", value: state.$pictFitToWindow)
 
         Spacing()
 
-        if session.resourceViewerPreviewTextureID != ImTextureID_Invalid {
+        if state.primaryTextureID != ImTextureID_Invalid {
             ContentRegion { avail in
-                let imgW = max(1, session.resourceViewerPreviewImageSize.x)
-                let imgH = max(1, session.resourceViewerPreviewImageSize.y)
-                let scale: Float = if session.resourceViewerPICTFitToWindow {
+                let imgW = max(1, state.primaryTextureSize.x)
+                let imgH = max(1, state.primaryTextureSize.y)
+                let scale: Float = if state.pictFitToWindow {
                     min(1.0, min(max(32, avail.x - 8) / imgW, max(32, avail.y - 8) / imgH))
                 } else {
                     1.0
                 }
                 let drawW = imgW * scale
                 let drawH = imgH * scale
-                let boxH = min(max(120, avail.y - 4), max(120, drawH + 16))
+                let boxH = max(120, avail.y - 4)
                 Child("##rsrc_pict_scroll", size: ImVec2(-1, boxH),
                       childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue),
                       windowFlags: ImGuiWindowFlags(ImGuiWindowFlags_HorizontalScrollbar.rawValue)) { [self] in
@@ -289,7 +437,7 @@ struct ResourceViewerDialog: Screen {
                         let padX = max(4, (inner.x - drawW) / 2)
                         let padY = max(4, (inner.y - drawH) / 2)
                         SetCursorPos(ImVec2(padX, padY))
-                        Image(textureID: session.resourceViewerPreviewTextureID, size: ImVec2(drawW, drawH))
+                        Image(textureID: state.primaryTextureID, size: ImVec2(drawW, drawH))
                     }
                 }
                 .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
@@ -297,120 +445,119 @@ struct ResourceViewerDialog: Screen {
         }
     }
 
-    // MARK: - SimpleText 'styl' Inspector & Styled Preview
+    // MARK: - SimpleText 'styl' & Plain 'TEXT' Preview
 
-    @UIBuilder private func renderStyledTextPreview(res: ResourceFork.Resource) -> Void {
-        let records = session.resourceViewerStyleRecords
-        let hasDoc = session.resourceViewerStyledDocument != nil
-
+    @UIBuilder private func renderStyledTextPreview(
+        records: [MacStyleRecord],
+        document: DecodedMacStyledText?
+    ) -> Void {
         Caption("\(records.count) style \(records.count == 1 ? "run" : "runs")")
             .alignTextToFramePadding()
 
-        if hasDoc {
+        if document != nil {
             SameLine(spacing: 12)
-            Checkbox("Style Table", value: session.$resourceViewerStylShowTable)
+            Checkbox("Style Table", value: state.$stylShowTable)
         }
 
         Spacing()
 
-        if let doc = session.resourceViewerStyledDocument, !session.resourceViewerStylShowTable {
+        if let doc = document, !state.stylShowTable {
             ContentRegion { avail in
                 StyledTextView(document: doc, availableWidth: avail.x)
             }
         } else {
             let tableFlags = ImGuiTableFlags(
-                ImGuiTableFlags_BordersInnerV.rawValue |
-                ImGuiTableFlags_BordersInnerH.rawValue |
-                ImGuiTableFlags_BordersOuter.rawValue |
-                ImGuiTableFlags_RowBg.rawValue |
-                ImGuiTableFlags_SizingStretchProp.rawValue
+                PlatinumForm.tableFlags |
+                Int32(ImGuiTableFlags_SizingStretchProp.rawValue)
             )
-            ListFontScope {
-                Table("##styl_runs", columns: 5, flags: tableFlags) {
-                    TableSetupColumn("Offset", flags: 0, initWidthOrWeight: 0.11)
-                    TableSetupColumn("Font", flags: 0, initWidthOrWeight: 0.24)
-                    TableSetupColumn("Size", flags: 0, initWidthOrWeight: 0.12)
-                    TableSetupColumn("Style", flags: 0, initWidthOrWeight: 0.27)
-                    TableSetupColumn("Color", flags: 0, initWidthOrWeight: 0.26)
-                    TableHeadersRow()
+            ContentRegion { avail in
+                ListFontScope {
+                    Table("##styl_runs", columns: 5, flags: tableFlags, outerSize: ImVec2(avail.x, max(120, avail.y))) {
+                        TableSetupColumn("Offset", flags: 0, initWidthOrWeight: 0.11)
+                        TableSetupColumn("Font", flags: 0, initWidthOrWeight: 0.24)
+                        TableSetupColumn("Size", flags: 0, initWidthOrWeight: 0.12)
+                        TableSetupColumn("Style", flags: 0, initWidthOrWeight: 0.27)
+                        TableSetupColumn("Color", flags: 0, initWidthOrWeight: 0.26)
+                        TableSetupScrollFreeze(cols: 0, rows: 1)
+                        TableHeadersRow()
 
-                    ForEachIndex(0..<records.count) { i in
-                        let rec = records[i]
-                        TableNextRow()
-                        TableNextColumn()
-                        Text("\(rec.startChar)")
-                        TableNextColumn()
-                        Text(rec.fontName)
-                        TableNextColumn()
-                        Text("\(rec.fontSize) pt")
-                        TableNextColumn()
-                        Text(rec.face.label)
-                        TableNextColumn()
-                        let colU32 = IM_COL32(rec.color.r, rec.color.g, rec.color.b, 255)
-                        let swatchBorderCol = UI.platinumSwatchBorderU32
-                        Canvas(width: 12, height: 12) { dl, rect in
-                            dl.pointee.AddRectFilled(
-                                ImVec2(rect.minX, rect.minY + 1),
-                                ImVec2(rect.maxX, rect.maxY - 1),
-                                colU32, 0, 0
-                            )
-                            dl.pointee.AddRect(
-                                ImVec2(rect.minX, rect.minY + 1),
-                                ImVec2(rect.maxX, rect.maxY - 1),
-                                swatchBorderCol, 0, 0, 1.0
-                            )
+                        ForEachIndex(0..<records.count) { i in
+                            let rec = records[i]
+                            TableNextRow()
+                            TableNextColumn(); Text("\(rec.startChar)")
+                            TableNextColumn(); Text(rec.fontName)
+                            TableNextColumn(); Text("\(rec.fontSize) pt")
+                            TableNextColumn(); Text(rec.face.label)
+                            TableNextColumn()
+                            let colU32 = IM_COL32(rec.color.r, rec.color.g, rec.color.b, 255)
+                            let swatchBorderCol = UI.platinumSwatchBorderU32
+                            Canvas(width: 12, height: 12) { dl, rect in
+                                dl.pointee.AddRectFilled(
+                                    ImVec2(rect.minX, rect.minY + 1),
+                                    ImVec2(rect.maxX, rect.maxY - 1),
+                                    colU32, 0, 0
+                                )
+                                dl.pointee.AddRect(
+                                    ImVec2(rect.minX, rect.minY + 1),
+                                    ImVec2(rect.maxX, rect.maxY - 1),
+                                    swatchBorderCol, 0, 0, 1.0
+                                )
+                            }
+                            SameLine(spacing: 4)
+                            Text(rec.color.hexString)
                         }
-                        SameLine(spacing: 4)
-                        Text(rec.color.hexString)
                     }
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
         }
     }
 
-    // MARK: - Classic Mac Icon Preview
-
-    @UIBuilder private func renderIconPreview() -> Void {
-        if session.resourceViewerPreviewTextureID != ImTextureID_Invalid {
-            let w = session.resourceViewerPreviewImageSize.x
-            let h = session.resourceViewerPreviewImageSize.y
-            Caption("Icon Preview (\(Int(w)) x \(Int(h))):")
-            Spacing()
-            Image(textureID: session.resourceViewerPreviewTextureID, size: ImVec2(w * 2, h * 2))
-                .pixelArt()
-            SameLine(spacing: 16)
-            Image(textureID: session.resourceViewerPreviewTextureID, size: ImVec2(w, h))
-                .pixelArt()
-            Spacing()
+    @UIBuilder private func renderPlainTextPreview(_ text: String) -> Void {
+        ContentRegion { avail in
+            Child("##rsrc_plain_text", size: ImVec2(-1, max(120, avail.y - 4)),
+                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
+                GenevaScope {
+                    TextWrapped(text)
+                }
+            }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         }
     }
 
-    @UIBuilder private func renderHexDumpSection(_ res: ResourceFork.Resource) -> Void {
-        MonospaceScope {
-            Text(session.resourceViewerSelectedHex)
-        }
-        if res.data.count > 8192 {
-            Spacing()
-            Caption("... \(res.data.count - 8192) more bytes not shown ...")
+    // MARK: - Hex Dump Well
+
+    @UIBuilder private func renderHexDumpWell(_ res: ResourceFork.Resource) -> Void {
+        ContentRegion { avail in
+            Child("##rsrc_hex_scroll", size: ImVec2(-1, max(120, avail.y - 4)),
+                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
+                MonospaceScope {
+                    Text(state.selectedHexDump)
+                }
+                if res.data.count > 8192 {
+                    Spacing()
+                    Caption("... \(res.data.count - 8192) more bytes not shown (use Export Hex... or Export Raw...) ...")
+                }
+            }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         }
     }
 
     @UIBuilder private func renderRawHexFallback() -> Void {
-        Text("Resource fork size: \(Formatters.formatSize(Int64(session.resourceViewerData.count))) (raw bytes)")
+        Text("Resource fork size: \(Formatters.formatSize(Int64(state.rawForkData.count))) (raw bytes)")
         Separator()
 
         let paneHeight = max(120, UI.usableContentRegionAvail.y)
         Child("##hexdump", size: ImVec2(-1, paneHeight),
-              childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
+              childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
             MonospaceScope {
-                Text(session.resourceViewerHexDump)
+                Text(state.forkHexDump)
             }
-            if session.resourceViewerData.count > 8192 {
+            if state.rawForkData.count > 8192 {
                 Spacing()
-                Caption("... \(session.resourceViewerData.count - 8192) more bytes not shown ...")
+                Caption("... \(state.rawForkData.count - 8192) more bytes not shown ...")
             }
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)

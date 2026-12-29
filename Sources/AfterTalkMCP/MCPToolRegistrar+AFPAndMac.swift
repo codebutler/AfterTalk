@@ -305,16 +305,16 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "mac_read_resource",
-            description: "Read and decode a specific Classic Mac resource (type + ID) from any FileTarget (AFP, local, disk_image, or archive): decodes TEXT/STR/STR#/vers/SIZE/styl, renders PICT to PNG ImageContent, and decodes Macintosh snd resources to WAV AudioContent.",
+            description: "Read and decode a specific Classic Mac resource (type + ID) from any FileTarget (AFP, local, disk_image, or archive): decodes DLOG/DITL, ALRT, WIND, MENU/MBAR, CURS/crsr, PAT /ppat, cicn, NFNT/FONT, clut/pltt, vers, STR /STR#, BNDL/FREF, SIZE, cfrg, styl, and TEXT; disassembles Motorola 68K CODE/DRVR/WDEF/CDEF/MDEF/LDEF/INIT/cdev with Classic Mac A-line trap annotations; renders PICT/icons/cicn/CURS/PAT /NFNT to PNG ImageContent; and decodes Macintosh snd resources to WAV AudioContent.",
             inputSchema: objSchema(
                 properties: [
                     "target": fileTargetSchema(),
                     "session_id": ["type": "string"],
                     "volume": ["type": "string"],
                     "path": ["type": "string"],
-                    "resource_type": ["type": "string", "description": "4-character resource type (e.g. 'vers', 'SIZE', 'STR ', 'PICT', 'snd ', 'TEXT')."],
+                    "resource_type": ["type": "string", "description": "4-character resource type (e.g. 'DLOG', 'DITL', 'CODE', 'DRVR', 'vers', 'SIZE', 'cfrg', 'PICT', 'snd ', 'cicn', 'CURS', 'clut')."],
                     "resource_id": ["type": "integer"],
-                    "format": ["type": "string", "enum": ["auto", "text", "hex", "base64", "media"]],
+                    "format": ["type": "string", "enum": ["auto", "disasm", "text", "hex", "base64", "media"]],
                 ],
                 required: ["resource_type", "resource_id"]
             ),

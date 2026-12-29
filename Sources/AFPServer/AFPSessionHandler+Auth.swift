@@ -1028,8 +1028,14 @@ extension AFPSessionHandler {
 
         // Volume list
         for entry in listed {
-            // Bit 7: HasPassword (*Inside AppleTalk* p. 13-98).
-            let flags: UInt8 = entry.access.password == nil ? 0x00 : 0x80
+            // Volume flags byte (*Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-98–13-99):
+            // - Bit 7 (0x80): HasPassword
+            // - Bit 0 (0x01): HasConfigInfo (AFP 2.0+ flag marking the Apple II boot/config volume;
+            //   bits 6..0 are reserved 0 in AFP 1.1).
+            var flags: UInt8 = entry.access.password == nil ? 0x00 : 0x80
+            if isAFP20OrLater && entry.access.hasConfigInfo {
+                flags |= 0x01
+            }
             response.append(flags)
 
             // Volume name (Pascal string: UTF-8 up to 255 bytes on AFP 3.0+, configured Mac script max 27 bytes on AFP 1.1–2.2)

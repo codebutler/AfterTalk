@@ -269,6 +269,10 @@ public struct AFPServerVolumeSnapshot: Sendable, Equatable {
     public var quotaMegabytes: UInt64?
     /// Whether this volume is backed by a read-only classic Mac disk image.
     public var isDiskImage: Bool
+    /// Whether this volume bridges an upstream AFP-over-TCP (DSI) server.
+    public var isRemoteAFP: Bool
+    /// Non-secret upstream proxy metadata when ``isRemoteAFP`` is `true`.
+    public var remoteAFPConfig: RemoteAFPProxyConfig?
     /// Per-volume legacy free/total space cap for vintage Macintosh clients (`Netatalk #3038`).
     public var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap
     /// Whether Fix-a-Fork automatic HFS Type/Creator restoration is enabled on this volume.
@@ -282,6 +286,8 @@ public struct AFPServerVolumeSnapshot: Sendable, Equatable {
         isTimeMachineTarget: Bool = false,
         quotaMegabytes: UInt64? = nil,
         isDiskImage: Bool = false,
+        isRemoteAFP: Bool = false,
+        remoteAFPConfig: RemoteAFPProxyConfig? = nil,
         legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none,
         autoRestoreTypeCreator: Bool = false
     ) {
@@ -289,11 +295,13 @@ public struct AFPServerVolumeSnapshot: Sendable, Equatable {
         self.name = name
         self.isReadOnly = isDiskImage ? true : isReadOnly
         self.access = access
-        self.isTimeMachineTarget = isDiskImage ? false : isTimeMachineTarget
-        self.quotaMegabytes = isDiskImage ? nil : quotaMegabytes
+        self.isTimeMachineTarget = (isDiskImage || isRemoteAFP) ? false : isTimeMachineTarget
+        self.quotaMegabytes = (isDiskImage || isRemoteAFP) ? nil : quotaMegabytes
         self.isDiskImage = isDiskImage
+        self.isRemoteAFP = isRemoteAFP
+        self.remoteAFPConfig = isRemoteAFP ? remoteAFPConfig?.withoutSecrets() : nil
         self.legacyVolumeSizeCap = legacyVolumeSizeCap
-        self.autoRestoreTypeCreator = isDiskImage ? false : autoRestoreTypeCreator
+        self.autoRestoreTypeCreator = (isDiskImage || isRemoteAFP) ? false : autoRestoreTypeCreator
     }
 }
 
@@ -318,6 +326,7 @@ final class AFPServerSharedState: @unchecked Sendable {
 
         var volumeID: UInt16 { volume.volumeID }
         var isDiskImage: Bool { volume.isDiskImage }
+        var isRemoteAFP: Bool { volume.isRemoteAFP }
 
         var snapshot: AFPServerVolumeSnapshot {
             AFPServerVolumeSnapshot(
@@ -325,11 +334,13 @@ final class AFPServerSharedState: @unchecked Sendable {
                 name: name,
                 isReadOnly: isDiskImage ? true : isReadOnly,
                 access: access,
-                isTimeMachineTarget: isDiskImage ? false : isTimeMachineTarget,
-                quotaMegabytes: isDiskImage ? nil : quotaMegabytes,
+                isTimeMachineTarget: (isDiskImage || isRemoteAFP) ? false : isTimeMachineTarget,
+                quotaMegabytes: (isDiskImage || isRemoteAFP) ? nil : quotaMegabytes,
                 isDiskImage: isDiskImage,
+                isRemoteAFP: isRemoteAFP,
+                remoteAFPConfig: volume.remoteAFPConfig,
                 legacyVolumeSizeCap: legacyVolumeSizeCap,
-                autoRestoreTypeCreator: isDiskImage ? false : autoRestoreTypeCreator
+                autoRestoreTypeCreator: (isDiskImage || isRemoteAFP) ? false : autoRestoreTypeCreator
             )
         }
     }
@@ -498,10 +509,10 @@ final class AFPServerSharedState: @unchecked Sendable {
             }
             if let access { liveVolumes[idx].access = access }
             if let isTimeMachineTarget {
-                liveVolumes[idx].isTimeMachineTarget = liveVolumes[idx].isDiskImage ? false : isTimeMachineTarget
+                liveVolumes[idx].isTimeMachineTarget = (liveVolumes[idx].isDiskImage || liveVolumes[idx].isRemoteAFP) ? false : isTimeMachineTarget
             }
             if let quotaMegabytes {
-                liveVolumes[idx].quotaMegabytes = liveVolumes[idx].isDiskImage
+                liveVolumes[idx].quotaMegabytes = (liveVolumes[idx].isDiskImage || liveVolumes[idx].isRemoteAFP)
                     ? nil
                     : ((quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil)
             }
@@ -509,7 +520,7 @@ final class AFPServerSharedState: @unchecked Sendable {
                 liveVolumes[idx].legacyVolumeSizeCap = legacyVolumeSizeCap
             }
             if let autoRestoreTypeCreator {
-                liveVolumes[idx].autoRestoreTypeCreator = liveVolumes[idx].isDiskImage ? false : autoRestoreTypeCreator
+                liveVolumes[idx].autoRestoreTypeCreator = (liveVolumes[idx].isDiskImage || liveVolumes[idx].isRemoteAFP) ? false : autoRestoreTypeCreator
             }
             return liveVolumes[idx]
         }
@@ -989,6 +1000,11 @@ public actor AFPServerCore {
                 }
             }
         }
+        #if !os(WASI)
+        if let proxy = removed.volume as? RemoteAFPProxyVolume {
+            await proxy.disconnect()
+        }
+        #endif
         logger.info("Live removed AFP volume '\(removed.name)' (id=\(volumeID)) across \(activeHandlers.count) session(s)")
         return true
     }
@@ -1550,6 +1566,11 @@ public actor AFPServerCore {
         #if !os(WASI)
         await dsiTransport?.closeAllSessions(reason: .serverStopped)
         await dsiTransport?.stopListening()
+        for entry in shared.allVolumes() {
+            if let proxy = entry.volume as? RemoteAFPProxyVolume {
+                await proxy.disconnect()
+            }
+        }
         #endif
 
         isRunning = false

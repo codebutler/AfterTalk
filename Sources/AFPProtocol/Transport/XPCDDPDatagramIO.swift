@@ -19,6 +19,7 @@ public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
     private let socket: UInt8
     private var xpcConnection: XPCConnection<any AfterTalkDDPProtocol>?
     private var localAddress: AppleTalkAddress?
+    private var trackedInterface: String?
     private var isBound = false
 
     public init(socket: UInt8 = 244) {
@@ -62,6 +63,7 @@ public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
             node: result.node,
             socket: result.socket
         )
+        trackedInterface = interface
         isBound = true
 
         logger.info("XPC DDP bound: \(result.network).\(result.node).\(result.socket) on \(interface)")
@@ -71,6 +73,7 @@ public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
         let wasBound = isBound
         isBound = false
         localAddress = nil
+        trackedInterface = nil
         guard let conn = xpcConnection else { return }
         xpcConnection = nil
         if wasBound {
@@ -105,6 +108,13 @@ public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
         try await xpcConnection.callVoid { proxy, reply in
             proxy.sendPacket(dest: dest, ddpType: protocolType, data: payload, reply: reply)
         }
+        if let trackedInterface {
+            AppleTalkInterfaceTrafficRegistry.shared.recordTx(
+                interface: trackedInterface,
+                destinationNetwork: destination.network,
+                destinationNode: destination.node
+            )
+        }
     }
 
     public func sendDDPBatch(
@@ -125,6 +135,14 @@ public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
         try await xpcConnection.callVoid { proxy, reply in
             proxy.sendPackets(dest: dest, ddpType: protocolType, payloads: payloads, reply: reply)
         }
+        if let trackedInterface {
+            AppleTalkInterfaceTrafficRegistry.shared.recordTx(
+                interface: trackedInterface,
+                destinationNetwork: destination.network,
+                destinationNode: destination.node,
+                count: UInt64(payloads.count)
+            )
+        }
     }
 
     public func readDDP() async throws -> AppleTalkDatagram? {
@@ -135,6 +153,13 @@ public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
             proxy.recvPacket(reply: reply)
         }
 
+        if let trackedInterface {
+            AppleTalkInterfaceTrafficRegistry.shared.recordRx(
+                interface: trackedInterface,
+                sourceNetwork: packet.sourceNetwork,
+                sourceNode: packet.sourceNode
+            )
+        }
         return AppleTalkDatagram(
             sourceNet: packet.sourceNetwork,
             sourceNode: packet.sourceNode,

@@ -33,7 +33,7 @@
 #if !os(WASI) // Local/disk-image volume backends: the WASI embed reactor supplies its own host-backed volume (keeps ClassicMacArchives out of AfterTalkEmbed.wasm)
 public import Foundation
 public import ClassicMacArchives
-import Utilities
+public import Utilities
 
 // MARK: - Thread-Safe Volume Name Box
 
@@ -630,14 +630,46 @@ public enum AFPVolumeFactory {
         return try DiskImageVolume(name: name, volumeID: volumeID, imageURL: url)
     }
 
-    /// Instantiate the appropriate ``AFPServerVolume`` (``DiskImageVolume`` for `.diskImage`
-    /// shares or ``LocalFilesystemVolume`` for `.folder` shares) from a shared
-    /// ``AFPSharedVolumeConfig``.
+    /// Instantiate the appropriate ``AFPServerVolume`` (``DiskImageVolume`` for `.diskImage`,
+    /// ``RemoteAFPProxyVolume`` for `.remoteAFP`, or ``LocalFilesystemVolume`` for `.folder`)
+    /// from a shared ``AFPSharedVolumeConfig``.
     public static func makeVolume(
         from config: AFPSharedVolumeConfig,
         volumeID: UInt16,
-        forceReadOnly: Bool = false
+        forceReadOnly: Bool = false,
+        remotePassword: String? = nil,
+        remoteVolumePassword: String? = nil,
+        macEncoding: MacScriptEncoding = .macRoman,
+        unicodeNormalization: AFPUnicodeNormalization = .nfc
     ) throws -> any AFPServerVolume {
+        if config.isRemoteAFP {
+            var proxyCfg: RemoteAFPProxyConfig
+            if let stored = config.remoteAFPConfig {
+                proxyCfg = stored
+            } else {
+                proxyCfg = try RemoteAFPProxyConfig.parse(config.path)
+            }
+            if !config.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                proxyCfg.displayName = config.name
+            }
+            if let remotePassword {
+                proxyCfg.password = remotePassword
+            }
+            if let remoteVolumePassword {
+                proxyCfg.volumePassword = remoteVolumePassword
+            }
+            if forceReadOnly || config.isReadOnly {
+                proxyCfg.isReadOnly = true
+            }
+            return RemoteAFPProxyVolume(
+                config: proxyCfg,
+                volumeID: volumeID,
+                forceReadOnly: forceReadOnly || config.isReadOnly,
+                legacyVolumeSizeCap: config.legacyVolumeSizeCap,
+                macEncoding: macEncoding,
+                unicodeNormalization: unicodeNormalization
+            )
+        }
         let expanded = NSString(string: config.path).expandingTildeInPath
         let url = URL(fileURLWithPath: expanded)
         if config.isDiskImage {
@@ -654,7 +686,11 @@ public enum AFPVolumeFactory {
             rootPath: url,
             readOnly: effectiveRO,
             isTimeMachineTarget: config.isTimeMachineTarget && !effectiveRO,
-            quotaMegabytes: config.quotaMegabytes
+            quotaMegabytes: config.quotaMegabytes,
+            legacyVolumeSizeCap: config.legacyVolumeSizeCap,
+            macEncoding: macEncoding,
+            unicodeNormalization: unicodeNormalization,
+            autoRestoreTypeCreator: config.autoRestoreTypeCreator
         )
     }
 

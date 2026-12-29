@@ -162,6 +162,7 @@ public final class AppleTalkNode: @unchecked Sendable {
     private var tasks: [Task<Void, Never>] = []
     private var isClosed = false
     private var stats = Statistics()
+    private let trafficTracker = AppleTalkTrafficTracker()
 
     /// - Parameters:
     ///   - device: the node's port. The caller owns it; `close()` leaves it open.
@@ -235,6 +236,18 @@ public final class AppleTalkNode: @unchecked Sendable {
             stats.overflowed += servicesQueue.dropped + sockets.values.reduce(0) { $0 + $1.queue.dropped }
             return stats
         }
+    }
+
+    /// Snapshot of interface-total and per-peer `(network, node)` DDP RX/TX packet counters
+    /// recorded on this node's wire send/receive paths (*Inside AppleTalk, 2nd Ed.*, Ch. 4).
+    public var trafficSnapshot: AppleTalkTrafficSnapshot {
+        trafficTracker.snapshot()
+    }
+
+    /// Installs or clears an optional lightweight callback fired whenever this node
+    /// sends or receives a wire DDP datagram (used by the Network Map to wake animation frames).
+    public func setTrafficObserver(_ observer: (@Sendable () -> Void)?) {
+        trafficTracker.setPacketObserver(observer)
     }
 
     /// Socket numbers bound now.
@@ -407,6 +420,9 @@ public final class AppleTalkNode: @unchecked Sendable {
         } else {
             try await service.sendDDP(destination: destination, sourceSocket: socket, protocolType: protocolType, payload: payload)
         }
+        // Record outgoing wire DDP frame for interface totals and unicast peer accounting
+        // (Inside AppleTalk Ch. 4 p. 4-8: node 0xFF broadcast updates interface TX only).
+        trafficTracker.recordTx(destinationNetwork: destination.network, destinationNode: destination.node)
     }
 
     // MARK: - Routing
@@ -454,7 +470,13 @@ public final class AppleTalkNode: @unchecked Sendable {
                 return nil
             }
         }
-        target?.push(datagram)
+        if let target {
+            if fromWire {
+                // Record accepted wire DDP frame outside `lock` to avoid lock nesting.
+                trafficTracker.recordRx(sourceNetwork: datagram.sourceNet, sourceNode: datagram.sourceNode)
+            }
+            target.push(datagram)
+        }
     }
 
     // MARK: - RTMP, NBP, and AEP
@@ -652,6 +674,8 @@ public final class AppleTalkNode: @unchecked Sendable {
                 destination: destination,
                 sourceSocket: NBPConstants.nisSocket, protocolType: DDPConstants.protocolNBP, payload: packet
             )
+            // NBP LkUp / BrRq goes straight through `service.sendDDP`; record wire TX here too.
+            trafficTracker.recordTx(destinationNetwork: destination.network, destinationNode: destination.node)
             try await Task.sleep(until: min(end, ContinuousClock.now + interval), clock: .continuous)
         }
         return lock.withLock { collector.results }

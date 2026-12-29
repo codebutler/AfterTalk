@@ -8,9 +8,18 @@ public import Foundation
 public import AppleTalkCore
 
 /// Transport type for a router port.
+///
+/// Classifies each router interface as either a local interior cable port
+/// (Phase 2 extended Ethernet or Phase 1 non-extended LocalTalk/ARAP) or an
+/// exterior WAN/peer tunnel (RFC 1504 AURP or encrypted P2P), governing
+/// RTMP/ZIP seeding and split-horizon rules per *Inside AppleTalk, Second Edition*,
+/// Ch. 3 (ELAP, pp. 3-3–3-12), Ch. 5 (RTMP, pp. 5-8–5-26), and Ch. 8 (ZIP, pp. 8-4–8-22).
 public enum RouterPortKind: String, Codable, CaseIterable, Sendable {
     /// Raw Ethernet Phase 2 EtherTalk (BPF / AF_PACKET / RawFrameDevice).
     case etherTalk = "ethertalk"
+    /// Zero-root raw IEEE 802.3 EtherTalk Phase 2 over IPv4 UDP datagrams
+    /// (`UDPEthernetDevice` / QEMU `-netdev dgram` / `l2_hub.py`).
+    case udpEthernet = "udp-eth"
     /// Zero-privilege LocalTalk over UDP multicast (239.192.76.84:1954).
     case ltoUDP = "ltoudp"
     /// Native TashTalk USB serial LocalTalk (1 Mbps UART, RTS/CTS, Phase 1 LocalTalk).
@@ -25,6 +34,7 @@ public enum RouterPortKind: String, Codable, CaseIterable, Sendable {
     public var displayName: String {
         switch self {
         case .etherTalk: return "EtherTalk"
+        case .udpEthernet: return "UDP Ethernet (QEMU)"
         case .ltoUDP: return "LocalTalk over UDP"
         case .tashTalk: return "TashTalk (LocalTalk)"
         case .aurp: return "AURP"
@@ -47,8 +57,14 @@ public enum RouterPortKind: String, Codable, CaseIterable, Sendable {
 /// transit (`.p2p <-> .p2p`, `.p2p <-> .aurp`, and `.aurp <-> .aurp`) inside `AppleTalkRouter` —
 /// bridging local LAN ports <-> each exterior peer only.
 public struct PortForwardingPolicy: Equatable, Codable, Sendable {
-    /// When false, prevents forwarding and route export between this exterior port and local
+    /// When `false`, prevents forwarding and route export between this exterior port and local
     /// physical LAN ports (EtherTalk, LToUDP, TashTalk, ARAP).
+    ///
+    /// For `.p2p` exterior ports, even when `allowLocalLANBridge` is `true`, `AppleTalkRouter`
+    /// strictly restricts bridging to directly connected local segments (`distance == 0 &&
+    /// nextIR == nil` per *Inside AppleTalk, 2nd Ed.*, Ch. 5 pp. 5-8–5-9, Fig. 5-3) and never
+    /// leaks or forwards indirect routes learned from external LAN routers (e.g., Apple Internet
+    /// Router 3.0 or `jrouter` on GlobalTalk).
     public var allowLocalLANBridge: Bool
     /// Whether this port may reach local AppleShare (AFP/ASP) services.
     public var allowAppleShare: Bool
@@ -169,6 +185,8 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
     public var kind: RouterPortKind
     /// Interface or endpoint identifier:
     /// - `.etherTalk`: BSD/Linux interface name (e.g. `"en0"`, `"vmenet0"`).
+    /// - `.udpEthernet`: Rootless UDP raw Ethernet spec (e.g. `"udp://127.0.0.1:15000"`,
+    ///   `"udp-eth://127.0.0.1:15000"`, or `"udp://127.0.0.1:15001@127.0.0.1:15000"`).
     /// - `.ltoUDP`: multicast `"group:port"` (default `"239.192.76.84:1954"`).
     /// - `.tashTalk`: serial device path (e.g. `"/dev/cu.usbserial-FT1234"`, `"/dev/ttyUSB0"`).
     /// - `.aurp`: peer `"host:port"` (default port `387`).
@@ -183,7 +201,7 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
     /// Passive-only listener mode for DHCP-friendly LAN AURP (e.g., BlueSCSI Wi-Fi AIR 3.0).
     public var passiveOnly: Bool
     /// Enable EtherTalk Phase 1 Ethernet II (`0x809B` DDP / `0x80F3` AARP) transition routing
-    /// alongside Phase 2 802.3 LLC/SNAP on `.etherTalk` ports.
+    /// alongside Phase 2 802.3 LLC/SNAP on `.etherTalk` and `.udpEthernet` ports.
     ///
     /// Non-extended LocalTalk ports (`.ltoUDP`, `.tashTalk`) always serve Phase 1 non-extended
     /// RTMP/ZIP automatically regardless of this flag.
@@ -193,7 +211,7 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
     /// Wire-level forwarding and zone-export policy.
     public var forwardingPolicy: PortForwardingPolicy
 
-    /// Whether this port uses Phase 2 extended addressing (EtherTalk, AURP, P2P) or
+    /// Whether this port uses Phase 2 extended addressing (EtherTalk, UDP Ethernet, AURP, P2P) or
     /// non-extended Phase 1 LocalTalk addressing (LToUDP, TashTalk).
     public var isExtended: Bool {
         kind != .ltoUDP && kind != .tashTalk
@@ -279,6 +297,13 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
         if kind.isExterior {
             return
         }
+        if kind == .udpEthernet {
+            guard UDPEthernetSpec.resolve(interface) != nil else {
+                throw RouterConfigError.invalidPortSpec(
+                    "UDP Ethernet port '\(id)' requires a valid endpoint (e.g. udp://127.0.0.1:15000 or udp://127.0.0.1:15001@127.0.0.1:15000)."
+                )
+            }
+        }
         if kind == .tashTalk {
             let dev = TashTalkConstants.parseSpec(interface) ?? interface.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !dev.isEmpty else {
@@ -314,9 +339,11 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
     /// - `vmenet0:100-105:Engineering,QA` (EtherTalk seed, multiple zones; first is default)
     /// - `en0:nonseed` (EtherTalk non-seed)
     /// - `en0:softseed:100-105:Engineering` (EtherTalk soft-seed)
-    /// - `udp://127.0.0.1:15000:100-105:ZoneA` (Rootless UDP raw-Ethernet L2 seed)
-    /// - `udp://127.0.0.1:15000:nonseed` (Rootless UDP raw-Ethernet L2 non-seed)
-    /// - `udp://127.0.0.1:15001@127.0.0.1:15000:100-105:ZoneA` (Explicit local@remote UDP L2)
+    /// - `udp://127.0.0.1:15000:100-105:ZoneA` (UDP Ethernet QEMU/hub Phase 2 seed)
+    /// - `udp-eth://127.0.0.1:15000:100-105:ZoneA` (UDP Ethernet alias prefix)
+    /// - `udp-eth@127.0.0.1:15000:100-105:ZoneA` (UDP Ethernet `@` prefix shorthand)
+    /// - `udp://127.0.0.1:15000:nonseed` (UDP Ethernet non-seed)
+    /// - `udp://127.0.0.1:15001@127.0.0.1:15000:100-105:ZoneA` (Explicit local@remote UDP Ethernet)
     /// - `ltoudp:200-200:LocalTalk` or `ltoudp:200:LocalTalk` (LToUDP default multicast group)
     /// - `ltoudp@239.192.76.84:1954:200:LocalTalk` (LToUDP custom multicast group/port)
     /// - `tashtalk@/dev/cu.usbserial-FT1234:300:LocalTalk` (TashTalk USB LocalTalk seed)
@@ -328,17 +355,26 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
             throw RouterConfigError.invalidPortSpec(spec)
         }
 
-        // Handle optional `udp://...`, `udp-eth://...`, `ltoudp@group:port:...`, and
-        // `tashtalk@/dev/...:...` prefixes cleanly without splitting URI colons.
+        // Handle optional `udp://...`, `udp-eth://...`, `udp-eth@...`, `ltoudp@group:port:...`,
+        // and `tashtalk@/dev/...:...` prefixes cleanly without splitting URI colons.
         var head: String
         var tailParts: [String]
         let lowerTrimmed = trimmed.lowercased()
         if lowerTrimmed.hasPrefix(UDPEthernetSpec.interfacePrefix)
-            || lowerTrimmed.hasPrefix(UDPEthernetSpec.aliasPrefix) {
-            let prefixLen = lowerTrimmed.hasPrefix(UDPEthernetSpec.interfacePrefix)
-                ? UDPEthernetSpec.interfacePrefix.count
-                : UDPEthernetSpec.aliasPrefix.count
-            let scheme = String(trimmed.prefix(prefixLen))
+            || lowerTrimmed.hasPrefix(UDPEthernetSpec.aliasPrefix)
+            || lowerTrimmed.hasPrefix("udp-eth@") {
+            let prefixLen: Int
+            let scheme: String
+            if lowerTrimmed.hasPrefix(UDPEthernetSpec.interfacePrefix) {
+                prefixLen = UDPEthernetSpec.interfacePrefix.count
+                scheme = String(trimmed.prefix(prefixLen))
+            } else if lowerTrimmed.hasPrefix(UDPEthernetSpec.aliasPrefix) {
+                prefixLen = UDPEthernetSpec.aliasPrefix.count
+                scheme = String(trimmed.prefix(prefixLen))
+            } else {
+                prefixLen = "udp-eth@".count
+                scheme = UDPEthernetSpec.interfacePrefix
+            }
             let rest = String(trimmed.dropFirst(prefixLen))
             if let atIdx = rest.firstIndex(of: "@") {
                 let localSegment = String(rest[..<atIdx])
@@ -426,6 +462,10 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
             kind = .tashTalk
             iface = head
             portID = "tashtalk:\(TashTalkConstants.shortDeviceName(for: head))"
+        } else if UDPEthernetSpec.isUDPEthernetInterface(head) {
+            kind = .udpEthernet
+            iface = head
+            portID = iface
         } else {
             kind = .etherTalk
             iface = head
@@ -571,7 +611,7 @@ public struct AppleTalkRouterConfig: Equatable, Sendable {
         phase1TransitionRouting: Bool = Defaults.phase1TransitionRouting
     ) {
         self.ports = ports.map { port in
-            if phase1TransitionRouting && port.kind == .etherTalk && !port.phase1TransitionEnabled {
+            if phase1TransitionRouting && (port.kind == .etherTalk || port.kind == .udpEthernet) && !port.phase1TransitionEnabled {
                 var copy = port
                 copy.phase1TransitionEnabled = true
                 return copy
