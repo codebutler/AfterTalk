@@ -539,12 +539,16 @@ private func sendLoopbackHTTP(
         }
         let bootstrap = ClientBootstrap(group: group)
             .channelInitializer { channel in
-                // Use `.forward` so `HTTPResponseDecoder` delivers `100 Continue` to `ClientHandler`.
-                channel.pipeline.addHandlers([
-                    HTTPRequestEncoder(),
-                    ByteToMessageHandler(HTTPResponseDecoder(informationalResponseStrategy: .forward)),
-                    handler,
-                ])
+                // Use `syncOperations` on the channel's EventLoop so non-Sendable NIO HTTP handlers
+                // (`HTTPRequestEncoder`, `ByteToMessageHandler`) compile cleanly under Swift 6,
+                // and `.forward` so `HTTPResponseDecoder` delivers `100 Continue` to `ClientHandler`.
+                channel.eventLoop.makeCompletedFuture {
+                    try channel.pipeline.syncOperations.addHandler(HTTPRequestEncoder())
+                    try channel.pipeline.syncOperations.addHandler(
+                        ByteToMessageHandler(HTTPResponseDecoder(informationalResponseStrategy: .forward))
+                    )
+                    try channel.pipeline.syncOperations.addHandler(handler)
+                }
             }
         _ = try await bootstrap.connect(host: "127.0.0.1", port: Int(port)).get()
         let result = try await promise.futureResult.get()
@@ -909,15 +913,28 @@ struct AirPrintIPPServerIntegrationTests {
 
         actor ReceivedPAPBox {
             var jobs: [PAPReceivedJob] = []
+            var clientDone = false
             func append(_ j: PAPReceivedJob) { jobs.append(j) }
+            func markClientDone() { clientDone = true }
+            func isFinished() -> Bool { !jobs.isEmpty && clientDone }
             func all() -> [PAPReceivedJob] { jobs }
         }
         let receivedBox = ReceivedPAPBox()
 
+        // Use fast loopback PAP timing (50ms arbitration window instead of 2s spec default) so
+        // end-to-end delivery + CloseConn finishes deterministically on 3-core Linux CI runners.
+        let testTiming = PAPTiming(
+            openConnRetryInterval: .milliseconds(50),
+            printerBusyRetryInterval: .milliseconds(50),
+            arbitrationDuration: .milliseconds(50),
+            sendDataRetryInterval: .milliseconds(100),
+            closeTimeout: .milliseconds(250)
+        )
         let papConfig = PAPServerConfiguration(
             printerName: "Mock LaserWriter",
             printerType: .laserWriter,
-            slsSocket: printerAddr.socket
+            slsSocket: printerAddr.socket,
+            timing: testTiming
         )
         let papServer = PAPServer(
             io: serverIO,
@@ -964,8 +981,9 @@ struct AirPrintIPPServerIntegrationTests {
                     targetPrinterType: job.printer.printerType,
                     colorMode: false
                 )
-                let papClient = PAPClient(io: clientIO, localSocket: clientAddr.socket)
+                let papClient = PAPClient(io: clientIO, localSocket: clientAddr.socket, timing: testTiming)
                 try await papClient.sendJob(rendered.wireData, to: printerAddr)
+                await receivedBox.markClientDone()
                 return (rendered.wireData.count, rendered.summary)
             }
         )
@@ -990,9 +1008,9 @@ struct AirPrintIPPServerIntegrationTests {
         let ippResp = try IPPMessage.decode(from: httpResp.body)
         #expect(ippResp.statusCode == .successfulOK)
 
-        // Wait for PAPServer to receive the complete PAP job.
-        for _ in 0..<80 {
-            if !(await receivedBox.all()).isEmpty { break }
+        // Wait for both PAPServer job receipt and PAPClient clean CloseConn completion (up to 10s).
+        for _ in 0..<400 {
+            if await receivedBox.isFinished() { break }
             try await Task.sleep(for: .milliseconds(25))
         }
         let papJobs = await receivedBox.all()
