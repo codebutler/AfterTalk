@@ -4,6 +4,7 @@
 
 import { startBasiliskMachine } from '../basilisk-host.mjs';
 import { startSnowMachine } from '../snow-host.mjs';
+import { computeMachineWindowPlacement, selectMainAfterTalkRect } from '../ui/desktop-layout.mjs';
 
 export function resolveAssetBase(manifest) {
   const params = new URLSearchParams(location.search);
@@ -117,17 +118,20 @@ export function createMachineLauncher({
 
     const macW = spec.screenWidth || 640;
     const macH = spec.screenHeight || 480;
-    const offsetIdx = machines.size;
-    const rightGutter = 104;
-    const idealLeft = 692 + offsetIdx * 28;
-    const defaultLeft = Math.min(
-      Math.max(24, stageEl.clientWidth - (macW + 4) - rightGutter),
-      idealLeft,
-    );
-    const defaultTop = 18 + offsetIdx * 28;
-    winEl.style.left = `${defaultLeft}px`;
-    winEl.style.top = `${defaultTop}px`;
-    winEl.style.width = `${macW + 4}px`;
+    const afterTalkRect = selectMainAfterTalkRect(getAfterTalkHost()?.getWindowRects?.());
+    const placement = computeMachineWindowPlacement({
+      machineId,
+      spec,
+      stageW: stageEl.clientWidth || window.innerWidth || 1440,
+      stageH: stageEl.clientHeight || Math.max(240, (window.innerHeight || 900) - 36),
+      afterTalkRect,
+      manifest,
+      openMachineIds: Array.from(machines.keys()),
+    });
+    winEl.style.left = `${placement.x}px`;
+    winEl.style.top = `${placement.y}px`;
+    winEl.style.width = `${placement.outerW}px`;
+    const canvasScaledClass = placement.scale < 1 ? ' is-scaled' : '';
 
     winEl.innerHTML = `
       <div class="mac-titlebar">
@@ -137,8 +141,8 @@ export function createMachineLauncher({
         <div class="mac-title-stripes"></div>
         <span class="mac-led" title="EtherTalk LAN Activity"></span>
       </div>
-      <div class="mac-window-body machine-body" style="width:${macW}px;height:${macH}px;">
-        <canvas class="machine-canvas" width="${macW}" height="${macH}" tabindex="0"></canvas>
+      <div class="mac-window-body machine-body" style="width:${placement.bodyW}px;height:${placement.bodyH}px;">
+        <canvas class="machine-canvas${canvasScaledClass}" width="${macW}" height="${macH}" tabindex="0"></canvas>
         <div class="machine-boot-cover">
           <div class="machine-boot-box">
             <img src="${spec.icon}" alt="" width="32" height="32" />

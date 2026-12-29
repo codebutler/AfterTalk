@@ -12,8 +12,8 @@
 
 ## Features
 
-- [File sharing](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/file-sharing/): Use AfterTalk as an AppleShare file server or AFP client, mount vintage Mac disks in Finder or Linux FUSE, preview classic Mac files and resource forks, and browse StuffIt/MacBinary/BinHex archives and HFS disk images.
-- [Printing](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/printing/): Print in both directions between vintage Macs and modern printers, or save printouts as PDF files.
+- [File sharing](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/file-sharing/): Use AfterTalk as an AppleShare file server or AFP client, mount vintage Mac disks in Finder or Linux FUSE, preview classic Mac files and resource forks, and recursively unpack StuffIt/MacBinary/BinHex/Mac .zip archives and HFS disk images.
+- [Printing](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/printing/): Print in both directions between vintage Macs and modern printers, save printouts as PDF files, or share vintage AppleTalk printers over AirPrint.
 - [Remote control](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/remote/): View and control a vintage Mac’s screen, project your screen onto it, chat, send audio, push files, and run remote admin actions over Apple Network Assistant, ARD 1.x, or Timbuktu Pro.
 - [Program Linking & AppleScript](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/linking/): Send AppleScript commands to applications on a vintage Mac and browse their scripting dictionaries.
 - [Retro Proxy & TLS Bridge](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/retro-proxy/): Browse modern HTTPS websites in Netscape, Internet Explorer, or Classilla and connect classic email, IRC, and Usenet apps to TLS 1.3 and STARTTLS servers.
@@ -253,11 +253,15 @@ AfterTalk talks to TashTalk directly over USB serial (1,000,000 baud, 8N1, RTS/C
 
 *LocalTalk over UDP and TashTalk USB settings in Settings → Network*
 
-From Terminal, pass the serial device path directly:
+From Terminal, pass `--serial-device auto` (or omit `--serial-device` with `--transport tashtalk`) to auto-discover attached TashTalk v2 bridges via Self-ID (`0x04`), or specify the serial device path directly:
 
 ```bash
+aft talk tashtalk
+aft talk discover --serial-device auto
 aft talk discover --serial-device /dev/cu.usbserial-FT1234
 ```
+
+TashTalk connections automatically recover if the USB serial bridge is unplugged or reset, preserving your acquired LocalTalk node ID and 256-bit node bitmap, and exit cleanly on shutdown. For mixed Ethernet/LocalTalk hardware setups, AfterTalk’s L2/DDP Wire Doctor also tolerates BlueSCSI Wi-Fi DaynaPORT’s 4-byte-padded 802.3 LLC lengths, drops bogus Linux 6.9+ `0.0` source datagrams, and sends Extended DDP headers for LocalTalk NBP lookups to support ImageWriter LocalTalk Option cards.
 
 To let Macs on a LocalTalk cable see Ethernet Macs and servers, add both ports in [AppleTalk Router](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/routing/).
 
@@ -305,14 +309,23 @@ AfterTalk is tested against real vintage Mac operating systems in automated QEMU
 
 ## Vintage Macs and Apple IIgs
 
-| System                 | Arch                 | Files                                                         | Print                                                         | Remote                                                    | Scripting                                       | Web Proxy                      | MacIP                         | Dial-In                  | Time                          | NetBoot                        |
-| ---------------------- | -------------------- | ------------------------------------------------------------- | ------------------------------------------------------------- | --------------------------------------------------------- | ----------------------------------------------- | ------------------------------ | ----------------------------- | ------------------------ | ----------------------------- | ------------------------------ |
-| **System 6.0.8**       | 68k                  | Yes (AFP 1.1 over AppleTalk)                                  | Yes (ImageWriter II & LaserWriter)                            | —                                                         | —                                               | —                              | Yes (MacTCP over AppleTalk)   | —                        | Yes (TimeLord over AppleTalk) | —                              |
-| **Apple IIgs**         | GS/OS 6.0.1 · 65C816 | Yes (AFP 1.1 / 2.0 + ProDOS Info)                             | Yes (ImageWriter II & LaserWriter)                            | —                                                         | —                                               | —                              | —                             | —                        | Yes (TimeLord over AppleTalk) | —                              |
-| **System 7.5–7.6.1**   | 68k / PPC            | Yes (AFP 2.1 (AppleTalk; TCP/IP with AppleShare Client 3.7+)) | Yes (ImageWriter II/LQ, LaserWriter, DeskWriter, StyleWriter) | Yes (Timbuktu Pro 3–5)                                    | Yes (Program Linking (ADSP) & AppleScript)      | Yes (Retro Proxy & TLS Bridge) | Yes (MacTCP / Open Transport) | Yes (ARAP 1.0/2.0 & PPP) | Yes (TimeLord over AppleTalk) | —                              |
-| **Mac OS 8.0–8.6**     | 68k / PPC            | Yes (AFP 2.1 / 2.2 (AppleTalk, TCP/IP & SLP on 8.5+))         | Yes (All virtual AppleTalk printers & LPR)                    | Yes (Apple Network Assistant 3.6–4.0 & Timbuktu Pro)      | Yes (Program Linking (ADSP) & AppleScript)      | Yes (Retro Proxy & TLS Bridge) | Yes (Open Transport)          | Yes (ARAP 1.0/2.0 & PPP) | Yes (TimeLord & SNTP (8.5+))  | Yes (NetBoot 1.0 (Mac OS 8.6)) |
-| **Mac OS 9.0–9.2.2**   | PPC                  | Yes (AFP 2.2 (DHCAST128, AppleTalk, TCP/IP & SLP))            | Yes (All virtual AppleTalk printers & LPR)                    | Yes (Apple Network Assistant 4.0, ARD 1.x & Timbuktu Pro) | Yes (Program Linking (ADSP & eppc:// TCP 3031)) | Yes (Retro Proxy & TLS Bridge) | Yes (Open Transport)          | Yes (ARAP 1.0/2.0 & PPP) | Yes (TimeLord & SNTP)         | Yes (NetBoot 2.0 (BSDP))       |
-| **Mac OS X 10.0–10.6** | PPC / Intel          | Yes (AFP 3.0–3.2 over TCP/IP (DHX2, UTF-8, >2 GB, Bonjour))   | Yes (LPR printing)                                            | Yes (Apple Remote Desktop 1.0–1.2)                        | —                                               | —                              | —                             | —                        | —                             | —                              |
+| System                 | Arch                              | Files                                                                                                                                                 | Print                                                                                                 | Remote                                                    | Scripting                                       | Web Proxy                      | MacIP                                                                                                           | Dial-In                  | Time                          | NetBoot                        |
+| ---------------------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------- | ----------------------------------------------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------- | ------------------------ | ----------------------------- | ------------------------------ |
+| **System 6.0.8**       | 68k                               | Yes (AFP 1.1 over AppleTalk)                                                                                                                          | Yes (ImageWriter II & LaserWriter)                                                                    | —                                                         | —                                               | —                              | Yes (MacTCP over AppleTalk)                                                                                     | —                        | Yes (TimeLord over AppleTalk) | —                              |
+| **Apple IIgs**         | GS/OS 6.0.1 · 65C816              | Yes (AFP 1.1 / 2.0 + ProDOS Info)                                                                                                                     | Yes (ImageWriter II & LaserWriter)                                                                    | —                                                         | —                                               | —                              | —                                                                                                               | —                        | Yes (TimeLord over AppleTalk) | —                              |
+| **A/UX 3.1.1**         | 68030 / 68040 · EtherTalk Phase 2 | Yes (AFP 2.0 / 2.1 over AppleTalk ASP (Guest, Cleartext, Randnum; 2 GiB cap — spec-audited & wire-loopback verified, live Snow/hardware run pending)) | Yes (LaserWriter PAP (atprint / lpr) & LPR (spec-audited & wire-loopback verified, live run pending)) | —                                                         | —                                               | —                              | Yes (MacTCP over AppleTalk (IPGATEWAY; spec-audited & wire-loopback verified; native BSD TCP/IP also built in)) | —                        | —                             | —                              |
+| **System 7.5–7.6.1**   | 68k / PPC                         | Yes (AFP 2.1 (AppleTalk; TCP/IP with AppleShare Client 3.7+))                                                                                         | Yes (ImageWriter II/LQ, LaserWriter, DeskWriter, StyleWriter)                                         | Yes (Timbuktu Pro 3–5)                                    | Yes (Program Linking (ADSP) & AppleScript)      | Yes (Retro Proxy & TLS Bridge) | Yes (MacTCP / Open Transport)                                                                                   | Yes (ARAP 1.0/2.0 & PPP) | Yes (TimeLord over AppleTalk) | —                              |
+| **Mac OS 8.0–8.6**     | 68k / PPC                         | Yes (AFP 2.1 / 2.2 (AppleTalk, TCP/IP & SLP on 8.5+))                                                                                                 | Yes (All virtual AppleTalk printers & LPR)                                                            | Yes (Apple Network Assistant 3.6–4.0 & Timbuktu Pro)      | Yes (Program Linking (ADSP) & AppleScript)      | Yes (Retro Proxy & TLS Bridge) | Yes (Open Transport)                                                                                            | Yes (ARAP 1.0/2.0 & PPP) | Yes (TimeLord & SNTP (8.5+))  | Yes (NetBoot 1.0 (Mac OS 8.6)) |
+| **Mac OS 9.0–9.2.2**   | PPC                               | Yes (AFP 2.2 (DHCAST128, AppleTalk, TCP/IP & SLP))                                                                                                    | Yes (All virtual AppleTalk printers & LPR)                                                            | Yes (Apple Network Assistant 4.0, ARD 1.x & Timbuktu Pro) | Yes (Program Linking (ADSP & eppc:// TCP 3031)) | Yes (Retro Proxy & TLS Bridge) | Yes (Open Transport)                                                                                            | Yes (ARAP 1.0/2.0 & PPP) | Yes (TimeLord & SNTP)         | Yes (NetBoot 2.0 (BSDP))       |
+| **Mac OS X 10.0–10.6** | PPC / Intel                       | Yes (AFP 3.0–3.2 over TCP/IP (DHX2, UTF-8, >2 GB, Bonjour))                                                                                           | Yes (LPR printing)                                                                                    | Yes (Apple Remote Desktop 1.0–1.2)                        | —                                               | —                              | —                                                                                                               | —                        | —                             | —                              |
+
+### Apple A/UX 3.1.1 notes
+
+- **Verification status:** Protocol-spec audited against *Inside AppleTalk, Second Edition* and *AFP Version 2.1* and verified via in-process EtherTalk Phase 2 / ASP / AFP / PAP / MacIP wire-loopback test suites (`AUXEtherTalkInteropTests`, `AUXAFPInteropTests`, `AUXPAPInteropTests`, `AUXMacIPInteropTests`). Live verification against a booted A/UX 3.1.1 image (in the [Snow emulator](https://snowemu.com/) or on 68030/68040 Macintosh hardware) is pending and has not yet been executed in the VM lab.
+- **EtherTalk Phase 2 & NBP:** A/UX 3.1.1 speaks native EtherTalk Phase 2 (`appletalk(4)`, IEEE 802.3 + 802.2 LLC/SNAP) on 68030/68040 Macs (SE/30, IIx, IIcx, IIci, IIfx, Quadra 650/700/800/900/950, or Snow) and uses standard NBP types (`AFPServer`, `Workstation`, `LaserWriter`, and `A/UX`) alongside the AEP echoer on DDP socket `4`.
+- **AFP 2.0 / 2.1 & UAMs:** A/UX 3.1.1's integrated System 7.0.1 / AppleShare 3.0.x environment uses `AFPVersion 2.0` / `AFPVersion 2.1` over AppleTalk/ASP (`4624`-byte ASP reply quantum) with `No User Authent` (Guest), `Cleartxt Passwrd`, and `Randnum Exchange` (plus `2-Way Randnum exchange` on AFP 2.1). AfterTalk clamps 32-bit volume capacities to `2 GiB - 1` (`0x7FFFFFFF`) and rejects AFP 2.2+ extended volume bits (`0x0E00`) on AFP 2.0/2.1 sessions.
+- **Unix & MacRoman filenames / forks:** Classic MacRoman `FastRelString` case-insensitive matching applies across AFP shares, `/` in Mac filenames maps to `:` on POSIX host filesystems (and vice versa), host dotfiles (`.*`) are hidden from AFP enumeration to protect `._*` AppleDouble resource-fork sidecars, and dual forks plus 32-byte FinderInfo are preserved.
+- **Printing & MacIP / TCP:** Supports PAP printing to AfterTalk virtual LaserWriters via `atprint` / `lpr` (including unsequenced `SeqNo = 0` legacy `SendData` spoolers) and RFC 1179 LPR (`TCP 515`), plus MacTCP over AppleTalk (`IPGATEWAY`, DDP type `22`, socket `72`) alongside A/UX's built-in BSD TCP/IP stack.
 
 ## Modern host platforms
 
@@ -330,7 +343,7 @@ AfterTalk is tested against real vintage Mac operating systems in automated QEMU
 - **Transports & discovery:** Physical Ethernet (`/dev/bpf` + macOS XPC Helper, Linux `AF_PACKET`), TashTalk USB LocalTalk (1 Mbps SDLC), LocalTalk over UDP (`239.192.76.84:1954`), AURP (RFC 1504, UDP `387`, [GlobalTalk](https://marchintosh.com/globaltalk.html) / [jrouter](https://drjosh.dev/jrouter/) / [Apple Internet Router](https://macintoshgarden.org/apps/apple-internet-router) 3.0), UDP raw Ethernet, TCP/IP DSI (port `548`), SLPv1/v2 (RFC 2165 / 2608, UDP `427` for Mac OS 8.5–9 Network Browser), and Bonjour / mDNS (`_afpovertcp._tcp`).
 - **File sharing (AFP 1.1–3.2):** AFP 1.1, 2.0 (with ProDOS Info for Apple IIgs), 2.1, 2.2, 2.3 (ASP & DSI), and AFP 3.0–3.2 over TCP/IP (UTF-8 names, >2 GB 64-bit I/O). Full dual-fork, FinderInfo, Desktop Database, server message, and `FPChangePassword` support.
 - **Authentication (UAMs):** Guest (`No User Authent`), Cleartext, Randnum Exchange (DES), 2-Way Randnum Exchange, DHCAST128, and DHX2 (both client and server). Kerberos (`Client Krb v2`) is not supported.
-- **Printing:** PAP over ATP (client & server), GrayShare (`Printer Share`) over ADSP, and RFC 1179 LPR/LPD (TCP `515`). Virtual printers for LaserWriter (PostScript DSC 2.0), ImageWriter II (8-pin + green-bar paper), ImageWriter LQ (24-pin), HP DeskWriter (PCL3), and Color StyleWriter, saving to PDF/PNG/raw or forwarding to CUPS, plus printing to physical vintage printers.
+- **Printing:** PAP over ATP (client & server), GrayShare (`Printer Share`) over ADSP, RFC 1179 LPR/LPD (TCP `515`), and **AirPrint / IPP 2.0 Bridge** (RFC 8010/8011, PWG 5100.14, pure-Swift Apple `image/urf` & `image/pwg-raster` decoding, Bonjour `_ipp._tcp` + `_universal._sub._ipp._tcp`). Virtual printers for LaserWriter (PostScript DSC 2.0), ImageWriter II (8-pin + green-bar paper), ImageWriter LQ (24-pin), HP DeskWriter (PCL3), and Color StyleWriter, saving to PDF/PNG/raw or forwarding to CUPS, plus printing directly or via AirPrint to physical vintage printers.
 - **Remote control:** **Apple Network Assistant 3.6–4.0** and **Apple Remote Desktop 1.0–1.2** (`NetCommander` over AppleTalk DDP & UDP `3283`, including Observe/Control, Share Screen, Text Chat, two-way Audio, Copy Items, power commands, and Wake-on-LAN) and **Timbuktu Pro 3–5** (over AppleTalk ATP/ADSP & TCP/UDP `407`/`1417`–`1419`, including Observe/Control, DES auth, and FlashNotes).
 - **Program Linking & AppleScript:** Classic PPC Toolbox over ADSP (System 7–Mac OS 9), Mac OS 9 `eppc://` over TCP `3031` (COBS-ZPE, PBKDF2/DES, chained HMAC), `AEDesc` binary codec, live `'aete'` scripting dictionary decoding, and a pure-Swift AppleScript engine.
 - **Web & TLS downgrade:** Retro HTTP Proxy (port `1984`) with Pass-through TLS Downgrade, Retro / Readability HTML 4.01 simplification, WebP/AVIF/PNG/SVG image transcoding, and Wayback Machine mode; plus Retro TLS Bridge for implicit TLS and SMTP/IMAP/POP3 `STARTTLS` (IRC, IMAPS, POP3S, SMTPS, NNTPS).
@@ -434,7 +447,13 @@ aft afp serve --interface en0 --tcp --name AfterTalk --read-only \
   --volume "$HOME/Shared Files:Shared Files"
 ```
 
-See [`aft afp serve`](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/cli/#aft-afp-serve) for authentication, guest policies, and transport flags.
+For real vintage hardware deployments, `aft afp serve` also includes built-in classic AFP compatibility guards:
+
+- **Legacy free-space caps (`--legacy-volume-cap 2gb|4gb`):** Cap reported volume capacity for System 7 (`2gb`) or System 7.5–Mac OS 9 / AppleShare 3.7.4 (`4gb`), alongside automatic AppleShare 3.7.4 single-packet ASP `FPGetSrvrInfo` (`<= 578B`) and `ICN#` icon safety.
+- **Per-transport UAM policies (`--uam-policy strict-tcp`, `--appletalk-uams`, `--tcp-uams`):** Allow Guest, Cleartext, or 2-Way Randnum on LocalTalk/EtherTalk while requiring `DHX2` on TCP/IP.
+- **Long names, scripts & Fix-a-Fork (`--mac-encoding shift-jis`, `--unicode-normalization nfc|nfd|preserve`, `--fix-a-fork`):** Preserve host filenames longer than 31 characters across AFP 2.x Finder drag-moves via CNID mangling, support MacRoman and Shift-JIS encodings with NFC/NFD normalization, and optionally restore missing HFS Type/Creator codes automatically without overwriting existing Finder metadata.
+
+See [`aft afp serve`](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/cli/#aft-afp-serve) for every authentication, guest, quirk-guard, and transport flag.
 
 ## As a client
 
@@ -455,6 +474,7 @@ Connect to any classic Mac, AppleShare IP, Netatalk, or Mac OS X AFP server from
 
 *Browsing a vintage Mac’s shared volume in AfterTalk*
 
+- **Drag-and-drop across windows & Network Map:** Drag files or folders from your OS directly onto a Mac or Hub node on the [Network Map](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/network-tools/#live-network-map--drag-and-drop) to upload or share them, or drag selected items (Icon or List view) between open AFP File Browser windows, Disk Image Browser windows, and Network Map nodes for server-to-server copy or printing.
 - **Carrying classic apps across non-Mac filesystems:** Right-click any item and choose **Export as MacBinary (.bin)…** to bundle both forks and Finder metadata into a single portable file (see [Archives and disk images](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/file-sharing/#archives-and-disk-images)).
 - **Previewing files & resources in place:** Double-click files or choose **View Resources** — see [File and resource viewers](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/file-sharing/#file-and-resource-viewers).
 - **Headless CLI:** For interactive or scripted transfers, use [`aft afp connect`](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/cli/#aft-afp-connect).
@@ -589,61 +609,83 @@ Press **⌘I** on any file or folder to view its 32×32 icon, rename it, inspect
 
 ### Browse Classic HFS disk images
 
-AfterTalk opens read-only Classic HFS disk images in a Platinum Finder window (Icon and List views) — supporting raw HFS (`.dsk`, `.hfv`), [Disk Copy](https://macintoshgarden.org/apps/disk-copy) 4.2 (`.img`, `.dc42`), uncompressed Apple Partition Map `.img`/`.smi`, and MacBinary-wrapped variants.
+AfterTalk opens read-only Classic HFS disk images in a Platinum Finder window (Icon and List views) — supporting raw HFS (`.dsk`, `.hfv`), [Disk Copy](https://macintoshgarden.org/apps/disk-copy) 4.2 (`.img`, `.dc42`), Disk Copy 6.x NDIF (`'bcem'` resource chunk map, `.img`/`.smi`), uncompressed Apple Partition Map `.img`/`.smi`/`.iso`/`.toast`, and MacBinary-wrapped variants.
 
 - Choose **File → Open Disk Image…** for a local image, or right-click an image on a shared disk and choose **Browse Disk Image…**.
-- Extract individual files or the entire volume locally (**Extract to Disk…**), export as MacBinary III, or copy items straight into an open writable AFP window.
+- Extract individual files or the entire volume locally (**Extract to Disk…**), export as MacBinary III or lossless Mac `.zip`, or copy items straight into an open writable AFP window.
 
 ![AfterTalk HFS Disk Image Browser showing a Disk Copy 4.2 image with an expanded folder, Type and Creator codes, and Finder labels](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/light/disk-image.png)
 ![AfterTalk HFS Disk Image Browser showing a Disk Copy 4.2 image with an expanded folder, Type and Creator codes, and Finder labels](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/dark/disk-image.png)
 
 *Browsing a Disk Copy 4.2 HFS disk image in AfterTalk*
 
-### Unpack StuffIt, MacBinary & BinHex
+### Recursive multi-layer unpacking & local upload-and-unpack
 
-Right-click any archive on a shared volume to unpack it while preserving both forks, Type/Creator codes, and Finder metadata (extracts directly onto writable volumes, or prompts for a local folder on read-only volumes):
+Downloads from vintage software repositories often wrap apps and disk images inside several nested layers — for example a Disk Copy `.img` or `.smi` inside a StuffIt `.sit` inside a MacBinary `.bin` or BinHex `.hqx` (or `.zip`). AfterTalk’s pure-Swift recursive unpacker automatically peels every layer on your modern CPU (up to 4 nested layers by default, with zip-bomb, unpacked size, and entry-count guards) while preserving 100% of data forks, resource forks, 32-byte FinderInfo, Type/Creator codes, lock flags, and timestamps:
+
+- **Local upload-and-unpack:** Right-click empty space in any writable File Browser window and choose **Unpack Local Archive Here…** (or choose **File → Unpack Local Archive Here…**), or simply drag a local `.hqx`, `.bin`, `.sit`, `.dsk`, `.img`, `.smi`, or Mac `.zip` archive onto the window when **Auto-unpack Classic Mac archives on upload** is enabled in **Settings → Finder**. AfterTalk unpacks all nested layers locally and uploads the ready-to-run Classic Mac files and folders straight onto the vintage Mac’s volume.
+- **Remote multi-layer unpack:** Right-click any archive or disk image already on a shared volume and choose **Unpack All Layers Here** (or **Unpack All Layers to Folder…** on read-only volumes) to peel every nested layer in one step — alongside single-step **Decode MacBinary/BinHex…**, **Extract StuffIt Archive…**, **Unpack Mac .zip…**, and **Browse Disk Image…** actions.
+- **Unpack summary placard:** After unpacking finishes, a dismissible Platinum summary banner at the top of the window reports the exact chain of peeled layers (for example `BinHex 4.0 -> StuffIt 5 -> Disk Copy 4.2`) plus file, folder, and byte counts.
+
+![AfterTalk Finder window showing the Platinum Unpack Summary Banner after peeling nested BinHex, StuffIt 5, and Disk Copy 4.2 layers](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/light/recursive-unpack.png)
+![AfterTalk Finder window showing the Platinum Unpack Summary Banner after peeling nested BinHex, StuffIt 5, and Disk Copy 4.2 layers](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/dark/recursive-unpack.png)
+
+*Unpacking a nested `.img.sit.hqx` archive directly onto a vintage Mac volume*
+
+### Unpack StuffIt, MacBinary, BinHex & Mac .zip
+
+Right-click any single archive on a shared volume for one-step decoding or extraction (extracts directly onto writable volumes, or prompts for a local folder on read-only volumes):
 
 - **[StuffIt](https://macintoshgarden.org/apps/stuffit-expander-55) (`.sit` & classic Mac-fork `.sea`):** Choose **Extract StuffIt Archive…** (supports StuffIt Classic 1.5–4.x and StuffIt 5, compression Methods 0, 1, 2, 3, 13, and 15).
-- **MacBinary I/II/III (`.bin`) & BinHex 4.0 (`.hqx`):** Choose **Decode MacBinary/BinHex…**, or enable automatic decoding on upload in Finder settings. Right-click any file and choose **Export as MacBinary (.bin)…** to create a portable MacBinary III copy.
+- **MacBinary I/II/III (`.bin`) & BinHex 4.0 (`.hqx`):** Choose **Decode MacBinary/BinHex…**, or right-click any file and choose **Export as MacBinary (.bin)…** to create a portable MacBinary III copy.
+- **Lossless Mac `.zip` (`__MACOSX` AppleDouble v2):** Choose **Unpack Mac .zip…** to restore data forks, resource forks, and 32-byte FinderInfo, or **Export as Mac .zip…** on any file or folder selection.
 
 ### Work with local archives from Terminal
 
 ```bash
+# Inspect all nested layers of a local archive without writing or connecting
+aft afp unpack Marathon.img.sit.hqx --dry-run
+
+# Unpack all nested layers locally and upload straight onto a vintage Mac AFP volume
+AFTERTALK_PASSWORD="secret" aft afp unpack Marathon.img.sit.hqx "/Games" \
+  --host 192.168.1.50 --user alex --volume "Macintosh HD"
+
+# Local single-step or recursive archive & disk-image tools
 aft mac inspect Fonts.sit
-aft mac decode Fonts.sit --output-dir ./Unpacked
+aft mac decode Fonts.sit.hqx --recursive --output-dir ./Unpacked
 aft mac diskimage list Utilities.dsk
 aft mac resources SimpleText.bin --type DLOG --id 128
 aft mac disasm SimpleText.bin --type CODE --id 1 --output main.s
 aft mac icon SimpleText.bin --size 32 --output simpletext.png
 ```
 
-See [`aft mac`](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/cli/#aft-mac--classic-mac-archives-disk-images--resources) for every encode, decode, disk image, resource, 68K disassembly, and icon flag.
+See [`aft afp unpack`](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/cli/#aft-afp-unpack) and [`aft mac`](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/cli/#aft-mac--classic-mac-archives-disk-images--resources) for every recursive unpack, encode, decode, disk image, resource, 68K disassembly, and icon flag.
 
 # Printing
 
 https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/printing/
 
-AfterTalk supports printing in both directions. On a vintage Mac, AfterTalk appears as a printer in the Chooser so you can print from any classic application to a PDF file or a modern printer connected to your computer. From your modern Mac or Linux computer, AfterTalk can also send files directly to vintage AppleTalk printers on your network.
+AfterTalk supports printing in both directions. On a vintage Mac, AfterTalk appears as a printer in the Chooser so you can print from any classic application to a PDF file or a modern printer connected to your computer. In the other direction, AfterTalk can send files directly to vintage AppleTalk printers — or bridge them onto your network via **AirPrint / IPP 2.0** so iPhones, iPads, Macs, Linux, and Windows computers can print to a LaserWriter, ImageWriter II/LQ, or HP DeskWriter with zero CUPS configuration.
 
 ## Save a printout as a PDF
 
-1. In AfterTalk, open **Settings → Printing**. If the printers are running, click **Stop** before you change their settings.
+1. In AfterTalk, open **Settings → Printing** and select the **Virtual Printers** tab. If the printers are running, click **Stop** before you change their settings.
 2. Enter a **Base Name** you’ll recognize, such as `AfterTalk`. Under **Share on**, choose the network connection the vintage Mac uses.
 3. Select the printers to offer. Choose **LaserWriter (PostScript)** for Macs with the [LaserWriter 8](https://macintoshgarden.org/apps/laserwriter-driverssofts) driver, and the ImageWriter, DeskWriter or StyleWriter models that match the Mac’s other printer drivers.
 4. Set **Destination** to **Save as PDF**. Click **Choose…** next to **Output Folder**, pick a folder and click **Start**.
 
-![Printing settings in AfterTalk with LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and LPR enabled](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/light/printing.png)
-![Printing settings in AfterTalk with LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and LPR enabled](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/dark/printing.png)
+![Printing settings in AfterTalk showing the Virtual Printers tab with LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and LPR enabled](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/light/printing.png)
+![Printing settings in AfterTalk showing the Virtual Printers tab with LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and LPR enabled](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/dark/printing.png)
 
-*Printing settings in AfterTalk*
+*Virtual Printers settings in AfterTalk*
 
 5. On the vintage Mac, open **Apple menu → Chooser**. Select the printer driver, then the AfterTalk printer, and close the Chooser.
 6. Open a document and choose **File → Print**. To follow the job, click **Activity…** in Printing settings.
 
-![Printing Activity window in AfterTalk showing active virtual printers and five recent PAP and LPR print jobs](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/light/printing-activity.png)
-![Printing Activity window in AfterTalk showing active virtual printers and five recent PAP and LPR print jobs](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/dark/printing-activity.png)
+![Printing Activity window in AfterTalk showing active virtual printers, AirPrint Bridge status, and recent AirPrint, LPR, and PAP print jobs](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/light/printing-activity.png)
+![Printing Activity window in AfterTalk showing active virtual printers, AirPrint Bridge status, and recent AirPrint, LPR, and PAP print jobs](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/dark/printing-activity.png)
 
-*Printing Activity showing recent print jobs*
+*Printing Activity showing active virtual printers, AirPrint Bridge, and recent print jobs*
 
 ![The Mac OS 9.2.2 Chooser with AfterTalk ImageWriter II available as a printer](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/classic/chooser-printer.png)
 
@@ -657,20 +699,56 @@ To draw ImageWriter printouts on green-bar tractor-feed paper, select **Use clas
 
 Stop the printers, set **Destination** to **Forward to CUPS Printer** and choose a printer under **CUPS Printer**. Click **Start**. Jobs from the vintage Mac now go to that printer. On a Mac, every printer set up in System Settings is available.
 
+## Share vintage printers over AirPrint
+
+AfterTalk’s built-in **AirPrint / IPP 2.0 Bridge** advertises physical AppleTalk printers over Bonjour (`_ipp._tcp` + `_universal._sub._ipp._tcp`) so iOS, iPadOS, macOS, Linux, and Windows devices discover them automatically with no drivers or CUPS setup required.
+
+Incoming AirPrint jobs (`image/urf` Apple Raster, `image/pwg-raster`, `application/pdf`, `application/postscript`, `text/plain`, `image/png`, and `image/jpeg`) are decoded natively in AfterTalk and converted on the fly into the vintage printer’s wire format:
+
+- **LaserWriter:** PostScript (DSC 2.0 Level 1/2)
+- **ImageWriter II / ImageWriter LQ:** 8-pin / 24-pin bitmap or 4-color ribbon dithered commands
+- **HP DeskWriter:** PCL 3 monochrome or color raster commands
+
+To share AppleTalk printers over AirPrint from the desktop app:
+
+1. Open **Settings → Printing** and switch to the **AirPrint Bridge** tab.
+2. Select the AppleTalk interface under **AppleTalk Interface** and click **Discover** (or **Add…** to enter an AppleTalk printer manually).
+3. Check **Share** next to each printer you want to publish over AirPrint, and check **Color** for color-capable printers (such as a Color ImageWriter II or DeskWriter 660C).
+4. Keep **Advertise over Bonjour (`_ipp._tcp`)** checked (default port `8631`) and click **Start**.
+
+![AirPrint Bridge settings in AfterTalk sharing a LaserWriter 16/600 PS, Color ImageWriter II, and HP DeskWriter 660C over IPP 2.0 and Bonjour](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/light/printing-airprint.png)
+![AirPrint Bridge settings in AfterTalk sharing a LaserWriter 16/600 PS, Color ImageWriter II, and HP DeskWriter 660C over IPP 2.0 and Bonjour](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/dark/printing-airprint.png)
+
+*AirPrint Bridge settings in AfterTalk*
+
+On an iPhone, iPad, or Mac on the same Wi-Fi/LAN, open **Print** in any app and pick your vintage printer by name. Click **Activity…** in AfterTalk to monitor incoming AirPrint jobs and live printer status.
+
 ## Print on a vintage printer
 
-To print a file from your computer on a LaserWriter, ImageWriter or other printer on your AppleTalk network, open **Chooser → Printers** in AfterTalk. Select the printer, click **Refresh Status**, then click **Print File…** and choose a document.
+To print a file directly from your computer on a LaserWriter, ImageWriter or other printer on your AppleTalk network, open **Chooser → Printers** in AfterTalk. Select the printer, click **Refresh Status**, then click **Print File…** and choose a document.
 
-## Run a printer from Terminal
+## Run a printer or AirPrint bridge from Terminal
 
-Replace `en0` with the network interface connected to the Mac. This example saves LaserWriter printouts as PDF files in `~/Downloads/Prints`.
+Replace `en0` with the network interface connected to your AppleTalk network.
+
+Save LaserWriter printouts as PDF files in `~/Downloads/Prints`:
 
 ```bash
 aft print serve --interface en0 --type laserwriter \
   --output-format pdf --output-dir ~/Downloads/Prints
 ```
 
-See [`aft print`](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/cli/#aft-print--appletalk-pap--lpr-printing) in the [CLI reference](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/cli/) for all discovery, status, send, CUPS, and LPR options.
+Discover and share every AppleTalk printer on `en0` over AirPrint / IPP 2.0 (port `8631`):
+
+```bash
+# Preview discoverable AppleTalk printers and their AirPrint URIs
+aft print airprint list --interface en0
+
+# Start the AirPrint / IPP 2.0 bridge
+aft print airprint --interface en0
+```
+
+See [`aft print`](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/cli/#aft-print--appletalk-pap-lpr--airprint) in the [CLI reference](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/cli/) for all discovery, status, send, CUPS, LPR, and AirPrint options.
 
 # Remote control
 
@@ -1225,7 +1303,23 @@ See [`aft netboot`](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/doc
 
 https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/network-tools/
 
-AfterTalk includes built-in AppleTalk diagnostic tools modeled on classic Mac utilities like [InterPoll](https://macintoshgarden.org/apps/apple-inter-poll). Use them to verify cables and routers, see every service advertised on your network, test round-trip latency, and decode live AppleTalk packets.
+AfterTalk includes built-in AppleTalk diagnostic tools modeled on classic Mac utilities like [InterPoll](https://macintoshgarden.org/apps/apple-inter-poll), alongside a live interactive **Network Map** in the main AfterTalk window. Use them to verify cables and routers, see every service advertised on your network, drop files straight onto vintage Macs and printers, test round-trip latency, and decode live AppleTalk packets.
+
+## Live Network Map & Drag-and-Drop
+
+Switch between **Map** (`⌘1`) and **Chooser** (`⌘2`) in the main AfterTalk window to view a live 3-level orthogonal topology across EtherTalk, LocalTalk, TCP/IP, MacIP, P2P WebRTC peers, RTMP/AURP routers, and ARAP Dial-In clients.
+
+You can drag files and folders from your OS (macOS Finder, Linux file manager, or browser) — or drag items directly out of an open AFP File Browser or Disk Image Browser window — onto any capable Network Map node:
+
+- **Mac / File Server nodes (`AFP` / `ANA` / `Timbuktu`):** Uploads dropped files and folders (preserving Classic Mac resource forks and Finder metadata) into an open AFP volume, prompts to select a destination volume if multiple are open or when connecting, or opens **Copy Items** when only Apple Network Assistant is available.
+- **Printer nodes (`LaserWriter`, `ImageWriter`, `DeskWriter`, `Color StyleWriter`):** Dropping a PDF, PostScript, image, or text file opens the Print dialog pre-targeted to that printer.
+- **Center AfterTalk Hub node:** Dropping a Classic Mac disk image (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.image`) opens it in the Disk Image Browser (or offers read-only AppleShare sharing when File Sharing is running); dropping a classic archive (`.sit`, `.hqx`, `.bin`) opens the Archive Inspector; dropping regular files or folders copies them into your local shared AppleShare folder when File Sharing is active.
+- **Non-droppable nodes:** Pure routers, local transport ports, and gateways never highlight as drop targets.
+
+![Network Map in AfterTalk highlighting Quadra 800 with a Platinum focus halo and Upload to Quadra 800 placard during drag-and-drop](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/light/network-map-drop.png)
+![Network Map in AfterTalk highlighting Quadra 800 with a Platinum focus halo and Upload to Quadra 800 placard during drag-and-drop](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/dark/network-map-drop.png)
+
+*Dragging files directly onto a Classic Mac node on the live Network Map*
 
 ## Open AppleTalk Tools
 
@@ -1368,26 +1462,26 @@ Every `aft` command accepts these global options:
 
 Avoid passing passwords directly on the command line (where they appear in process listings). Prefer `--password-stdin` or these environment variables:
 
-| Environment variable        | Used by                                                                                                       |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `AFTERTALK_PASSWORD`        | `aft afp connect`, `aft afp mount`, `aft afp passwd` (current password), `aft ana`, `aft timbuktu`, `aft ppc` |
-| `AFTERTALK_NEW_PASSWORD`    | `aft afp passwd` (new password)                                                                               |
-| `AFTERTALK_SERVER_PASSWORD` | `aft afp serve --auth-user`                                                                                   |
-| `AFTERTALK_ARAP_PASSWORD`   | `aft talk arap` and `aft talk dialin`                                                                         |
+| Environment variable        | Used by                                                                                                                         |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `AFTERTALK_PASSWORD`        | `aft afp connect`, `aft afp unpack`, `aft afp mount`, `aft afp passwd` (current password), `aft ana`, `aft timbuktu`, `aft ppc` |
+| `AFTERTALK_NEW_PASSWORD`    | `aft afp passwd` (new password)                                                                                                 |
+| `AFTERTALK_SERVER_PASSWORD` | `aft afp serve --auth-user`                                                                                                     |
+| `AFTERTALK_ARAP_PASSWORD`   | `aft talk arap` and `aft talk dialin`                                                                                           |
 
 ## Common AppleTalk transport options
 
 Most AppleTalk commands (`talk`, `afp`, `print`, `ppc`, `ana`, `timbuktu`) share the same transport flags:
 
-| Flag                            | Description                                                                                                |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `-i, --interface <iface>`       | Wired Ethernet interface (such as `en0`, `eth0`, `vmenet0`).                                               |
-| `--ltoudp`                      | Use zero-privilege LocalTalk over UDP multicast (`239.192.76.84:1954`).                                    |
-| `--ltoudp-group <group[:port]>` | Custom LocalTalk over UDP multicast group and port.                                                        |
-| `--serial-device <path>`        | TashTalk USB LocalTalk serial device (for example `/dev/cu.usbserial-...` or `/dev/ttyUSB0`).              |
-| `--aurp <host[:port]>`          | Tunnel AppleTalk over AURP (RFC 1504, default UDP port `387`).                                             |
-| `--aurp-local-port <port>`      | Local UDP port for AURP peering (default `387`).                                                           |
-| `--transport <kind>`            | Explicitly pick a transport (`ethertalk`, `ltoudp`, `tashtalk`, `aurp`, or `tcp` / `udp` where supported). |
+| Flag                            | Description                                                                                                                          |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `-i, --interface <iface>`       | Wired Ethernet interface (such as `en0`, `eth0`, `vmenet0`).                                                                         |
+| `--ltoudp`                      | Use zero-privilege LocalTalk over UDP multicast (`239.192.76.84:1954`).                                                              |
+| `--ltoudp-group <group[:port]>` | Custom LocalTalk over UDP multicast group and port.                                                                                  |
+| `--serial-device <path\|auto>`  | TashTalk USB LocalTalk serial device (for example `/dev/cu.usbserial-...`, `/dev/ttyUSB0`, or `auto` for v2 Self-ID auto-discovery). |
+| `--aurp <host[:port]>`          | Tunnel AppleTalk over AURP (RFC 1504, default UDP port `387`).                                                                       |
+| `--aurp-local-port <port>`      | Local UDP port for AURP peering (default `387`).                                                                                     |
+| `--transport <kind>`            | Explicitly pick a transport (`ethertalk`, `ltoudp`, `tashtalk`, `aurp`, or `tcp` / `udp` where supported).                           |
 
 ***
 
@@ -1402,6 +1496,7 @@ Discover zones and services, resolve addresses, send AEP echo pings, inspect liv
 | `aft talk resolve <target>`         | Resolve an NBP name or `net.node` address to its MAC address via AARP   | `--local-node <1-254>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `aft talk ping <target>`            | Send AppleTalk Echo Protocol (AEP) echo requests                        | `-c, --count <n>` (`0` = unlimited), `--interval <sec>`, `-s, --size <0-585>`, `-t, --timeout <sec>`, `--local-node <1-254>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `aft talk sniff`                    | Live AppleTalk packet dissector                                         | `--filter <aarp,rtmp,zip,nbp,atp,asp,pap,aep,adsp,ddp>`, `-c, --count <n>`, `--hex`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `aft talk tashtalk`                 | Probe attached USB serial ports via TashTalk v2 Self-ID (`0x04`)        | `--device <path>`, `--timeout-ms <400>`, `--json`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `aft talk dialin` *(alias: `arap`)* | Run unified ARAP 1.0/2.0 & PPP dial-in server over serial or TCP        | `--protocol <auto\|arap\|ppp>`, `--ppp`, `--serial <dev>`, `--list-serial-ports`, `--baud <rate>`, `--no-flow-control`, `--tcp-port <port>`, `--tcp-host <ip>`, `--modem-answer`, `--modem-init <AT>`, `--guest`, `--user <name>`, `--password-stdin`, `--zone <zone>`, `--network <net>`, `--server-name <name>`, `--banner <text>`, `--max-connect-time <sec>`, `--ppp-subnet <cidr>`, `--ppp-gateway <ip>`, `--ppp-pool-start <ip>`, `--ppp-pool-end <ip>`, `--ppp-dns <ip>`, `--ppp-secondary-dns <ip\|none>`, `--ppp-auth <auto\|pap\|chap\|none>`, `--ppp-mru <bytes>`, `--no-icmp-proxy`, `--bridge-port <spec>` |
 
 ```bash
@@ -1479,7 +1574,8 @@ Run a headless AppleShare / AFP 1.1–3.2 server over EtherTalk, LToUDP, TashTal
 
 - **Required:** `-v, --volume <local_path:VolumeName>` (repeatable)
 - **Identity & network:** `--name <AfterTalk>`, `--transport <ethertalk|ltoudp|tashtalk|tcp>`, `-i, --interface`, `--ltoudp`, `--serial-device`, `--local-node`, `--network <65280>`, `--tcp`, `--tcp-only`, `--tcp-host <0.0.0.0>`, `--tcp-port <548>` (`--port`), `--no-bonjour`, `--no-slp`
-- **Access & policies:** `--read-only`, `--auth-user <user>`, `--auth-pass <pass>` (or `AFTERTALK_SERVER_PASSWORD`), `--no-guest`, `--allow-change-password` / `--no-allow-change-password`, `--login-message <text>`, `--min-password-length <n>`, `--disallow-same-password`
+- **Access & policies:** `--read-only`, `--time-machine`, `--quota-mb <mb>`, `--auth-user <user>`, `--auth-pass <pass>` (or `AFTERTALK_SERVER_PASSWORD`), `--no-guest`, `--allow-change-password` / `--no-allow-change-password`, `--login-message <text>`, `--min-password-length <n>`, `--disallow-same-password`
+- **Real-hardware quirk guards:** `--legacy-volume-cap <none|2gb|4gb>`, `--uam-policy <uniform|strict-tcp|modern-tcp>`, `--appletalk-uams <list>`, `--tcp-uams <list>`, `--mac-encoding <macroman|shift-jis>`, `--unicode-normalization <nfc|nfd|preserve>`, `--fix-a-fork`
 
 ```bash
 AFTERTALK_SERVER_PASSWORD="secret" aft afp serve \
@@ -1487,6 +1583,27 @@ AFTERTALK_SERVER_PASSWORD="secret" aft afp serve \
   --auth-user alex --no-guest \
   --volume "$HOME/VintageApps:Vintage Apps" \
   --volume "$HOME/DropBox:Drop Box"
+```
+
+### `aft afp unpack`
+
+Recursively peel nested Classic Mac archives (`.hqx` → `.bin` → `.sit` → `.zip` → `.dsk`/`.img`/`.smi`) on the host CPU and inspect them locally, extract them to a local directory, or upload the ready-to-run Classic Mac files and folders straight onto a remote AFP volume preserving both forks, 32-byte FinderInfo, lock flags, and timestamps.
+
+- **Arguments:** `<archive>` (local path, required), `[<remote-dir>]` (AFP destination directory; omit with `--dry-run` or `--output-dir`)
+- **Local modes:** `--dry-run` *(alias: `--inspect`)*, `-o, --output-dir <dir>`
+- **Unpacker guards & options:** `--max-depth <4>`, `--max-size-mb <256>`, `--max-files <4096>`, `--no-disk-images`, `--no-zip`, `--strict-depth`, `--no-wrap`, `--clear-has-been-inited`
+- **AFP connection & auth:** Same host, transport, authentication, and volume flags as [`aft afp connect`](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/cli/#aft-afp-connect) (`-H/--host`, `-p/--port`, `--transport`, `-i/--interface`, `--ltoudp`, `--serial-device`, `--aurp`, `-u/--user`, `--password-stdin`, `-g/--guest`, `--uam`, `-v/--volume`, `--volume-password`)
+
+```bash
+# Inspect all nested layers and file tree locally without connecting or writing
+aft afp unpack ~/Downloads/Marathon.img.sit.hqx --dry-run
+
+# Extract all nested layers to a local folder preserving forks & FinderInfo
+aft afp unpack ~/Downloads/Marathon.img.sit.hqx --output-dir ./Marathon
+
+# Unpack locally and upload directly onto a vintage Mac AFP volume
+AFTERTALK_PASSWORD="secret" aft afp unpack ~/Downloads/Marathon.img.sit.hqx "/Games" \
+  --host 192.168.1.50 --user alex --volume "Macintosh HD"
 ```
 
 ### `aft afp passwd` & `aft afp mount`
@@ -1502,17 +1619,19 @@ aft afp mount "$HOME/MacShare" --host 192.168.1.50 \
 
 ***
 
-## `aft print` — AppleTalk PAP & LPR printing
+## `aft print` — AppleTalk PAP, LPR & AirPrint
 
-Discover classic AppleTalk printers, send files to vintage printers, or host virtual PostScript, ImageWriter, DeskWriter, StyleWriter, and LPR printers.
+Discover classic AppleTalk printers, send files to vintage printers, host virtual PostScript, ImageWriter, DeskWriter, StyleWriter, and LPR printers, or bridge physical AppleTalk printers onto AirPrint / IPP 2.0.
 
-| Subcommand                             | Description                                                           | Key flags                                                                                                                                                                                                                                                                                                       |
-| -------------------------------------- | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `aft print list` *(alias: `discover`)* | Discover AppleTalk printers via NBP and query live PAP status         | `--zone <zone>`, `--timeout <sec>`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|stylewriter>`                                                                                                                                                                                                            |
-| `aft print status <printer>`           | Query PAP status string from a printer                                | `--type <kind>`, `--zone <zone>`                                                                                                                                                                                                                                                                                |
-| `aft print send <file>`                | Send `.ps`, `.pdf`, `.txt`, image, or raw stream to a vintage printer | `-p, --printer <name\|addr>` (required), `--type <kind>`, `--color`, `--zone <zone>`                                                                                                                                                                                                                            |
-| `aft print serve`                      | Host virtual AppleTalk printers and/or RFC 1179 LPR spooler           | `--name <name>`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|stylewriter\|all>`, `--green-bar`, `--output-dir <dir>`, `--output-format <pdf\|png\|raw>`, `--cups-printer <queue>`, `--pdf` / `--no-pdf`, `--zone <zone>`, `--max-jobs <n>`, `--lpr`, `--lpr-only`, `--lpr-host <ip>`, `--lpr-port <515>` |
-| `aft print cups`                       | List local CUPS printer queues available for `--cups-printer`         | *(global options only)*                                                                                                                                                                                                                                                                                         |
+| Subcommand                                | Description                                                                       | Key flags                                                                                                                                                                                                                                                                                                       |
+| ----------------------------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aft print list` *(alias: `discover`)*    | Discover AppleTalk printers via NBP and query live PAP status                     | `--zone <zone>`, `--timeout <sec>`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|stylewriter>`                                                                                                                                                                                                            |
+| `aft print status <printer>`              | Query PAP status string from a printer                                            | `--type <kind>`, `--zone <zone>`                                                                                                                                                                                                                                                                                |
+| `aft print send <file>`                   | Send `.ps`, `.pdf`, `.txt`, image, or raw stream to a vintage printer             | `-p, --printer <name\|addr>` (required), `--type <kind>`, `--color`, `--zone <zone>`                                                                                                                                                                                                                            |
+| `aft print serve`                         | Host virtual AppleTalk printers and/or RFC 1179 LPR spooler                       | `--name <name>`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|stylewriter\|all>`, `--green-bar`, `--output-dir <dir>`, `--output-format <pdf\|png\|raw>`, `--cups-printer <queue>`, `--pdf` / `--no-pdf`, `--zone <zone>`, `--max-jobs <n>`, `--lpr`, `--lpr-only`, `--lpr-host <ip>`, `--lpr-port <515>` |
+| `aft print airprint` *(default: `start`)* | Bridge AppleTalk printers to AirPrint / IPP 2.0 over HTTP & Bonjour (`_ipp._tcp`) | `--bind <0.0.0.0>`, `--port <8631>`, `--printer <name[:type][:zone]>` (repeatable), `--type <laserwriter\|imagewriter\|lq\|deskwriter>`, `--color`, `--discover` / `--no-discover`, `--discover-timeout <sec>`, `--bonjour` / `--no-bonjour`, `--zone <zone>`                                                   |
+| `aft print airprint list`                 | Discover AppleTalk printers and preview their AirPrint URIs and Bonjour TXT keys  | `--zone <zone>`, `--timeout <sec>`, `--port <8631>`                                                                                                                                                                                                                                                             |
+| `aft print cups`                          | List local CUPS printer queues available for `--cups-printer`                     | *(global options only)*                                                                                                                                                                                                                                                                                         |
 
 ```bash
 # Host all classic virtual printers plus LPR, saving printouts as PDFs
@@ -1521,6 +1640,13 @@ aft print serve --interface en0 --type all --lpr --green-bar \
 
 # Send a PDF to a physical LaserWriter on your AppleTalk network
 aft print send document.pdf --interface en0 --printer "LaserWriter 16/600"
+
+# Bridge all discovered AppleTalk printers onto AirPrint / IPP 2.0 (port 8631)
+aft print airprint --interface en0
+
+# Bridge a specific Color ImageWriter II without auto-discovery
+aft print airprint --interface en0 --no-discover \
+  --printer "Color ImageWriter II:ImageWriter" --type imagewriter --color
 ```
 
 ***
@@ -1622,8 +1748,8 @@ aft macip start --interface en0 --subnet 192.168.199.0/24 --dns 1.1.1.1
 Route AppleTalk between Ethernet, TashTalk LocalTalk, LocalTalk over UDP, and AURP tunnels.
 
 - **`aft router start`**:
-  - `-p, --port <spec>` (repeatable): `<iface>:<start-end>:<zone[,zone2]>`, `<iface>:nonseed`, `ltoudp:<net>:<zone>`, `tashtalk@<serial-dev>:<net>:<zone>`, or `udp://<host>:<port>:<start-end>:<zone>`
-  - `--aurp-peer <host[:port]>` (repeatable), `--aurp-local-port <387>`, `--aurp-passive`, `--status-interval <15>` (`0` = topology changes only)
+  - `-p, --port <spec>` (repeatable): `<iface>:<start-end>:<zone[,zone2]>`, `<iface>:nonseed` (bootstraps via ZIP `GetNetInfo`), `ltoudp:<net>:<zone>`, `tashtalk[@<serial-dev>|auto]:<net>:<zone>`, or `udp://<host>:<port>:<start-end>:<zone>`
+  - `--aurp-peer <host[:port]>` (repeatable), `--aurp-local-port <387>`, `--aurp-passive`, `--phase1-transition`, `--no-tashtalk-hotplug`, `--status-interval <15>` (`0` = topology changes only)
 
 ```bash
 aft router start \
@@ -1685,9 +1811,9 @@ Inspect, encode, decode, and extract Classic Mac files locally without a network
 
 | Subcommand                  | Usage                                                                                                                             | Description                                                                                                                                                                                                                                                            |
 | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `aft mac inspect`           | `aft mac inspect <file>`                                                                                                          | Identify and summarize `.bin`, `.hqx`, `.sit`, HFS disk images (`.dsk`/`.img`/`.smi`/DC42/APM), AppleDouble (`._*`), resource forks, or local files                                                                                                                    |
-| `aft mac encode`            | `aft mac encode <input> -o <out> -f <macbinary\|binhex\|maczip> [--macbinary-version <1\|2\|3>] [--type <4CC>] [--creator <4CC>]` | Encode a local file (with its resource fork and FinderInfo) to MacBinary, BinHex 4.0, or macOS `.zip`                                                                                                                                                                  |
-| `aft mac decode`            | `aft mac decode <input> [-o <output-dir>]`                                                                                        | Decode `.bin`, `.hqx`, `.sit`, or `.zip` preserving forks and FinderInfo                                                                                                                                                                                               |
+| `aft mac inspect`           | `aft mac inspect <file>`                                                                                                          | Identify and summarize `.bin`, `.hqx`, `.sit`, `.zip`, HFS disk images (`.dsk`/`.img`/`.smi`/DC42/NDIF/APM), AppleDouble (`._*`), resource forks, or local files                                                                                                       |
+| `aft mac encode`            | `aft mac encode <input> -o <out> -f <macbinary\|binhex\|maczip> [--macbinary-version <1\|2\|3>] [--type <4CC>] [--creator <4CC>]` | Encode a local file (with its resource fork and FinderInfo) to MacBinary, BinHex 4.0, or lossless Mac `.zip` (`__MACOSX`)                                                                                                                                              |
+| `aft mac decode`            | `aft mac decode <input> [-o <output-dir>] [-r, --recursive] [--max-depth <4>]`                                                    | Decode `.bin`, `.hqx`, `.sit`, or `.zip` preserving forks and FinderInfo (pass `-r`/`--recursive` to peel all nested archive & disk-image layers)                                                                                                                      |
 | `aft mac diskimage list`    | `aft mac diskimage list <image> [-p <path>]`                                                                                      | List files and folders inside a Classic HFS disk image                                                                                                                                                                                                                 |
 | `aft mac diskimage extract` | `aft mac diskimage extract <image> <innerPath> [-o <output>]`                                                                     | Extract a file from an HFS disk image preserving forks and FinderInfo                                                                                                                                                                                                  |
 | `aft mac resources`         | `aft mac resources <file> [-t <4CC>] [--id <int16>] [--disasm] [--hex] [-e <path>]`                                               | List, decode, disassemble, or export resources (`DLOG`/`DITL`, `ALRT`, `WIND`, `MENU`/`MBAR`, `CURS`/`crsr`, `PAT `/`ppat`, `cicn`, `NFNT`/`FONT`, `clut`/`pltt`, `vers`, `STR `/`STR#`, `BNDL`/`FREF`, `SIZE`, `cfrg`, `CODE`/`DRVR`, `PICT`, `snd `, `styl`, `TEXT`) |
@@ -1787,7 +1913,9 @@ Load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.codebu
 
 https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/mcp/
 
-AfterTalk exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server so AI assistants can discover vintage Macs, browse and transfer files, inspect resource forks, manage services, print, and run AppleScript — with per-client approval and optional Read-Only Mode.
+AfterTalk exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server so AI assistants can discover vintage Macs, browse and transfer files, inspect resource forks, recursively unpack nested Classic Mac archives (`.hqx`, `.bin`, `.sit`, `.zip`, `.dsk`/`.img`/`.smi`) via `mac_unpack_archive`, manage services, print, and run AppleScript — with per-client approval and optional Read-Only Mode.
+
+> **Archive unpacking over MCP:** In the `core` profile, `mac_unpack_archive` supports read-only dry-run inspection (omit `destination` or pass `"dry_run": true`) to report the unwrapped layer chain, fork sizes, and HFS Type/Creator codes even in **Read-Only Mode**, or writes the unpacked dual-fork Classic Mac tree directly to an `afp` or `local` `FileTarget` destination when mutating tools are permitted.
 
 ## Connect through the desktop app
 
@@ -1950,7 +2078,14 @@ On a headless computer or Raspberry Pi, launch `aft mcp --standalone` directly w
 }
 ```
 
-Standalone mode communicates over standard input and output (or `--transport http`) outside the desktop app’s **Clients** list. See [`aft mcp`](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/cli/#aft-mcp--model-context-protocol-server) for every profile, pacing, and HTTP flag.
+Standalone mode communicates over standard input and output (or `--transport http`) outside the desktop app’s **Clients** list. With the `services` or `all` profile, assistants can start, stop, inspect, and control background services — including AppleShare, virtual printers, the **AirPrint / IPP 2.0 Bridge** (`kind: "airprint_bridge"`, with `list_printers` and `list_jobs` actions via `service_action`), Retro Proxy, MacIP, Time, NetBoot, Router, and Dial-In. See [`aft mcp`](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/cli/#aft-mcp--model-context-protocol-server) for every profile, pacing, and HTTP flag.
+
+## Real-hardware service & transport options
+
+When managing services and transports through MCP tools (`talk_list_interfaces`, `service_start`, `service_action`, `service_status`):
+
+- **TashTalk v2 Self-ID & hotplug:** Pass `probe_tashtalk: true` to `talk_list_interfaces` to probe USB serial bridges via Self-ID (`0x04`), omit `serial_device` (or pass `"auto"`) on `type: "tashtalk"` transports, and configure `tashtalk@auto:<net>:<zone>` plus optional `tashtalk_hotplug: false` on `router` services (whose `service_status` counters include `bogus_source_drops`).
+- **Classic AFP server quirk guards (`afp_server`):** Configure `legacy_volume_cap` (`"none"`, `"2gb"`, or `"4gb"`, server-wide or per-volume), `fix_a_fork` / `auto_restore_type_creator` (boolean, server-wide or per-volume), `uam_policy` (`"uniform"`, `"strict-tcp"`, `"modern-tcp"`), `appletalk_uams` / `localtalk_uams` / `ethertalk_uams` / `tcp_uams`, `mac_encoding` (`"macroman"`, `"shift-jis"`), and `unicode_normalization` (`"nfc"`, `"nfd"`, `"preserve"`). Live per-volume `legacy_volume_cap` and `fix_a_fork` updates are also supported via `service_action(action: "update_volume")`.
 
 # WebAssembly
 
