@@ -134,6 +134,11 @@ final class BrowserSession: Identifiable {
     /// Local position overrides during drag (index → position in child-local coords)
     var iconPositionOverrides: [Int: ImVec2] = [:]
 
+    /// List View drag-out tracking (for dragging rows onto the Network Map or another AFP window)
+    var listDragCandidateNodeID: UInt32? = nil
+    var listDragStartGlobalPos: ImVec2 = ImVec2(0, 0)
+    var isDraggingFromListView: Bool = false
+
     /// Marquee (rubber band) selection state
     var marqueeActive: Bool = false
     var marqueeMouseDown: Bool = false

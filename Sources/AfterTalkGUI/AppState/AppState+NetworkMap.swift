@@ -77,6 +77,28 @@ final class NetworkMapViewState {
     /// (empty in real live discovery; populated by `seedCanonicalMockTopology` so System 6 / 7 / OS 9 icons demo cleanly).
     var demoDeviceHints: [String: (osVersion: String?, machineType: String?, afpVersions: [String])] = [:]
 
+    // Drag-and-drop state (#359): last rendered canvas transform/snapshot for drop hit-testing,
+    // live hovered drop target action, and optional Platinum drop confirmation dialogs.
+    var lastViewportTransform: NetworkMapViewportTransform?
+    var lastRenderedSnapshot: NetworkMapSnapshot?
+    var lastRenderedLayout: NetworkMapLayout?
+    var hoveredDropAction: NetworkMapDropAction?
+    /// Optional demo/QA override for deterministic Retina Light & Dark drag-hover screenshots.
+    var demoHoveredDropAction: NetworkMapDropAction?
+    /// Pre-targeted Print dialog state when dropping a printable file onto a printer node.
+    var pendingPrintDrop: NetworkMapPendingPrintDrop?
+    /// Volume picker state when dropping onto an AFP host with multiple open writable volumes.
+    var pendingVolumePicker: NetworkMapPendingVolumePicker?
+    /// Deferred AFP upload/copy queued while the user logs into or picks a volume on an AFP Mac node.
+    var pendingAFPDropAfterConnect: NetworkMapPendingAFPDrop?
+    /// Hub disk image drop prompt when File Sharing is active (Open in Browser vs Share via AppleShare).
+    var pendingDiskImageDrop: NetworkMapPendingDiskImageDrop?
+    /// Hub classic archive inspector modal (`.sit`, `.hqx`, `.bin`).
+    var pendingArchiveDrop: NetworkMapPendingArchiveDrop?
+    /// Trigger for opening the authentic ANA Copy Items modal directly from a Network Map drop.
+    @State var showDropANACopyModal: Bool = false
+    var dropANACopyTargetMachineID: String?
+
     // Camera (world coordinate at viewport center + zoom scale)
     var zoom: Float = 1.0
     var panX: Float = 0.0

@@ -88,9 +88,56 @@ final class LinuxNativeWindowHost: NativeWindowHost {
 
     private var handlesByKey: [String: LinuxNativeWindowHandle] = [:]
     private var handlesByWindowID: [SDL_WindowID: LinuxNativeWindowHandle] = [:]
+    private var pendingDropURLs: [URL] = []
+    private var pendingDropWindowKey: String?
+    private var pendingDropPosition: ImVec2?
     private(set) var focusedWindowKey: String?
     private(set) var hoveredWindowID: SDL_WindowID = 0
     private(set) var hasAnyFocusedWindow: Bool = true
+
+    func windowOriginTopLeft(forKey key: String) -> ImVec2? {
+        guard let handle = handlesByKey[key] else { return nil }
+        var x: Int32 = 0
+        var y: Int32 = 0
+        if SDL_GetWindowPosition(handle.sdlWindow, &x, &y) {
+            return ImVec2(Float(x), Float(y))
+        }
+        return nil
+    }
+
+    func globalPointerLocation() -> ImVec2? {
+        var gx: Float = 0
+        var gy: Float = 0
+        _ = SDL_GetGlobalMouseState(&gx, &gy)
+        return ImVec2(gx, gy)
+    }
+
+    func pointerLocation(inWindowKey key: String) -> ImVec2? {
+        guard let handle = handlesByKey[key], handle.isVisible else { return nil }
+        // On Wayland/X11, hoveredWindowID tracks the window directly under the pointer.
+        if hoveredWindowID == handle.windowID {
+            var lx: Float = 0
+            var ly: Float = 0
+            _ = SDL_GetMouseState(&lx, &ly)
+            if lx >= 0, ly >= 0, lx <= handle.currentSize.x, ly <= handle.currentSize.y {
+                return ImVec2(lx, ly)
+            }
+        }
+        // X11 fallback using global screen coordinates when dragging across windows.
+        var gx: Float = 0
+        var gy: Float = 0
+        _ = SDL_GetGlobalMouseState(&gx, &gy)
+        var wx: Int32 = 0
+        var wy: Int32 = 0
+        if SDL_GetWindowPosition(handle.sdlWindow, &wx, &wy) {
+            let lx = gx - Float(wx)
+            let ly = gy - Float(wy)
+            if lx >= 0, ly >= 0, lx <= handle.currentSize.x, ly <= handle.currentSize.y {
+                return ImVec2(lx, ly)
+            }
+        }
+        return nil
+    }
 
     var isAppActive: Bool {
         hasAnyFocusedWindow
@@ -200,10 +247,53 @@ final class LinuxNativeWindowHost: NativeWindowHost {
                 }
             }
 
+        case SDL_EVENT_DROP_BEGIN.rawValue:
+            pendingDropURLs.removeAll()
+            let dropWinKey = handlesByWindowID[event.drop.windowID]?.key
+            pendingDropWindowKey = dropWinKey
+            pendingDropPosition = ImVec2(event.drop.x, event.drop.y)
+            Application.externalFileDragState = ExternalFileDragState(
+                isActive: true,
+                windowKey: dropWinKey,
+                position: ImVec2(event.drop.x, event.drop.y)
+            )
+
+        case SDL_EVENT_DROP_POSITION.rawValue:
+            let dropWinKey = handlesByWindowID[event.drop.windowID]?.key ?? pendingDropWindowKey
+            let pos = ImVec2(event.drop.x, event.drop.y)
+            pendingDropWindowKey = dropWinKey
+            pendingDropPosition = pos
+            Application.externalFileDragState = ExternalFileDragState(
+                isActive: true,
+                windowKey: dropWinKey,
+                position: pos
+            )
+
         case SDL_EVENT_DROP_FILE.rawValue:
             if let dataPtr = event.drop.data {
                 let path = String(cString: dataPtr)
-                Application.onDropFile?(URL(fileURLWithPath: path))
+                let url = URL(fileURLWithPath: path)
+                let dropWinKey = handlesByWindowID[event.drop.windowID]?.key ?? pendingDropWindowKey
+                pendingDropWindowKey = dropWinKey
+                pendingDropURLs.append(url)
+            }
+
+        case SDL_EVENT_DROP_COMPLETE.rawValue:
+            let urls = pendingDropURLs
+            let dropWinKey = handlesByWindowID[event.drop.windowID]?.key ?? pendingDropWindowKey
+            let dropPos = pendingDropPosition
+            pendingDropURLs.removeAll()
+            pendingDropWindowKey = nil
+            pendingDropPosition = nil
+            Application.externalFileDragState = .inactive
+            if !urls.isEmpty {
+                if let onDropFiles = Application.onDropFiles {
+                    onDropFiles(ExternalFileDropEvent(urls: urls, windowKey: dropWinKey, position: dropPos))
+                } else {
+                    for url in urls {
+                        Application.onDropFile?(url)
+                    }
+                }
             }
 
         default:
