@@ -676,7 +676,21 @@ public final class TimbuktuTCPIPTransportProvider: TimbuktuTransportProvider, @u
             throw error
         }
 
+        // Guard teardown with a one-shot lock so `channel.close()` and `group.shutdownGracefully()`
+        // execute strictly once. Calling `channel.close().get()` a second time after `group` has
+        // already shut down schedules on a dead NIO EventLoop and hangs indefinitely.
+        final class TeardownState: @unchecked Sendable {
+            let lock = TimbuktuLock()
+            var cleanedUp = false
+        }
+        let teardownState = TeardownState()
         let cleanup: @Sendable () async -> Void = {
+            let shouldClean = teardownState.lock.withLock { () -> Bool in
+                guard !teardownState.cleanedUp else { return false }
+                teardownState.cleanedUp = true
+                return true
+            }
+            guard shouldClean else { return }
             try? await channel.close().get()
             try? await group.shutdownGracefully()
         }
@@ -711,13 +725,11 @@ public final class TimbuktuTCPIPTransportProvider: TimbuktuTransportProvider, @u
                         }
                     } catch TimbuktuError.timeout {
                         if attempt == attempts - 1 {
-                            await cleanup()
                             throw TimbuktuError.timeout("UDP transaction to \(endpointDescription)")
                         }
                     }
                 }
             }
-            await cleanup()
             throw TimbuktuError.timeout("UDP transaction to \(endpointDescription)")
         } catch {
             await cleanup()

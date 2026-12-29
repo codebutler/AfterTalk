@@ -293,9 +293,11 @@ public enum AFPServerProber {
         } else {
             timeoutTask = nil
         }
+        // Always cancel the timeout watchdog when `probeTask` exits early (e.g., ECONNREFUSED)
+        // so it never fires later to call `session.disconnect()` unnecessarily.
+        defer { timeoutTask?.cancel() }
 
         let statusData = try await probeTask.value
-        timeoutTask?.cancel()
         let info = try AFPServerInfo(data: statusData)
         return AFPServerProbeResult(info: info, transportKind: .tcp)
     }

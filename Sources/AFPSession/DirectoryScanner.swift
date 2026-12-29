@@ -209,7 +209,10 @@ public enum DirectoryScanner {
                     continue
                 }
 
-                let localItemName = AFPPath(item.name).localName
+                // Preserve embedded '/' inside Classic Mac HFS filenames (e.g., "Log (12/26/26)")
+                // as a single path component via HFS↔POSIX '/'↔':' translation rather than splitting
+                // on '/' as a directory separator (*Inside AppleTalk*, 2nd Ed., Ch. 13 pp. 13-14–13-16).
+                let localItemName = AFPPath(components: [item.name]).localName
                 let localItemPath = localPath.hasSuffix("/") ? localPath + localItemName : localPath + "/" + localItemName
 
                 if item.isDirectory {

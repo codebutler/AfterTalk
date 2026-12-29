@@ -774,10 +774,16 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Per-transport UAM security policy preset: uniform, strict-tcp (DHX2 only on TCP), or modern-tcp (default: uniform)")
         var uamPolicy: String = "uniform"
 
-        @Option(name: .long, help: "Comma-separated UAMs allowed on AppleTalk (LocalTalk/EtherTalk), e.g. guest,cleartext,2way,dhcast128,dhx2")
+        @Option(
+            name: .customLong("appletalk-uams"),
+            help: "Comma-separated UAMs allowed on AppleTalk (LocalTalk/EtherTalk), e.g. guest,cleartext,2way,dhcast128,dhx2"
+        )
         var appletalkUAMs: String?
 
-        @Option(name: .long, help: "Comma-separated UAMs allowed on AFP-over-TCP (DSI), e.g. dhx2 or dhx2,dhcast128")
+        @Option(
+            name: .customLong("tcp-uams"),
+            help: "Comma-separated UAMs allowed on AFP-over-TCP (DSI), e.g. dhx2 or dhx2,dhcast128"
+        )
         var tcpUAMs: String?
 
         @Option(name: .long, help: "Classic Mac filename script encoding for AFP 1.1–2.x: macroman or shift-jis (default: macroman)")

@@ -574,4 +574,31 @@ struct AFPBackupTests {
         #expect(parsed.dates?.creationDate?.timeIntervalSince1970 == created.timeIntervalSince1970)
         #expect(parsed.dates?.modificationDate?.timeIntervalSince1970 == modified.timeIntervalSince1970)
     }
+
+    @Test("Classic Mac filenames containing '/' preserve full name without path-splitting truncation")
+    func classicMacSlashFilenamesPreservedWithoutTruncation() {
+        // Mac OS 9.2.2 Installer creates log files with '/' dates in HFS filenames
+        // (*Inside AppleTalk*, 2nd Ed., Ch. 13 pp. 13-14–13-16: ':' is the HFS path separator, '/' is valid).
+        let logName = "Log File (12/26/26 12.42 PM)"
+        let sanitized = AFPBackupEngine.sanitizeLocalComponent(logName, fallback: "_file")
+        #expect(sanitized == "Log File (12:26:26 12.42 PM)")
+
+        let relPath = AFPBackupEngine.safeLocalRelativePath(
+            dirPath: ["Installer Logs", "Mac OS 9.2.2"],
+            fileName: logName
+        )
+        #expect(relPath == "Installer Logs/Mac OS 9.2.2/Log File (12:26:26 12.42 PM)")
+
+        // Distinct files sharing a trailing slash suffix must never collide or overwrite each other.
+        let reportA = AFPBackupEngine.sanitizeLocalComponent("Report 1/1", fallback: "_file")
+        let reportB = AFPBackupEngine.sanitizeLocalComponent("Report 2/1", fallback: "_file")
+        #expect(reportA == "Report 1:1")
+        #expect(reportB == "Report 2:1")
+        #expect(reportA != reportB)
+
+        // Path traversal and manifest filename remain safely rejected.
+        #expect(AFPBackupEngine.sanitizeLocalComponent("..", fallback: "_file") == "_file")
+        #expect(AFPBackupEngine.sanitizeLocalComponent(".", fallback: "_file") == "_file")
+        #expect(AFPBackupEngine.sanitizeLocalComponent("manifest.json", fallback: "_file") == "_file")
+    }
 }
