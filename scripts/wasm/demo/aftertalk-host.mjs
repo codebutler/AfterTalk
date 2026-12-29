@@ -1170,6 +1170,7 @@ export async function startAfterTalkHost({
 
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
+    updateModifiers(e);
     const scale = e.deltaMode === 1 ? 1.0 : (1.0 / 32.0);
     exports.wasi_gui_mouse_wheel(-e.deltaX * scale, -e.deltaY * scale);
   }, { passive: false });

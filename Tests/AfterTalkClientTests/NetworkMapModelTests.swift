@@ -1,15 +1,21 @@
 // NetworkMapModelTests.swift
 // AfterTalkClientTests
 //
-// Pure unit tests for AfterTalk's NetworkMapModel & Centered Orthogonal Bus
-// layout engine:
-// - MainWindowViewMode default (.map) & UserDefaults persistence
-// - Multi-service AppleTalk node deduplication (AFP + ANA + PAP on same address)
-// - MacIP IPv4 lease pill attachment onto matching AppleTalk device cards
-// - P2P WebRTC peer, RTMP/AURP router, and ARAP Dial-In placement
-// - Strict orthogonal edge invariant (ZERO diagonal segments)
-// - Zero overlapping node bounding boxes across empty, single-port /demo/,
-//   multi-fabric, and dense 30+ node topologies
+// Comprehensive pure unit tests for AfterTalk's Network Map v2 model and
+// strict 3-level orthogonal tree layout engine (Top-Down + Left-to-Right):
+// - MainWindowViewMode & NetworkMapOrientation defaults and UserDefaults persistence
+// - Strict orthogonal edge invariant (ZERO diagonals) in both Top-Down and Left-to-Right
+// - Zero node overlaps across empty, single-fabric, multi-fabric, and 35+ node graphs
+// - Center snap-align (±28pt Top-Down, ±24pt Left-to-Right) eliminating micro-jogs
+// - Single-fabric 2-5 device centered horizontal bus row vs uniform 1-col left-rail tree
+//   (multi-fabric or 6+ devices on one fabric, vertical rail at gwX + 10, zero bend)
+// - Left-to-Right vertical splitter bar (`vcol`) with zero detour bends & zero chaining
+// - Active-only filtering (strictly hides disconnected P2P peers & inactive/empty ports)
+// - Wire styling (neutral solid trunk, dotted stub for Relayed P2P, solid LAN vs dashed remote)
+// - Clean single-interface labels (`EtherTalk`, `LocalTalk`, `TCP/IP`, `ARAP Dial-In`),
+//   appending interface suffix only when 2+ active ports share a fabric
+// - OS-era Mac icon selection (ANA Gestalt('sysv') BCD, osVersion text, AFP version/machineType)
+// - Dedicated printer service-icon suppression vs Macs sharing printers & Local Hub
 
 import XCTest
 @testable import AfterTalkClient
@@ -17,8 +23,8 @@ import XCTest
 final class NetworkMapModelTests: XCTestCase {
     // MARK: - Invariant Helpers
 
-    /// Verifies EVERY polyline segment in `layout.edges` is strictly horizontal or vertical
-    /// (`abs(p1.x - p2.x) < 0.001 || abs(p1.y - p2.y) < 0.001`) — ZERO diagonals.
+    /// Verifies EVERY polyline segment in `layout.edges` and `layout.pulsePathsByNodeID`
+    /// is strictly horizontal or vertical — ZERO diagonal segments.
     private func assertStrictlyOrthogonalEdges(
         _ layout: NetworkMapLayout,
         file: StaticString = #filePath,
@@ -39,7 +45,21 @@ final class NetworkMapModelTests: XCTestCase {
                 let isVertical = abs(p1.x - p2.x) < 0.001
                 XCTAssertTrue(
                     isHorizontal || isVertical,
-                    "Diagonal segment detected on edge \(edgeLayout.id) segment \(i): (\(p1.x), \(p1.y)) -> (\(p2.x), \(p2.y))",
+                    "Diagonal segment on edge \(edgeLayout.id) seg \(i): (\(p1.x), \(p1.y)) -> (\(p2.x), \(p2.y))",
+                    file: file,
+                    line: line
+                )
+            }
+        }
+        for (nodeID, path) in layout.pulsePathsByNodeID {
+            for i in 0..<max(0, path.count - 1) {
+                let p1 = path[i]
+                let p2 = path[i + 1]
+                let isHorizontal = abs(p1.y - p2.y) < 0.001
+                let isVertical = abs(p1.x - p2.x) < 0.001
+                XCTAssertTrue(
+                    isHorizontal || isVertical,
+                    "Diagonal pulse segment for \(nodeID) seg \(i): (\(p1.x), \(p1.y)) -> (\(p2.x), \(p2.y))",
                     file: file,
                     line: line
                 )
@@ -67,21 +87,20 @@ final class NetworkMapModelTests: XCTestCase {
         }
     }
 
-    /// Verifies the AfterTalk hub is always dead-center at (0, 0).
-    private func assertHubCentered(
-        _ layout: NetworkMapLayout,
+    /// Verifies both `.topDown` and `.leftToRight` satisfy strict orthogonality and zero overlaps.
+    private func assertBothOrientationsValid(
+        _ snapshot: NetworkMapSnapshot,
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
-        guard let hub = layout.nodes.first(where: { $0.node.kind == .hub }) else {
-            XCTFail("Missing center hub node", file: file, line: line)
-            return
+        for orientation in NetworkMapOrientation.allCases {
+            let layout = NetworkMapLayoutEngine.layout(snapshot: snapshot, orientation: orientation)
+            assertStrictlyOrthogonalEdges(layout, file: file, line: line)
+            assertZeroNodeOverlaps(layout, file: file, line: line)
         }
-        XCTAssertEqual(hub.rect.midX, 0.0, accuracy: 0.001, file: file, line: line)
-        XCTAssertEqual(hub.rect.midY, 0.0, accuracy: 0.001, file: file, line: line)
     }
 
-    // MARK: - View Mode Persistence
+    // MARK: - Persistence Tests
 
     func testMainWindowViewModeDefaultsToMapAndPersists() {
         let suiteName = "AfterTalkTests.MainWindowViewMode.\(UUID().uuidString)"
@@ -100,292 +119,410 @@ final class NetworkMapModelTests: XCTestCase {
         XCTAssertEqual(MainWindowViewMode.load(from: defaults), .map)
     }
 
-    // MARK: - Multi-Service Node Deduplication
+    func testNetworkMapOrientationDefaultsToTopDownAndPersists() {
+        let suiteName = "AfterTalkTests.NetworkMapOrientation.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            XCTFail("Failed to create isolated UserDefaults suite")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
 
-    func testMultiServiceNodeDeduplicationMergesAFPANAPAPIntoOneCard() {
-        var input = NetworkMapInput(
-            hubName: "AfterTalk",
-            activeHubServices: ["AFP", "PAP"],
-            localPorts: [
-                NetworkMapPortInput(
-                    id: "port:etherTalk:en0",
-                    label: "EtherTalk (en0)",
-                    fabric: .etherTalk,
-                    interfaceName: "en0"
-                ),
-            ],
-            nbpEntities: [
-                NetworkMapNBPEntityInput(
-                    id: "en0|Quadra 800:AFPServer:*@65280.128.250",
-                    object: "Quadra 800",
-                    type: "AFPServer",
-                    zone: "*",
-                    network: 65280,
-                    node: 128,
-                    socket: 250,
-                    interfaceName: "en0",
-                    isAFP: true
-                ),
-                NetworkMapNBPEntityInput(
-                    id: "en0|Quadra 800:Workstation:*@65280.128.4",
-                    object: "Quadra 800",
-                    type: "Workstation",
-                    zone: "*",
-                    network: 65280,
-                    node: 128,
-                    socket: 4,
-                    interfaceName: "en0"
-                ),
-                NetworkMapNBPEntityInput(
-                    id: "en0|Color StyleWriter:GrayShare:*@65280.128.130",
-                    object: "Color StyleWriter",
-                    type: "GrayShare",
-                    zone: "*",
-                    network: 65280,
-                    node: 128,
-                    socket: 130,
-                    interfaceName: "en0",
-                    isPrinter: true
-                ),
-            ],
-            remoteControlHosts: [
-                NetworkMapRemoteHostInput(
-                    id: "ana-q800",
-                    name: "Quadra 800",
-                    zone: "*",
-                    network: 65280,
-                    node: 128,
-                    interfaceName: "en0",
-                    hasANA: true
-                ),
-            ]
-        )
+        XCTAssertEqual(NetworkMapOrientation.userDefaultsKey, "networkMapOrientation")
+        XCTAssertEqual(NetworkMapOrientation.load(from: defaults), .topDown)
 
-        let snap = NetworkMapSnapshot.build(from: input)
-        let localDevices = snap.nodes.filter { $0.kind == .localDevice }
-        XCTAssertEqual(localDevices.count, 1, "AFP + Workstation + PAP + ANA on 65280.128 must merge into one card")
+        NetworkMapOrientation.save(.leftToRight, to: defaults)
+        XCTAssertEqual(NetworkMapOrientation.load(from: defaults), .leftToRight)
+        XCTAssertEqual(defaults.string(forKey: "networkMapOrientation"), "leftToRight")
 
-        let q800 = localDevices[0]
-        XCTAssertEqual(q800.title, "Quadra 800")
-        XCTAssertEqual(q800.appleTalkAddress, "65280.128")
-        XCTAssertTrue(q800.services.contains(.afp))
-        XCTAssertTrue(q800.services.contains(.pap))
-        XCTAssertTrue(q800.services.contains(.ana))
-        XCTAssertEqual(q800.subtitle, "65280.128 · AFP, PAP, ANA")
-        XCTAssertNotNil(q800.afpServerID)
-        XCTAssertNotNil(q800.printerID)
-        XCTAssertNotNil(q800.remoteControlHostID)
-
-        // Ensure standalone printer on a distinct address stays its own card
-        input.nbpEntities.append(
-            NetworkMapNBPEntityInput(
-                id: "en0|LaserWriter 16/600 PS:LaserWriter:*@65280.71.129",
-                object: "LaserWriter 16/600 PS",
-                type: "LaserWriter",
-                zone: "*",
-                network: 65280,
-                node: 71,
-                socket: 129,
-                interfaceName: "en0",
-                isPrinter: true
-            )
-        )
-        let snap2 = NetworkMapSnapshot.build(from: input)
-        let devices2 = snap2.nodes.filter { $0.kind == .localDevice }
-        XCTAssertEqual(devices2.count, 2)
-        XCTAssertTrue(devices2.contains { $0.title == "LaserWriter 16/600 PS" && $0.icon == .printer })
+        NetworkMapOrientation.save(.topDown, to: defaults)
+        XCTAssertEqual(NetworkMapOrientation.load(from: defaults), .topDown)
     }
 
-    // MARK: - MacIP IPv4 Lease Pill Attachment
+    // MARK: - Clean Single-Interface vs Multi-Interface Labels
 
-    func testMacIPLeaseAttachesIPv4PillToMatchingLocalTalkDevice() {
-        let input = NetworkMapInput(
-            hubName: "AfterTalk",
-            activeHubServices: ["MacIP", "AFP"],
-            localPorts: [
-                NetworkMapPortInput(
-                    id: "port:localTalk:tashtalk:/dev/cu.usbserial-01",
-                    label: "TashTalk USB",
-                    fabric: .localTalk,
-                    interfaceName: "tashtalk:/dev/cu.usbserial-01"
-                ),
-            ],
-            nbpEntities: [
-                NetworkMapNBPEntityInput(
-                    id: "tt|Macintosh SE/30:AFPServer:LocalTalk@200.42.254",
-                    object: "Macintosh SE/30",
-                    type: "AFPServer",
-                    zone: "LocalTalk",
-                    network: 200,
-                    node: 42,
-                    socket: 254,
-                    interfaceName: "tashtalk:/dev/cu.usbserial-01",
-                    isAFP: true
-                ),
-            ],
-            macIPLeases: [
-                NetworkMapMacIPLeaseInput(
-                    ipAddress: "10.42.0.5",
-                    network: 200,
-                    node: 42,
-                    interfaceName: "tashtalk:/dev/cu.usbserial-01",
-                    packetCounter: 142
-                ),
-            ]
-        )
-
-        let snap = NetworkMapSnapshot.build(from: input)
-        let se30 = snap.nodes.first { $0.title == "Macintosh SE/30" }
-        XCTAssertNotNil(se30)
-        XCTAssertEqual(se30?.fabric, .localTalk)
-        XCTAssertEqual(se30?.macIPAddress, "10.42.0.5")
-        XCTAssertEqual(se30?.packetCounter, 142)
-
-        let layout = NetworkMapLayoutEngine.layout(snapshot: snap)
-        let se30Layout = layout.nodes.first { $0.node.id == se30?.id }
-        XCTAssertEqual(se30Layout?.rect.height, NetworkMapLayoutEngine.deviceWithPillHeight)
-        assertHubCentered(layout)
-        assertStrictlyOrthogonalEdges(layout)
-        assertZeroNodeOverlaps(layout)
-    }
-
-    // MARK: - Multi-Fabric Spatial Placement (Left Local, Right P2P & Router, Bottom ARAP)
-
-    func testMultiFabricPlacementAndStrictOrthogonalInvariants() {
-        let input = NetworkMapInput(
-            hubName: "AfterTalk",
-            hubAddress: "100.1",
-            activeHubServices: ["AFP", "PAP", "Proxy", "MacIP", "Time", "NetBoot", "MCP"],
+    func testCleanSingleInterfaceLabelsAndMultiEtherTalkDisambiguation() {
+        // Single active EtherTalk + single LocalTalk + TCP/IP -> clean labels with ZERO suffix!
+        let singleInput = NetworkMapInput(
+            hubName: "Eric's MacBook Pro",
             localPorts: [
                 NetworkMapPortInput(id: "port:etherTalk:en0", label: "EtherTalk (en0)", fabric: .etherTalk, interfaceName: "en0"),
                 NetworkMapPortInput(id: "port:localTalk:tt0", label: "TashTalk USB", fabric: .localTalk, interfaceName: "tashtalk:/dev/cu.usbserial-1"),
             ],
             nbpEntities: [
-                // Local EtherTalk devices
-                NetworkMapNBPEntityInput(id: "e1", object: "Quadra 800", type: "AFPServer", zone: "Engineering", network: 100, node: 42, socket: 250, interfaceName: "en0", isAFP: true),
-                NetworkMapNBPEntityInput(id: "e2", object: "LaserWriter 16/600 PS", type: "LaserWriter", zone: "Engineering", network: 100, node: 71, socket: 129, interfaceName: "en0", isPrinter: true),
-                // Local TashTalk device
-                NetworkMapNBPEntityInput(id: "e3", object: "Macintosh Plus", type: "AFPServer", zone: "LocalTalk", network: 200, node: 25, socket: 254, interfaceName: "tashtalk:/dev/cu.usbserial-1", isAFP: true),
-                // Remote device reachable through P2P peer's virtual network 41000
-                NetworkMapNBPEntityInput(id: "e4", object: "PowerMac G4", type: "AFPServer", zone: "Alice Lab", network: 41000, node: 12, socket: 254, interfaceName: "p2p:alice", isAFP: true),
-                // Remote device reachable through RTMP/AURP router range 300-305
-                NetworkMapNBPEntityInput(id: "e5", object: "AppleShare IP 6.3", type: "AFPServer", zone: "Media Lab", network: 302, node: 9, socket: 254, interfaceName: "aurp:203.0.113.10", isAFP: true),
+                NetworkMapNBPEntityInput(id: "e1", object: "Mac9", type: "AFPServer", network: 100, node: 10, socket: 250, interfaceName: "en0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "e2", object: "Mac Plus", type: "AFPServer", network: 200, node: 20, socket: 254, interfaceName: "tashtalk:/dev/cu.usbserial-1", isAFP: true),
             ],
-            macIPLeases: [
-                NetworkMapMacIPLeaseInput(ipAddress: "10.42.0.5", network: 200, node: 25, interfaceName: "tashtalk:/dev/cu.usbserial-1"),
+            tcpServers: [
+                NetworkMapTCPServerInput(id: "t1", name: "Mac mini G4", host: "192.168.1.40", port: 548, transportKind: "bonjour"),
+            ]
+        )
+
+        let singleSnap = NetworkMapSnapshot.build(from: singleInput)
+        XCTAssertEqual(singleSnap.hub.title, "Eric's MacBook Pro")
+        let singlePortTitles = Set(singleSnap.nodes.filter { $0.kind == .localPort }.map(\.title))
+        XCTAssertEqual(singlePortTitles, ["EtherTalk", "LocalTalk", "TCP/IP"])
+
+        // 2+ active EtherTalk interfaces simultaneously -> append `(en0)` and `(en1)`!
+        let dualEthInput = NetworkMapInput(
+            hubName: "Lab Router",
+            localPorts: [
+                NetworkMapPortInput(id: "port:etherTalk:en0", label: "EtherTalk (en0)", fabric: .etherTalk, interfaceName: "en0"),
+                NetworkMapPortInput(id: "port:etherTalk:en1", label: "EtherTalk (en1)", fabric: .etherTalk, interfaceName: "en1"),
+            ],
+            nbpEntities: [
+                NetworkMapNBPEntityInput(id: "e1", object: "Quadra 800", type: "AFPServer", network: 100, node: 10, socket: 250, interfaceName: "en0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "e2", object: "PowerMac G4", type: "AFPServer", network: 101, node: 11, socket: 250, interfaceName: "en1", isAFP: true),
+            ]
+        )
+        let dualSnap = NetworkMapSnapshot.build(from: dualEthInput)
+        let dualPortTitles = Set(dualSnap.nodes.filter { $0.kind == .localPort }.map(\.title))
+        XCTAssertEqual(dualPortTitles, ["EtherTalk (en0)", "EtherTalk (en1)"])
+        assertBothOrientationsValid(dualSnap)
+    }
+
+    // MARK: - Active-Only Filtering (Hide Disconnected Peers & Empty/Inactive Ports)
+
+    func testActiveOnlyFilteringHidesDisconnectedP2PPeersAndEmptyPorts() {
+        let input = NetworkMapInput(
+            hubName: "AfterTalk",
+            localPorts: [
+                NetworkMapPortInput(id: "port:etherTalk:en0", label: "EtherTalk (en0)", fabric: .etherTalk, interfaceName: "en0", isActive: true),
+                NetworkMapPortInput(id: "port:localTalk:ltoudp", label: "LocalTalk (LToUDP)", fabric: .localTalk, interfaceName: "ltoudp:239.192.76.84:1954", isActive: true),
+                NetworkMapPortInput(id: "port:etherTalk:en2", label: "EtherTalk (en2)", fabric: .etherTalk, interfaceName: "en2", isActive: false),
+            ],
+            nbpEntities: [
+                NetworkMapNBPEntityInput(id: "m1", object: "Quadra 650", type: "AFPServer", network: 65280, node: 42, socket: 250, interfaceName: "en0", isAFP: true),
+                // Stale entity behind offline peer should be hidden too
+                NetworkMapNBPEntityInput(id: "m2", object: "Ghost Mac", type: "AFPServer", network: 41099, node: 5, socket: 250, interfaceName: "p2p:offline-peer", isAFP: true),
             ],
             p2pPeers: [
-                NetworkMapP2PPeerInput(
-                    peerID: "alice",
-                    displayName: "Alice's PowerBook",
-                    zoneName: "Alice Lab",
-                    isConnected: true,
-                    isRelayed: false,
-                    latencyMs: 18,
-                    virtualNetworks: [41000],
-                    remoteZones: ["Alice Lab"]
-                ),
-            ],
-            routerGateways: [
-                NetworkMapRouterGatewayInput(
-                    id: "aurp-media",
-                    label: "AURP 203.0.113.10",
-                    isAURP: true,
-                    portID: "aurp:203.0.113.10",
-                    hopCount: 2,
-                    networkRanges: [(300, 305)],
-                    zones: ["Media Lab"]
-                ),
+                NetworkMapP2PPeerInput(peerID: "offline-peer", displayName: "Offline Bob", zoneName: "Bob", isConnected: false, virtualNetworks: [41099], remoteZones: ["Bob"]),
+                NetworkMapP2PPeerInput(peerID: "online-peer", displayName: "Online Alice", zoneName: "Alice", isConnected: true, isRelayed: true, latencyMs: 58, remoteZones: ["Alice"]),
             ],
             arapClients: [
-                NetworkMapARAPClientInput(
-                    id: "arap-1",
-                    label: "PowerBook 1400",
-                    protocolLabel: "ARAP 2.0",
-                    addressDisplay: "500.2",
-                    zone: "Dial-In",
-                    network: 500,
-                    node: 2
-                ),
-            ],
-            zones: ["Engineering", "LocalTalk", "Alice Lab", "Media Lab", "Dial-In"]
+                NetworkMapARAPClientInput(id: "arap-off", label: "Disconnected PB", isConnected: false),
+            ]
         )
 
         let snap = NetworkMapSnapshot.build(from: input)
-        let layout = NetworkMapLayoutEngine.layout(snapshot: snap)
-
-        assertHubCentered(layout)
-        assertStrictlyOrthogonalEdges(layout)
-        assertZeroNodeOverlaps(layout)
-
-        // Spatial checks:
-        // Left side: local ports & local devices have midX < 0
-        for item in layout.nodes where item.node.kind == .localPort || item.node.kind == .localDevice {
-            XCTAssertLessThan(item.rect.midX, 0, "Local node \(item.node.title) must be placed on the left side")
-        }
-        // Right side: P2P peer, Router gateway, and remote devices have midX > 0
-        for item in layout.nodes where item.node.kind == .p2pPeer || item.node.kind == .routerGateway || item.node.kind == .remoteDevice {
-            XCTAssertGreaterThan(item.rect.midX, 0, "Remote node \(item.node.title) must be placed on the right side")
-        }
-        // Bottom center: ARAP dial-in hangs straight down from center hub
-        let arapItem = layout.nodes.first { $0.node.kind == .arapClient }
-        XCTAssertNotNil(arapItem)
-        XCTAssertEqual(arapItem!.rect.midX, 0.0, accuracy: 0.001)
-        XCTAssertGreaterThan(arapItem!.rect.minY, 0.0)
-
-        // P2P and ARAP edges must be dashed; EtherTalk / LocalTalk / Router solid
-        XCTAssertTrue(layout.edges.filter { $0.edge.fabric == .p2p }.allSatisfy(\.edge.isDashed))
-        XCTAssertTrue(layout.edges.filter { $0.edge.fabric == .arap }.allSatisfy(\.edge.isDashed))
-        XCTAssertTrue(layout.edges.filter { $0.edge.fabric == .etherTalk }.allSatisfy { !$0.edge.isDashed })
-        XCTAssertTrue(layout.edges.filter { $0.edge.fabric == .localTalk }.allSatisfy { !$0.edge.isDashed })
-        XCTAssertTrue(layout.edges.filter { $0.edge.fabric == .router }.allSatisfy { !$0.edge.isDashed })
-
-        // Legend fabrics should only list active fabrics in canonical order
-        XCTAssertEqual(snap.activeFabrics, [.etherTalk, .localTalk, .p2p, .router, .arap])
+        XCTAssertEqual(snap.activeFabrics, [.etherTalk, .p2p])
+        XCTAssertNil(snap.nodes.first { $0.title == "Offline Bob" })
+        XCTAssertNil(snap.nodes.first { $0.title == "Ghost Mac" })
+        XCTAssertNil(snap.nodes.first { $0.title.contains("LocalTalk") })
+        XCTAssertNil(snap.nodes.first { $0.title == "ARAP Dial-In" })
+        XCTAssertNotNil(snap.nodes.first { $0.title == "Online Alice" && $0.isRelayed })
+        assertBothOrientationsValid(snap)
     }
 
-    // MARK: - Empty, Single-Port /demo/, and Dense 30+ Node Topologies
+    // MARK: - OS-Era Computer Icon Selection
 
-    func testEmptyTopologyHasOnlyHubAndOptionalPrimaryPortWithZeroOverlaps() {
-        let bareSnap = NetworkMapSnapshot.build(from: NetworkMapInput(hubName: "AfterTalk"))
-        XCTAssertEqual(bareSnap.nodes.count, 1)
-        XCTAssertTrue(bareSnap.edges.isEmpty)
-        let bareLayout = NetworkMapLayoutEngine.layout(snapshot: bareSnap)
-        assertHubCentered(bareLayout)
-        assertZeroNodeOverlaps(bareLayout)
+    func testOSEraComputerIconResolution() {
+        // 1. Authoritative ANA Gestalt('sysv') BCD
+        XCTAssertEqual(
+            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp, .ana], fabric: .etherTalk, osVersionBCD: 0x0608),
+            .macSystem6
+        )
+        XCTAssertEqual(
+            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp, .ana], fabric: .etherTalk, osVersionBCD: 0x0755),
+            .macSystem7
+        )
+        XCTAssertEqual(
+            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp, .ana], fabric: .etherTalk, osVersionBCD: 0x0860),
+            .macOS9
+        )
+        XCTAssertEqual(
+            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp, .ana], fabric: .etherTalk, osVersionBCD: 0x0922),
+            .macOS9
+        )
+        XCTAssertEqual(
+            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp, .ana], fabric: .etherTalk, osVersionBCD: 0x104B),
+            .fileServer
+        )
 
-        // Single-port /demo/ topology (EtherTalk + 2 Macs, P2P running with 0 peers -> no empty ghost branch!)
-        let demoInput = NetworkMapInput(
-            hubName: "AfterTalk",
-            hubAddress: "65280.1",
-            activeHubServices: ["AFP", "PAP", "MCP"],
+        // 2. AFP version & machineType fallbacks
+        XCTAssertEqual(
+            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .localTalk, afpVersions: ["AFPVersion 2.0"]),
+            .macSystem6
+        )
+        XCTAssertEqual(
+            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .etherTalk, afpVersions: ["AFPVersion 2.1"]),
+            .macSystem7
+        )
+        XCTAssertEqual(
+            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .etherTalk, afpVersions: ["AFP2.2"]),
+            .macOS9
+        )
+        XCTAssertEqual(
+            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .etherTalk, machineType: "Netatalk3.1.18"),
+            .fileServer
+        )
+        XCTAssertEqual(
+            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .tcpIP, afpVersions: ["AFPX03", "AFP3.4"]),
+            .fileServer
+        )
+
+        // 3. Default Classic Mac -> System 7 Happy Mac; dedicated printer -> laserWriter_32
+        XCTAssertEqual(
+            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .etherTalk),
+            .macSystem7
+        )
+        XCTAssertEqual(
+            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .etherTalk),
+            .printer
+        )
+    }
+
+    // MARK: - Dedicated Printer Service-Icon Suppression & Multi-Service Deduplication
+
+    func testDedicatedPrinterHidesMiniPrinterIconWhileMacSharingPrinterAndHubKeepIt() {
+        let input = NetworkMapInput(
+            hubName: "Mac Studio",
+            activeHubServices: ["AFP", "PAP", "MacIP", "P2P"],
             localPorts: [
-                NetworkMapPortInput(id: "port:etherTalk:vmenet0", label: "EtherTalk (vmenet0)", fabric: .etherTalk, interfaceName: "vmenet0"),
-                NetworkMapPortInput(id: "port:localTalk:ltoudp", label: "LocalTalk (LToUDP)", fabric: .localTalk, interfaceName: "ltoudp:239.192.76.84:1954"),
+                NetworkMapPortInput(id: "port:etherTalk:en0", label: "EtherTalk (en0)", fabric: .etherTalk, interfaceName: "en0"),
             ],
             nbpEntities: [
-                NetworkMapNBPEntityInput(id: "m1", object: "Quadra 650", type: "AFPServer", zone: "*", network: 65280, node: 144, socket: 250, interfaceName: "vmenet0", isAFP: true),
-                NetworkMapNBPEntityInput(id: "m2", object: "Macintosh IIci", type: "AFPServer", zone: "*", network: 65280, node: 155, socket: 250, interfaceName: "vmenet0", isAFP: true),
+                // Mac sharing both AFP and Color StyleWriter (GrayShare) on 65280.128
+                NetworkMapNBPEntityInput(id: "a1", object: "Quadra 800", type: "AFPServer", network: 65280, node: 128, socket: 250, interfaceName: "en0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "a2", object: "Color StyleWriter", type: "GrayShare", network: 65280, node: 128, socket: 130, interfaceName: "en0", isPrinter: true),
+                // Standalone dedicated LaserWriter on 65280.71
+                NetworkMapNBPEntityInput(id: "p1", object: "LaserWriter IIg", type: "LaserWriter", network: 65280, node: 71, socket: 129, interfaceName: "en0", isPrinter: true),
+            ],
+            remoteControlHosts: [
+                NetworkMapRemoteHostInput(id: "ana-q800", name: "Quadra 800", network: 65280, node: 128, interfaceName: "en0", hasANA: true, osVersionBCD: 0x0922),
             ]
         )
-        let demoSnap = NetworkMapSnapshot.build(from: demoInput)
-        // Unused LToUDP port must NOT appear as an empty ghost branch!
-        XCTAssertEqual(demoSnap.activeFabrics, [.etherTalk])
-        XCTAssertEqual(demoSnap.nodes.filter { $0.kind == .localPort }.count, 1)
-        XCTAssertEqual(demoSnap.deviceCount, 2)
 
-        let demoLayout = NetworkMapLayoutEngine.layout(snapshot: demoSnap)
-        assertHubCentered(demoLayout)
-        assertStrictlyOrthogonalEdges(demoLayout)
-        assertZeroNodeOverlaps(demoLayout)
+        let snap = NetworkMapSnapshot.build(from: input)
+
+        // Hub keeps mini printer icon alongside AFP, MacIP, and P2P Peering
+        XCTAssertTrue(snap.hub.visibleCardServices.contains(.afp))
+        XCTAssertTrue(snap.hub.visibleCardServices.contains(.pap))
+        XCTAssertTrue(snap.hub.visibleCardServices.contains(.macIP))
+        XCTAssertTrue(snap.hub.visibleCardServices.contains(.p2p))
+
+        // Mac sharing printer keeps mini printer icon alongside AFP and ANA + picks Mac OS 9 icon
+        let q800 = snap.nodes.first { $0.title == "Quadra 800" }
+        XCTAssertNotNil(q800)
+        XCTAssertEqual(q800?.icon, .macOS9)
+        XCTAssertFalse(q800?.isDedicatedPrinter ?? true)
+        XCTAssertTrue(q800?.visibleCardServices.contains(.afp) ?? false)
+        XCTAssertTrue(q800?.visibleCardServices.contains(.pap) ?? false)
+        XCTAssertTrue(q800?.visibleCardServices.contains(.ana) ?? false)
+
+        // Dedicated LaserWriter suppresses redundant mini printer icon
+        let lw = snap.nodes.first { $0.title == "LaserWriter IIg" }
+        XCTAssertNotNil(lw)
+        XCTAssertEqual(lw?.icon, .printer)
+        XCTAssertTrue(lw?.isDedicatedPrinter ?? false)
+        XCTAssertTrue(lw?.visibleCardServices.isEmpty ?? false)
     }
 
-    func testDense35NodeMultiFabricTopologyHasZeroOverlapsAndStrictOrthogonalEdges() {
+    // MARK: - Top-Down Horizontal Bus Row vs Uniform 1-Col Left-Rail & Center Snap-Align
+
+    func testTopDownSingleFabricFourDevicesUsesCenteredHorizontalBusRowWithTapDots() {
+        let nbp: [NetworkMapNBPEntityInput] = (1...4).map { i in
+            NetworkMapNBPEntityInput(
+                id: "eth-\(i)",
+                object: "Mac #\(i)",
+                type: "AFPServer",
+                network: 100,
+                node: UInt8(10 + i),
+                socket: 250,
+                interfaceName: "en0",
+                isAFP: true
+            )
+        }
+        let input = NetworkMapInput(
+            hubName: "AfterTalk",
+            localPorts: [NetworkMapPortInput(id: "port:etherTalk:en0", label: "EtherTalk", fabric: .etherTalk, interfaceName: "en0")],
+            nbpEntities: nbp
+        )
+        let snap = NetworkMapSnapshot.build(from: input)
+        let td = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: .topDown)
+
+        assertStrictlyOrthogonalEdges(td)
+        assertZeroNodeOverlaps(td)
+
+        // All 4 devices sit on the exact same horizontal row (identical Y)
+        let devLayouts = td.nodes.filter { $0.node.kind == .localDevice }
+        XCTAssertEqual(devLayouts.count, 4)
+        let uniqueYs = Set(devLayouts.map { Int($0.rect.minY.rounded()) })
+        XCTAssertEqual(uniqueYs.count, 1, "Single fabric with 2-5 devices must render as a centered horizontal bus row")
+
+        // Every device tap gets a crisp 5x5 tap dot (4 devices -> 4 tap dots, ZERO on trunk)
+        XCTAssertEqual(td.tapDots.count, 4)
+
+        // Left-to-Right uses vertical splitter bar (`vcol`) -> all 4 devices share same X, distinct Y
+        let lr = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: .leftToRight)
+        assertStrictlyOrthogonalEdges(lr)
+        assertZeroNodeOverlaps(lr)
+        let lrDevs = lr.nodes.filter { $0.node.kind == .localDevice }
+        XCTAssertEqual(Set(lrDevs.map { Int($0.rect.minX.rounded()) }).count, 1)
+        XCTAssertEqual(Set(lrDevs.map { Int($0.rect.minY.rounded()) }).count, 4)
+        XCTAssertEqual(lr.tapDots.count, 4)
+    }
+
+    func testTopDownUniformLeftRailTreeAndCenterSnapAlign() {
+        // Multi-fabric (3 branches: EtherTalk 3 devs, LocalTalk 2 devs, Direct P2P 2 devs)
+        // forces uniform 1-col left-rail tree in Top-Down AND snaps middle gateway within ±28pt of x=0!
+        let input = NetworkMapInput(
+            hubName: "AfterTalk",
+            localPorts: [
+                NetworkMapPortInput(id: "port:etherTalk:en0", label: "EtherTalk", fabric: .etherTalk, interfaceName: "en0"),
+                NetworkMapPortInput(id: "port:localTalk:tt0", label: "LocalTalk", fabric: .localTalk, interfaceName: "tashtalk:/dev/cu.usbserial-1"),
+            ],
+            nbpEntities: [
+                NetworkMapNBPEntityInput(id: "e1", object: "Mac A", type: "AFPServer", network: 100, node: 10, socket: 250, interfaceName: "en0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "e2", object: "Mac B", type: "AFPServer", network: 100, node: 11, socket: 250, interfaceName: "en0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "e3", object: "Mac C", type: "AFPServer", network: 100, node: 12, socket: 250, interfaceName: "en0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "l1", object: "SE/30", type: "AFPServer", network: 200, node: 20, socket: 254, interfaceName: "tashtalk:/dev/cu.usbserial-1", isAFP: true),
+                NetworkMapNBPEntityInput(id: "l2", object: "Mac Plus", type: "AFPServer", network: 200, node: 21, socket: 254, interfaceName: "tashtalk:/dev/cu.usbserial-1", isAFP: true),
+                NetworkMapNBPEntityInput(id: "p1", object: "Mac IIci", type: "AFPServer", zone: "Studio", network: 41000, node: 10, socket: 254, interfaceName: "p2p:ruby", isAFP: true),
+                NetworkMapNBPEntityInput(id: "p2", object: "Quadra 700", type: "AFPServer", zone: "Studio", network: 41000, node: 11, socket: 254, interfaceName: "p2p:ruby", isAFP: true),
+            ],
+            p2pPeers: [
+                NetworkMapP2PPeerInput(peerID: "ruby", displayName: "Ruby PowerMac", zoneName: "Studio", isConnected: true, isRelayed: false, latencyMs: 18, virtualNetworks: [41000]),
+            ]
+        )
+
+        let snap = NetworkMapSnapshot.build(from: input)
+        let td = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: .topDown)
+        assertStrictlyOrthogonalEdges(td)
+        assertZeroNodeOverlaps(td)
+
+        // Verify flush-left vertical rail at `gwX + 10` (ZERO horizontal bend!) for every branch
+        let ethGw = td.nodes.first { $0.node.title == "EtherTalk" }!
+        let ethRailEdges = td.edges.filter { $0.id.hasPrefix("rail:\(ethGw.id):") }
+        XCTAssertEqual(ethRailEdges.count, 3)
+        for seg in ethRailEdges {
+            XCTAssertEqual(seg.points[0].x, ethGw.rect.minX + NetworkMapLayoutEngine.spineOffsetX, accuracy: 0.5)
+            XCTAssertEqual(seg.points[1].x, ethGw.rect.minX + NetworkMapLayoutEngine.spineOffsetX, accuracy: 0.5)
+        }
+
+        // Verify Center Snap-Align: LocalTalk gateway sits right near x=0, so both hub card center & drop X snap cleanly!
+        let tdHub = td.nodes.first { $0.node.kind == .hub }!
+        let ltGw = td.nodes.first { $0.node.title == "LocalTalk" }!
+        let hubDropEdge = td.edges.first { $0.id == "trunk:td:hub-drop" }!
+        XCTAssertLessThanOrEqual(abs(ltGw.rect.midX), NetworkMapLayoutEngine.topDownSnapThreshold)
+        XCTAssertEqual(hubDropEdge.points[0].x, ltGw.rect.midX, accuracy: 0.5, "Hub drop must snap to nearby gateway center with ZERO micro-jog!")
+        XCTAssertEqual(tdHub.rect.midX, hubDropEdge.points[0].x, accuracy: 0.5, "Hub card must shift to match hubDropX so the trunk exits dead-center!")
+
+        // Verify Left-to-Right vertical center snap-align too
+        let lr = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: .leftToRight)
+        assertStrictlyOrthogonalEdges(lr)
+        assertZeroNodeOverlaps(lr)
+        let lrHub = lr.nodes.first { $0.node.kind == .hub }!
+        let lrHubExit = lr.edges.first { $0.id == "trunk:lr:hub-exit" }!
+        let lrGateways = lr.nodes.filter { $0.node.kind.isGateway }
+        if let near = lrGateways.first(where: { abs($0.rect.midY) <= NetworkMapLayoutEngine.leftRightSnapThreshold }) {
+            XCTAssertEqual(lrHubExit.points[0].y, near.rect.midY, accuracy: 0.5)
+            XCTAssertEqual(lrHub.rect.midY, lrHubExit.points[0].y, accuracy: 0.5, "Hub card must shift to match hubDropY so the trunk exits dead-center!")
+        }
+
+        // Verify strict Level-3 column/row alignment across mixed 1-device and multi-device gateways!
+        let mixedInput = NetworkMapInput(
+            hubName: "AfterTalk",
+            localPorts: [
+                NetworkMapPortInput(id: "port:etherTalk:en0", label: "EtherTalk", fabric: .etherTalk, interfaceName: "en0"),
+                NetworkMapPortInput(id: "port:localTalk:tt0", label: "LocalTalk", fabric: .localTalk, interfaceName: "tashtalk:/dev/cu.usbserial-1"),
+            ],
+            nbpEntities: [
+                NetworkMapNBPEntityInput(id: "e1", object: "LaserWriter", type: "LaserWriter", network: 100, node: 10, socket: 129, interfaceName: "en0", isPrinter: true),
+                NetworkMapNBPEntityInput(id: "e2", object: "Quadra 800", type: "AFPServer", network: 100, node: 11, socket: 250, interfaceName: "en0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "l1", object: "Macintosh SE/30", type: "AFPServer", network: 200, node: 20, socket: 254, interfaceName: "tashtalk:/dev/cu.usbserial-1", isAFP: true),
+            ]
+        )
+        let mixedSnap = NetworkMapSnapshot.build(from: mixedInput)
+        let mixedTD = NetworkMapLayoutEngine.layout(snapshot: mixedSnap, orientation: .topDown)
+        let tdFirstDevYs = Dictionary(grouping: mixedTD.nodes.filter { $0.node.kind.isDevice }, by: { $0.node.parentID ?? "" })
+            .values
+            .compactMap { group in group.map(\.rect.minY).min() }
+        XCTAssertEqual(Set(tdFirstDevYs.map { Int($0.rounded()) }).count, 1, "Top-Down first Level-3 device cards must share exact same Y across single and stacked branches")
+
+        let mixedLR = NetworkMapLayoutEngine.layout(snapshot: mixedSnap, orientation: .leftToRight)
+        let lrDevXs = mixedLR.nodes.filter { $0.node.kind.isDevice }.map { Int($0.rect.minX.rounded()) }
+        XCTAssertEqual(Set(lrDevXs).count, 1, "Left-to-Right ALL Level-3 device cards must share exact same X across single and multi-device branches")
+
+        // Verify 6+ devices on a single fabric ALSO switches to uniform 1-col left-rail in Top-Down
+        let sevenEth = NetworkMapInput(
+            hubName: "AfterTalk",
+            localPorts: [NetworkMapPortInput(id: "port:etherTalk:en0", label: "EtherTalk", fabric: .etherTalk, interfaceName: "en0")],
+            nbpEntities: (1...7).map { i in
+                NetworkMapNBPEntityInput(id: "e\(i)", object: "Mac \(i)", type: "AFPServer", network: 100, node: UInt8(10 + i), socket: 250, interfaceName: "en0", isAFP: true)
+            }
+        )
+        let sevenSnap = NetworkMapSnapshot.build(from: sevenEth)
+        let sevenTD = NetworkMapLayoutEngine.layout(snapshot: sevenSnap, orientation: .topDown)
+        assertStrictlyOrthogonalEdges(sevenTD)
+        assertZeroNodeOverlaps(sevenTD)
+        let sevenDevs = sevenTD.nodes.filter { $0.node.kind == .localDevice }
+        XCTAssertEqual(Set(sevenDevs.map { Int($0.rect.minX.rounded()) }).count, 1, "6+ devices on one fabric must use uniform 1-col left-rail")
+        XCTAssertEqual(sevenTD.tapDots.count, 7)
+    }
+
+    // MARK: - Wire Styling (Solid Local, Dashed Remote, Dotted Relayed P2P Trunk Stub)
+
+    func testWireStylingForDirectVsRelayedP2PAndAllFabrics() {
+        let input = NetworkMapInput(
+            hubName: "Studio Mac",
+            localPorts: [
+                NetworkMapPortInput(id: "port:etherTalk:en0", label: "EtherTalk", fabric: .etherTalk, interfaceName: "en0"),
+                NetworkMapPortInput(id: "port:localTalk:tt0", label: "LocalTalk", fabric: .localTalk, interfaceName: "tashtalk:/dev/cu.usbserial-1"),
+            ],
+            nbpEntities: [
+                NetworkMapNBPEntityInput(id: "e1", object: "Mac9", type: "AFPServer", network: 100, node: 42, socket: 250, interfaceName: "en0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "l1", object: "SE/30", type: "AFPServer", network: 200, node: 42, socket: 254, interfaceName: "tashtalk:/dev/cu.usbserial-1", isAFP: true),
+                NetworkMapNBPEntityInput(id: "p1", object: "Direct Mac", type: "AFPServer", zone: "DirectZone", network: 41001, node: 10, socket: 254, interfaceName: "p2p:direct", isAFP: true),
+                NetworkMapNBPEntityInput(id: "p2", object: "Relayed Mac", type: "AFPServer", zone: "RelayZone", network: 41002, node: 10, socket: 254, interfaceName: "p2p:relayed", isAFP: true),
+                NetworkMapNBPEntityInput(id: "r1", object: "Museum Server", type: "AFPServer", zone: "Museum", network: 301, node: 9, socket: 254, interfaceName: "aurp:gw1", isAFP: true),
+            ],
+            tcpServers: [
+                NetworkMapTCPServerInput(id: "t1", name: "Mac mini G4", host: "192.168.1.40", port: 548),
+            ],
+            p2pPeers: [
+                NetworkMapP2PPeerInput(peerID: "direct", displayName: "Ruby PowerMac", zoneName: "DirectZone", isConnected: true, isRelayed: false, latencyMs: 18, virtualNetworks: [41001]),
+                NetworkMapP2PPeerInput(peerID: "relayed", displayName: "Amber Quadra", zoneName: "RelayZone", isConnected: true, isRelayed: true, latencyMs: 64, virtualNetworks: [41002]),
+            ],
+            routerGateways: [
+                NetworkMapRouterGatewayInput(id: "gw1", label: "AURP Tunnel", isAURP: true, portID: "aurp:gw1", hopCount: 2, networkRanges: [(300, 310)], zones: ["Museum"]),
+            ],
+            arapClients: [
+                NetworkMapARAPClientInput(id: "arap-1", label: "PowerBook 1400", protocolLabel: "ARAP 2.0", addressDisplay: "500.2", zone: "Dial-In", network: 500, node: 2),
+            ]
+        )
+
+        let snap = NetworkMapSnapshot.build(from: input)
+        XCTAssertEqual(snap.activeFabrics, NetworkMapFabric.allCases)
+        assertBothOrientationsValid(snap)
+
+        let td = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: .topDown)
+
+        // Direct P2P trunk stub is SOLID neutral; Relayed P2P trunk stub is DOTTED!
+        let directStub = td.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "p2p:direct" }
+        let relayedStub = td.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "p2p:relayed" }
+        XCTAssertEqual(directStub?.edge.style, .solid)
+        XCTAssertEqual(relayedStub?.edge.style, .dotted)
+
+        // Non-trunk fabric edges: LAN solid, P2P/Router/ARAP dashed!
+        let fabricEdges = td.edges.filter { !$0.edge.isTrunk }
+        XCTAssertTrue(fabricEdges.filter { $0.edge.fabric == .etherTalk || $0.edge.fabric == .localTalk || $0.edge.fabric == .tcpIP }.allSatisfy { $0.edge.style == .solid })
+        XCTAssertTrue(fabricEdges.filter { $0.edge.fabric == .p2p || $0.edge.fabric == .router || $0.edge.fabric == .arap }.allSatisfy { $0.edge.style == .dashed })
+
+        // ARAP Dial-In has a proper Level-2 gateway (`gw:arap`) with Level-3 `PowerBook 1400` hanging beneath it
+        let arapGw = snap.nodes.first { $0.kind == .arapGateway }
+        XCTAssertEqual(arapGw?.title, "ARAP Dial-In")
+        let arapClient = snap.nodes.first { $0.kind == .arapClient }
+        XCTAssertEqual(arapClient?.parentID, NetworkMapSnapshot.arapGatewayNodeID)
+    }
+
+    // MARK: - Dense 35+ Node Multi-Fabric Stress Test (Both Orientations)
+
+    func testDense35NodeMultiFabricTopologyZeroOverlapsBothOrientations() {
         var nbpEntities: [NetworkMapNBPEntityInput] = []
         var macIPLeases: [NetworkMapMacIPLeaseInput] = []
         var tcpServers: [NetworkMapTCPServerInput] = []
 
-        // 12 EtherTalk Macs
         for i in 1...12 {
             nbpEntities.append(NetworkMapNBPEntityInput(
                 id: "eth-\(i)",
@@ -400,7 +537,6 @@ final class NetworkMapModelTests: XCTestCase {
                 isPrinter: i % 4 == 0
             ))
         }
-        // 6 LocalTalk Macs (3 with MacIP pills)
         for i in 1...6 {
             nbpEntities.append(NetworkMapNBPEntityInput(
                 id: "lt-\(i)",
@@ -422,7 +558,6 @@ final class NetworkMapModelTests: XCTestCase {
                 ))
             }
         }
-        // 4 TCP/IP Bonjour/SLP servers
         for i in 1...4 {
             tcpServers.append(NetworkMapTCPServerInput(
                 id: "tcp-\(i)",
@@ -432,47 +567,24 @@ final class NetworkMapModelTests: XCTestCase {
                 transportKind: i % 2 == 0 ? "slp" : "bonjour"
             ))
         }
-        // 6 Remote P2P devices across 2 peers
         for i in 1...3 {
             nbpEntities.append(NetworkMapNBPEntityInput(
-                id: "p2p-a-\(i)",
-                object: "Alice Mac \(i)",
-                type: "AFPServer",
-                zone: "Alice",
-                network: 41001,
-                node: UInt8(10 + i),
-                socket: 254,
-                interfaceName: "p2p:peer-a",
-                isAFP: true
+                id: "p2p-a-\(i)", object: "Alice Mac \(i)", type: "AFPServer", zone: "Alice",
+                network: 41001, node: UInt8(10 + i), socket: 254, interfaceName: "p2p:peer-a", isAFP: true
             ))
             nbpEntities.append(NetworkMapNBPEntityInput(
-                id: "p2p-b-\(i)",
-                object: "Bob Mac \(i)",
-                type: "AFPServer",
-                zone: "Bob",
-                network: 41002,
-                node: UInt8(10 + i),
-                socket: 254,
-                interfaceName: "p2p:peer-b",
-                isAFP: true
+                id: "p2p-b-\(i)", object: "Bob Mac \(i)", type: "AFPServer", zone: "Bob",
+                network: 41002, node: UInt8(10 + i), socket: 254, interfaceName: "p2p:peer-b", isAFP: true
             ))
         }
-        // 4 Remote Router/AURP devices across 2 routers (2 over AURP gw1, 2 over RTMP multi-hop gw2)
         for i in 1...4 {
             nbpEntities.append(NetworkMapNBPEntityInput(
-                id: "rt-\(i)",
-                object: "Lab Server \(i)",
-                type: "AFPServer",
+                id: "rt-\(i)", object: "Lab Server \(i)", type: "AFPServer",
                 zone: i <= 2 ? "Campus North" : "Campus South",
-                network: i <= 2 ? 301 : 401,
-                node: UInt8(40 + i),
-                socket: 254,
-                interfaceName: i <= 2 ? "aurp:gw1" : "en0",
-                isAFP: true
+                network: i <= 2 ? 301 : 401, node: UInt8(40 + i), socket: 254,
+                interfaceName: i <= 2 ? "aurp:gw1" : "en0", isAFP: true
             ))
         }
-
-        // 3 ARAP Dial-In clients at bottom center
         let arapClients: [NetworkMapARAPClientInput] = (1...3).map { (i: Int) in
             let isPPP = (i == 3)
             let addrStr = isPPP ? "192.168.200.\(10 + i)" : "500.\(10 + i)"
@@ -491,7 +603,7 @@ final class NetworkMapModelTests: XCTestCase {
 
         let input = NetworkMapInput(
             hubName: "AfterTalk",
-            activeHubServices: ["AFP", "PAP", "Proxy", "MacIP", "Time", "NetBoot", "MCP"],
+            activeHubServices: ["AFP", "PAP", "MacIP", "Time", "Router"],
             localPorts: [
                 NetworkMapPortInput(id: "port:etherTalk:en0", label: "EtherTalk (en0)", fabric: .etherTalk, interfaceName: "en0"),
                 NetworkMapPortInput(id: "port:localTalk:tt0", label: "TashTalk USB", fabric: .localTalk, interfaceName: "tashtalk:/dev/cu.usbserial-0"),
@@ -512,21 +624,21 @@ final class NetworkMapModelTests: XCTestCase {
         )
 
         let snap = NetworkMapSnapshot.build(from: input)
-        XCTAssertGreaterThanOrEqual(snap.nodes.count, 38)
         XCTAssertEqual(snap.deviceCount, 35)
         XCTAssertEqual(snap.activeFabrics, NetworkMapFabric.allCases)
+        assertBothOrientationsValid(snap)
 
-        let layout = NetworkMapLayoutEngine.layout(snapshot: snap)
-        assertHubCentered(layout)
-        assertStrictlyOrthogonalEdges(layout)
-        assertZeroNodeOverlaps(layout)
-
-        // Verify normalized polyline interpolation works smoothly along orthogonal edges
-        for edge in layout.edges {
-            let start = edge.point(atNormalized: 0.0)
-            let end = edge.point(atNormalized: 1.0)
-            XCTAssertEqual(start, edge.points.first)
-            XCTAssertEqual(end, edge.points.last)
+        // Verify pulse path interpolation reaches exact endpoints for every device in both orientations
+        for orientation in NetworkMapOrientation.allCases {
+            let layout = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: orientation)
+            for dev in snap.nodes where dev.kind.isDevice {
+                guard let path = layout.wirePath(fromHubTo: dev.id) else {
+                    XCTFail("Missing hub->device pulse path for \(dev.id) in \(orientation)")
+                    continue
+                }
+                XCTAssertEqual(NetworkMapLayout.interpolate(path: path, at: 0.0), path.first)
+                XCTAssertEqual(NetworkMapLayout.interpolate(path: path, at: 1.0), path.last)
+            }
         }
     }
 }

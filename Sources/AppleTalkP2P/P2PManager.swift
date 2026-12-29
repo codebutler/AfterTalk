@@ -604,6 +604,14 @@ public actor P2PManager {
         notifCont.yield(.snapshotChanged)
     }
 
+    /// Disconnects an active P2P session without revoking trust, tearing down
+    /// its WebRTC transport, router port, and active AFP sessions cleanly.
+    public func disconnectPeer(peerID: String) async {
+        let key = peerID.lowercased()
+        await disconnectPeerImmediately(peerID: key)
+        notifCont.yield(.snapshotChanged)
+    }
+
     /// Revoke trust for a peer: immediately closes P2P tunnel, detaches router port,
     /// disconnects active AFP sessions, and sends a sealed `trust_revoked` notice.
     public func revokePeer(peerID: String) async {
@@ -1886,6 +1894,14 @@ public actor P2PManager {
 
     public func cancelOutgoingRequest(peerID: String) {
         trustStore.cancelOutgoingRequest(peerID: peerID)
+        notifContinuation.yield(.snapshotChanged)
+    }
+
+    public func disconnectPeer(peerID: String) {
+        emitAction([
+            "action": "disconnect_peer",
+            "peerID": peerID.lowercased(),
+        ])
         notifContinuation.yield(.snapshotChanged)
     }
 
