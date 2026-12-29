@@ -349,6 +349,13 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
         closeSync()
     }
 
+    /// Uniquely-owned transfer box for cancelling a detached `DispatchSourceRead` on `txQueue`.
+    /// Required on Linux (`swift-corelibs-libdispatch`), where `DispatchSourceRead` does not
+    /// conform to `Sendable` under Swift 6 strict concurrency checking.
+    private struct DetachedReadSourceBox: @unchecked Sendable {
+        let source: any DispatchSourceRead
+    }
+
     private func closeSync() {
         let (source, cont, rawFD): ((any DispatchSourceRead)?, AsyncStream<Data>.Continuation?, Int32) = lock.withLock {
             let s = readSource
@@ -365,8 +372,9 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
         // serialized after any active `writeAllBlockingWithPoll` on `txQueue` finishes its
         // <=200ms poll cycle and observes `fd == -1`, preventing FD-reuse races.
         if let source {
+            let box = DetachedReadSourceBox(source: source)
             txQueue.async {
-                source.cancel()
+                box.source.cancel()
             }
         } else if rawFD >= 0 {
             txQueue.async {
