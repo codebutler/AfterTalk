@@ -794,7 +794,7 @@ AfterTalk shows a vintage Mac’s screen in a window and sends it your clicks an
 1. On the vintage Mac, enable remote access in Apple Network Assistant 3.6–4.0, Apple Remote Desktop 1.0–1.2, or Timbuktu Pro 3–5 and allow the privileges you need.
 2. In AfterTalk, open **Chooser → Remote Control**. Click **Refresh** to scan again, or **Add IP…** to add a host by IP address (`ANA / ARD`, `Timbuktu`, or `Program Linking`).
 3. Select the Mac and click **Observe…** (view-only) or **Control…** (keyboard and mouse), then authenticate.
-4. Inside a live ANA/ARD screen window, use the top strip to switch between **Observe** and **Control** (**⌘⇧O** drops back to Observe), toggle **Lock…** / **Unlock**, open **Copy…**, or open **Actions…**. Inside a live Timbuktu screen window, use **FlashNote…** or **Disconnect**.
+4. Inside a live **ANA/ARD** or **Timbuktu Pro** screen window, use the single-row icon-only Classic Mac Platinum toolbar across the top to toggle between **Observe** and **Control**, capture crisp 1× screenshots or animated GIF recordings, send Classic Mac special key combinations, manage the clipboard, or run protocol-specific tools. Close the window to disconnect cleanly.
 
 If only **Program Linking…** is available for a Mac, you can [send AppleScript commands](https://codebutler.github.io/AfterTalk/docs/linking/) rather than viewing its screen.
 
@@ -803,10 +803,23 @@ If only **Program Linking…** is available for a Mac, you can [send AppleScript
 
 *Remote Control in AfterTalk’s Chooser*
 
-![Live Remote Control window in AfterTalk displaying a Mac OS 9.2.2 desktop with Observe, Control, Lock, Copy, and Actions toolbar buttons](https://codebutler.github.io/AfterTalk/gui/light/remote-screen.png)
-![Live Remote Control window in AfterTalk displaying a Mac OS 9.2.2 desktop with Observe, Control, Lock, Copy, and Actions toolbar buttons](https://codebutler.github.io/AfterTalk/gui/dark/remote-screen.png)
+![Live Remote Control window in AfterTalk displaying a Mac OS 9.2.2 desktop with the single-row icon-only Platinum toolbar for Observe/Control, 1× Screenshot, GIF Recording, Send Keys, Clipboard, Lock Screen, and Actions](https://codebutler.github.io/AfterTalk/gui/light/remote-screen.png)
+![Live Remote Control window in AfterTalk displaying a Mac OS 9.2.2 desktop with the single-row icon-only Platinum toolbar for Observe/Control, 1× Screenshot, GIF Recording, Send Keys, Clipboard, Lock Screen, and Actions](https://codebutler.github.io/AfterTalk/gui/dark/remote-screen.png)
 
 *Controlling a Mac OS 9.2.2 desktop in AfterTalk’s Remote Control window*
+
+## Remote Control toolbar
+
+Both **ANA/ARD** and **Timbuktu Pro** remote screen windows share a compact single-row icon-only Platinum toolbar above the live Mac display:
+
+- **Observe | Control toggle** — Two-segment icon toggle (Eye | Arrow Cursor) available on both **ANA/ARD** and **Timbuktu Pro**. Switch freely between view-only **Observe** and interactive **Control** (**⌘⇧O** returns to Observe) without reconnecting; on Observe-only Timbuktu sessions, Control remains disabled.
+- **1× PNG Screenshot (`⌘⇧S`)** — Saves the live remote framebuffer at exact native 1× pixel resolution as a lossless PNG (no bilinear scaling blur).
+- **Animated GIF Recording (`⌘⇧R`)** — Records the live remote screen off-thread to a compact animated GIF89a using a Classic Mac 256-color palette and delta sub-frames. While recording, the button switches to a pressed Stop control with a live elapsed timer (`■ 0:12`); click it (or press **⌘⇧R**) to stop and save the `.gif`.
+- **Send Keys (`Keys ▾`)** — Sends authentic Classic Mac ADB virtual keycodes and modifier sequences for shortcuts normally intercepted by modern macOS, Linux, or browsers:
+  - **System shortcuts:** `Cmd+Shift+3` (Classic Mac screenshot), `Cmd+Shift+4` (selection screenshot), `Cmd+Opt+Esc` (Force Quit), `Cmd+Power` (MacsBug / MicroBug interrupt), and `Cmd+Tab` (Application Switcher).
+  - **Extended keys:** `Help`, `Clear`, `Forward Delete (Del)`, and function keys `F1`–`F15`.
+- **Clipboard (`Clipboard ▾`)** — **Pull Clipboard from Mac**, **Push Clipboard to Mac**, **Type Clipboard as Keystrokes**, and checkable **Auto-Sync Clipboard**.
+- **Protocol tools** — **Send FlashNote…** in Timbuktu Pro windows, or **Lock Screen / Unlock Screen** and **Actions ▾** (`Copy Items…`, `Send Message…`, `Text Chat…`, `Audio…`, `Share Screen…`, `Refresh`) in ANA/ARD windows.
 
 ## Remote actions (`Actions…`)
 
@@ -862,7 +875,7 @@ Choose **Quit Applications…** to send a Quit Apple Event to every running appl
 - **Info… & Message… (ANA & ARD 1.x)** — Inspect remote hardware, network, running apps, and mounted volumes (**Computer Info**), or pop up an administrator alert dialog (**Send Message**).
 - **Lock Screen… / Unlock Screen (ANA & ARD 1.x)** — Engage or release the Screen Curtain with an optional custom message.
 - **Workstation management (ANA & ARD 1.x):** **Open Application…**, **Empty Trash**, **Log Out User**, **Sleep Computer…**, **Restart Computer…**, and **Shut Down Computer…**.
-- **Send FlashNote… (Timbuktu Pro 3–5)** — Send an instant FlashNote message to a Timbuktu host (from **Chooser → Actions…**, right-click, or **FlashNote…** in the live Timbuktu remote screen strip).
+- **Send FlashNote… (Timbuktu Pro 3–5)** — Send an instant FlashNote message to a Timbuktu host (from **Chooser → Actions…**, right-click, or the **FlashNote** button in the live Timbuktu remote screen toolbar).
 
 *(Hosts that also advertise `PPCToolBox` include **Program Linking…** in the same menu.)*
 
@@ -1761,13 +1774,13 @@ aft ana copy --interface en0 "Power Mac G4" ./ReadMe.txt --dest desktop --open
 Shared transport flags: `--transport <ethertalk|tcp>`, `-i/--interface`, `--ltoudp`, `--serial-device`, `--aurp`, `--zone`, `--port <407>`, `--timeout <5.0>`.
 Shared auth flags: `-u/--user`, `--password-stdin` (or `AFTERTALK_PASSWORD`), `--old-guest`, `--client-name`.
 
-| Subcommand                                | Description                                             | Key flags                                                                                                                                                |
-| ----------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `aft timbuktu list`                       | Discover Timbuktu hosts via NBP                         | *(transport options)*                                                                                                                                    |
-| `aft timbuktu info <host>`                | Inspect identity, auth method, and capabilities         | `--service <control\|observe\|send\|exchange>`                                                                                                           |
-| `aft timbuktu observe <host>`             | Capture live remote screen to PNG                       | `-o, --out <png>` (required), `--settle-ms <600>`                                                                                                        |
-| `aft timbuktu input <host>`               | Send remote mouse/keyboard events                       | `--click <x,y>`, `--double-click <x,y>`, `--move <x,y>`, `--type <text>`, `--press-return`, `--before-out <png>`, `--after-out <png>`, `--wait-ms <600>` |
-| `aft timbuktu flashnote <host> <message>` | Send a FlashNote message with optional file attachments | `--attach <path>` (repeatable)                                                                                                                           |
+| Subcommand                                | Description                                                          | Key flags                                                                                                                                                                                                                                                                                                                                      |
+| ----------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aft timbuktu list`                       | Discover Timbuktu hosts via NBP                                      | *(transport options)*                                                                                                                                                                                                                                                                                                                          |
+| `aft timbuktu info <host>`                | Inspect identity, auth method, and capabilities                      | `--service <control\|observe\|send\|exchange>`                                                                                                                                                                                                                                                                                                 |
+| `aft timbuktu observe <host>`             | Capture live remote screen to PNG                                    | `-o, --out <png>` (required), `--settle-ms <600>`                                                                                                                                                                                                                                                                                              |
+| `aft timbuktu input <host>`               | Send remote mouse/keyboard events and Classic Mac special key combos | `--click <x,y>`, `--double-click <x,y>`, `--move <x,y>`, `--key <name\|combo>` (`cmd+shift+3`, `cmd+opt+esc`, `cmd+power`, `cmd+tab`, `f1`–`f15`, `help`, `clear`, `del`, `return`, …), `--modifiers <command,shift,option,control,capslock>`, `--type <text>`, `--press-return`, `--before-out <png>`, `--after-out <png>`, `--wait-ms <600>` |
+| `aft timbuktu flashnote <host> <message>` | Send a FlashNote message with optional file attachments              | `--attach <path>` (repeatable)                                                                                                                                                                                                                                                                                                                 |
 
 ***
 
@@ -2141,6 +2154,13 @@ npx skills add codebutler/AfterTalk
 ```
 
 Works with Claude Code, Codex, Cursor, Gemini CLI, and any other [Agent Skills](https://agentskills.io/)-compatible client.
+
+## Remote Control & GUI tools
+
+Under the `remote` and `gui` profiles, assistants can also drive live remote sessions and capture screens:
+
+- **`timbuktu_input` & `ana_input`** — Inject clicks, typed text, or Classic Mac ADB special keys and combinations (`action: "key"` with `key` such as `cmd+shift+3`, `cmd+shift+4`, `cmd+opt+esc`, `cmd+power`, `cmd+tab`, `f1`–`f15`, `help`, `clear`, or `del`, plus optional `modifiers`).
+- **`gui_dispatch`** — Trigger Remote Control toolbar actions in an open desktop Remote Control window (`remote_send_key`, `remote_screenshot`, `remote_record_start`, `remote_record_stop`) and inspect active recording state via `gui_get_state`.
 
 ## Run without the desktop app
 
