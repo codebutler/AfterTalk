@@ -17,7 +17,7 @@ struct TalkCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "talk",
         abstract: "AppleTalk network operations",
-        subcommands: [Discover.self, Zones.self, Resolve.self, Ping.self, Sniff.self, ARAP.self, DialIn.self]
+        subcommands: [Discover.self, Zones.self, Resolve.self, Ping.self, Sniff.self, TashTalk.self, ARAP.self, DialIn.self]
     )
 
     @OptionGroup var root: AFTCommand
@@ -37,7 +37,7 @@ struct TalkCommand: AsyncParsableCommand {
     @Option(name: .long, help: "Local UDP port for AURP peering (default: 387)")
     var aurpLocalPort: UInt16 = AURPConstants.defaultPort
 
-    @Option(name: .long, help: "TashTalk USB serial device path (e.g. /dev/cu.usbserial-... or /dev/ttyUSB0)")
+    @Option(name: .long, help: "TashTalk USB serial device path or 'auto' for v2 Self-ID discovery (e.g. /dev/cu.usbserial-... or auto)")
     var serialDevice: String?
 
     @Option(name: .long, help: "Transport: ethertalk, ltoudp, tashtalk, or aurp")
@@ -61,13 +61,15 @@ struct TalkCommand: AsyncParsableCommand {
             )
         }
         if let dev = serialDevice, !dev.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let path = TashTalkConstants.parseSpec(dev) ?? dev.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = dev.trimmingCharacters(in: .whitespacesAndNewlines)
+            let path = TashTalkConstants.isAutoSpec(trimmed)
+                ? TashTalkConstants.autoDeviceToken
+                : (TashTalkConstants.parseSpec(trimmed) ?? trimmed)
             return .tashTalk(device: path)
         }
         if transport?.lowercased() == "tashtalk" {
             let candidate = interface.flatMap { TashTalkConstants.parseSpec($0) ?? $0 }
-                ?? SerialPortDiscovery.availableDevices().first?.path
-                ?? ""
+                ?? TashTalkConstants.autoDeviceToken
             return .tashTalk(device: candidate)
         }
         if let explicitIface = interface, TashTalkConstants.isTashTalkInterface(explicitIface),

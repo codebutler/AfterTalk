@@ -62,7 +62,7 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: .long, help: "LToUDP multicast port (default: 1954)")
         var ltoudpPort: UInt16 = LToUDPConstants.defaultPort
 
-        @Option(name: .long, help: "TashTalk USB serial device path (implies --transport tashtalk, e.g. /dev/cu.usbserial-...)")
+        @Option(name: .long, help: "TashTalk USB serial device path or 'auto' for v2 Self-ID discovery (implies --transport tashtalk)")
         var serialDevice: String?
 
         @Option(name: .long, help: "AURP tunnel peer host[:port] (implies --transport aurp, default port 387)")
@@ -187,11 +187,11 @@ struct AFPCommand: AsyncParsableCommand {
                 node = localNode
 
             case "tashtalk":
-                let rawDev = serialDevice ?? interface ?? SerialPortDiscovery.availableDevices().first?.path ?? ""
-                let devPath = TashTalkConstants.parseSpec(rawDev) ?? rawDev.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !devPath.isEmpty else {
-                    throw ValidationError("--serial-device <path> (or --interface /dev/cu.usbserial-...) is required for --transport tashtalk.")
-                }
+                let rawDev = serialDevice ?? interface ?? TashTalkConstants.autoDeviceToken
+                let trimmed = rawDev.trimmingCharacters(in: .whitespacesAndNewlines)
+                let devPath = TashTalkConstants.isAutoSpec(trimmed)
+                    ? TashTalkConstants.autoDeviceToken
+                    : (TashTalkConstants.parseSpec(trimmed) ?? trimmed)
                 let address = try AddressParser.parseAddress(host)
                 networkTransport = .tashTalk(device: devPath)
                 serverAddress = address
@@ -618,11 +618,11 @@ struct AFPCommand: AsyncParsableCommand {
                 serverAddress = try AddressParser.parseAddress(host)
                 node = localNode
             case "tashtalk":
-                let rawDev = serialDevice ?? interface ?? SerialPortDiscovery.availableDevices().first?.path ?? ""
-                let devPath = TashTalkConstants.parseSpec(rawDev) ?? rawDev.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !devPath.isEmpty else {
-                    throw ValidationError("--serial-device <path> is required for --transport tashtalk.")
-                }
+                let rawDev = serialDevice ?? interface ?? TashTalkConstants.autoDeviceToken
+                let trimmed = rawDev.trimmingCharacters(in: .whitespacesAndNewlines)
+                let devPath = TashTalkConstants.isAutoSpec(trimmed)
+                    ? TashTalkConstants.autoDeviceToken
+                    : (TashTalkConstants.parseSpec(trimmed) ?? trimmed)
                 networkTransport = .tashTalk(device: devPath)
                 serverAddress = try AddressParser.parseAddress(host)
                 node = localNode
@@ -702,7 +702,7 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: .long, help: "LToUDP multicast port (default: 1954)")
         var ltoudpPort: UInt16 = LToUDPConstants.defaultPort
 
-        @Option(name: .long, help: "TashTalk USB serial device path (e.g. /dev/cu.usbserial-... or /dev/ttyUSB0)")
+        @Option(name: .long, help: "TashTalk USB serial device path or 'auto' for v2 Self-ID discovery (e.g. /dev/cu.usbserial-... or auto)")
         var serialDevice: String?
 
         @Option(name: [.short, .long], help: "Ethernet interface for EtherTalk or serial path for TashTalk (default: auto)")
@@ -765,6 +765,70 @@ struct AFPCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "Reject changing to the identical password via FPChangePassword (-5040)")
         var disallowSamePassword: Bool = AFPServerConfig.Defaults.disallowSamePassword
 
+        @Option(name: .long, help: "Per-volume legacy free-space cap for System 7 / Mac OS 8–9: none, 2gb, or 4gb (default: none)")
+        var legacyVolumeCap: String = AFPLegacyVolumeSizeCap.none.rawValue
+
+        @Option(name: .long, help: "Per-transport UAM security policy preset: uniform, strict-tcp (DHX2 only on TCP), or modern-tcp (default: uniform)")
+        var uamPolicy: String = "uniform"
+
+        @Option(name: .long, help: "Comma-separated UAMs allowed on AppleTalk (LocalTalk/EtherTalk), e.g. guest,cleartext,2way,dhcast128,dhx2")
+        var appletalkUAMs: String?
+
+        @Option(name: .long, help: "Comma-separated UAMs allowed on AFP-over-TCP (DSI), e.g. dhx2 or dhx2,dhcast128")
+        var tcpUAMs: String?
+
+        @Option(name: .long, help: "Classic Mac filename script encoding for AFP 1.1–2.x: macroman or shift-jis (default: macroman)")
+        var macEncoding: String = MacScriptEncoding.macRoman.rawValue
+
+        @Option(name: .long, help: "Host filename Unicode normalization: nfc, nfd, or preserve (default: nfc)")
+        var unicodeNormalization: String = AFPUnicodeNormalization.nfc.rawValue
+
+        @Flag(name: .long, help: "Enable Fix-a-Fork automatic HFS Type/Creator restoration for files lacking persisted FinderInfo")
+        var fixAFork: Bool = false
+
+        private func resolveLegacyVolumeCap() throws -> AFPLegacyVolumeSizeCap {
+            guard let parsed = AFPLegacyVolumeSizeCap.parse(legacyVolumeCap) else {
+                throw ValidationError("Invalid --legacy-volume-cap '\(legacyVolumeCap)'. Expected 'none', '2gb', or '4gb'.")
+            }
+            return parsed
+        }
+
+        private func resolveMacEncoding() throws -> MacScriptEncoding {
+            guard let parsed = MacScriptEncoding.parse(macEncoding) else {
+                throw ValidationError("Invalid --mac-encoding '\(macEncoding)'. Expected 'macroman' or 'shift-jis'.")
+            }
+            return parsed
+        }
+
+        private func resolveUnicodeNormalization() throws -> AFPUnicodeNormalization {
+            guard let parsed = AFPUnicodeNormalization.parse(unicodeNormalization) else {
+                throw ValidationError("Invalid --unicode-normalization '\(unicodeNormalization)'. Expected 'nfc', 'nfd', or 'preserve'.")
+            }
+            return parsed
+        }
+
+        private func resolveTransportUAMPolicy() throws -> AFPTransportUAMPolicy {
+            guard var policy = AFPTransportUAMPolicy.preset(named: uamPolicy) else {
+                throw ValidationError("Invalid --uam-policy '\(uamPolicy)'. Expected 'uniform', 'strict-tcp', or 'modern-tcp'.")
+            }
+            if let rawAT = appletalkUAMs {
+                let tokens = rawAT.split(separator: ",").map(String.init)
+                guard let parsed = AFPTransportUAMPolicy.parseUAMList(tokens) else {
+                    throw ValidationError("Invalid --appletalk-uams '\(rawAT)'. Use guest, cleartext, randnum, 2way, dhcast128, dhx2.")
+                }
+                policy.localTalkUAMs = parsed
+                policy.etherTalkUAMs = parsed
+            }
+            if let rawTCP = tcpUAMs {
+                let tokens = rawTCP.split(separator: ",").map(String.init)
+                guard let parsed = AFPTransportUAMPolicy.parseUAMList(tokens) else {
+                    throw ValidationError("Invalid --tcp-uams '\(rawTCP)'. Use guest, cleartext, randnum, 2way, dhcast128, dhx2.")
+                }
+                policy.tcpUAMs = parsed
+            }
+            return policy
+        }
+
         func validate() throws {
             if volume.isEmpty && image.isEmpty {
                 throw ValidationError("At least one --volume or --image is required")
@@ -790,11 +854,20 @@ struct AFPCommand: AsyncParsableCommand {
             if let quotaMB, quotaMB == 0 {
                 throw ValidationError("--quota-mb must be a positive integer.")
             }
+            _ = try resolveLegacyVolumeCap()
+            _ = try resolveMacEncoding()
+            _ = try resolveUnicodeNormalization()
+            _ = try resolveTransportUAMPolicy()
         }
 
         func run() async throws {
             parent.root.globalOptions.configureLogging()
             let logger = Logger(label: "com.codebutler.aftertalk.serve")
+
+            let resolvedCap = try resolveLegacyVolumeCap()
+            let resolvedMacEncoding = try resolveMacEncoding()
+            let resolvedNormalization = try resolveUnicodeNormalization()
+            let resolvedUAMPolicy = try resolveTransportUAMPolicy()
 
             // Parse volume specs
             var volumes: [any AFPServerVolume] = []
@@ -829,14 +902,20 @@ struct AFPCommand: AsyncParsableCommand {
                     rootPath: url,
                     readOnly: readOnly,
                     isTimeMachineTarget: timeMachine,
-                    quotaMegabytes: quotaMB
+                    quotaMegabytes: quotaMB,
+                    legacyVolumeSizeCap: resolvedCap,
+                    macEncoding: resolvedMacEncoding,
+                    unicodeNormalization: resolvedNormalization,
+                    autoRestoreTypeCreator: fixAFork
                 )
                 volumes.append(vol)
                 volumeID += 1
 
                 let quotaDesc = quotaMB.map { ", quota=\($0) MB" } ?? ""
                 let tmDesc = timeMachine ? ", Time Machine" : ""
-                logger.info("Volume: \(volumeName) -> \(url.path)\(tmDesc)\(quotaDesc)")
+                let capDesc = resolvedCap != .none ? ", cap=\(resolvedCap.rawValue)" : ""
+                let fixDesc = fixAFork ? ", Fix-a-Fork" : ""
+                logger.info("Volume: \(volumeName) -> \(url.path)\(tmDesc)\(quotaDesc)\(capDesc)\(fixDesc)")
             }
 
             for rawImageSpec in image {
@@ -880,11 +959,11 @@ struct AFPCommand: AsyncParsableCommand {
             let useLToUDP = enableAppleTalk && !useTashTalk && (ltoudp || transport.lowercased() == "ltoudp")
             let tashTalkDevice: String
             if useTashTalk {
-                let rawDev = serialDevice ?? interface ?? SerialPortDiscovery.availableDevices().first?.path ?? ""
-                tashTalkDevice = TashTalkConstants.parseSpec(rawDev) ?? rawDev.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !tashTalkDevice.isEmpty else {
-                    throw ValidationError("--serial-device <path> (or --interface /dev/cu.usbserial-...) is required for --transport tashtalk.")
-                }
+                let rawDev = serialDevice ?? interface ?? TashTalkConstants.autoDeviceToken
+                let trimmed = rawDev.trimmingCharacters(in: .whitespacesAndNewlines)
+                tashTalkDevice = TashTalkConstants.isAutoSpec(trimmed)
+                    ? TashTalkConstants.autoDeviceToken
+                    : (TashTalkConstants.parseSpec(trimmed) ?? trimmed)
             } else {
                 tashTalkDevice = ""
             }
@@ -920,6 +999,9 @@ struct AFPCommand: AsyncParsableCommand {
                     tcpPort: effectiveTCPPort,
                     enableBonjour: !noBonjour,
                     enableSLP: !noSLP,
+                    transportUAMPolicy: resolvedUAMPolicy,
+                    macEncoding: resolvedMacEncoding,
+                    unicodeNormalization: resolvedNormalization,
                     allowGuest: !noGuest,
                     users: users,
                     allowChangePassword: allowChangePassword,

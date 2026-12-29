@@ -19,6 +19,7 @@ import ARAPServer
 import NetBootServer
 import RetroProxy
 import AfterTalkClient
+import Utilities
 
 extension StandaloneMCPBackend {
 
@@ -122,7 +123,11 @@ extension StandaloneMCPBackend {
                     rootPath: URL(fileURLWithPath: vol.localPath),
                     readOnly: vol.readOnly,
                     isTimeMachineTarget: vol.isTimeMachineTarget,
-                    quotaMegabytes: vol.quotaMegabytes
+                    quotaMegabytes: vol.quotaMegabytes,
+                    legacyVolumeSizeCap: vol.legacyVolumeSizeCap,
+                    macEncoding: parsed.config.macEncoding,
+                    unicodeNormalization: parsed.config.unicodeNormalization,
+                    autoRestoreTypeCreator: vol.autoRestoreTypeCreator
                 )
             }
             let server = try await AFPServerCore(config: parsed.config, volumes: volumes)
@@ -156,6 +161,11 @@ extension StandaloneMCPBackend {
                 "allow_change_password": .bool(parsed.config.userStore != nil),
                 "supports_change_password": .bool(parsed.config.supportsPasswordChange),
                 "login_message": .string(parsed.config.loginMessage),
+                "mac_encoding": .string(parsed.config.macEncoding.rawValue),
+                "unicode_normalization": .string(parsed.config.unicodeNormalization.rawValue),
+                "uam_policy_uniform": .bool(parsed.config.transportUAMPolicy.isUniform),
+                "tcp_uams": .array(parsed.config.advertisedUAMs(for: .localLAN, transport: .tcp).map { .string($0) }),
+                "appletalk_uams": .array(parsed.config.advertisedUAMs(for: .localLAN, transport: .etherTalk).map { .string($0) }),
                 "volumes": .array(volumes.map { .string($0.name) }),
             ])
             services[sid] = ManagedServiceEntry(id: sid, kind: "afp_server", startedAt: Date(), handle: .afpServer(server: server, task: task, configSummary: summary))
@@ -577,6 +587,8 @@ extension StandaloneMCPBackend {
                     "is_read_only": .bool(v.isReadOnly),
                     "time_machine": .bool(v.isTimeMachineTarget),
                     "quota_mb": v.quotaMegabytes.map { .int(Int(clamping: $0)) } ?? .null,
+                    "legacy_volume_cap": .string(v.legacyVolumeSizeCap.rawValue),
+                    "fix_a_fork": .bool(v.autoRestoreTypeCreator),
                     "p2p_audience": .string(v.access.p2pAudience.rawValue),
                 ])
             }
@@ -640,6 +652,16 @@ extension StandaloneMCPBackend {
             let readOnly = p["read_only"]?.boolValue ?? false
             let timeMachine = (p["time_machine"]?.boolValue ?? false) && !readOnly
             let quotaMB: UInt64? = p["quota_mb"]?.intValue.flatMap { $0 > 0 ? UInt64($0) : nil }
+            let legacyCap: AFPLegacyVolumeSizeCap
+            if let rawCap = p["legacy_volume_cap"]?.stringValue {
+                guard let parsedCap = AFPLegacyVolumeSizeCap.parse(rawCap) else {
+                    throw AfterTalkMCPError.invalidArgument("Invalid legacy_volume_cap '\(rawCap)'. Expected 'none', '2gb', or '4gb'.")
+                }
+                legacyCap = parsedCap
+            } else {
+                legacyCap = .none
+            }
+            let fixAFork = p["fix_a_fork"]?.boolValue ?? p["auto_restore_type_creator"]?.boolValue ?? false
             let vid = await server.allocateVolumeID()
             let vol = LocalFilesystemVolume(
                 name: name,
@@ -647,7 +669,11 @@ extension StandaloneMCPBackend {
                 rootPath: URL(fileURLWithPath: localPath),
                 readOnly: readOnly,
                 isTimeMachineTarget: timeMachine,
-                quotaMegabytes: quotaMB
+                quotaMegabytes: quotaMB,
+                legacyVolumeSizeCap: legacyCap,
+                macEncoding: await server.config.macEncoding,
+                unicodeNormalization: await server.config.unicodeNormalization,
+                autoRestoreTypeCreator: fixAFork
             )
             let access = AFPVolumeAccess(guestAllowed: allowGuest, guestReadOnly: readOnly, p2pAudience: audience)
             await server.addVolume(vol, access: access)
@@ -660,6 +686,8 @@ extension StandaloneMCPBackend {
                 "is_read_only": .bool(readOnly),
                 "time_machine": .bool(timeMachine),
                 "quota_mb": quotaMB.map { .int(Int(clamping: $0)) } ?? .null,
+                "legacy_volume_cap": .string(legacyCap.rawValue),
+                "fix_a_fork": .bool(fixAFork),
                 "p2p_audience": .string(audience.rawValue),
                 "ok": .bool(true),
             ])
@@ -706,6 +734,16 @@ extension StandaloneMCPBackend {
             } else {
                 newQuotaMB = nil
             }
+            let newLegacyCap: AFPLegacyVolumeSizeCap?
+            if let rawCap = p["legacy_volume_cap"]?.stringValue {
+                guard let parsedCap = AFPLegacyVolumeSizeCap.parse(rawCap) else {
+                    throw AfterTalkMCPError.invalidArgument("Invalid legacy_volume_cap '\(rawCap)'. Expected 'none', '2gb', or '4gb'.")
+                }
+                newLegacyCap = parsedCap
+            } else {
+                newLegacyCap = nil
+            }
+            let newFixAFork = p["fix_a_fork"]?.boolValue ?? p["auto_restore_type_creator"]?.boolValue
             let newAudience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:))
             var access = snap.access
             if let newReadOnly { access.guestReadOnly = newReadOnly }
@@ -716,7 +754,9 @@ extension StandaloneMCPBackend {
                 isReadOnly: newReadOnly,
                 access: access,
                 isTimeMachineTarget: newTimeMachine,
-                quotaMegabytes: newQuotaMB
+                quotaMegabytes: newQuotaMB,
+                legacyVolumeSizeCap: newLegacyCap,
+                autoRestoreTypeCreator: newFixAFork
             )
             return .object([
                 "service_id": .string(serviceID),

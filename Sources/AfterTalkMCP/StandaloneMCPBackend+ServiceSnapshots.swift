@@ -63,6 +63,7 @@ extension StandaloneMCPBackend {
                 "hop_limit_drops": .int(Int(snap.stats.hopLimitDrops)),
                 "no_route_drops": .int(Int(snap.stats.noRouteDrops)),
                 "checksum_drops": .int(Int(snap.stats.checksumDrops)),
+                "bogus_source_drops": .int(Int(snap.stats.bogusSourceDrops)),
             ]),
         ])
     }
