@@ -675,10 +675,12 @@ struct DiskImageBrowserScreen: Screen {
     }
 
     @UIBuilder private func renderResourceViewerWindow() -> Void {
-        if session.showResourceViewer {
-            Window("\(session.resourceViewerFileName) — Resources###dimg_rsrc_\(session.id)",
-                   open: session.$showResourceViewer,
-                   size: ImVec2(560, 360),
+        let state = session.resourceViewer
+        if state.isOpen {
+            let _ = { state.soundPlayer.updatePlaybackState() }()
+            Window("\(state.fileName) — Resources###dimg_rsrc_\(session.id)",
+                   open: state.$isOpen,
+                   size: ImVec2(860, 560),
                    sizeCondition: .firstUseEver) { [self] in
                 OnWindowFocused { [self] in
                     appState?._focusedWindow = .diskImageResourceViewer(session)
@@ -686,73 +688,9 @@ struct DiskImageBrowserScreen: Screen {
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
                     session.closeResourceViewer()
                 }
-                if session.resourceViewerTypes.isEmpty {
-                    TextDisabled("No structured Resource Map found; showing raw hex:")
-                    Child("##dimg_rsrc_raw", size: ImVec2(-1, -1),
-                          childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
-                        TextWrapped(session.resourceViewerSelectedHex)
-                    }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                } else {
-                    let avail = UI.contentRegionAvail
-                    Child("##dimg_rsrc_types", size: ImVec2(120, avail.y),
-                          childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
-                        let prev = session.resourceViewerSelectedTypeIndex
-                        SelectableList(count: session.resourceViewerTypes.count, selection: session.$resourceViewerSelectedTypeIndex) { [self] i in
-                            let entry = session.resourceViewerTypes[i]
-                            Text("\(entry.type) (\(entry.count))")
-                        }
-                        .typeAheadLabels { i in session.resourceViewerTypes[i].type }
-                        let _ = {
-                            if session.resourceViewerSelectedTypeIndex != prev {
-                                session.resourceViewerSelectedResIndex = 0
-                                session.updateSelectedResourcePreview()
-                            }
-                        }()
-                    }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-
-                    SameLine(spacing: 6)
-                    let resList = session.resourcesForSelectedType()
-                    Child("##dimg_rsrc_ids", size: ImVec2(140, avail.y),
-                          childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
-                        let prev = session.resourceViewerSelectedResIndex
-                        SelectableList(count: resList.count, selection: session.$resourceViewerSelectedResIndex) { i in
-                            let r = resList[i]
-                            let label: String = if let name = r.name, !name.isEmpty {
-                                "#\(r.id) \(name)"
-                            } else {
-                                "#\(r.id)"
-                            }
-                            Text(label)
-                        }
-                        let _ = {
-                            if session.resourceViewerSelectedResIndex != prev {
-                                session.updateSelectedResourcePreview()
-                            }
-                        }()
-                    }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-
-                    SameLine(spacing: 6)
-                    Child("##dimg_rsrc_preview", size: ImVec2(-1, avail.y),
-                          childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
-                        if session.resourceViewerPreviewTextureID != ImTextureID_Invalid {
-                            Image(textureID: session.resourceViewerPreviewTextureID, size: ImVec2(64, 64))
-                            Spacing()
-                        }
-                        if !session.resourceViewerSelectedDecoded.isEmpty {
-                            TextWrapped(session.resourceViewerSelectedDecoded)
-                            Spacing()
-                            Separator()
-                            Spacing()
-                        }
-                        TextWrapped(session.resourceViewerSelectedHex)
-                    }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                }
+                ResourceViewerBody(state: state)
             }
-            if !session.showResourceViewer {
+            if !state.isOpen {
                 let _ = { session.closeResourceViewer() }()
             }
         }

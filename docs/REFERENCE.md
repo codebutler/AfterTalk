@@ -32,6 +32,7 @@ Complete technical, CLI, packaging, protocol, and repository reference for conne
   - [Program Linking / Remote Apple Events (`aft ppc`)](#program-linking--remote-apple-events-aft-ppc)
   - [AFP Client (`aft afp connect`)](#afp-client-aft-afp-connect)
   - [AFP Server (`aft afp serve`)](#afp-server-aft-afp-serve)
+  - [Scheduled Incremental AFP Backups (`aft afp backup`)](#scheduled-incremental-afp-backups-aft-afp-backup)
   - [Classic Mac NetBoot Server (`aft netboot`)](#classic-mac-netboot-server-aft-netboot)
   - [Classic Mac Archives, Disk Images & Resources (`aft mac`)](#classic-mac-archives-disk-images--resources-aft-mac)
   - [Software Updates (`aft update`)](#software-updates-aft-update)
@@ -477,7 +478,7 @@ aft ana announce --interface vmenet0 "Lab PowerMac G3" --mic --duration 15
 aft ana talk --transport udp 192.168.1.50 --codec pcm --duration 30
 ```
 
-In AfterTalk, open **Chooser → Remote Control** to browse unified AppleTalk `"MLS 2.0"` (ANA/ARD), `"Timbuktu Host"` (Timbuktu Pro), & `"PPCToolBox"` (Program Linking) workstations across all Settings-selected interfaces plus IPv4 UDP `3283`, `timbuktu://` UDP `407`, and `eppc://` TCP `3031` (**Add IP…**), open live Observe/Control Remote Screen windows, broadcast a host display, specific host window, PNG/PPM image, or another Classic Mac screen via **Share Screen…** (`ScreenCaptureKit` on macOS, Wayland `grim` PPM / X11 `ffmpeg x11grab` on Linux), broadcast **Audio Announce** or two-way **Voice Talk** (**Announce / Talk…** from Chooser or **Actions…** in the Remote Screen toolbar), launch real-time two-way **Text Chat…** windows, send FlashNotes, jump straight into Program Linking for any host, inspect Hardware & Software Inventory, push dual-fork files/folders (**Copy Items…** with optional **Copy and Open**), quit running applications (**Quit Applications…**), send messages, lock screens, or run remote admin/power actions.
+In AfterTalk, open **Chooser → Remote Control** to browse unified AppleTalk `"MLS 2.0"` (ANA/ARD), `"Timbuktu Host"` (Timbuktu Pro), & `"PPCToolBox"` (Program Linking) workstations across all Settings-selected interfaces plus IPv4 UDP `3283`, `timbuktu://` UDP `407`, and `eppc://` TCP `3031` (**Add IP…**), open live Observe/Control Remote Screen windows (featuring 1-click **1× native PNG screenshots** via `⌘⇧S`, live off-thread **animated GIF89a screen recording** via `⌘⇧R` with a Platinum recording LED/timer indicator, and a **Keys ▾** menu for host-intercepted Classic Mac combos including `Cmd+Shift+3`, `Cmd+Shift+4`, `Cmd+Opt+Esc`, `Cmd+Power`, `Cmd+Tab`, `Help`, `Clear`, `Forward Delete`, and `F1`–`F15`), broadcast a host display, specific host window, PNG/PPM image, or another Classic Mac screen via **Share Screen…** (`ScreenCaptureKit` on macOS, Wayland `grim` PPM / X11 `ffmpeg x11grab` on Linux), broadcast **Audio Announce** or two-way **Voice Talk** (**Announce / Talk…** from Chooser or **Actions…** in the Remote Screen toolbar), launch real-time two-way **Text Chat…** windows, send FlashNotes, jump straight into Program Linking for any host, inspect Hardware & Software Inventory, push dual-fork files/folders (**Copy Items…** with optional **Copy and Open**), quit running applications (**Quit Applications…**), send messages, lock screens, or run remote admin/power actions.
 
 ### Timbuktu Pro Remote Control (`aft timbuktu`)
 
@@ -502,6 +503,10 @@ aft timbuktu input --interface vmenet0 --user testuser --password-stdin \
   --double-click 755,55 --before-out before.png --after-out after.png "Quadra 800"
 aft timbuktu input --interface vmenet0 --user testuser --password-stdin \
   --type "Hello System 7!" --press-return "Quadra 800"
+aft timbuktu input --interface vmenet0 --user testuser --password-stdin \
+  --key cmd+shift+3 "Quadra 800"
+aft timbuktu input --interface vmenet0 --user testuser --password-stdin \
+  --key f15 --modifiers command "Quadra 800"
 
 # Send a FlashNote message with optional file attachments (Service 2)
 aft timbuktu flashnote --interface vmenet0 --user testuser --password-stdin \
@@ -781,6 +786,28 @@ Real-hardware AFP & AppleTalk quirk guards built into `aft afp serve` and `aft r
 - **Long filename & script safety (`--mac-encoding <macroman|shift-jis>`, `--unicode-normalization <nfc|nfd|preserve>`, `--fix-a-fork`):** Deterministically CNID-mangles >31-byte host filenames on AFP 2.x and preserves the full >31-char host filename across Finder `FPMoveAndRename` drag-moves; supports Shift-JIS trail-byte-safe folding/truncation and optional automatic Type/Creator restoration without overwriting existing FinderInfo.
 - **L2/DDP Wire Doctor & TashTalk guards:** Tolerates BlueSCSI Wi-Fi DaynaPORT 4-byte-padded 802.3 LLC lengths by slicing against the inner DDP length, drops bogus Linux 6.9+ `0.0` source datagrams, uses Extended/Long DDP for LocalTalk NBP lookups targeting ImageWriter LocalTalk cards, bootstraps non-seed Ethernet router ports via ZIP `GetNetInfo`, and recovers TashTalk USB hotplug disconnects cleanly.
 
+### Scheduled Incremental AFP Backups (`aft afp backup`)
+
+Protect aging vintage Mac SCSI drives with automated incremental AFP pull-backups into timestamped local snapshot directories (`<dest>/<YYYY-MM-DD_HHMMSS>/<VolumeName>/` + `manifest.json` + `latest` symlink). Unchanged files (matching AFP modification timestamp, data/resource fork lengths, and 32-byte FinderInfo against the previous snapshot manifest) are hard-linked (including companion `._` AppleDouble sidecars on Linux), while new or modified files preserve 100% of data forks, resource forks, 32-byte FinderInfo, Type/Creator codes, and creation/modification dates:
+
+```bash
+# One-shot incremental backup over TCP/IP (ideal for cron)
+aft afp backup --host 192.168.1.54 --user alex --password-stdin \
+  --volume "Macintosh HD" --dest ~/VintageBackups/PowerMacG4 --keep 14
+
+# Dry-run change summary over EtherTalk without modifying disk
+aft afp backup --transport ethertalk --interface en0 --host 65280.88.250 \
+  --guest --volume "Macintosh HD" --dest ~/VintageBackups/Quadra800 --dry-run
+
+# Continuous foreground scheduler daemon (hourly, daily, or weekly) for Raspberry Pi / systemd
+AFTERTALK_PASSWORD="secret" aft afp backup --host 192.168.1.54 --user alex \
+  --volume "Macintosh HD" --dest /srv/backups/g4 --schedule daily --keep 30
+
+# List existing snapshots and check overdue health (supports --json and --overdue-hours)
+aft afp backup --dest ~/VintageBackups/Quadra800 --list-snapshots --overdue-hours 36
+```
+
+In the AfterTalk desktop app, configure vintage Mac backup targets and schedules under **Settings → Backups** and monitor live progress, snapshot history, and overdue warnings in **Backup Activity**. Over MCP, manage scheduled backups through `service_start(kind: "backup")`, `service_status`, and `service_action` (`list_jobs`, `add_job`, `remove_job`, `run_now`, `cancel`, `list_snapshots`, `refresh`).
 ### Classic Mac NetBoot Server (`aft netboot`)
 
 Boot New World ROM PowerPC Macs (iMac G3, B&W G3, Power Mac G4, iBook, PowerBook G3/G4) diskless over Ethernet (hold `N` at startup) using ProxyDHCP Apple BSDP (`AAPLBSDPC`), read-only TFTP (`Mac OS ROM`), and AfterTalk's integrated `AFPServer` over TCP/DSI:
@@ -830,9 +857,22 @@ aft mac decode ClassicApp.img.sit.bin.hqx --recursive --max-depth 4 --output-dir
 aft mac diskimage list System75.dsk
 aft mac diskimage extract System75.dsk "System Folder/SimpleText" --output ./SimpleText
 
-# List or decode Classic Mac resources (STR, STR#, vers, TEXT, PICT, snd, styl) & export icons as PNG
+# List, decode, disassemble, or export Classic Mac resources (DLOG/DITL, ALRT, WIND, MENU/MBAR,
+# CURS/crsr, PAT /ppat, cicn/ICN#/icl8/icl4/ics8, NFNT/FONT, clut/pltt, vers, STR /STR#,
+# BNDL/FREF, SIZE, cfrg, CODE/DRVR/WDEF/CDEF/MDEF/LDEF/INIT/cdev, PICT, snd , styl, TEXT)
 aft mac resources SimpleText.bin
+aft mac resources SimpleText.bin --type DLOG --id 128
 aft mac resources SimpleText.bin --type vers --id 1
+aft mac resources SimpleText.bin --type CURS --id 128 --export cursor.png
+aft mac resources SimpleText.bin --type "snd " --id 128 --export chime.wav
+aft mac resources SimpleText.bin --type CODE --id 1 --disasm --export main.s
+
+# Disassemble Motorola 68000 code resources (CODE 0 Jump Table, CODE segments, DRVR, WDEF/CDEF/INIT/cdev)
+# with Classic Mac A-line Toolbox & OS trap annotations
+aft mac disasm SimpleText.bin
+aft mac disasm SimpleText.bin --type CODE --id 1 --max-instructions 2000 --output main.s
+
+# Export Classic Mac family icons as PNG
 aft mac icon SimpleText.bin --size 32 --output icon.png
 
 # Inspect & export MacPaint ('PNTG') bitmaps and HyperCard 1.x/2.x ('STAK') stacks (cards & HyperTalk scripts)

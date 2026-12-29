@@ -580,10 +580,22 @@ public enum TimbuktuWire {
                 writeU32BE(message, into: &buf, at: 4)
                 writeU32BE(eventWhenTicks, into: &buf, at: 8)
                 writeU16BE(modifiers.rawValue, into: &buf, at: 16)
-                if !isKeyUp {
-                    let byteIndex = Int(adbKeyCode & 0x7F) >> 3
-                    let bitMask = UInt8(1 << (adbKeyCode & 0x07))
+                // Populate the 128-bit Classic Mac ADB KeyMap with active modifier bits
+                // (*Inside Macintosh: Toolbox Essentials*, Fig. 2-10: Cmd=0x37, Shift=0x38,
+                // CapsLock=0x39, Opt=0x3A, Ctrl=0x3B) plus the primary key when held.
+                @inline(__always)
+                func setKeyMapBit(_ code: UInt8) {
+                    let byteIndex = Int(code & 0x7F) >> 3
+                    let bitMask = UInt8(1 << (code & 0x07))
                     buf[18 + byteIndex] |= bitMask
+                }
+                if modifiers.contains(.command)  { setKeyMapBit(0x37) }
+                if modifiers.contains(.shift)    { setKeyMapBit(0x38) }
+                if modifiers.contains(.capsLock) { setKeyMapBit(0x39) }
+                if modifiers.contains(.option)   { setKeyMapBit(0x3A) }
+                if modifiers.contains(.control)  { setKeyMapBit(0x3B) }
+                if !isKeyUp {
+                    setKeyMapBit(adbKeyCode)
                 }
                 return Data(buf)
             }

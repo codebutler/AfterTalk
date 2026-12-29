@@ -900,6 +900,7 @@ func wasi_gui_init(
                 appState.showHelperMonitor = false
                 appState.showP2PActivity = false
                 appState.showAppleShareActivity = false
+                appState.showBackupActivity = false
                 appState.showPrinters = false
                 appState.showRouterActivity = false
                 appState.showRetroProxyLog = false
@@ -1240,6 +1241,9 @@ private func closeAfterTalkWindowByRawName(_ rawName: String, appState: AppState
         return true
     case AfterTalkWindowID.appleShareActivity:
         appState.showAppleShareActivity = false
+        return true
+    case AfterTalkWindowID.backupActivity:
+        appState.showBackupActivity = false
         return true
     case AfterTalkWindowID.printers:
         appState.showPrinters = false

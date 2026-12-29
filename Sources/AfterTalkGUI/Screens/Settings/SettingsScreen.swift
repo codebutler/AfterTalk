@@ -36,6 +36,7 @@ enum SettingsPane: Int32 {
     case mcp = 10
     case p2p = 11
     case router = 12
+    case backups = 13
 }
 
 /// Status indicator shown as a right-aligned dot in the left nav list.
@@ -97,6 +98,7 @@ struct SettingsScreen: Screen {
 
     private static let servicePanes: [SettingsPane] = [
         .appleShare,
+        .backups,
         .dialIn,
         .macIP,
         .mcp,
@@ -308,6 +310,7 @@ struct SettingsScreen: Screen {
         case .p2p: return "Peers"
         case .router: return "Router"
         case .mcp: return "MCP"
+        case .backups: return "Backups"
         }
     }
 
@@ -327,6 +330,7 @@ struct SettingsScreen: Screen {
         case .p2p: return icons.peers16
         case .router: return icons.router16
         case .mcp: return icons.mcp16
+        case .backups: return icons.volume16
         }
     }
 
@@ -336,6 +340,8 @@ struct SettingsScreen: Screen {
             return p2p.snapshot.pendingRequestCount
         case .mcp:
             return appState.mcpService.pendingApprovals.count
+        case .backups:
+            return appState.backupService.overdueCount
         default:
             return 0
         }
@@ -397,6 +403,13 @@ struct SettingsScreen: Screen {
             let mcp = appState.mcpService
             if mcp.isListening { return .running }
             if !mcp.errorMessage.isEmpty { return .error }
+            return .stopped
+        case .backups:
+            let bk = appState.backupService
+            if !bk.errorMessage.isEmpty { return .error }
+            if bk.hasAnyRunning { return .starting }
+            if bk.overdueCount > 0 { return .error }
+            if bk.isSchedulerRunning { return .running }
             return .stopped
         }
     }
@@ -484,6 +497,8 @@ struct SettingsScreen: Screen {
                     renderAppearanceBody(width: paneWidth)
                 case .mcp:
                     renderMCPBody(width: paneWidth)
+                case .backups:
+                    renderBackupsBody(width: paneWidth)
                 }
             }
         }
@@ -522,6 +537,8 @@ struct SettingsScreen: Screen {
             renderAppearanceHeader(width: width)
         case .mcp:
             renderMCPHeader(width: width)
+        case .backups:
+            renderBackupsHeader(width: width)
         }
     }
 
