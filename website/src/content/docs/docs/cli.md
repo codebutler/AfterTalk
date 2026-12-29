@@ -375,7 +375,7 @@ Manage your encrypted peer identity, invites, trust requests, folder ACLs, and r
 | `aft p2p directory` | Browse peers advertising on the public directory | `--wait <4>` |
 | `aft p2p status` | Show local identity, trusted peers, pending requests, and blocks | — |
 | `aft p2p export` / `import <file>` | Back up or restore your encrypted peer identity | `export`: `--out <file> --passphrase <pw>`; `import`: `--passphrase <pw>` |
-| `aft p2p run` | Run the headless Internet Peering daemon | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--share <path\|Name=path>` (repeatable), `--auto-approve`, `--status-json` |
+| `aft p2p run` | Run the headless Internet Peering daemon (with automatic safe soft-seed local LAN bridging for bridged peers) | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--auto-approve`, `--status-json` |
 
 ---
 

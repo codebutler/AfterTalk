@@ -40,6 +40,9 @@ public struct P2PNodeConfig: Codable, Equatable, Sendable {
     public var turnServer: TURNServerConfig
     public var advertisedServices: [String]
     public var powDifficulty: Int
+    /// Configuration for automatic safe `.softSeed` local AppleTalk LAN bridging when one or
+    /// more Trusted Peers have `allowRouterBridge == true` (Issue #399).
+    public var autoLANBridge: P2PAutoLANBridgeConfig
 
     /// Non-blocking local host name suitable for calling from any Swift cooperative context
     /// without invoking deprecated `Host.current()` Mach/DNS lookups.
@@ -60,7 +63,8 @@ public struct P2PNodeConfig: Codable, Equatable, Sendable {
         relays: [String] = TrysteroTopics.defaultRelays,
         turnServer: TURNServerConfig = TURNServerConfig(),
         advertisedServices: [String] = ["AppleShare"],
-        powDifficulty: Int = 12
+        powDifficulty: Int = 12,
+        autoLANBridge: P2PAutoLANBridgeConfig = P2PAutoLANBridgeConfig()
     ) {
         self.displayName = displayName
         self.zoneName = zoneName
@@ -71,6 +75,27 @@ public struct P2PNodeConfig: Codable, Equatable, Sendable {
         self.turnServer = turnServer
         self.advertisedServices = advertisedServices
         self.powDifficulty = powDifficulty
+        self.autoLANBridge = autoLANBridge
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case displayName, zoneName, note, visibility, privacyPolicy, relays
+        case turnServer, advertisedServices, powDifficulty, autoLANBridge
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? Self.defaultLocalHostName
+        self.zoneName = try c.decodeIfPresent(String.self, forKey: .zoneName) ?? "AfterTalk"
+        self.note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        self.visibility = try c.decodeIfPresent(PeerVisibility.self, forKey: .visibility) ?? .unlisted
+        self.privacyPolicy = try c.decodeIfPresent(RequestPrivacyPolicy.self, forKey: .privacyPolicy) ?? .directoryAndCodes
+        let decodedRelays = try c.decodeIfPresent([String].self, forKey: .relays) ?? []
+        self.relays = decodedRelays.isEmpty ? TrysteroTopics.defaultRelays : decodedRelays
+        self.turnServer = try c.decodeIfPresent(TURNServerConfig.self, forKey: .turnServer) ?? TURNServerConfig()
+        self.advertisedServices = try c.decodeIfPresent([String].self, forKey: .advertisedServices) ?? ["AppleShare"]
+        self.powDifficulty = try c.decodeIfPresent(Int.self, forKey: .powDifficulty) ?? 12
+        self.autoLANBridge = try c.decodeIfPresent(P2PAutoLANBridgeConfig.self, forKey: .autoLANBridge) ?? P2PAutoLANBridgeConfig()
     }
 }
 
@@ -103,6 +128,8 @@ public struct P2PSnapshot: Equatable, Sendable {
     public let activeGuestPeerIDs: [String]
     /// Cumulative always-on low-latency DDP priority queue telemetry across P2P links.
     public let ddpPriorityStats: P2PGameModeQueueStats
+    /// Live status of the automatic safe `.softSeed` local AppleTalk LAN bridge.
+    public let autoLANBridgeStatus: P2PAutoLANBridgeStatus
 
     public var pendingRequestCount: Int { incomingRequests.count }
     public var directoryCount: Int { directoryPeers.count }
@@ -139,7 +166,8 @@ public struct P2PSnapshot: Equatable, Sendable {
         connectionStates: [String: PeerConnectionState] = [:],
         activeAliases: [String: [NetworkRangeAlias]] = [:],
         activeGuestPeerIDs: [String] = [],
-        ddpPriorityStats: P2PGameModeQueueStats = P2PGameModeQueueStats()
+        ddpPriorityStats: P2PGameModeQueueStats = P2PGameModeQueueStats(),
+        autoLANBridgeStatus: P2PAutoLANBridgeStatus = .standby
     ) {
         self.isRunning = isRunning
         self.peerID = peerID
@@ -158,6 +186,7 @@ public struct P2PSnapshot: Equatable, Sendable {
         self.activeAliases = activeAliases
         self.activeGuestPeerIDs = activeGuestPeerIDs
         self.ddpPriorityStats = ddpPriorityStats
+        self.autoLANBridgeStatus = autoLANBridgeStatus
     }
 }
 
@@ -171,7 +200,8 @@ public actor P2PManager {
         let encryptionPublicKeyHex: String
         let isPublicGuest: Bool
         let sessionNonce: String
-        let link: any PeerChannelLink
+        let linkFanout: PeerChannelLinkFanout
+        let serviceLink: any PeerChannelLink
         var routerPort: P2PRouterPort?
         var remoteVirtualNetwork: UInt16
         var state: PeerConnectionState
@@ -227,12 +257,33 @@ public actor P2PManager {
     private nonisolated let peerOriginTable = PeerOriginTable()
     public nonisolated let datagramService: P2PAppleTalkService
 
+    /// Injectable factory creating an `AppleTalkRouter` for automatic `.softSeed` local LAN
+    /// bridging (defaults to live `AppleTalkRouter(config:)`; tests can inject in-memory ports).
+    public typealias AutoLANBridgeRouterFactory = @Sendable (AppleTalkRouterConfig) async throws -> AppleTalkRouter
+
     private var config: P2PNodeConfig
     private let signaling: any SignalingTransport
     private let inMemoryPeerNetwork: InMemoryPeerNetwork?
-    private weak var attachedRouter: AppleTalkRouter?
+    /// Explicitly user-managed `AppleTalkRouter` attached via `attachRouter(_:)`.
+    /// `P2PManager` never modifies its ports or stops it when P2P disconnects or stops.
+    private weak var userAttachedRouter: AppleTalkRouter?
+    /// Internally auto-started safe `.softSeed` `AppleTalkRouter` owned by `P2PManager` when
+    /// `config.autoLANBridge.enabled == true` and at least one trusted peer has `allowRouterBridge`.
+    private var autoManagedRouter: AppleTalkRouter?
+    private var autoManagedBridgeSignature: String?
+    private var autoBridgeStatus: P2PAutoLANBridgeStatus
+    private var bridgeReconcileGeneration: UInt64 = 0
+    private var autoBridgeProbeNotifyTask: Task<Void, Never>?
+    private let localInterfacesProvider: @Sendable () async -> [String]
+    private let autoLANBridgeRouterFactory: AutoLANBridgeRouterFactory
+    private let autoLANBridgeSoftSeedTimeout: Duration
     private weak var attachedAFPServer: AFPServerCore?
     private var shareAudienceProvider: (@Sendable (String) -> AFPP2PAudience)?
+
+    /// Active router currently hosting bridged `P2PRouterPort`s (user-managed takes precedence).
+    private var effectiveRouter: AppleTalkRouter? {
+        userAttachedRouter ?? autoManagedRouter
+    }
 
     private struct PendingWebRTC {
         let nonce: String
@@ -273,7 +324,10 @@ public actor P2PManager {
         config: P2PNodeConfig = P2PNodeConfig(),
         signaling: (any SignalingTransport)? = nil,
         inMemoryPeerNetwork: InMemoryPeerNetwork? = nil,
-        enableSTUN: Bool = true
+        enableSTUN: Bool = true,
+        localInterfacesProvider: (@Sendable () async -> [String])? = nil,
+        autoLANBridgeRouterFactory: AutoLANBridgeRouterFactory? = nil,
+        autoLANBridgeSoftSeedTimeout: Duration = AppleTalkRouterConfig.Defaults.softSeedProbeTimeout
     ) {
         self.identity = identity
         self.trustStore = trustStore
@@ -281,6 +335,12 @@ public actor P2PManager {
         self.signaling = signaling ?? NostrRelayPool(relayURLs: config.relays)
         self.inMemoryPeerNetwork = inMemoryPeerNetwork
         self.enableSTUN = enableSTUN
+        self.localInterfacesProvider = localInterfacesProvider ?? { P2PAutoLANBridgeBuilder.defaultLocalInterfaces() }
+        self.autoLANBridgeRouterFactory = autoLANBridgeRouterFactory ?? { routerConfig in
+            AppleTalkRouter(config: routerConfig)
+        }
+        self.autoLANBridgeSoftSeedTimeout = autoLANBridgeSoftSeedTimeout
+        self.autoBridgeStatus = config.autoLANBridge.enabled ? .standby : .disabled
         self.datagramService = P2PAppleTalkService(
             virtualNetwork: identity.defaultVirtualNetwork,
             localNode: identity.defaultVirtualNode
@@ -291,10 +351,300 @@ public actor P2PManager {
         self.notifCont = cont
     }
 
-    // MARK: - Attachment Hooks (Router + AFPServer)
+    // MARK: - Attachment Hooks (Router + AFPServer + Auto-LAN Bridge)
 
-    public func attachRouter(_ router: AppleTalkRouter?) {
-        self.attachedRouter = router
+    /// Tears down any P2P-auto-started `.softSeed` bridge BEFORE a user-configured
+    /// `AppleTalkRouter` opens its local ports, preventing USB serial (`TashTalk`) or
+    /// interface contention while never touching user router state.
+    public func prepareForUserRouterStart() async {
+        bridgeReconcileGeneration &+= 1
+        await stopAutoManagedRouter()
+    }
+
+    /// Attaches or detaches an explicitly user-managed `AppleTalkRouter`.
+    ///
+    /// - When `router != nil`: tears down any auto-started `.softSeed` bridge, attaches to the
+    ///   user's router without modifying its ports, and hot-plugs all currently connected bridged
+    ///   trusted peer sessions onto `router`.
+    /// - When `router == nil`: detaches P2P ports from the previous user router and reconciles
+    ///   the automatic `.softSeed` LAN bridge if any trusted peer still requires bridging.
+    public func attachRouter(_ router: AppleTalkRouter?) async {
+        let oldUserRouter = userAttachedRouter
+        if oldUserRouter === router {
+            if let router {
+                await attachAllBridgedSessions(to: router)
+            }
+            return
+        }
+
+        // Detach existing P2P ports from whichever router previously hosted them.
+        if let prev = effectiveRouter {
+            await detachAllSessionPorts(from: prev)
+        }
+
+        userAttachedRouter = router
+        if let router {
+            // User router takes ownership; stop any auto-started bridge so ports don't conflict.
+            bridgeReconcileGeneration &+= 1
+            await stopAutoManagedRouter()
+            await attachAllBridgedSessions(to: router)
+            let snap = await router.snapshot()
+            let localIfaces = snap.ports.filter { !$0.kind.isExterior }.map(\.interface)
+            autoBridgeStatus = P2PAutoLANBridgeStatus(
+                state: .usingUserRouter,
+                autoEnabled: config.autoLANBridge.enabled,
+                bridgedInterfaces: localIfaces,
+                joinedExistingRouter: false,
+                detail: nil
+            )
+            notifCont.yield(.snapshotChanged)
+        } else {
+            await reconcileAutoLANBridge()
+        }
+    }
+
+    /// Returns the currently active bridge router (user-managed if attached, else auto-started).
+    public func activeBridgeRouter() -> AppleTalkRouter? {
+        effectiveRouter
+    }
+
+    /// Returns `true` when `P2PManager` is currently running an auto-started `.softSeed` bridge.
+    public func isAutoManagedBridgeActive() -> Bool {
+        autoManagedRouter != nil
+    }
+
+    /// Returns a live `RouterSnapshot` of the auto-started `.softSeed` LAN bridge when active
+    /// (returns `nil` when using a user-managed router or when no auto-bridge is running).
+    public func activeBridgeRouterSnapshot() async -> RouterSnapshot? {
+        guard let autoRouter = autoManagedRouter else { return nil }
+        return await autoRouter.snapshot()
+    }
+
+    /// Updates the local interface discovery closure at runtime (for example, when GUI active
+    /// AppleTalk browsing interfaces change) and reconciles the auto-LAN bridge if active.
+    public func reconcileAutoLANBridgeNow() async {
+        await reconcileAutoLANBridge()
+    }
+
+    private var hasAnyBridgedTrustedPeer: Bool {
+        trustStore.trustedPeers.contains { $0.permissions.allowRouterBridge }
+    }
+
+    /// Reconciles the automatic safe `.softSeed` local AppleTalk LAN bridge against current
+    /// `isRunning`, `userAttachedRouter`, `config.autoLANBridge`, and trusted peer permissions.
+    ///
+    /// Safety invariants:
+    /// - Never modifies or stops `userAttachedRouter`.
+    /// - Always constructs local ports in `RouterSeedMode.softSeed` mode via
+    ///   `P2PAutoLANBridgeBuilder.buildRouterConfig(...)` so an existing LAN seed router is
+    ///   joined non-seed without conflicting broadcasts.
+    /// - On interface open failure (e.g., no BPF permission or no active interface), falls back
+    ///   gracefully to standalone `P2PAppleTalkService` without breaking P2P.
+    private func reconcileAutoLANBridge() async {
+        bridgeReconcileGeneration &+= 1
+        let gen = bridgeReconcileGeneration
+
+        // 1. User-managed router always takes precedence; never start a competing auto-bridge.
+        if let userRouter = userAttachedRouter {
+            await stopAutoManagedRouter()
+            await attachAllBridgedSessions(to: userRouter)
+            let snap = await userRouter.snapshot()
+            let localIfaces = snap.ports.filter { !$0.kind.isExterior }.map(\.interface)
+            autoBridgeStatus = P2PAutoLANBridgeStatus(
+                state: .usingUserRouter,
+                autoEnabled: config.autoLANBridge.enabled,
+                bridgedInterfaces: localIfaces,
+                joinedExistingRouter: false,
+                detail: nil
+            )
+            notifCont.yield(.snapshotChanged)
+            return
+        }
+
+        // 2. Opted out -> tear down any auto-started bridge cleanly.
+        guard config.autoLANBridge.enabled else {
+            await stopAutoManagedRouter()
+            autoBridgeStatus = .disabled
+            notifCont.yield(.snapshotChanged)
+            return
+        }
+
+        // 3. P2P stopped or no trusted peer has Bridge enabled -> tear down auto-bridge to standby.
+        guard isRunning, hasAnyBridgedTrustedPeer else {
+            await stopAutoManagedRouter()
+            autoBridgeStatus = .standby
+            notifCont.yield(.snapshotChanged)
+            return
+        }
+
+        // 4. Resolve candidate local AppleTalk interfaces (explicit override or host discovery).
+        let explicitIfaces = P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(config.autoLANBridge.interfaces)
+        let resolvedIfaces: [String]
+        if !explicitIfaces.isEmpty {
+            resolvedIfaces = explicitIfaces
+        } else {
+            let discovered = await localInterfacesProvider()
+            guard gen == bridgeReconcileGeneration, isRunning, userAttachedRouter == nil,
+                  config.autoLANBridge.enabled, hasAnyBridgedTrustedPeer else {
+                return
+            }
+            resolvedIfaces = P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(discovered)
+        }
+
+        guard !resolvedIfaces.isEmpty else {
+            await stopAutoManagedRouter()
+            autoBridgeStatus = P2PAutoLANBridgeStatus(
+                state: .fallbackStandalone,
+                autoEnabled: true,
+                bridgedInterfaces: [],
+                joinedExistingRouter: false,
+                detail: "no active local AppleTalk interface available."
+            )
+            p2pLogger.info("Auto-LAN bridge fell back to standalone P2P: no active local AppleTalk interface")
+            notifCont.yield(.snapshotChanged)
+            return
+        }
+
+        let fallbackZone = config.autoLANBridge.fallbackZoneName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? config.zoneName
+            : config.autoLANBridge.fallbackZoneName
+        let desiredSignature = "\(resolvedIfaces.map { $0.lowercased() }.joined(separator: ","))|\(fallbackZone.lowercased())|\(config.autoLANBridge.fallbackNetworkBase)"
+
+        // 5. Already running with matching interfaces & fallback zone -> ensure bridged sessions attached.
+        if let existing = autoManagedRouter, autoManagedBridgeSignature == desiredSignature {
+            await attachAllBridgedSessions(to: existing)
+            await refreshAutoBridgeStatusFromRouter(existing)
+            notifCont.yield(.snapshotChanged)
+            return
+        }
+
+        // 6. Start (or restart for new interface set) a safe `.softSeed` AppleTalkRouter.
+        await stopAutoManagedRouter()
+        autoBridgeStatus = P2PAutoLANBridgeStatus(
+            state: .starting,
+            autoEnabled: true,
+            bridgedInterfaces: resolvedIfaces,
+            joinedExistingRouter: false,
+            detail: nil
+        )
+        notifCont.yield(.snapshotChanged)
+
+        do {
+            let routerConfig = try P2PAutoLANBridgeBuilder.buildRouterConfig(
+                interfaces: resolvedIfaces,
+                fallbackZone: fallbackZone,
+                fallbackNetworkBase: config.autoLANBridge.fallbackNetworkBase,
+                softSeedProbeTimeout: autoLANBridgeSoftSeedTimeout
+            )
+            let candidate = try await autoLANBridgeRouterFactory(routerConfig)
+            try await candidate.start()
+
+            // Re-check actor state after suspension points so racing stop()/attachRouter() wins cleanly.
+            guard gen == bridgeReconcileGeneration, isRunning, userAttachedRouter == nil,
+                  config.autoLANBridge.enabled, hasAnyBridgedTrustedPeer else {
+                await candidate.stop()
+                return
+            }
+
+            autoManagedRouter = candidate
+            autoManagedBridgeSignature = desiredSignature
+            await attachAllBridgedSessions(to: candidate)
+            await refreshAutoBridgeStatusFromRouter(candidate)
+            scheduleAutoBridgeProbeRefresh(generation: gen)
+            p2pLogger.info("Auto-started safe soft-seed P2P LAN bridge on \(resolvedIfaces.joined(separator: ", "))")
+            notifCont.yield(.snapshotChanged)
+        } catch {
+            guard gen == bridgeReconcileGeneration else { return }
+            let reason = error.localizedDescription
+            autoBridgeStatus = P2PAutoLANBridgeStatus(
+                state: .fallbackStandalone,
+                autoEnabled: true,
+                bridgedInterfaces: [],
+                joinedExistingRouter: false,
+                detail: "could not open \(resolvedIfaces.joined(separator: ", ")) (\(reason))."
+            )
+            p2pLogger.warning("Auto-LAN bridge fell back to standalone P2P on \(resolvedIfaces.joined(separator: ", ")): \(reason)")
+            notifCont.yield(.snapshotChanged)
+        }
+    }
+
+    private func scheduleAutoBridgeProbeRefresh(generation: UInt64) {
+        autoBridgeProbeNotifyTask?.cancel()
+        let delay = autoLANBridgeSoftSeedTimeout + .milliseconds(150)
+        autoBridgeProbeNotifyTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            await self.refreshAutoBridgeAfterProbe(expectedGeneration: generation)
+        }
+    }
+
+    private func refreshAutoBridgeAfterProbe(expectedGeneration: UInt64) async {
+        guard expectedGeneration == bridgeReconcileGeneration,
+              let router = autoManagedRouter else {
+            return
+        }
+        await refreshAutoBridgeStatusFromRouter(router)
+        notifCont.yield(.snapshotChanged)
+    }
+
+    private func refreshAutoBridgeStatusFromRouter(_ router: AppleTalkRouter) async {
+        let snap = await router.snapshot()
+        let localPorts = snap.ports.filter { !$0.kind.isExterior }
+        let ifaces = localPorts.map(\.interface)
+        let joinedExisting = localPorts.contains { $0.joinedExistingRouter }
+        autoBridgeStatus = P2PAutoLANBridgeStatus(
+            state: .active,
+            autoEnabled: config.autoLANBridge.enabled,
+            bridgedInterfaces: ifaces,
+            joinedExistingRouter: joinedExisting,
+            detail: nil
+        )
+    }
+
+    private func stopAutoManagedRouter() async {
+        autoBridgeProbeNotifyTask?.cancel()
+        autoBridgeProbeNotifyTask = nil
+        guard let router = autoManagedRouter else {
+            autoManagedBridgeSignature = nil
+            return
+        }
+        autoManagedRouter = nil
+        autoManagedBridgeSignature = nil
+        await detachAllSessionPorts(from: router)
+        await router.stop()
+        p2pLogger.info("Stopped auto-started P2P soft-seed LAN bridge")
+    }
+
+    private func attachAllBridgedSessions(to router: AppleTalkRouter) async {
+        for key in Array(activeSessions.keys) {
+            guard let session = activeSessions[key],
+                  !session.isPublicGuest,
+                  session.routerPort == nil,
+                  let peer = trustStore.trustedPeer(for: key),
+                  peer.permissions.allowRouterBridge else {
+                continue
+            }
+            let policy = peer.permissions.toRouterPolicy(isPublicGuest: false)
+            let port = makeRouterPort(for: session, policy: policy, router: router)
+            await port.updateGameLobbySockets(activeGameLobbySockets)
+            if (try? await router.attachPort(port)) != nil {
+                if var latest = activeSessions[key], latest.sessionNonce == session.sessionNonce {
+                    latest.routerPort = port
+                    activeSessions[key] = latest
+                } else {
+                    await router.detachPort(id: port.id)
+                }
+            }
+        }
+    }
+
+    private func detachAllSessionPorts(from router: AppleTalkRouter) async {
+        for key in Array(activeSessions.keys) {
+            guard var session = activeSessions[key], let port = session.routerPort else { continue }
+            session.routerPort = nil
+            activeSessions[key] = session
+            await router.detachPort(id: port.id)
+        }
     }
 
     public func attachAFPServer(_ server: AFPServerCore?) {
@@ -386,6 +736,9 @@ public actor P2PManager {
             }
         }
 
+        // Ensure safe `.softSeed` local LAN bridge is active if any trusted peer has Bridge enabled
+        await reconcileAutoLANBridge()
+
         // Publish initial presence if Discoverable/Public, and kick off trusted peer handshakes
         await publishPresenceIfVisible()
         for peer in trustStore.trustedPeers {
@@ -424,6 +777,21 @@ public actor P2PManager {
         for s in sessions {
             await teardownSession(s)
         }
+        // Tear down any auto-started `.softSeed` bridge cleanly; NEVER stop `userAttachedRouter`!
+        bridgeReconcileGeneration &+= 1
+        await stopAutoManagedRouter()
+        if let userRouter = userAttachedRouter {
+            let snap = await userRouter.snapshot()
+            autoBridgeStatus = P2PAutoLANBridgeStatus(
+                state: .usingUserRouter,
+                autoEnabled: config.autoLANBridge.enabled,
+                bridgedInterfaces: snap.ports.filter { !$0.kind.isExterior }.map(\.interface),
+                joinedExistingRouter: false,
+                detail: nil
+            )
+        } else {
+            autoBridgeStatus = config.autoLANBridge.enabled ? .standby : .disabled
+        }
         for (_, pending) in pendingWebRTCTransports {
             await pending.transport.close()
         }
@@ -438,11 +806,17 @@ public actor P2PManager {
 
     public func updateConfig(_ mutate: @Sendable (inout P2PNodeConfig) -> Void) async {
         let oldVis = config.visibility
+        let oldBridge = config.autoLANBridge
+        let oldZone = config.zoneName
         mutate(&config)
         if isRunning && config.visibility != oldVis {
             await publishPresenceIfVisible()
         }
-        notifCont.yield(.snapshotChanged)
+        if config.autoLANBridge != oldBridge || config.zoneName != oldZone {
+            await reconcileAutoLANBridge()
+        } else {
+            notifCont.yield(.snapshotChanged)
+        }
     }
 
     /// Registers the active LAN game lobby DDP sockets so the always-on low-latency
@@ -602,6 +976,9 @@ public actor P2PManager {
             return nil
         }
         await subscribeOnce(topicTag: TrysteroTopics.pairwiseTopicHash(identity.peerID, peer.peerID), since: nil)
+        if peer.permissions.allowRouterBridge {
+            await reconcileAutoLANBridge()
+        }
         try? await sendSealedInboxMessage(
             kind: .trustAccepted,
             toPeerID: peer.peerID,
@@ -644,6 +1021,9 @@ public actor P2PManager {
         let existing = trustStore.trustedPeer(for: key)
         trustStore.removeTrustedPeer(peerID: key)
         await disconnectPeerImmediately(peerID: key)
+        if existing?.permissions.allowRouterBridge == true {
+            await reconcileAutoLANBridge()
+        }
         if let existing {
             try? await sendSealedInboxMessage(
                 kind: .trustRevoked,
@@ -663,6 +1043,9 @@ public actor P2PManager {
         let existing = trustStore.trustedPeer(for: key)
         trustStore.blockPeer(peerID: key, displayName: displayName)
         await disconnectPeerImmediately(peerID: key)
+        if existing?.permissions.allowRouterBridge == true {
+            await reconcileAutoLANBridge()
+        }
         if let existing {
             try? await sendSealedInboxMessage(
                 kind: .trustRevoked,
@@ -695,10 +1078,15 @@ public actor P2PManager {
         let newPolicy = updated.permissions.toRouterPolicy(isPublicGuest: false)
         await datagramService.updatePeerPolicy(peerID: key, policy: newPolicy)
 
+        // Ensure auto-LAN bridge starts when first peer enables Bridge, or tears down when last disables it.
+        if updated.permissions.allowRouterBridge {
+            await reconcileAutoLANBridge()
+        }
+
         if var session = activeSessions[key] {
             if let routerPort = session.routerPort {
                 await routerPort.updatePolicy(newPolicy)
-                if let router = attachedRouter {
+                if let router = effectiveRouter {
                     if updated.permissions.allowRouterBridge {
                         await router.updatePortPolicy(id: routerPort.id, policy: newPolicy)
                     } else {
@@ -707,8 +1095,8 @@ public actor P2PManager {
                         activeSessions[key] = session
                     }
                 }
-            } else if updated.permissions.allowRouterBridge, let router = attachedRouter {
-                let port = makeRouterPort(for: session, policy: newPolicy)
+            } else if updated.permissions.allowRouterBridge, let router = effectiveRouter {
+                let port = makeRouterPort(for: session, policy: newPolicy, router: router)
                 await port.updateGameLobbySockets(activeGameLobbySockets)
                 if (try? await router.attachPort(port)) != nil {
                     session.routerPort = port
@@ -716,7 +1104,12 @@ public actor P2PManager {
                 }
             }
         }
-        notifCont.yield(.snapshotChanged)
+
+        if !updated.permissions.allowRouterBridge {
+            await reconcileAutoLANBridge()
+        } else {
+            notifCont.yield(.snapshotChanged)
+        }
     }
 
     /// Set a per-share override (`Default`/nil, `Hidden`, `Read-Only`, `Read & Write`) for a Trusted Peer.
@@ -733,7 +1126,7 @@ public actor P2PManager {
     /// Trigger ICE restart on all active peer links (called automatically on sleep/wake or network switch).
     public func restartAllTransports() async {
         for session in activeSessions.values {
-            await session.link.restartICE()
+            await session.linkFanout.restartICE()
         }
     }
 
@@ -746,7 +1139,7 @@ public actor P2PManager {
         var priorityStats = await datagramService.gameModeQueueStats()
 
         for (pid, session) in activeSessions {
-            states[pid] = await session.link.connectionState()
+            states[pid] = await session.linkFanout.connectionState()
             var aliasRanges: [AppleTalkNetworkRange] = []
             if let port = session.routerPort {
                 let portAliases = await port.activeAliases()
@@ -771,6 +1164,19 @@ public actor P2PManager {
             .filter { now.timeIntervalSince($0.seenAt) <= Self.directoryTTLSeconds && $0.peerID != identity.peerID }
             .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
 
+        if let autoRouter = autoManagedRouter {
+            await refreshAutoBridgeStatusFromRouter(autoRouter)
+        } else if let userRouter = userAttachedRouter {
+            let rSnap = await userRouter.snapshot()
+            autoBridgeStatus = P2PAutoLANBridgeStatus(
+                state: .usingUserRouter,
+                autoEnabled: config.autoLANBridge.enabled,
+                bridgedInterfaces: rSnap.ports.filter { !$0.kind.isExterior }.map(\.interface),
+                joinedExistingRouter: false,
+                detail: nil
+            )
+        }
+
         let relays = await signaling.relayStatuses()
         let connectedCount = await signaling.connectedRelayCount()
         return P2PSnapshot(
@@ -790,7 +1196,8 @@ public actor P2PManager {
             connectionStates: states,
             activeAliases: aliases,
             activeGuestPeerIDs: guests,
-            ddpPriorityStats: priorityStats
+            ddpPriorityStats: priorityStats,
+            autoLANBridgeStatus: autoBridgeStatus
         )
     }
 
@@ -927,6 +1334,9 @@ public actor P2PManager {
                 notifCont.yield(.snapshotChanged)
             case .autoApprovedByInvite(let peer):
                 await subscribeOnce(topicTag: TrysteroTopics.pairwiseTopicHash(identity.peerID, peer.peerID), since: nil)
+                if peer.permissions.allowRouterBridge {
+                    await reconcileAutoLANBridge()
+                }
                 try? await sendSealedInboxMessage(
                     kind: .trustAccepted,
                     toPeerID: peer.peerID,
@@ -962,6 +1372,9 @@ public actor P2PManager {
                 zoneName: msg.zoneName
             ) {
                 await subscribeOnce(topicTag: TrysteroTopics.pairwiseTopicHash(identity.peerID, peer.peerID), since: nil)
+                if peer.permissions.allowRouterBridge {
+                    await reconcileAutoLANBridge()
+                }
                 await initiatePeerConnection(
                     peerID: peer.peerID,
                     encryptionPublicKeyHex: peer.encryptionPublicKeyHex,
@@ -1062,7 +1475,7 @@ public actor P2PManager {
                 pendingWebRTCTransports.removeValue(forKey: peerID)
                 if let old = activeSessions.removeValue(forKey: peerID) {
                     await datagramService.detachPeer(peerID: old.peerID)
-                    if let oldPort = old.routerPort, let router = attachedRouter {
+                    if let oldPort = old.routerPort, let router = effectiveRouter {
                         await router.detachPort(id: oldPort.id)
                     }
                 }
@@ -1289,6 +1702,11 @@ public actor P2PManager {
         let remotePub = Data(p2pHexString: key) ?? Data()
         let remoteVNet = remotePub.count == 32 ? NodeIdentity.defaultVirtualNetwork(for: remotePub) : 40001
 
+        // Multiplex the single PeerChannelLink safely between P2PAppleTalkService and
+        // dynamically attached/detached P2PRouterPort instances without AsyncStream contention.
+        let fanout = PeerChannelLinkFanout(upstream: link)
+        let serviceLink = fanout.makeSubscriber(replayControl: false)
+
         // Attach to standalone P2PAppleTalkService (always active for direct Chooser/AFP/PAP!)
         await datagramService.attachPeer(
             peerID: key,
@@ -1296,7 +1714,7 @@ public actor P2PManager {
             isPublicGuest: isPublicGuest,
             remoteVirtualNetwork: remoteVNet,
             policy: policy,
-            link: link
+            link: serviceLink
         )
 
         var session = ActivePeerSession(
@@ -1305,15 +1723,21 @@ public actor P2PManager {
             encryptionPublicKeyHex: encryptionPublicKeyHex,
             isPublicGuest: isPublicGuest,
             sessionNonce: sessionNonce,
-            link: link,
+            linkFanout: fanout,
+            serviceLink: serviceLink,
             routerPort: nil,
             remoteVirtualNetwork: remoteVNet,
-            state: await link.connectionState()
+            state: await fanout.connectionState()
         )
 
-        // Dynamically hot-plug into AppleTalkRouter if Bridge Local Macs is enabled!
-        if !isPublicGuest, perms.allowRouterBridge, let router = attachedRouter {
-            let port = makeRouterPort(for: session, policy: policy)
+        // Ensure safe `.softSeed` auto-LAN bridge is ready if this peer requires bridging and no router is running yet
+        if !isPublicGuest, perms.allowRouterBridge, effectiveRouter == nil, config.autoLANBridge.enabled {
+            await reconcileAutoLANBridge()
+        }
+
+        // Dynamically hot-plug into AppleTalkRouter (user-managed or auto-started soft-seed) if Bridge Local Macs is enabled!
+        if !isPublicGuest, perms.allowRouterBridge, let router = effectiveRouter {
+            let port = makeRouterPort(for: session, policy: policy, router: router)
             await port.updateGameLobbySockets(activeGameLobbySockets)
             if (try? await router.attachPort(port)) != nil {
                 session.routerPort = port
@@ -1326,22 +1750,28 @@ public actor P2PManager {
             : .p2pTrusted(peerID: key, displayName: displayName)
         peerOriginTable.set(peerID: key, networks: [remoteVNet], ranges: [], origin: origin)
         trustStore.touchLastSeen(peerID: key)
-        notifCont.yield(.peerConnected(peerID: key, displayName: displayName, relayed: link.isRelayed))
+        notifCont.yield(.peerConnected(peerID: key, displayName: displayName, relayed: fanout.isRelayed))
         notifCont.yield(.snapshotChanged)
     }
 
-    private func makeRouterPort(for session: ActivePeerSession, policy: PortForwardingPolicy) -> P2PRouterPort {
-        let routerRef = attachedRouter
+    private func makeRouterPort(
+        for session: ActivePeerSession,
+        policy: PortForwardingPolicy,
+        router: AppleTalkRouter? = nil
+    ) -> P2PRouterPort {
+        let routerRef = router ?? effectiveRouter
+        let portLink = session.linkFanout.makeSubscriber(replayControl: true)
         return P2PRouterPort(
             peerID: session.peerID,
             displayName: session.displayName,
             isPublicGuest: session.isPublicGuest,
             policy: policy,
-            link: session.link,
+            link: portLink,
             localPeerID: identity.peerID,
             localDisplayName: config.displayName,
             localZoneName: config.zoneName,
             localVirtualNetwork: identity.defaultVirtualNetwork,
+            closesLinkOnClose: false,
             occupiedRangesProvider: {
                 guard let routerRef else { return [] }
                 return await routerRef.usedNetworkRanges()
@@ -1370,10 +1800,11 @@ public actor P2PManager {
     private func teardownSession(_ session: ActivePeerSession) async {
         peerOriginTable.remove(peerID: session.peerID)
         await datagramService.detachPeer(peerID: session.peerID)
-        if let port = session.routerPort, let router = attachedRouter {
+        if let port = session.routerPort, let router = effectiveRouter {
             await router.detachPort(id: port.id)
         }
-        await session.link.close()
+        await session.serviceLink.close()
+        await session.linkFanout.close()
     }
 
     // MARK: - Signaling Helpers
@@ -1593,7 +2024,13 @@ public actor P2PManager {
     private let notifContinuation: AsyncStream<P2PNotificationEvent>.Continuation
     public nonisolated let notifications: AsyncStream<P2PNotificationEvent>
 
-    public init(identity: NodeIdentity, trustStore: TrustStore, config: P2PNodeConfig) {
+    public init(
+        identity: NodeIdentity,
+        trustStore: TrustStore,
+        config: P2PNodeConfig,
+        localInterfacesProvider: (@Sendable () async -> [String])? = nil
+    ) {
+        _ = localInterfacesProvider
         self.identity = identity
         self.trustStore = trustStore
         self.config = config
@@ -1795,7 +2232,10 @@ public actor P2PManager {
         }
     }
 
+    public func prepareForUserRouterStart() {}
     public func attachRouter(_ router: AppleTalkRouter?) {}
+    public func activeBridgeRouterSnapshot() -> RouterSnapshot? { nil }
+    public func reconcileAutoLANBridgeNow() {}
     public func attachAFPServer(_ server: AFPServerCore?) {}
 
     public func createInviteURI(
@@ -2045,7 +2485,8 @@ public actor P2PManager {
             directoryPeers: sortedDir,
             connectionStates: connStates,
             activeAliases: [:],
-            activeGuestPeerIDs: guestPeerIDs
+            activeGuestPeerIDs: guestPeerIDs,
+            autoLANBridgeStatus: config.autoLANBridge.enabled ? .standby : .disabled
         )
     }
 }

@@ -10,6 +10,7 @@ import Foundation
 import SwiftImGui
 import CImGui
 import AppleTalkCore
+import AppleTalkP2P
 import AppleTalkRouter
 
 extension SettingsScreen {
@@ -30,8 +31,17 @@ extension SettingsScreen {
             subtitle = "Opening ports and acquiring AppleTalk addresses..."
             control = .starting { [self] in router.stop() }
         } else {
+            let autoBridge = p2p.snapshot.autoLANBridgeStatus
             title = "AppleTalk Router is off."
-            subtitle = "Bridge EtherTalk, LocalTalk over UDP, TashTalk, and AURP into one AppleTalk internet."
+            if autoBridge.state == .active {
+                let ifaces = autoBridge.bridgedInterfaces.isEmpty
+                    ? "local LAN"
+                    : autoBridge.bridgedInterfaces.joined(separator: ", ")
+                let modeLabel = autoBridge.joinedExistingRouter ? "non-seed" : "soft-seed"
+                subtitle = "Auto-bridging \(ifaces) for Peer Sharing (\(modeLabel)), click Start to use custom ports."
+            } else {
+                subtitle = "Bridge EtherTalk, LocalTalk over UDP, TashTalk, and AURP into one AppleTalk internet."
+            }
             control = .stopped(canStart: !router.ports.isEmpty) { [self] in
                 router.ensureDefaultPorts(defaultInterface: appState.selectedInterfaceName)
                 router.start()

@@ -13,7 +13,16 @@ Connections are end-to-end encrypted and isolated per peer. Friends who connect 
 2. Click **Create Invite Link…** to generate a single-use invite, or **Copy My Peer Code** to share your peer code directly, and send it to your friend privately.
 3. Have your friend click **Add Peer…**, paste the invite link or peer code, and click **Send Request**.
 4. In **Requests**, double-click the incoming request. Compare the public key fingerprint with your friend over the phone or another separate channel before approving it.
-5. Choose what to share: **AppleShare** for shared folders, **Printing** for virtual printers, or local AppleTalk network linking so your friend’s Macs and your local Macs appear in each other’s Chooser. Click **Approve**.
+5. Choose what to share: **AppleShare** for shared folders, **Printing** for virtual printers, or **Bridge Local Macs** so your friend’s Macs and your local Macs appear in each other’s Chooser. Click **Approve**.
+
+### Automatic Safe Local LAN Bridging
+
+When any trusted peer has **Bridge Local Macs** enabled, AfterTalk automatically starts a safe **soft-seed** local AppleTalk LAN bridge on your active local interface(s) (EtherTalk, LocalTalk over UDP, or TashTalk) — no manual AppleTalk Router setup required:
+
+- **Never breaks an existing AppleTalk LAN:** Before seeding anything, the bridge probes in the AppleTalk startup range using ZIP `GetNetInfo` and RTMP Request. If an existing seed router (such as Apple Internet Router, Netatalk `atalkd`, or TashRouter) answers, AfterTalk joins non-seed without emitting conflicting seed ranges; it only softly seeds a clean fallback range and zone if your LAN has no router at all.
+- **Directly connected local Macs only:** Even if another router on your LAN connects to GlobalTalk or remote AURP zones, P2P bridging strictly exports and forwards only directly connected local segments (`distance == 0`) and never leaks indirect remote routes.
+- **Plays nicely with your own router:** If you already configured and started **Settings → Router**, AfterTalk attaches bridged peers directly to your running router without disturbing your ports or stopping your router when peers disconnect.
+- **Easy opt-out & clean fallback:** Uncheck **Automatically bridge local AppleTalk LAN for bridged peers** in **Settings → Peers** (or pass `--no-auto-lan-bridge` to `aft p2p run`) to opt out. If a local interface cannot be opened (for example, missing BPF permissions), AfterTalk keeps direct P2P file sharing and printing online and notes the fallback status.
 
 ![Peers settings in AfterTalk with three trusted peers and their connection status](/AfterTalk/gui/light/09-peers.png)
 ![Peers settings in AfterTalk with three trusted peers and their connection status](/AfterTalk/gui/dark/09-peers.png)

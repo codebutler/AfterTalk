@@ -667,6 +667,10 @@ public struct RouterPortSnapshot: Identifiable, Equatable, Sendable {
     public let phase1TransitionEnabled: Bool
     public let isActive: Bool
     public let isSeeded: Bool
+    /// `true` when a `.nonSeed` or `.softSeed` port learned its cable range from an existing
+    /// seed router on the wire via RTMP Data or ZIP `GetNetInfoReply` rather than seeding its
+    /// own fallback range (*Inside AppleTalk, 2nd Ed.*, Ch. 5 pp. 5-16–5-18, Ch. 8 pp. 8-16–8-17).
+    public let joinedExistingRouter: Bool
     public let address: AppleTalkAddress?
     public let networkRange: AppleTalkNetworkRange?
     public let zones: [String]
@@ -689,6 +693,7 @@ public struct RouterPortSnapshot: Identifiable, Equatable, Sendable {
         phase1TransitionEnabled: Bool = false,
         isActive: Bool,
         isSeeded: Bool,
+        joinedExistingRouter: Bool = false,
         address: AppleTalkAddress?,
         networkRange: AppleTalkNetworkRange?,
         zones: [String],
@@ -707,6 +712,7 @@ public struct RouterPortSnapshot: Identifiable, Equatable, Sendable {
         self.phase1TransitionEnabled = phase1TransitionEnabled
         self.isActive = isActive
         self.isSeeded = isSeeded
+        self.joinedExistingRouter = joinedExistingRouter
         self.address = address
         self.networkRange = networkRange
         self.zones = zones

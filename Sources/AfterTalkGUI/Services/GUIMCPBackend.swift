@@ -446,6 +446,8 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         }
 
         let requestedEnabled = params["enabled"]?.boolValue
+        let requestedAutoBridge = params["auto_lan_bridge"]?.boolValue
+        let requestedAutoBridgeIfaces = params["auto_lan_bridge_interfaces"]?.arrayValue?.compactMap(\.stringValue)
         let requestedVisibility = params["visibility"]?.stringValue
             .flatMap { PeerVisibility(rawValue: $0.lowercased()) }
         let requestedPrivacy = params["privacy_policy"]?.stringValue
@@ -460,6 +462,7 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
                 p2p.relaysText = relays.joined(separator: "\n")
             }
             if let relayOnly = params["relay_only"]?.boolValue { p2p.turnRelayOnly = relayOnly }
+            if let autoBridge = requestedAutoBridge { p2p.autoLANBridgeEnabled = autoBridge }
             if let vis = requestedVisibility, let idx = PeerVisibility.allCases.firstIndex(of: vis) {
                 p2p.visibilityIndex = Int32(idx)
             }
@@ -483,6 +486,10 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
                 cfg.relays = relays
             }
             if let relayOnly = params["relay_only"]?.boolValue { cfg.turnServer.relayOnly = relayOnly }
+            if let autoBridge = requestedAutoBridge { cfg.autoLANBridge.enabled = autoBridge }
+            if let bridgeIfaces = requestedAutoBridgeIfaces {
+                cfg.autoLANBridge.interfaces = P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(bridgeIfaces)
+            }
             if let policy = requestedPrivacy { cfg.privacyPolicy = policy }
         }
         if let enabled = requestedEnabled {

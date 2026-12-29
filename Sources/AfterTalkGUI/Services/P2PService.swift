@@ -29,6 +29,7 @@ private struct PersistedP2PPreferences: Codable {
     var turnUsername: String
     var turnPassword: String
     var turnRelayOnly: Bool
+    var autoLANBridgeEnabled: Bool
 
     init(
         enabled: Bool,
@@ -42,7 +43,8 @@ private struct PersistedP2PPreferences: Codable {
         turnPort: String,
         turnUsername: String,
         turnPassword: String,
-        turnRelayOnly: Bool
+        turnRelayOnly: Bool,
+        autoLANBridgeEnabled: Bool = true
     ) {
         self.enabled = enabled
         self.displayName = displayName
@@ -56,6 +58,7 @@ private struct PersistedP2PPreferences: Codable {
         self.turnUsername = turnUsername
         self.turnPassword = turnPassword
         self.turnRelayOnly = turnRelayOnly
+        self.autoLANBridgeEnabled = autoLANBridgeEnabled
     }
 
     init(from decoder: any Decoder) throws {
@@ -72,6 +75,7 @@ private struct PersistedP2PPreferences: Codable {
         self.turnUsername = try c.decode(String.self, forKey: .turnUsername)
         self.turnPassword = try c.decode(String.self, forKey: .turnPassword)
         self.turnRelayOnly = try c.decode(Bool.self, forKey: .turnRelayOnly)
+        self.autoLANBridgeEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoLANBridgeEnabled) ?? true
     }
 }
 
@@ -115,10 +119,14 @@ final class P2PService {
     @State var turnUsername: String = ""
     @State var turnPassword: String = ""
     @State var turnRelayOnly: Bool = false
+    @State var autoLANBridgeEnabled: Bool = true
 
     // Live UI state
     @State var isStarting: Bool = false
     @State var snapshot: P2PSnapshot = P2PSnapshot()
+    /// Live router snapshot when P2P's automatic `.softSeed` local LAN bridge is active
+    /// (nil when off or when using the user's configured `AppleTalkRouterService`).
+    @State var autoBridgeRouterSnapshot: RouterSnapshot? = nil
     @State var selectedPeersTab: Int32 = 0 // 0 = Trusted, 1 = Requests (N), 2 = Directory (N)
     @State var selectedActivityTab: Int32 = 0 // 0 = Peers, 1 = Relays, 2 = Log
     @State var selectedTrustedIndex: Int32 = -1
@@ -129,6 +137,10 @@ final class P2PService {
 
     private static let maxLogEntries = 250
     private var previousRelayStates: [String: SignalingRelayStatus.State] = [:]
+    private var previousAutoBridgeState: P2PAutoLANBridgeState?
+    /// Provider returning the user's active local AppleTalk interface(s) (EtherTalk / LToUDP /
+    /// TashTalk) for automatic safe `.softSeed` LAN bridging.
+    var localInterfacesProvider: (@MainActor () -> [String])?
 
     // Modal triggers & inspected targets (consistent List -> Double-Click -> Modal Dialog pattern)
     @State var showTrustedDetailModal: Bool = false
@@ -206,7 +218,20 @@ final class P2PService {
                 outgoingRequests: store.outgoingRequests,
                 blockedPeers: store.blockedPeers
             )
-            let mgr = P2PManager(identity: id, trustStore: store, config: buildNodeConfig())
+            let mgr = P2PManager(
+                identity: id,
+                trustStore: store,
+                config: buildNodeConfig(),
+                localInterfacesProvider: { [weak self] in
+                    await MainActor.run {
+                        guard let self else { return [] }
+                        if let provider = self.localInterfacesProvider {
+                            return provider()
+                        }
+                        return P2PAutoLANBridgeBuilder.defaultLocalInterfaces()
+                    }
+                }
+            )
             self.manager = mgr
         }
     }
@@ -228,14 +253,21 @@ final class P2PService {
         #else
         let fallbackDisplayName = "AfterTalk Mac"
         #endif
+        let resolvedZone = zoneName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "AfterTalk" : zoneName
+        let configuredIfaces = localInterfacesProvider?() ?? []
         return P2PNodeConfig(
             displayName: displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? fallbackDisplayName : displayName,
-            zoneName: zoneName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "AfterTalk" : zoneName,
+            zoneName: resolvedZone,
             note: note,
             visibility: visibility,
             privacyPolicy: privacyPolicy,
             relays: relays.isEmpty ? TrysteroTopics.defaultRelays : relays,
-            turnServer: turn
+            turnServer: turn,
+            autoLANBridge: P2PAutoLANBridgeConfig(
+                enabled: autoLANBridgeEnabled,
+                interfaces: P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(configuredIfaces),
+                fallbackZoneName: resolvedZone
+            )
         )
     }
 
@@ -252,7 +284,8 @@ final class P2PService {
             turnPort: turnPort,
             turnUsername: turnUsername,
             turnPassword: turnPassword,
-            turnRelayOnly: turnRelayOnly
+            turnRelayOnly: turnRelayOnly,
+            autoLANBridgeEnabled: autoLANBridgeEnabled
         )
         if let data = try? JSONEncoder().encode(prefs) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
@@ -280,6 +313,7 @@ final class P2PService {
         turnUsername = prefs.turnUsername
         turnPassword = prefs.turnPassword
         turnRelayOnly = prefs.turnRelayOnly
+        autoLANBridgeEnabled = prefs.autoLANBridgeEnabled
     }
 
     // MARK: - Lifecycle
@@ -343,6 +377,8 @@ final class P2PService {
         }
         isStarting = false
         previousRelayStates.removeAll()
+        previousAutoBridgeState = nil
+        autoBridgeRouterSnapshot = nil
         appendLog(category: "Service", target: snapshot.fingerprint.isEmpty ? displayName : snapshot.fingerprint, message: "Peer Sharing stopped.")
         guard let mgr = manager else { return }
         Task { @MainActor [weak self] in
@@ -386,12 +422,90 @@ final class P2PService {
                 }
             }
         }
+        let nextBridgeState = newSnapshot.autoLANBridgeStatus.state
+        if previousAutoBridgeState != nextBridgeState {
+            previousAutoBridgeState = nextBridgeState
+            switch nextBridgeState {
+            case .active, .fallbackStandalone, .usingUserRouter:
+                appendLog(
+                    category: "Bridge",
+                    target: newSnapshot.autoLANBridgeStatus.bridgedInterfaces.joined(separator: ", ").isEmpty
+                        ? "LAN"
+                        : newSnapshot.autoLANBridgeStatus.bridgedInterfaces.joined(separator: ", "),
+                    message: newSnapshot.autoLANBridgeStatus.summaryText
+                )
+            default:
+                break
+            }
+        }
         self.snapshot = newSnapshot
+        if nextBridgeState == .active, !demoMode, let mgr = manager {
+            Task { @MainActor [weak self] in
+                let routerSnap = await mgr.activeBridgeRouterSnapshot()
+                guard let self, self.snapshot.autoLANBridgeStatus.state == .active else { return }
+                self.autoBridgeRouterSnapshot = routerSnap
+            }
+        } else if nextBridgeState != .active {
+            self.autoBridgeRouterSnapshot = nil
+        }
+    }
+
+    /// Tears down any P2P auto-started `.softSeed` LAN bridge before a user-configured
+    /// `AppleTalkRouter` starts, avoiding port contention on USB serial or BPF devices.
+    func prepareForUserRouterStart() async {
+        autoBridgeRouterSnapshot = nil
+        guard let mgr = manager else { return }
+        await mgr.prepareForUserRouterStart()
     }
 
     func attachRouter(_ router: AppleTalkRouter?) {
         guard let mgr = manager else { return }
-        Task { await mgr.attachRouter(router) }
+        Task { @MainActor [weak self] in
+            await mgr.attachRouter(router)
+            if let self {
+                let updated = await mgr.snapshot()
+                self.applySnapshot(updated)
+            }
+        }
+    }
+
+    func setAutoLANBridgeEnabled(_ enabled: Bool) {
+        guard autoLANBridgeEnabled != enabled else { return }
+        autoLANBridgeEnabled = enabled
+        persistPreferences()
+        if demoMode {
+            let nextStatus: P2PAutoLANBridgeStatus = enabled
+                ? P2PAutoLANBridgeStatus(
+                    state: .active,
+                    autoEnabled: true,
+                    bridgedInterfaces: ["en0"],
+                    joinedExistingRouter: false,
+                    detail: nil
+                )
+                : .disabled
+            snapshot = P2PSnapshot(
+                isRunning: snapshot.isRunning,
+                peerID: snapshot.peerID,
+                peerCode: snapshot.peerCode,
+                fingerprint: snapshot.fingerprint,
+                virtualNetwork: snapshot.virtualNetwork,
+                visibility: snapshot.visibility,
+                connectedRelayCount: snapshot.connectedRelayCount,
+                relayStatuses: snapshot.relayStatuses,
+                trustedPeers: snapshot.trustedPeers,
+                incomingRequests: snapshot.incomingRequests,
+                outgoingRequests: snapshot.outgoingRequests,
+                blockedPeers: snapshot.blockedPeers,
+                directoryPeers: snapshot.directoryPeers,
+                connectionStates: snapshot.connectionStates,
+                activeAliases: snapshot.activeAliases,
+                activeGuestPeerIDs: snapshot.activeGuestPeerIDs,
+                ddpPriorityStats: snapshot.ddpPriorityStats,
+                autoLANBridgeStatus: nextStatus
+            )
+            return
+        }
+        applySettingsChanges()
     }
 
     func attachAFPServer(_ server: AFPServerCore?) {
@@ -1039,6 +1153,7 @@ final class P2PService {
         ]
 
         isStarting = false
+        autoLANBridgeEnabled = true
         snapshot = P2PSnapshot(
             isRunning: true,
             peerID: aliceID,
@@ -1055,7 +1170,14 @@ final class P2PService {
             directoryPeers: dirCards,
             connectionStates: states,
             activeAliases: aliases,
-            activeGuestPeerIDs: []
+            activeGuestPeerIDs: [],
+            autoLANBridgeStatus: P2PAutoLANBridgeStatus(
+                state: .active,
+                autoEnabled: true,
+                bridgedInterfaces: ["en0"],
+                joinedExistingRouter: false,
+                detail: nil
+            )
         )
         activityLog = [
             P2PActivityLogEntry(timestamp: now.addingTimeInterval(-18), category: "Trust", target: "Maya's Color Classic", message: "Incoming trust request (5566-7788) — \"Testing my BlueSCSI Wi-Fi bridge with AfterTalk!\""),

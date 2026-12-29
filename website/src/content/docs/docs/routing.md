@@ -43,7 +43,7 @@ Select **Non-Seed** to learn network numbers and zones from the existing router.
 
 *AURP tunnel configuration in Settings → Router → AURP Tunnels*
 
-To connect directly with another AfterTalk user without manual port forwarding or static IPs, use [Internet Peering](/AfterTalk/docs/peers/) instead.
+To connect directly with another AfterTalk user without manual port forwarding, static IPs, or manual router setup, use [Internet Peering](/AfterTalk/docs/peers/) instead — enabling **Bridge Local Macs** on a trusted peer automatically attaches a safe **soft-seed** local LAN bridge when the router is off, and seamlessly hands off to your configured **AppleTalk Router** whenever you start it.
 
 ## Monitor ports, routes & zones
 

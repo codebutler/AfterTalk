@@ -451,12 +451,21 @@ struct P2PCommand: AsyncParsableCommand {
             print("Peer Code: \(identity.peerCode)")
             print("")
             print("Trusted Peers (\(store.trustedPeers.count)):")
+            var bridgedCount = 0
             for p in store.trustedPeers {
                 var flags: [String] = []
                 if p.permissions.allowAppleShare { flags.append("AppleShare") }
                 if p.permissions.allowPrinting { flags.append("Printing") }
-                if p.permissions.allowRouterBridge { flags.append("Bridge") }
+                if p.permissions.allowRouterBridge {
+                    flags.append("Bridge")
+                    bridgedCount += 1
+                }
                 print("  • \(p.displayName) [\(p.fingerprint)]  Zone: \(p.zoneName.isEmpty ? "—" : p.zoneName)  [\(flags.joined(separator: ", "))]")
+            }
+            if bridgedCount > 0 {
+                let defaultIfaces = P2PAutoLANBridgeBuilder.defaultLocalInterfaces()
+                let ifaceNote = defaultIfaces.isEmpty ? "none detected" : defaultIfaces.joined(separator: ", ")
+                print("Auto LAN Bridge: enabled by default (soft-seed, local interfaces: \(ifaceNote), opt out with --no-auto-lan-bridge)")
             }
             print("")
             print("Incoming Requests (\(store.incomingRequests.count)):")
@@ -559,6 +568,15 @@ struct P2PCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "Auto-approve incoming Trust Requests (useful for automated interop harnesses)")
         var autoApprove: Bool = false
 
+        @Flag(inversion: .prefixedNo, help: "Automatically attach a safe soft-seed local AppleTalk LAN bridge when bridged peers are configured (default: --auto-lan-bridge)")
+        var autoLanBridge: Bool = true
+
+        @Option(name: .long, help: "Local AppleTalk interface(s) for automatic soft-seed LAN bridging (e.g. en0, ltoudp, tashtalk@/dev/...; repeatable)")
+        var interface: [String] = []
+
+        @Flag(name: .long, help: "Grant Local LAN Bridge permission when auto-approving incoming peers")
+        var bridgeLan: Bool = false
+
         @Flag(name: .long, help: "Emit newline-delimited JSON status events on stdout")
         var statusJson: Bool = false
 
@@ -580,7 +598,12 @@ struct P2PCommand: AsyncParsableCommand {
                 note: note,
                 visibility: vis,
                 relays: relay.isEmpty ? TrysteroTopics.defaultRelays : relay,
-                powDifficulty: pow
+                powDifficulty: pow,
+                autoLANBridge: P2PAutoLANBridgeConfig(
+                    enabled: autoLanBridge,
+                    interfaces: interface,
+                    fallbackZoneName: zone
+                )
             )
             let manager = P2PManager(
                 identity: identity,
@@ -663,8 +686,10 @@ struct P2PCommand: AsyncParsableCommand {
                 fflush(nil)
             }
 
+            let initialSnap = await manager.snapshot()
+            let bridgeStatus = initialSnap.autoLANBridgeStatus
             if statusJson {
-                emitJSON([
+                var readyPayload: [String: Any] = [
                     "event": "ready",
                     "peerID": identity.peerID,
                     "encryptionPublicKeyHex": identity.encryptionPublicKey.p2pHexString,
@@ -675,18 +700,46 @@ struct P2PCommand: AsyncParsableCommand {
                     "displayName": name,
                     "zoneName": zone,
                     "visibility": vis.rawValue,
-                ])
+                    "autoLANBridge": [
+                        "enabled": bridgeStatus.autoEnabled,
+                        "state": bridgeStatus.state.rawValue,
+                        "bridgedInterfaces": bridgeStatus.bridgedInterfaces,
+                        "joinedExistingRouter": bridgeStatus.joinedExistingRouter,
+                        "summary": bridgeStatus.summaryText,
+                    ] as [String: Any],
+                ]
+                if let detail = bridgeStatus.detail {
+                    readyPayload["autoLANBridgeDetail"] = detail
+                }
+                emitJSON(readyPayload)
             } else {
-                print("AfterTalk P2P running as \"\(name)\" [\(identity.fingerprint)] · Visibility: \(vis.displayLabel)")
+                print("AfterTalk P2P running as \"\(name)\" [\(identity.fingerprint)], Visibility: \(vis.displayLabel)")
                 print("Peer Code: \(identity.peerCode)")
+                print("Local LAN Bridge: \(bridgeStatus.summaryText)")
                 print("Press Ctrl+C to stop.")
             }
 
             var lastDirIDs: Set<String> = []
             var lastConnectedIDs: Set<String> = []
+            var lastBridgeStatus = bridgeStatus
             await CLIServerTelemetry.withHeartbeat {
                 for await event in manager.notifications {
                     let snap = await manager.snapshot()
+                    if snap.autoLANBridgeStatus != lastBridgeStatus {
+                        lastBridgeStatus = snap.autoLANBridgeStatus
+                        if statusJson {
+                            emitJSON([
+                                "event": "auto_lan_bridge_changed",
+                                "enabled": lastBridgeStatus.autoEnabled,
+                                "state": lastBridgeStatus.state.rawValue,
+                                "bridgedInterfaces": lastBridgeStatus.bridgedInterfaces,
+                                "joinedExistingRouter": lastBridgeStatus.joinedExistingRouter,
+                                "summary": lastBridgeStatus.summaryText,
+                            ])
+                        } else {
+                            print("[LAN BRIDGE] \(lastBridgeStatus.summaryText)")
+                        }
+                    }
                     if statusJson {
                         let curDirIDs = Set(snap.directoryPeers.map(\.peerID))
                         for card in snap.directoryPeers where !lastDirIDs.contains(card.peerID) {
@@ -724,7 +777,12 @@ struct P2PCommand: AsyncParsableCommand {
                             print("          Run: aft p2p approve \(req.fingerprint)")
                         }
                         if autoApprove {
-                            _ = try? await manager.approveRequest(peerID: req.peerID)
+                            let perms = PeerPermissions(
+                                allowAppleShare: true,
+                                allowPrinting: false,
+                                allowRouterBridge: bridgeLan
+                            )
+                            _ = try? await manager.approveRequest(peerID: req.peerID, permissions: perms)
                         }
                     case .trustAutoApproved(let peer):
                         emitJSON(["event": "trust_approved", "peerID": peer.peerID, "displayName": peer.displayName])

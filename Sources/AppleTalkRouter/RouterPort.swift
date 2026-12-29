@@ -203,8 +203,14 @@ public actor EtherTalkRouterPort: RouterPort {
         }
         #endif
 
+        // Inside AppleTalk, 2nd Ed., Ch. 3 (pp. 3-9–3-11, "Provisional Node Acquisition") &
+        // Ch. 8 (p. 8-16): only authoritative `.seed` ports immediately acquire an address in
+        // their configured cable range. Both `.nonSeed` and `.softSeed` ports MUST open in the
+        // link-local startup range (0xFF00...0xFFFE) while probing for an existing seed router
+        // via ZIP GetNetInfo / RTMP Route Data Request, so a `.softSeed` port never emits AARP,
+        // RTMP, or ZIP frames claiming its fallback range on a LAN that already has a seed router.
         let range: ClosedRange<UInt16>
-        if let cfgRange = config.networkRange, config.seedMode != .nonSeed {
+        if let cfgRange = config.networkRange, config.seedMode == .seed {
             range = cfgRange.start...cfgRange.end
         } else {
             range = 0xFF00...0xFFFE
