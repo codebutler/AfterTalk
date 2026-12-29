@@ -84,8 +84,11 @@
 </li>
 <li>Place your ProDOS 8 or GS/OS startup files in an <code dir="auto">A2FILES</code> subfolder (or choose a custom <strong>Volume Folder</strong>).</li>
 <li>Open <strong>Settings → NetBoot → Apple IIgs / IIe</strong>, select <strong>Enable Apple IIgs / Apple IIe NetBoot (a2boot over AppleTalk ATP)</strong>, pick your <strong>Boot Folder</strong> and AppleTalk <strong>Interface</strong>, and click <strong>Rescan</strong> to verify the Stage 0–2 boot files.</li>
-<li>Keep <strong>Pair AppleTalk AFP 1.1/2.0 startup volume (ProDOS Info + HasConfigInfo)</strong> checked, click <strong>Start</strong>, and set the Apple IIgs or Apple IIe Workstation Card startup slot to <strong>AppleTalk</strong>.</li>
+<li>Keep <strong>Pair AppleTalk AFP 1.1/2.0 startup volume (ProDOS Info + HasConfigInfo)</strong> checked, click <strong>Start</strong>, and in the Apple IIgs Control Panel → <strong>Slots</strong> set <strong>Slot 1</strong> (or <strong>Slot 2</strong>) to <strong>AppleTalk</strong>, <strong>Slot 7</strong> to <strong>AppleTalk</strong>, and <strong>StartUp</strong> to <strong>AppleTalk</strong>.</li>
 </ol>
+<blockquote>
+<p><strong>Live-verified on Apple IIgs ROM 03:</strong> Diskless <code dir="auto">a2boot</code> Stage 0–2 (<code dir="auto">ProDOS16 Boot Blocks</code> + <code dir="auto">ProDOS16 Image</code>) through <em>File Server Log On V1.5</em>, AFP 2.0 Guest login, <code dir="auto">ATINIT</code> startup, <code dir="auto">BASIC.SYSTEM</code> boot, <code dir="auto">CAT</code> listing, and bidirectional ProDOS file reads/writes have been verified live end-to-end in headless GSport over LToUDP (<code dir="auto">239.192.76.84:1954</code>).</p>
+</blockquote>
 <p><img src="/AfterTalk/pr-preview/pr-414/gui/light/netboot-apple2.png" alt="NetBoot settings in AfterTalk showing the Apple IIgs / IIe tab with a2boot NBP/ATP configuration and Stage 0–2 boot block files">
 <img src="/AfterTalk/pr-preview/pr-414/gui/dark/netboot-apple2.png" alt="NetBoot settings in AfterTalk showing the Apple IIgs / IIe tab with a2boot NBP/ATP configuration and Stage 0–2 boot block files"></p>
 <p><em>NetBoot settings — Apple IIgs / IIe (<code dir="auto">a2boot</code>) tab in AfterTalk</em></p>
