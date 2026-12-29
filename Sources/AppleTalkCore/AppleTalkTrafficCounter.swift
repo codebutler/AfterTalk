@@ -12,12 +12,6 @@
 //   never attributed to an individual peer entry).
 // - Network `0x0000` denotes "this network" on unseeded or non-extended links.
 
-#if os(WASI)
-import FoundationEssentials
-#else
-import Foundation
-#endif
-
 /// A 24-bit AppleTalk station identifier `(network, node)` used to key per-peer
 /// DDP packet counters (*Inside AppleTalk, 2nd Ed.*, Ch. 4 pp. 4-6–4-8).
 public struct AppleTalkPeerKey: Hashable, Sendable, Equatable {
@@ -208,9 +202,22 @@ public final class AppleTalkInterfaceTrafficRegistry: @unchecked Sendable {
         }
     }
 
+    /// Normalizes an AppleTalk interface identifier using pure-Swift whitespace trimming
+    /// (compatible with WASI `FoundationEssentials` where `NSString.trimmingCharacters` is absent).
+    private static func normalizedInterfaceKey(_ interface: String) -> String {
+        var slice = interface[...]
+        while let first = slice.first, first.isWhitespace || first.isNewline {
+            slice = slice.dropFirst()
+        }
+        while let last = slice.last, last.isWhitespace || last.isNewline {
+            slice = slice.dropLast()
+        }
+        return String(slice).lowercased()
+    }
+
     /// Returns (or creates, up to `maxTrackedInterfaces`) the tracker for `interface`.
     private func tracker(for interface: String) -> AppleTalkTrafficTracker? {
-        let key = interface.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let key = Self.normalizedInterfaceKey(interface)
         guard !key.isEmpty else { return nil }
         return lock.withLock {
             if let existing = trackersByInterface[key] {
@@ -238,7 +245,7 @@ public final class AppleTalkInterfaceTrafficRegistry: @unchecked Sendable {
 
     /// Returns the current traffic snapshot for `interface`, or an empty snapshot if unseen.
     public func snapshot(forInterface interface: String) -> AppleTalkTrafficSnapshot {
-        let key = interface.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let key = Self.normalizedInterfaceKey(interface)
         guard !key.isEmpty else { return AppleTalkTrafficSnapshot() }
         let existing: AppleTalkTrafficTracker? = lock.withLock {
             trackersByInterface[key]
