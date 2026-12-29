@@ -62,10 +62,8 @@ extension FileSharingService {
             guestReadOnly: effectiveReadOnly || vol.isDiskImage,
             p2pAudience: vol.p2pAudience
         )
-        if vol.isDiskImage, vol.path.hasPrefix("/"),
-           let data = try? Data(contentsOf: URL(fileURLWithPath: vol.path)),
-           let diskVol = try? DiskImageVolume(name: vol.name, volumeID: vid, imageData: data) {
-            await core.addVolume(diskVol, access: access)
+        if vol.isDiskImage {
+            errorMessage = "Serving disk images over AppleShare is available in the desktop app."
             return vid
         }
         if vol.path.hasPrefix("fsa://") {
@@ -117,23 +115,9 @@ extension FileSharingService {
 
         for vol in volumes {
             let effectiveRO = effectiveReadOnly(for: vol)
-            if vol.isDiskImage, vol.path.hasPrefix("/") {
-                guard let data = try? Data(contentsOf: URL(fileURLWithPath: vol.path)),
-                      let diskVol = try? DiskImageVolume(name: vol.name, volumeID: nextVolID, imageData: data) else {
-                    errorMessage = "Disk image could not be opened: \(vol.path)"
-                    return
-                }
-                let vid = nextVolID
-                nextVolID += 1
-                serverVolumes.append(diskVol)
-                volumeAccess[vid] = AFPVolumeAccess(
-                    guestAllowed: allowGuest,
-                    guestReadOnly: true,
-                    p2pAudience: vol.p2pAudience
-                )
-                volMetaByID[vid] = (vol.name, vol.p2pAudience, true)
-                assignedIDs[vol.id] = vid
-                continue
+            if vol.isDiskImage {
+                errorMessage = "Serving disk images over AppleShare is available in the desktop app."
+                return
             }
             guard validateSharedFolderPath(vol.path) else {
                 errorMessage = "Folder is no longer accessible: \(vol.path)"

@@ -239,7 +239,7 @@ var packageTargets: [Target] = [
         dependencies: [
             "AFPProtocol",
             "AppleTalkCore",
-            "ClassicMacArchives",
+            .target(name: "ClassicMacArchives", condition: .when(platforms: nonWASI)),
             "Utilities",
             "Shared",
             .product(name: "BinaryParsing", package: "swift-binary-parsing"),

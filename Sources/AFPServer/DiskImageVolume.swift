@@ -30,11 +30,8 @@
 // - *Disk Copy 4.2* (`CODE 1`) & *Disk Copy 6.3.2* (`DRVR 0 .HDI` / `bcem` NDIF) container formats
 //   (`docs/reverse-engineering/08-archives-media.md` §3.1–§3.2).
 
-#if os(WASI)
-public import FoundationEssentials
-#else
+#if !os(WASI) // Local/disk-image volume backends: the WASI embed reactor supplies its own host-backed volume (keeps ClassicMacArchives out of AfterTalkEmbed.wasm)
 public import Foundation
-#endif
 public import ClassicMacArchives
 import Utilities
 
@@ -173,7 +170,6 @@ public actor DiskImageVolume: AFPServerVolume {
         self.init(name: name, volumeID: volumeID, hfsVolume: parsed, imageURL: nil)
     }
 
-    #if !os(WASI)
     /// Load and parse a Classic Mac disk image file from `imageURL` using memory-mapped I/O
     /// where safe (`Data(contentsOf:options:.mappedIfSafe)`), automatically reading any
     /// companion resource fork (`..namedfork/rsrc` or `._*` AppleDouble) for NDIF images.
@@ -190,7 +186,6 @@ public actor DiskImageVolume: AFPServerVolume {
         let parsed = try HFSVolume.parse(fileURL: imageURL)
         self.init(name: name, volumeID: volumeID, hfsVolume: parsed, imageURL: imageURL)
     }
-    #endif
 
     // MARK: - Live Metadata Hook
 
@@ -577,7 +572,6 @@ public actor DiskImageForkHandle: ForkHandle {
     }
 }
 
-#if !os(WASI)
 // MARK: - Shared Volume Factory (CLI, GUI, MCP Single Source of Truth)
 
 /// Single-source-of-truth volume loader shared by `AfterTalkCLI`, `AfterTalkGUI`, and
