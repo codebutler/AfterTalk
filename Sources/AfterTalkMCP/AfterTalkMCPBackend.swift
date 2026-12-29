@@ -523,6 +523,7 @@ public protocol AfterTalkMCPBackend: Sendable {
         action: String,
         x: Int?,
         y: Int?,
+        key: String?,
         text: String?,
         modifiers: [String]?,
         captureScreenshot: Bool,

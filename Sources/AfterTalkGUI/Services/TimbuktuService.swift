@@ -82,6 +82,7 @@ final class TimbuktuRemoteScreenWindow: Identifiable {
     var lastLocalClipboardGen: Int = 0
     var lastAutoSyncCheck: Date = .distantPast
     var supportsClipboard: Bool = true
+    let capture = RemoteScreenCaptureState()
 
     var screenTextureID: ImTextureID = ImTextureID_Invalid
     var screenWidth: Int = 640
@@ -139,6 +140,7 @@ final class TimbuktuRemoteScreenWindow: Identifiable {
         pixelDepth = frame.pixelDepth
         frameCount += 1
         statusText = isControlMode ? "Controlling" : "Observing"
+        capture.updateFramebuffer(rgba: frame.rgba, width: frame.width, height: frame.height)
     }
 }
 
@@ -346,13 +348,31 @@ final class TimbuktuService {
         }
     }
 
+    /// Sends a curated Classic Mac special key combination (e.g. `Cmd+Shift+3`,
+    /// `Cmd+Opt+Esc`, `Cmd+Power`, `Cmd+Tab`, `F1`–`F15`, `Help`, `Clear`, `Del`)
+    /// with strict modifier down/up ordering over the active Timbuktu Control session.
+    func sendSpecialKeyCombo(_ combo: ClassicMacSpecialKeyCombo, to window: TimbuktuRemoteScreenWindow) {
+        guard window.isControlMode else {
+            window.capture.statusText = "Switch to Control mode to send keys"
+            return
+        }
+        window.capture.statusText = "Sent \(combo.displayName)"
+        if isDemoMode { return }
+        guard let session = window.session else { return }
+        Task {
+            try? await session.sendSpecialKeyCombo(combo)
+        }
+    }
+
     func disconnectRemoteWindow(_ window: TimbuktuRemoteScreenWindow) {
+        window.capture.cancelRecording()
         window.isOpen = false
         handleClosedRemoteWindows([window])
     }
 
     func handleClosedRemoteWindows(_ closed: [TimbuktuRemoteScreenWindow]) {
         for win in closed {
+            win.capture.cancelRecording()
             win.pumpTask?.cancel()
             win.pumpTask = nil
             let session = win.session

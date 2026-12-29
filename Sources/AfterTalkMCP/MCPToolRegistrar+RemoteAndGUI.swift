@@ -277,7 +277,7 @@ extension MCPToolRegistrar {
                     "to_x": ["type": "integer", "description": "Destination X coordinate for drag."],
                     "to_y": ["type": "integer", "description": "Destination Y coordinate for drag."],
                     "steps": ["type": "integer", "description": "Interpolation steps for drag (default 8)."],
-                    "key": ["type": "string", "description": "Key name ('return', 'tab', 'escape', 'delete', 'up', 'down', 'left', 'right', 'f1'-'f12') or single ASCII character for action='key'."],
+                    "key": ["type": "string", "description": "Key name ('return', 'tab', 'escape', 'delete', 'forward_delete'/'del', 'help', 'clear', 'power', 'up', 'down', 'left', 'right', 'f1'-'f15'), special combo ('cmd+shift+3', 'cmd+shift+4', 'cmd+opt+esc', 'cmd+power', 'cmd+tab'), or single ASCII character for action='key'."],
                     "text": ["type": "string", "description": "ASCII text string to type character-by-character for action='type'."],
                     "modifiers": ["type": "array", "items": ["type": "string"], "description": "Optional Classic Mac modifiers: 'command', 'shift', 'option', 'control', 'capslock'."],
                     "capture_screenshot": ["type": "boolean", "description": "If true, wait settle_ms and return an updated inline PNG screenshot of the remote Classic Mac."],
@@ -578,13 +578,14 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "timbuktu_input",
-            description: "Inject Timbuktu Pro Control-mode mouse (move, click, double_click) or keyboard (type) events into a remote Classic Mac, optionally capturing an updated inline PNG screenshot.",
+            description: "Inject Timbuktu Pro Control-mode mouse (move, click, double_click) or keyboard (key, type) events into a remote Classic Mac (including special Classic Mac combos like cmd+shift+3, cmd+shift+4, cmd+opt+esc, cmd+power, cmd+tab, f1-f15, help, clear, del), optionally capturing an updated inline PNG screenshot.",
             inputSchema: objSchema(
                 properties: [
                     "target": ["type": "string", "description": "AppleTalk address, NBP name, or IP/hostname."],
-                    "action": ["type": "string", "enum": ["move", "click", "double_click", "type"]],
+                    "action": ["type": "string", "enum": ["move", "click", "double_click", "key", "type"]],
                     "x": ["type": "integer", "description": "QuickDraw X coordinate (required for move/click/double_click)."],
                     "y": ["type": "integer", "description": "QuickDraw Y coordinate (required for move/click/double_click)."],
+                    "key": ["type": "string", "description": "Key name ('return', 'tab', 'escape', 'delete', 'forward_delete'/'del', 'help', 'clear', 'power', 'f1'-'f15'), special combo ('cmd+shift+3', 'cmd+shift+4', 'cmd+opt+esc', 'cmd+power', 'cmd+tab'), or single ASCII character for action='key'."],
                     "text": ["type": "string", "description": "Text to type character-by-character for action='type'."],
                     "modifiers": ["type": "array", "items": ["type": "string"], "description": "Optional Classic Mac modifiers: command, shift, option, control, capslock."],
                     "capture_screenshot": ["type": "boolean", "description": "Return an updated inline PNG screenshot after injecting input."],
@@ -603,6 +604,7 @@ extension MCPToolRegistrar {
                 action: try reqString(args, "action"),
                 x: args["x"]?.intValue,
                 y: args["y"]?.intValue,
+                key: args["key"]?.stringValue,
                 text: args["text"]?.stringValue,
                 modifiers: mods,
                 captureScreenshot: args["capture_screenshot"]?.boolValue ?? false,
@@ -713,7 +715,7 @@ extension MCPToolRegistrar {
             description: "Dispatch a generic GUIAction onto the LOCAL host AfterTalk desktop app (open_window, focus_window, close_window, navigate, select, quick_look, refresh, patch_settings, set_view, dismiss_alert). Requires AfterTalk running with MCP Bridge enabled; controls the host GUI, not a remote Classic Mac (use ppc_send_event or ana_input for a remote Mac).",
             inputSchema: objSchema(
                 properties: [
-                    "action": ["type": "string", "enum": ["open_window", "focus_window", "close_window", "navigate", "select", "quick_look", "refresh", "patch_settings", "set_view", "dismiss_alert", "clipboard_pull", "clipboard_push", "clipboard_type"]],
+                    "action": ["type": "string", "enum": ["open_window", "focus_window", "close_window", "navigate", "select", "quick_look", "refresh", "patch_settings", "set_view", "dismiss_alert", "clipboard_pull", "clipboard_push", "clipboard_type", "remote_send_key", "remote_screenshot", "remote_record_start", "remote_record_stop"]],
                     "params": ["type": "object"],
                 ],
                 required: ["action"]

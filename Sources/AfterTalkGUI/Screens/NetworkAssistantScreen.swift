@@ -500,6 +500,13 @@ struct ANARemoteScreenView: Screen {
                     }
                 }
             }
+            // 1× native PNG screenshot (Cmd+Shift+S) and live GIF recording toggle (Cmd+Shift+R)
+            KeyboardShortcut(ImGuiKey(ImGuiKey_S.rawValue), modifiers: [.command, .shift]) { [self] in
+                _ = window.capture.saveScreenshot(computerName: window.computerName)
+            }
+            KeyboardShortcut(ImGuiKey(ImGuiKey_R.rawValue), modifiers: [.command, .shift]) { [self] in
+                window.capture.toggleRecording(computerName: window.computerName)
+            }
 
             let machine = ana.machines.first(where: { $0.id == window.machineID })
 
@@ -601,39 +608,44 @@ struct ANARemoteScreenView: Screen {
                 ana.disconnectRemoteWindow(window)
             }
 
-            // Compact Platinum Clipboard Strip (Companion PPC Pull/Push + Universal Keystroke Fallback + Auto-Sync)
+            // Compact Platinum Clipboard + Capture & Keys Strip
             Spacing()
+            let row2Y = UI.cursorPos.y
             let ppcHost = appState.matchingPPCHost(forComputerName: window.computerName)
             Text("Clipboard:").alignTextToFramePadding()
             SameLine(spacing: 6)
             BeginDisabled(ppcHost == nil || window.isClipboardBusy) { [self] in
-                Button("Pull", size: ImVec2(54, 0)) { [self] in
+                Button("Pull", size: ImVec2(48, 0)) { [self] in
                     appState.pullClipboard(from: .anaKeystrokes(window: window))
                 }
                 SameLine(spacing: 6)
-                Button("Push", size: ImVec2(54, 0)) { [self] in
+                Button("Push", size: ImVec2(48, 0)) { [self] in
                     appState.pushClipboard(to: .anaKeystrokes(window: window))
                 }
             }
             SameLine(spacing: 6)
             BeginDisabled(!window.isControlMode || window.isScreenLocked || window.isClipboardBusy) { [self] in
-                Button("Type", size: ImVec2(54, 0)) { [self] in
+                Button("Type", size: ImVec2(48, 0)) { [self] in
                     ana.typeClipboard(to: window)
                 }
             }
-            SameLine(spacing: 12)
+            SameLine(spacing: 8)
             BeginDisabled(ppcHost == nil) { [self] in
                 Checkbox("Auto-Sync", value: window.$autoSyncClipboard)
             }
-            let clipHint = window.clipboardStatusText.isEmpty
-                ? (ppcHost != nil ? "Program Linking ready" : "Type keys fallback")
-                : window.clipboardStatusText
-            GenevaScope {
-                let clipW = UI.calcTextSize(clipHint).x
-                let clipX = max(UI.cursorPos.x + 12, PlatinumForm.windowPadX + displayW + 4 - clipW)
-                SameLine(offsetFromStartX: clipX)
-                TextDisabled(clipHint).alignTextToFramePadding()
-            }
+
+            let captureStripW = RemoteCaptureAndKeysStrip.totalWidth(capture: window.capture)
+            SameLine(offsetFromStartX: PlatinumForm.windowPadX + displayW + 4 - captureStripW)
+            SetCursorPosY(row2Y)
+            RemoteCaptureAndKeysStrip(
+                windowKey: "ana_\(window.id.uuidString)",
+                computerName: window.computerName,
+                capture: window.capture,
+                canSendKeys: window.isControlMode && !window.isScreenLocked,
+                onSendKeyCombo: { [self] combo in
+                    ana.sendSpecialKeyCombo(combo, to: window)
+                }
+            )
             appState.pollANAAutoSyncClipboard(for: window)
 
             Spacing()
@@ -696,11 +708,15 @@ struct ANARemoteScreenView: Screen {
 
             // Classic Platinum Footer Status Line
             GenevaScope {
-                let modeLabel = window.isScreenLocked
+                let baseLabel = window.isScreenLocked
                     ? "Screen Curtain Active — \"\(window.curtainMessage)\""
                     : (window.isControlMode
-                        ? "Control Mode Active — Mouse and keyboard forwarded to \(window.computerName)"
-                        : "Observe Mode — Viewing \(window.computerName) (read-only)")
+                        ? "Control Mode — \(window.computerName)"
+                        : "Observe Mode — \(window.computerName) (read-only)")
+                let detailHint = !window.capture.statusText.isEmpty
+                    ? window.capture.statusText
+                    : window.clipboardStatusText
+                let modeLabel = detailHint.isEmpty ? baseLabel : "\(baseLabel) · \(detailHint)"
                 Text(modeLabel)
                 let statsText = "\(window.screenWidth)×\(window.screenHeight) · \(window.addressString) · Frame #\(max(1, window.frameCount))"
                 let statsW = UI.calcTextSize(statsText).x

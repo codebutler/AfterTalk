@@ -303,4 +303,98 @@ extension ScreenshotCapture {
         await waitFrames(150)
         Application.quit()
     }
+
+    /// Focused Retina QA capture for Remote Control 1× Screenshot, Live Animated GIF
+    /// Screen Recording (`● 0:12 Stop`), and `Keys ▾` Special Key Menu in Light & Dark
+    /// Platinum across both Timbuktu Pro and ANA/ARD Remote Control windows.
+    /// Activated via: `AFTERTALK_CAPTURE_DIR=/tmp/remote-shots AFTERTALK_REMOTE_CAPTURE=1`
+    static func runRemoteCaptureAndKeysSequence(appState: AppState, outputDir: URL) async {
+        appState.setMainWindowCompact(false, persist: false)
+        appState.showMainWindow = false
+        appState.stopDiscovery()
+        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        await waitFrames(200)
+
+        let tb = appState.timbuktuService
+        tb.seedDemoHosts()
+        let ana = appState.anaService
+        ana.seedDemoLab()
+
+        // 1. Timbuktu Pro Remote Control (System 7.5.5 capture): idle, recording, and Keys ▾ menu
+        if let q700 = tb.hosts.first(where: { $0.endpoint.name == "Quadra 700" }) {
+            appState.selectAppearanceMode(.light)
+            tb.openDemoRemoteScreen(for: q700, controlMode: true)
+            await waitFrames(350)
+            await snap("timbuktu-remote-control-light.png", in: outputDir, focusedOnly: true)
+
+            if let tbWin = tb.remoteWindows.last {
+                tbWin.capture.seedRecordingForScreenshot(elapsedSeconds: 12, frameCount: 48)
+                await waitFrames(250)
+                await snap("timbuktu-remote-recording-light.png", in: outputDir, focusedOnly: true)
+
+                tbWin.capture.demoOpenKeysMenu = true
+                await waitFrames(250)
+                await snap("timbuktu-remote-keys-menu-light.png", in: outputDir, focusedOnly: true)
+
+                appState.selectAppearanceMode(.dark)
+                await waitFrames(250)
+                await snap("timbuktu-remote-keys-menu-dark.png", in: outputDir, focusedOnly: true)
+
+                tbWin.capture.cancelRecording()
+                tbWin.capture.seedRecordingForScreenshot(elapsedSeconds: 12, frameCount: 48)
+            }
+
+            // Re-open clean Dark Platinum Timbuktu window for recording + idle states (no popup)
+            tb.remoteWindows.removeAll()
+            await waitFrames(100)
+            appState.selectAppearanceMode(.dark)
+            tb.openDemoRemoteScreen(for: q700, controlMode: true)
+            await waitFrames(350)
+            await snap("timbuktu-remote-control-dark.png", in: outputDir, focusedOnly: true)
+
+            if let tbWin = tb.remoteWindows.last {
+                tbWin.capture.seedRecordingForScreenshot(elapsedSeconds: 12, frameCount: 48)
+                await waitFrames(250)
+                await snap("timbuktu-remote-recording-dark.png", in: outputDir, focusedOnly: true)
+                tbWin.capture.cancelRecording()
+            }
+            tb.remoteWindows.removeAll()
+        }
+
+        // 2. ANA / ARD Remote Control (Mac OS 9.2.2 capture): Light & Dark with active recording
+        if let first = ana.machines.first {
+            appState.selectAppearanceMode(.light)
+            ana.openRemoteScreen(for: first, controlMode: true, useHelper: false)
+            if let anaWin = ana.remoteWindows.last,
+               let decoded = TimbuktuService.loadRealCapturePNG(
+                   envKey: "AFTERTALK_ANA_CAPTURE_PNG",
+                   fallbackRelativePath: "website/public/classic/remote-macos9-desktop.png"
+               ) ?? TimbuktuService.loadRealCapturePNG(
+                   envKey: "AFTERTALK_ANA_CAPTURE_PNG",
+                   fallbackRelativePath: "website/public/classic/hero-macos9-finder.png"
+               ),
+               var fb = try? ANAFramebuffer(width: decoded.width, height: decoded.height) {
+                try? fb.replaceRGBA(decoded.rgba, width: decoded.width, height: decoded.height)
+                anaWin.uploadFramebuffer(fb)
+                anaWin.frameCount = 1
+                anaWin.capture.seedRecordingForScreenshot(elapsedSeconds: 12, frameCount: 48)
+            }
+            await waitFrames(350)
+            await snap("ana-remote-recording-light.png", in: outputDir, focusedOnly: true)
+
+            appState.selectAppearanceMode(.dark)
+            await waitFrames(300)
+            await snap("ana-remote-recording-dark.png", in: outputDir, focusedOnly: true)
+
+            if let anaWin = ana.remoteWindows.last {
+                anaWin.capture.cancelRecording()
+            }
+            ana.remoteWindows.removeAll()
+        }
+
+        ana.stopAll()
+        tb.stopAll()
+        await waitFrames(150)
+        Application.quit()
+    }
 }

@@ -170,6 +170,14 @@ struct TimbuktuRemoteScreenView: Screen {
                flags: effectiveFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .timbuktuRemoteScreen(window) }
 
+            // 1× native PNG screenshot (Cmd+Shift+S) and live GIF recording toggle (Cmd+Shift+R)
+            KeyboardShortcut(ImGuiKey(ImGuiKey_S.rawValue), modifiers: [.command, .shift]) { [self] in
+                _ = window.capture.saveScreenshot(computerName: window.computerName)
+            }
+            KeyboardShortcut(ImGuiKey(ImGuiKey_R.rawValue), modifiers: [.command, .shift]) { [self] in
+                window.capture.toggleRecording(computerName: window.computerName)
+            }
+
             let entry = tb.hosts.first(where: { $0.id == window.hostID })
 
             // Top Classic Platinum Control Strip (Observe vs Control + FlashNote + Disconnect)
@@ -197,18 +205,19 @@ struct TimbuktuRemoteScreenView: Screen {
                 tb.disconnectRemoteWindow(window)
             }
 
-            // Compact Platinum Clipboard Strip (Service 4 Pull/Push + Keystroke Fallback + Auto-Sync)
+            // Compact Platinum Clipboard + Capture & Keys Strip (matches ANARemoteScreenView)
             Spacing()
+            let row2Y = UI.cursorPos.y
             Text("Clipboard:").alignTextToFramePadding()
             SameLine(spacing: 6)
             BeginDisabled(entry == nil || window.isClipboardBusy) { [self] in
-                Button("Pull", size: ImVec2(54, 0)) { [self] in
+                Button("Pull", size: ImVec2(48, 0)) { [self] in
                     if let entry {
                         tb.pullClipboard(from: entry, window: window)
                     }
                 }
                 SameLine(spacing: 6)
-                Button("Push", size: ImVec2(54, 0)) { [self] in
+                Button("Push", size: ImVec2(48, 0)) { [self] in
                     if let entry {
                         tb.pushClipboard(to: entry, window: window)
                     }
@@ -216,20 +225,25 @@ struct TimbuktuRemoteScreenView: Screen {
             }
             SameLine(spacing: 6)
             BeginDisabled(!window.isControlMode || window.isClipboardBusy) { [self] in
-                Button("Type", size: ImVec2(54, 0)) { [self] in
+                Button("Type", size: ImVec2(48, 0)) { [self] in
                     tb.typeClipboard(to: window)
                 }
             }
-            SameLine(spacing: 12)
+            SameLine(spacing: 8)
             Checkbox("Auto-Sync", value: window.$autoSyncClipboard)
-            if !window.clipboardStatusText.isEmpty {
-                GenevaScope {
-                    let clipW = UI.calcTextSize(window.clipboardStatusText).x
-                    let clipX = max(UI.cursorPos.x + 12, PlatinumForm.windowPadX + displayW + 4 - clipW)
-                    SameLine(offsetFromStartX: clipX)
-                    TextDisabled(window.clipboardStatusText).alignTextToFramePadding()
+
+            let captureStripW = RemoteCaptureAndKeysStrip.totalWidth(capture: window.capture)
+            SameLine(offsetFromStartX: PlatinumForm.windowPadX + displayW + 4 - captureStripW)
+            SetCursorPosY(row2Y)
+            RemoteCaptureAndKeysStrip(
+                windowKey: "tb_\(window.id.uuidString)",
+                computerName: window.computerName,
+                capture: window.capture,
+                canSendKeys: window.isControlMode,
+                onSendKeyCombo: { [self] combo in
+                    tb.sendSpecialKeyCombo(combo, to: window)
                 }
-            }
+            )
             tb.pollAutoSyncClipboard(for: window)
 
             Spacing()
@@ -280,7 +294,10 @@ struct TimbuktuRemoteScreenView: Screen {
 
             // Classic Platinum Footer Status Line
             GenevaScope {
-                let leftText = window.statusText
+                let detailHint = !window.capture.statusText.isEmpty
+                    ? window.capture.statusText
+                    : window.clipboardStatusText
+                let leftText = detailHint.isEmpty ? window.statusText : "\(window.statusText) · \(detailHint)"
                 Text(leftText)
                 let statsText = "\(window.screenWidth)×\(window.screenHeight) (\(window.pixelDepth)-bit) · \(window.addressString) · Frame #\(max(1, window.frameCount))"
                 let statsW = UI.calcTextSize(statsText).x
