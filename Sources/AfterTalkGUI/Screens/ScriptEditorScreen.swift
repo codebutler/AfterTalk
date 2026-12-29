@@ -291,7 +291,7 @@ struct ScriptEditorScreen: Screen {
         case .guest: "Guest"
         case .registeredUser(let user, _): "Signed in as \(user)"
         }
-        let rightText = "\(authText)  ·  Ln \(editor.cursorLine), Col \(editor.cursorColumn)"
+        let rightText = "\(authText), Ln \(editor.cursorLine), Col \(editor.cursorColumn)"
         let rightWidth = UI.calcTextSize(rightText, font: AppFonts.geneva).x
         let iconWidth: Float = hasErrorIcon ? 20 : 0
         let leftWidth = iconWidth + UI.calcTextSize(editor.statusMessage, font: AppFonts.geneva).x

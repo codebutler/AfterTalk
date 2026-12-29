@@ -55,7 +55,7 @@ export const vintageColumns: VintageColumn[] = [
   { key: 'macip', label: 'MacIP', href: 'docs/dial-in/#macip', description: 'TCP/IP over AppleTalk (MacIP)' },
   { key: 'dialIn', label: 'Dial-In', href: 'docs/dial-in/', description: 'ARAP & PPP Dial-In' },
   { key: 'time', label: 'Time', href: 'docs/time/', description: 'TimeLord & SNTP clock sync' },
-  { key: 'netboot', label: 'NetBoot', href: 'docs/netboot/', description: 'NetBoot 1.0 (8.6) & 2.0 BSDP (9.x)' },
+  { key: 'netboot', label: 'NetBoot', href: 'docs/netboot/', description: 'PowerPC NetBoot 1.0/2.0 BSDP & Apple IIgs/IIe a2boot' },
 ];
 
 export const hostColumns: HostColumn[] = [
@@ -78,20 +78,21 @@ export const vintageRows: VintageRow[] = [
   },
   {
     name: 'Apple IIgs',
-    arch: 'GS/OS 6.0.1 · 65C816',
+    arch: 'ROM 01/03 · ProDOS 8 & GS/OS · 65C816',
     support: {
-      files: 'AFP 1.1 / 2.0 + ProDOS Info',
+      files: 'AFP 1.1 / 2.0 + ProDOS Info & HasConfigInfo (verified live over LToUDP in headless GSport)',
       print: 'ImageWriter II & LaserWriter',
       time: 'TimeLord over AppleTalk',
+      netboot: 'Diskless a2boot Stage 0–2 + AFP 2.0 ProDOS startup (verified live in headless GSport ROM 03)',
     },
   },
   {
     name: 'A/UX 3.1.1',
     arch: '68030 / 68040 · EtherTalk Phase 2',
     support: {
-      files: 'AFP 2.0 / 2.1 over AppleTalk ASP (Guest, Cleartext, Randnum; 2 GiB cap — spec-audited & wire-loopback verified, live Snow/hardware run pending)',
-      print: 'LaserWriter PAP (atprint / lpr) & LPR (spec-audited & wire-loopback verified, live run pending)',
-      macip: 'MacTCP over AppleTalk (IPGATEWAY; spec-audited & wire-loopback verified; native BSD TCP/IP also built in)',
+      files: 'Bidirectional AFP 2.0 / 2.1 over AppleTalk ASP — A/UX client & AppleShare Pro 1.1 server (Guest, Cleartext, Randnum, 2-Way Randnum, FPChangePassword, FPGetSrvrMsg, DTDB; 2 GiB cap — verified live in headless Snow)',
+      print: 'LaserWriter PAP (atprint / Chooser) & LPR (PAP verified live in headless Snow)',
+      macip: 'Native BSD TCP/IP & A/UX MacTCP bridge (verified live); MacIP (IPGATEWAY) wire-loopback verified',
     },
   },
   {

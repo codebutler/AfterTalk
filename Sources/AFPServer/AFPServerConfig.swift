@@ -465,21 +465,26 @@ public enum AFPP2PAudience: String, Codable, CaseIterable, Sendable {
 /// - `diskImage`: Read-only classic Mac HFS disk image (``DiskImageVolume``) parsed from
 ///   `.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, or NDIF containers. Always read-only
 ///   (`kReadOnly` / `kFPVolLocked` `-5031`) and never a Time Machine target.
+/// - `remoteAFP`: Live AFP-over-TCP (DSI) proxy volume (``RemoteAFPProxyVolume``) bridging
+///   an upstream TCP-only AFP server (Mac OS X 10.6+, Netatalk, NAS) with zero host OS mounting.
 public enum AFPSharedVolumeKind: String, Codable, CaseIterable, Sendable {
     case folder = "folder"
     case diskImage = "disk_image"
+    case remoteAFP = "remote_afp"
 
     public var displayLabel: String {
         switch self {
         case .folder: return "Folder"
         case .diskImage: return "Disk Image"
+        case .remoteAFP: return "Remote AFP (TCP)"
         }
     }
 }
 
 /// Persisted per-share volume configuration shared across frontends (`AfterTalkGUI`,
 /// `AfterTalkCLI`, `AfterTalkMCP`), including read-only classic disk image shares,
-/// native Time Machine AFP target status (`_adisk._tcp.`), and optional volume quota cap in megabytes.
+/// bridged AFP-over-TCP proxy shares, native Time Machine AFP target status (`_adisk._tcp.`),
+/// and optional volume quota cap in megabytes.
 public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable {
     /// Megabytes per gigabyte (`1024 MiB = 1 GiB`, matching binary AFP/Time Machine byte math).
     public static let megabytesPerGigabyte: UInt64 = 1024
@@ -492,16 +497,23 @@ public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable 
     public var isReadOnly: Bool
     /// When `true` (and volume is a writable folder), advertise this share via Bonjour `_adisk._tcp.`.
     public var isTimeMachineTarget: Bool
-    /// Optional volume size cap in megabytes (`nil` = unlimited; ignored for read-only disk images).
+    /// Optional volume size cap in megabytes (`nil` = unlimited; ignored for read-only disk images and remote AFP proxies).
     public var quotaMegabytes: UInt64?
     /// Per-volume legacy 2 GB / 4 GB free-space cap for System 7 / Mac OS 8–9 (`Netatalk #3038`).
     public var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap
     /// Optional Fix-a-Fork automatic HFS Type/Creator restoration for host files lacking FinderInfo.
     public var autoRestoreTypeCreator: Bool
+    /// Upstream AFP-over-TCP proxy settings when `kind == .remoteAFP` (secrets stripped before disk persistence).
+    public var remoteAFPConfig: RemoteAFPProxyConfig?
 
     /// Convenience predicate returning `true` when this share is backed by a classic Mac disk image.
     public var isDiskImage: Bool {
         kind == .diskImage
+    }
+
+    /// Convenience predicate returning `true` when this share bridges an upstream AFP-over-TCP volume.
+    public var isRemoteAFP: Bool {
+        kind == .remoteAFP
     }
 
     public init(
@@ -514,7 +526,8 @@ public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable 
         isTimeMachineTarget: Bool = false,
         quotaMegabytes: UInt64? = nil,
         legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none,
-        autoRestoreTypeCreator: Bool = false
+        autoRestoreTypeCreator: Bool = false,
+        remoteAFPConfig: RemoteAFPProxyConfig? = nil
     ) {
         self.id = id
         self.name = name
@@ -522,10 +535,11 @@ public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable 
         self.kind = kind
         self.p2pAudience = p2pAudience
         self.isReadOnly = (kind == .diskImage) ? true : isReadOnly
-        self.isTimeMachineTarget = (kind == .diskImage) ? false : isTimeMachineTarget
-        self.quotaMegabytes = (kind == .diskImage) ? nil : ((quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil)
+        self.isTimeMachineTarget = (kind != .folder) ? false : isTimeMachineTarget
+        self.quotaMegabytes = (kind != .folder) ? nil : ((quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil)
         self.legacyVolumeSizeCap = legacyVolumeSizeCap
-        self.autoRestoreTypeCreator = (kind == .diskImage) ? false : autoRestoreTypeCreator
+        self.autoRestoreTypeCreator = (kind != .folder) ? false : autoRestoreTypeCreator
+        self.remoteAFPConfig = (kind == .remoteAFP) ? remoteAFPConfig : nil
     }
 
     public init(from decoder: any Decoder) throws {
@@ -539,12 +553,15 @@ public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable 
         let decodedRO = try c.decodeIfPresent(Bool.self, forKey: .isReadOnly) ?? false
         isReadOnly = (decodedKind == .diskImage) ? true : decodedRO
         let decodedTM = try c.decodeIfPresent(Bool.self, forKey: .isTimeMachineTarget) ?? false
-        isTimeMachineTarget = (decodedKind == .diskImage) ? false : decodedTM
+        isTimeMachineTarget = (decodedKind != .folder) ? false : decodedTM
         let decodedQuota = try c.decodeIfPresent(UInt64.self, forKey: .quotaMegabytes)
-        quotaMegabytes = (decodedKind == .diskImage) ? nil : ((decodedQuota ?? 0) > 0 ? decodedQuota : nil)
+        quotaMegabytes = (decodedKind != .folder) ? nil : ((decodedQuota ?? 0) > 0 ? decodedQuota : nil)
         legacyVolumeSizeCap = try c.decodeIfPresent(AFPLegacyVolumeSizeCap.self, forKey: .legacyVolumeSizeCap) ?? .none
         let decodedFixAFork = try c.decodeIfPresent(Bool.self, forKey: .autoRestoreTypeCreator) ?? false
-        autoRestoreTypeCreator = (decodedKind == .diskImage) ? false : decodedFixAFork
+        autoRestoreTypeCreator = (decodedKind != .folder) ? false : decodedFixAFork
+        remoteAFPConfig = (decodedKind == .remoteAFP)
+            ? try c.decodeIfPresent(RemoteAFPProxyConfig.self, forKey: .remoteAFPConfig)?.withoutSecrets()
+            : nil
     }
 
     /// Editable gigabytes string for Settings → AppleShare `Max Size (GB)` input fields.
@@ -588,6 +605,10 @@ public struct AFPVolumeAccess: Sendable, Equatable {
     public var guestReadOnly: Bool
     /// The volume password (FPOpenVol; at most 8 bytes, compared exactly).
     public var password: [UInt8]?
+    /// Whether this volume contains Apple II ProDOS / GS/OS configuration info (`HasConfigInfo`,
+    /// bit 0 `0x01` of the volume flags byte in `FPGetSrvrParms` under AFP 2.0+;
+    /// *Inside AppleTalk, Second Edition* Ch. 13 pp. 13-98–13-99).
+    public var hasConfigInfo: Bool
     /// Default P2P audience when no per-peer override is configured.
     public var p2pAudience: AFPP2PAudience
     /// Per-peer overrides keyed by Ed25519 peerID (hex pubKey).
@@ -599,6 +620,7 @@ public struct AFPVolumeAccess: Sendable, Equatable {
         guestAllowed: Bool = true,
         guestReadOnly: Bool = false,
         password: [UInt8]? = nil,
+        hasConfigInfo: Bool = false,
         p2pAudience: AFPP2PAudience = .localLANOnly,
         peerOverrides: [String: AFPShareAccessLevel] = [:],
         userOverrides: [String: AFPShareAccessLevel] = [:]
@@ -606,6 +628,7 @@ public struct AFPVolumeAccess: Sendable, Equatable {
         self.guestAllowed = guestAllowed
         self.guestReadOnly = guestReadOnly
         self.password = password.map { Array($0.prefix(8)) }
+        self.hasConfigInfo = hasConfigInfo
         self.p2pAudience = p2pAudience
         self.peerOverrides = peerOverrides
         self.userOverrides = userOverrides

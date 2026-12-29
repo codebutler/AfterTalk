@@ -31,7 +31,8 @@ Avoid passing passwords directly on the command line (where they appear in proce
 
 | Environment variable | Used by |
 | --- | --- |
-| `AFTERTALK_PASSWORD` | `aft afp connect`, `aft afp mount`, `aft afp passwd` (current password), `aft ana`, `aft timbuktu`, `aft ppc` |
+| `AFTERTALK_PASSWORD` | `aft afp connect`, `aft afp unpack`, `aft afp backup`, `aft afp mount`, `aft afp passwd` (current password), `aft ana`, `aft timbuktu`, `aft ppc` |
+| `AFTERTALK_VOLUME_PASSWORD` | `aft afp backup` (password-protected AFP volumes) |
 | `AFTERTALK_NEW_PASSWORD` | `aft afp passwd` (new password) |
 | `AFTERTALK_SERVER_PASSWORD` | `aft afp serve --auth-user` |
 | `AFTERTALK_ARAP_PASSWORD` | `aft talk arap` and `aft talk dialin` |
@@ -58,10 +59,11 @@ Discover zones and services, resolve addresses, send AEP echo pings, inspect liv
 
 | Subcommand | Description | Key flags |
 | --- | --- | --- |
-| `aft talk discover` | Discover NBP entities (`AFPServer` by default), SLP, or Bonjour servers | `--zone <zone>`, `--name <pattern>`, `--type <type>`, `--all`, `--slp`, `--include-slp`, `--slp-scope <scope>`, `--bonjour`, `--include-bonjour`, `--timeout <sec>`, `--watch` |
+| `aft talk discover` | Discover NBP entities (`AFPServer` by default), LAN game lobbies, SLP, or Bonjour servers | `--zone <zone>`, `--name <pattern>`, `--type <type>`, `--all`, `--games`, `--ping`, `--slp`, `--include-slp`, `--slp-scope <scope>`, `--bonjour`, `--include-bonjour`, `--timeout <sec>`, `--watch` |
 | `aft talk zones` | Query AppleTalk routers and list zones via RTMP/ZIP | `--local-only`, `--timeout <sec>` |
 | `aft talk resolve <target>` | Resolve an NBP name or `net.node` address to its MAC address via AARP | `--local-node <1-254>` |
 | `aft talk ping <target>` | Send AppleTalk Echo Protocol (AEP) echo requests | `-c, --count <n>` (`0` = unlimited), `--interval <sec>`, `-s, --size <0-585>`, `-t, --timeout <sec>`, `--local-node <1-254>` |
+| `aft talk info <target>` | Multi-protocol Remote Computer / Printer Get Info probe (NBP, AARP/OUI, AEP, AFP, ANA, Timbuktu, PPC, PAP, optional Finder AE) | `--zone <zone>`, `--tcp`, `--port <port>`, `--ping-count <n>`, `--timeout <sec>`, `--deep`, `-u, --user <name>`, `--password-stdin`, `--json` |
 | `aft talk sniff` | Live AppleTalk packet dissector | `--filter <aarp,rtmp,zip,nbp,atp,asp,pap,aep,adsp,ddp>`, `-c, --count <n>`, `--hex` |
 | `aft talk tashtalk` | Probe attached USB serial ports via TashTalk v2 Self-ID (`0x04`) | `--device <path>`, `--timeout-ms <400>`, `--json` |
 | `aft talk dialin` *(alias: `arap`)* | Run unified ARAP 1.0/2.0 & PPP dial-in server over serial or TCP | `--protocol <auto\|arap\|ppp>`, `--ppp`, `--serial <dev>`, `--list-serial-ports`, `--baud <rate>`, `--no-flow-control`, `--tcp-port <port>`, `--tcp-host <ip>`, `--modem-answer`, `--modem-init <AT>`, `--guest`, `--user <name>`, `--password <pass>`, `--password-stdin`, `--zone <zone>`, `--network <net>`, `--server-name <name>`, `--banner <text>`, `--max-connect-time <sec>`, `--ppp-subnet <cidr>`, `--ppp-gateway <ip>`, `--ppp-pool-start <ip>`, `--ppp-pool-end <ip>`, `--ppp-dns <ip>`, `--ppp-secondary-dns <ip\|none>`, `--ppp-auth <auto\|pap\|chap\|none>`, `--ppp-mru <bytes>`, `--no-icmp-proxy`, `--bridge-port <spec>` |
@@ -70,12 +72,16 @@ Discover zones and services, resolve addresses, send AEP echo pings, inspect liv
 # Discover every AppleTalk entity across all zones on en0
 aft talk discover --interface en0 --all
 
+# List active LAN game lobbies with live AEP RTT/jitter and lockstep stall checks
+aft talk discover --interface en0 --games --ping
+
 # Discover AFP-over-TCP servers via SLP (Mac OS 8.5–9) or Bonjour (Mac OS X)
 aft talk discover --slp
 aft talk discover --bonjour
 
-# Ping a Mac over EtherTalk and sniff NBP/ASP traffic with hex output
+# Ping a Mac over EtherTalk, inspect all its protocols, and sniff NBP/ASP traffic
 aft talk ping --interface en0 "Power Mac G4" --count 4 --size 32
+aft talk info --interface en0 "Power Mac G4" --json
 aft talk sniff --interface en0 --filter nbp,asp,zip --hex
 
 # List serial adapters, then start an Auto ARAP/PPP dial-in server on TCP 2323
@@ -139,9 +145,10 @@ Inside `aft afp connect` (or passed to `--command`), the following commands are 
 
 Run a headless AppleShare / AFP 1.1–3.2 server over EtherTalk, LToUDP, TashTalk, and/or TCP/IP (with Bonjour, SLP, server-side `FPCatSearch`, live read-only disk image volumes, and optional Time Machine `_adisk._tcp` advertisement).
 
-- **Volumes (at least one `--volume` or `--image` required):**
+- **Volumes (at least one `--volume`, `--image`, or `--proxy-volume` required):**
   - `-v, --volume <local_path:VolumeName>` (repeatable) — share a local directory
   - `--image <path[:VolumeName]>` (repeatable) — serve a classic Mac disk image (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2 / NDIF) as a live read-only AFP volume
+  - `--proxy-volume <afp://[user[:pass]@]host[:port]/VolumeName[?name=DisplayName&ro=1]>` (repeatable) — bridge a remote AFP-over-TCP server (Mac OS X 10.6+, Netatalk, NAS) to Classic Macs with zero host mounting
 - **Identity & network:** `--name <AfterTalk>`, `--transport <ethertalk|ltoudp|tashtalk|tcp>`, `-i, --interface`, `--ltoudp`, `--ltoudp-group <239.192.76.84>`, `--ltoudp-port <1954>`, `--serial-device`, `--local-node`, `--network <65280>`, `--tcp`, `--tcp-only`, `--tcp-host <0.0.0.0>`, `--tcp-port <548>` (`--port`), `--no-bonjour`, `--no-slp`
 - **Time Machine & quotas:** `--time-machine` (advertise writable `--volume` shares as native Time Machine `_adisk._tcp` targets via Bonjour; enables TCP/DSI automatically and cannot be combined with `--read-only`), `--quota-mb <MB>` (optional per-volume maximum capacity reported in `FPGetVolParms` and enforced on writes)
 - **Access & policies:** `--read-only`, `--auth-user <user>`, `--auth-pass <pass>` (or `AFTERTALK_SERVER_PASSWORD`), `--no-guest`, `--allow-change-password` / `--no-allow-change-password`, `--login-message <text>`, `--min-password-length <n>`, `--disallow-same-password`
@@ -152,7 +159,29 @@ AFTERTALK_SERVER_PASSWORD="secret" aft afp serve \
   --interface en0 --tcp --name "Archive Server" \
   --auth-user alex --no-guest \
   --volume "$HOME/VintageApps:Vintage Apps" \
-  --image "$HOME/Images/MacOS922.iso:Mac OS 9.2.2 Install"
+  --image "$HOME/Images/MacOS922.iso:Mac OS 9.2.2 Install" \
+  --proxy-volume "afp://alex:secret@192.168.1.50/Macintosh%20HD?name=Snow+Leopard+HD&ro=1"
+```
+
+### `aft afp unpack`
+
+Recursively peel nested Classic Mac archives (`.hqx` → `.bin` → `.sit` → `.zip` → `.dsk`/`.img`/`.smi`) on the host CPU and inspect them locally, extract them to a local directory, or upload the ready-to-run Classic Mac files and folders straight onto a remote AFP volume preserving both forks, 32-byte FinderInfo, lock flags, and timestamps.
+
+- **Arguments:** `<archive>` (local path, required), `[<remote-dir>]` (AFP destination directory; omit with `--dry-run` or `--output-dir`)
+- **Local modes:** `--dry-run` *(alias: `--inspect`)*, `-o, --output-dir <dir>`
+- **Unpacker guards & options:** `--max-depth <4>`, `--max-size-mb <256>`, `--max-files <4096>`, `--no-disk-images`, `--no-zip`, `--strict-depth`, `--no-wrap`, `--clear-has-been-inited`
+- **AFP connection & auth:** Same host, transport, authentication, and volume flags as [`aft afp connect`](#aft-afp-connect) (`-H/--host`, `-p/--port`, `--transport`, `-i/--interface`, `--ltoudp`, `--serial-device`, `--aurp`, `-u/--user`, `--password-stdin`, `-g/--guest`, `--uam`, `-v/--volume`, `--volume-password`)
+
+```bash
+# Inspect all nested layers and file tree locally without connecting or writing
+aft afp unpack ~/Downloads/Marathon.img.sit.hqx --dry-run
+
+# Extract all nested layers to a local folder preserving forks & FinderInfo
+aft afp unpack ~/Downloads/Marathon.img.sit.hqx --output-dir ./Marathon
+
+# Unpack locally and upload directly onto a vintage Mac AFP volume
+AFTERTALK_PASSWORD="secret" aft afp unpack ~/Downloads/Marathon.img.sit.hqx "/Games" \
+  --host 192.168.1.50 --user alex --volume "Macintosh HD"
 ```
 
 ### `aft afp passwd` & `aft afp mount`
@@ -166,11 +195,36 @@ aft afp mount "$HOME/MacShare" --host 192.168.1.50 \
   --user alex --password-stdin --volume "Macintosh HD"
 ```
 
+### `aft afp backup`
+
+Run one-shot or continuously scheduled incremental AFP pull-backups from a vintage Mac into timestamped local snapshot directories (`<dest>/<YYYY-MM-DD_HHMMSS>/<VolumeName>/` plus `manifest.json`). Preserves data forks, resource forks, 32-byte FinderInfo, Type/Creator codes, and creation/modification dates while hard-linking unchanged files from the previous snapshot.
+
+- **Required:** `-d, --dest <dir>` (plus `-H, --host <host|net.node.socket>` unless `--list-snapshots` is set)
+- **Connection & auth:** same transport/auth flags as `aft afp connect` (`-p/--port`, `--transport`, `-i/--interface`, `--ltoudp`, `--ltoudp-group`, `--ltoudp-port`, `--serial-device`, `--aurp`, `--aurp-local-port`, `--local-node`, `-u/--user`, `-P/--pass`, `--password-stdin`, `-g/--guest`, `--uam`, `-v/--volume`, `--volume-password`, `--path <subpath>`)
+- **Backup & scheduling:** `--dry-run`, `--list-snapshots`, `--schedule <hourly|daily|weekly>`, `--keep <n>`, `--overdue-hours <hours>`, `--include-system-folders`, `--name <label>`, `--json`
+
+```bash
+# One-shot incremental backup over TCP/IP (for cron)
+aft afp backup --host 192.168.1.54 --user alex --password-stdin \
+  --volume "Macintosh HD" --dest "$HOME/Vintage Backups/G4" --keep 14
+
+# Dry-run incremental diff over EtherTalk without touching disk
+aft afp backup --transport ethertalk --interface en0 --host 65280.88.250 \
+  --guest --volume "Macintosh HD" --dest "$HOME/Vintage Backups/Quadra800" --dry-run
+
+# Continuous daily backup daemon on a headless Raspberry Pi
+AFTERTALK_PASSWORD="secret" aft afp backup --host 192.168.1.54 --user alex \
+  --volume "Macintosh HD" --dest /srv/backups/g4 --schedule daily --keep 30
+
+# List snapshots and check overdue health
+aft afp backup --dest /srv/backups/g4 --list-snapshots --overdue-hours 36 --json
+```
+
 ---
 
-## `aft print` — AppleTalk PAP & LPR printing
+## `aft print` — AppleTalk PAP, LPR & AirPrint
 
-Discover classic AppleTalk printers, send files to vintage printers, or host virtual PostScript, ImageWriter, DeskWriter, StyleWriter, and LPR printers.
+Discover classic AppleTalk printers, send files to vintage printers, host virtual PostScript, ImageWriter, DeskWriter, StyleWriter, and LPR printers, or bridge physical AppleTalk printers onto AirPrint / IPP 2.0.
 
 | Subcommand | Description | Key flags |
 | --- | --- | --- |
@@ -178,6 +232,8 @@ Discover classic AppleTalk printers, send files to vintage printers, or host vir
 | `aft print status <printer>` | Query PAP status string from a printer | `--type <kind>`, `--zone <zone>` |
 | `aft print send <file>` | Send `.ps`, `.pdf`, `.txt`, image, or raw stream to a vintage printer | `-p, --printer <name\|addr>` (required), `--type <kind>`, `--color`, `--zone <zone>` |
 | `aft print serve` | Host virtual AppleTalk printers and/or RFC 1179 LPR spooler | `--name <name>`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|stylewriter\|all>`, `--green-bar`, `--output-dir <dir>`, `--output-format <pdf\|png\|raw>`, `--cups-printer <queue>`, `--pdf` / `--no-pdf`, `--zone <zone>`, `--max-jobs <n>`, `--lpr`, `--lpr-only`, `--lpr-host <ip>`, `--lpr-port <515>` |
+| `aft print airprint` *(default: `start`)* | Bridge AppleTalk printers to AirPrint / IPP 2.0 over HTTP & Bonjour (`_ipp._tcp`) | `--bind <0.0.0.0>`, `--port <8631>`, `--printer <name[:type][:zone]>` (repeatable), `--type <laserwriter\|imagewriter\|lq\|deskwriter>`, `--color`, `--discover` / `--no-discover`, `--discover-timeout <sec>`, `--bonjour` / `--no-bonjour`, `--zone <zone>` |
+| `aft print airprint list` | Discover AppleTalk printers and preview their AirPrint URIs and Bonjour TXT keys | `--zone <zone>`, `--timeout <sec>`, `--port <8631>` |
 | `aft print cups` | List local CUPS printer queues available for `--cups-printer` | *(global options only)* |
 | `aft print utility info [<target>]` | Query PostScript LaserWriter diagnostics (product, PS version, page count, VM, startup page, PAP status) | `-p/--printer <name\|addr>`, `--zone <zone>`, `--password <0>`, `--json` |
 | `aft print utility fonts [<target>]` | List installed ROM, RAM, and disk PostScript fonts on a LaserWriter | `-p/--printer <name\|addr>`, `--zone <zone>`, `--password <0>`, `--json` |
@@ -193,11 +249,17 @@ aft print serve --interface en0 --type all --lpr --green-bar \
 
 # Send a PDF to a physical LaserWriter on your AppleTalk network
 aft print send document.pdf --interface en0 --printer "LaserWriter 16/600"
-
 # Query diagnostics, list fonts, or run PostScript on a LaserWriter over PAP
 aft print utility info --interface en0 "LaserWriter 16/600 PS" --json
 aft print utility download-font --interface en0 -p "LaserWriter 16/600 PS" ./Font.pfb --destination ram
 aft print utility exec --interface en0 -p "LaserWriter 16/600 PS" "statusdict begin pagecount == end"
+
+# Bridge all discovered AppleTalk printers onto AirPrint / IPP 2.0 (port 8631)
+aft print airprint --interface en0
+
+# Bridge a specific Color ImageWriter II without auto-discovery
+aft print airprint --interface en0 --no-discover \
+  --printer "Color ImageWriter II:ImageWriter" --type imagewriter --color
 ```
 
 ---
@@ -238,7 +300,7 @@ Shared auth flags: `-u/--user`, `--password-stdin` (or `AFTERTALK_PASSWORD`), `-
 | `aft timbuktu list` | Discover Timbuktu hosts via NBP | *(transport options)* |
 | `aft timbuktu info <host>` | Inspect identity, auth method, and capabilities | `--service <control\|observe\|send\|exchange>` |
 | `aft timbuktu observe <host>` | Capture live remote screen to PNG | `-o, --out <png>` (required), `--settle-ms <600>` |
-| `aft timbuktu input <host>` | Send remote mouse/keyboard events | `--click <x,y>`, `--double-click <x,y>`, `--move <x,y>`, `--type <text>`, `--press-return`, `--before-out <png>`, `--after-out <png>`, `--wait-ms <600>` |
+| `aft timbuktu input <host>` | Send remote mouse/keyboard events and Classic Mac special key combos | `--click <x,y>`, `--double-click <x,y>`, `--move <x,y>`, `--key <name\|combo>` (`cmd+shift+3`, `cmd+opt+esc`, `cmd+power`, `cmd+tab`, `f1`–`f15`, `help`, `clear`, `del`, `return`, …), `--modifiers <command,shift,option,control,capslock>`, `--type <text>`, `--press-return`, `--before-out <png>`, `--after-out <png>`, `--wait-ms <600>` |
 | `aft timbuktu flashnote <host> <message>` | Send a FlashNote message with optional file attachments | `--attach <path>` (repeatable) |
 | `aft timbuktu clipboard get <host>` | Pull text or `PICT` image from a Timbuktu Pro host’s clipboard (Service 4) | `-o, --out <path>` |
 | `aft timbuktu clipboard set <host> [<text>]` | Push UTF-8 text or a PNG/PICT image to a Timbuktu Pro host’s clipboard | `-f, --file <path>`, `--stdin` |
@@ -301,16 +363,17 @@ aft macip start --interface en0 --subnet 192.168.199.0/24 --dns 1.1.1.1
 
 ## `aft router` — Phase 1/2 AppleTalk Internet Router
 
-Route AppleTalk between Ethernet (Phase 2 and optional Phase 1 transition), TashTalk LocalTalk (Phase 1), LocalTalk over UDP (Phase 1), and AURP tunnels.
+Route AppleTalk between Ethernet (Phase 2 and optional Phase 1 transition), zero-root UDP Ethernet (QEMU), TashTalk LocalTalk (Phase 1), LocalTalk over UDP (Phase 1), and AURP tunnels.
 
 - **`aft router start`**:
-  - `-p, --port <spec>` (repeatable): `<iface>:<start-end>:<zone[,zone2]>`, `<iface>:softseed:<start-end>:<zone[,zone2]>`, `<iface>:nonseed` (bootstraps via ZIP `GetNetInfo`), `ltoudp:<net>:<zone>`, `ltoudp@<group>:<port>:<net>:<zone>`, `tashtalk[@<serial-dev>|auto]:<net>:<zone>`, or `udp://<host>:<port>:<start-end>:<zone>`
+  - `-p, --port <spec>` (repeatable): `<iface>:<start-end>:<zone[,zone2]>`, `<iface>:softseed:<start-end>:<zone[,zone2]>`, `<iface>:nonseed` (bootstraps via ZIP `GetNetInfo`), `udp://<host>:<port>:<start-end>:<zone>` / `udp-eth://<host>:<port>:<start-end>:<zone>` / `udp-eth@<host>:<port>:<start-end>:<zone>` (zero-root QEMU UDP Ethernet Phase 2 port; also supports `localHost:localPort@remoteHost:remotePort` and `:nonseed` / `:softseed`), `ltoudp:<net>:<zone>`, `ltoudp@<group>:<port>:<net>:<zone>`, or `tashtalk[@<serial-dev>|auto]:<net>:<zone>`
   - `--phase1-transition`: Serve EtherTalk Phase 1 (Ethernet II `0x809B`/`0x80F3`) alongside Phase 2 on Ethernet ports (LocalTalk, TashTalk, and LToUDP ports serve Phase 1 automatically)
   - `--aurp-peer <host[:port]>` (repeatable), `--aurp-local-port <387>`, `--aurp-passive`, `--no-tashtalk-hotplug`, `--status-interval <15>` (`0` = topology changes only)
 
 ```bash
 aft router start --phase1-transition \
   --port en0:100-105:Studio \
+  --port udp-eth://127.0.0.1:15000:110-115:QEMU \
   --port ltoudp:200:Workshop \
   --aurp-peer globaltalk.example.com:387
 ```
@@ -334,7 +397,7 @@ Manage your encrypted peer identity, invites, trust requests, folder ACLs, and r
 | `aft p2p directory` | Browse peers advertising on the public directory | `--wait <4>` |
 | `aft p2p status` | Show local identity, trusted peers, pending requests, and blocks | — |
 | `aft p2p export` / `import <file>` | Back up or restore your encrypted peer identity | `export`: `--out <file> --passphrase <pw>`; `import`: `--passphrase <pw>` |
-| `aft p2p run` | Run the headless Internet Peering daemon | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--share <path\|Name=path>` (repeatable), `--seed-hex <64-hex>`, `--pow <12>`, `--no-stun`, `--auto-approve`, `--status-json` |
+| `aft p2p run` | Run the headless Internet Peering daemon (with automatic safe soft-seed local LAN bridging for bridged peers) | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--seed-hex <64-hex>`, `--pow <12>`, `--no-stun`, `--auto-approve`, `--trust <aft1...>` (repeatable), `--status-json` |
 
 ---
 
@@ -352,13 +415,13 @@ aft time query --sntp 127.0.0.1 --port 123
 
 ---
 
-## `aft netboot` — Classic Mac NetBoot 1.0/2.0 server
+## `aft netboot` — Classic Mac & Apple II NetBoot server
 
 | Subcommand | Description | Key flags |
 | --- | --- | --- |
-| `aft netboot serve` | Run BSDP ProxyDHCP + TFTP + integrated AFPServer (+ optional NetBoot 1.0 BOOTP) | `--images-dir <dir>` (required), `--clients-dir <dir>`, `--server-ip <ip>`, `--bind-host <0.0.0.0>`, `--tftp-port <69>`, `--bsdp-port <67>`, `--afp` / `--no-afp`, `--afp-port <548>`, `--name <AfterTalk NetBoot>`, `--afp-user <netboot>`, `--afp-password <netboot>`, `--enable-netboot1`, `--netboot1-range <start-end>`, `--reservation <MAC=IP>` (repeatable), `--netboot1-mask <255.255.255.0>`, `--netboot1-router <ip>`, `--netboot1-dns <ip>` |
-| `aft netboot list` | Scan and list discovered `.nbi` / Classic Mac boot sets | `--images-dir <dir>` (required) |
-| `aft netboot shadows` | Inspect per-client writable shadow `.img` files | `--clients-dir <dir>` (required) |
+| `aft netboot serve` | Run PowerPC BSDP ProxyDHCP + TFTP + AFP-TCP (+ optional NetBoot 1.0 BOOTP) and/or Apple IIgs/IIe `a2boot` ATP + AppleTalk AFP 1.1/2.0 | `--images-dir <dir>`, `--clients-dir <dir>`, `--server-ip <ip>`, `--bind-host <0.0.0.0>`, `--tftp-port <69>`, `--bsdp-port <67>`, `--afp` / `--no-afp`, `--afp-port <548>`, `--name <AfterTalk NetBoot>`, `--afp-user <netboot>`, `--afp-password <netboot>`, `--enable-netboot1`, `--netboot1-range <start-end>`, `--reservation <MAC=IP>` (repeatable), `--netboot1-mask <255.255.255.0>`, `--netboot1-router <ip>`, `--netboot1-dns <ip>`, `--apple2`, `--boot-dir <dir>`, `--interface <iface>`, `--zone <*>`, `--a2-socket <3>`, `--prodos16-boot-blocks <path>`, `--apple2e-boot-blocks <path>`, `--prodos16-image <path>`, `--a2-afp` / `--no-a2-afp`, `--a2-volume-dir <dir>`, `--a2-volume-name <Apple II Boot>`, `--a2-guest` / `--no-a2-guest` |
+| `aft netboot list` | Scan and list discovered PowerPC `.nbi` boot sets and Apple II `a2boot` files | `--images-dir <dir>` (required) |
+| `aft netboot shadows` | Inspect per-client writable PowerPC shadow `.img` files | `--clients-dir <dir>` (required) |
 
 ---
 
@@ -368,15 +431,16 @@ Inspect, encode, decode, and extract Classic Mac files locally without a network
 
 | Subcommand | Usage | Description |
 | --- | --- | --- |
-| `aft mac inspect` | `aft mac inspect <file>` | Identify and summarize `.bin`, `.hqx`, `.sit`, lossless Mac `.zip`, MacPaint (`PNTG`), HyperCard (`STAK`), HFS disk images (`.dsk`/`.img`/`.smi`/DC42/APM), AppleDouble (`._*`), resource forks, or local files |
+| `aft mac inspect` | `aft mac inspect <file>` | Identify and summarize `.bin`, `.hqx`, `.sit`, lossless Mac `.zip`, MacPaint (`PNTG`), HyperCard (`STAK`), HFS disk images (`.dsk`/`.img`/`.smi`/DC42/NDIF/APM), AppleDouble (`._*`), resource forks, or local files |
 | `aft mac encode` | `aft mac encode <input> -o <out> -f <macbinary\|binhex\|maczip> [--macbinary-version <1\|2\|3>] [--type <4CC>] [--creator <4CC>]` | Encode a local file (with its resource fork and FinderInfo) to MacBinary, BinHex 4.0, or lossless `__MACOSX` Mac `.zip` |
-| `aft mac decode` | `aft mac decode <input> [-o <output-dir>]` | Decode `.bin`, `.hqx`, `.sit`, or lossless Mac `.zip` preserving forks and FinderInfo |
-| `aft mac macpaint` | `aft mac macpaint <file> [-o <png>]` | Inspect a Classic MacPaint (`PNTG`) document (raw or MacBinary-wrapped) and optionally export to PNG |
-| `aft mac hypercard` | `aft mac hypercard <file> [-c <n>] [--scripts] [--export-png <path>] [--export-scripts <path>] [--no-overlays]` | Inspect a HyperCard 1.x/2.x (`STAK`) stack, render a card to PNG (with optional overlays), or export HyperTalk scripts |
+| `aft mac decode` | `aft mac decode <input> [-o <output-dir>] [-r, --recursive] [--max-depth <4>]` | Decode `.bin`, `.hqx`, `.sit`, or lossless Mac `.zip` preserving forks and FinderInfo (pass `-r`/`--recursive` to peel all nested archive & disk-image layers) |
 | `aft mac diskimage list` | `aft mac diskimage list <image> [-p <path>]` | List files and folders inside a Classic HFS disk image |
 | `aft mac diskimage extract` | `aft mac diskimage extract <image> <innerPath> [-o <output>]` | Extract a file from an HFS disk image preserving forks and FinderInfo |
-| `aft mac resources` | `aft mac resources <file> [-t <4CC>] [--id <int16>]` | List or decode resources (`STR `, `STR#`, `vers`, `TEXT`, `PICT`, `snd `, `styl`, etc.) |
+| `aft mac resources` | `aft mac resources <file> [-t <4CC>] [--id <int16>] [--disasm] [--hex] [-e <path>]` | List, decode, disassemble, or export resources (`DLOG`/`DITL`, `ALRT`, `WIND`, `MENU`/`MBAR`, `CURS`/`crsr`, `PAT `/`ppat`, `cicn`, `NFNT`/`FONT`, `clut`/`pltt`, `vers`, `STR `/`STR#`, `BNDL`/`FREF`, `SIZE`, `cfrg`, `CODE`/`DRVR`, `PICT`, `snd `, `styl`, `TEXT`) |
+| `aft mac disasm` | `aft mac disasm <file> [-t <4CC>] [--id <int16>] [--max-instructions <n>] [-o <file.s>]` | Disassemble Motorola 68000 code resources (`CODE` 0/segments, `DRVR`, `WDEF`, `CDEF`, `MDEF`, `LDEF`, `INIT`, `cdev`) with Classic Mac A-line OS/Toolbox trap annotations |
 | `aft mac icon` | `aft mac icon <file> [-s <16\|32>] [-o <png>]` | Render a file’s Classic Mac icon (`icl8`/`icl4`/`ICN#`/`ics8`/`ics4`/`ics#`) to PNG |
+| `aft mac macpaint` | `aft mac macpaint <file> [-o <png>]` | Inspect a Classic MacPaint (`PNTG`) bitmap and optionally export to PNG |
+| `aft mac hypercard` | `aft mac hypercard <file> [-c <n>] [--scripts] [--export-png <png>] [--export-scripts <txt>]` | Inspect a HyperCard 1.x/2.x (`STAK`) stack, render card PNGs, and dump HyperTalk scripts |
 
 ---
 

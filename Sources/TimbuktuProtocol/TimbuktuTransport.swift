@@ -650,8 +650,9 @@ public final class TimbuktuTCPIPTransportProvider: TimbuktuTransportProvider, @u
 
         let channel: any Channel
         do {
+            // Leave SO_REUSEADDR disabled when binding ephemeral port `0` so Linux's
+            // `udp_lib_get_port()` guarantees exclusive port ownership across concurrent clients.
             channel = try await DatagramBootstrap(group: group)
-                .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
                 .channelInitializer { ch in
                     ch.pipeline.addHandler(TimbuktuUDPHandler(queue: queue))
                 }

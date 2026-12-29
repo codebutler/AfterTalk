@@ -3,29 +3,7 @@ title: Network Map & AppleTalk Tools
 description: Explore your AppleTalk topology in the live Network Map and inspect zones, NBP entities, routing tables, AEP pings, live packets, and the macOS AfterTalk Helper daemon.
 ---
 
-AfterTalk combines a live **Network Map** in its main window with built-in AppleTalk diagnostic tools modeled on classic Mac utilities like [InterPoll](https://macintoshgarden.org/apps/apple-inter-poll). Use them to visualize every fabric and vintage Mac on your network, verify cables and routers, test round-trip latency, and decode live AppleTalk packets.
-
-## Network Map
-
-The **Network Map** is AfterTalk’s default main window view (**⌘1**, or click the **Map** button in the top-right toolbar switcher). It draws a live 3-level orthogonal topology across every active fabric:
-
-1. **Local hub:** Your computer running AfterTalk, showing active hosted service icons.
-2. **Active gateways:** Local LAN interfaces (**EtherTalk**, **LocalTalk**, **TCP/IP**), connected [Internet Peering](/AfterTalk/docs/peers/) peers, active RTMP/AURP [routers](/AfterTalk/docs/routing/), and [ARAP/PPP dial-in](/AfterTalk/docs/dial-in/) gateways.
-3. **Discovered devices:** Vintage Macs, file servers, and printers with era-accurate Classic Mac icons (System 6, System 7, Mac OS 8/9) and distinct **LaserWriter** vs. **ImageWriter** icons.
-
-![Live 3-level orthogonal Network Map in AfterTalk showing EtherTalk, LocalTalk, and Internet Peering branches with classic Mac and printer icons](/AfterTalk/gui/light/network-map.png)
-![Live 3-level orthogonal Network Map in AfterTalk showing EtherTalk, LocalTalk, and Internet Peering branches with classic Mac and printer icons](/AfterTalk/gui/dark/network-map.png)
-
-*Live 3-level orthogonal Network Map in AfterTalk*
-
-### Layout, zoom & navigation
-
-- **Orientations:** Switch between **Top-Down** and **Left-to-Right** layouts using the bottom-left layout buttons or **View → Network Map Layout**.
-- **Zoom & pan:** Use the bottom-left **Zoom Out (`-`)**, **Fit to Window (`0`)**, and **Zoom In (`+`)** controls, trackpad pinch-to-zoom, or **⌘/Ctrl + scroll**. Drag empty canvas space or two-finger scroll to pan, double-click empty canvas space to fit the map to the window, and use the Platinum scrollbars that appear automatically when zoomed beyond the window bounds.
-- **Clickable mini service icons:** Each multi-service node card shows 14×14 service icons (file sharing, printing, remote control, Program Linking, and hosted services). Click any mini icon to jump straight to that service’s primary action.
-- **Capability-aware context menu:** Right-click any node (or press **Shift+F10** / **Menu**) for actions tailored to that device — including **Browse Files (AFP)**, **Remote Control**, **Pull Clipboard from Mac**, **Push Clipboard to Mac**, **Type Clipboard as Keystrokes**, **Print Document…**, **Ping (AEP Echo)…**, **Show in Packet Monitor**, and **Get Info**.
-- **Get Info inspector:** Double-click any node or press **⌘I** to open a Platinum **Info** modal displaying network addresses, zone, transport, hop distance, OS/machine details, AFP versions/UAMs, a **Services & Capabilities** table, and an **Actions** menu with full context-menu parity.
-- **Keyboard navigation:** Move spatially across the map with **↑ / ↓ / ← / →**, cycle through nodes and clickable mini service icons with **Tab / Shift+Tab**, open the primary action with **Enter / ⌘O** (or **Space** on a focused mini service icon), open **Get Info** with **⌘I**, rescan with **⌘R**, and clear focus with **Escape**.
+AfterTalk includes built-in AppleTalk diagnostic tools modeled on classic Mac utilities like [InterPoll](https://macintoshgarden.org/apps/apple-inter-poll). Use them to verify cables and routers, see every service advertised on your network, inspect hosts across every protocol they speak, test round-trip latency, and decode live AppleTalk packets. For the interactive topology view, see [Network Map](/AfterTalk/docs/network-map/).
 
 ## Open AppleTalk Tools
 
@@ -51,6 +29,21 @@ The remaining tabs inspect lower-level state:
 - **Resolve:** Look up an NBP name or AppleTalk address (`net.node.socket`) and resolve its Ethernet MAC address via AARP.
 - **Ping:** Send AEP echo requests to an NBP name or AppleTalk address and measure packet loss and round-trip time.
 
+## Remote Computer Get Info (`⌘I`)
+
+Select any Classic Mac, file server, or printer in the **Network Map** or **Chooser** (AppleShare, Printers, or Remote Control) and press **`⌘I`** — or right-click and choose **Get Info** — to open AfterTalk’s unified Platinum Computer Get Info window.
+
+Get Info progressively enriches each host concurrently across every protocol it speaks:
+
+- **Identity & Network:** Host name, zone, AppleTalk `net.node`, transport fabric, AARP Ethernet MAC address with IEEE OUI vendor hint (Apple, Asante, Farallon, Dayna, QEMU, and more), active MacIP IPv4 lease, advertised TCP/IP addresses, and live AEP Echo ping RTT.
+- **Services & Capabilities:** Multi-column Geneva list summarizing AFP `FPGetSrvrInfo` / `DSIGetStatus` (versions, UAMs, capabilities, and custom 32×32 `ICN#` server icon), Apple Network Assistant / ARD status, Timbuktu Pro `GetHostInfo`, Program Linking `IPCListPorts` running apps, and PAP printer status (including ImageWriter II/LQ 2-byte binary bitmask decoding and a quick link into LaserWriter Utility).
+- **System & Software:** OS version, hardware model, CPU, RAM, display resolution and color depth, current user, frontmost application, screen lock state, startup disk, mounted volumes, and running processes — populated automatically from unauthenticated beacons (`0x01` / `0x23`) and optionally expanded via **Deep Probe…** (authenticated ANA `0x16` inventory or Classic Mac OS `Finder` Apple Events on stock System 7–9 Macs).
+
+![Remote Computer Get Info window in AfterTalk showing Identity and Network, Services and Capabilities, and System and Software for a Classic Mac](/AfterTalk/gui/light/remote-get-info.png)
+![Remote Computer Get Info window in AfterTalk showing Identity and Network, Services and Capabilities, and System and Software for a Classic Mac](/AfterTalk/gui/dark/remote-get-info.png)
+
+*Unified Remote Computer Get Info (`⌘I`) aggregating multi-protocol host telemetry*
+
 ## Packet Monitor
 
 Open the **Packet Monitor** tab (or choose **Packet Monitor…** directly) to capture and decode live AppleTalk frames on EtherTalk, LocalTalk over UDP, TashTalk, or AURP.
@@ -75,6 +68,19 @@ On macOS, **Helper Monitor** connects over XPC to the background `AfterTalkHelpe
 
 *Helper Monitor displaying active sessions in AfterTalk Helper*
 
+## Active LAN Game Lobbies & AEP Latency
+
+When a Classic Mac on your local network or behind a connected P2P peer advertises an active AppleTalk LAN game lobby (**Marathon**, **Marathon 2**, **Marathon Infinity**, **Bolo**, **Spectre Supreme**, **NetTrek**, **MazeWars+**, **Warcraft II**, **Myth**, **Strategic Conquest**, etc.), AfterTalk surfaces a crisp Platinum joystick icon in that Mac’s service icon row on the **Network Map** and runs a low-overhead background AppleTalk Echo Protocol (AEP) latency monitor (returning to 0% idle CPU whenever no game lobbies are active):
+
+- **Hover or Tab** over the joystick icon for a one-line Platinum tooltip showing the game title and zone (for example, `Marathon 2 (Alice Lab)`).
+- **Double-click** any game host or P2P peer for **Get Info** to inspect the **Active Game Lobbies** list and live AEP RTT/jitter measurements, including a lockstep stall caution whenever RTT exceeds 60 ms, jitter exceeds 15 ms, or packet loss risks stalls (such as Marathon’s DDP token ring).
+- **Right-click** any game host to **Ping Host (AEP)…**, **Filter in Packet Monitor**, or **Invite Peer…**.
+
+![Network Map in AfterTalk showing active AppleTalk LAN game lobbies with a Platinum joystick icon](/AfterTalk/gui/light/network-map-games.png)
+![Network Map in AfterTalk showing active AppleTalk LAN game lobbies with a Platinum joystick icon](/AfterTalk/gui/dark/network-map-games.png)
+
+*Network Map showing active LAN game lobbies (`Bolo` on Quadra 800 and `Marathon 2` on PowerBook G3)*
+
 ## Diagnostics from Terminal
 
 Every diagnostic view has a matching `aft talk` command. Replace `en0` with your Ethernet interface, or swap `--interface en0` for `--ltoudp`, `--serial-device /dev/cu.usbserial-...`, or `--aurp host`:
@@ -86,11 +92,17 @@ aft talk zones --interface en0
 # Discover all NBP entities across all zones (add --watch for live updates)
 aft talk discover --interface en0 --all
 
+# Discover active AppleTalk LAN game lobbies and measure live AEP RTT/jitter
+aft talk discover --interface en0 --games --ping
+
 # Resolve an NBP name or AppleTalk address to its AARP MAC address
 aft talk resolve --interface en0 Mac9
 
 # Send AppleTalk Echo Protocol (AEP) pings
 aft talk ping --interface en0 Mac9 --count 4 --size 32
+
+# Run unified multi-protocol Remote Computer Get Info (add --deep or --json)
+aft talk info --interface en0 "Quadra 800"
 
 # Live AppleTalk packet dissector with protocol filter and hex/ASCII dump
 aft talk sniff --interface en0 --filter nbp,asp,zip --hex

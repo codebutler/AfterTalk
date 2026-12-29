@@ -87,7 +87,8 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         zone: String?,
         probeAFP: Bool,
         groupByMachine: Bool,
-        timeoutSeconds: Double
+        timeoutSeconds: Double,
+        gamesOnly: Bool = false
     ) async throws -> Value {
         try await standalone.discoverNetwork(
             transport: transport,
@@ -96,12 +97,31 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
             zone: zone,
             probeAFP: probeAFP,
             groupByMachine: groupByMachine,
-            timeoutSeconds: timeoutSeconds
+            timeoutSeconds: timeoutSeconds,
+            gamesOnly: gamesOnly
         )
     }
 
-    func probeTarget(target: String, transport: TransportSpec?, checks: [String]?, pingCount: Int, payloadSize: Int) async throws -> Value {
-        try await standalone.probeTarget(target: target, transport: transport, checks: checks, pingCount: pingCount, payloadSize: payloadSize)
+    func probeTarget(
+        target: String,
+        transport: TransportSpec?,
+        checks: [String]?,
+        pingCount: Int,
+        payloadSize: Int,
+        deep: Bool,
+        username: String?,
+        password: String?
+    ) async throws -> Value {
+        try await standalone.probeTarget(
+            target: target,
+            transport: transport,
+            checks: checks,
+            pingCount: pingCount,
+            payloadSize: payloadSize,
+            deep: deep,
+            username: username,
+            password: password
+        )
     }
 
     func networkTopologySnapshot() async -> Value {
@@ -282,6 +302,36 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         try await standalone.encodeArchive(source: source, outputLocalPath: outputLocalPath, format: format, macBinaryVersion: macBinaryVersion)
     }
 
+    func unpackArchive(
+        source: FileTarget,
+        destination: FileTarget?,
+        maxDepth: Int,
+        maxTotalBytes: Int64,
+        maxFileCount: Int,
+        unpackDiskImages: Bool,
+        unpackZip: Bool,
+        strictDepth: Bool,
+        dryRun: Bool,
+        wrapMultipleRoots: Bool,
+        clearHasBeenInited: Bool,
+        createParents: Bool
+    ) async throws -> Value {
+        try await standalone.unpackArchive(
+            source: source,
+            destination: destination,
+            maxDepth: maxDepth,
+            maxTotalBytes: maxTotalBytes,
+            maxFileCount: maxFileCount,
+            unpackDiskImages: unpackDiskImages,
+            unpackZip: unpackZip,
+            strictDepth: strictDepth,
+            dryRun: dryRun,
+            wrapMultipleRoots: wrapMultipleRoots,
+            clearHasBeenInited: clearHasBeenInited,
+            createParents: createParents
+        )
+    }
+
     func decodeMedia(
         target: FileTarget,
         format: String,
@@ -396,6 +446,8 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         }
 
         let requestedEnabled = params["enabled"]?.boolValue
+        let requestedAutoBridge = params["auto_lan_bridge"]?.boolValue
+        let requestedAutoBridgeIfaces = params["auto_lan_bridge_interfaces"]?.arrayValue?.compactMap(\.stringValue)
         let requestedVisibility = params["visibility"]?.stringValue
             .flatMap { PeerVisibility(rawValue: $0.lowercased()) }
         let requestedPrivacy = params["privacy_policy"]?.stringValue
@@ -410,6 +462,7 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
                 p2p.relaysText = relays.joined(separator: "\n")
             }
             if let relayOnly = params["relay_only"]?.boolValue { p2p.turnRelayOnly = relayOnly }
+            if let autoBridge = requestedAutoBridge { p2p.autoLANBridgeEnabled = autoBridge }
             if let vis = requestedVisibility, let idx = PeerVisibility.allCases.firstIndex(of: vis) {
                 p2p.visibilityIndex = Int32(idx)
             }
@@ -433,6 +486,10 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
                 cfg.relays = relays
             }
             if let relayOnly = params["relay_only"]?.boolValue { cfg.turnServer.relayOnly = relayOnly }
+            if let autoBridge = requestedAutoBridge { cfg.autoLANBridge.enabled = autoBridge }
+            if let bridgeIfaces = requestedAutoBridgeIfaces {
+                cfg.autoLANBridge.interfaces = P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(bridgeIfaces)
+            }
             if let policy = requestedPrivacy { cfg.privacyPolicy = policy }
         }
         if let enabled = requestedEnabled {
@@ -763,6 +820,7 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         action: String,
         x: Int?,
         y: Int?,
+        key: String?,
         text: String?,
         modifiers: [String]?,
         captureScreenshot: Bool,
@@ -776,6 +834,7 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
             action: action,
             x: x,
             y: y,
+            key: key,
             text: text,
             modifiers: modifiers,
             captureScreenshot: captureScreenshot,

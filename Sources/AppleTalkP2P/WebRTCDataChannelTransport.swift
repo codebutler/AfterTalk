@@ -222,6 +222,7 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
     private let sessionNonce: String
     private let turnConfig: TURNServerConfig?
     private let enableSTUN: Bool
+    private let bindAddress: String?
     private let onTrickleCandidate: (@Sendable (String, String) -> Void)?
 
     private var callbackBox: WebRTCCallbackBox?
@@ -260,6 +261,9 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
     ///   - turnConfig: Optional RFC 5766 TURN server configuration (and optional relay-only flag).
     ///   - enableSTUN: When `true` (default), includes public STUN servers for `srflx` gathering.
     ///     Set to `false` in offline localhost unit tests so ICE gathering completes instantaneously.
+    ///   - bindAddress: Optional local IP address passed to `libjuice` (`rtcConfiguration.bindAddress`),
+    ///     such as `"127.0.0.1"` for strict loopback testing under host firewalls. Falls back to the
+    ///     `AFTERTALK_WEBRTC_BIND_ADDRESS` environment variable when `nil`.
     ///   - onTrickleCandidate: Optional callback invoked when a trickle ICE candidate is gathered.
     public init(
         localPeerID: String,
@@ -267,6 +271,7 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
         sessionNonce: String,
         turnConfig: TURNServerConfig? = nil,
         enableSTUN: Bool = true,
+        bindAddress: String? = nil,
         onTrickleCandidate: (@Sendable (String, String) -> Void)? = nil
     ) {
         LibDataChannelGlobalInit.ensureInitialized()
@@ -275,6 +280,9 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
         self.sessionNonce = sessionNonce
         self.turnConfig = turnConfig
         self.enableSTUN = enableSTUN
+        let envBind = ProcessInfo.processInfo.environment["AFTERTALK_WEBRTC_BIND_ADDRESS"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.bindAddress = bindAddress ?? (envBind?.isEmpty == false ? envBind : nil)
         self.isRelayed = turnConfig?.relayOnly == true
         self.onTrickleCandidate = onTrickleCandidate
 
@@ -310,10 +318,13 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
         self.callbackBox = box
 
         let urlsCopy = iceURLs
+        let bindCopy = bindAddress
         let createdPC: Int32 = try await runOnRTCQueue {
             let cStrings: [UnsafeMutablePointer<CChar>?] = urlsCopy.map { strdup($0) }
+            let bindCStr: UnsafeMutablePointer<CChar>? = bindCopy.flatMap { strdup($0) }
             defer {
                 for ptr in cStrings where ptr != nil { free(ptr) }
+                if let bindCStr { free(bindCStr) }
             }
             var constPtrs: [UnsafePointer<CChar>?] = cStrings.map { UnsafePointer($0) }
 
@@ -322,6 +333,9 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
                 if !buf.isEmpty {
                     cfg.iceServers = buf.baseAddress
                     cfg.iceServersCount = Int32(buf.count)
+                }
+                if let bindCStr {
+                    cfg.bindAddress = UnsafePointer(bindCStr)
                 }
                 cfg.certificateType = RTC_CERTIFICATE_ECDSA
                 cfg.iceTransportPolicy = relayOnly ? RTC_TRANSPORT_POLICY_RELAY : RTC_TRANSPORT_POLICY_ALL
@@ -555,6 +569,7 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
     fileprivate func handlePCStateChange(_ newState: rtcState) {
         guard !isClosed else { return }
         pcState = newState
+        webrtcLogger.debug("WebRTC PC state=\(newState.rawValue) for peer \(peerID.prefix(12))")
         switch newState {
         case RTC_CONNECTED:
             refreshSelectedPairRelayStatus()
@@ -644,6 +659,7 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
 
     fileprivate func handleDataChannelOpen(dc: Int32) async {
         guard !isClosed else { return }
+        webrtcLogger.debug("WebRTC DataChannel open dc=\(dc) (ddp=\(ddpDC), ctrl=\(ctrlDC)) for peer \(peerID.prefix(12))")
         if dc == ddpDC {
             ddpOpen = true
             let queued = pendingOutgoingDDP

@@ -127,6 +127,7 @@ struct SavedServer: Codable, Identifiable, Equatable {
 enum GUIKeychain {
     private static let loginService = "com.codebutler.aftertalk.gui.login"
     private static let volumeService = "com.codebutler.aftertalk.gui.volume"
+    private static let proxyVolumeService = "com.codebutler.aftertalk.gui.proxy-volume"
 
     static func saveLoginPassword(_ password: String, account: String) {
         save(password, service: loginService, account: account)
@@ -150,6 +151,18 @@ enum GUIKeychain {
 
     static func deleteVolumePassword(account: String) {
         delete(service: volumeService, account: account)
+    }
+
+    static func saveProxyVolumePassword(_ password: String, account: String) {
+        save(password, service: proxyVolumeService, account: account)
+    }
+
+    static func loadProxyVolumePassword(account: String) -> String? {
+        load(service: proxyVolumeService, account: account)
+    }
+
+    static func deleteProxyVolumePassword(account: String) {
+        delete(service: proxyVolumeService, account: account)
     }
 
     private static func save(_ secret: String, service: String, account: String) {

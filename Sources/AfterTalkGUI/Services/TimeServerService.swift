@@ -133,7 +133,7 @@ final class TimeServerService {
         if parts.isEmpty {
             statusMessage = "Network Time Server is off."
         } else {
-            statusMessage = parts.joined(separator: " · ")
+            statusMessage = parts.joined(separator: ", ")
         }
     }
 
@@ -159,34 +159,34 @@ final class TimeServerService {
         errorMessage = ""
         timeLordRequests = 8
         sntpRequests = 6
-        statusMessage = "TimeLord 65280.1.204 · SNTP :123"
+        statusMessage = "TimeLord 65280.1.204, SNTP :123"
         recentSyncs = [
             UnifiedTimeSyncRow(
                 id: "demo-1",
                 protocolLabel: "SNTP",
                 clientLabel: "192.168.199.10:123",
-                detailLabel: "NTPv3 · UDP",
+                detailLabel: "NTPv3, UDP",
                 timestamp: now.addingTimeInterval(-8)
             ),
             UnifiedTimeSyncRow(
                 id: "demo-2",
                 protocolLabel: "TimeLord",
                 clientLabel: "Quadra 800 (65280.42.250)",
-                detailLabel: "ATP · at boot",
+                detailLabel: "ATP, at boot",
                 timestamp: now.addingTimeInterval(-45)
             ),
             UnifiedTimeSyncRow(
                 id: "demo-3",
                 protocolLabel: "TimeLord",
                 clientLabel: "Macintosh SE/30 (65280.19.248)",
-                detailLabel: "ATP · in chooser",
+                detailLabel: "ATP, in chooser",
                 timestamp: now.addingTimeInterval(-210)
             ),
             UnifiedTimeSyncRow(
                 id: "demo-4",
                 protocolLabel: "SNTP",
                 clientLabel: "192.168.1.84:123",
-                detailLabel: "NTPv4 · UDP",
+                detailLabel: "NTPv4, UDP",
                 timestamp: now.addingTimeInterval(-620)
             ),
         ]

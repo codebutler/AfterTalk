@@ -78,7 +78,7 @@ struct QuickLookFallbackInfo {
 /// `QuickLookDialog` without modifying the dialog itself.
 @MainActor
 protocol QuickLookCustomPreview: AnyObject {
-    /// Short subtitle shown in the Quick Look header bar (e.g. `"MacPaint · 576 × 720 px"`).
+    /// Short subtitle shown in the Quick Look header bar (e.g. `"MacPaint, 576 × 720 px"`).
     var headerSubtitle: String { get }
     /// Render the preview body inside `QuickLookDialog`'s `@UIBuilder` content region.
     @UIBuilder func renderBody() -> Void
@@ -141,26 +141,26 @@ enum QuickLookPreviewContent {
             return "Loading..."
         case .image(let img):
             let prefix = img.formatLabel.isEmpty ? "Image" : img.formatLabel
-            return "\(prefix) · \(img.width) x \(img.height) px"
+            return "\(prefix), \(img.width) x \(img.height) px"
         case .styledText(let doc):
             let runs = doc.styledDocument?.runs.count ?? 0
-            return "SimpleText · \(runs) \(runs == 1 ? "run" : "runs")"
+            return "SimpleText, \(runs) \(runs == 1 ? "run" : "runs")"
         case .plainText(let doc):
-            return "Plain Text · \(Formatters.formatSize(doc.totalBytes))"
+            return "Plain Text, \(Formatters.formatSize(doc.totalBytes))"
         case .sound(let snd):
             if let first = snd.entries.first {
-                return "Sound · \(String(format: "%.2f s", first.decoded.duration))"
+                return "Sound, \(String(format: "%.2f s", first.decoded.duration))"
             }
             return "Sound"
         case .archive(let arc):
             if arc.summary.itemCount > 0 {
                 let unit = arc.summary.itemCount == 1 ? "item" : "items"
-                return "\(arc.summary.formatLabel) · \(arc.summary.itemCount) \(unit)"
+                return "\(arc.summary.formatLabel), \(arc.summary.itemCount) \(unit)"
             }
             return arc.summary.formatLabel
         case .hyperCard(let hc):
             let total = max(1, hc.stack.cards.count)
-            return "HyperCard · Card \(hc.cardIndex + 1) of \(total)"
+            return "HyperCard, Card \(hc.cardIndex + 1) of \(total)"
         case .fallbackInfo(let info):
             return Formatters.kindString(for: info.item)
         case .custom(let custom):

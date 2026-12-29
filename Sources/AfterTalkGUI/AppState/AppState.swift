@@ -81,7 +81,13 @@ final class AppState {
     var isChooserBodyVisible: Bool {
         showMainWindow && !isMainWindowCompact
     }
+
+    /// True when the unified main window is open and actively displaying the Network Map canvas.
+    var isNetworkMapVisible: Bool {
+        showMainWindow && !isMainWindowCompact && mainWindowViewMode == .map
+    }
     @State var showAppleShareActivity: Bool = false
+    @State var showBackupActivity: Bool = false
     @State var showPrinters: Bool = false
     @State var showLaserWriterUtility: Bool = false
     @State var showMountedVolumes: Bool = false
@@ -128,6 +134,7 @@ final class AppState {
 
     let fskitService = FSKitMountService()
     let fileSharingService = FileSharingService()
+    let backupService = BackupService()
     let printSharingService = PrintSharingService()
     let laserWriterUtility = LaserWriterUtilityService()
     let macIPGatewayService = MacIPGatewayService()
@@ -727,7 +734,8 @@ final class AppState {
             refreshInterfaces()
         }
 
-        // P2P & MCP
+        // P2P, MCP & Scheduled Backups
+        backupService.attach(appState: self)
         p2pService.startIfEnabled()
         mcpService.startIfEnabled(appState: self)
 
@@ -742,13 +750,23 @@ final class AppState {
             )
         }
 
-        // Virtual Classic AppleTalk Printers
+        // Virtual Classic AppleTalk Printers & AirPrint Bridge
         let printIfaces = printSharingInterfaces
         if printSharingService.autoStart && !printSharingService.isRunning && !printSharingService.isStarting {
             let iface = (!printSharingService.selectedInterface.isEmpty && printIfaces.contains(printSharingService.selectedInterface))
                 ? printSharingService.selectedInterface
                 : (selectedInterfaceName.isEmpty ? (printIfaces.first ?? "") : selectedInterfaceName)
             printSharingService.start(
+                availableInterfaces: printIfaces,
+                useXPC: shouldUseHelper(forInterface: iface)
+            )
+        }
+        if printSharingService.autoStartAirPrint && printSharingService.enableAirPrintBridge
+            && !printSharingService.isAirPrintRunning && !printSharingService.isAirPrintStarting {
+            let iface = (!printSharingService.airPrintInterface.isEmpty && printIfaces.contains(printSharingService.airPrintInterface))
+                ? printSharingService.airPrintInterface
+                : (selectedInterfaceName.isEmpty ? (printIfaces.first ?? "") : selectedInterfaceName)
+            printSharingService.startAirPrintBridge(
                 availableInterfaces: printIfaces,
                 useXPC: shouldUseHelper(forInterface: iface)
             )
@@ -857,7 +875,7 @@ final class AppState {
     }
 
     var hasActiveBackgroundServices: Bool {
-        fileSharingService.isRunning || printSharingService.isRunning || macIPGatewayService.isRunning || timeServerService.isRunning || netBootService.isRunning || arapService.isRunning || routerService.isRunning || retroProxyService.isAnyRunning
+        fileSharingService.isRunning || printSharingService.isAnyRunning || macIPGatewayService.isRunning || timeServerService.isRunning || netBootService.isRunning || arapService.isRunning || routerService.isRunning || retroProxyService.isAnyRunning
     }
 
 

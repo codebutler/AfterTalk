@@ -132,7 +132,7 @@ extension TimeServerService {
                                     id: "sntp-\(recID)",
                                     protocolLabel: "SNTP",
                                     clientLabel: dg.sourceHost.isEmpty ? "10.0.2.x" : dg.sourceHost,
-                                    detailLabel: "NTPv\(req.version) · UDP",
+                                    detailLabel: "NTPv\(req.version), UDP",
                                     timestamp: now
                                 )
                                 runtime.sntpRecentSyncs.insert(row, at: 0)
@@ -253,7 +253,7 @@ extension TimeServerService {
         if let timeLord {
             for rec in timeLord.recentSyncs {
                 let client = rec.clientName.map { "\($0) (\(rec.clientAddress))" } ?? rec.clientAddress
-                let detail = rec.context.map { "ATP · \($0.rawValue)" } ?? "ATP · \(timeLord.timeZoneMode.displayName)"
+                let detail = rec.context.map { "ATP, \($0.rawValue)" } ?? "ATP, \(timeLord.timeZoneMode.displayName)"
                 rows.append(UnifiedTimeSyncRow(
                     id: "tl-\(rec.id)",
                     protocolLabel: "TimeLord",

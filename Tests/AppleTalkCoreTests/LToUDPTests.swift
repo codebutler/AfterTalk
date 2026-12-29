@@ -430,6 +430,69 @@ struct LToUDPTests {
         #expect(status.afpVersions.contains("AFPVersion 2.1"))
     }
 
+    // MARK: - Real POSIX Loopback Multicast Delivery
+
+    @Test("LToUDPMulticastSocket delivers same-host frames via loopback fallback even if LAN multicast is blocked")
+    func realMulticastSocketSameHostLoopback() async throws {
+        // Use a dedicated test port so parallel runs never interfere with standard port 1954.
+        let testPort = UInt16.random(in: 24000...29000)
+        let receiver = LToUDPMulticastSocket()
+        let sender = LToUDPMulticastSocket()
+
+        actor PacketWaiter {
+            var packets: [Data] = []
+            var cont: CheckedContinuation<Data?, Never>?
+            func push(_ data: Data) {
+                packets.append(data)
+                if let c = cont {
+                    cont = nil
+                    c.resume(returning: data)
+                }
+            }
+            func waitFirst() async -> Data? {
+                if let first = packets.first { return first }
+                return await withCheckedContinuation { c in
+                    if let first = packets.first {
+                        c.resume(returning: first)
+                    } else {
+                        cont = c
+                        Task {
+                            try? await Task.sleep(for: .seconds(1))
+                            self.timeout()
+                        }
+                    }
+                }
+            }
+            private func timeout() {
+                if let c = cont {
+                    cont = nil
+                    c.resume(returning: nil)
+                }
+            }
+        }
+
+        let waiter = PacketWaiter()
+        try receiver.open(group: LToUDPConstants.defaultMulticastGroup, port: testPort) { data in
+            Task { await waiter.push(data) }
+        }
+        defer { receiver.close() }
+
+        try sender.open(group: LToUDPConstants.defaultMulticastGroup, port: testPort) { _ in }
+        defer { sender.close() }
+
+        let probe = LToUDPPacket(
+            senderID: 0xA265_0001,
+            destinationNode: 0xFF,
+            sourceNode: 0x7F,
+            lapType: LToUDPConstants.lapDDPShort,
+            payload: Data("LTOUDP-LO-OK".utf8)
+        ).encode()
+
+        try sender.send(probe)
+        let received = await waiter.waitFirst()
+        #expect(received == probe)
+    }
+
     // MARK: - Helpers
 
     private func waitForDatagram(from service: LToUDPService, maxAttempts: Int = 25) async throws -> AppleTalkDatagram? {
@@ -483,5 +546,63 @@ struct LToUDPTests {
         header.append(verBlock)
         header.append(uamBlock)
         return header
+    }
+
+    @Test("LToUDPService passively tracks third-party unicast peer flows on the shared bus without touching Hub counters")
+    func ltoUDPTracksThirdPartyPeerFlowsWithoutHubPollution() async throws {
+        let bus = LToUDPPacketBus()
+        let ifaceKey = "ltoudp://239.192.76.84:19991"
+
+        // Observer station representing AfterTalk on node 10
+        let observer = LToUDPService(
+            preferredNode: 10,
+            senderID: 0x7777_0010,
+            probeCount: 2,
+            probeInterval: .milliseconds(5),
+            bus: bus
+        )
+        try await observer.open(interface: ifaceKey, promiscuous: true)
+        defer { Task { await observer.close() } }
+
+        let before = AppleTalkInterfaceTrafficRegistry.shared.snapshot(forInterface: ifaceKey)
+        let flowKey = AppleTalkFlowKey(
+            source: AppleTalkPeerKey(network: 0, node: 41),
+            destination: AppleTalkPeerKey(network: 0, node: 52)
+        )
+        let beforeFlowCount = before.peerFlows[flowKey] ?? 0
+        let beforeRx = before.rxPackets
+        let beforeTx = before.txPackets
+
+        // Inject a third-party unicast Short DDP frame from node 41 -> node 52 on the shared bus
+        let shortDDP = DDPHelper.buildShortHeader(
+            destination: AppleTalkAddress(network: 0, node: 52, socket: 250),
+            source: AppleTalkAddress(network: 0, node: 41, socket: 130),
+            protocolType: DDPConstants.protocolATP,
+            payload: Data([0x40, 0x01, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00])
+        )
+        let thirdPartyPkt = LToUDPPacket(
+            senderID: 0x7777_0041,
+            destinationNode: 52,
+            sourceNode: 41,
+            lapType: LToUDPConstants.lapDDPShort,
+            payload: shortDDP
+        ).encode()
+        await bus.broadcast(thirdPartyPkt)
+
+        // Wait briefly for observer's rxTask to process the bus packet
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            let snap = AppleTalkInterfaceTrafficRegistry.shared.snapshot(forInterface: ifaceKey)
+            if (snap.peerFlows[flowKey] ?? 0) >= beforeFlowCount + 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let after = AppleTalkInterfaceTrafficRegistry.shared.snapshot(forInterface: ifaceKey)
+        #expect((after.peerFlows[flowKey] ?? 0) == beforeFlowCount + 1)
+        // Crucial separation: third-party bus frame must NOT increment AfterTalk's Hub RX/TX counters
+        #expect(after.rxPackets == beforeRx)
+        #expect(after.txPackets == beforeTx)
+        #expect(after.peerCounts[AppleTalkPeerKey(network: 0, node: 41)] == nil)
+        #expect(after.peerCounts[AppleTalkPeerKey(network: 0, node: 52)] == nil)
     }
 }

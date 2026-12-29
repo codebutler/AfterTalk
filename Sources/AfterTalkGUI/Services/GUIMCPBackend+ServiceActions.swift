@@ -7,6 +7,7 @@
 
 import Foundation
 import MCP
+import AfterTalkClient
 import AfterTalkMCP
 import AppleTalkCore
 import NetBootServer
@@ -15,6 +16,8 @@ import AFPServer
 import ARAPServer
 import AppleTalkRouter
 import MacIPGateway
+import PAPProtocol
+import AirPrintBridge
 import TimeServer
 
 extension GUIMCPBackend {
@@ -38,6 +41,19 @@ extension GUIMCPBackend {
                             "open_volumes": .array(sess.openVolumes.map { .string($0) }),
                         ])
                     }
+                    let proxyVolumes: [Value] = s.volumes.compactMap { v in
+                        guard v.isRemoteAFP, let cfg = v.remoteAFPConfig else { return nil }
+                        return .object([
+                            "display_name": .string(v.name),
+                            "host": .string(cfg.host),
+                            "port": .int(Int(cfg.port)),
+                            "volume": .string(cfg.remoteVolume),
+                            "is_guest": .bool(cfg.isGuest),
+                            "username": cfg.isGuest ? .null : .string(cfg.username),
+                            "read_only": .bool(s.effectiveReadOnly(for: v)),
+                            "url": .string(cfg.formattedURL(includeCredentials: false)),
+                        ])
+                    }
                     return .object([
                         "service_id": .string(serviceID),
                         "gui_service_id": .string(guiID),
@@ -53,6 +69,7 @@ extension GUIMCPBackend {
                         "allow_change_password": .bool(s.allowChangePassword && !s.authUsername.isEmpty),
                         "login_message": .string(s.loginMessage),
                         "volumes": .array(s.volumes.map { .string($0.name) }),
+                        "proxy_volumes": .array(proxyVolumes),
                         "active_sessions": .array(sessions),
                     ])
                 case "gui:print_sharing":
@@ -82,6 +99,40 @@ extension GUIMCPBackend {
                         "active_printers": .string(s.activePrinterSummary),
                         "received_jobs": .int(s.receivedJobs.count),
                         "recent_jobs": .array(jobs),
+                    ])
+                case "gui:airprint_bridge":
+                    let s = appState.printSharingService
+                    let airPrintJobs: [Value] = s.receivedJobs
+                        .filter { $0.transport == .airPrint }
+                        .map { j in
+                            .object([
+                                "title": .string(j.title),
+                                "source": .string(j.userHost ?? j.fromAddress),
+                                "bytes": .int(j.byteCount),
+                                "format": .string(j.format),
+                                "detail": .string(j.detail),
+                            ])
+                        }
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("airprint_bridge"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(s.isAirPrintRunning),
+                        "bind_host": .string(s.airPrintBindHost),
+                        "port": s.airPrintBoundPort > 0 ? .int(Int(s.airPrintBoundPort)) : .null,
+                        "bound_address": .string(s.airPrintBoundAddress),
+                        "bonjour_enabled": .bool(s.airPrintEnableBonjour),
+                        "printers": .array(s.sharedAirPrintPrinters.map { p in
+                            .object([
+                                "id": .string(p.id),
+                                "display_name": .string(p.displayName),
+                                "appletalk_target": .string(p.appleTalkTarget),
+                                "printer_type": .string(p.printerType.rawValue),
+                                "color_supported": .bool(p.colorSupported),
+                            ])
+                        }),
+                        "recent_jobs": .array(airPrintJobs),
                     ])
                 case "gui:router":
                     let snap = appState.routerService.snapshot
@@ -141,6 +192,7 @@ extension GUIMCPBackend {
                         "kind": .string("netboot"),
                         "managed_by": .string("gui"),
                         "is_running": .bool(s.isRunning),
+                        "ppc_enabled": .bool(s.enablePowerPCNetBoot),
                         "images_count": .int(s.discoveredImages.count),
                         "images": .array(s.discoveredImages.map(Self.encodeNetBootImage)),
                         "tftp_port": s.boundTFTPPort.map { .int(Int($0)) } ?? .null,
@@ -150,6 +202,18 @@ extension GUIMCPBackend {
                         "bsdp_list_count": .int(Int(s.bsdpListCount)),
                         "bsdp_select_count": .int(Int(s.bsdpSelectCount)),
                         "netboot1_enabled": .bool(s.enableNetBoot1),
+                        "apple2": .object([
+                            "enabled": .bool(s.enableApple2),
+                            "is_running": .bool(s.apple2Running),
+                            "bound_address": s.apple2BoundAddress.isEmpty ? .null : .string(s.apple2BoundAddress),
+                            "registered_nbp_types": .array(s.apple2RegisteredNBPTypes.map { .string($0) }),
+                            "boot_files": .array(s.apple2BootFiles.map(Self.encodeA2BootFile)),
+                            "blocks_served": .int(Int(s.apple2BlocksServed)),
+                            "bytes_served": .int(Int(s.apple2BytesServed)),
+                            "completed_boots": .int(Int(s.apple2CompletedBoots)),
+                            "afp_running": .bool(s.apple2AFPRunning),
+                            "afp_connected_clients": .int(s.apple2AFPConnectedClients),
+                        ]),
                     ])
                 case "gui:retro_proxy":
                     let s = appState.retroProxyService
@@ -228,6 +292,18 @@ extension GUIMCPBackend {
                         "buffered_count": .int(pm.packets.count),
                         "total_captured": .int(Int(pm.totalCapturedCount)),
                     ])
+                case "gui:backup":
+                    let bk = appState.backupService
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("backup"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(bk.isSchedulerRunning),
+                        "overdue_count": .int(bk.overdueCount),
+                        "running_count": .int(bk.runningCount),
+                        "jobs": MCPValueCodec.encodeValue(bk.jobStatuses),
+                    ])
                 default: return nil
                 }
             }) {
@@ -270,28 +346,78 @@ extension GUIMCPBackend {
                 ])
 
             case ("gui:file_sharing", "list_volumes"):
-                let vols = await appState.fileSharingService.activeVolumeSnapshots().map { v in
-                    Value.object([
+                let vols = await appState.fileSharingService.activeVolumeSnapshots().map { v -> Value in
+                    let kindRaw: String
+                    if v.isRemoteAFP {
+                        kindRaw = AFPSharedVolumeKind.remoteAFP.rawValue
+                    } else if v.isDiskImage {
+                        kindRaw = AFPSharedVolumeKind.diskImage.rawValue
+                    } else {
+                        kindRaw = AFPSharedVolumeKind.folder.rawValue
+                    }
+                    var dict: [String: Value] = [
                         "volume_id": .int(Int(v.volumeID)),
                         "name": .string(v.name),
-                        "kind": .string(v.isDiskImage ? AFPSharedVolumeKind.diskImage.rawValue : AFPSharedVolumeKind.folder.rawValue),
+                        "kind": .string(kindRaw),
                         "is_disk_image": .bool(v.isDiskImage),
+                        "is_remote_afp": .bool(v.isRemoteAFP),
                         "is_read_only": .bool(v.isReadOnly),
                         "time_machine": .bool(v.isTimeMachineTarget),
                         "quota_mb": v.quotaMegabytes.map { .int(Int(clamping: $0)) } ?? .null,
                         "p2p_audience": .string(v.access.p2pAudience.rawValue),
-                    ])
+                    ]
+                    if v.isRemoteAFP, let cfg = v.remoteAFPConfig {
+                        dict["remote_afp"] = .object([
+                            "host": .string(cfg.host),
+                            "port": .int(Int(cfg.port)),
+                            "volume": .string(cfg.remoteVolume),
+                            "is_guest": .bool(cfg.isGuest),
+                            "username": cfg.isGuest ? .null : .string(cfg.username),
+                            "url": .string(cfg.formattedURL(includeCredentials: false)),
+                        ])
+                    }
+                    return .object(dict)
                 }
                 return .object(["service_id": .string(serviceID), "count": .int(vols.count), "volumes": .array(vols)])
 
             case ("gui:file_sharing", "add_volume"):
+                let explicitKind = p["kind"]?.stringValue?.lowercased()
+                let audience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:)) ?? .localLANOnly
+                if explicitKind == "remote_afp" || explicitKind == "proxy" || p["host"] != nil || p["url"] != nil {
+                    let parsedProxy = try MCPServiceConfigParser.parseProxyVolumeValue(.object(p))
+                    guard let proxyCfg = parsedProxy.remoteAFPConfig else {
+                        throw AfterTalkMCPError.invalidArgument("Invalid remote_afp proxy volume parameters.")
+                    }
+                    let added = await appState.fileSharingService.addProxyVolumeLive(
+                        config: proxyCfg,
+                        password: proxyCfg.password,
+                        p2pAudience: audience
+                    )
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "volume_id": added.volumeID.map { .int(Int($0)) } ?? .null,
+                        "name": .string(added.volume.name),
+                        "kind": .string(AFPSharedVolumeKind.remoteAFP.rawValue),
+                        "is_remote_afp": .bool(true),
+                        "is_read_only": .bool(added.volume.isReadOnly),
+                        "p2p_audience": .string(added.volume.p2pAudience.rawValue),
+                        "remote_afp": .object([
+                            "host": .string(proxyCfg.host),
+                            "port": .int(Int(proxyCfg.port)),
+                            "volume": .string(proxyCfg.remoteVolume),
+                            "is_guest": .bool(proxyCfg.isGuest),
+                            "username": proxyCfg.isGuest ? .null : .string(proxyCfg.username),
+                            "url": .string(proxyCfg.formattedURL(includeCredentials: false)),
+                        ]),
+                        "ok": .bool(true),
+                    ])
+                }
                 let explicitImagePath = p["image_path"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let rawPath = (explicitImagePath ?? p["local_path"]?.stringValue ?? p["path"]?.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
                       !rawPath.isEmpty else {
-                    throw AfterTalkMCPError.invalidArgument("'local_path' (or 'image_path' / 'path') is required for add_volume.")
+                    throw AfterTalkMCPError.invalidArgument("'local_path', 'image_path', or remote AFP 'host'+'volume'/'url' is required for add_volume.")
                 }
                 let localPath = MCPPathNormalizer.expandLocalPath(rawPath)
-                let explicitKind = p["kind"]?.stringValue?.lowercased()
                 let isDiskImage = (explicitImagePath != nil && !explicitImagePath!.isEmpty)
                     || explicitKind == "disk_image"
                     || explicitKind == "image"
@@ -302,7 +428,6 @@ extension GUIMCPBackend {
                 let readOnly = isDiskImage ? true : (p["read_only"]?.boolValue ?? false)
                 let timeMachine = isDiskImage ? false : ((p["time_machine"]?.boolValue ?? false) && !readOnly)
                 let quotaMB: UInt64? = isDiskImage ? nil : p["quota_mb"]?.intValue.flatMap { $0 > 0 ? UInt64($0) : nil }
-                let audience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:)) ?? .localLANOnly
                 guard let added = await appState.fileSharingService.addVolumeLive(
                     name: name,
                     path: localPath,
@@ -433,6 +558,37 @@ extension GUIMCPBackend {
                 }
                 return .object(["service_id": .string(serviceID), "jobs": .array(jobs)])
 
+            case ("gui:airprint_bridge", "list_printers"):
+                let printers = await MainActor.run {
+                    appState.printSharingService.airPrintPrinters.map { p in
+                        Value.object([
+                            "id": .string(p.id),
+                            "display_name": .string(p.displayName),
+                            "appletalk_target": .string(p.appleTalkTarget),
+                            "printer_type": .string(p.printerType.rawValue),
+                            "color_supported": .bool(p.colorSupported),
+                            "enabled": .bool(p.enabled),
+                        ])
+                    }
+                }
+                return .object(["service_id": .string(serviceID), "count": .int(printers.count), "printers": .array(printers)])
+
+            case ("gui:airprint_bridge", "list_jobs"):
+                let jobs = await MainActor.run {
+                    appState.printSharingService.receivedJobs
+                        .filter { $0.transport == .airPrint }
+                        .map { j in
+                            Value.object([
+                                "title": .string(j.title),
+                                "source": .string(j.userHost ?? j.fromAddress),
+                                "bytes": .int(j.byteCount),
+                                "format": .string(j.format),
+                                "detail": .string(j.detail),
+                            ])
+                        }
+                }
+                return .object(["service_id": .string(serviceID), "jobs": .array(jobs)])
+
             case ("gui:retro_proxy", "clear_log"):
                 await MainActor.run { appState.retroProxyService.clearLog() }
                 return .object(["service_id": .string(serviceID), "action": .string("clear_log"), "ok": .bool(true)])
@@ -480,7 +636,7 @@ extension GUIMCPBackend {
                 ])
 
             case ("gui:netboot", "list_images"):
-                let (images, imagesURL, clientsURL) = await MainActor.run { () -> ([NetBootImageSet], URL, URL) in
+                let (images, imagesURL, clientsURL, a2BootURL) = await MainActor.run { () -> ([NetBootImageSet], URL, URL, URL) in
                     let nb = appState.netBootService
                     let dir = p["images_dir"]?.stringValue.map {
                         URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath($0), isDirectory: true)
@@ -488,7 +644,10 @@ extension GUIMCPBackend {
                     let cDir = p["clients_dir"]?.stringValue.map {
                         URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath($0), isDirectory: true)
                     } ?? nb.resolvedClientsDirectoryURL
-                    return (nb.discoveredImages, dir, cDir)
+                    let bDir = p["boot_dir"]?.stringValue.map {
+                        URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath($0), isDirectory: true)
+                    } ?? nb.resolvedApple2BootDirectoryURL
+                    return (nb.discoveredImages, dir, cDir, bDir)
                 }
                 let resolvedImages: [NetBootImageSet]
                 if p["images_dir"] != nil || images.isEmpty {
@@ -498,20 +657,24 @@ extension GUIMCPBackend {
                     resolvedImages = images
                 }
                 let shadows = NetBootClientShadowInfo.scan(clientsDirectory: clientsURL)
+                let a2Files = A2BootBlockStore.load(fromDirectory: a2BootURL).metadata
                 return .object([
                     "service_id": .string(serviceID),
                     "images_dir": .string(imagesURL.path),
                     "images_count": .int(resolvedImages.count),
                     "images": .array(resolvedImages.map(Self.encodeNetBootImage)),
                     "client_shadows": MCPValueCodec.encodeValue(shadows),
+                    "apple2_boot_files": .array(a2Files.map(Self.encodeA2BootFile)),
                 ])
 
             case ("gui:netboot", "reload_images"):
                 let images = await appState.netBootService.reloadImages()
+                let a2Files = await MainActor.run { appState.netBootService.apple2BootFiles }
                 return .object([
                     "service_id": .string(serviceID),
                     "images_count": .int(images.count),
                     "images": .array(images.map(Self.encodeNetBootImage)),
+                    "apple2_boot_files": .array(a2Files.map(Self.encodeA2BootFile)),
                 ])
 
             case ("gui:arap", "disconnect_client"):
@@ -543,6 +706,77 @@ extension GUIMCPBackend {
                     "action": .string("broadcast_rtmp"),
                     "ok": .bool(true),
                 ])
+
+            case ("gui:backup", "list_jobs"):
+                let manager = await MainActor.run { appState.backupService.manager }
+                let snap = await manager.snapshot()
+                return .object([
+                    "service_id": .string(serviceID),
+                    "gui_service_id": .string(guiID),
+                    "is_scheduler_running": .bool(snap.isSchedulerRunning),
+                    "overdue_count": .int(snap.overdueCount),
+                    "running_count": .int(snap.runningCount),
+                    "jobs": MCPValueCodec.encodeValue(snap.jobs),
+                ])
+
+            case ("gui:backup", "add_job"):
+                let parsed = try MCPServiceConfigParser.parseBackupJob(p)
+                let manager = await MainActor.run { appState.backupService.manager }
+                let saved = try await manager.upsertJob(parsed.job, credentials: parsed.credentials)
+                return .object([
+                    "service_id": .string(serviceID),
+                    "gui_service_id": .string(guiID),
+                    "job": MCPValueCodec.encodeValue(saved),
+                    "ok": .bool(true),
+                ])
+
+            case ("gui:backup", "remove_job"):
+                guard let jobID = p["job_id"]?.stringValue ?? p["id"]?.stringValue, !jobID.isEmpty else {
+                    throw AfterTalkMCPError.invalidArgument("'job_id' is required for remove_job.")
+                }
+                let manager = await MainActor.run { appState.backupService.manager }
+                await manager.removeJob(id: jobID)
+                return .object(["service_id": .string(serviceID), "job_id": .string(jobID), "removed": .bool(true), "ok": .bool(true)])
+
+            case ("gui:backup", "run_now"):
+                guard let jobID = p["job_id"]?.stringValue ?? p["id"]?.stringValue, !jobID.isEmpty else {
+                    throw AfterTalkMCPError.invalidArgument("'job_id' is required for run_now.")
+                }
+                let dryRun = p["dry_run"]?.boolValue ?? false
+                let manager = await MainActor.run { appState.backupService.manager }
+                let manifest = try await manager.runBackupNow(jobID: jobID, dryRun: dryRun)
+                return .object([
+                    "service_id": .string(serviceID),
+                    "job_id": .string(jobID),
+                    "snapshot": MCPValueCodec.encodeValue(manifest.withoutEntries()),
+                    "ok": .bool(manifest.status != .failed),
+                ])
+
+            case ("gui:backup", "cancel"):
+                guard let jobID = p["job_id"]?.stringValue ?? p["id"]?.stringValue, !jobID.isEmpty else {
+                    throw AfterTalkMCPError.invalidArgument("'job_id' is required for cancel.")
+                }
+                let manager = await MainActor.run { appState.backupService.manager }
+                await manager.cancelBackup(jobID: jobID)
+                return .object(["service_id": .string(serviceID), "job_id": .string(jobID), "cancelled": .bool(true), "ok": .bool(true)])
+
+            case ("gui:backup", "list_snapshots"):
+                let manager = await MainActor.run { appState.backupService.manager }
+                if let jobID = p["job_id"]?.stringValue ?? p["id"]?.stringValue, !jobID.isEmpty {
+                    let snaps = try await manager.listSnapshots(forJobID: jobID).map { $0.withoutEntries() }
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "job_id": .string(jobID),
+                        "count": .int(snaps.count),
+                        "snapshots": MCPValueCodec.encodeValue(snaps),
+                    ])
+                }
+                throw AfterTalkMCPError.invalidArgument("'job_id' is required for list_snapshots.")
+
+            case ("gui:backup", "refresh"):
+                let manager = await MainActor.run { appState.backupService.manager }
+                await manager.refreshSnapshots()
+                return try await serviceStatus(serviceID: serviceID)
 
             default:
                 throw AfterTalkMCPError.invalidArgument("Unsupported action '\(action)' for GUI service '\(guiID)'.")
@@ -583,6 +817,19 @@ extension GUIMCPBackend {
         pm.filterASP = parsed.contains(.asp) || parsed.contains(.atp)
         pm.filterPAP = parsed.contains(.pap)
         pm.filterAEP = parsed.contains(.aep)
+    }
+
+    private static func encodeA2BootFile(_ f: A2BootFileInfo) -> Value {
+        .object([
+            "kind": .int(Int(f.kind.rawValue)),
+            "stage": .string(f.kind.stageLabel),
+            "display_name": .string(f.kind.displayName),
+            "nbp_type": .string(f.nbpType),
+            "file_name": .string(f.fileName),
+            "relative_path": .string(f.relativePath),
+            "size_bytes": .int(Int(f.sizeBytes)),
+            "block_count": .int(Int(f.blockCount)),
+        ])
     }
 
     private static func encodeNetBootImage(_ img: NetBootImageSet) -> Value {

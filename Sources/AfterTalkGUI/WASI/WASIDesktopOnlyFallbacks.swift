@@ -240,7 +240,7 @@ struct MCPActivityScreen: Screen {
                 let headerTitle = mcp.statusMessage
                 let headerSubtitle: String
                 let headerControl: ServiceHeaderControl
-                let roPrefix = mcp.readOnly ? "Read-Only · " : ""
+                let roPrefix = mcp.readOnly ? "Read-Only, " : ""
 
                 if !mcp.isListening {
                     headerSubtitle = "Start WebMCP here or in Settings → MCP to accept browser AI agent tool calls."
@@ -251,11 +251,11 @@ struct MCPActivityScreen: Screen {
                     let apiLabel = mcp.webMCPAPIVariant.isEmpty
                         ? "navigator.modelContext"
                         : "navigator.modelContext.\(mcp.webMCPAPIVariant)"
-                    headerSubtitle = "\(roPrefix)\(apiLabel) · Live EtherTalk Phase 2 & AFP 2.2 bridge"
+                    headerSubtitle = "\(roPrefix)\(apiLabel), Live EtherTalk Phase 2 & AFP 2.2 bridge"
                     headerControl = .running { [self] in mcp.stop() }
                 } else {
                     let toolCount = max(mcp.registeredToolCount, WASIMCPBridge.shared.toolDescriptors.count)
-                    headerSubtitle = "\(roPrefix)Requires browser navigator.modelContext · \(toolCount) tools ready via window.aftertalkMCP"
+                    headerSubtitle = "\(roPrefix)Requires browser navigator.modelContext, \(toolCount) tools ready via window.aftertalkMCP"
                     headerControl = .running { [self] in mcp.stop() }
                 }
 
@@ -357,10 +357,10 @@ extension SettingsScreen {
             subtitle = "Turn on WebMCP to expose AfterTalk's live AppleTalk & AFP tools via navigator.modelContext."
             control = .stopped(canStart: true) { [self] in mcp.start(appState: appState) }
         } else if mcp.webMCPBrowserSupported {
-            subtitle = "Browser navigator.modelContext connected · Live Classic Mac LAN tools active."
+            subtitle = "Browser navigator.modelContext connected, Live Classic Mac LAN tools active."
             control = .running { mcp.stop() }
         } else {
-            subtitle = "Awaiting browser navigator.modelContext support · Tools ready via window.aftertalkMCP."
+            subtitle = "Awaiting browser navigator.modelContext support, Tools ready via window.aftertalkMCP."
             control = .running { mcp.stop() }
         }
 
@@ -743,6 +743,8 @@ struct NetBootActivityRow: Sendable, Equatable, Identifiable {
 
 @MainActor
 final class NetBootSharingService {
+    @State var selectedModeTab: Int32 = 0
+    @State var enablePowerPCNetBoot: Bool = true
     @State var imagesDirectory: String = ""
     @State var serverIPText: String = "127.0.0.1"
     @State var serverName: String = "AfterTalk NetBoot"
@@ -757,6 +759,16 @@ final class NetBootSharingService {
     @State var netBoot1MaskText: String = "255.255.255.0"
     @State var netBoot1ReservationsText: String = ""
 
+    @State var enableApple2: Bool = false
+    @State var apple2BootDirectory: String = ""
+    @State var apple2Interface: String = ""
+    @State var apple2Zone: String = "*"
+    @State var apple2SocketText: String = "3"
+    @State var apple2EnableAFP: Bool = true
+    @State var apple2AFPVolumeDirectory: String = ""
+    @State var apple2AFPVolumeName: String = A2BootConstants.defaultAFPVolumeName
+    @State var apple2AFPAllowGuest: Bool = true
+
     var clientsDirectory: String = ""
     var bindHost: String = "0.0.0.0"
     var sharedVolumeName: String = "NetBootSP0"
@@ -767,6 +779,9 @@ final class NetBootSharingService {
     var netBoot1RouterText: String = ""
     var netBoot1DNSText: String = ""
     var netBoot1LeaseSeconds: UInt32 = 86400
+    var apple2ProDOS16BootBlocksPath: String = ""
+    var apple2IIeBootBlocksPath: String = ""
+    var apple2ProDOS16ImagePath: String = ""
 
     @State var isRunning: Bool = false
     @State var isStarting: Bool = false
@@ -785,6 +800,16 @@ final class NetBootSharingService {
     @State var tftpTransfersCompleted: UInt64 = 0
     @State var tftpBytesSent: UInt64 = 0
 
+    @State var apple2Running: Bool = false
+    @State var apple2BoundAddress: String = ""
+    @State var apple2RegisteredNBPTypes: [String] = []
+    @State var apple2BootFiles: [A2BootFileInfo] = []
+    @State var apple2BlocksServed: UInt64 = 0
+    @State var apple2BytesServed: UInt64 = 0
+    @State var apple2CompletedBoots: UInt64 = 0
+    @State var apple2AFPRunning: Bool = false
+    @State var apple2AFPConnectedClients: Int = 0
+
     @State var discoveredImages: [NetBootImageSet] = []
     @State var recentActivity: [NetBootActivityRow] = []
     @State var activityFilterIndex: Int32 = 0
@@ -792,11 +817,13 @@ final class NetBootSharingService {
     init() {}
 
     var resolvedImagesDirectoryURL: URL { URL(fileURLWithPath: imagesDirectory, isDirectory: true) }
+    var resolvedApple2BootDirectoryURL: URL { URL(fileURLWithPath: apple2BootDirectory, isDirectory: true) }
     var resolvedClientsDirectoryURL: URL { URL(fileURLWithPath: clientsDirectory, isDirectory: true) }
     var parsedServerIP: NetBootIPv4? { NetBootIPv4(string: serverIPText) }
     var parsedTFTPPort: UInt16? { UInt16(tftpPortText) }
     var parsedBSDPPort: UInt16? { UInt16(bsdpPortText) }
     var parsedAFPPort: UInt16? { UInt16(afpPortText) }
+    var parsedApple2Socket: UInt8? { UInt8(apple2SocketText) }
     var parsedNetBoot1Range: NetBoot1IPRange? { nil }
     var parsedNetBoot1Reservations: (map: [NetBootMACAddress: NetBootIPv4], invalidToken: String?) { ([:], nil) }
     var hasPrivilegedPort: Bool { false }
@@ -805,8 +832,8 @@ final class NetBootSharingService {
     func persistConfig() {}
     func rescanImages() {}
     func reloadImages() async -> [NetBootImageSet] { [] }
-    func start(allowEphemeralPort: Bool = false) {
-        _ = allowEphemeralPort
+    func start(availableInterfaces: [String] = [], useXPC: Bool = false, allowEphemeralPort: Bool = false) {
+        _ = (availableInterfaces, useXPC, allowEphemeralPort)
         errorMessage = "NetBoot Server requires the native desktop app."
     }
     func stop(persistStop: Bool = true) {
@@ -816,7 +843,7 @@ final class NetBootSharingService {
         statusMessage = "NetBoot Server is off."
     }
     func clearActivityLog() { recentActivity = [] }
-    func seedDemo(withNetBoot1: Bool = false) { _ = withNetBoot1 }
+    func seedDemo(withNetBoot1: Bool = false, withApple2: Bool = false) { _ = (withNetBoot1, withApple2) }
     func clearDemo() { recentActivity = [] }
 }
 

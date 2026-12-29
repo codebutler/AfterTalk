@@ -25,6 +25,10 @@ struct BonjourAFPServer: Identifiable, Equatable, Sendable {
     var resolvedHost: String?
     var port: UInt16
     var serverName: String?
+    var machineType: String?
+    /// Passive hardware model identifier from Bonjour `_device-info._tcp` TXT `model=...`
+    /// (e.g. `"PowerMac3,6"`, `"PowerMac10,1"`, `"PowerBook6,5"`, `"iMac"`, `"Xserve"`).
+    var deviceModel: String?
     var supportedUAMs: [String]
     var supportedAFPVersions: [String]
     var serverSignature: Data?
@@ -60,6 +64,8 @@ struct BonjourAFPServer: Identifiable, Equatable, Sendable {
         resolvedHost: String? = nil,
         port: UInt16 = 548,
         serverName: String? = nil,
+        machineType: String? = nil,
+        deviceModel: String? = nil,
         supportedUAMs: [String] = [],
         supportedAFPVersions: [String] = [],
         serverSignature: Data? = nil,
@@ -72,6 +78,8 @@ struct BonjourAFPServer: Identifiable, Equatable, Sendable {
         self.resolvedHost = resolvedHost
         self.port = port
         self.serverName = serverName
+        self.machineType = machineType
+        self.deviceModel = deviceModel
         self.supportedUAMs = supportedUAMs
         self.supportedAFPVersions = supportedAFPVersions
         self.serverSignature = serverSignature
@@ -124,6 +132,7 @@ private struct BonjourProbeOutcome: Sendable {
     var resolvedHost: String?
     var port: UInt16
     var serverName: String?
+    var machineType: String?
     var supportedUAMs: [String]
     var supportedAFPVersions: [String]
     var serverSignature: Data?
@@ -134,6 +143,7 @@ private struct BonjourProbeOutcome: Sendable {
 final class BonjourAFPBrowser {
     private let logger = Logger(label: "com.codebutler.aftertalk.gui.bonjour")
     private static let serviceType = "_afpovertcp._tcp"
+    private static let deviceInfoServiceType = VintageHardwareIconCatalog.bonjourDeviceInfoServiceType
     private static let probeTimeout: Duration = .seconds(3)
     private static let ipv4PreferenceTimeout: Duration = .milliseconds(900)
 
@@ -145,9 +155,13 @@ final class BonjourAFPBrowser {
 
     private let queue = DispatchQueue(label: "com.codebutler.aftertalk.gui.bonjour", qos: .utility)
     private var browser: NWBrowser?
+    /// Passive `_device-info._tcp` browser collecting zero-auth `model=...` TXT records.
+    private var deviceInfoBrowser: NWBrowser?
     private var generation: UInt64 = 0
     private var serversByID: [String: BonjourAFPServer] = [:]
     private var endpointsByID: [String: NWEndpoint] = [:]
+    /// Map of lowercased Bonjour service name -> `model=...` TXT value from `_device-info._tcp`.
+    private var deviceModelsByName: [String: String] = [:]
     private var probeTasks: [String: Task<Void, Never>] = [:]
 
     // MARK: - Lifecycle
@@ -159,6 +173,7 @@ final class BonjourAFPBrowser {
         let gen = generation
         serversByID = [:]
         endpointsByID = [:]
+        deviceModelsByName = [:]
         cancelAllProbeTasks()
 
         let descriptor = NWBrowser.Descriptor.bonjour(type: Self.serviceType, domain: nil)
@@ -197,6 +212,24 @@ final class BonjourAFPBrowser {
         }
 
         newBrowser.start(queue: queue)
+
+        // Passive `_device-info._tcp` browser with TXT records enabled (RFC 6763 §6) so
+        // Mac OS X hosts expose their hardware model identifier (`PowerMac3,6`, `PowerMac10,1`, etc.)
+        // with zero authentication.
+        let devInfoDescriptor = NWBrowser.Descriptor.bonjourWithTXTRecord(
+            type: Self.deviceInfoServiceType,
+            domain: nil
+        )
+        let devInfoBrowser = NWBrowser(for: devInfoDescriptor, using: NWParameters.tcp)
+        deviceInfoBrowser = devInfoBrowser
+        devInfoBrowser.browseResultsChangedHandler = { [weak self] results, _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == gen else { return }
+                self.handleDeviceInfoResults(results)
+            }
+        }
+        devInfoBrowser.start(queue: queue)
+
         recomputePublished()
     }
 
@@ -207,6 +240,10 @@ final class BonjourAFPBrowser {
         browser?.browseResultsChangedHandler = nil
         browser?.cancel()
         browser = nil
+        deviceInfoBrowser?.stateUpdateHandler = nil
+        deviceInfoBrowser?.browseResultsChangedHandler = nil
+        deviceInfoBrowser?.cancel()
+        deviceInfoBrowser = nil
         isBrowsing = false
     }
 
@@ -214,6 +251,7 @@ final class BonjourAFPBrowser {
         cancelAllProbeTasks()
         serversByID = [:]
         endpointsByID = [:]
+        deviceModelsByName = [:]
         servers = []
         onUpdate?()
     }
@@ -275,6 +313,8 @@ final class BonjourAFPBrowser {
                     resolvedHost: nil,
                     port: 548,
                     serverName: nil,
+                    machineType: nil,
+                    deviceModel: deviceModelsByName[name.lowercased()],
                     supportedUAMs: [],
                     supportedAFPVersions: [],
                     serverSignature: nil,
@@ -299,6 +339,40 @@ final class BonjourAFPBrowser {
         recomputePublished()
     }
 
+    /// Passively ingests `_device-info._tcp` TXT records (`model=...`) and attaches
+    /// discovered hardware identifiers to matching AFP-over-TCP servers.
+    private func handleDeviceInfoResults(_ results: Set<NWBrowser.Result>) {
+        var nextModels: [String: String] = [:]
+        for result in results {
+            guard case .service(let name, _, _, _) = result.endpoint else { continue }
+            guard case .bonjour(let txtRecord) = result.metadata else { continue }
+            if let model = VintageHardwareIconCatalog.extractBonjourModel(fromTXTDictionary: txtRecord.dictionary) {
+                nextModels[name.lowercased()] = model
+            }
+        }
+        guard nextModels != deviceModelsByName else { return }
+        deviceModelsByName = nextModels
+
+        var changed = false
+        for (id, var server) in serversByID {
+            let matched = deviceModelsByName[server.serviceName.lowercased()]
+                ?? server.serverName.flatMap { deviceModelsByName[$0.lowercased()] }
+            if server.deviceModel != matched {
+                server.deviceModel = matched
+                serversByID[id] = server
+                changed = true
+            }
+        }
+        if changed {
+            recomputePublished()
+        }
+    }
+
+    /// Looks up a passively discovered `_device-info._tcp` model identifier by Bonjour host/service name.
+    func deviceModel(forHostName name: String) -> String? {
+        deviceModelsByName[name.lowercased()]
+    }
+
     private func startProbe(for id: String, endpoint: NWEndpoint, generation gen: UInt64) {
         probeTasks[id]?.cancel()
         let probeQueue = queue
@@ -318,6 +392,12 @@ final class BonjourAFPBrowser {
                 if outcome.didParseServerInfo {
                     if let probedName = outcome.serverName, !probedName.isEmpty, probedName != "Unknown" {
                         server.serverName = probedName
+                        if server.deviceModel == nil, let matched = self.deviceModelsByName[probedName.lowercased()] {
+                            server.deviceModel = matched
+                        }
+                    }
+                    if let mt = outcome.machineType, !mt.isEmpty {
+                        server.machineType = mt
                     }
                     server.supportedUAMs = outcome.supportedUAMs
                     server.supportedAFPVersions = outcome.supportedAFPVersions
@@ -362,6 +442,7 @@ final class BonjourAFPBrowser {
             resolvedHost: nil,
             port: 548,
             serverName: nil,
+            machineType: nil,
             supportedUAMs: [],
             supportedAFPVersions: [],
             serverSignature: nil,
@@ -388,6 +469,7 @@ final class BonjourAFPBrowser {
             let info = try AFPServerInfo(data: statusPayload)
             let probed = AFPServerProbeResult(info: info, transportKind: .tcp)
             outcome.serverName = probed.preferredDisplayName
+            outcome.machineType = probed.machineType
             outcome.supportedUAMs = probed.supportedUAMs
             outcome.supportedAFPVersions = probed.afpVersions
             outcome.serverSignature = probed.serverSignature
@@ -653,6 +735,10 @@ final class BonjourAFPBrowser {
             return nil
         }
         return (host, server.port)
+    }
+
+    func deviceModel(forHostName name: String) -> String? {
+        servers.first { $0.serviceName.caseInsensitiveCompare(name) == .orderedSame }?.deviceModel
     }
 }
 #endif

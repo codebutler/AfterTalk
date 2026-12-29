@@ -221,7 +221,7 @@ extension RetroProxyService {
         tlsActiveListeners = opened.count
         tlsStatusMessage = opened.isEmpty
             ? "TLS Bridge could not bind virtual ports."
-            : "Active on 10.0.2.1 (\(PlatinumForm.plural(opened.count, "port")) bound · Wisp-ready)"
+            : "Active on 10.0.2.1 (\(PlatinumForm.plural(opened.count, "port")) bound, Wisp-ready)"
     }
 
     func stopTLSBridge(persistStop: Bool = true) {

@@ -1,29 +1,29 @@
 ---
 title: Printing
-description: Print in both directions between vintage Macs and modern printers, or save printouts as PDF files.
+description: Print in both directions between vintage Macs and modern printers, save printouts as PDF files, or share vintage AppleTalk printers over AirPrint.
 ---
 
-AfterTalk supports printing in both directions. On a vintage Mac, AfterTalk appears as a printer in the Chooser so you can print from any classic application to a PDF file or a modern printer connected to your computer. From your modern Mac or Linux computer, AfterTalk can also send files directly to vintage AppleTalk printers on your network.
+AfterTalk supports printing in both directions. On a vintage Mac, AfterTalk appears as a printer in the Chooser so you can print from any classic application to a PDF file or a modern printer connected to your computer. In the other direction, AfterTalk can send files directly to vintage AppleTalk printers — or bridge them onto your network via **AirPrint / IPP 2.0** so iPhones, iPads, Macs, Linux, and Windows computers can print to a LaserWriter, ImageWriter II/LQ, or HP DeskWriter with zero CUPS configuration.
 
 ## Save a printout as a PDF
 
-1. In AfterTalk, open **Settings → Printing**. If the printers are running, click **Stop** before you change their settings.
+1. In AfterTalk, open **Settings → Printing** and select the **Virtual Printers** tab. If the printers are running, click **Stop** before you change their settings.
 2. Enter a **Base Name** you’ll recognize, such as `AfterTalk`. Under **Share on**, choose the network connection the vintage Mac uses.
 3. Select the printers to offer. Choose **LaserWriter (PostScript)** for Macs with the [LaserWriter 8](https://macintoshgarden.org/apps/laserwriter-driverssofts) driver, and the ImageWriter, DeskWriter or StyleWriter models that match the Mac’s other printer drivers.
 4. Set **Destination** to **Save as PDF**. Click **Choose…** next to **Output Folder**, pick a folder and click **Start**.
 
-![Printing settings in AfterTalk with LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and LPR enabled](/AfterTalk/gui/light/printing.png)
-![Printing settings in AfterTalk with LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and LPR enabled](/AfterTalk/gui/dark/printing.png)
+![Printing settings in AfterTalk showing the Virtual Printers tab with LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and LPR enabled](/AfterTalk/gui/light/printing.png)
+![Printing settings in AfterTalk showing the Virtual Printers tab with LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter, and LPR enabled](/AfterTalk/gui/dark/printing.png)
 
-*Printing settings in AfterTalk*
+*Virtual Printers settings in AfterTalk*
 
 5. On the vintage Mac, open **Apple menu → Chooser**. Select the printer driver, then the AfterTalk printer, and close the Chooser.
 6. Open a document and choose **File → Print**. To follow the job, click **Activity…** in Printing settings.
 
-![Printing Activity window in AfterTalk showing active virtual printers with distinct LaserWriter and ImageWriter icons and five recent PAP and LPR print jobs](/AfterTalk/gui/light/printing-activity.png)
-![Printing Activity window in AfterTalk showing active virtual printers with distinct LaserWriter and ImageWriter icons and five recent PAP and LPR print jobs](/AfterTalk/gui/dark/printing-activity.png)
+![Printing Activity window in AfterTalk showing active virtual printers with distinct LaserWriter and ImageWriter icons, AirPrint Bridge status, and recent AirPrint, LPR, and PAP print jobs](/AfterTalk/gui/light/printing-activity.png)
+![Printing Activity window in AfterTalk showing active virtual printers with distinct LaserWriter and ImageWriter icons, AirPrint Bridge status, and recent AirPrint, LPR, and PAP print jobs](/AfterTalk/gui/dark/printing-activity.png)
 
-*Printing Activity showing virtual printers (with distinct LaserWriter and ImageWriter icons) and recent print jobs*
+*Printing Activity showing virtual printers, AirPrint Bridge, and recent print jobs*
 
 ![The Mac OS 9.2.2 Chooser with AfterTalk ImageWriter II available as a printer](/AfterTalk/classic/chooser-printer.png)
 
@@ -39,9 +39,33 @@ To draw ImageWriter printouts on green-bar tractor-feed paper, select **Use clas
 
 Stop the printers, set **Destination** to **Forward to CUPS Printer** and choose a printer under **CUPS Printer**. Click **Start**. Jobs from the vintage Mac now go to that printer. On a Mac, every printer set up in System Settings is available.
 
+## Share vintage printers over AirPrint
+
+AfterTalk’s built-in **AirPrint / IPP 2.0 Bridge** advertises physical AppleTalk printers over Bonjour (`_ipp._tcp` + `_universal._sub._ipp._tcp`) so iOS, iPadOS, macOS, Linux, and Windows devices discover them automatically with no drivers or CUPS setup required.
+
+Incoming AirPrint jobs (`image/urf` Apple Raster, `image/pwg-raster`, `application/pdf`, `application/postscript`, `text/plain`, `image/png`, and `image/jpeg`) are decoded natively in AfterTalk and converted on the fly into the vintage printer’s wire format:
+
+- **LaserWriter:** PostScript (DSC 2.0 Level 1/2)
+- **ImageWriter II / ImageWriter LQ:** 8-pin / 24-pin bitmap or 4-color ribbon dithered commands
+- **HP DeskWriter:** PCL 3 monochrome or color raster commands
+
+To share AppleTalk printers over AirPrint from the desktop app:
+
+1. Open **Settings → Printing** and switch to the **AirPrint Bridge** tab.
+2. Select the AppleTalk interface under **AppleTalk Interface** and click **Discover** (or **Add…** to enter an AppleTalk printer manually).
+3. Check **Share** next to each printer you want to publish over AirPrint, and check **Color** for color-capable printers (such as a Color ImageWriter II or DeskWriter 660C).
+4. Keep **Advertise over Bonjour (`_ipp._tcp`)** checked (default port `8631`) and click **Start**.
+
+![AirPrint Bridge settings in AfterTalk sharing a LaserWriter 16/600 PS, Color ImageWriter II, and HP DeskWriter 660C over IPP 2.0 and Bonjour](/AfterTalk/gui/light/printing-airprint.png)
+![AirPrint Bridge settings in AfterTalk sharing a LaserWriter 16/600 PS, Color ImageWriter II, and HP DeskWriter 660C over IPP 2.0 and Bonjour](/AfterTalk/gui/dark/printing-airprint.png)
+
+*AirPrint Bridge settings in AfterTalk*
+
+On an iPhone, iPad, or Mac on the same Wi-Fi/LAN, open **Print** in any app and pick your vintage printer by name. Click **Activity…** in AfterTalk to monitor incoming AirPrint jobs and live printer status.
+
 ## Print on a vintage printer
 
-To print a file from your computer on a LaserWriter, ImageWriter or other printer on your AppleTalk network, open **Chooser → Printers** in AfterTalk (or click the printer on the **Network Map**). Select the printer, click **Refresh Status**, then click **Print File…** and choose a document.
+To print a file directly from your computer on a LaserWriter, ImageWriter or other printer on your AppleTalk network, open **Chooser → Printers** in AfterTalk (or click the printer on the **Network Map**). Select the printer, click **Refresh Status**, then click **Print File…** and choose a document.
 
 ## LaserWriter Utility (PAP)
 
@@ -58,9 +82,11 @@ Open it from **Utilities → LaserWriter Utility…** (or **Print Server → Las
 
 *LaserWriter Utility with live Printer Diagnostics and syntax-highlighted PostScript Console*
 
-## Run a printer from Terminal
+## Run a printer or AirPrint bridge from Terminal
 
-Replace `en0` with the network interface connected to the Mac. This example saves LaserWriter printouts as PDF files in `~/Downloads/Prints`:
+Replace `en0` with the network interface connected to your AppleTalk network.
+
+Save LaserWriter printouts as PDF files in `~/Downloads/Prints`:
 
 ```bash
 aft print serve --interface en0 --type laserwriter \
@@ -76,4 +102,14 @@ aft print utility startup-page --interface en0 "LaserWriter 16/600 PS" --disable
 aft print utility exec --interface en0 -p "LaserWriter 16/600 PS" "statusdict begin pagecount == end"
 ```
 
-See [`aft print`](/AfterTalk/docs/cli/#aft-print--appletalk-pap--lpr-printing) in the [CLI reference](/AfterTalk/docs/cli/) for all discovery, status, send, LaserWriter Utility, CUPS, and LPR options.
+Discover and share every AppleTalk printer on `en0` over AirPrint / IPP 2.0 (port `8631`):
+
+```bash
+# Preview discoverable AppleTalk printers and their AirPrint URIs
+aft print airprint list --interface en0
+
+# Start the AirPrint / IPP 2.0 bridge
+aft print airprint --interface en0
+```
+
+See [`aft print`](/AfterTalk/docs/cli/#aft-print--appletalk-pap-lpr--airprint) in the [CLI reference](/AfterTalk/docs/cli/) for all discovery, status, send, LaserWriter Utility, CUPS, LPR, and AirPrint options.

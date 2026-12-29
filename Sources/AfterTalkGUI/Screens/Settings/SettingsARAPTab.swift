@@ -22,7 +22,7 @@ extension SettingsScreen {
 
         if arap.isRunning {
             title = "Dial-In Server is on."
-            subtitle = "\(arap.statusMessage) · \(PlatinumForm.plural(arap.snapshot.clients.count, "client"))"
+            subtitle = "\(arap.statusMessage), \(PlatinumForm.plural(arap.snapshot.clients.count, "client"))"
             control = .running { arap.stop() }
         } else if arap.isStarting {
             title = "Starting Dial-In Server..."
@@ -347,7 +347,7 @@ extension SettingsScreen {
                 let pppGW = arap.pppGatewayIPDisplay
                 let proxyPort = proxy.effectiveHTTPPort
                 let pppHostCaption = proxy.isHTTPRunning
-                    ? "PPP gateway \(pppGW) routes to this host · Retro Proxy active at \(pppGW):\(proxyPort) (AFP :548, LPR :515)."
+                    ? "PPP gateway \(pppGW) routes to this host, Retro Proxy active at \(pppGW):\(proxyPort) (AFP :548, LPR :515)."
                     : "PPP gateway \(pppGW) routes to this host (Retro Proxy \(pppGW):\(proxyPort), AFP :548, LPR :515)."
                 Caption(pppHostCaption)
             }

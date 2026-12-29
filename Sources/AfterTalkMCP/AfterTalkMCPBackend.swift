@@ -142,14 +142,18 @@ public protocol AfterTalkMCPBackend: Sendable {
         zone: String?,
         probeAFP: Bool,
         groupByMachine: Bool,
-        timeoutSeconds: Double
+        timeoutSeconds: Double,
+        gamesOnly: Bool
     ) async throws -> Value
     func probeTarget(
         target: String,
         transport: TransportSpec?,
         checks: [String]?,
         pingCount: Int,
-        payloadSize: Int
+        payloadSize: Int,
+        deep: Bool,
+        username: String?,
+        password: String?
     ) async throws -> Value
     func networkTopologySnapshot() async -> Value
 
@@ -266,6 +270,20 @@ public protocol AfterTalkMCPBackend: Sendable {
         outputLocalPath: String,
         format: String,
         macBinaryVersion: Int?
+    ) async throws -> Value
+    func unpackArchive(
+        source: FileTarget,
+        destination: FileTarget?,
+        maxDepth: Int,
+        maxTotalBytes: Int64,
+        maxFileCount: Int,
+        unpackDiskImages: Bool,
+        unpackZip: Bool,
+        strictDepth: Bool,
+        dryRun: Bool,
+        wrapMultipleRoots: Bool,
+        clearHasBeenInited: Bool,
+        createParents: Bool
     ) async throws -> Value
     func decodeMedia(
         target: FileTarget,
@@ -523,6 +541,7 @@ public protocol AfterTalkMCPBackend: Sendable {
         action: String,
         x: Int?,
         y: Int?,
+        key: String?,
         text: String?,
         modifiers: [String]?,
         captureScreenshot: Bool,
@@ -619,6 +638,36 @@ public extension AfterTalkMCPBackend {
             outputLocalPath: outputLocalPath,
             format: format,
             macBinaryVersion: nil
+        )
+    }
+
+    func unpackArchive(
+        source: FileTarget,
+        destination: FileTarget? = nil,
+        maxDepth: Int = 4,
+        maxTotalBytes: Int64 = 256 * 1024 * 1024,
+        maxFileCount: Int = 4096,
+        unpackDiskImages: Bool = true,
+        unpackZip: Bool = true,
+        strictDepth: Bool = false,
+        dryRun: Bool = false,
+        wrapMultipleRoots: Bool = true,
+        clearHasBeenInited: Bool = false,
+        createParents: Bool = true
+    ) async throws -> Value {
+        try await unpackArchive(
+            source: source,
+            destination: destination,
+            maxDepth: maxDepth,
+            maxTotalBytes: maxTotalBytes,
+            maxFileCount: maxFileCount,
+            unpackDiskImages: unpackDiskImages,
+            unpackZip: unpackZip,
+            strictDepth: strictDepth,
+            dryRun: dryRun,
+            wrapMultipleRoots: wrapMultipleRoots,
+            clearHasBeenInited: clearHasBeenInited,
+            createParents: createParents
         )
     }
 

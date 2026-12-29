@@ -51,15 +51,16 @@ enum BrowserTransferError: LocalizedError {
     }
 }
 
-/// Active rich preview mode in the ResEdit-style Resource Viewer
-enum ResourcePreviewKind: Equatable {
-    case none
-    case icon
-    case pict
-    case sound
-    case styledText
+/// Compact completion summary shown in a dismissible Mac OS 9 Platinum CDEF 21
+/// placard strip inside the File Browser after a local or remote multi-layer unpack.
+struct UnpackSummaryNotice: Equatable, Sendable {
+    let sourceName: String
+    let layerChain: String
+    let filesWritten: Int
+    let directoriesCreated: Int
+    let totalBytes: Int64
+    let warnings: [String]
 }
-
 /// Manages state for one open volume/folder browser window
 @MainActor
 final class BrowserSession: Identifiable {
@@ -134,6 +135,11 @@ final class BrowserSession: Identifiable {
     /// Local position overrides during drag (index → position in child-local coords)
     var iconPositionOverrides: [Int: ImVec2] = [:]
 
+    /// List View drag-out tracking (for dragging rows onto the Network Map or another AFP window)
+    var listDragCandidateNodeID: UInt32? = nil
+    var listDragStartGlobalPos: ImVec2 = ImVec2(0, 0)
+    var isDraggingFromListView: Bool = false
+
     /// Marquee (rubber band) selection state
     var marqueeActive: Bool = false
     var marqueeMouseDown: Bool = false
@@ -149,6 +155,8 @@ final class BrowserSession: Identifiable {
 
     /// Demo/QA hook for automated screenshot capture to open a context menu on a specific node.
     var demoOpenContextMenuNodeID: UInt32? = nil
+    /// Demo/QA hook for automated screenshot capture to open the empty-space context menu.
+    var demoOpenEmptyContextMenu: Bool = false
 
     var windowTitle: String {
         if pathComponents.isEmpty {
@@ -215,8 +223,7 @@ final class BrowserSession: Identifiable {
         resourceTask = nil
 
         quickLook.close()
-        destroyResourcePreviewTexture()
-        resourceSoundPlayer.stop()
+        resourceViewer.close()
 
         await iconCache.close()
         if closeVolume {
@@ -677,41 +684,44 @@ final class BrowserSession: Identifiable {
         quickLook.fileName
     }
 
-    /// ResEdit-style Resource Viewer
-    @State var showResourceViewer: Bool = false
-    @State var resourceViewerFileName: String = ""
-    @State var resourceViewerData: Data = Data()
-    @State var resourceViewerIsLoading: Bool = false
-    @State var resourceViewerSelectedTypeIndex: Int32 = 0
-    @State var resourceViewerSelectedResIndex: Int32 = 0
-    @State var resourceViewerShowHex: Bool = false
-    @State var resourceViewerPICTFitToWindow: Bool = true
-    @State var resourceViewerStylShowTable: Bool = false
-    var resourceViewerParsed: [ResourceFork.Resource] = []
-    var resourceViewerTypes: [(type: String, count: Int)] = []
-    var resourceViewerHexDump: String = ""
-    var resourceViewerSelectedHex: String = ""
-    var resourceViewerSelectedDecoded: String = ""
-    var resourceViewerPreviewKind: ResourcePreviewKind = .none
-    var resourceViewerDecodedSound: DecodedMacSound?
-    var resourceViewerSoundPeaks: [(min: Float, max: Float)] = []
-    var resourceViewerDecodedPICT: DecodedPICT?
-    var resourceViewerPreviewRGBA: [UInt8] = []
-    var resourceViewerStyledDocument: DecodedMacStyledText?
-    var resourceViewerStyleRecords: [MacStyleRecord] = []
-    let resourceSoundPlayer = MacSoundPlayer()
-    var resourceViewerPreviewTextureID: ImTextureID = ImTextureID_Invalid
-    var resourceViewerPreviewImageSize: ImVec2 = ImVec2(0, 0)
-    var lastSelectedResKey: String = ""
+    /// ResEdit-style Resource Viewer controller (shared with DiskImageSession)
+    let resourceViewer = ResourceViewerState()
+
+    var showResourceViewer: Bool {
+        get { resourceViewer.isOpen }
+        set {
+            if !newValue { closeResourceViewer() } else { resourceViewer.isOpen = true }
+        }
+    }
+
+    var resourceViewerFileName: String { resourceViewer.fileName }
+    var resourceViewerTypes: [(type: String, count: Int)] { resourceViewer.resourceTypes }
+
+    var resourceViewerSelectedTypeIndex: Int32 {
+        get { resourceViewer.selectedTypeIndex }
+        set { resourceViewer.selectedTypeIndex = newValue }
+    }
+
+    var resourceViewerSelectedResIndex: Int32 {
+        get { resourceViewer.selectedResIndex }
+        set { resourceViewer.selectedResIndex = newValue }
+    }
+
+    var resourceViewerStylShowTable: Bool {
+        get { resourceViewer.stylShowTable }
+        set { resourceViewer.stylShowTable = newValue }
+    }
 
     /// File transfer progress & telemetry
     @State var isTransferring: Bool = false
     @State var transferFileName: String = ""
+    @State var transferDetailText: String = ""
     @State var transferProgress: Float = 0
     @State var transferBytesDone: Int64 = 0
     @State var transferBytesTotal: Int64 = 0
     @State var transferRateBytesPerSec: Double = 0
     @State var transferStatusLabel: String = "Transferring..."
+    @State var unpackSummary: UnpackSummaryNotice? = nil
 
     func cancelTransfer() {
         transferTask?.cancel()

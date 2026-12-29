@@ -21,7 +21,7 @@ extension SettingsScreen {
             id: "finder",
             icon: SystemIconTextures.shared.finder32,
             title: "Finder Integration",
-            subtitle: "\(mountedText) · Extension: \(extensionStatusCopy) · Helper: \(helperStatusCopy)",
+            subtitle: "\(mountedText), Extension: \(extensionStatusCopy), Helper: \(helperStatusCopy)",
             width: width,
             monitor: SettingsMonitorAction("Mounted Volumes...", tooltip: "Open Mounted Volumes") { [self] in
                 appState.openMountedVolumesWindow()
@@ -121,7 +121,7 @@ extension SettingsScreen {
             id: "fuse",
             icon: SystemIconTextures.shared.volume32,
             title: "FUSE Mounts",
-            subtitle: "\(mountedText) · \(fskit.linuxFuseStatus.overallStatusText)",
+            subtitle: "\(mountedText), \(fskit.linuxFuseStatus.overallStatusText)",
             width: width,
             monitor: SettingsMonitorAction("Mounted Volumes...", tooltip: "Open Mounted Volumes") { [self] in
                 appState.openMountedVolumesWindow()
@@ -215,9 +215,9 @@ extension SettingsScreen {
                 get: { appState.autoDecodeArchivesOnUpload },
                 set: { appState.setAutoDecodeArchivesOnUpload($0) }
             )
-            Checkbox("Auto-decode MacBinary (.bin), BinHex (.hqx), and Mac .zip on upload", value: autoDecodeBinding)
+            Checkbox("Auto-unpack Classic Mac archives (.hqx, .bin, .sit, .img/.dsk/.smi, Mac .zip) on upload", value: autoDecodeBinding)
             Caption(
-                "Writes data fork, resource fork, and Classic Mac Type/Creator metadata directly to the AFP server.",
+                "Peels nested Classic Mac archives locally and writes data forks, resource forks, and 32-byte FinderInfo directly onto the AFP volume.",
                 wrapped: true
             )
         }

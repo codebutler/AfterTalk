@@ -805,62 +805,14 @@ export function fingerprintForPeerID(peerID) {
 }
 
 /**
- * Curated 64-entry retro adjective table shared byte-for-byte with native/WASI Swift
- * `NodeIdentity.browserDisplayAdjectives` in `Sources/AppleTalkP2P/P2PIdentity.swift`.
- * Max word length is 9 ASCII chars so `<Adj> <Noun> <4HEX>` is always <= 31 ASCII bytes.
- */
-export const BROWSER_DISPLAY_ADJECTIVES = Object.freeze([
-  'Amber', 'Aqua', 'Arctic', 'Azure',
-  'Beige', 'Blueberry', 'Bondi', 'Brass',
-  'Bronze', 'Cedar', 'Chrome', 'Citrus',
-  'Cobalt', 'Copper', 'Coral', 'Cosmic',
-  'Crimson', 'Crystal', 'Cyan', 'Emerald',
-  'Flint', 'Forest', 'Frost', 'Garnet',
-  'Glacier', 'Golden', 'Grape', 'Graphite',
-  'Harbor', 'Indigo', 'Ivory', 'Jade',
-  'Lapis', 'Lime', 'Lunar', 'Maple',
-  'Marine', 'Mercury', 'Mint', 'Nordic',
-  'Ochre', 'Olive', 'Onyx', 'Opal',
-  'Pearl', 'Pewter', 'Pine', 'Platinum',
-  'Plum', 'Quartz', 'Ruby', 'Saffron',
-  'Sage', 'Scarlet', 'Sienna', 'Silver',
-  'Slate', 'Snow', 'Solar', 'Spruce',
-  'Tangerine', 'Teal', 'Topaz', 'Violet',
-]);
-
-/**
- * Curated 64-entry Classic Mac & AppleTalk noun table shared byte-for-byte with
- * `NodeIdentity.browserDisplayNouns` in `Sources/AppleTalkP2P/P2PIdentity.swift`.
- * Max word length is 12 ASCII chars (`max(adj) + 1 + max(noun) + 1 + 4 = 27 <= 31`).
- */
-export const BROWSER_DISPLAY_NOUNS = Object.freeze([
-  'Quadra', 'Centris', 'Performa', 'PowerBook',
-  'PowerMac', 'Classic', 'ColorClassic', 'MacPlus',
-  'MacSE', 'SE30', 'MacII', 'MacIIfx',
-  'MacIIci', 'MacIIsi', 'MacIIcx', 'MacIIvx',
-  'MacLC', 'LC475', 'MacTV', 'Portable',
-  'Duo', 'DuoDock', 'Pismo', 'Wallstreet',
-  'Lombard', 'Kanga', 'G3', 'G4',
-  'iMac', 'iBook', 'Cube', 'Lisa',
-  'AppleIIgs', 'Newton', 'eMate', 'Pippin',
-  'QuickTake', 'Spartacus', 'Yosemite', 'Sawtooth',
-  'Gossamer', 'Clamshell', 'LaserWriter', 'ImageWriter',
-  'StyleWriter', 'AppleShare', 'LocalTalk', 'EtherTalk',
-  'TokenTalk', 'AppleTalk', 'PhoneNet', 'Chooser',
-  'Finder', 'HyperCard', 'QuickDraw', 'ResEdit',
-  'Clarus', 'Moof', 'SimpleText', 'Scrapbook',
-  'Stickies', 'KeyCaps', 'Sherlock', 'Timbuktu',
-]);
-
-/**
- * Derives a unique, deterministic, <= 31-byte retro Classic Mac handle from an
- * identity's short hex fingerprint (e.g., `"A7F2-91C4"` -> `"Ruby PowerMac A7F2"`).
+ * Derives a concise, deterministic, 14-byte ASCII display name (`"AfterTalk-<4HEX>"`)
+ * from an identity's short hex fingerprint (e.g., `"A7F2-91C4"` -> `"AfterTalk-A7F2"`).
  *
  * Matches Swift `NodeIdentity.defaultBrowserDisplayName(fingerprint:)` byte-for-byte:
- * - Strips non-hex characters and uppercases the fingerprint (`A7F2-91C4` -> `A7F291C4`).
- * - Takes the first 8 hex chars (right-padding with `'0'` if shorter than 8).
- * - Indexes adjectives with upper 16 bits (`0xA7F2 % 64`) and nouns with lower 16 bits
- *   (`0x91C4 % 64`), appending the first 4 uppercase hex chars with no parentheses.
+ * - Strips non-hex ASCII characters and uppercases the fingerprint (`a7f2-91c4` -> `A7F2`).
+ * - Takes the first 4 uppercase hex digits (right-padding with `'0'` if shorter than 4).
+ * - Formats as `"AfterTalk-<4HEX>"` (14 ASCII bytes, well within the 31-byte AppleTalk
+ *   NBP/AFP name limit).
  *
  * @param {string} fingerprint
  * @returns {string}
@@ -868,7 +820,7 @@ export const BROWSER_DISPLAY_NOUNS = Object.freeze([
 export function defaultBrowserDisplayName(fingerprint) {
   const raw = String(fingerprint ?? '');
   let hex = '';
-  for (let i = 0; i < raw.length && hex.length < 8; i++) {
+  for (let i = 0; i < raw.length && hex.length < 4; i++) {
     const code = raw.charCodeAt(i);
     if (code >= 0x30 && code <= 0x39) {
       hex += raw[i];
@@ -878,14 +830,7 @@ export function defaultBrowserDisplayName(fingerprint) {
       hex += String.fromCharCode(code - 32);
     }
   }
-  const hex8 = hex.padEnd(8, '0');
-  const hiHex = hex8.slice(0, 4);
-  const loHex = hex8.slice(4, 8);
-  const hi16 = parseInt(hiHex, 16);
-  const lo16 = parseInt(loHex, 16);
-  const adj = BROWSER_DISPLAY_ADJECTIVES[hi16 % BROWSER_DISPLAY_ADJECTIVES.length];
-  const noun = BROWSER_DISPLAY_NOUNS[lo16 % BROWSER_DISPLAY_NOUNS.length];
-  return `${adj} ${noun} ${hiHex}`;
+  return `AfterTalk-${hex.padEnd(4, '0')}`;
 }
 
 export function defaultVirtualNetwork(pub32) {

@@ -15,6 +15,7 @@
 #if !os(WASI)
 public import Foundation
 public import MCP
+public import AfterTalkClient
 import AppleTalkCore
 public import AFPServer
 public import AppleTalkRouter
@@ -22,6 +23,7 @@ public import ARAPServer
 public import MacIPGateway
 public import NetBootServer
 public import PAPProtocol
+public import AirPrintBridge
 public import RetroProxy
 public import TimeServer
 import Utilities
@@ -43,8 +45,10 @@ public enum MCPServiceConfigParser {
         public let quotaMegabytes: UInt64?
         public let legacyVolumeSizeCap: AFPLegacyVolumeSizeCap
         public let autoRestoreTypeCreator: Bool
+        public let remoteAFPConfig: RemoteAFPProxyConfig?
 
         public var isDiskImage: Bool { kind == .diskImage }
+        public var isRemoteAFP: Bool { kind == .remoteAFP }
 
         public init(
             localPath: String,
@@ -54,17 +58,140 @@ public enum MCPServiceConfigParser {
             isTimeMachineTarget: Bool = false,
             quotaMegabytes: UInt64? = nil,
             legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none,
-            autoRestoreTypeCreator: Bool = false
+            autoRestoreTypeCreator: Bool = false,
+            remoteAFPConfig: RemoteAFPProxyConfig? = nil
         ) {
             self.localPath = localPath
             self.name = name
             self.kind = kind
             self.readOnly = (kind == .diskImage) ? true : readOnly
-            self.isTimeMachineTarget = (kind == .diskImage) ? false : (isTimeMachineTarget && !readOnly)
-            self.quotaMegabytes = (kind == .diskImage) ? nil : quotaMegabytes
+            self.isTimeMachineTarget = (kind != .folder) ? false : (isTimeMachineTarget && !readOnly)
+            self.quotaMegabytes = (kind != .folder) ? nil : quotaMegabytes
             self.legacyVolumeSizeCap = legacyVolumeSizeCap
-            self.autoRestoreTypeCreator = (kind == .diskImage) ? false : autoRestoreTypeCreator
+            self.autoRestoreTypeCreator = (kind != .folder) ? false : autoRestoreTypeCreator
+            self.remoteAFPConfig = (kind == .remoteAFP) ? remoteAFPConfig : nil
         }
+    }
+
+    /// Parse a single MCP remote AFP proxy volume definition (either an `afp://...` string or
+    /// an object `{ host, port?, volume|remote_volume, display_name|name?, username?, password?, password_env?, guest?, read_only? }`).
+    public static func parseProxyVolumeValue(
+        _ value: Value,
+        defaultReadOnly: Bool = false,
+        defaultLegacyCap: AFPLegacyVolumeSizeCap = .none
+    ) throws -> ParsedAFPVolumeSpec {
+        if let rawURL = value.stringValue, !rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            do {
+                var parsed = try RemoteAFPProxyConfig.parse(rawURL)
+                if defaultReadOnly { parsed.isReadOnly = true }
+                return ParsedAFPVolumeSpec(
+                    localPath: parsed.formattedURL(includeCredentials: false),
+                    name: parsed.effectiveDisplayName,
+                    kind: .remoteAFP,
+                    readOnly: parsed.isReadOnly,
+                    legacyVolumeSizeCap: defaultLegacyCap,
+                    remoteAFPConfig: parsed
+                )
+            } catch {
+                throw AfterTalkMCPError.invalidArgument("Invalid proxy_volumes URL '\(rawURL)': \(error.localizedDescription)")
+            }
+        }
+
+        guard let obj = value.objectValue else {
+            throw AfterTalkMCPError.invalidArgument("Each proxy_volumes entry must be an afp:// URL string or {host, volume, port?, display_name?, username?, password?, read_only?}.")
+        }
+
+        if let rawURL = obj["url"]?.stringValue, !rawURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            var parsed: RemoteAFPProxyConfig
+            do {
+                parsed = try RemoteAFPProxyConfig.parse(rawURL)
+            } catch {
+                throw AfterTalkMCPError.invalidArgument("Invalid proxy volume url '\(rawURL)': \(error.localizedDescription)")
+            }
+            if let displayOverride = obj["display_name"]?.stringValue ?? obj["name"]?.stringValue,
+               !displayOverride.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                parsed.displayName = displayOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if let ro = obj["read_only"]?.boolValue {
+                parsed.isReadOnly = ro
+            } else if defaultReadOnly {
+                parsed.isReadOnly = true
+            }
+            if let pwd = obj["password"]?.stringValue
+                ?? obj["password_env"]?.stringValue.flatMap({ ProcessInfo.processInfo.environment[$0] }) {
+                parsed.password = pwd
+            }
+            let volLegacyCap: AFPLegacyVolumeSizeCap
+            if let rawCap = obj["legacy_volume_cap"]?.stringValue {
+                guard let cap = AFPLegacyVolumeSizeCap.parse(rawCap) else {
+                    throw AfterTalkMCPError.invalidArgument("Invalid proxy volume legacy_volume_cap '\(rawCap)'.")
+                }
+                volLegacyCap = cap
+            } else {
+                volLegacyCap = defaultLegacyCap
+            }
+            return ParsedAFPVolumeSpec(
+                localPath: parsed.formattedURL(includeCredentials: false),
+                name: parsed.effectiveDisplayName,
+                kind: .remoteAFP,
+                readOnly: parsed.isReadOnly,
+                legacyVolumeSizeCap: volLegacyCap,
+                remoteAFPConfig: parsed
+            )
+        }
+
+        guard let rawHost = obj["host"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawHost.isEmpty else {
+            throw AfterTalkMCPError.invalidArgument("Each proxy_volumes object requires a non-empty 'host'.")
+        }
+        guard let rawVol = (obj["volume"]?.stringValue ?? obj["remote_volume"]?.stringValue)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawVol.isEmpty else {
+            throw AfterTalkMCPError.invalidArgument("Each proxy_volumes object requires a non-empty 'volume' (or 'remote_volume').")
+        }
+        let portInt = obj["port"]?.intValue ?? Int(RemoteAFPProxyConfig.defaultPort)
+        guard portInt >= 1 && portInt <= Int(UInt16.max) else {
+            throw AfterTalkMCPError.invalidArgument("Invalid proxy_volumes port \(portInt); expected 1–65535.")
+        }
+        let displayName = (obj["display_name"]?.stringValue ?? obj["name"]?.stringValue ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let username = (obj["username"]?.stringValue ?? obj["user"]?.stringValue ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let password = obj["password"]?.stringValue
+            ?? obj["password_env"]?.stringValue.flatMap { ProcessInfo.processInfo.environment[$0] }
+        let volumePassword = obj["volume_password"]?.stringValue
+        let isGuest = obj["guest"]?.boolValue ?? username.isEmpty
+        let isReadOnly = obj["read_only"]?.boolValue ?? defaultReadOnly
+
+        let volLegacyCap: AFPLegacyVolumeSizeCap
+        if let rawCap = obj["legacy_volume_cap"]?.stringValue {
+            guard let cap = AFPLegacyVolumeSizeCap.parse(rawCap) else {
+                throw AfterTalkMCPError.invalidArgument("Invalid proxy volume legacy_volume_cap '\(rawCap)'.")
+            }
+            volLegacyCap = cap
+        } else {
+            volLegacyCap = defaultLegacyCap
+        }
+
+        let proxyCfg = RemoteAFPProxyConfig(
+            host: rawHost,
+            port: UInt16(portInt),
+            remoteVolume: rawVol,
+            displayName: displayName,
+            isGuest: isGuest,
+            username: username,
+            password: password,
+            volumePassword: volumePassword,
+            isReadOnly: isReadOnly
+        )
+        return ParsedAFPVolumeSpec(
+            localPath: proxyCfg.formattedURL(includeCredentials: false),
+            name: proxyCfg.effectiveDisplayName,
+            kind: .remoteAFP,
+            readOnly: proxyCfg.isReadOnly,
+            legacyVolumeSizeCap: volLegacyCap,
+            remoteAFPConfig: proxyCfg
+        )
     }
 
     public struct ParsedAFPServerConfig: Sendable {
@@ -158,15 +285,23 @@ public enum MCPServiceConfigParser {
         if let volArray = cfg["volumes"]?.arrayValue {
             for v in volArray {
                 guard let obj = v.objectValue else {
-                    throw AfterTalkMCPError.invalidArgument("Each volume entry must be an object with 'local_path' (or 'image_path') and 'name'.")
+                    throw AfterTalkMCPError.invalidArgument("Each volume entry must be an object with 'local_path', 'image_path', or remote AFP proxy fields.")
+                }
+                let explicitKind = obj["kind"]?.stringValue?.lowercased()
+                if explicitKind == "remote_afp" || explicitKind == "proxy" || obj["host"] != nil || obj["url"] != nil {
+                    parsedVolumes.append(try parseProxyVolumeValue(
+                        v,
+                        defaultReadOnly: defaultReadOnly,
+                        defaultLegacyCap: defaultLegacyCap
+                    ))
+                    continue
                 }
                 let explicitImagePath = obj["image_path"]?.stringValue
                 let rawPath = explicitImagePath ?? obj["local_path"]?.stringValue ?? obj["path"]?.stringValue
                 guard let rawPath, !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    throw AfterTalkMCPError.invalidArgument("Each volume entry requires 'local_path' or 'image_path'.")
+                    throw AfterTalkMCPError.invalidArgument("Each volume entry requires 'local_path', 'image_path', or remote AFP 'host'+'volume'.")
                 }
                 let expandedPath = MCPPathNormalizer.expandLocalPath(rawPath)
-                let explicitKind = obj["kind"]?.stringValue?.lowercased()
                 let isDiskImage = explicitImagePath != nil
                     || explicitKind == "disk_image"
                     || explicitKind == "image"
@@ -247,8 +382,19 @@ public enum MCPServiceConfigParser {
             }
         }
 
+        // Also accept top-level `proxy_volumes: [{host, port?, volume, display_name?, username?, password?, read_only?}, "afp://..."]`
+        if let proxyArray = cfg["proxy_volumes"]?.arrayValue {
+            for entry in proxyArray {
+                parsedVolumes.append(try parseProxyVolumeValue(
+                    entry,
+                    defaultReadOnly: defaultReadOnly,
+                    defaultLegacyCap: defaultLegacyCap
+                ))
+            }
+        }
+
         if requireVolumes && parsedVolumes.isEmpty {
-            throw AfterTalkMCPError.invalidArgument("afp_server requires config.volumes: [{local_path|image_path, name?, read_only?, time_machine?, quota_mb?}] or config.images: [path].")
+            throw AfterTalkMCPError.invalidArgument("afp_server requires config.volumes, config.images, or config.proxy_volumes.")
         }
 
         let transportSpec = decodeTransport(cfg["transport"])
@@ -722,8 +868,16 @@ public enum MCPServiceConfigParser {
                     aurpCfg.passiveOnly = obj["passive_only"]?.boolValue ?? false
                     structuredPorts.append(aurpCfg)
                 } else if let kindRaw = obj["kind"]?.stringValue,
-                          let kind = RouterPortKind(rawValue: kindRaw.lowercased()),
-                          let iface = obj["interface"]?.stringValue {
+                          let kind = Self.parseRouterPortKind(kindRaw),
+                          let rawIface = obj["interface"]?.stringValue {
+                    let iface: String
+                    if kind == .udpEthernet, let resolved = UDPEthernetSpec.resolve(rawIface) {
+                        iface = UDPEthernetSpec.isUDPEthernetInterface(rawIface)
+                            ? rawIface.trimmingCharacters(in: .whitespacesAndNewlines)
+                            : resolved.canonicalString
+                    } else {
+                        iface = rawIface
+                    }
                     let seedMode = obj["seed_mode"]?.stringValue.flatMap { RouterSeedMode(rawValue: $0.lowercased()) } ?? .softSeed
                     let range: AppleTalkNetworkRange?
                     if let rangeStr = obj["network_range"]?.stringValue {
@@ -781,12 +935,25 @@ public enum MCPServiceConfigParser {
             }
         }
         guard !config.ports.isEmpty else {
-            throw AfterTalkMCPError.invalidArgument("router requires config.ports (e.g. ['vmenet0:100-105:Engineering', 'ltoudp:200:LocalTalk']).")
+            throw AfterTalkMCPError.invalidArgument("router requires config.ports (e.g. ['vmenet0:100-105:Engineering', 'udp://127.0.0.1:15000:110-115:QEMU', 'ltoudp:200:LocalTalk']).")
         }
         return config
     }
 
-    // MARK: 8. NetBoot 2.0 / 1.0 Server
+    private static func parseRouterPortKind(_ raw: String) -> RouterPortKind? {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let exact = RouterPortKind(rawValue: lower) {
+            return exact
+        }
+        switch lower {
+        case "udp_eth", "udpethernet", "udp-ethernet", "udp_ethernet", "qemu":
+            return .udpEthernet
+        default:
+            return nil
+        }
+    }
+
+    // MARK: 8. NetBoot 2.0 / 1.0 & Apple II (a2boot) Server
 
     /// Parse MCP `netboot` config using ``NetBootServerConfiguration/build``.
     public static func parseNetBoot(_ cfg: [String: Value]) throws -> NetBootServerConfiguration {
@@ -813,10 +980,36 @@ public enum MCPServiceConfigParser {
             }
         }
 
+        let a2Obj = cfg["apple2"]?.objectValue
+        let enableA2 = a2Obj?["enabled"]?.boolValue ?? cfg["enable_apple2"]?.boolValue ?? false
+        let a2BootDir = a2Obj?["boot_dir"]?.stringValue ?? cfg["apple2_boot_dir"]?.stringValue
+        let a2Tx = decodeTransport(a2Obj?["transport"] ?? cfg["apple2_transport"])
+        let a2ExplicitIface = a2Obj?["interface"]?.stringValue ?? cfg["apple2_interface"]?.stringValue
+        let a2Iface = (a2ExplicitIface != nil || a2Tx != nil)
+            ? resolveAppleTalkInterfaceString(explicitInterface: a2ExplicitIface, transport: a2Tx, defaultInterface: nil)
+            : nil
+        let a2Name = a2Obj?["server_name"]?.stringValue ?? cfg["apple2_server_name"]?.stringValue
+        let a2Zone = a2Obj?["zone"]?.stringValue ?? cfg["apple2_zone"]?.stringValue
+        let a2Socket = (a2Obj?["socket"]?.intValue ?? cfg["apple2_socket"]?.intValue).flatMap { v -> UInt8? in
+            (1...254).contains(v) ? UInt8(v) : nil
+        }
+        let a2P16Blocks = a2Obj?["prodos16_boot_blocks"]?.stringValue ?? cfg["apple2_prodos16_boot_blocks"]?.stringValue
+        let a2IIeBlocks = a2Obj?["apple2e_boot_blocks"]?.stringValue ?? cfg["apple2_apple2e_boot_blocks"]?.stringValue
+        let a2P16Img = a2Obj?["prodos16_image"]?.stringValue ?? cfg["apple2_prodos16_image"]?.stringValue
+        let a2EnableAFP = a2Obj?["enable_afp"]?.boolValue ?? cfg["apple2_enable_afp"]?.boolValue ?? true
+        let a2VolDir = a2Obj?["volume_dir"]?.stringValue ?? cfg["apple2_volume_dir"]?.stringValue
+        let a2VolName = a2Obj?["volume_name"]?.stringValue ?? cfg["apple2_volume_name"]?.stringValue
+        let a2AllowGuest = a2Obj?["allow_guest"]?.boolValue ?? cfg["apple2_allow_guest"]?.boolValue ?? true
+
+        // Default PowerPC NetBoot on unless the caller enabled Apple II standalone without specifying images_dir.
+        let defaultEnablePPC = !(enableA2 && cfg["images_dir"] == nil)
+        let enablePPC = cfg["enable_ppc"]?.boolValue ?? defaultEnablePPC
+
         let shadowBytes = cfg["default_shadow_size_bytes"]?.intValue.map { UInt64(max(0, $0)) }
             ?? NetBootServerConfiguration.Defaults.defaultShadowSizeBytes
 
         return try NetBootServerConfiguration.build(
+            enablePowerPCNetBoot: enablePPC,
             imagesDirectoryPath: imagesDir,
             clientsDirectoryPath: cfg["clients_dir"]?.stringValue,
             serverIP: cfg["server_ip"]?.stringValue,
@@ -837,7 +1030,104 @@ public enum MCPServiceConfigParser {
             netBoot1SubnetMask: nb1Mask,
             netBoot1Router: nb1Router,
             netBoot1DNS: nb1DNS,
-            netBoot1LeaseSeconds: nb1Lease
+            netBoot1LeaseSeconds: nb1Lease,
+            enableApple2: enableA2,
+            apple2BootDirectoryPath: a2BootDir,
+            apple2Interface: a2Iface,
+            apple2ServerName: a2Name,
+            apple2Zone: a2Zone,
+            apple2Socket: a2Socket,
+            apple2ProDOS16BootBlocksPath: a2P16Blocks,
+            apple2IIeBootBlocksPath: a2IIeBlocks,
+            apple2ProDOS16ImagePath: a2P16Img,
+            apple2EnableAFP: a2EnableAFP,
+            apple2AFPVolumeDirectoryPath: a2VolDir,
+            apple2AFPVolumeName: a2VolName,
+            apple2AFPAllowGuest: a2AllowGuest
+        )
+    }
+
+    // MARK: 9. AirPrint / IPP 2.0 Printer Bridge
+
+    public struct ParsedAirPrintBridgeConfig: Sendable {
+        public let config: AirPrintBridgeConfiguration
+        public let transportSpec: TransportSpec?
+        public let attachAppleTalk: Bool
+    }
+
+    /// Parse MCP `airprint_bridge` / `airprint` config into ``AirPrintBridgeConfiguration``.
+    ///
+    /// Supports `printers: [{name, target, type?, zone?, address?, color?, enabled?}]` (or shorthand
+    /// string entries), `bind_host`, `port`, `enable_bonjour`, `zone`, and optional `transport` /
+    /// `attach_appletalk` (`false` lets loopback tests start the IPP listener without an Ethernet interface).
+    public static func parseAirPrintBridge(
+        _ cfg: [String: Value],
+        requireActivePrinters: Bool = true
+    ) throws -> ParsedAirPrintBridgeConfig {
+        let bindHost = cfg["bind_host"]?.stringValue ?? AirPrintBridgeConfiguration.Defaults.bindHost
+        let rawPort = cfg["port"]?.intValue ?? Int(AirPrintBridgeConfiguration.Defaults.port)
+        guard rawPort >= 0 && rawPort <= Int(UInt16.max) else {
+            throw AirPrintConfigError.invalidPort(rawPort)
+        }
+        let port = UInt16(rawPort)
+        let enableBonjour = cfg["enable_bonjour"]?.boolValue ?? cfg["bonjour"]?.boolValue ?? AirPrintBridgeConfiguration.Defaults.enableBonjour
+        let zone = cfg["zone"]?.stringValue ?? AirPrintBridgeConfiguration.Defaults.zone
+        let transportSpec = decodeTransport(cfg["transport"])
+        let attachAppleTalk = cfg["attach_appletalk"]?.boolValue ?? (transportSpec != nil || cfg["interface"] != nil)
+
+        var printers: [AirPrintBridgedPrinterConfig] = []
+        if let arr = cfg["printers"]?.arrayValue {
+            for entry in arr {
+                if let str = entry.stringValue, !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    printers.append(AirPrintBridgedPrinterConfig(
+                        displayName: str,
+                        appleTalkTarget: str,
+                        printerType: .laserWriter,
+                        zone: zone,
+                        enabled: true
+                    ))
+                } else if let obj = entry.objectValue {
+                    let target = obj["target"]?.stringValue ?? obj["appletalk_target"]?.stringValue ?? obj["name"]?.stringValue ?? ""
+                    guard !target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        throw AfterTalkMCPError.invalidArgument("Each airprint_bridge printer entry requires 'target' or 'name'.")
+                    }
+                    let displayName = obj["name"]?.stringValue ?? obj["display_name"]?.stringValue ?? target
+                    let pType: ClassicPrinterType
+                    if let rawType = obj["type"]?.stringValue ?? obj["printer_type"]?.stringValue {
+                        guard let parsed = ClassicPrinterType.from(cliToken: rawType) ?? ClassicPrinterType.from(nbpType: rawType) else {
+                            throw PrintServerConfigError.unknownPrinterType(rawType)
+                        }
+                        pType = parsed
+                    } else {
+                        pType = .laserWriter
+                    }
+                    printers.append(AirPrintBridgedPrinterConfig(
+                        id: obj["slug"]?.stringValue ?? obj["id"]?.stringValue,
+                        displayName: displayName,
+                        appleTalkTarget: target,
+                        printerType: pType,
+                        zone: obj["zone"]?.stringValue ?? zone,
+                        address: obj["address"]?.stringValue ?? "",
+                        colorSupported: obj["color"]?.boolValue ?? obj["color_supported"]?.boolValue,
+                        enabled: obj["enabled"]?.boolValue ?? true
+                    ))
+                }
+            }
+        }
+
+        let config = try AirPrintBridgeConfiguration.build(
+            bindHost: bindHost,
+            port: port,
+            enableBonjour: enableBonjour,
+            zone: zone,
+            printers: printers,
+            requireActivePrinters: requireActivePrinters
+        )
+
+        return ParsedAirPrintBridgeConfig(
+            config: config,
+            transportSpec: transportSpec,
+            attachAppleTalk: attachAppleTalk
         )
     }
 
@@ -883,6 +1173,95 @@ public enum MCPServiceConfigParser {
         }
         return defaultInterface ?? NetworkInterfaces.defaultEthernetInterface()
     }
+
+    // MARK: 10. Scheduled Incremental AFP Backups
+
+    /// Parses a backup target dictionary from MCP `service_start(kind: "backup")` or
+    /// `service_action(..., action: "add_job")` into a canonical ``AFPBackupJobConfig``
+    /// plus ephemeral ``AFPBackupCredentials`` read from host environment variables.
+    public static func parseBackupJob(
+        _ dict: [String: Value]
+    ) throws -> (job: AFPBackupJobConfig, credentials: AFPBackupCredentials) {
+        let host = (dict["host"]?.stringValue ?? dict["transport"]?.objectValue?["host"]?.stringValue ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty else {
+            throw AfterTalkMCPError.invalidArgument("'host' is required for a backup target.")
+        }
+        let rawDest = (dict["destination"]?.stringValue ?? dict["dest"]?.stringValue ?? dict["destination_path"]?.stringValue ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawDest.isEmpty else {
+            throw AfterTalkMCPError.invalidArgument("'destination' (local snapshot directory) is required for a backup target.")
+        }
+        let destination = MCPPathNormalizer.expandLocalPath(rawDest)
+
+        let transportObj = dict["transport"]?.objectValue
+        let transportType = (dict["transport_type"]?.stringValue
+            ?? transportObj?["type"]?.stringValue
+            ?? dict["transport"]?.stringValue
+            ?? "tcp").lowercased()
+        let port = UInt16(clamping: dict["port"]?.intValue ?? transportObj?["port"]?.intValue ?? 548)
+        let iface = dict["interface"]?.stringValue ?? transportObj?["interface"]?.stringValue
+        let localNode = (dict["local_node"]?.intValue ?? transportObj?["local_node"]?.intValue).flatMap { UInt8(exactly: $0) }
+        let uam = dict["uam"]?.stringValue
+
+        let volumeName = (dict["volume"]?.stringValue ?? dict["volume_name"]?.stringValue ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let subpath = (dict["subpath"]?.stringValue ?? dict["remote_subpath"]?.stringValue ?? "/")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = (dict["name"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = name.isEmpty ? (volumeName.isEmpty ? host : "\(host) — \(volumeName)") : name
+
+        let scheduleRaw = dict["schedule"]?.stringValue ?? dict["interval"]?.stringValue ?? "daily"
+        guard let interval = AFPBackupScheduleInterval.parse(scheduleRaw) else {
+            throw AfterTalkMCPError.invalidArgument("Invalid backup schedule '\(scheduleRaw)'. Use manual, hourly, daily, or weekly.")
+        }
+
+        let username = (dict["username"]?.stringValue ?? dict["user"]?.stringValue ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let isGuest = dict["is_guest"]?.boolValue ?? dict["guest"]?.boolValue ?? username.isEmpty
+
+        let keep: Int? = (dict["keep"]?.intValue ?? dict["max_snapshots"]?.intValue).flatMap { $0 > 0 ? $0 : nil }
+        let overdueSeconds: Double? = {
+            if let hrs = dict["overdue_hours"]?.doubleValue ?? dict["overdue_hours"]?.intValue.map(Double.init), hrs > 0 {
+                return hrs * 3600.0
+            }
+            if let sec = dict["overdue_after_seconds"]?.doubleValue ?? dict["overdue_after_seconds"]?.intValue.map(Double.init), sec > 0 {
+                return sec
+            }
+            return nil
+        }()
+
+        let job = AFPBackupJobConfig(
+            id: dict["id"]?.stringValue ?? dict["job_id"]?.stringValue ?? UUID().uuidString,
+            name: resolvedName,
+            transport: AFPBackupTransportConfig(
+                transportType: transportType,
+                host: host,
+                port: port,
+                interface: iface,
+                localNode: localNode,
+                uam: uam,
+                savedServerKey: dict["saved_server_key"]?.stringValue
+            ),
+            isGuest: isGuest,
+            username: username,
+            volumeName: volumeName,
+            remoteSubpath: subpath.isEmpty ? "/" : subpath,
+            destinationPath: destination,
+            interval: interval,
+            enabled: dict["enabled"]?.boolValue ?? true,
+            maxSnapshotsToKeep: keep,
+            overdueAfterSeconds: overdueSeconds,
+            includeSystemFolders: dict["include_system_folders"]?.boolValue ?? false
+        )
+
+        let passwordEnv = dict["password_env"]?.stringValue
+        let volPasswordEnv = dict["volume_password_env"]?.stringValue
+        let loginPW = passwordEnv.flatMap { ProcessInfo.processInfo.environment[$0] }
+        let volPW = volPasswordEnv.flatMap { ProcessInfo.processInfo.environment[$0] }
+        return (job, AFPBackupCredentials(password: loginPW, volumePassword: volPW))
+    }
+
     private static func parseUAMValue(_ value: Value?) -> [String]? {
         guard let value else { return nil }
         if let arr = value.arrayValue {

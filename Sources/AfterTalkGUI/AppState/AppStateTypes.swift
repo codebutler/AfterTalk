@@ -110,16 +110,16 @@ struct ServerSelection {
         switch transport {
         case .tcp(let host, let port):
             let hostStr = port == 548 ? host : "\(host):\(port)"
-            return "\(hostStr) · TCP/IP"
+            return "\(hostStr), TCP/IP"
         case .etherTalk(let iface, let addr):
-            return "\(addr.network).\(addr.node).\(addr.socket) · AppleTalk (\(iface))"
+            return "\(addr.network).\(addr.node).\(addr.socket), AppleTalk (\(iface))"
         case .ltoUDP(let group, let port, let addr):
-            return "\(addr.network).\(addr.node).\(addr.socket) · LToUDP (\(group):\(port))"
+            return "\(addr.network).\(addr.node).\(addr.socket), LToUDP (\(group):\(port))"
         case .tashTalk(let device, let addr):
             let short = TashTalkConstants.shortDeviceName(for: device)
-            return "\(addr.network).\(addr.node).\(addr.socket) · TashTalk (\(short))"
+            return "\(addr.network).\(addr.node).\(addr.socket), TashTalk (\(short))"
         case .aurp(let peerHost, let peerPort, _, let addr):
-            return "\(addr.network).\(addr.node).\(addr.socket) · AURP (\(peerHost):\(peerPort))"
+            return "\(addr.network).\(addr.node).\(addr.socket), AURP (\(peerHost):\(peerPort))"
         }
     }
 }
@@ -193,12 +193,55 @@ struct FileClipboard {
     let items: [AFPFileInfo]
 }
 
-/// Active cross-window drag payload for dragging items across open Finder windows
+/// Source window kind for an active in-app drag-and-drop operation.
+@MainActor
+enum ActiveDragSource {
+    case afpBrowser(session: BrowserSession, sourceDirectoryID: UInt32)
+    case diskImage(session: DiskImageSession)
+}
+
+/// Active cross-window drag payload for dragging items across open Finder, Disk Image, and Network Map windows.
 @MainActor
 struct ActiveDragPayload {
-    let sourceSession: BrowserSession
-    let sourceDirectoryID: UInt32
+    let source: ActiveDragSource
     let items: [AFPFileInfo]
+
+    init(source: ActiveDragSource, items: [AFPFileInfo]) {
+        self.source = source
+        self.items = items
+    }
+
+    init(sourceSession: BrowserSession, sourceDirectoryID: UInt32, items: [AFPFileInfo]) {
+        self.source = .afpBrowser(session: sourceSession, sourceDirectoryID: sourceDirectoryID)
+        self.items = items
+    }
+
+    var sourceSession: BrowserSession? {
+        if case .afpBrowser(let session, _) = source { return session }
+        return nil
+    }
+
+    var sourceDirectoryID: UInt32? {
+        if case .afpBrowser(_, let dirID) = source { return dirID }
+        return nil
+    }
+
+    var sourceDiskImageSession: DiskImageSession? {
+        if case .diskImage(let session) = source { return session }
+        return nil
+    }
+
+    /// Pure summary used by `NetworkMapDropResolver` for live hover highlighting and drop routing.
+    var networkMapPayloadSummary: NetworkMapDropPayloadSummary {
+        let sourceKind: NetworkMapDropSourceKind = {
+            switch source {
+            case .afpBrowser: return .inAppAFPItems
+            case .diskImage: return .inAppDiskImageItems
+            }
+        }()
+        let droppedItems = items.map { NetworkMapDroppedItem(filename: $0.name, isDirectory: $0.isDirectory) }
+        return NetworkMapDropPayloadSummary(source: sourceKind, items: droppedItems)
+    }
 }
 
 /// Tracks which top-level window was most recently focused (for Cmd+W and menu scoping)
@@ -222,6 +265,7 @@ enum FocusedWindowKind {
     case widgetGallery
     case settings
     case appleShareActivity
+    case backupActivity
     case printers
     case laserWriterUtility
     case mountedVolumes
@@ -248,6 +292,10 @@ enum FocusedWindowKind {
 enum AfterTalkWindowID {
     static let main = "###aftertalk_main"
     static let networkMapInspector = "###network_map_inspector"
+    static let networkMapPrintDrop = "###network_map_print_drop"
+    static let networkMapVolumePicker = "###network_map_volume_picker"
+    static let networkMapDiskImageDrop = "###network_map_diskimage_drop"
+    static let networkMapArchiveDrop = "###network_map_archive_drop"
     static let customizeToolbar = "###customize_toolbar"
     static let serverAddress = "###server_address"
     static let login = "###login_dialog"
@@ -255,6 +303,7 @@ enum AfterTalkWindowID {
     static let volumeSelect = "###volume_select"
     static let settings = "###settings"
     static let appleShareActivity = "###appleshare_activity"
+    static let backupActivity = "###backup_activity"
     static let printers = "###printers"
     static let laserWriterUtility = "###laserwriter_utility"
     static let mountedVolumes = "###mounted_volumes"

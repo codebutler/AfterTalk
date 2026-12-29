@@ -19,9 +19,198 @@ import AppleTalkRouter
 import RetroProxy
 import ClassicMacArchives
 import PAPProtocol
+import AirPrintBridge
 import Utilities
 
 extension ScreenshotCapture {
+    static func runAirPrintCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.showMainWindow = false
+        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        await waitFrames(250)
+
+        let printing = appState.printSharingService
+        let outDir = "/Users/Shared/AfterTalk Prints"
+
+        printing.printerName = "AfterTalk"
+        printing.selectedInterface = LToUDPConstants.interfaceString()
+        printing.destinationKind = PrintDestinationKind.savePDF.rawValue
+        printing.outputDirectory = outDir
+        printing.enableLaserWriter = true
+        printing.enableImageWriterII = true
+        printing.enableImageWriterLQ = true
+        printing.enableDeskWriter = true
+        printing.enableStyleWriter = false
+        printing.imageWriterGreenBar = true
+        printing.enableLPR = true
+        printing.lprPort = "1515"
+        printing.isRunning = true
+        printing.boundInterface = LToUDPConstants.interfaceString()
+        printing.boundAddress = "65280.1"
+        printing.boundLPRAddress = "192.168.1.42:1515"
+        printing.activePrinterSummary = "LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter"
+
+        printing.enableAirPrintBridge = true
+        printing.airPrintBindHost = "0.0.0.0"
+        printing.airPrintPort = "8631"
+        printing.airPrintEnableBonjour = true
+        printing.airPrintInterface = LToUDPConstants.interfaceString()
+        printing.airPrintZone = "*"
+        printing.airPrintPrinters = [
+            AirPrintBridgedPrinterConfig(
+                displayName: "LaserWriter 16/600 PS",
+                appleTalkTarget: "LaserWriter 16/600 PS:LaserWriter",
+                printerType: .laserWriter,
+                zone: "*",
+                address: "65280.42.251",
+                colorSupported: false,
+                enabled: true
+            ),
+            AirPrintBridgedPrinterConfig(
+                displayName: "Color ImageWriter II",
+                appleTalkTarget: "Color ImageWriter II:ImageWriter",
+                printerType: .imageWriterII,
+                zone: "*",
+                address: "65280.43.250",
+                colorSupported: true,
+                enabled: true
+            ),
+            AirPrintBridgedPrinterConfig(
+                displayName: "HP DeskWriter 660C",
+                appleTalkTarget: "HP DeskWriter 660C:DeskWriter",
+                printerType: .deskWriter,
+                zone: "*",
+                address: "65280.44.248",
+                colorSupported: true,
+                enabled: true
+            ),
+            AirPrintBridgedPrinterConfig(
+                displayName: "ImageWriter LQ",
+                appleTalkTarget: "ImageWriter LQ:LQ",
+                printerType: .imageWriterLQ,
+                zone: "*",
+                address: "65280.45.249",
+                colorSupported: false,
+                enabled: false
+            ),
+        ]
+        printing.selectedAirPrintPrinterIndex = 0
+        printing.isAirPrintRunning = true
+        printing.airPrintBoundPort = 8631
+        printing.airPrintBoundAddress = "192.168.1.42:8631"
+        printing.airPrintStatusMessage = "Listening on 192.168.1.42:8631, 3 printers, Bonjour _ipp._tcp"
+
+        printing.receivedJobs = [
+            ReceivedPrintJobRecord(
+                id: UUID(),
+                title: "Boarding Pass",
+                fromAddress: "192.168.1.73",
+                byteCount: 184_320,
+                receivedAt: Date().addingTimeInterval(-18),
+                format: "Forwarded",
+                detail: "image/urf (1p) -> PostScript -> LaserWriter 16/600 PS",
+                outputPath: nil,
+                transport: .airPrint,
+                printerType: .laserWriter,
+                userHost: "iPhone",
+                queue: "LaserWriter 16/600 PS"
+            ),
+            ReceivedPrintJobRecord(
+                id: UUID(),
+                title: "Birthday Banner",
+                fromAddress: "192.168.1.91",
+                byteCount: 62_464,
+                receivedAt: Date().addingTimeInterval(-95),
+                format: "Forwarded",
+                detail: "application/pdf (1p) -> ImageWriter II Color -> Color ImageWriter II",
+                outputPath: nil,
+                transport: .airPrint,
+                printerType: .imageWriterII,
+                userHost: "iPad Pro",
+                queue: "Color ImageWriter II"
+            ),
+            ReceivedPrintJobRecord(
+                id: UUID(),
+                title: "Quarterly Report",
+                fromAddress: "192.168.1.88",
+                byteCount: 24_576,
+                receivedAt: Date().addingTimeInterval(-180),
+                format: "PDF",
+                detail: "Saved Quarterly Report.pdf",
+                outputPath: "\(outDir)/Quarterly Report.pdf",
+                transport: .lpr,
+                printerType: .laserWriter,
+                userHost: "alex@mac9",
+                queue: "laserwriter"
+            ),
+            ReceivedPrintJobRecord(
+                id: UUID(),
+                title: "Recipe Card",
+                fromAddress: "192.168.1.50",
+                byteCount: 95_232,
+                receivedAt: Date().addingTimeInterval(-290),
+                format: "Forwarded",
+                detail: "image/pwg-raster (1p) -> DeskWriter Color -> HP DeskWriter 660C",
+                outputPath: nil,
+                transport: .airPrint,
+                printerType: .deskWriter,
+                userHost: "MacBook Pro",
+                queue: "HP DeskWriter 660C"
+            ),
+            ReceivedPrintJobRecord(
+                id: UUID(),
+                title: "ClarisWorks Flyer",
+                fromAddress: "65280.142",
+                byteCount: 28_672,
+                receivedAt: Date().addingTimeInterval(-420),
+                format: "PDF",
+                detail: "Saved ClarisWorks Flyer.pdf",
+                outputPath: "\(outDir)/ClarisWorks Flyer.pdf",
+                transport: .pap,
+                printerType: .laserWriter
+            ),
+        ]
+        printing.selectedJobIndex = 0
+
+        let fm = FileManager.default
+        let lightDir = outputDir.appendingPathComponent("light", isDirectory: true)
+        let darkDir = outputDir.appendingPathComponent("dark", isDirectory: true)
+        try? fm.createDirectory(at: lightDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: darkDir, withIntermediateDirectories: true)
+
+        for (mode, themeDir) in [(AppearanceMode.light, lightDir), (AppearanceMode.dark, darkDir)] {
+            appState.appearanceOverride = mode
+            appState.applyCurrentAppearance()
+            await waitFrames(250)
+
+            // 1. Settings -> Printing -> Virtual Printers tab
+            appState.showPrinters = false
+            printing.selectedSettingsTab = 0
+            appState.selectedSettingsTab = 3
+            appState.showSettings = true
+            SetWindowFocus.now(AfterTalkWindowID.settings)
+            await waitFrames(300)
+            await snap("printing.png", in: themeDir, focusedOnly: true)
+
+            // 2. Settings -> Printing -> AirPrint Bridge tab
+            printing.selectedSettingsTab = 1
+            SetWindowFocus.now(AfterTalkWindowID.settings)
+            await waitFrames(300)
+            await snap("printing-airprint.png", in: themeDir, focusedOnly: true)
+
+            // 3. Printing Activity window showing Virtual Printers + AirPrint Bridge + jobs
+            appState.showSettings = false
+            appState.showPrinters = true
+            SetWindowFocus.now(AfterTalkWindowID.printers)
+            await waitFrames(300)
+            await snap("printing-activity.png", in: themeDir, focusedOnly: true)
+        }
+
+        appState.showPrinters = false
+        appState.showSettings = false
+        await waitFrames(150)
+        Application.quit()
+    }
+
     static func runPrintersConsistencyCaptureSequence(appState: AppState, outputDir: URL) async {
         appState.showMainWindow = false
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
@@ -643,12 +832,18 @@ extension ScreenshotCapture {
         await snap("router-log.png", in: outputDir, focusedOnly: true)
         appState.showRouterActivity = false
 
-        // 4. Settings — Router pane showing port configuration
+        // 4. Settings — Router pane showing port configuration (with UDP Ethernet QEMU port selected)
+        appState.routerService.selectedPortIndex = 1
         appState.selectedSettingsTab = 12
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(350)
         await snap("settings-router.png", in: outputDir, focusedOnly: true)
+
+        // 4b. Settings — Router pane in editable (stopped) state so the Type combo & UDP Endpoint input are active
+        appState.routerService.isRunning = false
+        await waitFrames(250)
+        await snap("settings-router-editable.png", in: outputDir, focusedOnly: true)
         appState.showSettings = false
 
         appState.routerService.clearDemo()

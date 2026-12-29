@@ -62,14 +62,14 @@ extension MCPBridgeService {
                     timestamp: now.addingTimeInterval(-18),
                     clientName: "Claude Code",
                     operation: "talk_packets",
-                    detail: "protocol=AFP,ASP · 24 packets",
+                    detail: "protocol=AFP,ASP, 24 packets",
                     succeeded: true
                 ),
                 MCPActivityEntry(
                     timestamp: now.addingTimeInterval(-42),
                     clientName: "Claude Desktop",
                     operation: "ppc_send_event",
-                    detail: "Finder (Mac9) · aevt/oapp",
+                    detail: "Finder (Mac9), aevt/oapp",
                     succeeded: true
                 ),
                 MCPActivityEntry(

@@ -20,6 +20,10 @@ struct AfterTalkScene: Scene {
         // Load system icon textures on first frame (Metal device is ready by now)
         SystemIconTextures.shared.loadAll()
 
+        #if os(WASI)
+        WASIVirtualEnvironment.isNetworkMapVisible = state.isNetworkMapVisible
+        #endif
+
         state._focusedGetInfo = nil
 
         // Render Platinum Widget Gallery if launched with --widget-gallery
@@ -54,6 +58,7 @@ struct AfterTalkScene: Scene {
         if state.networkMapState.isInspectorOpen {
             NetworkMapInspectorDialog(state: state).render()
         }
+        NetworkMapDropDialogs(state: state).render()
         if state.showCustomizeToolbar {
             CustomizeToolbarDialog(appState: state).render()
         }
@@ -69,6 +74,9 @@ struct AfterTalkScene: Scene {
         }
         if state.showAppleShareActivity {
             AppleShareActivityScreen(appState: state).render()
+        }
+        if state.showBackupActivity {
+            BackupActivityScreen(appState: state).render()
         }
         if state.showPrinters {
             PrintingActivityScreen(appState: state).render()

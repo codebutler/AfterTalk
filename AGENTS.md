@@ -2,6 +2,33 @@
 
 ## Critical Workflow Rules
 
+### Real End-to-End Verification - REQUIRED Before Closing Any Ticket
+**CRITICAL**: **REAL LIVE END-TO-END TESTING** is **MANDATORY** before **ANY** feature, bridge, router, protocol, emulator, Web Demo, or UI ticket is considered done, before a feature/fix PR is merged, or before a GitHub issue is closed.
+
+#### What DOES NOT Count as Real Testing (NEVER Sufficient)
+- **In-process Swift tests (`swift test`)** — unit/regression checks ONLY, **NEVER** real end-to-end verification.
+- **Mock clients/servers, simulated Classic Macs, simulated Apple Internet Routers, virtual in-memory wire/frame taps, or loopback `RawFrameDevice` actors** — unit/regression tests ONLY, **NEVER** real end-to-end verification, **even if they speak real IEEE 802.3 / EtherTalk / LLAP / AARP / DDP / AFP / PAP / NBP / ZIP / RTMP bytes!**
+- **Compiling (`swift build`), spec audits, or binary reverse-engineering alone** — necessary prerequisites, **NEVER** proof that a ticket is complete.
+- Never claim an in-process simulation or `swift test` suite is "real end-to-end verification" or "live tested".
+
+#### What IS Required (REAL LIVE TESTING)
+1. **Classic Mac / AppleTalk / Router / P2P / AFP / PAP / NetBoot / Proxy / Compatibility tickets** (System 6, System 7, Mac OS 8/9, Mac OS X, Apple IIgs/IIe, A/UX 3.1.1, bridges, routers, printers, Retro Proxy, ARAP, etc.):
+   - **MUST** actually boot a **real headless Classic Mac VM** (QEMU via `scripts/vm-lab/`, headless Snow in Linux Docker via `scripts/vm-lab/snow-docker/`, GSport/KEGS, or real hardware) talking over **real sockets / UDP / LToUDP / EtherTalk** to **real compiled `aft` process(es)**.
+   - **MUST** exercise the actual end-user workflow (Chooser, Finder mount, read/write, print, ping, P2P, etc.) and capture real proof (VM screenshots + logs, packet traces, or test-matrix results).
+   - Spec audits, binary reverse-engineering, and in-process Swift wire/loopback tests alone do **not** complete the ticket.
+2. **Web Demo / WASI tickets**:
+   - **MUST** actually serve the built Web Demo (`AfterTalkEmbed.wasm`) and verify live in a **real headless browser** (Playwright/Chromium) against the booted browser Classic Mac(s), verifying the actual rendered UI and behavior end-to-end and capturing real browser screenshots and console proof.
+3. **Desktop GUI / UX tickets**:
+   - **MUST** render and visually inspect real 2× Retina headless offscreen Metal screenshots (Light & Dark Platinum) of every affected screen, window, dialog, and interactive state.
+4. **OS / Daemon / Service / CLI / MCP tickets** (AirPrint, FUSE, FSKit, Backups, serial/TashTalk, CLI, MCP, etc.):
+   - **MUST** run **real compiled binaries/daemons** end-to-end against real filesystems, real OS APIs, and real sockets — never solely mocked or in-process unit tests.
+
+#### Hard Rule When Real Live Testing Was NOT Executed (Blocked or Pending)
+- **NEVER** close the GitHub issue (`Closes #N` / `Fixes #N` is strictly forbidden — use `Part of #N` or `Refs #N` instead).
+- **NEVER** enable auto-merge or mark the ticket done.
+- Keep the PR in **Draft** and **explicitly report `"Not live-tested yet"`** (along with the blocker) to the user.
+- **NEVER** advertise the target or feature as verified or supported in `README.md`, `website/`, or the Compatibility Matrix until the live end-to-end run passes.
+
 ### Log File Analysis - ALWAYS Use Subagent
 **IMPORTANT**: When analyzing log files (*.log, debug output, packet captures, etc.):
 1. **NEVER** read large log files directly into the primary context
@@ -27,6 +54,7 @@ Quick reference for which spec to consult:
 - **AFP commands/responses**: `docs/specs/appletalk/Inside_AppleTalk_Second_Edition_1990_Chapter13_AppleTalk_Filing_Protocol.txt`, `docs/specs/appletalk/AppleTalk_Filing_Protocol_Version_2.1.txt`, and `docs/reverse-engineering/06-afp-appleshare.md` (UAMs, `FPChangePassword`, Attention flags, shutdown cadence, `FastRelString`)
 - **ASP session/write flow**: `docs/specs/appletalk/Inside_AppleTalk_Second_Edition_1990_Chapter11_AppleTalk_Session_Protocol.txt` and `docs/reverse-engineering/09-appletalk-core-aurp.md` (`.XPP` tickle/write quirks)
 - **ATP / ADSP / AARP / DDP / AURP**: `docs/specs/appletalk/Inside_AppleTalk_Second_Edition_1990_Chapter*.txt` (Chapters 2–10) and `docs/reverse-engineering/09-appletalk-core-aurp.md`
+- **AfterTalk P2P AppleTalk Protocol (Nostr/Trystero signaling, WebRTC DataChannels, `"ctrl"`/`"ddp"` framing, network remapping, isolation invariants)**: `docs/P2P_PROTOCOL.md`
 - **Apple Network Assistant (ANA 3.6–4.0) & ARD 1.0–1.2 (`NetCommander`)**: `docs/reverse-engineering/01-ana-ard.md`
 - **TimeLord, InterPoll, MacIP (`IPGATEWAY`) & Apple Internet Router**: `docs/reverse-engineering/02-timelord-interpoll-macip.md`
 - **ARAP 1.0/2.0, MNP4/AR2 & Stock CCL Scripts**: `docs/reverse-engineering/03-arap.md`
@@ -42,10 +70,10 @@ Quick reference for which spec to consult:
 1. **NEVER** invent clean-room/placeholder wire protocols, guess undocumented fields, or rely solely on black-box packet sniffing when the original Classic Mac OS binary is available.
 2. **ALWAYS** check `docs/reverse-engineering/` first, and if a protocol or quirk is not yet documented there, decompile and inspect the original Classic Mac OS 68k/PPC/Mach-O binary (system extension, control panel, driver, shared library, or resource `CODE`/`DRVR`/`PDEF`/`dcmp`/PEF fragment extracted from local System 7.x / Mac OS 8.x / Mac OS 9.x / OS X disk images) **before** sniffing or writing protocol code, to confirm exact wire structs, opcodes, auth transforms, padding, and state machines.
 3. **THEN** cross-verify the implementation against live packet captures and real Classic Mac OS VMs in QEMU.
-4. **NEVER** merge or advertise an implementation as interoperable if its wire format has not been verified against authoritative specifications or the original binary; any prototype with unverified framing **MUST** remain a Draft PR with an explicit note.
+4. **NEVER** merge, close the tracking issue, or advertise an implementation as interoperable if its wire format has not been verified against authoritative specifications/the original binary **and** tested live end-to-end against the real target; any unverified prototype **MUST** remain a Draft PR using `Part of #N` / `Refs #N` (never `Closes #N` / `Fixes #N`).
 5. **NEVER treat mock-agent loopback tests as proof of Classic Mac wire compatibility.** Tests written against your own mock client/server prove internal codec round-trip consistency only — they will happily pass on completely invented wire formats (as happened with `"ANA1"`, `'PBLK'`/`'PEND'`, ARAP `0x16 0x10 0x02`, ImageWriter ASCII status, and Mac OS 9's 16-byte inner-SHA1 HMAC bug). Every protocol PR **MUST** include a **Protocol Verification Proof** section in the PR description citing:
-   - Exact authoritative spec sections and/or `docs/reverse-engineering/*.md` binary findings (OS/app version, filename, SHA-256, resource/fragment ID, function symbol/offset), **and/or**
-   - Live packet capture / QEMU interop results against real Classic Mac OS (`Mac7` / `Mac9`).
+   - Exact authoritative spec sections and/or `docs/reverse-engineering/*.md` binary findings (OS/app version, filename, SHA-256, resource/fragment ID, function symbol/offset), **and**
+   - Live end-to-end packet capture / emulator / hardware interop results against the real guest OS (e.g., `Mac7` / `Mac9`, Snow, GSport/KEGS, or real hardware) — required before exiting Draft, enabling auto-merge, or closing the issue (see [Real End-to-End Verification - REQUIRED Before Closing Any Ticket](#real-end-to-end-verification---required-before-closing-any-ticket)).
 6. **Cite binary findings** in your 3-level protocol doc comments (e.g., exact Classic Mac OS version, extension/driver filename, fragment/resource ID, function symbol or offset).
 7. **NEVER commit copyrighted Apple/third-party binaries, ROMs, disk images, or raw Ghidra dumps to git.** Keep all extracted binaries, `.gpr` Ghidra projects, and raw disassembly dumps outside the repo in `~/AfterTalkRE/`. Commit **only** clean-room markdown analysis specs and diff tables under `docs/reverse-engineering/`.
 
@@ -91,11 +119,12 @@ Documentation is mandatory at **all three levels**:
 xcodegen generate
 ```
 
-### Verify Your Work - ALWAYS Test After Changes
-**IMPORTANT**: After implementing or fixing protocol code:
-1. **Build first**: `swift build`
-2. **ALWAYS redirect output to a file** - debug output will destroy context
-3. **Use a subagent to analyze test output** if debugging is needed
+### Verify Your Work - ALWAYS Test End-to-End After Changes
+**IMPORTANT**: Every non-docs change **MUST** pass both build/unit-test checks and the required **REAL LIVE** end-to-end verification in [Real End-to-End Verification - REQUIRED Before Closing Any Ticket](#real-end-to-end-verification---required-before-closing-any-ticket) before you mark a ticket done, enable auto-merge, or close an issue:
+1. **Build and run unit tests first**: `swift build` and `swift test` (unit/regression checks ONLY — in-process Swift tests, mocks, and virtual wire/frame simulations **NEVER** count as real live verification).
+2. **Run real live end-to-end verification** for the target surface (real headless Classic Mac VM talking over real sockets to compiled `aft`, live headless Playwright/Chromium browser against the served Web Demo, 2× Retina headless offscreen Metal Light & Dark GUI screenshots, or real compiled daemon/CLI/MCP binaries against real filesystems/OS APIs/sockets) and capture real proof (screenshots, logs, packet traces, or test-matrix output). If real live testing was not executed, keep the PR in **Draft**, use `Part of #N` / `Refs #N` (never `Closes #N` / `Fixes #N`), do not enable auto-merge, and explicitly report **"Not live-tested yet"** to the user.
+3. **ALWAYS redirect verbose command/test output to a file** - debug output will destroy context.
+4. **Use a subagent to analyze test output** if debugging is needed.
 
 ```bash
 # CORRECT - redirect to file, check exit status
@@ -184,6 +213,8 @@ chore: prune stale screenshot fixtures
 6. **Settings vs. Monitor/Activity Window Separation**:
    - **Settings tabs are for configuration only** (plus a compact 1-line status summary and a `Show <Monitor/Activity>…` button).
    - **Live runtime lists, queues, leases, and logs always belong in their own dedicated Classic Mac OS 9 Monitor/Activity window** (accessible from the Toolbar and via the `Show …` button in Settings — e.g. `Mounted Volumes`, `AppleShare Activity`, `Printers`, `AppleTalk Tools`, `Retro Proxy Log`, `NetBoot Activity`, `ARAP Activity`, `MCP Activity`).
+7. **Inline UI Text Delimiters**:
+   - Always use commas (`", "`) as inline UI text delimiters in labels, status bars, subtitles, tooltips, inspector details, and table cells — **never** middots (`" · "`) or bullets (`" • "`) as inline separators (no mixing commas and middots).
 
 ### Linux GUI & Headless Wayland Testing (Sway)
 To build `AfterTalkGUI` on Linux and verify native Wayland multi-window (`SDL_VIDEODRIVER=wayland`, `xdg_shell`, zero-config Sway auto-floating for fixed-size windows, overflowing `xdg_popup` menus, and a live `grim` compositor screenshot):

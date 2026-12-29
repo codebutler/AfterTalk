@@ -48,7 +48,7 @@ struct ARAPActivityScreen: Screen {
 
                 if arap.isRunning {
                     headerTitle = "Dial-In Server is on."
-                    headerSubtitle = "\(arap.statusMessage) · \(PlatinumForm.plural(arap.snapshot.clients.count, "client"))"
+                    headerSubtitle = "\(arap.statusMessage), \(PlatinumForm.plural(arap.snapshot.clients.count, "client"))"
                     headerControl = .running { [self] in arap.stop() }
                 } else if arap.isStarting {
                     headerTitle = "Starting Dial-In Server..."
@@ -122,7 +122,7 @@ struct ARAPActivityScreen: Screen {
                                 let rxStr = Formatters.formatSize(Int64(min(row.rxBytes, UInt64(Int64.max))))
                                 let txStr = Formatters.formatSize(Int64(min(row.txBytes, UInt64(Int64.max))))
                                 Text("\(rxStr) in / \(txStr) out")
-                                    .tooltip("\(row.rxPackets) rx pkts (\(rxStr)) · \(row.txPackets) tx pkts (\(txStr))")
+                                    .tooltip("\(row.rxPackets) rx pkts (\(rxStr)), \(row.txPackets) tx pkts (\(txStr))")
                             }
                         }
                         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
@@ -185,7 +185,7 @@ struct ARAPActivityScreen: Screen {
 
                         Spacing()
                         let footerOriginX = UI.cursorPos.x
-                        Caption("Total sessions served: \(arap.snapshot.totalSessionsServed) · ARAP routed via AppleTalk Router · PPP via Userspace NAT.")
+                        Caption("Total sessions served: \(arap.snapshot.totalSessionsServed), ARAP routed via AppleTalk Router, PPP via Userspace NAT.")
                             .alignTextToFramePadding()
                         SameLine(spacing: 0)
                         SetCursorPosX(max(footerOriginX + 220, footerOriginX + boxInnerWidth - clearW))

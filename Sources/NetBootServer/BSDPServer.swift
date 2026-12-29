@@ -292,13 +292,17 @@ public actor BSDPServer {
             }
         }
 
-        // Enable SO_REUSEADDR and SO_BROADCAST so broadcast DHCPINFORM/BOOTP replies work cleanly.
-        let bootstrap = DatagramBootstrap(group: group)
-            .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+        // Enable SO_BROADCAST so broadcast DHCPINFORM/BOOTP replies work cleanly, and enable
+        // SO_REUSEADDR only for explicit non-zero ports (e.g. UDP 67) so ephemeral `port == 0`
+        // test sockets remain exclusively owned on Linux (`udp_lib_get_port()`).
+        var bootstrap = DatagramBootstrap(group: group)
             .channelOption(ChannelOptions.socketOption(.so_broadcast), value: 1)
             .channelInitializer { channel in
                 channel.pipeline.addHandler(handler)
             }
+        if configuration.port != 0 {
+            bootstrap = bootstrap.channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+        }
 
         do {
             let bound = try await bootstrap.bind(

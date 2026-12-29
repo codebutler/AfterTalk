@@ -12,6 +12,7 @@ import Logging
 import CImGui
 import SwiftImGui
 import AFPProtocol
+import AfterTalkClient
 import AppleTalkP2P
 import ClassicMacArchives
 import Utilities
@@ -96,7 +97,7 @@ enum WASIAssetRegistry {
     nonisolated(unsafe) static var iconsRGBA: [String: (rgba: [UInt8], width: Int, height: Int)] = [:]
     nonisolated(unsafe) static var systemPrefersDark: Bool = false
     nonisolated(unsafe) static var isBrowserFocused: Bool = true
-    nonisolated(unsafe) static var pendingDroppedFiles: [(name: String, data: Data)] = []
+    nonisolated(unsafe) static var pendingDroppedFiles: [(name: String, data: Data, dropPos: ImVec2?)] = []
     nonisolated(unsafe) static var hostWorkArea: WASIHostWorkArea? = nil
 
     static func log(_ level: Int32, _ message: String) {
@@ -366,12 +367,39 @@ private struct BrowserDesktopScene: Scene {
         if !WASIAssetRegistry.pendingDroppedFiles.isEmpty {
             let drops = WASIAssetRegistry.pendingDroppedFiles
             WASIAssetRegistry.pendingDroppedFiles.removeAll()
-            for drop in drops {
-                WASIVirtualEnvironment.shared.handleDroppedFile(
-                    name: drop.name,
-                    data: drop.data,
-                    appState: appState
-                )
+            Application.externalFileDragState = .inactive
+            // If dropped with coordinates over a Network Map node, stage files to /tmp and route via Network Map drop!
+            if let firstPos = drops.first?.dropPos {
+                var stagedURLs: [URL] = []
+                let dropBatchDir = "/tmp/aftdrop-\(UUID().uuidString)"
+                try? FileManager.default.createDirectory(atPath: dropBatchDir, withIntermediateDirectories: true)
+                for drop in drops {
+                    let safeName = drop.name.isEmpty ? "DroppedFile" : drop.name
+                    let url = URL(fileURLWithPath: "\(dropBatchDir)/\(safeName)")
+                    if (try? drop.data.write(to: url)) != nil {
+                        stagedURLs.append(url)
+                    }
+                }
+                if !stagedURLs.isEmpty,
+                   appState.handleExternalFileDropOnNetworkMap(urls: stagedURLs, windowKey: nil, position: firstPos) {
+                    // Handled directly by the hovered Network Map node!
+                } else {
+                    for drop in drops {
+                        WASIVirtualEnvironment.shared.handleDroppedFile(
+                            name: drop.name,
+                            data: drop.data,
+                            appState: appState
+                        )
+                    }
+                }
+            } else {
+                for drop in drops {
+                    WASIVirtualEnvironment.shared.handleDroppedFile(
+                        name: drop.name,
+                        data: drop.data,
+                        appState: appState
+                    )
+                }
             }
         }
 
@@ -449,8 +477,20 @@ private struct BrowserDesktopScene: Scene {
                     }
                 }
             }
-            if ImGui.MenuItem("Get Info", "Cmd+I", false, hasBrowser) {
-                if let session = focusedSession {
+            let hasMapSel = appState.showMainWindow
+                && !appState.isMainWindowCompact
+                && appState.mainWindowViewMode == .map
+                && appState.networkMapState.selectedNodeID != nil
+            let hasChooserSel = appState.hasSelectedChooserItemForGetInfo()
+            if ImGui.MenuItem("Get Info", "Cmd+I", false, hasBrowser || hasMapSel || hasChooserSel) {
+                if hasMapSel, let selID = appState.networkMapState.selectedNodeID {
+                    let snap = appState.buildNetworkMapSnapshot()
+                    if let node = snap.node(withID: selID) {
+                        appState.openNetworkMapInspector(for: node)
+                    }
+                } else if hasChooserSel && !hasBrowser {
+                    appState.openGetInfoForSelectedChooserItem()
+                } else if let session = focusedSession {
                     if session.selectedItems.isEmpty {
                         appState.openConnectionInfo(for: session)
                     } else {
@@ -860,6 +900,7 @@ func wasi_gui_init(
                 appState.showHelperMonitor = false
                 appState.showP2PActivity = false
                 appState.showAppleShareActivity = false
+                appState.showBackupActivity = false
                 appState.showPrinters = false
                 appState.showRouterActivity = false
                 appState.showRetroProxyLog = false
@@ -920,6 +961,29 @@ func wasi_gui_frame(
             return 0
         }
         return UInt32(truncatingIfNeeded: UInt(bitPattern: ptr))
+    }
+}
+
+/// Returns `1` while the GUI has active animations (Network Map packet pulses,
+/// transceiver LEDs, or smooth camera panning) or new EtherTalk network traffic
+/// pending a redraw, and `0` when completely idle (enabling 0% idle CPU rendering).
+@_expose(wasm, "wasi_gui_needs_animation_frame")
+@_cdecl("wasi_gui_needs_animation_frame")
+func wasi_gui_needs_animation_frame() -> Int32 {
+    guard wasiRuntimeReady else { return 0 }
+    if Application.hasPendingRedraw {
+        return 1
+    }
+    return MainActor.assumeIsolated {
+        if Application.needsAnimationFrame {
+            return 1
+        }
+        if let appState = wasiAppState,
+           appState.isNetworkMapVisible,
+           appState.networkMapState.needsAnimationFrame {
+            return 1
+        }
+        return 0
     }
 }
 
@@ -1025,6 +1089,24 @@ func wasi_gui_set_focused(_ focused: Int32) {
     CImGui_WASI_SetFocused(focused != 0)
 }
 
+/// Updates live browser HTML5 drag-hover coordinates (`dragenter`/`dragover`/`dragleave`)
+/// so Network Map nodes highlight smoothly during OS file drags in `/demo/`.
+@_expose(wasm, "wasi_gui_drag_hover")
+@_cdecl("wasi_gui_drag_hover")
+func wasi_gui_drag_hover(_ active: Int32, _ x: Float, _ y: Float) {
+    MainActor.assumeIsolated {
+        if active != 0 {
+            Application.externalFileDragState = ExternalFileDragState(
+                isActive: true,
+                windowKey: nil,
+                position: ImVec2(x, y)
+            )
+        } else {
+            Application.externalFileDragState = .inactive
+        }
+    }
+}
+
 /// Accepts a file dropped onto the browser canvas (`.dsk`, `.img`, `.sit`, `.hqx`, `.bin`, or any file).
 @_expose(wasm, "wasi_gui_drop_file")
 @_cdecl("wasi_gui_drop_file")
@@ -1037,7 +1119,24 @@ func wasi_gui_drop_file(
     let name = wasiUTF8String(namePtr, nameLen)
     guard !name.isEmpty, let dataPtr, dataLen >= 0 else { return }
     let data = dataLen > 0 ? Data(bytes: dataPtr, count: Int(dataLen)) : Data()
-    WASIAssetRegistry.pendingDroppedFiles.append((name: name, data: data))
+    WASIAssetRegistry.pendingDroppedFiles.append((name: name, data: data, dropPos: nil))
+}
+
+/// Accepts a file dropped onto the browser canvas at explicit logical canvas coordinates `(x, y)`.
+@_expose(wasm, "wasi_gui_drop_file_at")
+@_cdecl("wasi_gui_drop_file_at")
+func wasi_gui_drop_file_at(
+    _ namePtr: UnsafeRawPointer?,
+    _ nameLen: Int32,
+    _ dataPtr: UnsafeRawPointer?,
+    _ dataLen: Int32,
+    _ x: Float,
+    _ y: Float
+) {
+    let name = wasiUTF8String(namePtr, nameLen)
+    guard !name.isEmpty, let dataPtr, dataLen >= 0 else { return }
+    let data = dataLen > 0 ? Data(bytes: dataPtr, count: Int(dataLen)) : Data()
+    WASIAssetRegistry.pendingDroppedFiles.append((name: name, data: data, dropPos: ImVec2(x, y)))
 }
 
 /// Stages one file selected via the browser `<input type="file">` picker for `reqId`
@@ -1165,6 +1264,9 @@ private func closeAfterTalkWindowByRawName(_ rawName: String, appState: AppState
         return true
     case AfterTalkWindowID.appleShareActivity:
         appState.showAppleShareActivity = false
+        return true
+    case AfterTalkWindowID.backupActivity:
+        appState.showBackupActivity = false
         return true
     case AfterTalkWindowID.printers:
         appState.showPrinters = false

@@ -154,7 +154,7 @@ final class AppleTalkInspectorService {
         if let myZone = inspection.myZone, !myZone.isEmpty {
             parts.append("My Zone: \(myZone)")
         }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
     // MARK: - Selection & Filter Actions
@@ -534,11 +534,11 @@ final class AppleTalkInspectorService {
     }
 
     func formatPingStatsSummary(_ stats: AEPPingStatistics) -> String {
-        var summary = "Sent: \(stats.transmitted)  ·  Received: \(stats.received)  ·  Loss: \(String(format: "%.1f", stats.packetLossPercent))%"
+        var summary = "Sent: \(stats.transmitted), Received: \(stats.received), Loss: \(String(format: "%.1f", stats.packetLossPercent))%"
         if let minMs = stats.minRTTMilliseconds,
            let avgMs = stats.avgRTTMilliseconds,
            let maxMs = stats.maxRTTMilliseconds {
-            summary += "  ·  RTT min/avg/max: \(String(format: "%.2f", minMs)) / \(String(format: "%.2f", avgMs)) / \(String(format: "%.2f", maxMs)) ms"
+            summary += ", RTT min/avg/max: \(String(format: "%.2f", minMs)) / \(String(format: "%.2f", avgMs)) / \(String(format: "%.2f", maxMs)) ms"
         }
         return summary
     }

@@ -26,7 +26,7 @@ struct AFPCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "afp",
         abstract: "AFP operations",
-        subcommands: [Connect.self, Passwd.self, Serve.self, AFPMountCommand.self]
+        subcommands: [Connect.self, Passwd.self, Serve.self, AFPUnpackCommand.self, AFPMountCommand.self, AFPBackupCommand.self]
     )
 
     @OptionGroup var root: AFTCommand
@@ -690,6 +690,9 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: .long, parsing: .upToNextOption, help: "Classic disk image to serve as a live read-only AFP volume (.dsk, .img, .iso, .toast, .hda, .smi; optional :VolumeName suffix; repeatable)")
         var image: [String] = []
 
+        @Option(name: .long, parsing: .upToNextOption, help: "Upstream AFP-over-TCP volume to bridge with zero host mounting: afp://[user[:pass]@]host[:port]/VolumeName[?name=DisplayName&ro=1] (repeatable)")
+        var proxyVolume: [String] = []
+
         @Option(name: .long, help: "AppleTalk transport (ethertalk, ltoudp, tashtalk, or tcp)")
         var transport: String = "ethertalk"
 
@@ -830,8 +833,15 @@ struct AFPCommand: AsyncParsableCommand {
         }
 
         func validate() throws {
-            if volume.isEmpty && image.isEmpty {
-                throw ValidationError("At least one --volume or --image is required")
+            if volume.isEmpty && image.isEmpty && proxyVolume.isEmpty {
+                throw ValidationError("At least one --volume, --image, or --proxy-volume is required")
+            }
+            for rawProxy in proxyVolume {
+                do {
+                    _ = try RemoteAFPProxyConfig.parse(rawProxy)
+                } catch {
+                    throw ValidationError("Invalid --proxy-volume '\(rawProxy)': \(error.localizedDescription)")
+                }
             }
 
             let transportMode: String
@@ -931,6 +941,31 @@ struct AFPCommand: AsyncParsableCommand {
                     logger.info("Disk Image Volume (Read-Only): \(diskVol.name) -> \(imagePath) [\(diskVol.containerFormat.rawValue)]")
                 } catch {
                     logger.error("Failed to open disk image '\(rawImageSpec)': \(error)")
+                    Self.exit(withError: ExitCode(1))
+                }
+            }
+
+            for rawProxySpec in proxyVolume {
+                do {
+                    var proxyCfg = try RemoteAFPProxyConfig.parse(rawProxySpec)
+                    if readOnly {
+                        proxyCfg.isReadOnly = true
+                    }
+                    let proxyVol = RemoteAFPProxyVolume(
+                        config: proxyCfg,
+                        volumeID: volumeID,
+                        forceReadOnly: readOnly || proxyCfg.isReadOnly,
+                        legacyVolumeSizeCap: resolvedCap,
+                        macEncoding: resolvedMacEncoding,
+                        unicodeNormalization: resolvedNormalization
+                    )
+                    volumes.append(proxyVol)
+                    volumeID += 1
+                    let roDesc = proxyVol.isReadOnly ? " (Read-Only)" : ""
+                    let capDesc = resolvedCap != .none ? ", cap=\(resolvedCap.rawValue)" : ""
+                    logger.info("Bridged Remote AFP Volume\(roDesc): \(proxyVol.name) -> \(proxyCfg.formattedURL(includeCredentials: false))\(capDesc)")
+                } catch {
+                    logger.error("Failed to configure proxy volume: \(error.localizedDescription)")
                     Self.exit(withError: ExitCode(1))
                 }
             }

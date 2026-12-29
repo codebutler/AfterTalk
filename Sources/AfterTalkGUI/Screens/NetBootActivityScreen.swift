@@ -22,7 +22,7 @@ struct NetBootActivityScreen: Screen {
         return df
     }()
 
-    private static let filterLabels = ["All", "BSDP", "TFTP", "NetBoot 1.0"]
+    private static let filterLabels = ["All", "BSDP", "TFTP", "NetBoot 1.0", "Apple II"]
 
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoScrollbar.rawValue |
@@ -37,6 +37,8 @@ struct NetBootActivityScreen: Screen {
             return netBoot.recentActivity.filter { $0.protocolLabel == "TFTP" }
         case 3:
             return netBoot.recentActivity.filter { $0.protocolLabel.hasPrefix("NetBoot") }
+        case 4:
+            return netBoot.recentActivity.filter { $0.protocolLabel == "a2boot" }
         default:
             return netBoot.recentActivity
         }
@@ -60,17 +62,35 @@ struct NetBootActivityScreen: Screen {
 
                 if netBoot.isRunning {
                     headerTitle = "NetBoot Server is on."
-                    let sentText = Formatters.formatSize(Int64(min(netBoot.tftpBytesSent, UInt64(Int64.max))))
-                    headerSubtitle = "\(netBoot.statusMessage) · BSDP \(netBoot.bsdpListCount)/\(netBoot.bsdpSelectCount) · TFTP \(PlatinumForm.plural(Int(min(netBoot.tftpTransfersCompleted, UInt64(Int.max))), "transfer")) (\(sentText)) · AFP \(PlatinumForm.plural(netBoot.afpConnectedClients, "session"))"
+                    var metrics: [String] = []
+                    if netBoot.enablePowerPCNetBoot {
+                        let sentText = Formatters.formatSize(Int64(min(netBoot.tftpBytesSent, UInt64(Int64.max))))
+                        metrics.append("BSDP \(netBoot.bsdpListCount)/\(netBoot.bsdpSelectCount)")
+                        metrics.append("TFTP \(netBoot.tftpTransfersCompleted) (\(sentText))")
+                    }
+                    if netBoot.apple2Running {
+                        let a2Sent = Formatters.formatSize(Int64(min(netBoot.apple2BytesServed, UInt64(Int64.max))))
+                        metrics.append("a2boot \(netBoot.apple2BlocksServed) blk (\(a2Sent))")
+                    }
+                    let totalAFP = netBoot.afpConnectedClients + netBoot.apple2AFPConnectedClients
+                    metrics.append("AFP \(PlatinumForm.plural(totalAFP, "session"))")
+                    headerSubtitle = metrics.joined(separator: ", ")
                     headerControl = .running { [self] in netBoot.stop() }
                 } else if netBoot.isStarting {
                     headerTitle = "Starting NetBoot Server..."
-                    headerSubtitle = "Binding BSDP/BOOTP, TFTP, and AFP-over-TCP..."
+                    headerSubtitle = "Binding enabled PowerPC BSDP/TFTP and/or Apple II a2boot responders..."
                     headerControl = .starting { [self] in netBoot.stop() }
                 } else {
                     headerTitle = "NetBoot Server is off."
                     headerSubtitle = "Start the NetBoot server here or in Settings → NetBoot."
-                    headerControl = .stopped(canStart: netBoot.canStart) { [self] in netBoot.start() }
+                    headerControl = .stopped(canStart: netBoot.canStart) { [self] in
+                        let interfaces = appState.printSharingInterfaces
+                        let iface = netBoot.apple2Interface.isEmpty ? appState.selectedInterfaceName : netBoot.apple2Interface
+                        netBoot.start(
+                            availableInterfaces: interfaces,
+                            useXPC: appState.shouldUseHelper(forInterface: iface)
+                        )
+                    }
                 }
 
                 ServiceHeaderBar(
@@ -102,10 +122,10 @@ struct NetBootActivityScreen: Screen {
                         outerSize: ImVec2(avail.x, tableH)
                     ) {
                         TableSetupColumn("Time", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 62)
-                        TableSetupColumn("Protocol", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 86)
-                        TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 146)
-                        TableSetupColumn("Hardware / Transfer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.44)
-                        TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.56)
+                        TableSetupColumn("Protocol", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
+                        TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 136)
+                        TableSetupColumn("Hardware / Transfer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.43)
+                        TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.57)
                         TableSetupScrollFreeze(cols: 0, rows: 1)
                         TableHeadersRow()
 
@@ -144,9 +164,19 @@ struct NetBootActivityScreen: Screen {
                 let clearW: Float = 68
                 let controlsW = filterW + clearW + 8
 
-                let footerSummary: String = rows.isEmpty
-                    ? "No NetBoot client activity recorded yet. Hold 'N' at startup on a New World PowerPC Mac."
-                    : "Showing \(PlatinumForm.plural(rows.count, "event")) · \(PlatinumForm.plural(netBoot.discoveredImages.count, "NetBoot image")) ready on \(netBoot.serverIPText)"
+                let footerSummary: String = {
+                    if rows.isEmpty {
+                        return "No NetBoot client activity recorded yet. Hold 'N' on a PowerPC Mac or boot AppleTalk on an Apple IIgs/IIe."
+                    }
+                    var parts: [String] = ["Showing \(PlatinumForm.plural(rows.count, "event"))"]
+                    if netBoot.enablePowerPCNetBoot {
+                        parts.append("\(PlatinumForm.plural(netBoot.discoveredImages.count, "PowerPC image")) on \(netBoot.serverIPText)")
+                    }
+                    if netBoot.apple2Running {
+                        parts.append("\(PlatinumForm.plural(netBoot.apple2BootFiles.count, "Apple II file")) on \(netBoot.apple2BoundAddress)")
+                    }
+                    return parts.joined(separator: ", ")
+                }()
                 Caption(footerSummary).alignTextToFramePadding()
 
                 SameLine(spacing: 0)

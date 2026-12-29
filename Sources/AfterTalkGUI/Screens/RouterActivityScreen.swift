@@ -51,7 +51,7 @@ struct RouterActivityScreen: Screen {
                 if router.isRunning {
                     let snap = router.snapshot
                     headerTitle = "AppleTalk Router is on."
-                    headerSubtitle = "\(PlatinumForm.plural(snap.ports.count, "port")) · \(PlatinumForm.plural(snap.routes.count, "route")) · \(PlatinumForm.plural(snap.zones.count, "zone")) · Forwarded: \(snap.stats.totalForwarded) · Dropped: \(snap.stats.totalDropped)"
+                    headerSubtitle = "\(PlatinumForm.plural(snap.ports.count, "port")), \(PlatinumForm.plural(snap.routes.count, "route")), \(PlatinumForm.plural(snap.zones.count, "zone")), Forwarded: \(snap.stats.totalForwarded), Dropped: \(snap.stats.totalDropped)"
                     headerControl = .running { [self] in router.stop() }
                 } else if router.isStarting {
                     headerTitle = "Starting AppleTalk Router..."
@@ -135,15 +135,15 @@ struct RouterActivityScreen: Screen {
                         flags: PlatinumForm.tableFlags,
                         outerSize: ImVec2(tableW, tableH)
                     ) {
-                        TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.31)
-                        TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 100)
-                        TableSetupColumn("Phase", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 60)
+                        TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.40)
+                        TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 126)
+                        TableSetupColumn("Phase", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 56)
                         TableSetupColumn("Mode", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 42)
                         TableSetupColumn("Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 52)
-                        TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 58)
-                        TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.31)
-                        TableSetupColumn("RX / TX", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 72)
-                        TableSetupColumn("Fwd / Drop", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 64)
+                        TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 56)
+                        TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
+                        TableSetupColumn("RX / TX", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
+                        TableSetupColumn("Fwd / Drop", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 62)
                         TableSetupScrollFreeze(cols: 0, rows: 1)
                         TableHeadersRow()
 
@@ -210,7 +210,7 @@ struct RouterActivityScreen: Screen {
             }
 
             Spacing()
-            Caption("Forwarded: \(stats.totalForwarded) · Dropped: \(stats.totalDropped) · Local: \(stats.totalLocalDelivered)")
+            Caption("Forwarded: \(stats.totalForwarded), Dropped: \(stats.totalDropped), Local: \(stats.totalLocalDelivered)")
         }
     }
 
@@ -219,7 +219,7 @@ struct RouterActivityScreen: Screen {
     @UIBuilder private func renderRoutingTableTab() -> Void {
         let stats = router.snapshot.stats
         GenevaScope {
-            Text("Forwarded: \(stats.totalForwarded)   ·   Dropped: \(stats.totalDropped)   ·   Hop Limit: \(stats.hopLimitDrops)   ·   No Route: \(stats.noRouteDrops)   ·   Local: \(stats.totalLocalDelivered)")
+            Text("Forwarded: \(stats.totalForwarded), Dropped: \(stats.totalDropped), Hop Limit: \(stats.hopLimitDrops), No Route: \(stats.noRouteDrops), Local: \(stats.totalLocalDelivered)")
         }
         Spacing()
 

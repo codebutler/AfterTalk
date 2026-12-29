@@ -129,6 +129,7 @@ EXCLUDE_FILES = (
     "*.test.mjs",
     "*.test.js",
     "verify-*.mjs",
+    "smoke-*.mjs",
     "test-*.mjs",
     ".DS_Store",
     "*.log",

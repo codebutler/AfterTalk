@@ -162,6 +162,7 @@ public final class AppleTalkNode: @unchecked Sendable {
     private var tasks: [Task<Void, Never>] = []
     private var isClosed = false
     private var stats = Statistics()
+    private let trafficTracker = AppleTalkTrafficTracker()
 
     /// - Parameters:
     ///   - device: the node's port. The caller owns it; `close()` leaves it open.
@@ -237,17 +238,138 @@ public final class AppleTalkNode: @unchecked Sendable {
         }
     }
 
+    /// Snapshot of interface-total and per-peer `(network, node)` DDP RX/TX packet counters
+    /// recorded on this node's wire send/receive paths (*Inside AppleTalk, 2nd Ed.*, Ch. 4).
+    public var trafficSnapshot: AppleTalkTrafficSnapshot {
+        trafficTracker.snapshot()
+    }
+
+    /// Installs or clears an optional lightweight callback fired whenever this node
+    /// sends or receives a wire DDP datagram or observes a third-party peer flow
+    /// (used by the Network Map to wake animation frames).
+    public func setTrafficObserver(_ observer: (@Sendable () -> Void)?) {
+        trafficTracker.setPacketObserver(observer)
+    }
+
+    /// Records an observed third-party unicast DDP flow `(source -> destination)` on this
+    /// node's shared EtherTalk bus without touching this node's own Hub RX/TX counters
+    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 4 pp. 4-6–4-8).
+    public func recordObservedPeerFlow(
+        sourceNetwork: UInt16,
+        sourceNode: UInt8,
+        destinationNetwork: UInt16,
+        destinationNode: UInt8,
+        count: UInt64 = 1
+    ) {
+        trafficTracker.recordPeerFlow(
+            sourceNetwork: sourceNetwork,
+            sourceNode: sourceNode,
+            destinationNetwork: destinationNetwork,
+            destinationNode: destinationNode,
+            count: count
+        )
+    }
+
+    /// Inspects a raw Ethernet frame and extracts an ``AppleTalkFlowKey`` iff the frame is
+    /// a third-party unicast EtherTalk DDP datagram (`0x809B`) whose L2 destination MAC is
+    /// unicast and distinct from `localMAC`, and whose DDP source and destination are valid
+    /// distinct unicast stations neither matching `localAddress`
+    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 3 pp. 3-4–3-5, Ch. 4 pp. 4-6–4-8).
+    ///
+    /// Returns `nil` for broadcasts, multicasts (`(dst[0] & 0x01) != 0`), AARP (`0x80F3`),
+    /// non-AppleTalk frames, frames addressed to or originating from `localMAC`/`localAddress`,
+    /// and malformed DDP headers — never interfering with AfterTalk's own DDP reception.
+    public static func extractThirdPartyDDPFlow(
+        fromEthernetFrame frame: Data,
+        localMAC: [UInt8],
+        localAddress: AppleTalkAddress?
+    ) -> AppleTalkFlowKey? {
+        guard frame.count >= 14 else { return nil }
+        let base = frame.startIndex
+        // Reject L2 broadcast and multicast frames (I/G bit 0 == 1 includes EtherTalk 09:00:07:xx:xx:xx).
+        guard (frame[base] & 0x01) == 0 else { return nil }
+        // Reject frames addressed to or sourced from our own Ethernet MAC.
+        if localMAC.count == 6 {
+            let dstMatchesLocal = (0..<6).allSatisfy { frame[base + $0] == localMAC[$0] }
+            let srcMatchesLocal = (0..<6).allSatisfy { frame[base + 6 + $0] == localMAC[$0] }
+            if dstMatchesLocal || srcMatchesLocal { return nil }
+        }
+
+        guard let parsed = EtherTalkFramer.parseDetailed(frame), parsed.isAppleTalk else {
+            return nil
+        }
+
+        let srcNet: UInt16
+        let srcNode: UInt8
+        let dstNet: UInt16
+        let dstNode: UInt8
+
+        switch parsed.framing {
+        case .phase2SNAP:
+            // EtherTalk Phase 2 carries 13-byte Long DDP headers exclusively (Inside AppleTalk Ch. 3 p. 3-5).
+            guard let ddp = DDPHelper.parse(parsed.payload, lapType: 2) else { return nil }
+            srcNet = ddp.source.network
+            srcNode = ddp.source.node
+            dstNet = ddp.destination.network
+            dstNode = ddp.destination.node
+
+        case .phase1EthernetII:
+            // EtherTalk Phase 1 prefixes DDP with a 3-byte LLAP header [dstNode, srcNode, lapType].
+            guard let llap = EtherTalkFramer.parsePhase1LLAPPayload(parsed.payload),
+                  let ddp = DDPHelper.parse(llap.ddpData, lapType: llap.lapType) else {
+                return nil
+            }
+            if llap.lapType == 0x01 {
+                let net = localAddress?.network ?? 0
+                srcNet = net
+                srcNode = llap.sourceNode
+                dstNet = net
+                dstNode = llap.destinationNode
+            } else {
+                srcNet = ddp.source.network
+                srcNode = ddp.source.node
+                dstNet = ddp.destination.network
+                dstNode = ddp.destination.node
+            }
+        }
+
+        // Unicast station IDs only (Inside AppleTalk Ch. 4 p. 4-8: 0x00 unknown, 0xFF broadcast).
+        guard DDPWireDoctor.isValidSource(network: srcNet, node: srcNode),
+              dstNode != 0 && dstNode != 0xFF else {
+            return nil
+        }
+
+        // Exclude any frame where our own acquired AppleTalk address is either endpoint.
+        if let local = localAddress, local.node != 0 {
+            let srcIsLocal = (srcNode == local.node)
+                && (local.network == 0 || srcNet == 0 || srcNet == local.network)
+            let dstIsLocal = (dstNode == local.node)
+                && (local.network == 0 || dstNet == 0 || dstNet == local.network)
+            if srcIsLocal || dstIsLocal { return nil }
+        }
+
+        let src = AppleTalkPeerKey(network: srcNet, node: srcNode)
+        let dst = AppleTalkPeerKey(network: dstNet, node: dstNode)
+        guard src != dst else { return nil }
+        return AppleTalkFlowKey(source: src, destination: dst)
+    }
+
     /// Socket numbers bound now.
     public var boundSockets: [UInt8] { lock.withLock { sockets.keys.sorted() } }
 
     /// Acquire the node address (AARP probes, once; concurrent callers share
     /// the attempt) and start routing. A failed attempt may be retried.
+    ///
+    /// - Parameter networkRange: Optional AppleTalk Phase 2 cable range (`1...65279`)
+    ///   to probe when a local seed router is already active on the cable (*Inside AppleTalk,
+    ///   2nd Ed.*, Ch. 3 pp. 3-9–3-11). Defaults to `nil`, which probes the link-local startup
+    ///   range `0xFF00...0xFFFE` (Ch. 2 p. 2-12).
     @discardableResult
-    public func start() async throws -> AppleTalkAddress {
+    public func start(networkRange: ClosedRange<UInt16>? = nil) async throws -> AppleTalkAddress {
         let attempt: Task<AppleTalkAddress, any Error> = try lock.withLock {
             if isClosed { throw AppleTalkNodeError.closed }
             if let acquisition { return acquisition }
-            let attempt = Task { try await self.acquire() }
+            let attempt = Task { try await self.acquire(networkRange: networkRange) }
             acquisition = attempt
             return attempt
         }
@@ -259,11 +381,15 @@ public final class AppleTalkNode: @unchecked Sendable {
         }
     }
 
-    private func acquire() async throws -> AppleTalkAddress {
+    /// Acquires a conflict-free Phase 2 `(network, node)` address via AARP Probes in either
+    /// the caller-supplied cable range (when a seed router is present) or the link-local
+    /// startup range `0xFF00...0xFFFE` (*Inside AppleTalk, 2nd Ed.*, Ch. 2 pp. 2-12–2-16).
+    private func acquire(networkRange: ClosedRange<UInt16>? = nil) async throws -> AppleTalkAddress {
         let acquired = try await AppleTalkAddressAcquirer.acquire(
             interface: "node",
             io: service,
-            probeIntervalSeconds: limits.aarpProbeIntervalSeconds
+            probeIntervalSeconds: limits.aarpProbeIntervalSeconds,
+            networkRange: networkRange ?? AppleTalkAddressAcquirer.startupNetworkRange
         )
         try await service.setLocalAddress(network: acquired.network, node: acquired.node)
         try lock.withLock {
@@ -407,6 +533,9 @@ public final class AppleTalkNode: @unchecked Sendable {
         } else {
             try await service.sendDDP(destination: destination, sourceSocket: socket, protocolType: protocolType, payload: payload)
         }
+        // Record outgoing wire DDP frame for interface totals and unicast peer accounting
+        // (Inside AppleTalk Ch. 4 p. 4-8: node 0xFF broadcast updates interface TX only).
+        trafficTracker.recordTx(destinationNetwork: destination.network, destinationNode: destination.node)
     }
 
     // MARK: - Routing
@@ -454,7 +583,13 @@ public final class AppleTalkNode: @unchecked Sendable {
                 return nil
             }
         }
-        target?.push(datagram)
+        if let target {
+            if fromWire {
+                // Record accepted wire DDP frame outside `lock` to avoid lock nesting.
+                trafficTracker.recordRx(sourceNetwork: datagram.sourceNet, sourceNode: datagram.sourceNode)
+            }
+            target.push(datagram)
+        }
     }
 
     // MARK: - RTMP, NBP, and AEP
@@ -652,6 +787,8 @@ public final class AppleTalkNode: @unchecked Sendable {
                 destination: destination,
                 sourceSocket: NBPConstants.nisSocket, protocolType: DDPConstants.protocolNBP, payload: packet
             )
+            // NBP LkUp / BrRq goes straight through `service.sendDDP`; record wire TX here too.
+            trafficTracker.recordTx(destinationNetwork: destination.network, destinationNode: destination.node)
             try await Task.sleep(until: min(end, ContinuousClock.now + interval), clock: .continuous)
         }
         return lock.withLock { collector.results }

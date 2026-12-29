@@ -739,8 +739,9 @@ public actor UserspaceNATEngine {
             Task { await self?.handleUDPHostResponse(key: flowKey, payload: payload) }
         }
         do {
+            // Leave SO_REUSEADDR disabled when binding ephemeral port `0` so concurrent NAT UDP
+            // flows never collide on the same Linux ephemeral port (`udp_lib_get_port()`).
             let channel = try await DatagramBootstrap(group: eventLoopGroup)
-                .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
                 .channelInitializer { ch in
                     ch.pipeline.addHandler(handler)
                 }

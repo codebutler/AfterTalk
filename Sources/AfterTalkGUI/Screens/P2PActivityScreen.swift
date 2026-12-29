@@ -50,11 +50,11 @@ struct P2PActivityScreen: Screen {
 
                 if snap.isRunning {
                     headerTitle = "Peer Sharing is on."
-                    headerSubtitle = "ID \(snap.fingerprint) · \(snap.visibility.displayLabel) · \(PlatinumForm.plural(snap.onlinePeerCount, "peer")) online · \(PlatinumForm.plural(snap.connectedRelayCount, "relay")) connected"
+                    headerSubtitle = "ID \(snap.fingerprint), \(snap.visibility.displayLabel), \(PlatinumForm.plural(snap.onlinePeerCount, "peer")) online, \(PlatinumForm.plural(snap.connectedRelayCount, "relay")) connected"
                     headerControl = .running { [self] in p2p.stop() }
                 } else if p2p.isStarting {
                     headerTitle = "Starting Peer Sharing..."
-                    headerSubtitle = "ID \(snap.fingerprint) · Connecting to signaling relays..."
+                    headerSubtitle = "ID \(snap.fingerprint), Connecting to signaling relays..."
                     headerControl = .starting { [self] in p2p.stop() }
                 } else {
                     headerTitle = "Peer Sharing is off."
@@ -270,7 +270,7 @@ struct P2PActivityScreen: Screen {
                 return (idx >= 0 && idx < rows.count) ? rows[idx] : nil
             }()
             let onlineCount = rows.filter(\.state.isConnected).count
-            let summary = "\(PlatinumForm.plural(onlineCount, "connected peer")) · \(PlatinumForm.plural(rows.count, "peer")) total · Virtual Net \(snap.virtualNetwork)"
+            let summary = "\(PlatinumForm.plural(onlineCount, "connected peer")), \(PlatinumForm.plural(rows.count, "peer")) total, Virtual Net \(snap.virtualNetwork)"
             let originX = UI.cursorPos.x
             Caption(summary).alignTextToFramePadding()
 
@@ -384,7 +384,7 @@ struct P2PActivityScreen: Screen {
                 let mode = p2p.turnRelayOnly ? "Relay Only" : "Fallback"
                 return "TURN Relay: \(turnTrimmed):\(p2p.turnPort) (\(mode))"
             }()
-            Caption("\(PlatinumForm.plural(snap.connectedRelayCount, "signaling relay")) connected · \(turnSummary)")
+            Caption("\(PlatinumForm.plural(snap.connectedRelayCount, "signaling relay")) connected, \(turnSummary)")
         }
     }
 

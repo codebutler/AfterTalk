@@ -20,10 +20,13 @@
 //    are strictly hidden.
 // 4. Center snap-align removes micro-jogs when a Level-2 gateway sits near the hub axis
 //    (±28pt in Top-Down, ±24pt in Left-to-Right).
-// 5. Fabric spines are segmented per device tap so dashed strokes render symmetric
-//    integer dashes with crisp 5x5 pixel square tap dots at every device tap point.
+// 5. Fabric spines (Level 2 -> Level 3) are always solid and colored by fabric with crisp
+//    5x5 pixel square tap dots at every device tap point; Level 1 -> Level 2 trunk stubs
+//    use solid (local LAN/routers), dashed (Direct P2P, remote/AURP routers, ARAP Dial-In),
+//    or dotted (Relayed TURN P2P) strokes.
 
 public import Foundation
+import AppleTalkCore
 
 // MARK: - Persisted Main Window View Mode & Map Orientation
 
@@ -130,9 +133,11 @@ public enum NetworkMapFabric: String, CaseIterable, Codable, Sendable, Hashable 
         }
     }
 
-    /// Whether fabric wires below/after the Level-2 gateway render as dashed strokes.
-    /// Solid for local LAN (`EtherTalk`, `LocalTalk`, `TCP/IP`); dashed for remote/tunneled/dial-up
-    /// (`P2P`, `Router/AURP`, `ARAP Dial-In`).
+    /// Whether the Level-1 Hub -> Level-2 Gateway trunk stub renders as a dashed stroke
+    /// (remote/internet/tunnel/dial-in links).
+    /// Solid for local LAN interfaces (`EtherTalk`, `LocalTalk`, `TCP/IP`); dashed for
+    /// remote/tunneled/dial-in fabrics (`P2P`, remote/AURP `Router`, `ARAP Dial-In`).
+    /// Level-2 Gateway -> Level-3 Device fabric spines are always solid.
     public var isDashed: Bool {
         switch self {
         case .etherTalk, .localTalk, .tcpIP:
@@ -168,11 +173,44 @@ public enum NetworkMapIconKind: String, Codable, Sendable, Hashable {
     case macSystem7
     case macOS8
     case macOS9
+    case macCompact
+    case macPizzaBox
+    case macDesktop
+    case macBeigeTower
+    case macAllInOne
+    case macPowerBook
+    case macIMacG3
+    case macIBook
+    case macTowerG4
+    case macMiniG4
+    case appleIIgs
     case fileServer
     case printer
     case imageWriter
+    case styleWriter
     case remoteControl
     case workstation
+
+    /// Matching `VintageHardwareIcon` when this icon represents a specific vintage Mac or printer silhouette.
+    public var vintageHardwareIcon: VintageHardwareIcon? {
+        switch self {
+        case .macCompact: return .macCompact
+        case .macPizzaBox: return .macPizzaBox
+        case .macDesktop: return .macDesktop
+        case .macBeigeTower: return .macBeigeTower
+        case .macAllInOne: return .macAllInOne
+        case .macPowerBook: return .macPowerBook
+        case .macIMacG3: return .macIMacG3
+        case .macIBook: return .macIBook
+        case .macTowerG4: return .macTowerG4
+        case .macMiniG4: return .macMiniG4
+        case .appleIIgs: return .appleIIgs
+        case .printer: return .laserWriter
+        case .imageWriter: return .imageWriter
+        case .styleWriter: return .styleWriter
+        default: return nil
+        }
+    }
 }
 
 /// Normalized service capability badges merged onto a single deduplicated device or hub card.
@@ -181,6 +219,7 @@ public enum NetworkMapServiceCapability: String, CaseIterable, Codable, Sendable
     case pap
     case ana
     case timbuktu
+    case game
     case ppc
     case macIP
     case time
@@ -196,6 +235,7 @@ public enum NetworkMapServiceCapability: String, CaseIterable, Codable, Sendable
         case .pap: return "PAP"
         case .ana: return "ANA"
         case .timbuktu: return "Timbuktu"
+        case .game: return "Game"
         case .ppc: return "PPC"
         case .macIP: return "MacIP"
         case .time: return "Time"
@@ -213,6 +253,7 @@ public enum NetworkMapServiceCapability: String, CaseIterable, Codable, Sendable
         case .pap: return "PAP Printing"
         case .ana: return "Remote Control"
         case .timbuktu: return "Timbuktu Remote Control"
+        case .game: return "LAN Game Lobby"
         case .ppc: return "Program Linking (PPC)"
         case .macIP: return "MacIP IPv4 Gateway"
         case .time: return "TimeLord Time Server"
@@ -230,13 +271,14 @@ public enum NetworkMapServiceCapability: String, CaseIterable, Codable, Sendable
         case .ana: return 1
         case .timbuktu: return 2
         case .pap: return 3
-        case .ppc: return 4
-        case .macIP: return 5
-        case .time: return 6
-        case .router: return 7
-        case .p2p: return 8
-        case .workstation: return 9
-        case .other: return 10
+        case .game: return 4
+        case .ppc: return 5
+        case .macIP: return 6
+        case .time: return 7
+        case .router: return 8
+        case .p2p: return 9
+        case .workstation: return 10
+        case .other: return 11
         }
     }
 }
@@ -306,13 +348,24 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
     public let osVersionBCD: UInt32?
     public let osVersion: String?
     public let machineType: String?
+    public let macAddress: String?
+    public let bonjourDeviceModel: String?
+    public let gestaltMachineID: Int32?
+    public let papProduct: String?
+    public let isManualIconOverride: Bool
     public let afpVersions: [String]
     public let supportedUAMs: [String]
     public let services: [NetworkMapServiceCapability]
     public let rawServiceNames: [String]
+    /// Active Classic Mac AppleTalk LAN game lobbies hosted on this node (discovered via NBP).
+    public let gameLobbies: [NetworkMapGameLobby]
+    /// Live AEP Echo latency & jitter measurement for active game traffic on this host or gateway link.
+    public let gameLatency: NetworkMapGameLatencyMetrics?
     public let parentID: String?
     public let isOnline: Bool
     public let packetCounter: UInt64
+    public let rxPacketCounter: UInt64
+    public let txPacketCounter: UInt64
 
     // Linked source identifiers for 1-click GUI actions
     public let afpServerID: String?
@@ -345,13 +398,22 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
         osVersionBCD: UInt32? = nil,
         osVersion: String? = nil,
         machineType: String? = nil,
+        macAddress: String? = nil,
+        bonjourDeviceModel: String? = nil,
+        gestaltMachineID: Int32? = nil,
+        papProduct: String? = nil,
+        isManualIconOverride: Bool = false,
         afpVersions: [String] = [],
         supportedUAMs: [String] = [],
         services: [NetworkMapServiceCapability] = [],
         rawServiceNames: [String] = [],
+        gameLobbies: [NetworkMapGameLobby] = [],
+        gameLatency: NetworkMapGameLatencyMetrics? = nil,
         parentID: String? = nil,
         isOnline: Bool = true,
         packetCounter: UInt64 = 0,
+        rxPacketCounter: UInt64 = 0,
+        txPacketCounter: UInt64 = 0,
         afpServerID: String? = nil,
         afpTransportKind: String? = nil,
         printerID: String? = nil,
@@ -381,13 +443,22 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
         self.osVersionBCD = osVersionBCD
         self.osVersion = osVersion
         self.machineType = machineType
+        self.macAddress = macAddress
+        self.bonjourDeviceModel = bonjourDeviceModel
+        self.gestaltMachineID = gestaltMachineID
+        self.papProduct = papProduct
+        self.isManualIconOverride = isManualIconOverride
         self.afpVersions = afpVersions
         self.supportedUAMs = supportedUAMs
         self.services = services
         self.rawServiceNames = rawServiceNames
+        self.gameLobbies = gameLobbies
+        self.gameLatency = gameLatency
         self.parentID = parentID
         self.isOnline = isOnline
-        self.packetCounter = packetCounter
+        self.packetCounter = max(packetCounter, rxPacketCounter &+ txPacketCounter)
+        self.rxPacketCounter = rxPacketCounter
+        self.txPacketCounter = txPacketCounter
         self.afpServerID = afpServerID
         self.afpTransportKind = afpTransportKind
         self.printerID = printerID
@@ -395,6 +466,10 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
         self.p2pPeerID = p2pPeerID
         self.routerPortID = routerPortID
         self.arapClientID = arapClientID
+    }
+
+    public var hasActiveGameLobby: Bool {
+        !gameLobbies.isEmpty || services.contains(.game)
     }
 
     public var supportsAFP: Bool {
@@ -411,6 +486,28 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
 
     public var supportsPing: Bool {
         appleTalkNetwork != nil && appleTalkNode != nil
+    }
+
+    /// Stable host identity used to persist and resolve per-host manual hardware icon overrides.
+    public var hardwareHostIdentity: VintageHardwareHostIdentity {
+        let atAddr: String? = {
+            if let net = appleTalkNetwork, let nd = appleTalkNode {
+                return "\(net).\(nd)"
+            }
+            return appleTalkAddress
+        }()
+        return VintageHardwareHostIdentity(
+            macAddress: macAddress,
+            appleTalkAddress: atAddr,
+            tcpHost: tcpHost,
+            hostname: title,
+            nodeID: id
+        )
+    }
+
+    /// True when the user can customize this node's 32×32 icon via the Get Info **Choose Icon** picker.
+    public var supportsCustomHardwareIcon: Bool {
+        kind.isDevice
     }
 
     /// True when this device node supports native bidirectional Classic Mac clipboard
@@ -447,7 +544,7 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
         let ordered = services.sorted { $0.sortRank < $1.sortRank }
         for svc in ordered {
             switch svc {
-            case .afp, .pap, .ppc, .macIP, .time, .router, .p2p:
+            case .afp, .pap, .game, .ppc, .macIP, .time, .router, .p2p:
                 if !result.contains(svc) {
                     result.append(svc)
                 }
@@ -470,11 +567,11 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
 
 /// Stroke style for an orthogonal connector segment.
 public enum NetworkMapEdgeStyle: String, Codable, Sendable, Hashable {
-    /// Solid 2px stroke (top neutral trunk and local LAN fabrics).
+    /// Solid 2px stroke (local LAN & non-tunneled router trunk stubs, plus all Level 2 -> Level 3 fabric spines).
     case solid
-    /// Symmetric per-segment dashed stroke (P2P, Router/AURP, ARAP fabric wires).
+    /// Symmetric crisp rectangular dashes (~5pt mark, ~3pt gap) for Hub -> direct remote/tunneled/dial-in gateway stubs (Direct P2P, AURP Router, ARAP Dial-In).
     case dashed
-    /// Fine dotted stroke (top trunk stub entering a Relayed TURN P2P peer).
+    /// Crisp 2x2pt square dots (~3pt gap) for Hub -> indirect Relayed TURN P2P peer trunk stubs.
     case dotted
 }
 
@@ -517,10 +614,38 @@ public struct NetworkMapEdge: Identifiable, Equatable, Sendable, Codable {
         } else if let isDashed {
             self.style = isDashed ? .dashed : .solid
         } else if isTrunk {
-            self.style = .solid
-        } else {
             self.style = fabric.isDashed ? .dashed : .solid
+        } else {
+            self.style = .solid
         }
+        self.packetCounter = packetCounter
+    }
+}
+
+/// Directed unicast peer-to-peer or cross-fabric routed AppleTalk flow observed on the wire
+/// and resolved onto two rendered nodes in a ``NetworkMapSnapshot``.
+public struct NetworkMapResolvedPeerFlow: Equatable, Sendable, Codable {
+    /// Stable flow identifier (`"<sourceNodeID>-><destinationNodeID>"`).
+    public var id: String { "\(sourceNodeID)->\(destinationNodeID)" }
+    /// Rendered source ``NetworkMapNode/id`` (blinks green TX LED).
+    public let sourceNodeID: String
+    /// Rendered destination ``NetworkMapNode/id`` (blinks amber RX LED upon pulse arrival).
+    public let destinationNodeID: String
+    /// Fabric color used to render the traveling 6×6 square packet pulse.
+    public let fabric: NetworkMapFabric
+    /// Monotonic packet counter observed for this directed flow.
+    public let packetCounter: UInt64
+
+    /// Creates a resolved peer-to-peer flow entry.
+    public init(
+        sourceNodeID: String,
+        destinationNodeID: String,
+        fabric: NetworkMapFabric,
+        packetCounter: UInt64
+    ) {
+        self.sourceNodeID = sourceNodeID
+        self.destinationNodeID = destinationNodeID
+        self.fabric = fabric
         self.packetCounter = packetCounter
     }
 }
@@ -537,6 +662,8 @@ public struct NetworkMapSnapshot: Equatable, Sendable, Codable {
     public let zones: [String]
     public let deviceCount: Int
     public let zoneCount: Int
+    /// Resolved direct `Node A -> Node B` third-party and routed AppleTalk flows.
+    public let peerFlows: [NetworkMapResolvedPeerFlow]
 
     public init(
         hub: NetworkMapNode,
@@ -545,7 +672,8 @@ public struct NetworkMapSnapshot: Equatable, Sendable, Codable {
         activeFabrics: [NetworkMapFabric],
         zones: [String],
         deviceCount: Int,
-        zoneCount: Int
+        zoneCount: Int,
+        peerFlows: [NetworkMapResolvedPeerFlow] = []
     ) {
         self.hub = hub
         self.nodes = nodes
@@ -554,10 +682,52 @@ public struct NetworkMapSnapshot: Equatable, Sendable, Codable {
         self.zones = zones
         self.deviceCount = deviceCount
         self.zoneCount = zoneCount
+        self.peerFlows = peerFlows
     }
 
     public func node(withID id: String) -> NetworkMapNode? {
         nodes.first { $0.id == id }
+    }
+
+    /// All active AppleTalk LAN game lobbies discovered across every node in this snapshot.
+    public var activeGameLobbies: [NetworkMapGameLobby] {
+        nodes.flatMap(\.gameLobbies)
+    }
+
+    /// Returns the worst-case live AEP latency/jitter across active game lobbies hosted on
+    /// or behind a Level-2 gateway (`p2pPeer` or `routerGateway`), or `nil` when that gateway
+    /// hosts no active game lobbies.
+    public func activeGameLobbyLatency(forGatewayID gatewayID: String) -> NetworkMapGameLatencyMetrics? {
+        guard let gw = node(withID: gatewayID) else { return nil }
+        let childNodes = nodes.filter { $0.parentID == gatewayID && $0.hasActiveGameLobby }
+        let hasGames = gw.hasActiveGameLobby || !childNodes.isEmpty
+        guard hasGames else { return nil }
+
+        var worst = gw.gameLatency
+        for child in childNodes {
+            worst = NetworkMapGameLatencyMetrics.worst(worst, child.gameLatency)
+            for lobby in child.gameLobbies {
+                worst = NetworkMapGameLatencyMetrics.worst(worst, lobby.latency)
+            }
+        }
+        // Fallback to P2P peer connection RTT when an active game lobby is behind a peer
+        // and the first AEP Echo probe hasn't landed yet.
+        if worst == nil, let peerMs = gw.latencyMs {
+            return NetworkMapGameLatencyMetrics(rttMs: Double(peerMs), jitterMs: 0.0, sampleCount: 1)
+        }
+        return worst
+    }
+
+    /// Returns all active game lobbies hosted directly on or behind a Level-2 gateway node.
+    public func activeGameLobbies(forGatewayID gatewayID: String) -> [NetworkMapGameLobby] {
+        var result: [NetworkMapGameLobby] = []
+        if let gw = node(withID: gatewayID) {
+            result.append(contentsOf: gw.gameLobbies)
+        }
+        for child in nodes where child.parentID == gatewayID {
+            result.append(contentsOf: child.gameLobbies)
+        }
+        return result
     }
 }
 
@@ -571,6 +741,8 @@ public struct NetworkMapPortInput: Sendable, Equatable {
     public let networkSummary: String?
     public let isActive: Bool
     public let packetCounter: UInt64
+    public let rxPacketCounter: UInt64
+    public let txPacketCounter: UInt64
 
     public init(
         id: String,
@@ -579,7 +751,9 @@ public struct NetworkMapPortInput: Sendable, Equatable {
         interfaceName: String,
         networkSummary: String? = nil,
         isActive: Bool = true,
-        packetCounter: UInt64 = 0
+        packetCounter: UInt64 = 0,
+        rxPacketCounter: UInt64 = 0,
+        txPacketCounter: UInt64 = 0
     ) {
         self.id = id
         self.label = label
@@ -587,7 +761,9 @@ public struct NetworkMapPortInput: Sendable, Equatable {
         self.interfaceName = interfaceName
         self.networkSummary = networkSummary
         self.isActive = isActive
-        self.packetCounter = packetCounter
+        self.packetCounter = max(packetCounter, rxPacketCounter &+ txPacketCounter)
+        self.rxPacketCounter = rxPacketCounter
+        self.txPacketCounter = txPacketCounter
     }
 }
 
@@ -604,8 +780,12 @@ public struct NetworkMapNBPEntityInput: Sendable, Equatable {
     public let isPrinter: Bool
     public let osVersion: String?
     public let machineType: String?
+    public let papProduct: String?
     public let afpVersions: [String]
     public let supportedUAMs: [String]
+    public let packetCounter: UInt64
+    public let rxPacketCounter: UInt64
+    public let txPacketCounter: UInt64
 
     public init(
         id: String,
@@ -620,8 +800,12 @@ public struct NetworkMapNBPEntityInput: Sendable, Equatable {
         isPrinter: Bool = false,
         osVersion: String? = nil,
         machineType: String? = nil,
+        papProduct: String? = nil,
         afpVersions: [String] = [],
-        supportedUAMs: [String] = []
+        supportedUAMs: [String] = [],
+        packetCounter: UInt64 = 0,
+        rxPacketCounter: UInt64 = 0,
+        txPacketCounter: UInt64 = 0
     ) {
         self.id = id
         self.object = object
@@ -635,8 +819,12 @@ public struct NetworkMapNBPEntityInput: Sendable, Equatable {
         self.isPrinter = isPrinter
         self.osVersion = osVersion
         self.machineType = machineType
+        self.papProduct = papProduct
         self.afpVersions = afpVersions
         self.supportedUAMs = supportedUAMs
+        self.packetCounter = max(packetCounter, rxPacketCounter &+ txPacketCounter)
+        self.rxPacketCounter = rxPacketCounter
+        self.txPacketCounter = txPacketCounter
     }
 }
 
@@ -648,6 +836,7 @@ public struct NetworkMapTCPServerInput: Sendable, Equatable {
     public let transportKind: String // "bonjour" or "slp"
     public let serverSignatureHex: String?
     public let machineType: String?
+    public let bonjourDeviceModel: String?
     public let afpVersions: [String]
     public let supportedUAMs: [String]
 
@@ -659,6 +848,7 @@ public struct NetworkMapTCPServerInput: Sendable, Equatable {
         transportKind: String = "bonjour",
         serverSignatureHex: String? = nil,
         machineType: String? = nil,
+        bonjourDeviceModel: String? = nil,
         afpVersions: [String] = [],
         supportedUAMs: [String] = []
     ) {
@@ -669,6 +859,7 @@ public struct NetworkMapTCPServerInput: Sendable, Equatable {
         self.transportKind = transportKind
         self.serverSignatureHex = serverSignatureHex
         self.machineType = machineType
+        self.bonjourDeviceModel = bonjourDeviceModel
         self.afpVersions = afpVersions
         self.supportedUAMs = supportedUAMs
     }
@@ -689,6 +880,11 @@ public struct NetworkMapRemoteHostInput: Sendable, Equatable {
     public let osVersionBCD: UInt32?
     public let osVersion: String?
     public let machineModel: String?
+    public let gestaltMachineID: Int32?
+    public let macAddress: String?
+    public let packetCounter: UInt64
+    public let rxPacketCounter: UInt64
+    public let txPacketCounter: UInt64
 
     public init(
         id: String,
@@ -704,7 +900,12 @@ public struct NetworkMapRemoteHostInput: Sendable, Equatable {
         hasPPC: Bool = false,
         osVersionBCD: UInt32? = nil,
         osVersion: String? = nil,
-        machineModel: String? = nil
+        machineModel: String? = nil,
+        gestaltMachineID: Int32? = nil,
+        macAddress: String? = nil,
+        packetCounter: UInt64 = 0,
+        rxPacketCounter: UInt64 = 0,
+        txPacketCounter: UInt64 = 0
     ) {
         self.id = id
         self.name = name
@@ -720,6 +921,11 @@ public struct NetworkMapRemoteHostInput: Sendable, Equatable {
         self.osVersionBCD = osVersionBCD
         self.osVersion = osVersion
         self.machineModel = machineModel
+        self.gestaltMachineID = gestaltMachineID
+        self.macAddress = macAddress
+        self.packetCounter = max(packetCounter, rxPacketCounter &+ txPacketCounter)
+        self.rxPacketCounter = rxPacketCounter
+        self.txPacketCounter = txPacketCounter
     }
 }
 
@@ -881,6 +1087,41 @@ public struct NetworkMapARAPClientInput: Sendable, Equatable {
     }
 }
 
+/// Observed third-party bus or cross-fabric routed AppleTalk unicast flow `(source -> destination)`
+/// fed into ``NetworkMapInput`` to drive direct `Node A -> Node B` packet pulses on the map.
+public struct NetworkMapPeerFlowInput: Sendable, Equatable, Codable {
+    /// Originating AppleTalk network number (`0` for unnumbered/non-extended links).
+    public let sourceNetwork: UInt16
+    /// Originating AppleTalk unicast node ID (`1...254`).
+    public let sourceNode: UInt8
+    /// Destination AppleTalk network number (`0` for unnumbered/non-extended links).
+    public let destinationNetwork: UInt16
+    /// Destination AppleTalk unicast node ID (`1...254`).
+    public let destinationNode: UInt8
+    /// Optional interface name scoping unnumbered (`network == 0`) local bus flows;
+    /// `nil` for cross-fabric routed flows forwarded by `AppleTalkRouter`.
+    public let interfaceName: String?
+    /// Monotonic packet count observed for this directed flow.
+    public let packetCounter: UInt64
+
+    /// Creates a peer-to-peer flow input.
+    public init(
+        sourceNetwork: UInt16,
+        sourceNode: UInt8,
+        destinationNetwork: UInt16,
+        destinationNode: UInt8,
+        interfaceName: String? = nil,
+        packetCounter: UInt64
+    ) {
+        self.sourceNetwork = sourceNetwork
+        self.sourceNode = sourceNode
+        self.destinationNetwork = destinationNetwork
+        self.destinationNode = destinationNode
+        self.interfaceName = interfaceName
+        self.packetCounter = packetCounter
+    }
+}
+
 /// Consolidated pure inputs fed into `NetworkMapSnapshot.build(from:)`.
 public struct NetworkMapInput: Sendable, Equatable {
     public var hubName: String
@@ -897,6 +1138,11 @@ public struct NetworkMapInput: Sendable, Equatable {
     public var routerGateways: [NetworkMapRouterGatewayInput]
     public var arapClients: [NetworkMapARAPClientInput]
     public var zones: [String]
+    public var hardwareIconOverrides: [String: VintageHardwareIcon]
+    /// Live AEP Echo latency/jitter snapshots keyed by AppleTalk `"net.node"` string.
+    public var gameLatencyByNodeKey: [String: NetworkMapGameLatencyMetrics]
+    /// Observed third-party bus & cross-fabric routed `(source -> destination)` AppleTalk flows.
+    public var peerFlows: [NetworkMapPeerFlowInput]
 
     public init(
         hubName: String = "AfterTalk",
@@ -912,7 +1158,10 @@ public struct NetworkMapInput: Sendable, Equatable {
         p2pPeers: [NetworkMapP2PPeerInput] = [],
         routerGateways: [NetworkMapRouterGatewayInput] = [],
         arapClients: [NetworkMapARAPClientInput] = [],
-        zones: [String] = []
+        zones: [String] = [],
+        hardwareIconOverrides: [String: VintageHardwareIcon] = [:],
+        gameLatencyByNodeKey: [String: NetworkMapGameLatencyMetrics] = [:],
+        peerFlows: [NetworkMapPeerFlowInput] = []
     ) {
         self.hubName = hubName
         self.hubAddress = hubAddress
@@ -928,6 +1177,9 @@ public struct NetworkMapInput: Sendable, Equatable {
         self.routerGateways = routerGateways
         self.arapClients = arapClients
         self.zones = zones
+        self.hardwareIconOverrides = hardwareIconOverrides
+        self.gameLatencyByNodeKey = gameLatencyByNodeKey
+        self.peerFlows = peerFlows
     }
 }
 
@@ -980,6 +1232,9 @@ extension NetworkMapSnapshot {
         case "workstation":
             return .workstation
         default:
+            if NBPZoneEntity.category(forType: rawType) == .game {
+                return .game
+            }
             return .other
         }
     }
@@ -995,15 +1250,20 @@ extension NetworkMapSnapshot {
         }
     }
 
-    /// Picks the OS-era Classic Mac or server icon dynamically from available OS/protocol info:
+    /// Picks the hardware-specific or OS-era Classic Mac / printer icon dynamically:
+    /// 0. Explicit per-host manual override from Get Info **Choose Icon** picker (highest priority)
     /// 1. Dedicated printer (only PAP) -> `.imageWriter` (`imageWriter_32`) for ImageWriter II / LQ,
-    ///    or `.printer` (`laserWriter_32`) for LaserWriter and other AppleTalk printers
-    /// 2. ANA `Gestalt('sysv')` BCD (`0x06xx` -> System 6, `0x07xx` -> System 7 Happy Mac,
+    ///    `.styleWriter` (`styleWriter_32`) for StyleWriter / Color StyleWriter / GrayShare / DeskWriter,
+    ///    or `.printer` (`laserWriter_32`) for LaserWriter and PostScript laser printers
+    /// 2. Automatic hardware detection via `VintageHardwareIconCatalog`:
+    ///    Bonjour `_device-info._tcp` `model=...` -> Apple `Gestalt('mach')` ID ->
+    ///    classic model string / hostname heuristics
+    /// 3. ANA `Gestalt('sysv')` BCD (`0x06xx` -> System 6, `0x07xx` -> System 7 Happy Mac,
     ///    `0x08xx`/`0x09xx` -> Mac OS 8/9, `0x10xx`+ -> `appleShare_32`)
-    /// 3. Human-readable `osVersion` string fallback
-    /// 4. AFP version / `machineType` hints (`AFPVersion 1.1`/`2.0` -> System 6,
+    /// 4. Human-readable `osVersion` string fallback
+    /// 5. AFP version / `machineType` hints (`AFPVersion 1.1`/`2.0` -> System 6,
     ///    `AFPVersion 2.1` -> System 7, `AFP2.2` -> Mac OS 8/9, `Netatalk`/`AFP3.x` -> `appleShare_32`)
-    /// 5. Default Classic Mac -> System 7 Happy Mac (`.macSystem7`)
+    /// 6. Default Classic Mac -> System 7 Happy Mac (`.macSystem7`)
     public static func resolveDeviceIcon(
         capabilities: Set<NetworkMapServiceCapability>,
         fabric: NetworkMapFabric,
@@ -1011,14 +1271,37 @@ extension NetworkMapSnapshot {
         osVersion: String? = nil,
         machineType: String? = nil,
         afpVersions: [String] = [],
-        rawServiceNames: [String] = []
+        rawServiceNames: [String] = [],
+        displayName: String? = nil,
+        bonjourDeviceModel: String? = nil,
+        gestaltMachineID: Int32? = nil,
+        papProduct: String? = nil,
+        manualOverride: VintageHardwareIcon? = nil
     ) -> NetworkMapIconKind {
+        if let manualOverride {
+            return manualOverride.networkMapIconKind
+        }
+
         let meaningful = capabilities.filter { $0 != .workstation && $0 != .other }
-        if meaningful == [.pap] {
-            if rawServiceNames.contains(where: { Self.isImageWriterNBPType($0) }) {
-                return .imageWriter
-            }
-            return .printer
+        let isDedicatedPrinter = (meaningful == [.pap])
+        if isDedicatedPrinter {
+            return VintageHardwareIconCatalog.hardwareIconForPrinter(
+                nbpTypes: rawServiceNames,
+                papProduct: papProduct,
+                displayName: displayName
+            ).networkMapIconKind
+        }
+
+        if let detectedHardware = VintageHardwareIconCatalog.detectAutomaticHardwareIcon(
+            isDedicatedPrinter: false,
+            bonjourModel: bonjourDeviceModel,
+            gestaltMachineID: gestaltMachineID,
+            machineType: machineType,
+            displayName: displayName,
+            nbpTypes: rawServiceNames,
+            papProduct: papProduct
+        ) {
+            return detectedHardware.networkMapIconKind
         }
 
         // 1. Authoritative Gestalt('sysv') BCD from Apple Network Assistant
@@ -1127,12 +1410,12 @@ extension NetworkMapSnapshot {
         let hubSubtitle: String
         if let addr = input.hubAddress, !addr.isEmpty {
             if !input.activeHubServices.isEmpty {
-                hubSubtitle = "\(addr) · \(input.activeHubServices.joined(separator: ", "))"
+                hubSubtitle = "\(addr), \(input.activeHubServices.joined(separator: ", "))"
             } else {
-                hubSubtitle = "This Computer · \(addr)"
+                hubSubtitle = "This Computer, \(addr)"
             }
         } else if !input.activeHubServices.isEmpty {
-            hubSubtitle = input.activeHubServices.joined(separator: " · ")
+            hubSubtitle = input.activeHubServices.joined(separator: ", ")
         } else {
             hubSubtitle = "This Computer"
         }
@@ -1247,15 +1530,23 @@ extension NetworkMapSnapshot {
             var titlePriority: Int
             var capabilities: Set<NetworkMapServiceCapability>
             var rawServiceNames: [String]
+            var gameLobbies: [NetworkMapGameLobby]
+            var gameLatency: NetworkMapGameLatencyMetrics?
             var afpServerID: String?
             var printerID: String?
             var remoteControlHostID: String?
             var macIPAddress: String?
             var hopCount: Int?
-            var packetCounter: UInt64
+            var leasePacketCounter: UInt64
+            var peerPacketCounter: UInt64
+            var rxPacketCounter: UInt64
+            var txPacketCounter: UInt64
             var osVersionBCD: UInt32?
             var osVersion: String?
             var machineType: String?
+            var macAddress: String?
+            var gestaltMachineID: Int32?
+            var papProduct: String?
             var afpVersions: [String]
             var supportedUAMs: [String]
         }
@@ -1329,14 +1620,21 @@ extension NetworkMapSnapshot {
             capability: NetworkMapServiceCapability,
             rawType: String,
             titlePriority: Int,
+            gameLobby: NetworkMapGameLobby? = nil,
             afpServerID: String? = nil,
             printerID: String? = nil,
             remoteControlHostID: String? = nil,
             osVersionBCD: UInt32? = nil,
             osVersion: String? = nil,
             machineType: String? = nil,
+            macAddress: String? = nil,
+            gestaltMachineID: Int32? = nil,
+            papProduct: String? = nil,
             afpVersions: [String] = [],
-            supportedUAMs: [String] = []
+            supportedUAMs: [String] = [],
+            packetCounter: UInt64 = 0,
+            rxPacketCounter: UInt64 = 0,
+            txPacketCounter: UInt64 = 0
         ) {
             if !zone.isEmpty && zone != "*" {
                 zonesSet.insert(zone)
@@ -1388,6 +1686,7 @@ extension NetworkMapSnapshot {
             if matchedLease != nil {
                 consumedLeaseKeys.insert(addrKey)
             }
+            let nodeLatency = input.gameLatencyByNodeKey["\(network).\(node)"]
 
             if var existing = mergedDevices[key] {
                 if titlePriority > existing.titlePriority && !name.isEmpty {
@@ -1404,6 +1703,10 @@ extension NetworkMapSnapshot {
                 if !rawType.isEmpty && !existing.rawServiceNames.contains(rawType) {
                     existing.rawServiceNames.append(rawType)
                 }
+                if let lobby = gameLobby, !existing.gameLobbies.contains(where: { $0.id == lobby.id }) {
+                    existing.gameLobbies.append(lobby)
+                    existing.gameLatency = NetworkMapGameLatencyMetrics.worst(existing.gameLatency, lobby.latency ?? nodeLatency)
+                }
                 if existing.afpServerID == nil, let afpServerID {
                     existing.afpServerID = afpServerID
                 }
@@ -1415,8 +1718,14 @@ extension NetworkMapSnapshot {
                 }
                 if existing.macIPAddress == nil, let lease = matchedLease {
                     existing.macIPAddress = lease.ipAddress
-                    existing.packetCounter &+= lease.packetCounter
+                    existing.leasePacketCounter &+= lease.packetCounter
                 }
+                // Per-node AppleTalk DDP counts are shared across all NBP/remote entities on
+                // the same `(parentID, network, node)` — take `max` so multiple NBP registrations
+                // on one Mac never multiply its packet counter.
+                existing.peerPacketCounter = max(existing.peerPacketCounter, max(packetCounter, rxPacketCounter &+ txPacketCounter))
+                existing.rxPacketCounter = max(existing.rxPacketCounter, rxPacketCounter)
+                existing.txPacketCounter = max(existing.txPacketCounter, txPacketCounter)
                 if existing.osVersionBCD == nil, let bcd = osVersionBCD, bcd != 0 {
                     existing.osVersionBCD = bcd
                 }
@@ -1425,6 +1734,15 @@ extension NetworkMapSnapshot {
                 }
                 if (existing.machineType?.isEmpty ?? true), let mt = machineType, !mt.isEmpty {
                     existing.machineType = mt
+                }
+                if (existing.macAddress?.isEmpty ?? true), let mac = macAddress, !mac.isEmpty {
+                    existing.macAddress = mac
+                }
+                if existing.gestaltMachineID == nil, let machID = gestaltMachineID {
+                    existing.gestaltMachineID = machID
+                }
+                if (existing.papProduct?.isEmpty ?? true), let prod = papProduct, !prod.isEmpty {
+                    existing.papProduct = prod
                 }
                 for v in afpVersions where !existing.afpVersions.contains(v) {
                     existing.afpVersions.append(v)
@@ -1450,15 +1768,23 @@ extension NetworkMapSnapshot {
                     titlePriority: titlePriority,
                     capabilities: caps,
                     rawServiceNames: rawType.isEmpty ? [] : [rawType],
+                    gameLobbies: gameLobby.map { [$0] } ?? [],
+                    gameLatency: gameLobby != nil ? (gameLobby?.latency ?? nodeLatency) : nil,
                     afpServerID: afpServerID,
                     printerID: printerID,
                     remoteControlHostID: remoteControlHostID,
                     macIPAddress: matchedLease?.ipAddress,
                     hopCount: hopCount,
-                    packetCounter: matchedLease?.packetCounter ?? 0,
+                    leasePacketCounter: matchedLease?.packetCounter ?? 0,
+                    peerPacketCounter: max(packetCounter, rxPacketCounter &+ txPacketCounter),
+                    rxPacketCounter: rxPacketCounter,
+                    txPacketCounter: txPacketCounter,
                     osVersionBCD: (osVersionBCD ?? 0) != 0 ? osVersionBCD : nil,
                     osVersion: osVersion,
                     machineType: machineType,
+                    macAddress: macAddress,
+                    gestaltMachineID: gestaltMachineID,
+                    papProduct: papProduct,
                     afpVersions: afpVersions,
                     supportedUAMs: supportedUAMs
                 )
@@ -1481,7 +1807,25 @@ extension NetworkMapSnapshot {
             case .pap: priority = 40
             case .workstation: priority = isUnnamed ? 15 : 35
             case .ppc: priority = 30
+            case .game: priority = isUnnamed ? 15 : 25
             default: priority = isUnnamed ? 15 : 20
+            }
+            let gameLobby: NetworkMapGameLobby?
+            if cap == .game {
+                let nodeLatency = input.gameLatencyByNodeKey["\(entity.network).\(entity.node)"]
+                gameLobby = NetworkMapGameLobby(
+                    gameTitle: NBPZoneEntity.friendlyTypeName(forType: entity.type),
+                    lobbyName: entity.object,
+                    nbpType: entity.type,
+                    zone: entity.zone,
+                    network: entity.network,
+                    node: entity.node,
+                    socket: entity.socket,
+                    interfaceName: entity.interfaceName,
+                    latency: nodeLatency
+                )
+            } else {
+                gameLobby = nil
             }
             mergeAppleTalkEntity(
                 name: displayName,
@@ -1492,12 +1836,17 @@ extension NetworkMapSnapshot {
                 capability: cap,
                 rawType: entity.type,
                 titlePriority: priority,
+                gameLobby: gameLobby,
                 afpServerID: cap == .afp ? entity.id : nil,
                 printerID: cap == .pap ? entity.id : nil,
                 osVersion: entity.osVersion,
                 machineType: entity.machineType,
+                papProduct: entity.papProduct,
                 afpVersions: entity.afpVersions,
-                supportedUAMs: entity.supportedUAMs
+                supportedUAMs: entity.supportedUAMs,
+                packetCounter: entity.packetCounter,
+                rxPacketCounter: entity.rxPacketCounter,
+                txPacketCounter: entity.txPacketCounter
             )
         }
 
@@ -1518,7 +1867,12 @@ extension NetworkMapSnapshot {
                         remoteControlHostID: host.id,
                         osVersionBCD: host.osVersionBCD,
                         osVersion: host.osVersion,
-                        machineType: host.machineModel
+                        machineType: host.machineModel,
+                        macAddress: host.macAddress,
+                        gestaltMachineID: host.gestaltMachineID,
+                        packetCounter: host.packetCounter,
+                        rxPacketCounter: host.rxPacketCounter,
+                        txPacketCounter: host.txPacketCounter
                     )
                 }
                 if host.hasTimbuktu {
@@ -1534,7 +1888,12 @@ extension NetworkMapSnapshot {
                         remoteControlHostID: host.id,
                         osVersionBCD: host.osVersionBCD,
                         osVersion: host.osVersion,
-                        machineType: host.machineModel
+                        machineType: host.machineModel,
+                        macAddress: host.macAddress,
+                        gestaltMachineID: host.gestaltMachineID,
+                        packetCounter: host.packetCounter,
+                        rxPacketCounter: host.rxPacketCounter,
+                        txPacketCounter: host.txPacketCounter
                     )
                 }
                 if host.hasPPC {
@@ -1550,7 +1909,12 @@ extension NetworkMapSnapshot {
                         remoteControlHostID: host.id,
                         osVersionBCD: host.osVersionBCD,
                         osVersion: host.osVersion,
-                        machineType: host.machineModel
+                        machineType: host.machineModel,
+                        macAddress: host.macAddress,
+                        gestaltMachineID: host.gestaltMachineID,
+                        packetCounter: host.packetCounter,
+                        rxPacketCounter: host.rxPacketCounter,
+                        txPacketCounter: host.txPacketCounter
                     )
                 }
             } else {
@@ -1588,24 +1952,39 @@ extension NetworkMapSnapshot {
             guard seenTCPKeys.insert(dedupeKey).inserted else { continue }
             ensureLocalPort(tcpPortID, interfaceName: "tcp", fabric: .tcpIP)
             let hostDisplay = srv.port == 548 ? srv.host : "\(srv.host):\(srv.port)"
+            let nodeID = "dev:tcp:\(srv.id)"
+            let identity = VintageHardwareHostIdentity(
+                tcpHost: srv.host,
+                hostname: srv.name,
+                nodeID: nodeID
+            )
+            let overrideIcon = VintageHardwareIconOverrideStore.resolveOverride(
+                for: identity,
+                in: input.hardwareIconOverrides
+            )
             let icon = Self.resolveDeviceIcon(
                 capabilities: [.afp],
                 fabric: .tcpIP,
                 machineType: srv.machineType,
-                afpVersions: srv.afpVersions
+                afpVersions: srv.afpVersions,
+                displayName: srv.name,
+                bonjourDeviceModel: srv.bonjourDeviceModel,
+                manualOverride: overrideIcon
             )
             tcpDevices.append(NetworkMapNode(
-                id: "dev:tcp:\(srv.id)",
+                id: nodeID,
                 kind: .localDevice,
                 fabric: .tcpIP,
                 icon: icon,
                 title: srv.name,
-                subtitle: "\(hostDisplay) · AFP",
+                subtitle: "\(hostDisplay), AFP",
                 zone: "*",
                 interfaceName: "tcp",
                 tcpHost: srv.host,
                 tcpPort: srv.port,
                 machineType: srv.machineType,
+                bonjourDeviceModel: srv.bonjourDeviceModel,
+                isManualIconOverride: overrideIcon != nil,
                 afpVersions: srv.afpVersions,
                 supportedUAMs: srv.supportedUAMs,
                 services: [.afp],
@@ -1625,20 +2004,34 @@ extension NetworkMapSnapshot {
             if host.hasPPC { caps.append(.ppc) }
             let capText = caps.map(\.shortLabel).joined(separator: ", ")
             let hostStr = host.ipAddress ?? host.name
+            let nodeID = "dev:tcp:rc:\(host.id)"
+            let identity = VintageHardwareHostIdentity(
+                macAddress: host.macAddress,
+                tcpHost: host.ipAddress,
+                hostname: host.name,
+                nodeID: nodeID
+            )
+            let overrideIcon = VintageHardwareIconOverrideStore.resolveOverride(
+                for: identity,
+                in: input.hardwareIconOverrides
+            )
             let icon = Self.resolveDeviceIcon(
                 capabilities: Set(caps),
                 fabric: .tcpIP,
                 osVersionBCD: host.osVersionBCD,
                 osVersion: host.osVersion,
-                machineType: host.machineModel
+                machineType: host.machineModel,
+                displayName: host.name,
+                gestaltMachineID: host.gestaltMachineID,
+                manualOverride: overrideIcon
             )
             tcpDevices.append(NetworkMapNode(
-                id: "dev:tcp:rc:\(host.id)",
+                id: nodeID,
                 kind: .localDevice,
                 fabric: .tcpIP,
                 icon: icon,
                 title: host.name,
-                subtitle: capText.isEmpty ? hostStr : "\(hostStr) · \(capText)",
+                subtitle: capText.isEmpty ? hostStr : "\(hostStr), \(capText)",
                 zone: host.zone,
                 interfaceName: "tcp",
                 tcpHost: host.ipAddress,
@@ -1646,6 +2039,9 @@ extension NetworkMapSnapshot {
                 osVersionBCD: host.osVersionBCD,
                 osVersion: host.osVersion,
                 machineType: host.machineModel,
+                macAddress: host.macAddress,
+                gestaltMachineID: host.gestaltMachineID,
+                isManualIconOverride: overrideIcon != nil,
                 services: caps,
                 rawServiceNames: caps.map(\.shortLabel),
                 parentID: tcpPortID,
@@ -1666,7 +2062,18 @@ extension NetworkMapSnapshot {
             }()
             let capsLabel = displayCaps.map(\.shortLabel).joined(separator: ", ")
             let addrStr = "\(dev.network).\(dev.node)"
-            let subtitle = capsLabel.isEmpty ? addrStr : "\(addrStr) · \(capsLabel)"
+            let subtitle = capsLabel.isEmpty ? addrStr : "\(addrStr), \(capsLabel)"
+            let nodeID = "dev:\(dev.parentID):\(dev.network).\(dev.node)"
+            let identity = VintageHardwareHostIdentity(
+                macAddress: dev.macAddress,
+                appleTalkAddress: addrStr,
+                hostname: dev.bestTitle,
+                nodeID: nodeID
+            )
+            let overrideIcon = VintageHardwareIconOverrideStore.resolveOverride(
+                for: identity,
+                in: input.hardwareIconOverrides
+            )
 
             let icon = Self.resolveDeviceIcon(
                 capabilities: dev.capabilities,
@@ -1675,11 +2082,15 @@ extension NetworkMapSnapshot {
                 osVersion: dev.osVersion,
                 machineType: dev.machineType,
                 afpVersions: dev.afpVersions,
-                rawServiceNames: dev.rawServiceNames
+                rawServiceNames: dev.rawServiceNames,
+                displayName: dev.bestTitle,
+                gestaltMachineID: dev.gestaltMachineID,
+                papProduct: dev.papProduct,
+                manualOverride: overrideIcon
             )
 
             let nodeObj = NetworkMapNode(
-                id: "dev:\(dev.parentID):\(dev.network).\(dev.node)",
+                id: nodeID,
                 kind: dev.isRemote ? .remoteDevice : .localDevice,
                 fabric: dev.fabric,
                 icon: icon,
@@ -1695,13 +2106,24 @@ extension NetworkMapSnapshot {
                 osVersionBCD: dev.osVersionBCD,
                 osVersion: dev.osVersion,
                 machineType: dev.machineType,
+                macAddress: dev.macAddress,
+                gestaltMachineID: dev.gestaltMachineID,
+                papProduct: dev.papProduct,
+                isManualIconOverride: overrideIcon != nil,
                 afpVersions: dev.afpVersions,
                 supportedUAMs: dev.supportedUAMs,
                 services: sortedCaps,
                 rawServiceNames: dev.rawServiceNames,
+                gameLobbies: dev.gameLobbies.sorted { a, b in
+                    if a.gameTitle != b.gameTitle { return a.gameTitle < b.gameTitle }
+                    return a.id < b.id
+                },
+                gameLatency: dev.gameLatency,
                 parentID: dev.parentID,
                 isOnline: true,
-                packetCounter: dev.packetCounter,
+                packetCounter: dev.peerPacketCounter &+ dev.leasePacketCounter,
+                rxPacketCounter: dev.rxPacketCounter,
+                txPacketCounter: dev.txPacketCounter,
                 afpServerID: dev.afpServerID,
                 afpTransportKind: dev.afpServerID != nil ? "nbp" : nil,
                 printerID: dev.printerID,
@@ -1757,7 +2179,7 @@ extension NetworkMapSnapshot {
             // Clean gateway labels per spec:
             // - `EtherTalk` (only append `(en0)` / interface name when 2+ active EtherTalk interfaces exist!)
             // - `LocalTalk` (clean unless 2+ active LocalTalk ports exist)
-            // - `TCP/IP` (no `· Bonjour` suffix)
+            // - `TCP/IP` (no `, Bonjour` suffix)
             let cleanTitle: String
             switch port.fabric {
             case .etherTalk:
@@ -1781,9 +2203,9 @@ extension NetworkMapSnapshot {
             let countWord = childDevices.count == 1 ? "1 device" : "\(childDevices.count) devices"
             let portSub: String
             if let summary = port.networkSummary, !summary.isEmpty {
-                portSub = port.interfaceName.isEmpty ? "\(summary) · \(countWord)" : "\(port.interfaceName) · \(summary)"
+                portSub = port.interfaceName.isEmpty ? "\(summary), \(countWord)" : "\(port.interfaceName), \(summary)"
             } else if !port.interfaceName.isEmpty && port.fabric != .tcpIP {
-                portSub = "\(port.interfaceName) · \(countWord)"
+                portSub = "\(port.interfaceName), \(countWord)"
             } else {
                 portSub = countWord
             }
@@ -1804,7 +2226,9 @@ extension NetworkMapSnapshot {
                 connectionStateLabel: "Active",
                 parentID: Self.hubNodeID,
                 isOnline: true,
-                packetCounter: port.packetCounter
+                packetCounter: port.packetCounter,
+                rxPacketCounter: port.rxPacketCounter,
+                txPacketCounter: port.txPacketCounter
             )
             nodes.append(portNode)
             edges.append(NetworkMapEdge(
@@ -1847,7 +2271,7 @@ extension NetworkMapSnapshot {
                 }
                 let mode = peer.isRelayed ? "Relayed" : "Direct"
                 if let ms = peer.latencyMs {
-                    return "\(mode) · \(ms) ms"
+                    return "\(mode), \(ms) ms"
                 }
                 return mode
             }()
@@ -1883,14 +2307,14 @@ extension NetworkMapSnapshot {
                 p2pPeerID: peer.peerID
             )
             nodes.append(peerNode)
-            // Top trunk stub entering a Relayed P2P peer is dotted; Direct P2P peer stays solid!
+            // Top trunk stub entering a P2P peer is dotted for Relayed TURN peers and dashed for Direct P2P!
             edges.append(NetworkMapEdge(
                 id: "edge:\(Self.hubNodeID)->\(peerNodeID)",
                 fromNodeID: Self.hubNodeID,
                 toNodeID: peerNodeID,
                 fabric: .p2p,
                 isTrunk: true,
-                style: peer.isRelayed ? .dotted : .solid,
+                style: peer.isRelayed ? .dotted : .dashed,
                 packetCounter: peer.packetCounter
             ))
 
@@ -1904,7 +2328,7 @@ extension NetworkMapSnapshot {
                         toNodeID: dev.id,
                         fabric: .p2p,
                         isTrunk: false,
-                        style: .dashed,
+                        style: .solid,
                         packetCounter: dev.packetCounter &+ peer.packetCounter
                     ))
                 }
@@ -1917,7 +2341,7 @@ extension NetworkMapSnapshot {
                         fabric: .p2p,
                         icon: .macSystem7,
                         title: rz,
-                        subtitle: "Remote Zone · P2P",
+                        subtitle: "Remote Zone, P2P",
                         zone: rz,
                         parentID: peerNodeID,
                         isOnline: true,
@@ -1931,7 +2355,7 @@ extension NetworkMapSnapshot {
                         toNodeID: rzID,
                         fabric: .p2p,
                         isTrunk: false,
-                        style: .dashed,
+                        style: .solid,
                         packetCounter: peer.packetCounter
                     ))
                 }
@@ -1953,9 +2377,9 @@ extension NetworkMapSnapshot {
             }()
             let gwSub: String
             if router.isAURP {
-                gwSub = rangeText.isEmpty ? "AURP · \(hopText)" : "AURP · \(hopText) · \(rangeText)"
+                gwSub = rangeText.isEmpty ? "AURP, \(hopText)" : "AURP, \(hopText), \(rangeText)"
             } else {
-                gwSub = rangeText.isEmpty ? "RTMP · \(hopText)" : "\(hopText) · \(rangeText)"
+                gwSub = rangeText.isEmpty ? "RTMP, \(hopText)" : "\(hopText), \(rangeText)"
             }
 
             let gwNode = NetworkMapNode(
@@ -1976,13 +2400,14 @@ extension NetworkMapSnapshot {
                 routerPortID: router.portID
             )
             nodes.append(gwNode)
+            // Remote/tunneled AURP router trunk stub is dashed; local non-tunneled RTMP router stays solid!
             edges.append(NetworkMapEdge(
                 id: "edge:\(Self.hubNodeID)->\(gwNodeID)",
                 fromNodeID: Self.hubNodeID,
                 toNodeID: gwNodeID,
                 fabric: .router,
                 isTrunk: true,
-                style: .solid,
+                style: router.isAURP ? .dashed : .solid,
                 packetCounter: router.packetCounter
             ))
 
@@ -1996,7 +2421,7 @@ extension NetworkMapSnapshot {
                         toNodeID: dev.id,
                         fabric: .router,
                         isTrunk: false,
-                        style: .dashed,
+                        style: .solid,
                         packetCounter: dev.packetCounter &+ router.packetCounter
                     ))
                 }
@@ -2009,7 +2434,7 @@ extension NetworkMapSnapshot {
                         fabric: .router,
                         icon: .macSystem7,
                         title: rz,
-                        subtitle: rangeText.isEmpty ? "\(hopText) · Zone" : "\(rangeText) · \(hopText)",
+                        subtitle: rangeText.isEmpty ? "\(hopText), Zone" : "\(rangeText), \(hopText)",
                         zone: rz,
                         hopCount: router.hopCount,
                         parentID: gwNodeID,
@@ -2024,7 +2449,7 @@ extension NetworkMapSnapshot {
                         toNodeID: rzID,
                         fabric: .router,
                         isTrunk: false,
-                        style: .dashed,
+                        style: .solid,
                         packetCounter: router.packetCounter
                     ))
                 }
@@ -2052,13 +2477,14 @@ extension NetworkMapSnapshot {
                 packetCounter: arapTotalPackets
             )
             nodes.append(arapGw)
+            // Dial-in link between Hub and ARAP Dial-In gateway uses a dashed trunk stub.
             edges.append(NetworkMapEdge(
                 id: "edge:\(Self.hubNodeID)->\(Self.arapGatewayNodeID)",
                 fromNodeID: Self.hubNodeID,
                 toNodeID: Self.arapGatewayNodeID,
                 fabric: .arap,
                 isTrunk: true,
-                style: .solid,
+                style: .dashed,
                 packetCounter: arapTotalPackets
             ))
 
@@ -2071,18 +2497,32 @@ extension NetworkMapSnapshot {
                 let clientCaps: [NetworkMapServiceCapability] = client.protocolLabel.uppercased().contains("PPP")
                     ? [.macIP]
                     : [.afp]
+                let clientATAddr = client.network.flatMap { n in client.node.map { "\(n).\($0)" } }
+                let clientIdentity = VintageHardwareHostIdentity(
+                    appleTalkAddress: clientATAddr,
+                    hostname: client.label,
+                    nodeID: clientNodeID
+                )
+                let clientOverride = VintageHardwareIconOverrideStore.resolveOverride(
+                    for: clientIdentity,
+                    in: input.hardwareIconOverrides
+                )
+                let clientIcon = clientOverride?.networkMapIconKind
+                    ?? VintageHardwareIconCatalog.hardwareIcon(forModelOrHostName: client.label)?.networkMapIconKind
+                    ?? .arapClient
                 let clientNode = NetworkMapNode(
                     id: clientNodeID,
                     kind: .arapClient,
                     fabric: .arap,
-                    icon: .arapClient,
+                    icon: clientIcon,
                     title: client.label,
-                    subtitle: subParts.isEmpty ? "Dial-In Client" : subParts.joined(separator: " · "),
+                    subtitle: subParts.isEmpty ? "Dial-In Client" : subParts.joined(separator: ", "),
                     zone: client.zone,
-                    appleTalkAddress: client.network.flatMap { n in client.node.map { "\(n).\($0)" } },
+                    appleTalkAddress: clientATAddr,
                     appleTalkNetwork: client.network,
                     appleTalkNode: client.node,
                     connectionStateLabel: client.protocolLabel,
+                    isManualIconOverride: clientOverride != nil,
                     services: clientCaps,
                     rawServiceNames: [client.protocolLabel],
                     parentID: Self.arapGatewayNodeID,
@@ -2097,7 +2537,7 @@ extension NetworkMapSnapshot {
                     toNodeID: clientNodeID,
                     fabric: .arap,
                     isTrunk: false,
-                    style: .dashed,
+                    style: .solid,
                     packetCounter: client.packetCounter
                 ))
             }
@@ -2107,6 +2547,11 @@ extension NetworkMapSnapshot {
         let orderedZones = zonesSet.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
         let discoveredDeviceCount = nodes.filter { $0.kind.isDevice }.count
 
+        // 8. Resolve observed third-party bus and cross-fabric routed AppleTalk flows onto
+        //    rendered node IDs (preferring exact `(network, node)` + interface match, with
+        //    network `0` wildcard fallback for non-extended LocalTalk/LToUDP links).
+        let resolvedPeerFlows = resolvePeerFlows(input.peerFlows, against: nodes)
+
         return NetworkMapSnapshot(
             hub: hubNode,
             nodes: nodes,
@@ -2114,8 +2559,105 @@ extension NetworkMapSnapshot {
             activeFabrics: orderedFabrics,
             zones: orderedZones,
             deviceCount: discoveredDeviceCount,
-            zoneCount: orderedZones.count
+            zoneCount: orderedZones.count,
+            peerFlows: resolvedPeerFlows
         )
+    }
+
+    /// Resolves raw AppleTalk `(srcNet, srcNode) -> (dstNet, dstNode)` flow counters onto
+    /// distinct rendered node IDs in `nodes`, merging wildcard network `0` and exact counts.
+    private static func resolvePeerFlows(
+        _ rawFlows: [NetworkMapPeerFlowInput],
+        against nodes: [NetworkMapNode]
+    ) -> [NetworkMapResolvedPeerFlow] {
+        guard !rawFlows.isEmpty else { return [] }
+
+        // Candidate addressable endpoints: Level-3 devices first, plus P2P peers hosting services.
+        let addressableNodes = nodes.filter { node in
+            node.id != Self.hubNodeID
+                && node.appleTalkNetwork != nil
+                && node.appleTalkNode != nil
+                && (node.kind.isDevice || node.kind == .p2pPeer)
+        }
+        guard addressableNodes.count >= 2 else { return [] }
+
+        func normalizedInterface(_ raw: String?) -> String? {
+            guard let raw else { return nil }
+            var slice = raw[...]
+            while let first = slice.first, first.isWhitespace || first.isNewline {
+                slice = slice.dropFirst()
+            }
+            while let last = slice.last, last.isWhitespace || last.isNewline {
+                slice = slice.dropLast()
+            }
+            let lower = String(slice).lowercased()
+            return lower.isEmpty ? nil : lower
+        }
+
+        func resolveEndpoint(network: UInt16, nodeID: UInt8, interfaceHint: String?) -> NetworkMapNode? {
+            guard nodeID != 0 && nodeID != 0xFF else { return nil }
+            // 1. Exact (network, node) match, preferring matching interface when specified
+            let exactMatches = addressableNodes.filter {
+                $0.appleTalkNetwork == network && $0.appleTalkNode == nodeID
+            }
+            if let iface = interfaceHint,
+               let ifaceExact = exactMatches.first(where: { normalizedInterface($0.interfaceName) == iface }) {
+                return ifaceExact
+            }
+            if let firstExact = exactMatches.first {
+                return firstExact
+            }
+
+            // 2. Wildcard network 0 fallback (Inside AppleTalk Ch. 4 p. 4-8: net 0 = "this network"
+            //    on unseeded / non-extended LocalTalk links). Match same node on the hinted interface,
+            //    or uniquely across nodes whose network is 0.
+            let nodeMatches = addressableNodes.filter { $0.appleTalkNode == nodeID }
+            guard !nodeMatches.isEmpty else { return nil }
+            if let iface = interfaceHint {
+                let onIface = nodeMatches.filter { normalizedInterface($0.interfaceName) == iface }
+                if onIface.count == 1, network == 0 || onIface[0].appleTalkNetwork == 0 {
+                    return onIface[0]
+                }
+            }
+            if network == 0, nodeMatches.count == 1 {
+                return nodeMatches[0]
+            }
+            if network != 0 {
+                let wildcardNodes = nodeMatches.filter { $0.appleTalkNetwork == 0 }
+                if wildcardNodes.count == 1 {
+                    return wildcardNodes[0]
+                }
+            }
+            return nil
+        }
+
+        var aggregated: [String: (src: NetworkMapNode, dst: NetworkMapNode, count: UInt64)] = [:]
+        for flow in rawFlows where flow.packetCounter > 0 {
+            let ifaceHint = normalizedInterface(flow.interfaceName)
+            guard let srcNode = resolveEndpoint(network: flow.sourceNetwork, nodeID: flow.sourceNode, interfaceHint: ifaceHint),
+                  let dstNode = resolveEndpoint(network: flow.destinationNetwork, nodeID: flow.destinationNode, interfaceHint: ifaceHint),
+                  srcNode.id != dstNode.id else {
+                continue
+            }
+            let key = "\(srcNode.id)->\(dstNode.id)"
+            if var existing = aggregated[key] {
+                existing.count &+= flow.packetCounter
+                aggregated[key] = existing
+            } else {
+                aggregated[key] = (srcNode, dstNode, flow.packetCounter)
+            }
+        }
+
+        return aggregated.values
+            .map { entry in
+                NetworkMapResolvedPeerFlow(
+                    sourceNodeID: entry.src.id,
+                    destinationNodeID: entry.dst.id,
+                    fabric: entry.src.fabric,
+                    packetCounter: entry.count
+                )
+            }
+            .sorted { $0.id < $1.id }
     }
 }
 
@@ -2185,17 +2727,21 @@ public struct NetworkMapNodeLayout: Identifiable, Equatable, Sendable, Codable {
     }
 }
 
-/// Crisp 5x5 pixel square tap dot placed at every device tap point along a fabric bus spine.
-/// Never placed on the solid neutral top trunk bar.
+/// Crisp 5x5 pixel square junction/tap dot placed at device tap points along a fabric bus spine
+/// and at interior T/cross split junctions along the neutral hub distribution trunk (keeping outer
+/// 90° elbows clean).
 public struct NetworkMapTapDot: Equatable, Sendable, Codable {
     public let x: Double
     public let y: Double
     public let fabric: NetworkMapFabric
+    /// True when this dot sits on the neutral hub distribution trunk (rendered with `trunkColor`).
+    public let isTrunk: Bool
 
-    public init(x: Double, y: Double, fabric: NetworkMapFabric) {
+    public init(x: Double, y: Double, fabric: NetworkMapFabric, isTrunk: Bool = false) {
         self.x = x
         self.y = y
         self.fabric = fabric
+        self.isTrunk = isTrunk
     }
 }
 
@@ -2281,6 +2827,96 @@ public struct NetworkMapLayout: Equatable, Sendable, Codable {
     /// Returns the exact 90° orthogonal path from the Level-1 hub to `nodeID` (for packet pulses).
     public func wirePath(fromHubTo nodeID: String) -> [NetworkMapPoint]? {
         pulsePathsByNodeID[nodeID]
+    }
+
+    /// Computes the exact shortest 90° orthogonal wire path along the drawn edges between
+    /// `fromNodeID` and `toNodeID` by splicing their Hub-rooted paths at their deepest shared
+    /// orthogonal junction (handling both exact shared vertices and perpendicular taps branching
+    /// off the same horizontal or vertical fabric bus spine).
+    ///
+    /// - Same-fabric devices (e.g., two Macs sharing an EtherTalk vertical spine or horizontal
+    ///   bus row) glide directly along their shared spine (`A -> tapA -> tapB -> B`) without ever
+    ///   climbing up to the gateway card or AfterTalk Hub.
+    /// - Cross-fabric devices (e.g., local EtherTalk Mac <-> remote P2P peer Mac or LocalTalk Mac)
+    ///   splice cleanly through their lowest common junction on the Hub trunk (`A -> gwA -> trunk -> gwB -> B`).
+    /// - Returns `nil` if either node has no wire path or `fromNodeID == toNodeID`.
+    public func wirePath(fromNodeID: String, toNodeID: String) -> [NetworkMapPoint]? {
+        guard fromNodeID != toNodeID else { return nil }
+        if fromNodeID == NetworkMapSnapshot.hubNodeID {
+            return wirePath(fromHubTo: toNodeID)
+        }
+        if toNodeID == NetworkMapSnapshot.hubNodeID {
+            return wirePath(fromHubTo: fromNodeID).map { Array($0.reversed()) }
+        }
+        guard let rawA = pulsePathsByNodeID[fromNodeID],
+              let rawB = pulsePathsByNodeID[toNodeID] else {
+            return nil
+        }
+
+        let pathA = NetworkMapLayoutEngine.simplifyOrthogonal(rawA)
+        let pathB = NetworkMapLayoutEngine.simplifyOrthogonal(rawB)
+        let eps = 0.001
+        guard pathA.count >= 2,
+              pathB.count >= 2,
+              abs(pathA[0].x - pathB[0].x) < eps,
+              abs(pathA[0].y - pathB[0].y) < eps else {
+            return nil
+        }
+
+        // Advance along both Hub-rooted polylines while their current orthogonal segments
+        // travel along the exact same axis-aligned ray, stopping at the deepest shared junction.
+        var i = 0
+        var j = 0
+        var cur = pathA[0]
+
+        while i < pathA.count - 1 && j < pathB.count - 1 {
+            let nextA = pathA[i + 1]
+            let nextB = pathB[j + 1]
+            let dxA = nextA.x - cur.x
+            let dyA = nextA.y - cur.y
+            let dxB = nextB.x - cur.x
+            let dyB = nextB.y - cur.y
+
+            let aHoriz = abs(dyA) < eps && abs(dxA) >= eps
+            let aVert = abs(dxA) < eps && abs(dyA) >= eps
+            let bHoriz = abs(dyB) < eps && abs(dxB) >= eps
+            let bVert = abs(dxB) < eps && abs(dyB) >= eps
+
+            let sameHoriz = aHoriz && bHoriz && ((dxA > 0 && dxB > 0) || (dxA < 0 && dxB < 0))
+            let sameVert = aVert && bVert && ((dyA > 0 && dyB > 0) || (dyA < 0 && dyB < 0))
+
+            if sameHoriz {
+                let lenA = abs(dxA)
+                let lenB = abs(dxB)
+                let step = min(lenA, lenB)
+                let sign = dxA > 0 ? 1.0 : -1.0
+                cur = NetworkMapPoint(x: cur.x + sign * step, y: cur.y)
+                if abs(lenA - step) < eps { i += 1 }
+                if abs(lenB - step) < eps { j += 1 }
+            } else if sameVert {
+                let lenA = abs(dyA)
+                let lenB = abs(dyB)
+                let step = min(lenA, lenB)
+                let sign = dyA > 0 ? 1.0 : -1.0
+                cur = NetworkMapPoint(x: cur.x, y: cur.y + sign * step)
+                if abs(lenA - step) < eps { i += 1 }
+                if abs(lenB - step) < eps { j += 1 }
+            } else {
+                break
+            }
+        }
+
+        var suffixA: [NetworkMapPoint] = [cur]
+        if i + 1 < pathA.count {
+            suffixA.append(contentsOf: pathA[(i + 1)...])
+        }
+        var suffixB: [NetworkMapPoint] = [cur]
+        if j + 1 < pathB.count {
+            suffixB.append(contentsOf: pathB[(j + 1)...])
+        }
+
+        let spliced = NetworkMapLayoutEngine.simplifyOrthogonal(Array(suffixA.reversed()) + suffixB)
+        return spliced.count >= 2 ? spliced : nil
     }
 
     /// Evaluates a point along an arbitrary orthogonal polyline at normalized parameter `t ∈ [0, 1]`.
@@ -2443,27 +3079,32 @@ public enum NetworkMapLayoutEngine {
             )
         )
 
-        // Top trunk drop from hub bottom to distribution bar (solid neutral)
-        let trunkBaseEdge = NetworkMapEdge(
-            id: "trunk:td:hub-drop",
-            fromNodeID: snapshot.hub.id,
-            toNodeID: snapshot.hub.id,
-            fabric: .etherTalk,
-            isTrunk: true,
-            style: .solid
-        )
-        routedEdges.append(NetworkMapEdgeLayout(
-            id: trunkBaseEdge.id,
-            edge: trunkBaseEdge,
-            points: [
-                NetworkMapPoint(x: hubDropX, y: hubSize.height),
-                NetworkMapPoint(x: hubDropX, y: topBusY),
-            ]
-        ))
-
-        // Horizontal distribution bar across all gateways (solid neutral, ZERO dots on trunk!)
+        // Horizontal distribution bar across all gateways (solid neutral; 5x5 schematic dot at
+        // interior T/cross splits strictly between outer elbows, keeping outer 90° bends clean)
         let minTrunkX = min(hubDropX, gwTopCenters.min() ?? hubDropX)
         let maxTrunkX = max(hubDropX, gwTopCenters.max() ?? hubDropX)
+        let isSingleDirectTrunk = (subtrees.count == 1 && abs(maxTrunkX - minTrunkX) <= 0.5)
+
+        if !isSingleDirectTrunk {
+            // Top trunk drop from hub bottom to distribution bar (solid neutral)
+            let trunkBaseEdge = NetworkMapEdge(
+                id: "trunk:td:hub-drop",
+                fromNodeID: snapshot.hub.id,
+                toNodeID: snapshot.hub.id,
+                fabric: .etherTalk,
+                isTrunk: true,
+                style: .solid
+            )
+            routedEdges.append(NetworkMapEdgeLayout(
+                id: trunkBaseEdge.id,
+                edge: trunkBaseEdge,
+                points: [
+                    NetworkMapPoint(x: hubDropX, y: hubSize.height),
+                    NetworkMapPoint(x: hubDropX, y: topBusY),
+                ]
+            ))
+        }
+
         if abs(maxTrunkX - minTrunkX) > 0.5 {
             let barEdge = NetworkMapEdge(
                 id: "trunk:td:dist-bar",
@@ -2481,6 +3122,17 @@ public enum NetworkMapLayoutEngine {
                     NetworkMapPoint(x: maxTrunkX, y: topBusY),
                 ]
             ))
+
+            var interiorSplitXs: [Double] = []
+            for candidateX in [hubDropX] + gwTopCenters {
+                if candidateX > minTrunkX + 0.5 && candidateX < maxTrunkX - 0.5,
+                   !interiorSplitXs.contains(where: { abs($0 - candidateX) <= 0.5 }) {
+                    interiorSplitXs.append(candidateX)
+                }
+            }
+            for splitX in interiorSplitXs {
+                tapDots.append(NetworkMapTapDot(x: splitX, y: topBusY, fabric: .etherTalk, isTrunk: true))
+            }
         }
 
         var cursorX = (-totalW * 0.5).rounded()
@@ -2492,9 +3144,13 @@ public enum NetworkMapLayoutEngine {
             let gwRect = NetworkMapRect(x: gwX, y: gwY, width: gatewaySize.width, height: gatewaySize.height)
             placed.append(NetworkMapNodeLayout(node: st.gateway, rect: gwRect))
 
-            // Trunk stub entering Level-2 gateway (dotted ONLY for Relayed P2P peers!)
-            let gwStubStyle: NetworkMapEdgeStyle = st.gateway.isRelayed ? .dotted : .solid
-            let gwLogicalEdge = edgeByToID[st.gateway.id] ?? NetworkMapEdge(
+            // Trunk stub entering Level-2 gateway:
+            // - Solid for local LAN interfaces (EtherTalk, LocalTalk, TCP/IP) and local non-tunneled routers
+            // - Dashed for remote/internet/tunnel/dial-in links (Direct P2P, AURP Router, ARAP Dial-In)
+            // - Dotted for indirect Relayed P2P peers (`isRelayed == true`)
+            let existingGwEdge = edgeByToID[st.gateway.id]
+            let gwStubStyle = trunkStubStyle(for: st.gateway, logicalEdge: existingGwEdge)
+            let gwLogicalEdge = existingGwEdge ?? NetworkMapEdge(
                 id: "edge:\(snapshot.hub.id)->\(st.gateway.id)",
                 fromNodeID: snapshot.hub.id,
                 toNodeID: st.gateway.id,
@@ -2512,13 +3168,15 @@ public enum NetworkMapLayoutEngine {
                 style: gwStubStyle,
                 packetCounter: gwLogicalEdge.packetCounter
             )
+            let stubStartY = isSingleDirectTrunk ? hubSize.height : topBusY
             routedEdges.append(NetworkMapEdgeLayout(
                 id: gwStubEdge.id,
                 edge: gwStubEdge,
                 points: [
-                    NetworkMapPoint(x: gwTopX, y: topBusY),
+                    NetworkMapPoint(x: gwTopX, y: stubStartY),
                     NetworkMapPoint(x: gwTopX, y: gwY),
-                ]
+                ],
+                tapStart: !isSingleDirectTrunk
             ))
 
             // Base hub -> gateway orthogonal pulse path
@@ -2530,7 +3188,8 @@ public enum NetworkMapLayoutEngine {
             ])
             pulsePaths[st.gateway.id] = gwPath
 
-            let fabricStyle: NetworkMapEdgeStyle = st.gateway.fabric.isDashed ? .dashed : .solid
+            // Level 2 -> Level 3 colored fabric spine & taps are always solid (devices sit on the gateway/peer's LAN).
+            let fabricStyle: NetworkMapEdgeStyle = .solid
 
             switch st.mode {
             case .empty:
@@ -2811,27 +3470,32 @@ public enum NetworkMapLayoutEngine {
             )
         )
 
-        // Horizontal trunk exit from Hub right edge to vertical distribution bar
-        let hubExitEdge = NetworkMapEdge(
-            id: "trunk:lr:hub-exit",
-            fromNodeID: snapshot.hub.id,
-            toNodeID: snapshot.hub.id,
-            fabric: .etherTalk,
-            isTrunk: true,
-            style: .solid
-        )
-        routedEdges.append(NetworkMapEdgeLayout(
-            id: hubExitEdge.id,
-            edge: hubExitEdge,
-            points: [
-                NetworkMapPoint(x: hubSize.width, y: hubDropY),
-                NetworkMapPoint(x: trunkX, y: hubDropY),
-            ]
-        ))
-
-        // Vertical trunk distribution bar (solid neutral, ZERO dots on trunk!)
+        // Vertical trunk distribution bar (solid neutral; 5x5 schematic dot at interior T/cross
+        // splits strictly between outer elbows, keeping outer 90° bends clean)
         let minTrunkY = min(hubDropY, gwCenters.min() ?? hubDropY)
         let maxTrunkY = max(hubDropY, gwCenters.max() ?? hubDropY)
+        let isSingleDirectTrunk = (subtrees.count == 1 && abs(maxTrunkY - minTrunkY) <= 0.5)
+
+        if !isSingleDirectTrunk {
+            // Horizontal trunk exit from Hub right edge to vertical distribution bar
+            let hubExitEdge = NetworkMapEdge(
+                id: "trunk:lr:hub-exit",
+                fromNodeID: snapshot.hub.id,
+                toNodeID: snapshot.hub.id,
+                fabric: .etherTalk,
+                isTrunk: true,
+                style: .solid
+            )
+            routedEdges.append(NetworkMapEdgeLayout(
+                id: hubExitEdge.id,
+                edge: hubExitEdge,
+                points: [
+                    NetworkMapPoint(x: hubSize.width, y: hubDropY),
+                    NetworkMapPoint(x: trunkX, y: hubDropY),
+                ]
+            ))
+        }
+
         if abs(maxTrunkY - minTrunkY) > 0.5 {
             let barEdge = NetworkMapEdge(
                 id: "trunk:lr:dist-bar",
@@ -2849,6 +3513,17 @@ public enum NetworkMapLayoutEngine {
                     NetworkMapPoint(x: trunkX, y: maxTrunkY),
                 ]
             ))
+
+            var interiorSplitYs: [Double] = []
+            for candidateY in [hubDropY] + gwCenters {
+                if candidateY > minTrunkY + 0.5 && candidateY < maxTrunkY - 0.5,
+                   !interiorSplitYs.contains(where: { abs($0 - candidateY) <= 0.5 }) {
+                    interiorSplitYs.append(candidateY)
+                }
+            }
+            for splitY in interiorSplitYs {
+                tapDots.append(NetworkMapTapDot(x: trunkX, y: splitY, fabric: .etherTalk, isTrunk: true))
+            }
         }
 
         for (si, st) in subtrees.enumerated() {
@@ -2861,9 +3536,13 @@ public enum NetworkMapLayoutEngine {
             )
             placed.append(NetworkMapNodeLayout(node: st.gateway, rect: gwRect))
 
-            // Trunk stub entering Level-2 gateway (dotted ONLY for Relayed P2P peers!)
-            let gwStubStyle: NetworkMapEdgeStyle = st.gateway.isRelayed ? .dotted : .solid
-            let gwLogicalEdge = edgeByToID[st.gateway.id] ?? NetworkMapEdge(
+            // Trunk stub entering Level-2 gateway:
+            // - Solid for local LAN interfaces (EtherTalk, LocalTalk, TCP/IP) and local non-tunneled routers
+            // - Dashed for remote/internet/tunnel/dial-in links (Direct P2P, AURP Router, ARAP Dial-In)
+            // - Dotted for indirect Relayed P2P peers (`isRelayed == true`)
+            let existingGwEdge = edgeByToID[st.gateway.id]
+            let gwStubStyle = trunkStubStyle(for: st.gateway, logicalEdge: existingGwEdge)
+            let gwLogicalEdge = existingGwEdge ?? NetworkMapEdge(
                 id: "edge:\(snapshot.hub.id)->\(st.gateway.id)",
                 fromNodeID: snapshot.hub.id,
                 toNodeID: st.gateway.id,
@@ -2881,13 +3560,15 @@ public enum NetworkMapLayoutEngine {
                 style: gwStubStyle,
                 packetCounter: gwLogicalEdge.packetCounter
             )
+            let stubStartX = isSingleDirectTrunk ? hubSize.width : trunkX
             routedEdges.append(NetworkMapEdgeLayout(
                 id: gwStubEdge.id,
                 edge: gwStubEdge,
                 points: [
-                    NetworkMapPoint(x: trunkX, y: cy),
+                    NetworkMapPoint(x: stubStartX, y: cy),
                     NetworkMapPoint(x: gwX, y: cy),
-                ]
+                ],
+                tapStart: !isSingleDirectTrunk
             ))
 
             let gwPath = simplifyOrthogonal([
@@ -2898,7 +3579,8 @@ public enum NetworkMapLayoutEngine {
             ])
             pulsePaths[st.gateway.id] = gwPath
 
-            let fabricStyle: NetworkMapEdgeStyle = st.gateway.fabric.isDashed ? .dashed : .solid
+            // Level 2 -> Level 3 colored fabric spine & taps are always solid (devices sit on the gateway/peer's LAN).
+            let fabricStyle: NetworkMapEdgeStyle = .solid
 
             switch st.mode {
             case .empty:
@@ -3027,6 +3709,30 @@ public enum NetworkMapLayoutEngine {
 
     // MARK: - Layout Helpers
 
+    /// Resolves the stroke style for the Level 1 -> Level 2 trunk stub entering a gateway or peer:
+    /// - `.dotted` for indirect Relayed P2P peers (`gateway.isRelayed == true`)
+    /// - Logical edge style from `NetworkMapSnapshot` when present (distinguishing remote/AURP
+    ///   routers `.dashed` from local non-tunneled RTMP routers `.solid`)
+    /// - Fallback from `gateway.fabric.isDashed` (`.dashed` for Direct P2P, remote/AURP routers,
+    ///   and ARAP Dial-In; `.solid` for local LAN ports and non-tunneled routers)
+    private static func trunkStubStyle(
+        for gateway: NetworkMapNode,
+        logicalEdge: NetworkMapEdge?
+    ) -> NetworkMapEdgeStyle {
+        if gateway.isRelayed {
+            return .dotted
+        }
+        if let logicalEdge {
+            return logicalEdge.style
+        }
+        if gateway.kind == .routerGateway {
+            let isAURP = gateway.routerPortID?.lowercased().hasPrefix("aurp:") == true
+                || gateway.subtitle.hasPrefix("AURP")
+            return isAURP ? .dashed : .solid
+        }
+        return gateway.fabric.isDashed ? .dashed : .solid
+    }
+
     private static func orderedGateways(in snapshot: NetworkMapSnapshot) -> [NetworkMapNode] {
         snapshot.nodes
             .filter { $0.kind.isGateway }
@@ -3078,15 +3784,37 @@ public enum NetworkMapLayoutEngine {
         )
     }
 
-    /// Removes consecutive duplicate points from an orthogonal pulse polyline.
-    private static func simplifyOrthogonal(_ pts: [NetworkMapPoint]) -> [NetworkMapPoint] {
+    /// Removes consecutive duplicate points, collinear intermediate points, and 180°
+    /// backtracking spikes from an orthogonal polyline while preserving all 90° corners.
+    static func simplifyOrthogonal(_ pts: [NetworkMapPoint]) -> [NetworkMapPoint] {
+        let eps = 0.001
         var out: [NetworkMapPoint] = []
         out.reserveCapacity(pts.count)
         for p in pts {
-            if let last = out.last, abs(last.x - p.x) < 0.001 && abs(last.y - p.y) < 0.001 {
+            if let last = out.last, abs(last.x - p.x) < eps && abs(last.y - p.y) < eps {
                 continue
             }
             out.append(p)
+            // Collapse collinear triples sharing X or Y (including 180° backtracking foldbacks).
+            while out.count >= 3 {
+                let c = out[out.count - 1]
+                let b = out[out.count - 2]
+                let a = out[out.count - 3]
+                let sameX = abs(a.x - b.x) < eps && abs(b.x - c.x) < eps
+                let sameY = abs(a.y - b.y) < eps && abs(b.y - c.y) < eps
+                if sameX || sameY {
+                    out.remove(at: out.count - 2)
+                    if out.count >= 2 {
+                        let prev = out[out.count - 2]
+                        let cur = out[out.count - 1]
+                        if abs(prev.x - cur.x) < eps && abs(prev.y - cur.y) < eps {
+                            out.removeLast()
+                        }
+                    }
+                } else {
+                    break
+                }
+            }
         }
         return out
     }

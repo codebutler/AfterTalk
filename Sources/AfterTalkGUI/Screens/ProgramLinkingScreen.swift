@@ -388,7 +388,7 @@ struct ProgramLinkingScreen: Screen {
                     } else {
                         ForEachIndex(ppc.eventLog.indices) { i in
                             let entry = ppc.eventLog[i]
-                            Text("[\(entry.timestamp)] \(entry.target) · \(entry.summary) -> \(entry.reply)").wrapped()
+                            Text("[\(entry.timestamp)] \(entry.target), \(entry.summary) -> \(entry.reply)").wrapped()
                         }
                     }
                 }

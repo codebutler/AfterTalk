@@ -71,6 +71,7 @@ struct AfterTalkMCPTests {
         #expect(toolNames.contains("mac_read_resource"))
         #expect(toolNames.contains("mac_get_icon"))
         #expect(toolNames.contains("mac_encode_archive"))
+        #expect(toolNames.contains("mac_unpack_archive"))
         #expect(toolNames.contains("mac_decode_media"))
         #expect(toolNames.contains("print_printers"))
         #expect(toolNames.contains("print_send"))
@@ -412,6 +413,51 @@ struct AfterTalkMCPTests {
         )
         #expect(rmRes.isError != true)
 
+        // 6b. mac_unpack_archive E2E: unpack nested .zip.bin.hqx straight onto the live AFPServerCore volume
+        let e2eApp = ClassicMacFile(
+            filename: "RetroApp",
+            fileType: FourCharCode("APPL"),
+            creator: FourCharCode("RAPP"),
+            finderFlags: [.hasBundle, .hasCustomIcon],
+            dataFork: Data("RetroApp AFP E2E data".utf8),
+            resourceFork: Data([0x00, 0x00, 0x01, 0x00, 0xCA, 0xFE, 0xBA, 0xBE])
+        )
+        let e2eZip = try MacZipArchive.encode(e2eApp, compress: true)
+        let e2eBin = MacBinary.encode(ClassicMacFile(filename: "RetroApp.zip", dataFork: e2eZip), version: .v3)
+        let e2eHqx = BinHex4.encode(ClassicMacFile(filename: "RetroApp.zip.bin", dataFork: e2eBin))
+        let e2eTempDir = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-mcp-unpack-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: e2eTempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: e2eTempDir) }
+        let e2eArchivePath = e2eTempDir.appendingPathComponent("RetroApp.zip.bin.hqx").path
+        try e2eHqx.write(to: URL(fileURLWithPath: e2eArchivePath))
+
+        let unpackRes = try await client.callTool(
+            name: "mac_unpack_archive",
+            arguments: [
+                "source": .object(["kind": .string("local"), "path": .string(e2eArchivePath)]),
+                "destination": .object(["kind": .string("afp"), "session_id": .string(sessionID), "path": .string("/Unpacked")]),
+                "dry_run": .bool(false),
+            ]
+        )
+        #expect(unpackRes.isError != true)
+        let unpackJSON = try decodeToolJSON(unpackRes.content)
+        #expect(unpackJSON["layer_chain"]?.stringValue == "BinHex 4.0 → MacBinary III → Mac .zip")
+        #expect(unpackJSON["files_written"]?.intValue == 1)
+
+        let unpackedStatRes = try await client.callTool(
+            name: "afp_stat",
+            arguments: [
+                "session_id": .string(sessionID),
+                "path": .string("/Unpacked/RetroApp"),
+            ]
+        )
+        #expect(unpackedStatRes.isError != true)
+        let unpackedStatJSON = try decodeToolJSON(unpackedStatRes.content)
+        #expect(unpackedStatJSON["data_fork_bytes"]?.intValue == e2eApp.dataFork.count)
+        #expect(unpackedStatJSON["resource_fork_bytes"]?.intValue == e2eApp.resourceFork.count)
+        #expect(unpackedStatJSON["file_type"]?.stringValue == "APPL")
+        #expect(unpackedStatJSON["creator"]?.stringValue == "RAPP")
+
         // 7. afp_disconnect
         let discRes = try await client.callTool(name: "afp_disconnect", arguments: ["session_id": .string(sessionID)])
         #expect(discRes.isError != true)
@@ -493,6 +539,46 @@ struct AfterTalkMCPTests {
         #expect(parsedZip.hasMacOSXMetadata)
         #expect(parsedZip.entries.first?.finderInfo?.fileType == FourCharCode("APPL"))
         #expect(!(parsedZip.entries.first?.resourceFork.isEmpty ?? true))
+
+        // Recursive unpack dry-run on nested Mac .zip -> BinHex 4.0 (.hqx) -> MacBinary III (.bin)
+        let nestedBin = MacBinary.encode(ClassicMacFile(
+            filename: "RetroApp.zip",
+            fileType: FourCharCode("ZIP "),
+            creator: FourCharCode("SIT!"),
+            dataFork: zipData
+        ), version: .v3)
+        let nestedHqx = BinHex4.encode(ClassicMacFile(
+            filename: "RetroApp.zip.bin",
+            fileType: FourCharCode("mBIN"),
+            creator: FourCharCode("SIT!"),
+            dataFork: nestedBin
+        ))
+        let nestedPath = tempDir.appendingPathComponent("RetroApp.zip.bin.hqx").path
+        try nestedHqx.write(to: URL(fileURLWithPath: nestedPath))
+
+        let dryRunRes = try await backend.unpackArchive(
+            source: .local(path: nestedPath),
+            destination: nil,
+            dryRun: true
+        )
+        #expect(dryRunRes.objectValue?["dry_run"]?.boolValue == true)
+        #expect(dryRunRes.objectValue?["layer_chain"]?.stringValue == "BinHex 4.0 → MacBinary III → Mac .zip")
+        #expect(dryRunRes.objectValue?["file_count"]?.intValue == 1)
+
+        // Recursive unpack to local directory preserving data fork, resource fork, and FinderInfo
+        let unpackOutDir = tempDir.appendingPathComponent("unpacked_out", isDirectory: true).path
+        let localUnpackRes = try await backend.unpackArchive(
+            source: .local(path: nestedPath),
+            destination: .local(path: unpackOutDir),
+            dryRun: false
+        )
+        #expect(localUnpackRes.objectValue?["dry_run"]?.boolValue == false)
+        #expect(localUnpackRes.objectValue?["destination_kind"]?.stringValue == "local")
+        #expect(localUnpackRes.objectValue?["files_written"]?.intValue == 1)
+        let unpackedAppPath = URL(fileURLWithPath: unpackOutDir).appendingPathComponent("RetroApp").path
+        #expect(FileManager.default.fileExists(atPath: unpackedAppPath))
+        #expect(MetadataPreserver.getFinderInfo(at: unpackedAppPath)?.fileType == FourCharCode("APPL"))
+        #expect(!(MetadataPreserver.readResourceFork(at: unpackedAppPath)?.isEmpty ?? true))
 
         await backend.shutdown()
     }
@@ -1574,6 +1660,98 @@ struct AfterTalkMCPTests {
         #expect(hcDecodedPNG.width == 512)
         #expect(hcDecodedPNG.height == 342)
     }
+    @Test("MCP talk_discover games_only schema and always-on p2p_status DDP priority telemetry")
+    func mcpGameModeAndGamesDiscovery() async throws {
+        let cfg = MCPConfiguration(
+            mode: .standalone,
+            enabledProfiles: [.core, .p2p],
+            readOnly: false
+        )
+        let backend = StandaloneMCPBackend(configuration: cfg)
+        let (server, eventTask) = await MCPServerFactory.makeServer(backend: backend)
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(name: "GameModeSchemaTestClient", version: "1.0.0")
+        _ = try await client.connect(transport: clientTransport)
+        defer {
+            eventTask.cancel()
+            Task { await client.disconnect(); await server.stop() }
+        }
+
+        // Verify `talk_discover` advertises `games_only` and `p2p_configure` does NOT expose a manual game_mode toggle
+        let tools = try await client.listTools().tools
+        let discoverTool = try #require(tools.first { $0.name == "talk_discover" })
+        let discoverJSON = String(data: try JSONEncoder().encode(discoverTool.inputSchema), encoding: .utf8) ?? ""
+        #expect(discoverJSON.contains("games_only"))
+
+        let p2pCfgTool = try #require(tools.first { $0.name == "p2p_configure" })
+        let p2pCfgJSON = String(data: try JSONEncoder().encode(p2pCfgTool.inputSchema), encoding: .utf8) ?? ""
+        #expect(!p2pCfgJSON.contains("game_mode"))
+        #expect(!p2pCfgJSON.contains("auto_engage_game_mode"))
+
+        // Verify `p2p_status` exposes read-only always-on DDP priority queue telemetry and auto_lan_bridge status
+        let status = try await backend.p2pStatus(includeDirectory: false, query: nil, accessFilter: nil)
+        let obj = try #require(status.objectValue)
+        let queueObj = try #require(obj["ddp_priority_queue"]?.objectValue)
+        #expect(queueObj["always_on"]?.boolValue == true)
+        #expect(queueObj["realtime_dispatched"]?.intValue != nil)
+        #expect(queueObj["background_anti_starvation_dispatched"]?.intValue != nil)
+
+        // Verify `p2p_configure` exposes `auto_lan_bridge` + `auto_lan_bridge_interfaces` and updates `p2p_status`
+        #expect(p2pCfgJSON.contains("auto_lan_bridge"))
+        #expect(p2pCfgJSON.contains("auto_lan_bridge_interfaces"))
+
+        let initialBridge = try #require(obj["auto_lan_bridge"]?.objectValue)
+        #expect(initialBridge["enabled"]?.boolValue == true)
+        #expect(initialBridge["state"]?.stringValue == "standby")
+
+        let disabledRes = try await backend.p2pConfigure(params: [
+            "auto_lan_bridge": .bool(false),
+            "auto_lan_bridge_interfaces": .array([.string("en0"), .string("ltoudp"), .string("aurp:ignored")]),
+        ])
+        let disabledBridge = try #require(disabledRes.objectValue?["auto_lan_bridge"]?.objectValue)
+        #expect(disabledBridge["enabled"]?.boolValue == false)
+        #expect(disabledBridge["state"]?.stringValue == "disabled")
+        #expect(disabledBridge["configured_interfaces"]?.arrayValue?.compactMap(\.stringValue) == ["en0", "ltoudp"])
+
+        let reenabledRes = try await backend.p2pConfigure(params: ["auto_lan_bridge": .bool(true)])
+        let reenabledBridge = try #require(reenabledRes.objectValue?["auto_lan_bridge"]?.objectValue)
+        #expect(reenabledBridge["enabled"]?.boolValue == true)
+        #expect(reenabledBridge["state"]?.stringValue == "standby")
+    }
+
+    @Test("talk_probe schema and dispatch expose RemoteHostInspectorService deep & multi-protocol probing")
+    func testTalkProbeSchemaAndDispatch() async throws {
+        let mock = MockGUIMCPBackend()
+        let (server, eventTask) = await MCPServerFactory.makeServer(backend: mock)
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(name: "ProbeTestClient", version: "1.0.0")
+        _ = try await client.connect(transport: clientTransport)
+        defer {
+            eventTask.cancel()
+        }
+
+        let toolsRes = try await client.listTools()
+        let probeTool = try #require(toolsRes.tools.first { $0.name == "talk_probe" })
+        let props = try #require(probeTool.inputSchema.objectValue?["properties"]?.objectValue)
+        #expect(props["deep"] != nil)
+        #expect(props["username"] != nil)
+        #expect(props["password"] != nil)
+        #expect(props["checks"] != nil)
+
+        let res = try await client.callTool(name: "talk_probe", arguments: [
+            "target": .string("Quadra 800"),
+            "checks": .array([.string("resolve"), .string("afp"), .string("ana"), .string("ppc")]),
+            "deep": .bool(true),
+        ])
+        #expect(res.isError != true)
+        let body = try #require(res.structuredContent?.objectValue)
+        #expect(body["target"]?.stringValue == "Quadra 800")
+        #expect(body["deep"]?.boolValue == true)
+        await client.disconnect()
+        await server.stop()
+    }
 }
 
 private final class FlagBox: @unchecked Sendable {
@@ -1604,8 +1782,23 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func listInterfaces() async -> Value { await standalone.listInterfaces() }
     func savedServersSnapshot() async -> Value { .object([:]) }
     func listZones(transport: TransportSpec?, localOnly: Bool, timeoutSeconds: Double) async throws -> Value { .object([:]) }
-    func discoverNetwork(transport: TransportSpec?, nbpObject: String?, nbpType: String?, zone: String?, probeAFP: Bool, groupByMachine: Bool, timeoutSeconds: Double) async throws -> Value { .object([:]) }
-    func probeTarget(target: String, transport: TransportSpec?, checks: [String]?, pingCount: Int, payloadSize: Int) async throws -> Value { .object([:]) }
+    func discoverNetwork(transport: TransportSpec?, nbpObject: String?, nbpType: String?, zone: String?, probeAFP: Bool, groupByMachine: Bool, timeoutSeconds: Double, gamesOnly: Bool) async throws -> Value { .object([:]) }
+    func probeTarget(
+        target: String,
+        transport: TransportSpec?,
+        checks: [String]?,
+        pingCount: Int,
+        payloadSize: Int,
+        deep: Bool,
+        username: String?,
+        password: String?
+    ) async throws -> Value {
+        .object([
+            "target": .string(target),
+            "deep": .bool(deep),
+            "reachable": .bool(true),
+        ])
+    }
     func networkTopologySnapshot() async -> Value { .object([:]) }
     func sniffPackets(transport: TransportSpec?, protocols: [String]?, maxPackets: Int, durationSeconds: Double, includeHex: Bool, redactCredentials: Bool) async throws -> Value { .object([:]) }
     func queryPackets(packetID: String?, protocols: [String]?, search: String?, source: String?, destination: String?, sinceID: UInt64?, limit: Int, includeDetails: Bool, includeHex: Bool, redactCredentials: Bool) async throws -> Value { .object([:]) }
@@ -1629,6 +1822,7 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func readResource(target: FileTarget, resourceType: String, resourceID: Int16, format: String) async throws -> (payload: Value, mediaContent: [Tool.Content]) { (.object([:]), []) }
     func getIcon(target: FileTarget?, sessionID: String?, creator: String?, fileType: String?, size: Int) async throws -> (payload: Value, pngData: Data) { (.object([:]), Data()) }
     func encodeArchive(source: FileTarget, outputLocalPath: String, format: String, macBinaryVersion: Int?) async throws -> Value { .object([:]) }
+    func unpackArchive(source: FileTarget, destination: FileTarget?, maxDepth: Int, maxTotalBytes: Int64, maxFileCount: Int, unpackDiskImages: Bool, unpackZip: Bool, strictDepth: Bool, dryRun: Bool, wrapMultipleRoots: Bool, clearHasBeenInited: Bool, createParents: Bool) async throws -> Value { .object([:]) }
     func queryTime(protocolMode: String, target: String?, transport: TransportSpec?, zone: String?, port: UInt16?, ntpVersion: UInt8?, localTime: Bool, timeoutSeconds: Double) async throws -> Value { .object([:]) }
     func queryPrinters(printer: String?, transport: TransportSpec?, zone: String?, printerTypes: [String]?, queryStatus: Bool) async throws -> Value { .object([:]) }
     func sendPrintJob(printer: String, localPath: String?, textContent: String?, postscriptContent: String?, printerType: String?, transport: TransportSpec?, zone: String?, color: Bool) async throws -> Value { .object([:]) }
@@ -1660,7 +1854,7 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func timbuktuDiscover(transport: TransportSpec?, zone: String?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
     func timbuktuInfo(target: String, service: String?, transport: TransportSpec?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
     func timbuktuScreenshot(target: String, transport: TransportSpec?, credentials: CredentialRef?, settleMilliseconds: Int?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data) { (.object([:]), Data()) }
-    func timbuktuInput(target: String, action: String, x: Int?, y: Int?, text: String?, modifiers: [String]?, captureScreenshot: Bool, settleMilliseconds: Int?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data?) { (.object([:]), nil) }
+    func timbuktuInput(target: String, action: String, x: Int?, y: Int?, key: String?, text: String?, modifiers: [String]?, captureScreenshot: Bool, settleMilliseconds: Int?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data?) { (.object([:]), nil) }
     func timbuktuFlashNote(target: String, message: String, attachments: [String]?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
 
     func guiGetState(path: String?) async throws -> Value {

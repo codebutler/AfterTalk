@@ -9,8 +9,10 @@
 import Foundation
 import AFPProtocol
 import AFPServer
+import AfterTalkClient
 import AppleTalkCore
 import AppleTalkP2P
+import AppleTalkRouter
 import ClassicMacArchives
 import PAPProtocol
 import SwiftImGui
@@ -63,13 +65,16 @@ func aftertalk_eth_mac(_ outPtr: UnsafeMutableRawPointer?) -> Int32 {
 /// Delivers one raw IEEE 802.3 / Ethernet II frame (without FCS, 14–1514 bytes) from the
 /// browser's JS L2 learning switch into AfterTalk's `QueuedFrameDevice` (`RawFrameDevice`)
 /// and pumps pending Swift concurrency tasks so AARP, NBP, AEP, and ASP/AFP replies leave promptly.
+/// Passively mirrored third-party unicast EtherTalk DDP frames record peer-to-peer flows without
+/// queueing into `QueuedFrameDevice` or forcing an executor poll.
 @_expose(wasm, "aftertalk_eth_rx")
 @_cdecl("aftertalk_eth_rx")
 func aftertalk_eth_rx(_ framePtr: UnsafeRawPointer?, _ frameLen: Int32) {
     guard wasiRuntimeReady, let framePtr, frameLen >= 14, frameLen <= 1518 else { return }
     let frame = Data(bytes: framePtr, count: Int(frameLen))
-    WASIVirtualEnvironment.receiveEthernetFrame(frame)
-    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+    if WASIVirtualEnvironment.receiveEthernetFrame(frame) {
+        _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+    }
 }
 
 /// Requests an immediate NBP `=:=@*` discovery pass across the virtual EtherTalk Phase 2 LAN.
@@ -306,6 +311,18 @@ final class WASIVirtualEnvironment {
     nonisolated(unsafe) static var ethTxCount: UInt64 = 0
     nonisolated(unsafe) static var ethRxCount: UInt64 = 0
 
+    /// Tracks whether the Network Map canvas is currently visible so incoming/outgoing
+    /// EtherTalk frames only wake the browser renderer when activity pulses can be seen.
+    nonisolated(unsafe) static var isNetworkMapVisible: Bool = true
+
+    /// Throttled O(1) wakeup signaling that fresh EtherTalk traffic arrived while the
+    /// Network Map is visible so pulses animate immediately even with a stationary cursor.
+    nonisolated static func markTrafficDirtyIfMapVisible() {
+        if isNetworkMapVisible && !Application.hasPendingRedraw {
+            Application.requestRedraw()
+        }
+    }
+
     /// When `true` (browser desktop virtual LAN demo), AfterTalk registers as `"AfterTalk"`
     /// on the shared L2 switch and keeps Chooser front-and-center for live Classic Macs.
     /// When `false` (standalone `scripts/wasm/gui/`), AfterTalk auto-opens `Macintosh HD`
@@ -321,29 +338,189 @@ final class WASIVirtualEnvironment {
     /// boot-time auto-start never overrides an explicit Stop action.
     nonisolated(unsafe) static var userStoppedP2P: Bool = false
 
-    /// Optional secondary `QueuedFrameDevice` tap used by the WASI ARAP `AppleTalkRouter`
-    /// so dial-in AppleTalk packets bridge directly onto both the browser L2 switch and
-    /// AfterTalk's own `AppleTalkNode` (`AFPServerCore`).
+    /// Locally administered unicast Ethernet MAC assigned to `wasm0`'s `EtherTalkRouterPort`,
+    /// distinct from `virtualMAC` (`02:af:7a:...`) so `AppleTalkRouter` and `AppleTalkNode`
+    /// never echo frames into each other and distinct browser tabs never collide.
+    nonisolated static let routerVirtualMAC: [UInt8] = [
+        0x02, 0xAF, 0x7B,
+        virtualMAC[3], virtualMAC[4], virtualMAC[5],
+    ]
+
+    /// Locally administered virtual MAC used exclusively for host-only intranode delivery
+    /// between `WASIVirtualEnvironment.node` and standalone (non-router-bridged) P2P peers.
+    nonisolated static let standaloneP2PVirtualMAC: [UInt8] = [
+        0x02, 0xAF, 0x7C,
+        virtualMAC[3], virtualMAC[4], virtualMAC[5],
+    ]
+
+    /// Registered `QueuedFrameDevice` taps owned by WASI `AppleTalkRouter` instances
+    /// (P2P auto-bridge, user Router, or ARAP dial-in), each paired with its Ethernet MAC.
+    private struct RouterTapEntry {
+        let id: UUID
+        let mac: [UInt8]
+        let device: QueuedFrameDevice
+    }
+
+    nonisolated(unsafe) private static var routerFrameTaps: [RouterTapEntry] = []
+
+    /// Legacy single-slot tap accessor kept for callers that expect a direct property.
     nonisolated(unsafe) static var routerFrameTap: QueuedFrameDevice?
+
+    /// Attaches a dedicated `QueuedFrameDevice` port on `wasm0` for an `EtherTalkRouterPort`
+    /// with a distinct Ethernet MAC (`mac`). Frames transmitted by the returned device are
+    /// delivered directly to `frameDevice`, any other attached taps, and `aftertalk_eth_tx`,
+    /// never echoing back to the originating tap.
+    nonisolated static func attachRouterFrameTap(
+        mac: [UInt8] = routerVirtualMAC,
+        capacity: Int = 512
+    ) -> (id: UUID, device: QueuedFrameDevice) {
+        let id = UUID()
+        let dev = QueuedFrameDevice(capacity: capacity) { frame in
+            WASIVirtualEnvironment.transmitFromRouterTap(frame, fromTapID: id)
+        }
+        routerFrameTaps.append(RouterTapEntry(id: id, mac: mac, device: dev))
+        return (id, dev)
+    }
+
+    /// Detaches and closes a previously attached `wasm0` router frame tap.
+    nonisolated static func detachRouterFrameTap(id: UUID) {
+        if let idx = routerFrameTaps.firstIndex(where: { $0.id == id }) {
+            let entry = routerFrameTaps.remove(at: idx)
+            entry.device.close()
+        }
+    }
 
     /// Real `QueuedFrameDevice` (`RawFrameDevice`) transmitting EtherTalk frames via `aftertalk_eth_tx`.
     /// Capacity 1024 accommodates rapid multi-machine AppleTalk bursts and ANA 32-packet screen updates.
+    ///
+    /// Also intercepts host-only traffic for standalone (non-router-bridged) P2P peers so Public
+    /// Guests and non-bridged Trusted Peers communicate directly with AfterTalk's own services
+    /// without ever exposing local `wasm0` Classic Mac VMs (`docs/P2P_PROTOCOL.md` §7.2, §7.3).
     nonisolated static let frameDevice: QueuedFrameDevice = QueuedFrameDevice(capacity: 1024) { frame in
+        if WASIVirtualEnvironment.interceptStandaloneP2PTransmit(frame) {
+            return
+        }
         WASIVirtualEnvironment.ethTxCount &+= 1
+        WASIVirtualEnvironment.markTrafficDirtyIfMapVisible()
         WASIVirtualEnvironment.routerFrameTap?.deliver(frame)
+        for tap in WASIVirtualEnvironment.routerFrameTaps {
+            tap.device.deliver(frame)
+        }
         frame.withUnsafeBytes { buf in
             aftertalk_eth_tx(buf.baseAddress, Int32(buf.count))
         }
     }
 
-    /// Transmits an Ethernet frame originated by `routerFrameTap` both out to the browser's
-    /// L2 switch (`aftertalk_eth_tx`) and directly into `frameDevice` (AfterTalk's own node).
-    nonisolated static func transmitFromRouterTap(_ frame: Data) {
+    /// Transmits an Ethernet frame originated by a `wasm0` router tap out to the browser's
+    /// L2 switch (`aftertalk_eth_tx`), `frameDevice` (AfterTalk's own node), and any other
+    /// attached taps — never echoing back to `fromTapID`.
+    nonisolated static func transmitFromRouterTap(_ frame: Data, fromTapID: UUID? = nil) {
         ethTxCount &+= 1
         frameDevice.deliver(frame)
+        for tap in routerFrameTaps where tap.id != fromTapID {
+            tap.device.deliver(frame)
+        }
         frame.withUnsafeBytes { buf in
             aftertalk_eth_tx(buf.baseAddress, Int32(buf.count))
         }
+    }
+
+    /// Intercepts outbound EtherTalk Phase 2 frames from `WASIVirtualEnvironment.node` that
+    /// belong exclusively to standalone (non-router-bridged) P2P peers on `P2PAppleTalkService`:
+    /// 1. Proxy-answers AARP Requests targeting a standalone peer network with `standaloneP2PVirtualMAC`.
+    /// 2. Routes unicast DDP targeting a standalone peer network (or `standaloneP2PVirtualMAC`)
+    ///    straight to `P2PAppleTalkService.sendDDP` without touching `wasm0` or `aftertalk_eth_tx`.
+    /// 3. Mirrors NBP `LkUp` / `BrRq` requests to `P2PAppleTalkService` (converting `BrRq` -> `LkUp`)
+    ///    while still allowing the frame to continue normally onto `wasm0`.
+    ///
+    /// - Returns: `true` if the frame was exclusively consumed for a standalone P2P peer.
+    private nonisolated static func interceptStandaloneP2PTransmit(_ frame: Data) -> Bool {
+        guard let mgr = P2PManager.activeInstance, mgr.hasStandalonePeersSync else {
+            return false
+        }
+        guard let parsed = EtherTalkFramer.parseDetailed(frame), parsed.framing == .phase2SNAP else {
+            return false
+        }
+
+        // 1. Proxy-answer AARP Requests targeting a standalone P2P peer network.
+        if !parsed.isAppleTalk {
+            guard let aarp = AARPHelper.parse(parsed.payload), aarp.function == 1 else {
+                return false
+            }
+            let targetNet = (UInt16(aarp.targetProto[1]) << 8) | UInt16(aarp.targetProto[2])
+            guard mgr.isStandalonePeerNetwork(targetNet) else { return false }
+            let resp = AARPHelper.buildResponse(
+                sourceMac: MacAddress(bytes: standaloneP2PVirtualMAC),
+                sourceProto: aarp.targetProto,
+                targetMac: aarp.sourceMac,
+                targetProto: aarp.sourceProto
+            )
+            let replyFrame = EtherTalkFramer.buildAARPFrame(
+                destination: aarp.sourceMac,
+                source: MacAddress(bytes: standaloneP2PVirtualMAC),
+                payload: resp
+            )
+            frameDevice.deliver(replyFrame)
+            return true
+        }
+
+        // 2. Unicast DDP targeting a standalone P2P peer network (or `standaloneP2PVirtualMAC`).
+        guard let ddp = DDPHelper.parse(parsed.payload, lapType: 2) else {
+            return false
+        }
+        let dstMatchesStandaloneMAC = parsed.destination.bytes == standaloneP2PVirtualMAC
+        if dstMatchesStandaloneMAC || mgr.isStandalonePeerNetwork(ddp.destination.network) {
+            let service = mgr.datagramService
+            let destination = ddp.destination
+            let srcSock = ddp.source.socket
+            let proto = ddp.protocolType
+            let payload = ddp.payload
+            Task {
+                try? await service.sendDDP(
+                    destination: destination,
+                    sourceSocket: srcSock,
+                    protocolType: proto,
+                    payload: payload
+                )
+            }
+            return true
+        }
+
+        // 3. Mirror NBP lookups (`LkUp` / `BrRq`) to standalone peers without blocking `wasm0`.
+        if ddp.protocolType == DDPConstants.protocolNBP,
+           ddp.destination.socket == NBPConstants.nisSocket,
+           let req = NBPParser.parseSingleTupleRequest(ddp.payload),
+           (req.function == NBPConstants.lookup || req.function == NBPConstants.brRq) {
+            let nbpPayload: Data
+            if req.function == NBPConstants.brRq {
+                // Convert `BrRq` (sent to `A-ROUTER`) into wildcard-zone `LkUp` for standalone peers
+                // while preserving the NBP ID and `WASIVirtualEnvironment.node` reply address.
+                nbpPayload = NBPBuilder.lookupPacket(
+                    object: req.tuple.object,
+                    type: req.tuple.type,
+                    zone: "*",
+                    id: req.id,
+                    address: AppleTalkAddress(
+                        network: req.tuple.network,
+                        node: req.tuple.node,
+                        socket: req.tuple.socket
+                    )
+                )
+            } else {
+                nbpPayload = ddp.payload
+            }
+            let service = mgr.datagramService
+            let srcSock = ddp.source.socket
+            Task {
+                try? await service.sendDDP(
+                    destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+                    sourceSocket: srcSock,
+                    protocolType: DDPConstants.protocolNBP,
+                    payload: nbpPayload
+                )
+            }
+        }
+        return false
     }
 
     /// Real multiplexed EtherTalk Phase 2 node (AARP, DDP, NBP socket 2, AEP socket 4, dynamic sockets).
@@ -377,12 +554,75 @@ final class WASIVirtualEnvironment {
 
     private init() {}
 
-    /// Delivers a raw Ethernet frame from the browser L2 switch into `frameDevice` (and the
-    /// optional WASI ARAP router bridge tap when active).
-    nonisolated static func receiveEthernetFrame(_ frame: Data) {
+    /// Delivers a raw Ethernet frame from the browser L2 switch into `frameDevice` (and any
+    /// active WASI `AppleTalkRouter` bridge taps).
+    ///
+    /// - Unicast frames addressed directly to an attached `AppleTalkRouter` tap MAC (e.g., a
+    ///   local Classic Mac routing traffic to a remote P2P peer through `routerVirtualMAC`) are
+    ///   delivered directly to the matching router tap without polluting `node`'s local-bus
+    ///   third-party peer flow counters (`AppleTalkRouter` records the real cross-fabric routed
+    ///   flow in `AppleTalkInterfaceTrafficRegistry`).
+    /// - Genuine third-party unicast EtherTalk DDP (`0x809B`) frames addressed to another local
+    ///   station's MAC are recorded passively as direct `(src -> dst)` peer flows — waking the
+    ///   renderer ONLY when the Network Map is visible.
+    ///
+    /// - Returns: `true` if the frame was delivered to `frameDevice` or a router tap and
+    ///   should be pumped by the WASI reactor; `false` if handled solely as passive peer telemetry.
+    @discardableResult
+    nonisolated static func receiveEthernetFrame(_ frame: Data) -> Bool {
+        // 1. Direct unicast addressed to an active WASI `AppleTalkRouter` tap MAC:
+        //    deliver exclusively to matching router tap(s) so `AppleTalkRouter` forwards it
+        //    and records the cross-fabric routed flow without false local-bus flow attribution.
+        if frame.count >= 14, !routerFrameTaps.isEmpty, (frame[frame.startIndex] & 0x01) == 0 {
+            let base = frame.startIndex
+            var matchedAnyTap = false
+            for tap in routerFrameTaps {
+                if tap.mac.count == 6
+                    && (0..<6).allSatisfy({ frame[base + $0] == tap.mac[$0] }) {
+                    tap.device.deliver(frame)
+                    matchedAnyTap = true
+                }
+            }
+            if matchedAnyTap {
+                ethRxCount &+= 1
+                markTrafficDirtyIfMapVisible()
+                return true
+            }
+        }
+
+        if let flow = AppleTalkNode.extractThirdPartyDDPFlow(
+            fromEthernetFrame: frame,
+            localMAC: virtualMAC,
+            localAddress: node.address
+        ) {
+            // `recordObservedPeerFlow` invokes `node`'s traffic observer, which calls
+            // `markTrafficDirtyIfMapVisible()` (no redraw when Network Map is hidden).
+            node.recordObservedPeerFlow(
+                sourceNetwork: flow.source.network,
+                sourceNode: flow.source.node,
+                destinationNetwork: flow.destination.network,
+                destinationNode: flow.destination.node
+            )
+            var deliveredToTap = false
+            if let routerTap = routerFrameTap {
+                routerTap.deliver(frame)
+                deliveredToTap = true
+            }
+            for tap in routerFrameTaps {
+                tap.device.deliver(frame)
+                deliveredToTap = true
+            }
+            return deliveredToTap
+        }
+
         ethRxCount &+= 1
+        markTrafficDirtyIfMapVisible()
         frameDevice.deliver(frame)
         routerFrameTap?.deliver(frame)
+        for tap in routerFrameTaps {
+            tap.device.deliver(frame)
+        }
+        return true
     }
 
     /// Boots the real EtherTalk Phase 2 `AppleTalkNode` (`QueuedFrameDevice`), starts AfterTalk's
@@ -393,8 +633,32 @@ final class WASIVirtualEnvironment {
         guard !booted else { return }
         booted = true
 
+        // Wake the renderer cleanly whenever real DDP frames or peer flows occur while Map is visible.
+        Self.node.setTrafficObserver {
+            WASIVirtualEnvironment.markTrafficDirtyIfMapVisible()
+        }
+        AppleTalkInterfaceTrafficRegistry.shared.setPacketObserver {
+            WASIVirtualEnvironment.markTrafficDirtyIfMapVisible()
+        }
+
         // Wire browser P2P fabric (`BroadcastChannel` multi-tab + WebRTC) into `P2PManager`.
         WASIP2PBridge.installHooks()
+
+        // Wire P2P auto-bridge local interfaces, RouterService handoff, and AFPServer P2P ACLs
+        // matching native `main.swift` so WASI shares the exact same lifecycle orchestration.
+        appState.p2pService.localInterfacesProvider = { ["wasm0"] }
+        appState.routerService.onRouterWillStart = { [weak appState] in
+            await appState?.p2pService.prepareForUserRouterStart()
+        }
+        appState.routerService.onRouterStateChanged = { [weak appState] router in
+            appState?.p2pService.attachRouter(router)
+        }
+        appState.fileSharingService.onServerStateChanged = { [weak appState] core in
+            appState?.p2pService.attachAFPServer(core)
+        }
+        appState.fileSharingService.p2pManagerProvider = { [weak appState] in
+            appState?.p2pService.manager
+        }
 
         // Wire browser virtual UDP (:387) into RFC 1504 AURP (`AURPTunnelService` & `AURPRouterPort`).
         AURPWireLinkRegistry.registerDefaultFactory { peerHost, peerPort, localPort in
@@ -442,10 +706,10 @@ final class WASIVirtualEnvironment {
         WASIWebSerialBridge.configureDefaults(appState: appState)
 
         // Initialize or migrate uncustomized P2P display names synchronously before the first
-        // frame renders so Settings -> Peers and the public Nostr Peers Directory immediately
-        // show a unique deterministic retro handle (e.g., "Cobalt Quadra A7F2") instead of
-        // "localhost" or the legacy shared "AfterTalk Browser" default, while preserving any
-        // custom user-edited display name.
+        // frame renders so the Network Map Hub, Chooser, Settings -> Peers, and the public
+        // Nostr Peers Directory immediately show a clean deterministic handle (e.g.,
+        // "AfterTalk-A7F2") instead of "localhost" or the legacy shared "AfterTalk Browser"
+        // default, while preserving any custom user-edited display name.
         let p2p = appState.p2pService
         let hadPersistedP2P = UserDefaults.standard.data(forKey: "AfterTalkGUI.P2PPreferences.v1") != nil
         let resolvedFingerprint: String = {
@@ -464,6 +728,16 @@ final class WASIVirtualEnvironment {
                 p2p.persistPreferences()
             }
         }
+        // In virtual LAN demo mode on a fresh profile, seed a unique per-browser AppleTalk
+        // zone name matching this peer's retro handle (<= 32 bytes) so two browser demos
+        // immediately show distinct remote zones in Classic Mac Chooser.
+        if Self.isVirtualLANMode && !hadPersistedP2P {
+            let uniqueZone = NBPNameMatcher.fitted(p2p.displayName, maxBytes: 32)
+            p2p.zoneName = uniqueZone.isEmpty ? "AfterTalk" : uniqueZone
+            if let pubIdx = PeerVisibility.allCases.firstIndex(of: .publicOpen) {
+                p2p.visibilityIndex = Int32(pubIdx)
+            }
+        }
 
         let bootTask = Task { @MainActor [weak self, weak appState] in
             guard let self, let appState else { return }
@@ -472,8 +746,43 @@ final class WASIVirtualEnvironment {
             }
 
             do {
-                // 1. Acquire a real conflict-free AppleTalk Phase 2 address (0xFF00..0xFFFE) via AARP Probes.
-                let nodeAddr = try await Self.node.start()
+                // 0. In virtual LAN demo mode, start Peer Sharing and seed `wasm0` with its safe
+                //    `.softSeed` `AppleTalkRouter` BEFORE `WASIVirtualEnvironment.node` and local
+                //    Classic Macs boot, so every virtual Mac acquires a directly routable Phase 2
+                //    address (`100-105`) and immediately learns remote P2P zones via ZIP/RTMP.
+                var seededLocalBridge: (routerAddress: AppleTalkAddress, range: AppleTalkNetworkRange, defaultZone: String)?
+                if Self.isVirtualLANMode && Self.autoStartP2P && !Self.userStoppedP2P {
+                    let p2p = appState.p2pService
+                    if !hadPersistedP2P || p2p.isEnabled {
+                        if let mgr = p2p.manager {
+                            let cfg = p2p.buildNodeConfig()
+                            await mgr.updateConfig { $0 = cfg }
+                        }
+                        p2p.start()
+                        if let mgr = p2p.manager {
+                            seededLocalBridge = await mgr.ensureLocalBridgeReady()
+                        }
+                    }
+                }
+
+                // Start the zero-idle-overhead standalone P2P node relay for non-router-bridged
+                // peers (Public Guests and Trusted Peers with `allowRouterBridge == false`).
+                if let mgr = appState.p2pService.manager {
+                    self.startStandaloneP2PNodeRelay(manager: mgr)
+                }
+
+                // 1. Acquire a real conflict-free AppleTalk Phase 2 address via AARP Probes
+                //    (inside the seeded `wasm0` cable range when active, else `0xFF00..0xFFFE`).
+                let preferredRange = seededLocalBridge.map { $0.range.start...$0.range.end }
+                let nodeAddr = try await Self.node.start(networkRange: preferredRange)
+                if let seeded = seededLocalBridge {
+                    await Self.node.setRouter(AppleTalkRouterInfo(
+                        address: seeded.routerAddress,
+                        networkRange: seeded.range,
+                        isExtended: true,
+                        defaultZone: seeded.defaultZone
+                    ))
+                }
 
                 // 2. Bind DDP socket 250 (classic AFP Server Listening Socket) on our real AppleTalkNode.
                 let sock = try await self.openServerSocket()
@@ -506,6 +815,13 @@ final class WASIVirtualEnvironment {
                         p2pAudience: defaultP2PAudience
                     ),
                 ]
+                if let mgr = appState.p2pService.manager {
+                    let metaRegistry = sharing.liveVolumeMeta
+                    afpConfig.dynamicAccessResolver = mgr.makeAFPAccessResolver { vid in
+                        metaRegistry.lookup(volumeID: vid)
+                    }
+                    afpConfig.sessionOriginResolver = mgr.makeAFPSessionOriginResolver()
+                }
                 if !Self.isVirtualLANMode {
                     afpConfig.loginMessage = "Welcome to \(serverName) — real AFP 2.2 over EtherTalk Phase 2 in WebAssembly!"
                 }
@@ -516,6 +832,7 @@ final class WASIVirtualEnvironment {
                     ioFactory: { sock }
                 )
                 self.serverCore = core
+                appState.p2pService.attachAFPServer(core)
 
                 // Sync live in-browser AFPServerCore with `appState.fileSharingService` so
                 // Settings -> AppleShare shows the live server, built-in `AfterTalk Shared`
@@ -603,23 +920,11 @@ final class WASIVirtualEnvironment {
                 await core.waitUntilListening()
                 self.serverRunning = true
 
-                // 3b. In virtual LAN demo mode, automatically start Peer Sharing (`P2PService` /
-                //     `BrowserP2PBridge`) unless disabled via `?nop2p=1` or an explicit user Stop.
-                //     Starting before virtual TCP/IP setup lets `P2PService.start()` complete its
-                //     initial snapshot update while `startVirtualTCPServices` awaits so `p2pRunning`
-                //     is immediately `true` as soon as the demo reports ready.
-                //     Note: `BrowserP2PBridge.start()` only opens the same-origin `BroadcastChannel`
-                //     (zero external network traffic or ICE/TURN probes until a user explicitly
-                //     creates or accepts a WebRTC offer/answer code).
+                // 3b. Ensure P2P snapshot is synced after AFPServerCore starts (in case P2P was
+                //     started above before AFPServerCore finished listening).
                 if Self.isVirtualLANMode && Self.autoStartP2P && !Self.userStoppedP2P {
                     let p2p = appState.p2pService
-                    if !hadPersistedP2P {
-                        p2p.zoneName = "AfterTalk"
-                        if let pubIdx = PeerVisibility.allCases.firstIndex(of: .publicOpen) {
-                            p2p.visibilityIndex = Int32(pubIdx)
-                        }
-                        p2p.start()
-                    } else if p2p.isEnabled {
+                    if (!hadPersistedP2P || p2p.isEnabled) && !p2p.snapshot.isRunning && !p2p.isStarting {
                         p2p.start()
                     }
                 }
@@ -686,6 +991,60 @@ final class WASIVirtualEnvironment {
         Task { @MainActor in
             await self.stopVirtualTCPServices()
         }
+    }
+
+    /// Runs a zero-polling event-driven relay delivering inbound DDP datagrams from
+    /// standalone (non-router-bridged) P2P peers (`P2PManager.datagramService`) straight into
+    /// `WASIVirtualEnvironment.frameDevice` — isolating local `wasm0` Classic Mac VMs while
+    /// keeping AfterTalk's own AFP server, Chooser, and WebMCP tools reachable to Public Guests
+    /// and non-bridged Trusted Peers (`docs/P2P_PROTOCOL.md` §7.2, §7.3).
+    private func startStandaloneP2PNodeRelay(manager: P2PManager) {
+        let service = manager.datagramService
+        let localVNet = manager.identity.defaultVirtualNetwork
+        let localVNode = manager.identity.defaultVirtualNode
+        let relayTask = Task<Void, Never> {
+            while !Task.isCancelled {
+                guard let datagram = try? await service.readDDP() else {
+                    break
+                }
+                guard let nodeAddr = Self.node.address else { continue }
+                // Rewrite packets targeting this node's standalone virtual address so
+                // `AppleTalkNodeRouting.accepts` accepts them on `WASIVirtualEnvironment.node`.
+                var dstNet = datagram.destinationNet
+                var dstNode = datagram.destinationNode
+                if dstNode != 0xFF && dstNet == localVNet && (dstNode == localVNode || dstNode == 1) {
+                    dstNet = nodeAddr.network
+                    dstNode = nodeAddr.node
+                }
+                let ddpBytes = DDPHelper.buildLongHeader(
+                    destination: AppleTalkAddress(
+                        network: dstNet,
+                        node: dstNode,
+                        socket: datagram.destinationSocket
+                    ),
+                    source: AppleTalkAddress(
+                        network: datagram.sourceNet,
+                        node: datagram.sourceNode,
+                        socket: datagram.sourceSocket
+                    ),
+                    protocolType: datagram.protocolType,
+                    payload: datagram.payload
+                )
+                let dstMac = (dstNode == 0xFF)
+                    ? EtherTalkConstants.broadcastMac
+                    : MacAddress(bytes: Self.virtualMAC)
+                let ethFrame = EtherTalkFramer.buildAppleTalkFrame(
+                    destination: dstMac,
+                    source: MacAddress(bytes: Self.standaloneP2PVirtualMAC),
+                    payload: ddpBytes
+                )
+                // Deliver ONLY to `frameDevice` (AfterTalk's own node) — NEVER to `aftertalk_eth_tx`
+                // or `routerFrameTaps`, preserving strict isolation for local Classic Mac VMs.
+                Self.frameDevice.deliver(ethFrame)
+                Self.markTrafficDirtyIfMapVisible()
+            }
+        }
+        serverTasks.append(relayTask)
     }
 
     /// Creates a real EtherTalk Phase 2 `AFPTransport` targeting an arbitrary AppleTalk
@@ -755,7 +1114,53 @@ final class WASIVirtualEnvironment {
 
     /// Handles a file dragged & dropped onto the browser canvas (or selected via Upload button).
     func handleDroppedFile(name: String, data: Data, appState: AppState) {
-        let format = ClassicMacArchiveFormat.detect(filename: name)
+        let format = ClassicMacArchiveFormat.detect(data: data, filename: name)
+        // Upload straight into the focused browser session (or primary Macintosh HD)
+        let targetSession = appState.focusedSession ?? appState.browserSessions.first
+
+        // Recursively unpack nested Classic Mac archives (.hqx, .bin, .sit, .dsk/.img/.smi,
+        // or Mac .zip / .sit.zip) directly onto the target writable AFP session.
+        if appState.autoDecodeArchivesOnUpload,
+           let targetSession,
+           !targetSession.isReadOnly,
+           let unpacked = try? ClassicMacUnpacker.unpack(dataFork: data, filename: name),
+           !unpacked.nodes.isEmpty {
+            let isPlainSingleLayerZip = (format == .macZip)
+                && !MacZipArchive.containsMacOSXMetadata(data)
+                && unpacked.layers.count <= 1
+            if !isPlainSingleLayerZip {
+                let client = targetSession.client
+                let volumeID = targetSession.volumeID
+                let dirID = targetSession.currentDirectoryID
+                let existingNames = Set(targetSession.allItems.map { $0.name.lowercased() })
+                let chain = unpacked.layerChainSummary(separator: " -> ")
+                Task { @MainActor in
+                    do {
+                        let summary = try await ClassicMacAFPUnpackUploader.upload(
+                            unpacked,
+                            client: client,
+                            volumeID: volumeID,
+                            directoryID: dirID,
+                            existingLowercasedNames: existingNames,
+                            wrapMultipleRoots: true
+                        )
+                        targetSession.unpackSummary = UnpackSummaryNotice(
+                            sourceName: name,
+                            layerChain: chain,
+                            filesWritten: summary.filesWritten,
+                            directoriesCreated: summary.directoriesCreated,
+                            totalBytes: summary.totalBytes,
+                            warnings: unpacked.warnings
+                        )
+                        targetSession.refresh()
+                    } catch {
+                        targetSession.onError?(error.localizedDescription)
+                    }
+                }
+                return
+            }
+        }
+
         if format == .diskImage {
             // Write to WASI /tmp or parse in memory via DiskImageSession
             let tempPath = "/tmp/\(UUID().uuidString)-\(name)"
@@ -765,49 +1170,6 @@ final class WASIVirtualEnvironment {
                 appState.openLocalDiskImage(url: url)
                 return
             }
-        }
-
-        // Upload straight into the focused browser session (or primary Macintosh HD)
-        let targetSession = appState.focusedSession ?? appState.browserSessions.first
-
-        // Unpack lossless macOS .zip (__MACOSX AppleDouble) archives directly onto the target AFP session
-        if appState.autoDecodeArchivesOnUpload,
-           format == .macZip,
-           MacZipArchive.containsMacOSXMetadata(data),
-           let archive = try? MacZipArchive.parse(data),
-           !archive.entries.isEmpty,
-           let targetSession,
-           !targetSession.isReadOnly {
-            let client = targetSession.client
-            let volumeID = targetSession.volumeID
-            let dirID = targetSession.currentDirectoryID
-            let existingNames = Set(targetSession.allItems.map { $0.name.lowercased() })
-            let stem = (name as NSString).deletingPathExtension
-            let wrapperName = stem.isEmpty ? nil : "\(stem) Folder"
-            let totalBytes = archive.entries.reduce(Int64(0)) {
-                $0 + Int64($1.dataFork.count + $1.resourceFork.count)
-            }
-            Task { @MainActor in
-                var used = existingNames
-                var done: Int64 = 0
-                do {
-                    try await BrowserSession.uploadMacZipArchive(
-                        archive,
-                        multiRootWrapperFolderName: wrapperName,
-                        client: client,
-                        volumeID: volumeID,
-                        directoryID: dirID,
-                        usedRootNames: &used,
-                        totalBytes: max(1, totalBytes),
-                        doneBytes: &done,
-                        onStatus: { _, _, _ in }
-                    )
-                    targetSession.refresh()
-                } catch {
-                    targetSession.onError?(error.localizedDescription)
-                }
-            }
-            return
         }
 
         guard let volume = primaryVolume else { return }

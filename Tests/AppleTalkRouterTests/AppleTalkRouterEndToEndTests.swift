@@ -546,6 +546,23 @@ struct AppleTalkRouterEndToEndTests {
             }
         }
         #expect(gotEchoReply)
+
+        // Verify AppleTalkRouter recorded both directions of the cross-fabric unicast flow
+        // (LocalTalk client <-> EtherTalk peer) for live Network Map Node A -> Node B pulses!
+        let routedFlows = await router.routedFlowSnapshot()
+        let reqFlow = AppleTalkFlowKey(
+            source: AppleTalkPeerKey(network: ltoAddr.network, node: ltoAddr.node),
+            destination: AppleTalkPeerKey(network: ethPeerAddr.network, node: ethPeerAddr.node)
+        )
+        let repFlow = AppleTalkFlowKey(
+            source: AppleTalkPeerKey(network: ethPeerAddr.network, node: ethPeerAddr.node),
+            destination: AppleTalkPeerKey(network: ltoAddr.network, node: ltoAddr.node)
+        )
+        #expect((routedFlows.peerFlows[reqFlow] ?? 0) >= 1)
+        #expect((routedFlows.peerFlows[repFlow] ?? 0) >= 1)
+        #expect(routedFlows.rxPackets == 0)
+        #expect(routedFlows.txPackets == 0)
+
         await router.stop()
     }
 
@@ -1071,7 +1088,7 @@ struct AppleTalkRouterEndToEndTests {
 
     // MARK: - 11. Strict Pairwise P2P Isolation vs. Local LAN Bridge & AURP <-> AURP Transit
 
-    /// Minimal in-memory `.p2p` exterior `RouterPort` for router-layer isolation tests.
+    /// Minimal in-memory exterior (`kind == .p2p` or `.aurp`) `RouterPort` for router-layer isolation tests.
     private actor MockP2PExteriorPort: RouterPort {
         nonisolated let id: String
         nonisolated let config: RouterPortConfig
@@ -1083,15 +1100,22 @@ struct AppleTalkRouterEndToEndTests {
         private var onExteriorEvent: (@Sendable (ExteriorPortRoutingEvent) async -> Void)?
         private var exportProvider: (@Sendable () async -> (routes: [AURPRouteTuple], zones: [UInt16: [String]]))?
         private var initialExportedRoutes: [AURPRouteTuple] = []
+        private var initialExportedZones: [UInt16: [String]] = [:]
         private var sentDDPs: [DDPDatagram] = []
+        private var pushedUpdates: [[AURPEventTuple]] = []
 
-        init(id: String, address: AppleTalkAddress, policy: PortForwardingPolicy) {
+        init(
+            id: String,
+            kind: RouterPortKind = .p2p,
+            address: AppleTalkAddress,
+            policy: PortForwardingPolicy
+        ) {
             self.id = id
             self.address = address
             self.config = RouterPortConfig(
                 id: id,
-                kind: .p2p,
-                interface: "p2p://\(id)",
+                kind: kind,
+                interface: "\(kind.rawValue)://\(id)",
                 seedMode: .nonSeed,
                 forwardingPolicy: policy
             )
@@ -1109,6 +1133,7 @@ struct AppleTalkRouterEndToEndTests {
             // registration-order race before `activePorts[port.id]` is populated.
             let exported = await exportRoutesAndZones()
             self.initialExportedRoutes = exported.routes
+            self.initialExportedZones = exported.zones
             return address
         }
 
@@ -1120,6 +1145,10 @@ struct AppleTalkRouterEndToEndTests {
 
         func sendDDP(_ datagram: DDPDatagram, target: RouterPortDeliveryTarget) async throws {
             sentDDPs.append(datagram)
+        }
+
+        func pushExteriorUpdate(_ events: [AURPEventTuple]) async {
+            pushedUpdates.append(events)
         }
 
         func close() async {}
@@ -1147,8 +1176,15 @@ struct AppleTalkRouterEndToEndTests {
             return (await exportProvider()).routes
         }
 
+        func fetchExportedRoutesAndZonesNow() async -> (routes: [AURPRouteTuple], zones: [UInt16: [String]]) {
+            guard let exportProvider else { return ([], [:]) }
+            return await exportProvider()
+        }
+
         func initialExportSnapshot() -> [AURPRouteTuple] { initialExportedRoutes }
+        func initialExportZonesSnapshot() -> [UInt16: [String]] { initialExportedZones }
         func receivedDDPs() -> [DDPDatagram] { sentDDPs }
+        func receivedExteriorUpdates() -> [[AURPEventTuple]] { pushedUpdates }
     }
 
     @Test("Strict exterior-to-exterior isolation: forbids P2P<->P2P, P2P<->AURP, and AURP<->AURP routes & DDP, preserves Local LAN<->P2P and Local LAN<->AURP")
@@ -1457,7 +1493,7 @@ struct AppleTalkRouterEndToEndTests {
         await routerAurpA.stop()
     }
 
-    @Test("RFC 1504 exportRoutesAndZones increments hop count by +1 and drops routes reaching >= 15")
+    @Test("RFC 1504 exportRoutesAndZones increments hop count by +1 and drops routes reaching >= 15 for AURP while restricting P2P to directly connected segments")
     func exportRoutesIncrementsHopCountAndDropsHopLimit() async throws {
         let lan = RouterTestSwitch()
         let localEthCfg = RouterPortConfig(
@@ -1477,18 +1513,27 @@ struct AppleTalkRouterEndToEndTests {
         try await router.start()
         defer { Task { await router.stop() } }
 
-        // Attach an exterior P2P port with local LAN bridging enabled so we can inspect exported hop counts.
+        // Attach both an `.aurp` exterior port (RFC 1504 multi-hop) and a `.p2p` exterior port
+        // (strictly directly-connected local segments only) to verify both invariants side-by-side.
+        let aurpPort = MockP2PExteriorPort(
+            id: "aurp-hop-test",
+            kind: .aurp,
+            address: AppleTalkAddress(network: 100, node: 1, socket: 0),
+            policy: .unrestricted
+        )
         let p2pPort = MockP2PExteriorPort(
             id: "p2p-hop-test",
+            kind: .p2p,
             address: AppleTalkAddress(network: 100, node: 1, socket: 0),
             policy: .trustedPeer(allowLocalLANBridge: true)
         )
+        try await router.attachPort(aurpPort)
         try await router.attachPort(p2pPort)
 
         // Inject a neighbor RTMP Data packet on `local-eth` (from downstream router 100.2) advertising:
-        //   - net 600 at RTMP distance 0  -> learned at distance 1  -> must export at distance 2
-        //   - net 601 at RTMP distance 12 -> learned at distance 13 -> must export at distance 14
-        //   - net 602 at RTMP distance 13 -> learned at distance 14 -> advertisedDistance == 15 -> MUST BE OMITTED!
+        //   - net 600 at RTMP distance 0  -> learned at distance 1  -> AURP exports at distance 2; P2P omits
+        //   - net 601 at RTMP distance 12 -> learned at distance 13 -> AURP exports at distance 14; P2P omits
+        //   - net 602 at RTMP distance 13 -> learned at distance 14 -> AURP omits (14 + 1 == 15); P2P omits
         let rtmpTuples: [RTMPRouteTuple] = [
             RTMPRouteTuple(networkRange: AppleTalkNetworkRange(start: 600, end: 600), distance: 0, isExtended: false),
             RTMPRouteTuple(networkRange: AppleTalkNetworkRange(start: 601, end: 601), distance: 12, isExtended: false),
@@ -1535,14 +1580,478 @@ struct AppleTalkRouterEndToEndTests {
         #expect(snapRoutes.first(where: { $0.networkRange.start == 601 })?.hops == 13)
         #expect(snapRoutes.first(where: { $0.networkRange.start == 602 })?.hops == 14)
 
-        // Verify RFC 1504 export increments each distance by +1 and drops net 602 (14 + 1 == 15)
-        let exported = await router.exportRoutesAndZones(forDestinationPort: p2pPort.id).routes
-        let distByStart = Dictionary(uniqueKeysWithValues: exported.map { ($0.rangeStart, $0.distance) })
+        // Verify RFC 1504 AURP export increments each distance by +1 and drops net 602 (14 + 1 == 15)
+        let aurpExported = await router.exportRoutesAndZones(forDestinationPort: aurpPort.id).routes
+        let aurpDistByStart = Dictionary(uniqueKeysWithValues: aurpExported.map { ($0.rangeStart, $0.distance) })
+        #expect(aurpDistByStart[100] == 1, "AURP: directly connected local LAN (distance 0) must export at distance 1")
+        #expect(aurpDistByStart[600] == 2, "AURP: 1-hop local routed network (distance 1) must export at distance 2")
+        #expect(aurpDistByStart[601] == 14, "AURP: 13-hop local routed network (distance 13) must export at distance 14")
+        #expect(aurpDistByStart[602] == nil, "AURP: 14-hop local routed network (14 + 1 == 15 >= maxDistance) must be omitted")
 
-        #expect(distByStart[100] == 1, "Directly connected local LAN (distance 0) must export at distance 1")
-        #expect(distByStart[600] == 2, "1-hop local routed network (distance 1) must export at distance 2")
-        #expect(distByStart[601] == 14, "13-hop local routed network (distance 13) must export at distance 14")
-        #expect(distByStart[602] == nil, "14-hop local routed network (14 + 1 == 15 >= maxDistance) must be omitted")
+        // Verify P2P export strictly includes ONLY directly connected local LAN (100), omitting ALL indirect RTMP routes
+        let p2pExported = await router.exportRoutesAndZones(forDestinationPort: p2pPort.id).routes
+        let p2pDistByStart = Dictionary(uniqueKeysWithValues: p2pExported.map { ($0.rangeStart, $0.distance) })
+        #expect(p2pDistByStart == [100: 1], "P2P must ONLY export directly connected local LAN (100) and never indirect RTMP routes (600/601/602)")
+
+        await router.stop()
+    }
+
+    // MARK: - 12. P2P Local LAN Bridging GlobalTalk / External Router Isolation
+
+    @Test("P2P Local LAN Bridging strictly isolates external router (Apple Internet Router / GlobalTalk) routes, DDP, NBP, and exterior updates")
+    func p2pLocalLANBridgeIsolatesExternalRouterGlobalTalk() async throws {
+        // Topology simulating a home EtherTalk LAN that ALSO has an external router (Apple Internet
+        // Router 3.0 / jrouter) connected to GlobalTalk:
+        //   - Local EtherTalk `en0`: directly connected net 100-100, zone "Home", AfterTalk at 100.1
+        //   - External AIR router on `en0` at 100.42: advertises GlobalTalk net 5000-5000 (distance 1,
+        //     nextIR = 100.42, zone "GlobalTalk") over RTMP + ZIP
+        //   - Directly connected local Mac on `en0` at 100.7 (plus unnumbered startup node 0.7)
+        //   - P2P Trusted Peer `p2p-peer`: net 200-200, zone "PeerZone", allowLocalLANBridge = true
+        //   - Auxiliary AURP port `aurp-peer`: verifies RFC 1504 multi-hop export & aging ND updates stay intact
+
+        let lanEn0 = RouterTestSwitch()
+        let en0Cfg = RouterPortConfig(
+            id: "en0",
+            kind: .etherTalk,
+            interface: "en0",
+            seedMode: .seed,
+            networkRange: AppleTalkNetworkRange(start: 100, end: 100),
+            zones: ["Home"],
+            preferredNode: 1
+        )
+        let hubMac: [UInt8] = [0x02, 0xAA, 0x10, 0, 0, 1]
+        let airMac: [UInt8] = [0x02, 0xAA, 0x10, 0, 0, 0x42]
+        let localMacAddr: [UInt8] = [0x02, 0xAA, 0x10, 0, 0, 0x07]
+
+        let hubDev = lanEn0.attachDevice(mac: hubMac)
+        let airDev = lanEn0.attachDevice(mac: airMac)
+        let localMacDev = lanEn0.attachDevice(mac: localMacAddr)
+        defer {
+            hubDev.close()
+            airDev.close()
+            localMacDev.close()
+        }
+
+        // Answer AARP probes for external AIR (100.42) and local Mac (100.7) so EtherTalkRouterPort
+        // can resolve their link MACs and transmit unicast DDP frames directly onto `lanEn0`.
+        let responderLock = NSLock()
+        nonisolated(unsafe) var framesToAIR: [DDPDatagram] = []
+        nonisolated(unsafe) var framesToLocalMac: [DDPDatagram] = []
+        nonisolated(unsafe) var nbpLkUpsOnEn0: [(zone: String, tuple: NBPTuple)] = []
+        nonisolated(unsafe) var nbpFwdReqsOnEn0: [(dst: AppleTalkAddress, tuple: NBPTuple)] = []
+
+        lanEn0.tap { frame in
+            guard let parsed = EtherTalkFramer.parse(frame) else { return }
+            if !parsed.isAppleTalk, let aarp = AARPHelper.parse(parsed.payload), aarp.function == 1 {
+                let targetNet = UInt16(aarp.targetProto[1]) << 8 | UInt16(aarp.targetProto[2])
+                let targetNode = aarp.targetProto[3]
+                if targetNet == 100 && targetNode == 0x42 {
+                    let resp = AARPHelper.buildResponse(
+                        sourceMac: MacAddress(bytes: airMac),
+                        sourceProto: AARPHelper.phase2ProtocolAddress(network: 100, node: 0x42),
+                        targetMac: aarp.sourceMac,
+                        targetProto: aarp.sourceProto
+                    )
+                    let respFrame = EtherTalkFramer.buildAARPFrame(
+                        destination: aarp.sourceMac,
+                        source: MacAddress(bytes: airMac),
+                        payload: resp
+                    )
+                    lanEn0.forward(respFrame, from: airMac)
+                } else if targetNet == 100 && targetNode == 0x07 {
+                    let resp = AARPHelper.buildResponse(
+                        sourceMac: MacAddress(bytes: localMacAddr),
+                        sourceProto: AARPHelper.phase2ProtocolAddress(network: 100, node: 0x07),
+                        targetMac: aarp.sourceMac,
+                        targetProto: aarp.sourceProto
+                    )
+                    let respFrame = EtherTalkFramer.buildAARPFrame(
+                        destination: aarp.sourceMac,
+                        source: MacAddress(bytes: localMacAddr),
+                        payload: resp
+                    )
+                    lanEn0.forward(respFrame, from: localMacAddr)
+                }
+                return
+            }
+
+            guard parsed.isAppleTalk, let ddp = DDPHelper.parse(parsed.payload, lapType: 2) else { return }
+            let dstMAC = Array(frame.prefix(6))
+            let srcMAC = Array(frame[6..<12])
+
+            // Ignore frames originated by our simulated external AIR / local Mac
+            guard srcMAC == hubMac else { return }
+
+            // Answer AfterTalk's ZIP Query for GlobalTalk net 5000 from AIR (100.42)
+            if ddp.protocolType == ZIPConstants.ddpProtocolType,
+               ddp.destination.socket == ZIPConstants.socket,
+               let queried = ZIPParser.parseQuery(ddp.payload),
+               queried.contains(5000) {
+                let zipReplies = ZIPBuilder.replyPackets(networkZones: [(network: 5000, zones: ["GlobalTalk"])])
+                for replyPayload in zipReplies {
+                    let replyDDP = DDPHelper.buildLongHeader(
+                        destination: ddp.source,
+                        source: AppleTalkAddress(network: 100, node: 0x42, socket: ZIPConstants.socket),
+                        protocolType: ZIPConstants.ddpProtocolType,
+                        payload: replyPayload
+                    )
+                    let replyFrame = EtherTalkFramer.buildAppleTalkFrame(
+                        destination: MacAddress(bytes: hubMac),
+                        source: MacAddress(bytes: airMac),
+                        payload: replyDDP
+                    )
+                    lanEn0.forward(replyFrame, from: airMac)
+                }
+                return
+            }
+
+            responderLock.withLock {
+                if dstMAC == airMac {
+                    framesToAIR.append(ddp)
+                }
+                if dstMAC == localMacAddr {
+                    framesToLocalMac.append(ddp)
+                }
+                if ddp.protocolType == DDPConstants.protocolNBP,
+                   let nbp = NBPParser.parseSingleTupleRequest(ddp.payload) {
+                    if nbp.function == NBPConstants.lookup {
+                        nbpLkUpsOnEn0.append((nbp.tuple.zone, nbp.tuple))
+                    } else if nbp.function == NBPConstants.fwdReq {
+                        nbpFwdReqsOnEn0.append((ddp.destination, nbp.tuple))
+                    }
+                }
+            }
+        }
+
+        let router = AppleTalkRouter(
+            config: AppleTalkRouterConfig(
+                ports: [en0Cfg],
+                rtmpBroadcastInterval: .seconds(60),
+                rtmpValidityInterval: .seconds(60),
+                zipQueryInterval: .milliseconds(100)
+            ),
+            ports: [
+                EtherTalkRouterPort(config: en0Cfg, device: hubDev, mac: hubMac, probeCount: 1, probeInterval: .milliseconds(5)),
+            ]
+        )
+        try await router.start()
+        defer { Task { await router.stop() } }
+
+        // Attach P2P peer with allowLocalLANBridge = true, plus an AURP port for regression verification
+        let p2pPort = MockP2PExteriorPort(
+            id: "p2p-peer",
+            kind: .p2p,
+            address: AppleTalkAddress(network: 100, node: 1, socket: 0),
+            policy: .trustedPeer(allowLocalLANBridge: true)
+        )
+        let aurpPort = MockP2PExteriorPort(
+            id: "aurp-peer",
+            kind: .aurp,
+            address: AppleTalkAddress(network: 100, node: 1, socket: 0),
+            policy: .unrestricted
+        )
+        try await router.attachPort(p2pPort)
+        try await router.attachPort(aurpPort)
+        await p2pPort.advertise(range: AppleTalkNetworkRange(start: 200, end: 200), zone: "PeerZone")
+
+        // External Apple Internet Router (100.42 on en0) advertises remote GlobalTalk net 5000-5000
+        let airRTMPPayloads = RTMPBuilder.dataPackets(
+            routerNet: 100,
+            routerNode: 0x42,
+            portRange: AppleTalkNetworkRange(start: 100, end: 100),
+            isExtended: true,
+            tuples: [
+                RTMPRouteTuple(networkRange: AppleTalkNetworkRange(start: 5000, end: 5000), distance: 0, isExtended: true),
+            ]
+        )
+        for payload in airRTMPPayloads {
+            let ddpBytes = DDPHelper.buildLongHeader(
+                destination: AppleTalkAddress(network: 0, node: 0xFF, socket: RTMPConstants.socket),
+                source: AppleTalkAddress(network: 100, node: 0x42, socket: RTMPConstants.socket),
+                protocolType: RTMPConstants.dataProtocolType,
+                payload: payload
+            )
+            let frame = EtherTalkFramer.buildAppleTalkFrame(
+                destination: MacAddress(bytes: hubMac),
+                source: MacAddress(bytes: airMac),
+                payload: ddpBytes
+            )
+            lanEn0.forward(frame, from: airMac)
+        }
+
+        // Wait until AfterTalk learns net 5000 (distance = 1, nextIR = 100.42) AND zone "GlobalTalk" via ZIP
+        let learnDeadline = ContinuousClock.now + .seconds(5)
+        var learnedGlobalTalk = false
+        while ContinuousClock.now < learnDeadline {
+            let snap = await router.snapshot()
+            if let gtRoute = snap.routes.first(where: { $0.networkRange == AppleTalkNetworkRange(start: 5000, end: 5000) }),
+               gtRoute.hops == 1,
+               gtRoute.nextHop?.network == 100,
+               gtRoute.nextHop?.node == 0x42,
+               gtRoute.zones == ["GlobalTalk"] {
+                learnedGlobalTalk = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(learnedGlobalTalk, "Router must learn GlobalTalk net 5000 (dist 1, nextIR 100.42, zone GlobalTalk) via RTMP + ZIP")
+
+        // 1. Route & Zone Export: P2P sees ONLY 100-100 ("Home"), NEVER 5000-5000 ("GlobalTalk");
+        //    AURP preserves RFC 1504 multi-hop export (100-100 at dist 1 AND 5000-5000 at dist 2).
+        let p2pExport = await p2pPort.fetchExportedRoutesAndZonesNow()
+        #expect(p2pExport.routes.map(\.rangeStart) == [100], "P2P must ONLY export directly connected local net 100")
+        #expect(p2pExport.routes.first?.distance == 1)
+        #expect(p2pExport.zones == [100: ["Home"]], "P2P must ONLY export local zone Home, never GlobalTalk")
+
+        let aurpExport = await aurpPort.fetchExportedRoutesAndZonesNow()
+        #expect(Set(aurpExport.routes.map(\.rangeStart)) == [100, 5000], "AURP preserves RFC 1504 multi-hop local RTMP export")
+        #expect(aurpExport.zones[5000] == ["GlobalTalk"])
+
+        // 2. RTMP learning/updating 5000-5000 must NOT push exterior updates to P2P
+        #expect(await p2pPort.receivedExteriorUpdates().isEmpty, "Learning GlobalTalk via RTMP must never push exterior updates to P2P")
+
+        // 3. DDP P2P -> GlobalTalk (5000.10 via nextIR 100.42) MUST BE DROPPED
+        let p2pToGlobalTalk = Data([0x01]) + Data("FORBIDDEN-P2P-TO-GLOBALTALK".utf8)
+        await p2pPort.injectDDP(DDPDatagram(
+            source: AppleTalkAddress(network: 200, node: 10, socket: 0x40),
+            destination: AppleTalkAddress(network: 5000, node: 10, socket: DDPConstants.aepSocket),
+            protocolType: DDPConstants.protocolAEP,
+            payload: p2pToGlobalTalk
+        ))
+
+        // 4. DDP GlobalTalk (5000.10 arriving on en0 via AIR) -> P2P (200.10) MUST BE DROPPED
+        let globalTalkToP2P = Data([0x01]) + Data("FORBIDDEN-GLOBALTALK-TO-P2P".utf8)
+        let gtDDPBytes = DDPHelper.buildLongHeader(
+            destination: AppleTalkAddress(network: 200, node: 10, socket: DDPConstants.aepSocket),
+            source: AppleTalkAddress(network: 5000, node: 10, socket: 0x40),
+            protocolType: DDPConstants.protocolAEP,
+            payload: globalTalkToP2P
+        )
+        lanEn0.forward(
+            EtherTalkFramer.buildAppleTalkFrame(
+                destination: MacAddress(bytes: hubMac),
+                source: MacAddress(bytes: airMac),
+                payload: gtDDPBytes
+            ),
+            from: airMac
+        )
+
+        // 5. DDP Directly Connected Local Mac (100.7) <-> P2P (200.10) AND Unnumbered Local (0.7) -> P2P MUST SUCCEED
+        let p2pToLocalMac = Data([0x01]) + Data("ALLOWED-P2P-TO-LOCAL-MAC".utf8)
+        await p2pPort.injectDDP(DDPDatagram(
+            source: AppleTalkAddress(network: 200, node: 10, socket: 0x40),
+            destination: AppleTalkAddress(network: 100, node: 0x07, socket: DDPConstants.aepSocket),
+            protocolType: DDPConstants.protocolAEP,
+            payload: p2pToLocalMac
+        ))
+
+        let localMacToP2P = Data([0x01]) + Data("ALLOWED-LOCAL-MAC-TO-P2P".utf8)
+        let localDDPBytes = DDPHelper.buildLongHeader(
+            destination: AppleTalkAddress(network: 200, node: 10, socket: DDPConstants.aepSocket),
+            source: AppleTalkAddress(network: 100, node: 0x07, socket: 0x41),
+            protocolType: DDPConstants.protocolAEP,
+            payload: localMacToP2P
+        )
+        lanEn0.forward(
+            EtherTalkFramer.buildAppleTalkFrame(
+                destination: MacAddress(bytes: hubMac),
+                source: MacAddress(bytes: localMacAddr),
+                payload: localDDPBytes
+            ),
+            from: localMacAddr
+        )
+
+        let unnumberedLocalToP2P = Data([0x01]) + Data("ALLOWED-UNNUMBERED-LOCAL-TO-P2P".utf8)
+        let unnumberedDDPBytes = DDPHelper.buildLongHeader(
+            destination: AppleTalkAddress(network: 200, node: 10, socket: DDPConstants.aepSocket),
+            source: AppleTalkAddress(network: 0, node: 0x07, socket: 0x42),
+            protocolType: DDPConstants.protocolAEP,
+            payload: unnumberedLocalToP2P
+        )
+        lanEn0.forward(
+            EtherTalkFramer.buildAppleTalkFrame(
+                destination: MacAddress(bytes: hubMac),
+                source: MacAddress(bytes: localMacAddr),
+                payload: unnumberedDDPBytes
+            ),
+            from: localMacAddr
+        )
+
+        // 6a. NBP BrRq for "GlobalTalk" from P2P peer MUST NOT forward FwdReq to nextIR 100.42
+        let p2pBrRqGlobalTalk = NBPBuilder.broadcastRequestPacket(
+            object: "=", type: "AFPServer", zone: "GlobalTalk", id: 1,
+            address: AppleTalkAddress(network: 200, node: 10, socket: 0x50)
+        )
+        await p2pPort.injectDDP(DDPDatagram(
+            source: AppleTalkAddress(network: 200, node: 10, socket: 0x50),
+            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+            protocolType: DDPConstants.protocolNBP,
+            payload: p2pBrRqGlobalTalk
+        ))
+
+        // 6b. NBP FwdReq targeting 5000.0 from P2P peer MUST BE DROPPED (never forwarded to 100.42)
+        let p2pFwdReqGlobalTalk = NBPBuilder.forwardRequestPacket(
+            object: "=", type: "AFPServer", zone: "GlobalTalk", id: 2,
+            address: AppleTalkAddress(network: 200, node: 10, socket: 0x50)
+        )
+        await p2pPort.injectDDP(DDPDatagram(
+            source: AppleTalkAddress(network: 200, node: 10, socket: 0x50),
+            destination: AppleTalkAddress(network: 5000, node: 0x00, socket: NBPConstants.nisSocket),
+            protocolType: DDPConstants.protocolNBP,
+            payload: p2pFwdReqGlobalTalk
+        ))
+
+        // 6c. NBP BrRq for directly connected "Home" from P2P peer MUST emit LkUp on en0
+        let p2pBrRqHome = NBPBuilder.broadcastRequestPacket(
+            object: "=", type: "AFPServer", zone: "Home", id: 3,
+            address: AppleTalkAddress(network: 200, node: 10, socket: 0x50)
+        )
+        await p2pPort.injectDDP(DDPDatagram(
+            source: AppleTalkAddress(network: 200, node: 10, socket: 0x50),
+            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+            protocolType: DDPConstants.protocolNBP,
+            payload: p2pBrRqHome
+        ))
+
+        // 6d. NBP BrRq from remote GlobalTalk host 5000.10 on en0 for "PeerZone" MUST NOT forward into P2P
+        let gtBrRqPeer = NBPBuilder.broadcastRequestPacket(
+            object: "=", type: "AFPServer", zone: "PeerZone", id: 4,
+            address: AppleTalkAddress(network: 5000, node: 10, socket: 0x51)
+        )
+        let gtBrRqBytes = DDPHelper.buildLongHeader(
+            destination: AppleTalkAddress(network: 100, node: 1, socket: NBPConstants.nisSocket),
+            source: AppleTalkAddress(network: 5000, node: 10, socket: 0x51),
+            protocolType: DDPConstants.protocolNBP,
+            payload: gtBrRqPeer
+        )
+        lanEn0.forward(
+            EtherTalkFramer.buildAppleTalkFrame(
+                destination: MacAddress(bytes: hubMac),
+                source: MacAddress(bytes: airMac),
+                payload: gtBrRqBytes
+            ),
+            from: airMac
+        )
+
+        // 6e. NBP FwdReq sent by external AIR (ddp.source = 100.42 on en0!) to 200.0 on behalf of
+        //     GlobalTalk host 5000.10 (nbp.tuple.network == 5000) MUST BE DROPPED and never enter P2P!
+        let airProxiedFwdReq = NBPBuilder.forwardRequestPacket(
+            object: "=", type: "AFPServer", zone: "PeerZone", id: 5,
+            address: AppleTalkAddress(network: 5000, node: 10, socket: 0x52)
+        )
+        let airProxiedBytes = DDPHelper.buildLongHeader(
+            destination: AppleTalkAddress(network: 200, node: 0x00, socket: NBPConstants.nisSocket),
+            source: AppleTalkAddress(network: 100, node: 0x42, socket: NBPConstants.nisSocket),
+            protocolType: DDPConstants.protocolNBP,
+            payload: airProxiedFwdReq
+        )
+        lanEn0.forward(
+            EtherTalkFramer.buildAppleTalkFrame(
+                destination: MacAddress(bytes: hubMac),
+                source: MacAddress(bytes: airMac),
+                payload: airProxiedBytes
+            ),
+            from: airMac
+        )
+
+        // 6f. NBP BrRq from directly connected local Mac 100.7 on en0 for "PeerZone" MUST forward FwdReq into P2P
+        let localBrRqPeer = NBPBuilder.broadcastRequestPacket(
+            object: "=", type: "AFPServer", zone: "PeerZone", id: 6,
+            address: AppleTalkAddress(network: 100, node: 0x07, socket: 0x53)
+        )
+        let localBrRqBytes = DDPHelper.buildLongHeader(
+            destination: AppleTalkAddress(network: 100, node: 1, socket: NBPConstants.nisSocket),
+            source: AppleTalkAddress(network: 100, node: 0x07, socket: 0x53),
+            protocolType: DDPConstants.protocolNBP,
+            payload: localBrRqPeer
+        )
+        lanEn0.forward(
+            EtherTalkFramer.buildAppleTalkFrame(
+                destination: MacAddress(bytes: hubMac),
+                source: MacAddress(bytes: localMacAddr),
+                payload: localBrRqBytes
+            ),
+            from: localMacAddr
+        )
+
+        // Wait for all allowed DDP & NBP deliveries AND rejected-packet drop accounting to complete
+        // (on slow 3-core CI runners, individual `Task { await self?.handleIncomingPacket(...) }`
+        // tasks for dropped packets may finish slightly after allowed deliveries).
+        let deliverDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deliverDeadline {
+            let p2pRx = await p2pPort.receivedDDPs()
+            let hasLocalToP2P = p2pRx.contains { $0.payload == localMacToP2P }
+            let hasUnnumberedToP2P = p2pRx.contains { $0.payload == unnumberedLocalToP2P }
+            let hasLocalNbpToP2P = p2pRx.contains { ddp in
+                ddp.protocolType == DDPConstants.protocolNBP &&
+                NBPParser.parseSingleTupleRequest(ddp.payload).map {
+                    $0.function == NBPConstants.fwdReq && $0.tuple.network == 100 && $0.tuple.node == 0x07
+                } == true
+            }
+            let hasP2PToLocalMac = responderLock.withLock {
+                framesToLocalMac.contains { $0.payload == p2pToLocalMac }
+            }
+            let hasP2PLkUpHome = responderLock.withLock {
+                nbpLkUpsOnEn0.contains { $0.zone == "Home" && $0.tuple.network == 200 && $0.tuple.node == 10 }
+            }
+            let snapNow = await router.snapshot()
+            let p2pDrops = snapNow.ports.first(where: { $0.id == "p2p-peer" })?.droppedPackets ?? 0
+            let en0Drops = snapNow.ports.first(where: { $0.id == "en0" })?.droppedPackets ?? 0
+            if hasLocalToP2P && hasUnnumberedToP2P && hasLocalNbpToP2P && hasP2PToLocalMac && hasP2PLkUpHome
+                && p2pDrops >= 2 && en0Drops >= 2 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        // Small settle window to confirm forbidden traffic never arrives
+        try await Task.sleep(for: .milliseconds(100))
+
+        let finalP2PRx = await p2pPort.receivedDDPs()
+        let finalAIRFrames = responderLock.withLock { framesToAIR }
+        let finalLocalMacFrames = responderLock.withLock { framesToLocalMac }
+        let finalEn0LkUps = responderLock.withLock { nbpLkUpsOnEn0 }
+        let finalEn0FwdReqs = responderLock.withLock { nbpFwdReqsOnEn0 }
+
+        // Assert allowed directly connected local LAN <-> P2P traffic succeeded
+        #expect(finalLocalMacFrames.contains { $0.payload == p2pToLocalMac }, "P2P -> directly connected local Mac 100.7 must succeed")
+        #expect(finalP2PRx.contains { $0.payload == localMacToP2P }, "Directly connected local Mac 100.7 -> P2P must succeed")
+        #expect(finalP2PRx.contains { $0.payload == unnumberedLocalToP2P }, "Unnumbered local node 0.7 -> P2P must succeed (Inside AppleTalk Ch. 4)")
+        #expect(finalEn0LkUps.contains { $0.zone == "Home" && $0.tuple.network == 200 }, "P2P BrRq for directly connected Home zone must emit LkUp on en0")
+        #expect(finalP2PRx.contains { ddp in
+            ddp.protocolType == DDPConstants.protocolNBP &&
+            NBPParser.parseSingleTupleRequest(ddp.payload).map {
+                $0.function == NBPConstants.fwdReq && $0.tuple.network == 100 && $0.tuple.node == 0x07
+            } == true
+        }, "Local Mac 100.7 BrRq for PeerZone must forward FwdReq into P2P")
+
+        // Assert ALL GlobalTalk / external-router paths were dropped
+        #expect(!finalAIRFrames.contains { $0.payload == p2pToGlobalTalk }, "P2P -> GlobalTalk 5000.10 DDP must NEVER be sent to nextIR 100.42")
+        #expect(!finalP2PRx.contains { $0.payload == globalTalkToP2P }, "GlobalTalk 5000.10 -> P2P DDP must be dropped")
+        #expect(finalEn0FwdReqs.isEmpty, "P2P BrRq/FwdReq for GlobalTalk must NEVER emit FwdReq to nextIR 100.42")
+        #expect(!finalP2PRx.contains { ddp in
+            ddp.protocolType == DDPConstants.protocolNBP &&
+            NBPParser.parseSingleTupleRequest(ddp.payload)?.tuple.network == 5000
+        }, "GlobalTalk 5000.10 BrRq and AIR-proxied FwdReq must NEVER be forwarded into P2P")
+
+        // Verify drop counters recorded the rejected packets
+        let snapBeforeAging = await router.snapshot()
+        let p2pPortSnap = try #require(snapBeforeAging.ports.first(where: { $0.id == "p2p-peer" }))
+        let en0PortSnap = try #require(snapBeforeAging.ports.first(where: { $0.id == "en0" }))
+        #expect(p2pPortSnap.droppedPackets >= 2, "P2P port must record drops for GlobalTalk DDP and FwdReq")
+        #expect(en0PortSnap.droppedPackets >= 2, "en0 port must record drops for GlobalTalk DDP and AIR-proxied FwdReq")
+
+        // 7. Age out indirect GlobalTalk route (5000-5000) via 4 validity ticks (Good -> Suspect -> Bad0 -> Bad1 -> Deleted):
+        //    - P2P port MUST NOT receive any pushExteriorUpdate notification.
+        //    - AURP port MUST receive the ND deletion event for 5000-5000.
+        for _ in 0..<4 {
+            await router.runAgingTickNow()
+        }
+        let snapAfterAging = await router.snapshot()
+        #expect(!snapAfterAging.routes.contains { $0.networkRange.start == 5000 }, "GlobalTalk 5000-5000 must age out")
+        #expect(await p2pPort.receivedExteriorUpdates().isEmpty, "Aging out indirect GlobalTalk RTMP route must NEVER push exterior updates to P2P")
+        let aurpUpdates = await aurpPort.receivedExteriorUpdates().flatMap { $0 }
+        #expect(aurpUpdates.contains { $0.eventCode == .netDeleted && $0.route?.rangeStart == 5000 },
+                "AURP port must still receive ND deletion when an indirect local RTMP route ages out")
 
         await router.stop()
     }

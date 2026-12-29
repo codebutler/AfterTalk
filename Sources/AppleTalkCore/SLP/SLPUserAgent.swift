@@ -667,7 +667,13 @@ public struct SLPUserAgent: Sendable {
 
     // MARK: - Low-Level UDP Helpers
 
-    /// Open a non-blocking IPv4 UDP socket bound to an ephemeral local port with multicast loopback enabled.
+    /// Open a non-blocking IPv4 UDP socket bound to an exclusively owned ephemeral local port
+    /// (`port == 0`) with multicast loopback enabled (RFC 2165 §3.6, RFC 2608 §6.1).
+    ///
+    /// Leaves `SO_REUSEADDR` and `SO_REUSEPORT` disabled because this socket always binds
+    /// ephemeral port `0`; on Linux (`net/ipv4/udp.c` `udp_lib_get_port()`), enabling either
+    /// option before `bind(..., port: 0)` allows the kernel to assign the same ephemeral UDP
+    /// port to concurrent sockets, causing reply packets to be stolen across parallel tasks.
     private func openEphemeralUDPSocket() throws -> Int32 {
         #if canImport(Darwin)
         let sockFD = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
@@ -678,10 +684,9 @@ public struct SLPUserAgent: Sendable {
             throw SLPAgentError.socketFailed(operation: "socket", errno: errno)
         }
 
-        // Enable SO_REUSEADDR + SO_REUSEPORT for BSD/macOS UDP socket hygiene.
-        var one: Int32 = 1
-        _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
-        _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &one, socklen_t(MemoryLayout<Int32>.size))
+        // Do NOT set SO_REUSEADDR / SO_REUSEPORT on an ephemeral `port == 0` UDP socket:
+        // Linux `udp_lib_get_port()` will otherwise assign duplicate ephemeral ports to
+        // concurrent UDP sockets in parallel processes/tests.
 
         // Multicast TTL=16 reaches local routed subnets; IP_MULTICAST_LOOP=1 lets local SA respond too.
         // Darwin `ip(4)` expects `u_char` (`UInt8`) for IP_MULTICAST_TTL / IP_MULTICAST_LOOP,

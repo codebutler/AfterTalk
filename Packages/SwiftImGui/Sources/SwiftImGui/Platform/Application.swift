@@ -33,11 +33,52 @@ public final class Application {
     /// Callback invoked on the main thread when files are dropped onto any app window from macOS Finder.
     @MainActor public static var onDropFile: ((URL) -> Void)?
 
+    /// Callback invoked on the main thread with all dropped URLs and exact drop coordinates/window key.
+    @MainActor public static var onDropFiles: ((ExternalFileDropEvent) -> Void)?
+
+    /// Live OS-level external file drag-hover state updated continuously while files are dragged over an app window.
+    @MainActor public static var externalFileDragState: ExternalFileDragState = .inactive
+
     /// Callback invoked on the main thread when the Dock icon is clicked with no visible windows (or on app reopen).
     @MainActor public static var onReopen: ((Bool) -> Void)?
 
     /// Optional callback to veto or confirm application termination (e.g., when background services are running).
     @MainActor public static var onShouldTerminate: (() -> NSApplication.TerminateReply)?
+
+    /// True whenever an active view animation (e.g., Network Map packet pulses, transceiver LEDs,
+    /// or smooth camera pan) requires continuous animation frames; `false` at rest.
+    @MainActor public static private(set) var needsAnimationFrame: Bool = false
+
+    private static let redrawLock = NSLock()
+    nonisolated(unsafe) private static var pendingRedrawFlag: Bool = false
+
+    /// Requests that the render loop stay awake for active view animations until they settle.
+    @MainActor
+    public static func requestAnimationFrame() {
+        needsAnimationFrame = true
+    }
+
+    /// Thread-safely marks the GUI dirty when background network I/O arrives between frames.
+    nonisolated public static func requestRedraw() {
+        redrawLock.lock()
+        pendingRedrawFlag = true
+        redrawLock.unlock()
+    }
+
+    /// True if background activity requested a redraw since the last rendered frame.
+    nonisolated public static var hasPendingRedraw: Bool {
+        redrawLock.lock()
+        defer { redrawLock.unlock() }
+        return pendingRedrawFlag
+    }
+
+    @MainActor
+    internal static func beginAnimationFrameCycle() {
+        needsAnimationFrame = false
+        redrawLock.lock()
+        pendingRedrawFlag = false
+        redrawLock.unlock()
+    }
 
     /// Request a crisp Retina PNG snapshot of currently visible native windows (and open child popups).
     /// Pass `focusedOnly: true` to capture only the active/frontmost window (plus any child popup).
@@ -99,12 +140,75 @@ public final class Application {
         let dpiScale = HeadlessCaptureConfig.effectiveBackingScale(screenScale: screenScale)
         ImGui_ImplMetal_Bridge_SetDevice(Unmanaged.passUnretained(device).toOpaque())
         if !isHeadless {
+            ImGui_ImplOSX_Bridge_SetFileDragHoverCallback { active, x, y, cFilenames, hasDirectory, winPtr in
+                let names: [String] = cFilenames.map {
+                    String(cString: $0).split(separator: "\n").map(String.init)
+                } ?? []
+                let winAddress = winPtr.map { UInt(bitPattern: $0) } ?? 0
+                DispatchQueue.main.async {
+                    if !active {
+                        Application.externalFileDragState = .inactive
+                        return
+                    }
+                    let windowKey: String? = {
+                        guard NativeWindowManager.shared.isEnabled,
+                              winAddress != 0,
+                              let ptr = UnsafeRawPointer(bitPattern: winAddress) else {
+                            return nil
+                        }
+                        return NativeWindowManager.shared.windowKey(forNativeWindowPtr: ptr)
+                    }()
+                    Application.externalFileDragState = ExternalFileDragState(
+                        isActive: true,
+                        windowKey: windowKey,
+                        position: ImVec2(x, y),
+                        filenames: names,
+                        hasDirectory: hasDirectory
+                    )
+                }
+            }
+
+            ImGui_ImplOSX_Bridge_SetFileDropWithPositionCallback { cPaths, x, y, winPtr in
+                guard let cPaths else { return }
+                let paths = String(cString: cPaths).split(separator: "\n").map(String.init)
+                guard !paths.isEmpty else { return }
+                let urls = paths.map { URL(fileURLWithPath: $0) }
+                let winAddress = winPtr.map { UInt(bitPattern: $0) } ?? 0
+                DispatchQueue.main.async {
+                    Application.externalFileDragState = .inactive
+                    let windowKey: String? = {
+                        guard NativeWindowManager.shared.isEnabled,
+                              winAddress != 0,
+                              let ptr = UnsafeRawPointer(bitPattern: winAddress) else {
+                            return nil
+                        }
+                        return NativeWindowManager.shared.windowKey(forNativeWindowPtr: ptr)
+                    }()
+                    if let onDropFiles = Application.onDropFiles {
+                        onDropFiles(ExternalFileDropEvent(
+                            urls: urls,
+                            windowKey: windowKey,
+                            position: ImVec2(x, y)
+                        ))
+                    } else {
+                        for url in urls {
+                            Application.onDropFile?(url)
+                        }
+                    }
+                }
+            }
+
             ImGui_ImplOSX_Bridge_SetFileDropCallback { cPath, _ in
                 guard let cPath else { return }
                 let path = String(cString: cPath)
                 let url = URL(fileURLWithPath: path)
                 DispatchQueue.main.async {
-                    Application.onDropFile?(url)
+                    Application.externalFileDragState = .inactive
+                    if let onDropFiles = Application.onDropFiles {
+                        onDropFiles(ExternalFileDropEvent(urls: [url]))
+                    } else {
+                        Application.onDropFile?(url)
+                    }
                 }
             }
         }
@@ -202,6 +306,7 @@ public final class Application {
         )
 
         let renderNativeFrame: @MainActor () -> Void = {
+            Application.beginAnimationFrameCycle()
             ImGuiBootstrap.prepareFrame()
             NativeWindowManager.shared.beginFrame()
             scene.render()
@@ -531,6 +636,7 @@ private final class HeadlessMetalRenderer<S: Scene> {
             return
         }
 
+        Application.beginAnimationFrameCycle()
         ImGuiBootstrap.prepareFrame()
         ImGui_ImplMetal_Bridge_NewFrame(Unmanaged.passUnretained(renderPassDescriptor).toOpaque())
 
@@ -706,14 +812,46 @@ public final class Application {
     nonisolated(unsafe) public static var pendingFramebufferCapturePath: String?
 
     @MainActor public static var onDropFile: ((URL) -> Void)?
+    @MainActor public static var onDropFiles: ((ExternalFileDropEvent) -> Void)?
+    @MainActor public static var externalFileDragState: ExternalFileDragState = .inactive
     @MainActor public static var onReopen: ((Bool) -> Void)?
+    @MainActor public static private(set) var needsAnimationFrame: Bool = false
+    private static let redrawLock = NSLock()
+    nonisolated(unsafe) private static var pendingRedrawFlag: Bool = false
     @MainActor private static var pendingSnapshot: (url: URL, focusedOnly: Bool, completion: (() -> Void)?)?
+
+    @MainActor
+    public static func requestAnimationFrame() {
+        needsAnimationFrame = true
+    }
+
+    nonisolated public static func requestRedraw() {
+        redrawLock.lock()
+        pendingRedrawFlag = true
+        redrawLock.unlock()
+    }
+
+    nonisolated public static var hasPendingRedraw: Bool {
+        redrawLock.lock()
+        defer { redrawLock.unlock() }
+        return pendingRedrawFlag
+    }
+
+    @MainActor
+    private static func beginAnimationFrameCycle() {
+        needsAnimationFrame = false
+        redrawLock.lock()
+        pendingRedrawFlag = false
+        redrawLock.unlock()
+    }
 
     private var window: OpaquePointer?
     private var glContext: SDL_GLContext?
     private var rootContext: OpaquePointer?
     private var sharedFontAtlas: UnsafeMutablePointer<ImFontAtlas>?
     private var linuxHost: LinuxNativeWindowHost?
+    private var pendingSingleWindowDropURLs: [URL] = []
+    private var pendingSingleWindowDropPos: ImVec2?
     private var running = false
     private var iniFilenamePtr: UnsafeMutablePointer<CChar>?
 
@@ -758,6 +896,7 @@ public final class Application {
             SystemTray.tickAll()
 
             if showsMainWindow {
+                Application.beginAnimationFrameCycle()
                 ImGuiBootstrap.prepareFrame()
 
                 ImGui_ImplOpenGL3_NewFrame()
@@ -793,6 +932,7 @@ public final class Application {
                 }
             } else {
                 // Native Multi-Window Mode (Wayland xdg_toplevel / xdg_popup & X11)
+                Application.beginAnimationFrameCycle()
                 ImGuiBootstrap.prepareFrame()
                 NativeWindowManager.shared.beginFrame()
                 scene.render()
@@ -1028,10 +1168,45 @@ public final class Application {
                    event.window.windowID == SDL_GetWindowID(window) {
                     running = false
                 }
+                if event.type == SDL_EVENT_DROP_BEGIN.rawValue {
+                    pendingSingleWindowDropURLs.removeAll()
+                    let pos = ImVec2(event.drop.x, event.drop.y)
+                    pendingSingleWindowDropPos = pos
+                    Application.externalFileDragState = ExternalFileDragState(
+                        isActive: true,
+                        windowKey: nil,
+                        position: pos
+                    )
+                }
+                if event.type == SDL_EVENT_DROP_POSITION.rawValue {
+                    let pos = ImVec2(event.drop.x, event.drop.y)
+                    pendingSingleWindowDropPos = pos
+                    Application.externalFileDragState = ExternalFileDragState(
+                        isActive: true,
+                        windowKey: nil,
+                        position: pos
+                    )
+                }
                 if event.type == SDL_EVENT_DROP_FILE.rawValue,
                    let dataPtr = event.drop.data {
                     let path = String(cString: dataPtr)
-                    Application.onDropFile?(URL(fileURLWithPath: path))
+                    pendingSingleWindowDropURLs.append(URL(fileURLWithPath: path))
+                }
+                if event.type == SDL_EVENT_DROP_COMPLETE.rawValue {
+                    let urls = pendingSingleWindowDropURLs
+                    let pos = pendingSingleWindowDropPos
+                    pendingSingleWindowDropURLs.removeAll()
+                    pendingSingleWindowDropPos = nil
+                    Application.externalFileDragState = .inactive
+                    if !urls.isEmpty {
+                        if let onDropFiles = Application.onDropFiles {
+                            onDropFiles(ExternalFileDropEvent(urls: urls, windowKey: nil, position: pos))
+                        } else {
+                            for url in urls {
+                                Application.onDropFile?(url)
+                            }
+                        }
+                    }
                 }
             }
         }

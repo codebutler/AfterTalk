@@ -8,6 +8,9 @@ import { FileSystemAccessBridge, createVirtualDirectoryHandle } from './fs-acces
 import { WebAudioANABridge } from './webaudio-ana.mjs';
 import { installWebMCPBridge } from './webmcp-bridge.mjs';
 import { isWebSerialSupported } from './webserial-bridge.mjs';
+import { buildInitialAfterTalkDefaultsPlist, DESKTOP_LAYOUT_CONSTANTS } from './ui/desktop-layout.mjs';
+
+const WASI_USER_DEFAULTS_PLIST_PATH = '/home/aftertalk/.config/aftertalk/user_defaults_wasi.plist';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -318,13 +321,14 @@ function createCoreGuiImports({ renderer, audioPlayer, persistence, getMemory, g
   };
 }
 
-function createEtherTalkImports({ onEthTx, getMemory }) {
+function createEtherTalkImports({ onEthTx, getMemory, onWakeRenderer }) {
   return {
     aftertalk_eth_tx(framePtr, frameLen) {
       if (!framePtr || frameLen < 14 || !onEthTx) return;
       // Copy out of WASM linear memory and dispatch asynchronously so the switch
       // never re-enters WASM synchronously inside an import call.
       const copy = new Uint8Array(getMemory().buffer, framePtr, frameLen).slice();
+      onWakeRenderer?.();
       queueMicrotask(() => onEthTx(copy));
     },
   };
@@ -577,7 +581,7 @@ function createVNetImports({ vnetRouter, getMemory, getExports, readUTF8, withWa
   };
 }
 
-function createP2PImports({ p2pBridge, readUTF8 }) {
+function createP2PImports({ p2pBridge, getMemory, readUTF8 }) {
   return {
     aftertalk_p2p_start(cfgPtr, cfgLen) {
       if (!p2pBridge) return;
@@ -617,6 +621,20 @@ function createP2PImports({ p2pBridge, readUTF8 }) {
           console.warn('[AfterTalk P2P] Signal error:', err);
         });
       });
+    },
+    aftertalk_p2p_send_ddp(peerIdPtr, peerIdLen, dataPtr, dataLen) {
+      if (!p2pBridge || !dataPtr || dataLen < 13) return;
+      const peerId = readUTF8(peerIdPtr, peerIdLen);
+      if (!peerId) return;
+      const copy = new Uint8Array(getMemory().buffer, dataPtr, dataLen).slice();
+      queueMicrotask(() => p2pBridge.sendPeerDDP(peerId, copy));
+    },
+    aftertalk_p2p_send_ctrl(peerIdPtr, peerIdLen, dataPtr, dataLen) {
+      if (!p2pBridge || !dataPtr || dataLen <= 0) return;
+      const peerId = readUTF8(peerIdPtr, peerIdLen);
+      if (!peerId) return;
+      const copy = new Uint8Array(getMemory().buffer, dataPtr, dataLen).slice();
+      queueMicrotask(() => p2pBridge.sendPeerControl(peerId, copy));
     },
   };
 }
@@ -852,6 +870,7 @@ export async function startAfterTalkHost({
   isFocused = () => true,
   onFocusRequest,
   enableWebMCP = true,
+  initialAfterTalkSize = null,
 }) {
   const renderer = new WebGL2ImGuiRenderer(canvas, { transparent });
   const audioPlayer = new BrowserAudioPlayer();
@@ -863,6 +882,28 @@ export async function startAfterTalkHost({
   if (persistence) {
     onStatus?.('Restoring saved AfterTalk data...');
     await persistence.hydrateVfs(wasi);
+  }
+
+  // On a fresh profile with no persisted UserDefaults plist yet, seed a responsive
+  // initial AfterTalk window size so the 3-window auto-boot layout fits cleanly
+  // without overlapping System 7.5.5 or System 6.0.8 on shorter/narrower screens.
+  if (
+    initialAfterTalkSize
+    && !wasi.readFile(WASI_USER_DEFAULTS_PLIST_PATH)
+    && (
+      initialAfterTalkSize.w !== DESKTOP_LAYOUT_CONSTANTS.AFTERTALK_DEFAULT_W
+      || initialAfterTalkSize.h !== DESKTOP_LAYOUT_CONSTANTS.AFTERTALK_DEFAULT_H
+    )
+  ) {
+    try {
+      const plistXml = buildInitialAfterTalkDefaultsPlist(initialAfterTalkSize);
+      wasi.writeFile(WASI_USER_DEFAULTS_PLIST_PATH, encoder.encode(plistXml));
+    } catch {
+      // Non-fatal: live window-rect layout will still avoid overlap.
+    }
+  }
+
+  if (persistence) {
     wasi.setMutationObserver((ev) => persistence.recordVfsMutation(ev));
   }
 
@@ -906,6 +947,8 @@ export async function startAfterTalkHost({
     },
   });
 
+  let wakeRendererFn = null;
+
   const importCtx = {
     renderer,
     audioPlayer,
@@ -922,6 +965,7 @@ export async function startAfterTalkHost({
     onYoreFSMount,
     onYoreFSUnmount,
     onYoreFSReveal,
+    onWakeRenderer: () => wakeRendererFn?.(),
     getMemory: () => memory,
     getExports: () => exports,
     readUTF8,
@@ -1033,6 +1077,40 @@ export async function startAfterTalkHost({
     });
   }
   if (p2pBridge) {
+    if (
+      typeof exports.aftertalk_p2p_on_ddp_rx === 'function'
+      && typeof exports.aftertalk_p2p_on_ctrl_rx === 'function'
+      && typeof p2pBridge.enableRoutedLinkMode === 'function'
+    ) {
+      p2pBridge.enableRoutedLinkMode({
+        onPeerDDP: (peerId, bytes) => {
+          if (!bytes || bytes.byteLength < 13) return;
+          const idBytes = encoder.encode(String(peerId || ''));
+          const copy = bytes.slice();
+          queueMicrotask(() => {
+            withWasmBytes(idBytes, (iPtr, iLen) => {
+              withWasmBytes(copy, (dPtr, dLen) => {
+                exports.aftertalk_p2p_on_ddp_rx(iPtr, iLen, dPtr, dLen);
+              });
+            });
+            wakeRendererFn?.();
+          });
+        },
+        onPeerControl: (peerId, bytes) => {
+          if (!bytes || bytes.byteLength === 0) return;
+          const idBytes = encoder.encode(String(peerId || ''));
+          const copy = bytes.slice();
+          queueMicrotask(() => {
+            withWasmBytes(idBytes, (iPtr, iLen) => {
+              withWasmBytes(copy, (dPtr, dLen) => {
+                exports.aftertalk_p2p_on_ctrl_rx(iPtr, iLen, dPtr, dLen);
+              });
+            });
+            wakeRendererFn?.();
+          });
+        },
+      });
+    }
     const prevHandler = p2pBridge.onEvent;
     p2pBridge.onEvent = (ev) => {
       prevHandler?.(ev);
@@ -1219,31 +1297,60 @@ export async function startAfterTalkHost({
   let lastDarkMode = null;
   let stopped = false;
   let rafId = 0;
+  let inTick = false;
+
+  function wakeRenderer() {
+    if (!stopped && !inTick && !rafId) {
+      rafId = requestAnimationFrame(tick);
+    }
+  }
+  wakeRendererFn = wakeRenderer;
 
   function tick(now) {
+    rafId = 0;
     if (stopped) return;
-    const dt = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000.0));
-    lastTime = now;
-    const headerPtr = exports.wasi_gui_frame(dt, logicalWidth, logicalHeight, dpr);
-    const meta = renderer.renderFrame(memory.buffer, headerPtr);
-    if (meta) {
-      if (meta.mouseCursor !== lastCursor) {
-        lastCursor = meta.mouseCursor;
-        canvas.style.cursor = CURSOR_CSS[lastCursor] || 'default';
+    inTick = true;
+    try {
+      const dt = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000.0));
+      lastTime = now;
+      const headerPtr = exports.wasi_gui_frame(dt, logicalWidth, logicalHeight, dpr);
+      const meta = renderer.renderFrame(memory.buffer, headerPtr);
+      if (meta) {
+        if (meta.mouseCursor !== lastCursor) {
+          lastCursor = meta.mouseCursor;
+          canvas.style.cursor = CURSOR_CSS[lastCursor] || 'default';
+        }
+        lastDarkMode = meta.isDarkMode;
       }
-      lastDarkMode = meta.isDarkMode;
+      frameCount++;
+    } finally {
+      inTick = false;
     }
-    frameCount++;
-    rafId = requestAnimationFrame(tick);
+    if (!stopped && !rafId) {
+      rafId = requestAnimationFrame(tick);
+    }
   }
-  rafId = requestAnimationFrame(tick);
+  wakeRenderer();
 
   const host = {
+    needsAnimationFrame() {
+      return Boolean(exports?.wasi_gui_needs_animation_frame?.());
+    },
     receiveEthernet(frame) {
       if (!exports?.aftertalk_eth_rx || !frame || frame.byteLength < 14) return;
       withWasmBytes(frame, (ptr, len) => {
         exports.aftertalk_eth_rx(ptr, len);
       });
+      wakeRenderer();
+    },
+    observePeerEthernet(frame) {
+      if (!exports?.aftertalk_eth_rx || !frame || frame.byteLength < 14) return;
+      withWasmBytes(frame, (ptr, len) => {
+        exports.aftertalk_eth_rx(ptr, len);
+      });
+      if (exports?.wasi_gui_needs_animation_frame?.()) {
+        wakeRenderer();
+      }
     },
     receiveSerial(bytes) {
       if (!exports?.aftertalk_serial_rx || !bytes || bytes.byteLength === 0) return;

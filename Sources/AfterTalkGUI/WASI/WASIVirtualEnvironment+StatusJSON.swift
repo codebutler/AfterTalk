@@ -14,6 +14,7 @@ import AFPServer
 import AppleNetworkAssistant
 import AppleTalkCore
 import AppleTalkP2P
+import AppleTalkRouter
 import PAPProtocol
 import Shared
 import TimbuktuProtocol
@@ -235,6 +236,12 @@ extension WASIVirtualEnvironment {
         let activeFabrics: [String]
         let nodeTitles: [String]
         let inspectorOpen: Bool
+        let activePulseCount: Int
+        let activePeerPulseCount: Int
+        let activeLEDCount: Int
+        let needsAnimationFrame: Bool
+        let totalNodePackets: UInt64
+        let totalPeerFlowPackets: UInt64
     }
 
     private struct DemoStatusSnapshot: Encodable {
@@ -271,6 +278,11 @@ extension WASIVirtualEnvironment {
         let p2pIncomingRequests: [P2PIncomingRequestSnapshot]
         let p2pPeerCount: Int
         let p2pRelayCount: Int
+        let p2pAutoBridgeState: String
+        let p2pActiveAliases: [String: [String]]
+        let routerRunning: Bool
+        let routerZones: [String]
+        let routedFlowCount: Int
         let savedServersCount: Int
         let savedServerNames: [String]
         let currentSchemeIndex: Int
@@ -513,6 +525,13 @@ extension WASIVirtualEnvironment {
         }
 
         let mapSnap = appState?.buildNetworkMapSnapshot()
+        let totalNodePackets = mapSnap?.nodes
+            .filter { $0.kind != .hub }
+            .reduce(UInt64(0)) { $0 &+ $1.packetCounter } ?? 0
+        let totalPeerFlowPackets = mapSnap?.peerFlows
+            .reduce(UInt64(0)) { $0 &+ $1.packetCounter } ?? 0
+        let activePeerPulseCount = appState?.networkMapState.activePulses
+            .filter(\.isPeerToPeer).count ?? 0
         let networkMapStatus = NetworkMapStatusSnapshot(
             viewMode: appState?.mainWindowViewMode.rawValue ?? "map",
             orientation: appState?.networkMapState.orientation.rawValue ?? "topDown",
@@ -521,8 +540,27 @@ extension WASIVirtualEnvironment {
             zoneCount: mapSnap?.zoneCount ?? 0,
             activeFabrics: mapSnap?.activeFabrics.map(\.rawValue) ?? [],
             nodeTitles: mapSnap?.nodes.map(\.title) ?? [],
-            inspectorOpen: appState?.networkMapState.isInspectorOpen ?? false
+            inspectorOpen: appState?.networkMapState.isInspectorOpen ?? false,
+            activePulseCount: appState?.networkMapState.activePulses.count ?? 0,
+            activePeerPulseCount: activePeerPulseCount,
+            activeLEDCount: appState?.networkMapState.nodeLEDs.count ?? 0,
+            needsAnimationFrame: appState?.networkMapState.needsAnimationFrame ?? false,
+            totalNodePackets: totalNodePackets,
+            totalPeerFlowPackets: totalPeerFlowPackets
         )
+
+        let effectiveRouterSnap = (appState?.routerService.isRunning == true)
+            ? appState?.routerService.snapshot
+            : p2p?.autoBridgeRouterSnapshot
+        var aliasMap: [String: [String]] = [:]
+        if let aliasesByPeer = p2p?.snapshot.activeAliases {
+            for (pid, list) in aliasesByPeer {
+                aliasMap[pid] = list.map { alias in
+                    "\(alias.remoteRange.start)-\(alias.remoteRange.end)->\(alias.localAliasRange.start)-\(alias.localAliasRange.end)"
+                }
+            }
+        }
+        let routedFlowCount = AppleTalkInterfaceTrafficRegistry.shared.routedFlowSnapshot().peerFlows.count
 
         let snapshot = DemoStatusSnapshot(
             mac: macStr,
@@ -558,6 +596,11 @@ extension WASIVirtualEnvironment {
             p2pIncomingRequests: incomingRequests,
             p2pPeerCount: p2p?.snapshot.connectionStates.count ?? 0,
             p2pRelayCount: p2p?.snapshot.connectedRelayCount ?? 0,
+            p2pAutoBridgeState: p2p?.snapshot.autoLANBridgeStatus.state.rawValue ?? "standby",
+            p2pActiveAliases: aliasMap,
+            routerRunning: effectiveRouterSnap?.isRunning ?? false,
+            routerZones: (effectiveRouterSnap?.zones ?? []).map(\.zoneName),
+            routedFlowCount: routedFlowCount,
             savedServersCount: appState?.savedServerStore.servers.count ?? 0,
             savedServerNames: (appState?.savedServerStore.servers ?? []).map(\.name),
             currentSchemeIndex: appState?.currentSchemeIndex ?? 0,

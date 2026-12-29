@@ -12,6 +12,7 @@ import Foundation
 import AFPProtocol
 import AFPServer
 import AppleTalkCore
+import AppleTalkP2P
 import ClassicMacArchives
 
 // MARK: - FileSharingService WASI Backend
@@ -66,6 +67,10 @@ extension FileSharingService {
             errorMessage = "Serving disk images over AppleShare is available in the desktop app."
             return vid
         }
+        if vol.isRemoteAFP {
+            errorMessage = "Bridging remote AFP-over-TCP volumes is available in the desktop app."
+            return vid
+        }
         if vol.path.hasPrefix("fsa://") {
             let fsaVol = WASIFSAccessVolume(
                 name: vol.name,
@@ -117,6 +122,10 @@ extension FileSharingService {
             let effectiveRO = effectiveReadOnly(for: vol)
             if vol.isDiskImage {
                 errorMessage = "Serving disk images over AppleShare is available in the desktop app."
+                return
+            }
+            if vol.isRemoteAFP {
+                errorMessage = "Bridging remote AFP-over-TCP volumes is available in the desktop app."
                 return
             }
             guard validateSharedFolderPath(vol.path) else {
@@ -210,12 +219,20 @@ extension FileSharingService {
                 }
                 afpConfig.loginMessage = self.loginMessage
                 afpConfig.volumeAccess = volumeAccess
+                if let mgr = self.p2pManagerProvider?() {
+                    let metaRegistry = self.liveVolumeMeta
+                    afpConfig.dynamicAccessResolver = mgr.makeAFPAccessResolver { vid in
+                        metaRegistry.lookup(volumeID: vid)
+                    }
+                    afpConfig.sessionOriginResolver = mgr.makeAFPSessionOriginResolver()
+                }
 
                 let core = try await AFPServerCore(
                     config: afpConfig,
                     volumes: serverVolumes,
                     ioFactory: { sock }
                 )
+                self.onServerStateChanged?(core)
                 await core.setSessionObserver { [weak self] _ in
                     Task { @MainActor [weak self] in
                         guard let self, let activeCore = self.serverCore else { return }
@@ -273,6 +290,7 @@ extension FileSharingService {
             }
             await WASIVirtualEnvironment.shared.stopVirtualTCPServices()
             self.serverCore = nil
+            self.onServerStateChanged?(nil)
             self.liveVolumeIDs.removeAll()
             self.liveVolumeMeta.reset([:])
             self.isStarting = false

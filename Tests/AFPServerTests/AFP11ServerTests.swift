@@ -921,6 +921,45 @@ struct AFP11ServerTests {
         await server.stop()
         serverTask.cancel()
     }
+
+    @Test("FPGetSrvrParms sets HasConfigInfo (bit 0 = 0x01) on AFP 2.0+ and masks it to 0 on AFP 1.1")
+    func testGetSrvrParmsHasConfigInfoBit() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let vol = LocalFilesystemVolume(name: "Apple II Boot", volumeID: 1, rootPath: dir)
+        var config = AFPServerConfig(
+            serverName: "A2AFP",
+            enableAppleTalk: false,
+            enableTCP: false,
+            supportedVersions: ["AFPVersion 2.1", "AFPVersion 2.0", "AFPVersion 1.1"],
+            supportedUAMs: ["No User Authent"],
+            allowGuest: true
+        )
+        config.volumeAccess[1] = AFPVolumeAccess(guestAllowed: true, hasConfigInfo: true)
+        let shared = AFPServerSharedState(users: [], volumes: [vol], volumeAccess: config.volumeAccess)
+
+        // 1. AFP 2.0 session receives HasConfigInfo bit 0 (0x01) per Inside AppleTalk Ch. 13 pp. 13-98–13-99
+        let sess20 = StubSession()
+        let handler20 = AFPSessionHandler(session: sess20, id: 1, config: config, volumes: [vol], shared: shared)
+        _ = await send(buildLogin(version: "AFPVersion 2.0", uam: "No User Authent"), to: handler20, session: sess20)
+        let resp20 = await send(Data([0x10, 0x00]), to: handler20, session: sess20) // FPGetSrvrParms (0x10)
+        #expect(resp20.errorCode == 0)
+        // Layout: [4B serverTime][1B volCount][1B flags][pstr volName]
+        #expect(resp20.payload.count >= 6)
+        #expect(resp20.payload[4] == 1)
+        #expect(resp20.payload[5] == 0x01) // HasConfigInfo set, HasPassword clear
+
+        // 2. AFP 1.1 session masks bit 0 to 0 (HasConfigInfo was introduced in AFP 2.0)
+        let sess11 = StubSession()
+        let handler11 = AFPSessionHandler(session: sess11, id: 2, config: config, volumes: [vol], shared: shared)
+        _ = await send(buildLogin(version: "AFPVersion 1.1", uam: "No User Authent"), to: handler11, session: sess11)
+        let resp11 = await send(Data([0x10, 0x00]), to: handler11, session: sess11)
+        #expect(resp11.errorCode == 0)
+        #expect(resp11.payload.count >= 6)
+        #expect(resp11.payload[4] == 1)
+        #expect(resp11.payload[5] == 0x00)
+    }
 }
 
 #endif // !os(WASI)

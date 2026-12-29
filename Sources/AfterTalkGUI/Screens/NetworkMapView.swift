@@ -6,8 +6,8 @@
 // - Two persisted orientations (`Top-Down` default + `Left-to-Right`) toggled via a
 //   compact Platinum bevel control right beside `- | Fit | +` inside the canvas
 // - Classic Mac 2x2 Dither canvas background (tiled 128x128 RGBA texture, crisp @1x & @2x)
-// - Pixel-crisp 90° orthogonal wires (zero 1px corner notches, symmetric per-segment dashes,
-//   dotted stub for Relayed P2P peers, crisp 5x5 tap dots on every fabric device tap)
+// - Pixel-crisp 90° orthogonal wires (zero 1px corner notches, dashed/dotted Hub -> remote
+//   gateway/peer trunk stubs, solid colored fabric spines with crisp 5x5 tap dots)
 // - Ultra-clean Platinum cards (zero subtext, zero thick left stripe, zero hover flash,
 //   frameless 14x14/16x16 service icons with instant Platinum tooltips, OS-era Mac icons)
 // - Accent-derived Platinum selection + keyboard-only `focus-visible` ring + full spatial
@@ -83,6 +83,17 @@ struct NetworkMapView: Screen {
 
         // #349 + #348 Capability-aware Platinum right-click & Shift+F10 context menu popup
         renderNodeContextMenu(snapshot: snapshot, layout: layout)
+
+        // #359 ANA Copy Items modal triggered when dropping onto an ANA-only Mac node
+        let dropANATarget = mapState.dropANACopyTargetMachineID.flatMap { tid in
+            state.anaService.machines.first(where: { $0.id == tid })
+        }
+        ANACopyItemsModal(
+            appState: state,
+            popupID: "Copy Items###network_map_drop_ana_copy",
+            trigger: mapState.$showDropANACopyModal,
+            targetMachine: dropANATarget
+        )
     }
 
     // MARK: - Keyboard Accessibility (Spatial Arrows, Tab + Service Icons, Toolbar Handoff, Smooth-Scroll)
@@ -444,6 +455,9 @@ struct NetworkMapView: Screen {
             layout: layout,
             deltaTime: dt
         )
+        if mapState.needsAnimationFrame {
+            Application.requestAnimationFrame()
+        }
 
         let isDark = UI.isDarkMode
         let isActiveWindow = UI.isWindowActive
@@ -476,6 +490,27 @@ struct NetworkMapView: Screen {
             return RenderedNodeInfo(layout: item, rect: cardRect, serviceIconRects: svcRects)
         }
 
+        // Record live transform & layout for OS-level and in-app drop hit-testing (#359)
+        let currentTransform = NetworkMapViewportTransform(
+            viewportRect: NetworkMapRect(
+                x: Double(viewportRect.minX),
+                y: Double(viewportRect.minY),
+                width: Double(viewportRect.width),
+                height: Double(viewportRect.height)
+            ),
+            panX: Double(mapState.panX),
+            panY: Double(mapState.panY),
+            zoom: Double(mapState.zoom)
+        )
+        mapState.lastViewportTransform = currentTransform
+        mapState.lastRenderedSnapshot = snapshot
+        mapState.lastRenderedLayout = layout
+
+        let activeDropAction = resolveLiveDropHoverAction(
+            layout: layout,
+            transform: currentTransform
+        )
+        mapState.hoveredDropAction = activeDropAction
         // Anchor keyboard (Shift+F10 / Menu) & programmatic context menus cleanly beside the target node card
         if mapState.pendingOpenContextMenu,
            mapState.contextMenuAnchor == nil,
@@ -508,6 +543,7 @@ struct NetworkMapView: Screen {
                         layout: layout,
                         screenNodes: screenNodes,
                         selectedNodeID: selectedNodeID,
+                        activeDropAction: activeDropAction,
                         orientButtons: orientButtons,
                         zoomButtons: zoomButtons,
                         scrollbars: scrollbars,
@@ -683,6 +719,9 @@ struct NetworkMapView: Screen {
                         mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                         state.pingP2PPeerFromNetworkMap(node)
                     }
+                    MenuItem("Invite Peer...") {
+                        state.invitePeerFromNetworkMap()
+                    }
                     MenuItem("Peer Settings...") {
                         state.openSettingsForNetworkMapGateway(node)
                     }
@@ -717,13 +756,21 @@ struct NetworkMapView: Screen {
                             state.printToNetworkMapNode(node)
                         }
                         if node.supportsPing {
-                            MenuItem("Ping (AEP Echo)...") {
+                            let pingLabel = node.hasActiveGameLobby ? "Ping Host (AEP)..." : "Ping (AEP Echo)..."
+                            MenuItem(pingLabel) {
                                 mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                                 state.pingNetworkMapNode(node)
                             }
                         }
-                        MenuItem("Show in Packet Monitor") {
+                        let monitorLabel = node.hasActiveGameLobby ? "Filter in Packet Monitor" : "Show in Packet Monitor"
+                        MenuItem(monitorLabel) {
                             state.showNetworkMapNodeInPacketMonitor(node)
+                        }
+                        if node.hasActiveGameLobby {
+                            Separator()
+                            MenuItem("Invite Peer...") {
+                                state.invitePeerFromNetworkMap()
+                            }
                         }
                         Separator()
                         MenuItem("Get Info", shortcut: "Cmd+I") {
@@ -772,13 +819,21 @@ struct NetworkMapView: Screen {
                             }
                         }
                         if node.supportsPing {
-                            MenuItem("Ping (AEP Echo)...") {
+                            let pingLabel = node.hasActiveGameLobby ? "Ping Host (AEP)..." : "Ping (AEP Echo)..."
+                            MenuItem(pingLabel) {
                                 mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                                 state.pingNetworkMapNode(node)
                             }
                         }
-                        MenuItem("Show in Packet Monitor") {
+                        let monitorLabel = node.hasActiveGameLobby ? "Filter in Packet Monitor" : "Show in Packet Monitor"
+                        MenuItem(monitorLabel) {
                             state.showNetworkMapNodeInPacketMonitor(node)
+                        }
+                        if node.hasActiveGameLobby {
+                            Separator()
+                            MenuItem("Invite Peer...") {
+                                state.invitePeerFromNetworkMap()
+                            }
                         }
                         Separator()
                         MenuItem("Get Info", shortcut: "Cmd+I") {
@@ -1336,7 +1391,7 @@ struct NetworkMapView: Screen {
             case .time: state.openTimeSettingsWindow()
             case .router: state.openRouterSettingsWindow()
             case .p2p: state.openP2PSettingsWindow()
-            case .ana, .timbuktu, .ppc, .workstation, .other:
+            case .ana, .timbuktu, .game, .ppc, .workstation, .other:
                 state.openSettingsWindow()
             }
             return
@@ -1351,7 +1406,7 @@ struct NetworkMapView: Screen {
             state.openRemoteControlForNetworkMapNode(node)
         case .ppc:
             state.openProgramLinkingForNetworkMapNode(node)
-        case .macIP, .time, .router, .p2p, .workstation, .other:
+        case .game, .macIP, .time, .router, .p2p, .workstation, .other:
             state.openNetworkMapInspector(for: node)
         }
     }
@@ -1445,12 +1500,36 @@ struct NetworkMapView: Screen {
             return icons.finder32 != ImTextureID_Invalid ? icons.finder32 : icons.macOS9_32
         case .macOS9:
             return icons.macOS9_32 != ImTextureID_Invalid ? icons.macOS9_32 : icons.monitor32
+        case .macCompact:
+            return icons.vintageHardwareIcon32(for: .macCompact)
+        case .macPizzaBox:
+            return icons.vintageHardwareIcon32(for: .macPizzaBox)
+        case .macDesktop:
+            return icons.vintageHardwareIcon32(for: .macDesktop)
+        case .macBeigeTower:
+            return icons.vintageHardwareIcon32(for: .macBeigeTower)
+        case .macAllInOne:
+            return icons.vintageHardwareIcon32(for: .macAllInOne)
+        case .macPowerBook:
+            return icons.vintageHardwareIcon32(for: .macPowerBook)
+        case .macIMacG3:
+            return icons.vintageHardwareIcon32(for: .macIMacG3)
+        case .macIBook:
+            return icons.vintageHardwareIcon32(for: .macIBook)
+        case .macTowerG4:
+            return icons.vintageHardwareIcon32(for: .macTowerG4)
+        case .macMiniG4:
+            return icons.vintageHardwareIcon32(for: .macMiniG4)
+        case .appleIIgs:
+            return icons.vintageHardwareIcon32(for: .appleIIgs)
         case .fileServer:
             return icons.appleShare32
         case .printer:
             return icons.laserWriter32
         case .imageWriter:
             return icons.imageWriter32 != ImTextureID_Invalid ? icons.imageWriter32 : icons.laserWriter32
+        case .styleWriter:
+            return icons.styleWriter32 != ImTextureID_Invalid ? icons.styleWriter32 : icons.laserWriter32
         case .remoteControl:
             return icons.remoteControl32
         case .workstation:
@@ -1467,19 +1546,84 @@ struct NetworkMapView: Screen {
         case .afp: return icons.fileSharing16
         case .ana, .timbuktu: return icons.remoteControl16
         case .pap:
-            if let node,
-               node.rawServiceNames.contains(where: { NetworkMapSnapshot.isImageWriterNBPType($0) }),
-               icons.imageWriter16 != ImTextureID_Invalid {
-                return icons.imageWriter16
+            if let node {
+                if node.rawServiceNames.contains(where: { NetworkMapSnapshot.isImageWriterNBPType($0) }),
+                   icons.imageWriter16 != ImTextureID_Invalid {
+                    return icons.imageWriter16
+                }
+                if node.rawServiceNames.contains(where: { VintageHardwareIconCatalog.isStyleWriterOrDeskWriterNBPType($0) }),
+                   icons.styleWriter16 != ImTextureID_Invalid {
+                    return icons.styleWriter16
+                }
             }
             return icons.laserWriter16
         case .ppc: return icons.application16
+        case .game: return icons.gameLobby16 != ImTextureID_Invalid ? icons.gameLobby16 : icons.application16
         case .macIP: return icons.macip16
         case .time: return icons.time16
         case .router: return icons.router16
         case .p2p: return icons.peers16
         case .workstation, .other: return ImTextureID_Invalid
         }
+    }
+
+    /// Resolves the active droppable node action under the live OS file drag cursor or
+    /// in-app drag cursor (from File Browser / Disk Image Browser), or the demo preview override.
+    private func resolveLiveDropHoverAction(
+        layout: NetworkMapLayout,
+        transform: NetworkMapViewportTransform
+    ) -> NetworkMapDropAction? {
+        if let demo = mapState.demoHoveredDropAction {
+            return demo
+        }
+
+        // 1. OS-level external file drag hovering over the Network Map canvas
+        if let dragPos = UI.externalFileDragPositionInCurrentWindow() {
+            let hitPt = NetworkMapPoint(x: Double(dragPos.x), y: Double(dragPos.y))
+            guard let hit = NetworkMapDropHitTester.hitTestNode(
+                atScreenPoint: hitPt,
+                in: layout,
+                transform: transform
+            ) else {
+                return nil
+            }
+            let dragState = UI.externalFileDragState
+            let payload = NetworkMapDropPayloadSummary(
+                source: .externalOSFiles,
+                filenames: dragState.filenames,
+                hasDirectory: dragState.hasDirectory
+            )
+            let context = state.networkMapDropContext(for: hit.node)
+            return NetworkMapDropResolver.resolveAction(
+                for: hit.node,
+                payload: payload,
+                context: context
+            )
+        }
+
+        // 2. In-app drag from an open AFP File Browser or Disk Image Browser
+        if let inAppDrag = state.activeDrag,
+           let ptr = UI.pointerPositionInCurrentWindow() {
+            let hitPt = NetworkMapPoint(x: Double(ptr.x), y: Double(ptr.y))
+            guard let hit = NetworkMapDropHitTester.hitTestNode(
+                atScreenPoint: hitPt,
+                in: layout,
+                transform: transform
+            ) else {
+                return nil
+            }
+            let context = state.networkMapDropContext(
+                for: hit.node,
+                sourceAFPSession: inAppDrag.sourceSession
+            )
+            return NetworkMapDropResolver.resolveAction(
+                for: hit.node,
+                payload: inAppDrag.networkMapPayloadSummary,
+                context: context
+            )
+        }
+
+        return nil
     }
 
     private func drawMap(
@@ -1489,6 +1633,7 @@ struct NetworkMapView: Screen {
         layout: NetworkMapLayout,
         screenNodes: [RenderedNodeInfo],
         selectedNodeID: String?,
+        activeDropAction: NetworkMapDropAction?,
         orientButtons: OrientationButtonRects,
         zoomButtons: ZoomButtonRects,
         scrollbars: ScrollbarLayout,
@@ -1518,12 +1663,12 @@ struct NetworkMapView: Screen {
             )
         }
 
-        // 3. Crisp 5x5 pixel square tap dots at EVERY device tap point along fabric spines (1.0x world space)
+        // 3. Crisp 5x5 pixel square tap dots at fabric device taps and interior hub trunk splits (1.0x world space)
         let dotHalf: Float = 2.5
         for dot in layout.tapDots {
             let sx = Float(dot.x)
             let sy = Float(dot.y)
-            let col = fabricColor(dot.fabric, dark: isDark)
+            let col = dot.isTrunk ? trunkColor(dark: isDark) : fabricColor(dot.fabric, dark: isDark)
             CImGui_DrawListAddRectFilled(
                 dl,
                 sx - dotHalf,
@@ -1548,21 +1693,24 @@ struct NetworkMapView: Screen {
         // 5. Ultra-clean Platinum node cards in 1.0x world space
         for entry in screenNodes {
             let node = entry.layout.node
-            let isSelected = (node.id == selectedNodeID)
+            let isDropTarget = (activeDropAction?.targetNodeID == node.id)
+            let isSelected = (node.id == selectedNodeID) || isDropTarget
             let focusedSvc: NetworkMapServiceCapability? =
-                (isSelected && mapState.isKeyboardFocusVisible && isActiveWindow)
+                (isSelected && !isDropTarget && mapState.isKeyboardFocusVisible && isActiveWindow)
                 ? mapState.focusedServiceCapability
                 : nil
-            let showCardFocus = isSelected && mapState.isKeyboardFocusVisible && isActiveWindow && focusedSvc == nil
+            let showCardFocus = (isSelected && mapState.isKeyboardFocusVisible && isActiveWindow && focusedSvc == nil)
+                || isDropTarget
             drawNodeCardWorld(
                 dl: dl,
                 layoutNode: entry.layout,
                 isSelected: isSelected,
                 showKeyboardFocus: showCardFocus,
+                isDropTarget: isDropTarget,
                 focusedServiceCapability: focusedSvc,
                 ledMode: mapState.nodeLEDs[node.id]?.mode,
                 isDark: isDark,
-                isActiveWindow: isActiveWindow
+                isActiveWindow: isActiveWindow || isDropTarget
             )
         }
 
@@ -1595,16 +1743,30 @@ struct NetworkMapView: Screen {
             )
         }
 
-        // 8. Instant Classic Mac Platinum tooltip for service icons, orientation, and zoom buttons
-        drawHoverTooltipIfNeeded(
-            dl: dl,
-            canvasRect: rect,
-            snapshot: snapshot,
-            screenNodes: screenNodes,
-            orientButtons: orientButtons,
-            zoomButtons: zoomButtons,
-            isDark: isDark
-        )
+        // 8. Classic Mac Platinum drag-target placard (takes precedence during active drag),
+        //    or instant Platinum tooltip for service icons, orientation, and zoom buttons
+        if let dropAction = activeDropAction,
+           let targetEntry = screenNodes.first(where: { $0.layout.id == dropAction.targetNodeID }) {
+            drawPlatinumTooltip(
+                dl: dl,
+                anchor: targetEntry.rect,
+                bounds: rect,
+                icon: ImTextureID_Invalid,
+                title: dropAction.placardTitle,
+                subtitle: "",
+                isDark: isDark
+            )
+        } else {
+            drawHoverTooltipIfNeeded(
+                dl: dl,
+                canvasRect: rect,
+                snapshot: snapshot,
+                screenNodes: screenNodes,
+                orientButtons: orientButtons,
+                zoomButtons: zoomButtons,
+                isDark: isDark
+            )
+        }
 
         CImGui_DrawListPopClipRect(dl)
     }
@@ -1667,26 +1829,31 @@ struct NetworkMapView: Screen {
                 }
 
             case .dashed:
-                drawSymmetricPatternSegment(
+                // Direct remote/tunnel/dial-in link (Direct P2P, AURP Router, ARAP Dial-In):
+                // Crisp ~5-6pt rectangular dashes with ~3.5pt gaps (clearly distinct from 2x2pt dots).
+                drawSymmetricDashSegment(
                     dl: dl,
                     ax: ax, ay: ay, bx: bx, by: by,
-                    targetPeriod: 8.0,
+                    targetPeriod: 8.5,
                     gap: 3.5,
                     minCount: 2,
-                    minMark: 2.0,
+                    minMark: 3.5,
                     halfLo: half,
                     halfHi: half,
                     color: color
                 )
 
             case .dotted:
-                drawSymmetricPatternSegment(
+                // Indirect Relayed P2P peer (`isRelayed == true`):
+                // Crisp 2x2pt square dots with ~3pt open gaps (flush on bar corner via tapStart).
+                drawSquareDotSegment(
                     dl: dl,
                     ax: ax, ay: ay, bx: bx, by: by,
+                    dotSize: 2.0,
                     targetPeriod: 5.0,
-                    gap: 2.5,
+                    targetGap: 3.0,
                     minCount: 3,
-                    minMark: 1.4,
+                    alignStartToBar: edgeLayout.tapStart,
                     halfLo: half,
                     halfHi: half,
                     color: color
@@ -1695,9 +1862,9 @@ struct NetworkMapView: Screen {
         }
     }
 
-    /// Draws an exact integer number of symmetric dashes or dots along a strictly orthogonal segment
-    /// so both endpoints anchor cleanly with zero awkward 1px stubs.
-    private func drawSymmetricPatternSegment(
+    /// Draws an exact integer count of symmetric rectangular dashes along a strictly orthogonal
+    /// segment so both endpoints anchor cleanly with crisp 0.5pt-aligned Retina edges.
+    private func drawSymmetricDashSegment(
         dl: UnsafeMutablePointer<ImDrawList>,
         ax: Float, ay: Float, bx: Float, by: Float,
         targetPeriod: Float,
@@ -1709,26 +1876,85 @@ struct NetworkMapView: Screen {
         color: ImU32
     ) {
         let isHorizontal = abs(ay - by) <= 0.5
-        let len = isHorizontal ? abs(bx - ax) : abs(by - ay)
+        let start = isHorizontal ? min(ax, bx) : min(ay, by)
+        let end = isHorizontal ? max(ax, bx) : max(ay, by)
+        let len = end - start
         guard len >= 1.0 else { return }
 
         let count = max(minCount, Int(((len + gap) / max(3.0, targetPeriod)).rounded()))
         let mark = (len - Float(count - 1) * gap) / Float(count)
         if mark < minMark {
-            // Segment too short for clean dashes -> draw solid flush segment
             if isHorizontal {
-                CImGui_DrawListAddRectFilled(dl, min(ax, bx), ay - halfLo, max(ax, bx), ay + halfHi, color)
+                CImGui_DrawListAddRectFilled(dl, start, ay - halfLo, end, ay + halfHi, color)
             } else {
-                CImGui_DrawListAddRectFilled(dl, ax - halfLo, min(ay, by), ax + halfHi, max(ay, by), color)
+                CImGui_DrawListAddRectFilled(dl, ax - halfLo, start, ax + halfHi, end, color)
             }
             return
         }
 
-        let start = isHorizontal ? min(ax, bx) : min(ay, by)
         for i in 0..<count {
-            let s0 = start + Float(i) * (mark + gap)
-            let s1 = s0 + mark
+            let rawS0 = start + Float(i) * (mark + gap)
+            let rawS1 = (i == count - 1) ? end : (rawS0 + mark)
+            let s0 = (rawS0 * 2.0).rounded() * 0.5
+            let s1 = (rawS1 * 2.0).rounded() * 0.5
             guard s1 > s0 else { continue }
+            if isHorizontal {
+                CImGui_DrawListAddRectFilled(dl, s0, ay - halfLo, s1, ay + halfHi, color)
+            } else {
+                CImGui_DrawListAddRectFilled(dl, ax - halfLo, s0, ax + halfHi, s1, color)
+            }
+        }
+    }
+
+    /// Draws an exact integer count of crisp fixed-size square dots (`dotSize x dotSize`, e.g. 2x2pt)
+    /// along a strictly orthogonal segment, adjusting only the open gap between dots so both endpoints
+    /// align cleanly without stretching dots into rectangular dashes.
+    ///
+    /// When `alignStartToBar` is `true` (a stub branching off a perpendicular solid distribution bar),
+    /// dot 0 aligns flush on the 2x2pt bar corner `[start - halfLo, start + halfHi]` so no awkward
+    /// 1pt nub protrudes from the bar.
+    private func drawSquareDotSegment(
+        dl: UnsafeMutablePointer<ImDrawList>,
+        ax: Float, ay: Float, bx: Float, by: Float,
+        dotSize: Float,
+        targetPeriod: Float,
+        targetGap: Float,
+        minCount: Int,
+        alignStartToBar: Bool,
+        halfLo: Float,
+        halfHi: Float,
+        color: ImU32
+    ) {
+        let isHorizontal = abs(ay - by) <= 0.5
+        let rawStart = isHorizontal ? min(ax, bx) : min(ay, by)
+        let rawEnd = isHorizontal ? max(ax, bx) : max(ay, by)
+        let sStart = alignStartToBar ? (rawStart - halfLo) : rawStart
+        let sEnd = rawEnd
+        let span = sEnd - sStart
+        guard span >= 1.0 else { return }
+
+        // Ensure at least two dots with a visible >= 1pt gap can fit; otherwise draw a solid flush segment.
+        let maxFittingCount = Int(((span + 1.0) / (dotSize + 1.0)).rounded(.down))
+        guard maxFittingCount >= 2 else {
+            if isHorizontal {
+                CImGui_DrawListAddRectFilled(dl, rawStart, ay - halfLo, rawEnd, ay + halfHi, color)
+            } else {
+                CImGui_DrawListAddRectFilled(dl, ax - halfLo, rawStart, ax + halfHi, rawEnd, color)
+            }
+            return
+        }
+
+        let desiredCount = max(minCount, Int(((span + targetGap) / max(3.0, targetPeriod)).rounded()))
+        let count = min(maxFittingCount, max(2, desiredCount))
+        let actualGap = (span - Float(count) * dotSize) / Float(count - 1)
+
+        for i in 0..<count {
+            let rawS0: Float = (i == count - 1)
+                ? (sEnd - dotSize)
+                : (sStart + Float(i) * (dotSize + actualGap))
+            // Snap to 0.5pt (exact 1px at 2x Retina) while keeping every dot a crisp dotSize x dotSize square.
+            let s0 = (rawS0 * 2.0).rounded() * 0.5
+            let s1 = s0 + dotSize
             if isHorizontal {
                 CImGui_DrawListAddRectFilled(dl, s0, ay - halfLo, s1, ay + halfHi, color)
             } else {
@@ -1756,6 +1982,7 @@ struct NetworkMapView: Screen {
         layoutNode: NetworkMapNodeLayout,
         isSelected: Bool,
         showKeyboardFocus: Bool,
+        isDropTarget: Bool = false,
         focusedServiceCapability: NetworkMapServiceCapability?,
         ledMode: NetworkMapLEDMode?,
         isDark: Bool,
@@ -1901,13 +2128,21 @@ struct NetworkMapView: Screen {
         CImGui_DrawListAddRectFilled(dl, x0, y0 + 1, x0 + 1, y1 - 1, borderCol)
         CImGui_DrawListAddRectFilled(dl, x1 - 1, y0 + 1, x1, y1 - 1, borderCol)
 
-        // Keyboard-only `focus-visible` 2px Platinum focus ring (NEVER shown on mouse clicks!)
+        // Keyboard-only `focus-visible` or active drag-drop target 2px Platinum Appearance Manager focus ring
         if showKeyboardFocus {
             let ringCol = UI.colorU32(UI.platinumFocusRingColor)
             CImGui_DrawListAddRectFilled(dl, x0 - 1, y0 - 2, x1 + 1, y0, ringCol)
             CImGui_DrawListAddRectFilled(dl, x0 - 1, y1, x1 + 1, y1 + 2, ringCol)
             CImGui_DrawListAddRectFilled(dl, x0 - 2, y0 - 1, x0, y1 + 1, ringCol)
             CImGui_DrawListAddRectFilled(dl, x1, y0 - 1, x1 + 2, y1 + 1, ringCol)
+            if isDropTarget {
+                // Authentic Mac OS 8/9 Appearance Manager 1px outer accent halo pixel-stepped cleanly outside the ring
+                let outerHaloCol = UI.platinumHighlightU32(alpha: isDark ? 170 : 125)
+                CImGui_DrawListAddRectFilled(dl, x0 - 2, y0 - 3, x1 + 2, y0 - 2, outerHaloCol)
+                CImGui_DrawListAddRectFilled(dl, x0 - 2, y1 + 2, x1 + 2, y1 + 3, outerHaloCol)
+                CImGui_DrawListAddRectFilled(dl, x0 - 3, y0 - 2, x0 - 2, y1 + 2, outerHaloCol)
+                CImGui_DrawListAddRectFilled(dl, x1 + 2, y0 - 2, x1 + 3, y1 + 2, outerHaloCol)
+            }
         }
 
         // 7x7 pixelated circle Classic Mac LED jewel in exact 1.0x world space (transformed with card!)
@@ -2328,9 +2563,9 @@ struct NetworkMapView: Screen {
 
         case .ana:
             if let os = node.osVersion, !os.isEmpty {
-                return ("Remote Control (ANA)", "Apple Network Assistant · \(os)")
+                return ("Remote Control (ANA)", "Apple Network Assistant, \(os)")
             }
-            return ("Remote Control (ANA)", "Apple Network Assistant · Observe & Control")
+            return ("Remote Control (ANA)", "Apple Network Assistant, Observe & Control")
 
         case .timbuktu:
             return ("Timbuktu Remote Control", "Observe & Control via Timbuktu")
@@ -2339,17 +2574,35 @@ struct NetworkMapView: Screen {
             if node.kind == .hub {
                 return ("PAP Print Server", "Virtual LaserWriter & CUPS Bridge Active")
             }
-            return ("PAP Printing", "AppleTalk Printer · Ready via PAP")
+            return ("PAP Printing", "AppleTalk Printer, Ready via PAP")
 
         case .ppc:
             return ("Program Linking (PPC)", "Remote Apple Events & Program Linking")
+
+        case .game:
+            if let first = node.gameLobbies.first {
+                let extra = node.gameLobbies.count > 1 ? " (+\(node.gameLobbies.count - 1))" : ""
+                let zoneSuffix = (!first.zone.isEmpty && first.zone != "*") ? " (\(first.zone))" : ""
+                let title = "\(first.gameTitle)\(extra)\(zoneSuffix)"
+                let allTitles = node.gameLobbies.map(\.gameTitle).joined(separator: ", ")
+                let activeLatency = node.gameLatency ?? first.latency
+                let subtitle: String
+                if let lat = activeLatency {
+                    let risk = lat.isLockstepStallRisk ? ", Lockstep risk" : ""
+                    subtitle = "\(allTitles), \(lat.compactSummary)\(risk)"
+                } else {
+                    subtitle = "\(allTitles), Zone \(first.zone)"
+                }
+                return (title, subtitle)
+            }
+            return ("LAN Game Lobby", "Active AppleTalk Multiplayer Game")
 
         case .macIP:
             if node.kind == .hub {
                 return ("MacIP IPv4 Gateway", "Serving IPv4 over AppleTalk DDP")
             }
             if let ip = node.macIPAddress, !ip.isEmpty {
-                return ("MacIP IPv4 Lease", "Active IPv4 Lease · \(ip)")
+                return ("MacIP IPv4 Lease", "Active IPv4 Lease, \(ip)")
             }
             return ("MacIP IPv4 Lease", "IPv4 over AppleTalk DDP")
 
@@ -2363,9 +2616,9 @@ struct NetworkMapView: Screen {
             let peerCount = snapshot?.nodes.filter { $0.kind == .p2pPeer }.count ?? 0
             if peerCount > 0 {
                 let word = peerCount == 1 ? "1 peer connected" : "\(peerCount) peers connected"
-                return ("P2P Peering", "Active · \(word)")
+                return ("P2P Peering", "Active, \(word)")
             }
-            return ("P2P Peering", "Active · Ready for WebRTC peers")
+            return ("P2P Peering", "Active, Ready for WebRTC peers")
 
         case .workstation, .other:
             return (capability.displayName, node.fabric.displayName)
@@ -2394,7 +2647,7 @@ struct NetworkMapView: Screen {
 
         let padX: Float = 8.0
         let padY: Float = 5.0
-        let w = min(260.0, (max(titleW, subW) + padX * 2).rounded(.up))
+        let w = min(340.0, (max(titleW, subW) + padX * 2).rounded(.up))
         let h = (padY * 2 + titleSize + (subtitle.isEmpty ? 0 : (3.0 + subSize))).rounded(.up)
 
         var left = (anchor.minX + anchor.width * 0.5 - w * 0.5).rounded()

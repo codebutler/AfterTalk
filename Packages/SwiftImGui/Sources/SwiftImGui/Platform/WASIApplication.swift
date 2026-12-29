@@ -25,7 +25,33 @@ public final class Application {
     nonisolated(unsafe) public static var pendingFramebufferCapturePath: String?
 
     @MainActor public static var onDropFile: ((URL) -> Void)?
+    @MainActor public static var onDropFiles: ((ExternalFileDropEvent) -> Void)?
+    @MainActor public static var externalFileDragState: ExternalFileDragState = .inactive
     @MainActor public static var onReopen: ((Bool) -> Void)?
+
+    /// True whenever a rendered view (e.g., Network Map packet pulses, transceiver LEDs, or
+    /// smooth camera panning) requires another animation frame; resets cleanly to `false` at rest.
+    @MainActor public static private(set) var needsAnimationFrame: Bool = false
+
+    /// Thread-safe dirty flag set when asynchronous background I/O (such as incoming/outgoing
+    /// EtherTalk frames) arrives between frames and should wake the browser render loop.
+    nonisolated(unsafe) private static var pendingRedrawFlag: Bool = false
+
+    /// Requests that the host keep advancing animation frames while an active visual animation runs.
+    @MainActor
+    public static func requestAnimationFrame() {
+        needsAnimationFrame = true
+    }
+
+    /// Marks the GUI dirty so the host schedules a redraw on the next tick (throttled idempotently).
+    nonisolated public static func requestRedraw() {
+        pendingRedrawFlag = true
+    }
+
+    /// True if asynchronous network/background activity requested a redraw since the last rendered frame.
+    nonisolated public static var hasPendingRedraw: Bool {
+        pendingRedrawFlag
+    }
 
     @MainActor private var renderScene: (() -> Void)?
     @MainActor private var onWillTerminateHandler: (() -> Void)?
@@ -89,6 +115,8 @@ public final class Application {
         dpiScale: Float
     ) -> UnsafePointer<CImGui_WasiFrameHeader>? {
         guard isInitialized else { return nil }
+        Application.needsAnimationFrame = false
+        Application.pendingRedrawFlag = false
         ImGuiBootstrap.prepareFrame()
         CImGui_WASI_NewFrame(dt, width, height, dpiScale)
         ImGui.NewFrame()

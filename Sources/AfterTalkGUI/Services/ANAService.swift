@@ -13,6 +13,7 @@ import AppleTalkCore
 import AFPProtocol
 import AppleNetworkAssistant
 import Shared
+import Utilities
 
 /// A discovered or managed Classic Mac / Mac OS X workstation displayed in the
 /// Network Assistant Lab List and Observe Thumbnail Grid.
@@ -76,7 +77,7 @@ final class ANALabMachine: Identifiable {
             return endpoint.transportKind == .udpIPv4 ? "NetCommander (UDP 3283)" : "Classic Mac (MLS 2.0)"
         }
         if !inv.osVersion.isEmpty && !inv.machineModel.isEmpty {
-            return "\(inv.osVersion) · \(inv.machineModel)"
+            return "\(inv.osVersion), \(inv.machineModel)"
         }
         return inv.osVersion.isEmpty ? inv.machineModel : inv.osVersion
     }
@@ -142,6 +143,9 @@ final class ANARemoteScreenWindow: Identifiable {
     var lastLocalClipboardGen: Int = 0
     var lastAutoSyncCheck: Date = .distantPast
 
+    /// Per-window 1× PNG screenshot & live animated GIF89a screen recording state.
+    let capture = RemoteScreenCaptureState()
+
     init(machine: ANALabMachine, controlMode: Bool) {
         self.machineID = machine.id
         self.computerName = machine.endpoint.name
@@ -191,6 +195,7 @@ final class ANARemoteScreenWindow: Identifiable {
             }
         }
         screenTextureID = newTex
+        capture.updateFramebuffer(rgba: Data(fb.rgba), width: fb.width, height: fb.height)
     }
 }
 
@@ -619,6 +624,7 @@ final class ANAService {
 
     func handleClosedRemoteWindows(_ closed: [ANARemoteScreenWindow]) {
         for win in closed {
+            win.capture.cancelRecording()
             if let machine = machines.first(where: { $0.id == win.machineID }) {
                 machine.observeTask?.cancel()
                 machine.observeTask = nil
@@ -922,6 +928,29 @@ final class ANAService {
         }
     }
 
+    /// Sends a curated Classic Mac special key combination (e.g. `Cmd+Shift+3`,
+    /// `Cmd+Opt+Esc`, `Cmd+Power`, `Cmd+Tab`, `F1`–`F15`, `Help`, `Clear`, `Del`)
+    /// with strict modifier down/up ordering over the active ANA/ARD Control session.
+    func sendSpecialKeyCombo(_ combo: ClassicMacSpecialKeyCombo, to window: ANARemoteScreenWindow) {
+        guard window.isControlMode && !window.isScreenLocked else {
+            window.capture.statusText = window.isScreenLocked
+                ? "Unlock screen to send keys"
+                : "Switch to Control mode to send keys"
+            return
+        }
+        window.capture.statusText = "Sent \(combo.displayName)"
+        if isDemoMode { return }
+        guard let machine = machines.first(where: { $0.id == window.machineID }),
+              let session = machine.activeSession else { return }
+        let pt = ANAQuickDrawPoint(
+            x: Int16(clamping: max(0, window.lastPointerX)),
+            y: Int16(clamping: max(0, window.lastPointerY))
+        )
+        Task {
+            try? await session.sendSpecialKeyCombo(combo, location: pt)
+        }
+    }
+
     /// Types the host text clipboard into the active ANA Remote Control session as US-ANSI ADB
     /// keystrokes (opcode `0x20`), providing a universal clipboard push fallback for Classic Macs
     /// without Program Linking or Timbuktu Service 4.
@@ -985,6 +1014,7 @@ final class ANAService {
     }
 
     func disconnectRemoteWindow(_ window: ANARemoteScreenWindow) {
+        window.capture.cancelRecording()
         window.isOpen = false
         if let machine = machines.first(where: { $0.id == window.machineID }) {
             machine.observeTask?.cancel()
@@ -1551,7 +1581,7 @@ final class ANAService {
             return machine
         }
         selectedMachineID = machines.first?.id
-        statusFeedback = "4 Classic Macs discovered (MLS 2.0 · DDP socket 39) across 2 AppleTalk zones."
+        statusFeedback = "4 Classic Macs discovered (MLS 2.0, DDP socket 39) across 2 AppleTalk zones."
     }
 
     private func renderSyntheticFramebuffer(for machine: ANALabMachine, width: Int, height: Int) -> ANAFramebuffer? {

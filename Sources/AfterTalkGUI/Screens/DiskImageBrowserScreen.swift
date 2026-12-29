@@ -28,6 +28,7 @@ struct DiskImageBrowserScreen: Screen {
             let _ = {
                 session.quickLook.didToggleThisFrame = false
                 session.syncQuickLookSelection()
+                updateDiskImageDragState()
             }()
             OnWindowFocused { [self] in
                 appState?._focusedWindow = .diskImage(session)
@@ -66,8 +67,8 @@ struct DiskImageBrowserScreen: Screen {
         let itemText = count == 1 ? "1 item" : "\(count) items"
         let freeText = Formatters.formatSize(session.volume.freeBytes)
         let formatLabel = session.volume.containerFormat.rawValue
-        let prefix = session.pathComponents.isEmpty ? "" : "\(session.hfsPath) · "
-        StatusBar("\(prefix)\(itemText), \(freeText) available · Read-Only (\(formatLabel))")
+        let prefix = session.pathComponents.isEmpty ? "" : "\(session.hfsPath), "
+        StatusBar("\(prefix)\(itemText), \(freeText) available, Read-Only (\(formatLabel))")
     }
 
     // MARK: - Icon View
@@ -117,6 +118,10 @@ struct DiskImageBrowserScreen: Screen {
                     labelColorIndex: item.finderInfo?.finderFlags.labelColor ?? 0
                 )
             }
+        }
+        .onMouseDown { [self] in
+            session.dragCandidateNodeID = item.nodeID
+            session.dragStartGlobalPos = UI.globalMousePos
         }
         .onTap { [self] in
             handleSelection(item: item)
@@ -251,6 +256,7 @@ struct DiskImageBrowserScreen: Screen {
                 let _ = { if !session.selectedNodeIDs.contains(item.nodeID) { session.selectedNodeIDs = [item.nodeID] } }()
                 itemContextMenuItems(item: item)
             }
+            let _ = trackDiskImageRowDragStart(item: item)
         } else {
             Selectable("\(item.name)##dimg_row_\(item.nodeID)_\(index)", selected: selectedBinding, flags: selectableFlags) { [self] in
                 handleSelection(item: item)
@@ -260,6 +266,7 @@ struct DiskImageBrowserScreen: Screen {
                 let _ = { if !session.selectedNodeIDs.contains(item.nodeID) { session.selectedNodeIDs = [item.nodeID] } }()
                 itemContextMenuItems(item: item)
             }
+            let _ = trackDiskImageRowDragStart(item: item)
         }
 
         // Size column
@@ -318,6 +325,51 @@ struct DiskImageBrowserScreen: Screen {
         // Support programmatic QA context menu popup by nodeID
         Popup("##dimg_ctx_\(item.nodeID)") { [self] in
             itemContextMenuItems(item: item)
+        }
+    }
+
+    // MARK: - Drag-Out to Network Map & Open AFP Windows
+
+    private func trackDiskImageRowDragStart(item: AFPFileInfo) {
+        if UI.isItemActive && UI.isMouseClicked(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue)) {
+            session.dragCandidateNodeID = item.nodeID
+            session.dragStartGlobalPos = UI.globalMousePos
+        }
+    }
+
+    private func updateDiskImageDragState() {
+        let mouseDown = UI.isMouseDown(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue))
+        if !session.isDraggingItems,
+           let candidateID = session.dragCandidateNodeID,
+           mouseDown {
+            let cur = UI.globalMousePos
+            let dx = cur.x - session.dragStartGlobalPos.x
+            let dy = cur.y - session.dragStartGlobalPos.y
+            if dx * dx + dy * dy > 16 {
+                if !session.selectedNodeIDs.contains(candidateID) {
+                    session.selectedNodeIDs = [candidateID]
+                }
+                let items = session.selectedItems
+                if !items.isEmpty {
+                    session.isDraggingItems = true
+                    appState?.activeDrag = ActiveDragPayload(
+                        source: .diskImage(session: session),
+                        items: items
+                    )
+                }
+            }
+        }
+        if !mouseDown {
+            if session.isDraggingItems {
+                if let payload = appState?.activeDrag {
+                    appState?.completeInAppDragDrop(payload: payload)
+                }
+                session.isDraggingItems = false
+                if appState?.activeDrag?.sourceDiskImageSession === session {
+                    appState?.activeDrag = nil
+                }
+            }
+            session.dragCandidateNodeID = nil
         }
     }
 
@@ -623,10 +675,12 @@ struct DiskImageBrowserScreen: Screen {
     }
 
     @UIBuilder private func renderResourceViewerWindow() -> Void {
-        if session.showResourceViewer {
-            Window("\(session.resourceViewerFileName) — Resources###dimg_rsrc_\(session.id)",
-                   open: session.$showResourceViewer,
-                   size: ImVec2(560, 360),
+        let state = session.resourceViewer
+        if state.isOpen {
+            let _ = { state.soundPlayer.updatePlaybackState() }()
+            Window("\(state.fileName) — Resources###dimg_rsrc_\(session.id)",
+                   open: state.$isOpen,
+                   size: ImVec2(860, 560),
                    sizeCondition: .firstUseEver) { [self] in
                 OnWindowFocused { [self] in
                     appState?._focusedWindow = .diskImageResourceViewer(session)
@@ -634,73 +688,9 @@ struct DiskImageBrowserScreen: Screen {
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
                     session.closeResourceViewer()
                 }
-                if session.resourceViewerTypes.isEmpty {
-                    TextDisabled("No structured Resource Map found; showing raw hex:")
-                    Child("##dimg_rsrc_raw", size: ImVec2(-1, -1),
-                          childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
-                        TextWrapped(session.resourceViewerSelectedHex)
-                    }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                } else {
-                    let avail = UI.contentRegionAvail
-                    Child("##dimg_rsrc_types", size: ImVec2(120, avail.y),
-                          childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
-                        let prev = session.resourceViewerSelectedTypeIndex
-                        SelectableList(count: session.resourceViewerTypes.count, selection: session.$resourceViewerSelectedTypeIndex) { [self] i in
-                            let entry = session.resourceViewerTypes[i]
-                            Text("\(entry.type) (\(entry.count))")
-                        }
-                        .typeAheadLabels { i in session.resourceViewerTypes[i].type }
-                        let _ = {
-                            if session.resourceViewerSelectedTypeIndex != prev {
-                                session.resourceViewerSelectedResIndex = 0
-                                session.updateSelectedResourcePreview()
-                            }
-                        }()
-                    }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-
-                    SameLine(spacing: 6)
-                    let resList = session.resourcesForSelectedType()
-                    Child("##dimg_rsrc_ids", size: ImVec2(140, avail.y),
-                          childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
-                        let prev = session.resourceViewerSelectedResIndex
-                        SelectableList(count: resList.count, selection: session.$resourceViewerSelectedResIndex) { i in
-                            let r = resList[i]
-                            let label: String = if let name = r.name, !name.isEmpty {
-                                "#\(r.id) \(name)"
-                            } else {
-                                "#\(r.id)"
-                            }
-                            Text(label)
-                        }
-                        let _ = {
-                            if session.resourceViewerSelectedResIndex != prev {
-                                session.updateSelectedResourcePreview()
-                            }
-                        }()
-                    }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-
-                    SameLine(spacing: 6)
-                    Child("##dimg_rsrc_preview", size: ImVec2(-1, avail.y),
-                          childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
-                        if session.resourceViewerPreviewTextureID != ImTextureID_Invalid {
-                            Image(textureID: session.resourceViewerPreviewTextureID, size: ImVec2(64, 64))
-                            Spacing()
-                        }
-                        if !session.resourceViewerSelectedDecoded.isEmpty {
-                            TextWrapped(session.resourceViewerSelectedDecoded)
-                            Spacing()
-                            Separator()
-                            Spacing()
-                        }
-                        TextWrapped(session.resourceViewerSelectedHex)
-                    }
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                }
+                ResourceViewerBody(state: state)
             }
-            if !session.showResourceViewer {
+            if !state.isOpen {
                 let _ = { session.closeResourceViewer() }()
             }
         }

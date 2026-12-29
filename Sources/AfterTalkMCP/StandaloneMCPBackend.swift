@@ -36,6 +36,7 @@ import AppleNetworkAssistant
 import ClassicMacArchives
 import MacIPGateway
 import PAPProtocol
+import AirPrintBridge
 import PPCToolbox
 import TimeServer
 import ARAPServer
@@ -118,6 +119,10 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
             jobs: PrintJobRecorder,
             configSummary: Value
         )
+        case airPrintBridge(
+            bridge: AirPrintBridge,
+            io: (any AppleTalkDatagramIO)?
+        )
         case router(router: AppleTalkRouter)
         case macip(gateway: MacIPGateway, io: any AppleTalkDatagramIO)
         case timeServer(timeLord: TimeLordServer?, sntp: SNTPServer?, io: (any AppleTalkDatagramIO)?)
@@ -125,6 +130,7 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
         case retroProxy(http: RetroHTTPProxyServer?, tls: RetroTLSBridgeServer?, logBuffer: RetroProxyLogBuffer)
         case arap(server: ARAPServer)
         case adspBridge(task: Task<Void, Never>, summary: Value)
+        case backup(manager: AFPBackupManager)
     }
 
     struct ManagedServiceEntry {
@@ -188,7 +194,7 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
             "supported_transports": .array(["tcp", "ethertalk", "ltoudp", "aurp", "tashtalk", "p2p", "bonjour", "slp"].map { .string($0) }),
             "supported_file_targets": .array(["afp", "local", "disk_image", "archive"].map { .string($0) }),
             "supported_service_kinds": .array([
-                "packet_monitor", "afp_server", "print_server", "router", "macip",
+                "packet_monitor", "afp_server", "backup", "print_server", "router", "macip",
                 "time_server", "netboot", "retro_proxy", "arap", "adsp_bridge"
             ].map { .string($0) }),
             "default_interface": configuration.defaultInterface.map { .string($0) } ?? .string(NetworkInterfaces.defaultEthernetInterface()),
