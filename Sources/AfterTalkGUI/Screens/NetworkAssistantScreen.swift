@@ -509,146 +509,115 @@ struct ANARemoteScreenView: Screen {
             }
 
             let machine = ana.machines.first(where: { $0.id == window.machineID })
-
-            // Top Classic Platinum Control Strip (Observe vs Control + Curtain + Copy + Quit + Chat + Message + Info)
-            let modeBinding = Binding<Int32>(
-                get: { window.isControlMode ? 1 : 0 },
-                set: { newVal in
-                    window.isControlMode = (newVal == 1)
-                    if !window.isScreenLocked {
-                        window.statusText = window.isControlMode ? "Controlling" : "Observing"
-                    }
-                }
-            )
-            RadioButtonInt("Observe", value: modeBinding, buttonValue: 0)
-            SameLine(spacing: 8)
-            RadioButtonInt("Control", value: modeBinding, buttonValue: 1)
-
-            SameLine(spacing: 12)
-            Button(window.isScreenLocked ? "Unlock" : "Lock...", size: ImVec2(72, 0)) { [self] in
-                guard let m = machine else { return }
-                if window.isScreenLocked {
-                    ana.setScreenLocked(for: m, locked: false, message: "", useHelper: useHelper(for: m))
-                } else {
-                    window.curtainMessageDraft = window.curtainMessage
-                    window.showLockCurtainModal = true
-                }
-            }
-            SameLine(spacing: 6)
-            Button("Copy...", size: ImVec2(66, 0)) { [self] in
-                if let m = machine {
-                    ana.copyItemsTargetMachineID = m.id
-                }
-                window.showCopyItemsModal = true
-            }
-            SameLine(spacing: 6)
-            let actionsPopupID = "##ana_win_actions_\(window.id.uuidString)"
-            Button("Actions...", size: ImVec2(84, 0)) {
-                OpenPopup.now(actionsPopupID)
-            }
-            Popup(actionsPopupID) { [self] in
-                MenuItem("Share Screen...") { [self] in
-                    if let m = machine {
-                        ana.openShareScreenDialog(for: m)
-                    }
-                }
-                Separator()
-                MenuItem("Copy Items...") { [self] in
-                    if let m = machine {
-                        ana.copyItemsTargetMachineID = m.id
-                    }
-                    window.showCopyItemsModal = true
-                }
-                MenuItem("Quit Applications...") { [self] in
-                    if let m = machine {
-                        ana.quitAppsTargetMachineID = m.id
-                    }
-                    window.showQuitAppsModal = true
-                }
-                Separator()
-                MenuItem("Send Message...") { [self] in
-                    window.messageTitleDraft = "Message from Administrator"
-                    window.messageBodyDraft = ""
-                    window.showSendMessageModal = true
-                }
-                MenuItem("Text Chat...") { [self] in
-                    if let m = machine {
-                        ana.openTextChat(for: m, useHelper: useHelper(for: m))
-                    }
-                }
-                MenuItem("Audio Announce / Talk...") { [self] in
-                    if let m = machine {
-                        ana.audioController.open(for: m)
-                    }
-                }
-                Separator()
-                MenuItem("Computer Info...") { [self] in
-                    if let m = machine {
-                        ana.requestInventory(for: m, useHelper: useHelper(for: m), targetWindow: window)
-                    }
-                }
-                Separator()
-                let hasPPC = appState.matchingPPCHost(forComputerName: window.computerName) != nil
-                MenuItem("Pull Clipboard", enabled: hasPPC && !window.isClipboardBusy) { [self] in
-                    appState.pullClipboard(from: .anaKeystrokes(window: window))
-                }
-                MenuItem("Push Clipboard", enabled: hasPPC && !window.isClipboardBusy) { [self] in
-                    appState.pushClipboard(to: .anaKeystrokes(window: window))
-                }
-                MenuItem("Type Clipboard as Keystrokes", enabled: window.isControlMode && !window.isScreenLocked && !window.isClipboardBusy) { [self] in
-                    ana.typeClipboard(to: window)
-                }
-            }
-            SameLine(spacing: 6)
-            Button("Refresh", size: ImVec2(68, 0)) { [self] in
-                ana.requestFullFrameRefresh(for: window)
-            }
-            SameLine(spacing: 6)
-            Button("Disconnect", size: ImVec2(86, 0)) { [self] in
-                ana.disconnectRemoteWindow(window)
-            }
-
-            // Compact Platinum Clipboard + Capture & Keys Strip
-            Spacing()
-            let row2Y = UI.cursorPos.y
             let ppcHost = appState.matchingPPCHost(forComputerName: window.computerName)
-            Text("Clipboard:").alignTextToFramePadding()
-            SameLine(spacing: 6)
-            BeginDisabled(ppcHost == nil || window.isClipboardBusy) { [self] in
-                Button("Pull", size: ImVec2(48, 0)) { [self] in
-                    appState.pullClipboard(from: .anaKeystrokes(window: window))
-                }
-                SameLine(spacing: 6)
-                Button("Push", size: ImVec2(48, 0)) { [self] in
-                    appState.pushClipboard(to: .anaKeystrokes(window: window))
-                }
-            }
-            SameLine(spacing: 6)
-            BeginDisabled(!window.isControlMode || window.isScreenLocked || window.isClipboardBusy) { [self] in
-                Button("Type", size: ImVec2(48, 0)) { [self] in
-                    ana.typeClipboard(to: window)
-                }
-            }
-            SameLine(spacing: 8)
-            BeginDisabled(ppcHost == nil) { [self] in
-                Checkbox("Auto-Sync", value: window.$autoSyncClipboard)
-            }
+            let icons = SystemIconTextures.shared
 
-            let captureStripW = RemoteCaptureAndKeysStrip.totalWidth(capture: window.capture)
-            SameLine(offsetFromStartX: PlatinumForm.windowPadX + displayW + 4 - captureStripW)
-            SetCursorPosY(row2Y)
-            RemoteCaptureAndKeysStrip(
+            // Single-row Classic Mac OS 9 Platinum icon-only toolbar + 2px etched divider
+            RemoteControlToolbarBar(
                 windowKey: "ana_\(window.id.uuidString)",
+                totalWidth: displayW + 4,
                 computerName: window.computerName,
                 capture: window.capture,
+                isControlMode: window.isControlMode,
+                canControl: true,
                 canSendKeys: window.isControlMode && !window.isScreenLocked,
+                onSelectMode: { [self] control in
+                    window.isControlMode = control
+                    if !window.isScreenLocked {
+                        window.statusText = control ? "Controlling" : "Observing"
+                    }
+                },
                 onSendKeyCombo: { [self] combo in
                     ana.sendSpecialKeyCombo(combo, to: window)
+                },
+                canPullClipboard: ppcHost != nil && !window.isClipboardBusy,
+                canPushClipboard: ppcHost != nil && !window.isClipboardBusy,
+                canTypeClipboard: window.isControlMode && !window.isScreenLocked && !window.isClipboardBusy,
+                canAutoSyncClipboard: ppcHost != nil,
+                autoSyncClipboard: window.$autoSyncClipboard,
+                onPullClipboard: { [self] in
+                    appState.pullClipboard(from: .anaKeystrokes(window: window))
+                },
+                onPushClipboard: { [self] in
+                    appState.pushClipboard(to: .anaKeystrokes(window: window))
+                },
+                onTypeClipboard: { [self] in
+                    ana.typeClipboard(to: window)
+                },
+                onDisconnect: { [self] in
+                    ana.disconnectRemoteWindow(window)
                 }
-            )
-            appState.pollANAAutoSyncClipboard(for: window)
+            ) { [self] toolsX, toolsY in
+                SetCursorPos(ImVec2(toolsX, toolsY))
+                RemoteToolbarIconButton(
+                    "##ana_lock_btn_\(window.id.uuidString)",
+                    icon: window.isScreenLocked ? icons.remoteLock16 : icons.remoteUnlock16,
+                    enabled: machine != nil,
+                    toggled: window.isScreenLocked,
+                    tooltip: window.isScreenLocked ? "Unlock Screen Curtain" : "Lock Screen Curtain…"
+                ) { [self] in
+                    guard let m = machine else { return }
+                    if window.isScreenLocked {
+                        ana.setScreenLocked(for: m, locked: false, message: "", useHelper: useHelper(for: m))
+                    } else {
+                        window.curtainMessageDraft = window.curtainMessage
+                        window.showLockCurtainModal = true
+                    }
+                }
 
-            Spacing()
+                SetCursorPos(ImVec2(toolsX + RemoteToolbarMetrics.iconButtonWidth + RemoteToolbarMetrics.itemSpacing, toolsY))
+                RemoteToolbarDropdownButton(
+                    "##ana_actions_btn_\(window.id.uuidString)",
+                    popupID: "##ana_win_actions_\(window.id.uuidString)",
+                    icon: icons.remoteActions16,
+                    tooltip: "Actions"
+                ) { [self] in
+                    MenuItem("Share Screen...") { [self] in
+                        if let m = machine {
+                            ana.openShareScreenDialog(for: m)
+                        }
+                    }
+                    Separator()
+                    MenuItem("Copy Items...") { [self] in
+                        if let m = machine {
+                            ana.copyItemsTargetMachineID = m.id
+                        }
+                        window.showCopyItemsModal = true
+                    }
+                    MenuItem("Quit Applications...") { [self] in
+                        if let m = machine {
+                            ana.quitAppsTargetMachineID = m.id
+                        }
+                        window.showQuitAppsModal = true
+                    }
+                    Separator()
+                    MenuItem("Send Message...") { [self] in
+                        window.messageTitleDraft = "Message from Administrator"
+                        window.messageBodyDraft = ""
+                        window.showSendMessageModal = true
+                    }
+                    MenuItem("Text Chat...") { [self] in
+                        if let m = machine {
+                            ana.openTextChat(for: m, useHelper: useHelper(for: m))
+                        }
+                    }
+                    MenuItem("Audio Announce / Talk...") { [self] in
+                        if let m = machine {
+                            ana.audioController.open(for: m)
+                        }
+                    }
+                    Separator()
+                    MenuItem("Computer Info...") { [self] in
+                        if let m = machine {
+                            ana.requestInventory(for: m, useHelper: useHelper(for: m), targetWindow: window)
+                        }
+                    }
+                    MenuItem("Refresh Screen") { [self] in
+                        ana.requestFullFrameRefresh(for: window)
+                    }
+                }
+            }
+            appState.pollANAAutoSyncClipboard(for: window)
 
             // Crisp Beveled Remote Display Viewport
             let screenOrigin = UI.cursorScreenPos
@@ -702,26 +671,6 @@ struct ANARemoteScreenView: Screen {
             // Forward keyboard events when this Remote Screen window is focused and in Control mode.
             OnWindowFocused { [self] in
                 handleRemoteKeyboardInput()
-            }
-
-            Spacing()
-
-            // Classic Platinum Footer Status Line
-            GenevaScope {
-                let baseLabel = window.isScreenLocked
-                    ? "Screen Curtain Active — \"\(window.curtainMessage)\""
-                    : (window.isControlMode
-                        ? "Control Mode — \(window.computerName)"
-                        : "Observe Mode — \(window.computerName) (read-only)")
-                let detailHint = !window.capture.statusText.isEmpty
-                    ? window.capture.statusText
-                    : window.clipboardStatusText
-                let modeLabel = detailHint.isEmpty ? baseLabel : "\(baseLabel) · \(detailHint)"
-                Text(modeLabel)
-                let statsText = "\(window.screenWidth)×\(window.screenHeight) · \(window.addressString) · Frame #\(max(1, window.frameCount))"
-                let statsW = UI.calcTextSize(statsText).x
-                SameLine(offsetFromStartX: PlatinumForm.windowPadX + displayW + 4 - statsW)
-                Text(statsText)
             }
 
             // Per-window Send Message, Lock Curtain, Copy Items, Quit Apps, Computer Info, and Share Screen modals

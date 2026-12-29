@@ -113,6 +113,24 @@ final class SystemIconTextures {
     private(set) var modem16: ImTextureID = ImTextureID_Invalid
     private(set) var remoteControl16: ImTextureID = ImTextureID_Invalid
 
+    // 16x16 Remote Control icon-only toolbar sprites (Classic Mac OS 9 Platinum pixel art)
+    private(set) var remoteObserve16: ImTextureID = ImTextureID_Invalid
+    private(set) var remoteControlCursor16: ImTextureID = ImTextureID_Invalid
+    private(set) var remoteControlCursor16Disabled: ImTextureID = ImTextureID_Invalid
+    private(set) var remoteCamera16: ImTextureID = ImTextureID_Invalid
+    private(set) var remoteCamera16Disabled: ImTextureID = ImTextureID_Invalid
+    private(set) var remoteRecord16: ImTextureID = ImTextureID_Invalid
+    private(set) var remoteRecord16Disabled: ImTextureID = ImTextureID_Invalid
+    private(set) var remoteStop16: ImTextureID = ImTextureID_Invalid
+    private(set) var remoteKeys16: ImTextureID = ImTextureID_Invalid
+    private(set) var remoteKeys16Disabled: ImTextureID = ImTextureID_Invalid
+    private(set) var remoteClipboard16: ImTextureID = ImTextureID_Invalid
+    private(set) var remoteFlashNote16: ImTextureID = ImTextureID_Invalid
+    private(set) var remoteLock16: ImTextureID = ImTextureID_Invalid
+    private(set) var remoteUnlock16: ImTextureID = ImTextureID_Invalid
+    private(set) var remoteActions16: ImTextureID = ImTextureID_Invalid
+    private(set) var remoteDisconnect16: ImTextureID = ImTextureID_Invalid
+
     // 16x16 50% checkerboard disabled icons (Classic Mac OS kTransformDisabled for compact toolbar)
     private(set) var appleShare16Disabled: ImTextureID = ImTextureID_Invalid
     private(set) var laserWriter16Disabled: ImTextureID = ImTextureID_Invalid
@@ -229,6 +247,24 @@ final class SystemIconTextures {
         router16 = loadIcon("router_16")
         modem16 = loadIcon("modem_16")
         remoteControl16 = loadIcon("remoteControl_16")
+
+        // 16x16 Remote Control icon-only toolbar sprites
+        remoteObserve16 = loadIcon("remoteObserve_16")
+        remoteControlCursor16 = loadIcon("remoteControlCursor_16")
+        remoteControlCursor16Disabled = loadCheckerboardDisabledIcon("remoteControlCursor_16")
+        remoteCamera16 = loadIcon("remoteCamera_16")
+        remoteCamera16Disabled = loadCheckerboardDisabledIcon("remoteCamera_16")
+        remoteRecord16 = loadIcon("remoteRecord_16")
+        remoteRecord16Disabled = loadCheckerboardDisabledIcon("remoteRecord_16")
+        remoteStop16 = loadIcon("remoteStop_16")
+        remoteKeys16 = loadIcon("remoteKeys_16")
+        remoteKeys16Disabled = loadCheckerboardDisabledIcon("remoteKeys_16")
+        remoteClipboard16 = loadIcon("remoteClipboard_16")
+        remoteFlashNote16 = loadIcon("remoteFlashNote_16")
+        remoteLock16 = loadIcon("remoteLock_16")
+        remoteUnlock16 = loadIcon("remoteUnlock_16")
+        remoteActions16 = loadIcon("remoteActions_16")
+        remoteDisconnect16 = loadIcon("remoteDisconnect_16")
 
         // Classic Mac OS kTransformDisabled 50% checkerboard-masked 16x16 service icons
         appleShare16Disabled = loadCheckerboardDisabledIcon("appleShare_16")

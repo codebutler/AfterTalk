@@ -170,7 +170,13 @@ struct TimbuktuRemoteScreenView: Screen {
                flags: effectiveFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .timbuktuRemoteScreen(window) }
 
-            // 1× native PNG screenshot (Cmd+Shift+S) and live GIF recording toggle (Cmd+Shift+R)
+            // Toggle Control -> Observe (Cmd+Shift+O), 1× PNG screenshot (Cmd+Shift+S), GIF record (Cmd+Shift+R)
+            KeyboardShortcut(ImGuiKey(ImGuiKey_O.rawValue), modifiers: [.command, .shift]) { [self] in
+                if window.isControlMode {
+                    window.isControlMode = false
+                    window.statusText = "Observing"
+                }
+            }
             KeyboardShortcut(ImGuiKey(ImGuiKey_S.rawValue), modifiers: [.command, .shift]) { [self] in
                 _ = window.capture.saveScreenshot(computerName: window.computerName)
             }
@@ -179,74 +185,55 @@ struct TimbuktuRemoteScreenView: Screen {
             }
 
             let entry = tb.hosts.first(where: { $0.id == window.hostID })
+            let icons = SystemIconTextures.shared
 
-            // Top Classic Platinum Control Strip (Observe vs Control + FlashNote + Disconnect)
-            let modeLabel = window.isControlMode ? "Control Mode (Timbuktu)" : "Observe Mode (Timbuktu)"
-            let rowOrigin = UI.cursorPos
-            let frameH = UI.frameHeight
-            let iconSize: Float = 16
-            let iconOffsetY = max(0, ((frameH - iconSize) * 0.5).rounded())
-            SetCursorPosY(rowOrigin.y + iconOffsetY)
-            Image(textureID: SystemIconTextures.shared.monitor16, size: ImVec2(iconSize, iconSize))
-            SameLine(spacing: 6)
-            SetCursorPosY(rowOrigin.y)
-            Text(modeLabel).alignTextToFramePadding()
-
-            let rightBtnsW: Float = 96 + 8 + 86
-            SameLine(offsetFromStartX: PlatinumForm.windowPadX + displayW + 4 - rightBtnsW)
-            SetCursorPosY(rowOrigin.y)
-            Button("FlashNote...", size: ImVec2(96, 0)) { [self] in
-                window.flashNoteDraft = ""
-                window.showFlashNoteModal = true
-            }
-            SameLine(spacing: 8)
-            SetCursorPosY(rowOrigin.y)
-            Button("Disconnect", size: ImVec2(86, 0)) { [self] in
-                tb.disconnectRemoteWindow(window)
-            }
-
-            // Compact Platinum Clipboard + Capture & Keys Strip (matches ANARemoteScreenView)
-            Spacing()
-            let row2Y = UI.cursorPos.y
-            Text("Clipboard:").alignTextToFramePadding()
-            SameLine(spacing: 6)
-            BeginDisabled(entry == nil || window.isClipboardBusy) { [self] in
-                Button("Pull", size: ImVec2(48, 0)) { [self] in
-                    if let entry {
-                        tb.pullClipboard(from: entry, window: window)
-                    }
-                }
-                SameLine(spacing: 6)
-                Button("Push", size: ImVec2(48, 0)) { [self] in
-                    if let entry {
-                        tb.pushClipboard(to: entry, window: window)
-                    }
-                }
-            }
-            SameLine(spacing: 6)
-            BeginDisabled(!window.isControlMode || window.isClipboardBusy) { [self] in
-                Button("Type", size: ImVec2(48, 0)) { [self] in
-                    tb.typeClipboard(to: window)
-                }
-            }
-            SameLine(spacing: 8)
-            Checkbox("Auto-Sync", value: window.$autoSyncClipboard)
-
-            let captureStripW = RemoteCaptureAndKeysStrip.totalWidth(capture: window.capture)
-            SameLine(offsetFromStartX: PlatinumForm.windowPadX + displayW + 4 - captureStripW)
-            SetCursorPosY(row2Y)
-            RemoteCaptureAndKeysStrip(
+            // Single-row Classic Mac OS 9 Platinum icon-only toolbar + 2px etched divider
+            RemoteControlToolbarBar(
                 windowKey: "tb_\(window.id.uuidString)",
+                totalWidth: displayW + 4,
                 computerName: window.computerName,
                 capture: window.capture,
+                isControlMode: window.isControlMode,
+                canControl: window.canControl,
+                disabledControlTooltip: "Control Mode unavailable (Observe-only session)",
                 canSendKeys: window.isControlMode,
+                onSelectMode: { [self] control in
+                    guard !control || window.canControl else { return }
+                    window.isControlMode = control
+                    window.statusText = control ? "Controlling" : "Observing"
+                },
                 onSendKeyCombo: { [self] combo in
                     tb.sendSpecialKeyCombo(combo, to: window)
+                },
+                canPullClipboard: entry != nil && !window.isClipboardBusy,
+                canPushClipboard: entry != nil && !window.isClipboardBusy,
+                canTypeClipboard: window.isControlMode && !window.isClipboardBusy,
+                canAutoSyncClipboard: entry != nil,
+                autoSyncClipboard: window.$autoSyncClipboard,
+                onPullClipboard: { [self] in
+                    if let entry { tb.pullClipboard(from: entry, window: window) }
+                },
+                onPushClipboard: { [self] in
+                    if let entry { tb.pushClipboard(to: entry, window: window) }
+                },
+                onTypeClipboard: { [self] in
+                    tb.typeClipboard(to: window)
+                },
+                onDisconnect: { [self] in
+                    tb.disconnectRemoteWindow(window)
                 }
-            )
+            ) { [self] toolsX, toolsY in
+                SetCursorPos(ImVec2(toolsX, toolsY))
+                RemoteToolbarIconButton(
+                    "##tb_fn_btn_\(window.id.uuidString)",
+                    icon: icons.remoteFlashNote16,
+                    tooltip: "Send FlashNote…"
+                ) { [self] in
+                    window.flashNoteDraft = ""
+                    window.showFlashNoteModal = true
+                }
+            }
             tb.pollAutoSyncClipboard(for: window)
-
-            Spacing()
 
             // Crisp Beveled Remote Display Viewport
             let screenOrigin = UI.cursorScreenPos
@@ -290,19 +277,13 @@ struct TimbuktuRemoteScreenView: Screen {
                 handleKeyboardInput()
             }
 
-            Spacing()
-
-            // Classic Platinum Footer Status Line
-            GenevaScope {
-                let detailHint = !window.capture.statusText.isEmpty
-                    ? window.capture.statusText
-                    : window.clipboardStatusText
-                let leftText = detailHint.isEmpty ? window.statusText : "\(window.statusText) · \(detailHint)"
-                Text(leftText)
-                let statsText = "\(window.screenWidth)×\(window.screenHeight) (\(window.pixelDepth)-bit) · \(window.addressString) · Frame #\(max(1, window.frameCount))"
-                let statsW = UI.calcTextSize(statsText).x
-                SameLine(offsetFromStartX: PlatinumForm.windowPadX + displayW + 4 - statsW)
-                Text(statsText)
+            // Show an inline caption only when a connection error actually occurs (zero footer chrome during normal sessions)
+            if !window.connectionErrorText.isEmpty {
+                Spacing()
+                GenevaScope {
+                    Text(window.connectionErrorText)
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+                }
             }
 
             // Per-window FlashNote modal

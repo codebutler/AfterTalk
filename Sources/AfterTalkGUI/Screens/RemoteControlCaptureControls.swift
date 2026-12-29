@@ -2,14 +2,14 @@
 // AfterTalkGUI
 //
 // Shared Remote Control capture controller (`RemoteScreenCaptureState`) and pure
-// SwiftImGui Classic Mac OS 9 Platinum controls (`RemoteCaptureAndKeysStrip`,
-// `RemoteRecordingIndicator`, `RemoteKeysMenuButton`) reused by both
-// `TimbuktuRemoteScreenView` and `ANARemoteScreenView`.
+// SwiftImGui Classic Mac OS 9 Platinum single-row icon-only toolbar components
+// reused by both `TimbuktuRemoteScreenView` and `ANARemoteScreenView`:
+// - 2-segment icon-only Platinum bevel toggle (`Observe | Control`)
+// - Crisp 16x16 icon-only Platinum bevel buttons (`Screenshot`, `Record` / pressed
+//   `Stop 0:12`, `Keys ▾`, `Clipboard ▾`, protocol tools, right-aligned `Disconnect`)
+// - Full-width etched CDEF 21 bottom separation rule above the remote Mac display
 //
 // Strictly follows Classic Mac OS 8/9 Appearance Manager / Platinum HIG:
-// - Standard beveled Platinum chrome, crisp pixel-drawn red recording LED + Charcoal
-//   elapsed timer (zero modern web pills/badges/cards), and authentic CDEF 12/23
-//   `Keys ▾` popup menu.
 // - Zero `#if os(WASI)` guards (export flows through `PlatformBridge.exportFile`).
 // - Zero direct `ImGui.` API calls (pure declarative SwiftImGui components).
 
@@ -39,7 +39,7 @@ final class RemoteScreenCaptureState {
     /// Number of frames accepted into the active recording so far.
     var recordedFrameCount: Int = 0
 
-    /// Concise single-line feedback for the window's existing status strip (no layout shift).
+    /// Concise status string (tracked for MCP state / diagnostics; never rendered as footer bloat).
     @State var statusText: String = ""
 
     /// Deterministic QA trigger to open the `Keys ▾` popup menu during headless screenshot capture.
@@ -68,7 +68,7 @@ final class RemoteScreenCaptureState {
                     guard let self, self.isRecording else { return }
                     self.recordedFrameCount = stats.submittedFrames
                     if stats.reachedLimit {
-                        self.statusText = "Recording limit reached — click Stop to save"
+                        self.statusText = "Recording limit reached"
                     }
                 }
             }
@@ -103,13 +103,8 @@ final class RemoteScreenCaptureState {
     }
 
     /// Starts or stops live animated GIF89a screen recording.
-    ///
-    /// Starting immediately captures the current framebuffer as keyframe 0; stopping
-    /// finalizes LZW compression off Swift's cooperative thread pool and opens the
-    /// platform Save dialog / browser download.
     func toggleRecording(computerName: String) {
         if isFinalizingRecording { return }
-
         if isRecording {
             stopRecordingAndExport(computerName: computerName)
         } else {
@@ -147,9 +142,7 @@ final class RemoteScreenCaptureState {
         demoFixedElapsedSeconds = nil
         recordingStartTime = nil
 
-        guard let activeRecorder = recorder else {
-            return
-        }
+        guard let activeRecorder = recorder else { return }
         recorder = nil
         isFinalizingRecording = true
         statusText = "Finalizing GIF..."
@@ -219,97 +212,387 @@ final class RemoteScreenCaptureState {
     }
 }
 
-// MARK: - Classic Mac Platinum Recording Indicator (`● 0:12`)
+// MARK: - Platinum Icon-Only Toolbar Metrics & Primitives
 
-/// Compact, period-authentic Classic Mac OS 9 Platinum recording LED + elapsed timer.
-///
-/// Renders a crisp pixel-drawn red LED (dark rim + Classic Mac red fill + 1px top-left
-/// specular highlight) alongside Charcoal `m:ss` text — zero modern web rounded pills or
-/// tinted background banners.
+/// Shared geometry constants for the single-row Classic Mac OS 9 Platinum Remote Control toolbar.
+enum RemoteToolbarMetrics {
+    static let barHeight: Float = 28
+    static let iconSize: Float = 16
+    static let segmentWidth: Float = 32
+    static let iconButtonWidth: Float = 32
+    static let dropdownButtonWidth: Float = 42
+    static let itemSpacing: Float = 2
+    static let separatorWidth: Float = 12
+}
+
+/// Crisp 1px vertical etched Platinum toolbar group divider (`12 × 28pt`).
 @MainActor
-struct RemoteRecordingIndicator: Screen {
-    let elapsedText: String
-
+struct RemoteToolbarDivider: Screen {
     @UIBuilder var body: Void {
-        let frameH = UI.frameHeight
-        let dotBox: Float = 10
-        let origin = UI.cursorPos
-        let dotOffsetY = max(0, ((frameH - dotBox) * 0.5).rounded())
-
-        SetCursorPosY(origin.y + dotOffsetY)
-        Canvas(width: dotBox, height: dotBox) { dl, rect in
+        let isDark = UI.isDarkMode
+        Canvas(width: RemoteToolbarMetrics.separatorWidth, height: RemoteToolbarMetrics.barHeight) { dl, rect in
             let cx = floorf((rect.minX + rect.maxX) * 0.5)
-            let cy = floorf((rect.minY + rect.maxY) * 0.5)
-            let rimCol: ImU32  = UI.isDarkMode ? IM_COL32(0x44, 0x00, 0x00, 0xFF) : IM_COL32(0x66, 0x00, 0x00, 0xFF)
-            let fillCol: ImU32 = IM_COL32(0xCC, 0x00, 0x00, 0xFF)
-            let specCol: ImU32 = IM_COL32(0xFF, 0x88, 0x88, 0xFF)
-            // Classic pixel-crisp 8px LED circle with 1px specular glint
-            dl.pointee.AddCircleFilled(ImVec2(cx, cy), 4.2, rimCol, 12)
-            dl.pointee.AddCircleFilled(ImVec2(cx, cy), 3.2, fillCol, 12)
-            dl.pointee.AddRectFilled(ImVec2(cx - 2, cy - 2), ImVec2(cx - 1, cy - 1), specCol, 0, 0)
+            let y0 = floorf(rect.minY + 4)
+            let y1 = floorf(rect.maxY - 4)
+            let darkCol: ImU32  = isDark ? IM_COL32(0x16, 0x16, 0x1C, 0xFF) : IM_COL32(0x99, 0x99, 0x99, 0xFF)
+            let lightCol: ImU32 = isDark ? IM_COL32(0x4E, 0x4E, 0x5A, 0xFF) : IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
+            CImGui_DrawListAddLine(dl, cx - 0.5, y0, cx - 0.5, y1, darkCol, 1.0)
+            CImGui_DrawListAddLine(dl, cx + 0.5, y0, cx + 0.5, y1, lightCol, 1.0)
         }
-        SameLine(spacing: 4)
-        SetCursorPosY(origin.y)
-        Text(elapsedText).alignTextToFramePadding()
     }
 }
 
-// MARK: - Classic Mac Platinum `Keys ▾` Special Key Popup Button
-
-/// Classic Mac OS 9 Appearance Manager CDEF 23/12 push-menu button (`Keys ▾`) that opens
-/// the shared special-key combinations menu (`Cmd+Shift+3`, `Cmd+Shift+4`, `Cmd+Opt+Esc`,
-/// `Cmd+Power`, `Cmd+Tab`, `Help`, `Clear`, `Forward Delete`, and `F1`–`F15`).
+/// Authentic Classic Mac OS 9 Platinum 2-segment icon-only bevel toggle (`[Observe | Control]`).
+///
+/// Renders two fused `32 × 28pt` Platinum segments with a crisp shared 1px center seam,
+/// recessed bevel + subtle Appearance Manager accent highlight on the active segment, and
+/// 50% checkerboard disabled icon on the Control segment when a Timbuktu session is Observe-only.
 @MainActor
-struct RemoteKeysMenuButton: Screen {
+struct RemoteObserveControlSegmentedToggle: Screen {
     let id: String
-    let popupID: String
-    let width: Float
-    let enabled: Bool
-    let openTrigger: Binding<Bool>
-    let onSendKeyCombo: (ClassicMacSpecialKeyCombo) -> Void
+    let isControlMode: Bool
+    let canControl: Bool
+    let disabledControlTooltip: String
+    let onSelectMode: (Bool) -> Void
 
     @UIBuilder var body: Void {
-        let btnH = UI.frameHeight
-        let btnOrigin = UI.cursorScreenPos
-        let isActiveWindow = PlatinumIsWindowActive()
-        let popupAnchor = ImVec2(btnOrigin.x + width, btnOrigin.y + btnH + 2)
-        let nativePopupAnchor = ImVec2(btnOrigin.x, btnOrigin.y + btnH + 2)
+        let segW = RemoteToolbarMetrics.segmentWidth
+        let totalW = segW * 2
+        let height = RemoteToolbarMetrics.barHeight
+        let iconSz = RemoteToolbarMetrics.iconSize
+        let isDark = UI.isDarkMode
+        let winActive = PlatinumIsWindowActive()
+        let icons = SystemIconTextures.shared
+        let accentU32 = UI.platinumHighlightU32()
 
-        TapArea(id, size: ImVec2(width, btnH), navFocusable: enabled) { [self] in
-            Canvas(width: width, height: btnH) { dl, rect in
+        Group {
+            let origin = UI.cursorPos
+            Canvas(width: totalW, height: height) { dl, rect in
+                let leftRect  = (rect.minX, rect.minY, rect.minX + segW, rect.maxY)
+                let rightRect = (rect.minX + segW, rect.minY, rect.maxX, rect.maxY)
+
+                Self.drawSegment(
+                    dl: dl,
+                    bounds: leftRect,
+                    icon: icons.remoteObserve16,
+                    iconSize: iconSz,
+                    isSelected: !isControlMode,
+                    isEnabled: true,
+                    isLeftCap: true,
+                    isDark: isDark,
+                    winActive: winActive,
+                    accentU32: accentU32
+                )
+                Self.drawSegment(
+                    dl: dl,
+                    bounds: rightRect,
+                    icon: canControl ? icons.remoteControlCursor16 : icons.remoteControlCursor16Disabled,
+                    iconSize: iconSz,
+                    isSelected: isControlMode && canControl,
+                    isEnabled: canControl,
+                    isLeftCap: false,
+                    isDark: isDark,
+                    winActive: winActive,
+                    accentU32: accentU32
+                )
+            }
+
+            SetCursorPos(origin)
+            TapArea("##\(id)_obs", size: ImVec2(segW, height))
+                .onTap { onSelectMode(false) }
+                .tooltip("Observe Mode (View Only)")
+
+            SetCursorPos(ImVec2(origin.x + segW, origin.y))
+            TapArea("##\(id)_ctl", size: ImVec2(segW, height), navFocusable: canControl)
+                .onTap {
+                    if canControl {
+                        onSelectMode(true)
+                    }
+                }
+                .tooltip(canControl ? "Control Mode (Mouse & Keyboard)" : disabledControlTooltip)
+        }
+    }
+
+    private static func drawSegment(
+        dl: UnsafeMutablePointer<ImDrawList>,
+        bounds: (minX: Float, minY: Float, maxX: Float, maxY: Float),
+        icon: ImTextureID,
+        iconSize: Float,
+        isSelected: Bool,
+        isEnabled: Bool,
+        isLeftCap: Bool,
+        isDark: Bool,
+        winActive: Bool,
+        accentU32: ImU32
+    ) {
+        let x0 = bounds.minX.rounded(.down)
+        let y0 = bounds.minY.rounded(.down)
+        let x1 = bounds.maxX.rounded(.down)
+        let y1 = bounds.maxY.rounded(.down)
+        let w = x1 - x0
+        let h = y1 - y0
+
+        let borderCol: ImU32 = isDark ? IM_COL32(0x0E, 0x0E, 0x12, 0xFF) : IM_COL32(0x00, 0x00, 0x00, 0xFF)
+        let fillCol: ImU32
+        let topLeftBevel: ImU32
+        let botRightBevel: ImU32
+
+        if isSelected {
+            // Pressed Platinum segment with crisp Appearance Manager accent tint
+            fillCol       = isDark ? IM_COL32(0x23, 0x24, 0x2E, 0xFF) : IM_COL32(0xBB, 0xBB, 0xC2, 0xFF)
+            topLeftBevel  = isDark ? IM_COL32(0x13, 0x13, 0x18, 0xFF) : IM_COL32(0x7A, 0x7A, 0x82, 0xFF)
+            botRightBevel = isDark ? IM_COL32(0x3E, 0x40, 0x4C, 0xFF) : IM_COL32(0xEC, 0xEC, 0xF0, 0xFF)
+        } else {
+            fillCol       = isDark ? IM_COL32(0x3A, 0x3A, 0x43, 0xFF) : IM_COL32(0xDD, 0xDD, 0xDD, 0xFF)
+            topLeftBevel  = isDark ? IM_COL32(0x52, 0x52, 0x5E, 0xFF) : IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
+            botRightBevel = isDark ? IM_COL32(0x1D, 0x1D, 0x22, 0xFF) : IM_COL32(0x99, 0x99, 0x99, 0xFF)
+        }
+
+        CImGui_DrawListAddRectFilled(dl, x0, y0, x1, y1, fillCol)
+
+        // Subtle PlatinumTheme accent wash on the active pressed segment (authentic OS 9 bevel toggle)
+        if isSelected && winActive {
+            let accentTint = (accentU32 & 0x00FF_FFFF) | (isDark ? 0x4400_0000 : 0x3800_0000)
+            CImGui_DrawListAddRectFilled(dl, x0 + 1, y0 + 1, x1 - 1, y1 - 1, accentTint)
+        }
+
+        let bx0 = isLeftCap ? x0 + 1 : x0
+        let bx1 = x1 - 1
+        CImGui_DrawListAddLine(dl, bx0, y0 + 1.5, bx1, y0 + 1.5, topLeftBevel, 1.0)
+        CImGui_DrawListAddLine(dl, bx0 + 0.5, y0 + 1, bx0 + 0.5, y1 - 1, topLeftBevel, 1.0)
+        CImGui_DrawListAddLine(dl, bx0, y1 - 1.5, bx1, y1 - 1.5, botRightBevel, 1.0)
+        CImGui_DrawListAddLine(dl, bx1 - 0.5, y0 + 1, bx1 - 0.5, y1 - 1, botRightBevel, 1.0)
+
+        // Outer border & shared 1px center seam
+        CImGui_DrawListAddLine(dl, x0, y0 + 0.5, x1, y0 + 0.5, borderCol, 1.0)
+        CImGui_DrawListAddLine(dl, x0, y1 - 0.5, x1, y1 - 0.5, borderCol, 1.0)
+        if isLeftCap {
+            CImGui_DrawListAddLine(dl, x0 + 0.5, y0, x0 + 0.5, y1, borderCol, 1.0)
+        }
+        CImGui_DrawListAddLine(dl, x1 - 0.5, y0, x1 - 0.5, y1, borderCol, 1.0)
+
+        // Centered 16x16 pixel-art icon
+        if icon != ImTextureID_Invalid {
+            let shift: Float = isSelected ? 1.0 : 0.0
+            let ix = (x0 + (w - iconSize) * 0.5).rounded() + shift
+            let iy = (y0 + (h - iconSize) * 0.5).rounded() + shift
+            let tint: ImU32 = (!winActive || !isEnabled) ? 0xAAFFFFFF : 0xFFFFFFFF
+            CImGui_DrawListAddImage(dl, icon, ix, iy, ix + iconSize, iy + iconSize, tint)
+        }
+    }
+}
+
+/// Compact `32 × 28pt` Classic Mac OS 9 Platinum icon-only bevel button.
+@MainActor
+struct RemoteToolbarIconButton: Screen {
+    let id: String
+    let icon: ImTextureID
+    let disabledIcon: ImTextureID?
+    let enabled: Bool
+    let toggled: Bool
+    let tooltip: String
+    let action: () -> Void
+
+    init(
+        _ id: String,
+        icon: ImTextureID,
+        disabledIcon: ImTextureID? = nil,
+        enabled: Bool = true,
+        toggled: Bool = false,
+        tooltip: String,
+        action: @escaping () -> Void
+    ) {
+        self.id = id
+        self.icon = icon
+        self.disabledIcon = disabledIcon
+        self.enabled = enabled
+        self.toggled = toggled
+        self.tooltip = tooltip
+        self.action = action
+    }
+
+    @UIBuilder var body: Void {
+        let w = RemoteToolbarMetrics.iconButtonWidth
+        let h = RemoteToolbarMetrics.barHeight
+        let iconSz = RemoteToolbarMetrics.iconSize
+        let winActive = PlatinumIsWindowActive()
+
+        TapArea(id, size: ImVec2(w, h), navFocusable: enabled) { [self] in
+            Canvas(width: w, height: h) { dl, rect in
                 let l = Int32(rect.minX.rounded())
                 let t = Int32(rect.minY.rounded())
                 let r = Int32(rect.maxX.rounded())
                 let b = Int32(rect.maxY.rounded())
-                let effectiveActive = isActiveWindow && enabled
-                platinum_draw_push_button(dl, l, t, r, b, effectiveActive, false, false)
+                let effectiveActive = winActive && enabled
+                platinum_draw_bevel_button(dl, l, t, r, b, effectiveActive, toggled, toggled, 0)
 
-                // Center `"Keys"` + 5px gap + 7x4 CDEF 12 downward disclosure triangle inside button
-                let label = "Keys"
-                let textSize = UI.calcTextSize(label)
-                let arrowW: Float = 7
-                let gap: Float = 5
-                let contentW = textSize.x + gap + arrowW
-                let startX = (rect.minX + (width - contentW) * 0.5).rounded()
-                let textY = (rect.minY + (btnH - textSize.y) * 0.5 - 0.5).rounded()
-
-                let isDark = UI.isDarkMode
-                let textCol: ImU32
-                if !effectiveActive {
-                    textCol = isDark ? IM_COL32(0x78, 0x78, 0x82, 0xFF) : IM_COL32(0x7F, 0x7F, 0x7F, 0xFF)
-                } else {
-                    textCol = isDark ? IM_COL32(0xEC, 0xEC, 0xF2, 0xFF) : IM_COL32(0x00, 0x00, 0x00, 0xFF)
+                let activeIcon = enabled ? icon : (disabledIcon ?? icon)
+                if activeIcon != ImTextureID_Invalid {
+                    let shift: Float = toggled ? 1.0 : 0.0
+                    let ix = (rect.minX + (w - iconSz) * 0.5).rounded() + shift
+                    let iy = (rect.minY + (h - iconSz) * 0.5).rounded() + shift
+                    let tint: ImU32 = effectiveActive ? 0xFFFFFFFF : 0x99FFFFFF
+                    CImGui_DrawListAddImage(dl, activeIcon, ix, iy, ix + iconSz, iy + iconSz, tint)
                 }
+            }
+        }
+        .onTap { [self] in
+            if enabled {
+                action()
+            }
+        }
+        .tooltip(tooltip)
+    }
+}
 
-                let fontSize = UI.fontSize
-                if let font = AppFonts.charcoal {
-                    label.withCString { cstr in
-                        CImGui_DrawListAddText(dl, font, fontSize, startX, textY, textCol, cstr)
+/// Compact Record / Stop GIF Platinum icon button.
+///
+/// Renders as a `32 × 28pt` icon button (`remoteRecord16`) when idle, and expands into a
+/// compact pressed Platinum bevel button displaying the beveled red Stop icon (`remoteStop16`)
+/// + crisp Charcoal elapsed timer (`0:12`) while actively recording.
+@MainActor
+struct RemoteToolbarRecordButton: Screen {
+    let id: String
+    let computerName: String
+    let capture: RemoteScreenCaptureState
+
+    /// Exact horizontal width of this button so the parent toolbar can position neighbors pixel-accurately.
+    static func width(capture: RemoteScreenCaptureState) -> Float {
+        guard capture.isRecording else {
+            return RemoteToolbarMetrics.iconButtonWidth
+        }
+        let elapsed = capture.formattedElapsedTime()
+        let timerFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
+        let timerW = UI.calcTextSize(elapsed, font: timerFont).x
+        return max(62, (8 + RemoteToolbarMetrics.iconSize + 5 + timerW + 8).rounded(.up))
+    }
+
+    @UIBuilder var body: Void {
+        let h = RemoteToolbarMetrics.barHeight
+        let iconSz = RemoteToolbarMetrics.iconSize
+        let icons = SystemIconTextures.shared
+        let winActive = PlatinumIsWindowActive()
+
+        if capture.isRecording {
+            let elapsed = capture.formattedElapsedTime()
+            let timerFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
+            let timerFontSize: Float = AppFonts.charcoalSmall != nil ? 13 : UI.fontSize
+            let timerW = UI.calcTextSize(elapsed, font: timerFont).x
+            let btnW = Self.width(capture: capture)
+
+            TapArea(id, size: ImVec2(btnW, h)) {
+                Canvas(width: btnW, height: h) { dl, rect in
+                    let l = Int32(rect.minX.rounded())
+                    let t = Int32(rect.minY.rounded())
+                    let r = Int32(rect.maxX.rounded())
+                    let b = Int32(rect.maxY.rounded())
+                    // Pressed Platinum bevel while recording
+                    platinum_draw_bevel_button(dl, l, t, r, b, winActive, true, true, 0)
+
+                    let contentW = iconSz + 5 + timerW
+                    let startX = (rect.minX + (btnW - contentW) * 0.5).rounded() + 1
+                    let iy = (rect.minY + (h - iconSz) * 0.5).rounded() + 1
+                    if icons.remoteStop16 != ImTextureID_Invalid {
+                        CImGui_DrawListAddImage(dl, icons.remoteStop16, startX, iy, startX + iconSz, iy + iconSz, 0xFFFFFFFF)
+                    }
+
+                    let textSz = UI.calcTextSize(elapsed, font: timerFont)
+                    let tx = (startX + iconSz + 5).rounded()
+                    let ty = (rect.minY + (h - textSz.y) * 0.5).rounded() + 1
+                    // Pressed CDEF 2 bevel uses dark pressed fill, so crisp white text on both Light & Dark pressed bevels
+                    let textCol: ImU32 = IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
+                    if let font = timerFont {
+                        elapsed.withCString { cstr in
+                            CImGui_DrawListAddText(dl, font, timerFontSize, tx, ty, textCol, cstr)
+                        }
                     }
                 }
+            }
+            .onTap { [self] in
+                capture.toggleRecording(computerName: computerName)
+            }
+            .tooltip("Stop Recording & Save Animated GIF (⌘⇧R)")
+        } else {
+            let canRecord = capture.hasFramebuffer && !capture.isFinalizingRecording
+            RemoteToolbarIconButton(
+                id,
+                icon: icons.remoteRecord16,
+                disabledIcon: icons.remoteRecord16Disabled,
+                enabled: canRecord,
+                tooltip: capture.isFinalizingRecording
+                    ? "Saving Animated GIF..."
+                    : "Record Animated GIF (⌘⇧R)"
+            ) { [self] in
+                capture.toggleRecording(computerName: computerName)
+            }
+        }
+    }
+}
 
-                let arrowLeft = Int32((startX + textSize.x + gap).rounded())
-                let arrowTop = Int32((rect.minY + (btnH - 4.0) * 0.5).rounded())
+/// Compact `42 × 28pt` Classic Mac OS 9 Platinum icon-only dropdown button (`[icon] [▾]`)
+/// with an anchored popup menu dropping cleanly underneath the button.
+@MainActor
+struct RemoteToolbarDropdownButton: Screen {
+    let id: String
+    let popupID: String
+    let icon: ImTextureID
+    let disabledIcon: ImTextureID?
+    let enabled: Bool
+    let tooltip: String
+    let openTrigger: Binding<Bool>?
+    let menuContent: () -> Void
+
+    init(
+        _ id: String,
+        popupID: String,
+        icon: ImTextureID,
+        disabledIcon: ImTextureID? = nil,
+        enabled: Bool = true,
+        tooltip: String,
+        openTrigger: Binding<Bool>? = nil,
+        @UIBuilder menu: @escaping () -> Void
+    ) {
+        self.id = id
+        self.popupID = popupID
+        self.icon = icon
+        self.disabledIcon = disabledIcon
+        self.enabled = enabled
+        self.tooltip = tooltip
+        self.openTrigger = openTrigger
+        self.menuContent = menu
+    }
+
+    @UIBuilder var body: Void {
+        let w = RemoteToolbarMetrics.dropdownButtonWidth
+        let h = RemoteToolbarMetrics.barHeight
+        let iconSz = RemoteToolbarMetrics.iconSize
+        let btnOrigin = UI.cursorScreenPos
+        let winActive = PlatinumIsWindowActive()
+        let popupAnchor = ImVec2(btnOrigin.x, btnOrigin.y + h + 2)
+
+        TapArea(id, size: ImVec2(w, h), navFocusable: enabled) { [self] in
+            Canvas(width: w, height: h) { dl, rect in
+                let l = Int32(rect.minX.rounded())
+                let t = Int32(rect.minY.rounded())
+                let r = Int32(rect.maxX.rounded())
+                let b = Int32(rect.maxY.rounded())
+                let effectiveActive = winActive && enabled
+                platinum_draw_bevel_button(dl, l, t, r, b, effectiveActive, false, false, 0)
+
+                // Center 16px icon + 4px gap + 7x4 CDEF 12 downward disclosure triangle
+                let arrowW: Float = 7
+                let gap: Float = 4
+                let contentW = iconSz + gap + arrowW
+                let startX = (rect.minX + (w - contentW) * 0.5).rounded()
+                let iy = (rect.minY + (h - iconSz) * 0.5).rounded()
+                let activeIcon = enabled ? icon : (disabledIcon ?? icon)
+                if activeIcon != ImTextureID_Invalid {
+                    let tint: ImU32 = effectiveActive ? 0xFFFFFFFF : 0x99FFFFFF
+                    CImGui_DrawListAddImage(dl, activeIcon, startX, iy, startX + iconSz, iy + iconSz, tint)
+                }
+
+                let arrowLeft = Int32((startX + iconSz + gap).rounded())
+                let arrowTop = Int32((rect.minY + (h - 4.0) * 0.5).rounded())
                 platinum_draw_popup_arrow(
                     dl,
                     arrowLeft,
@@ -325,23 +608,174 @@ struct RemoteKeysMenuButton: Screen {
         }
         .onTap { [self] in
             if enabled {
-                OpenPopup.now(popupID, anchor: nativePopupAnchor)
+                OpenPopup.now(popupID, anchor: popupAnchor)
             }
         }
-        .tooltip(enabled ? "Send Classic Mac Special Keys" : "Switch to Control Mode to send special keys")
+        .tooltip(tooltip)
 
-        if openTrigger.value {
+        if let trigger = openTrigger, trigger.value {
             let _ = {
-                openTrigger.value = false
-                OpenPopup.now(popupID, anchor: nativePopupAnchor)
+                trigger.value = false
+                OpenPopup.now(popupID, anchor: popupAnchor)
             }()
         }
 
-        Popup(popupID, anchor: popupAnchor, pivot: ImVec2(1, 0)) { [self] in
+        Popup(popupID, anchor: popupAnchor, pivot: ImVec2(0, 0)) { [self] in
+            menuContent()
+        }
+    }
+}
+
+// MARK: - Unified Single-Row Icon-Only Remote Control Platinum Toolbar
+
+/// Single-row Classic Mac OS 9 Platinum icon-only toolbar shared by both
+/// `TimbuktuRemoteScreenView` and `ANARemoteScreenView`:
+///
+/// `[Observe | Control] | [Screenshot] [Record/Stop 0:12] | [Keys ▾] [Clipboard ▾] | <tools>  ...  [Disconnect]`
+/// followed by a crisp 2px full-width etched Platinum horizontal separator above the framebuffer.
+@MainActor
+struct RemoteControlToolbarBar: Screen {
+    let windowKey: String
+    let totalWidth: Float
+    let computerName: String
+    let capture: RemoteScreenCaptureState
+    let isControlMode: Bool
+    let canControl: Bool
+    let disabledControlTooltip: String
+    let canSendKeys: Bool
+    let onSelectMode: (Bool) -> Void
+    let onSendKeyCombo: (ClassicMacSpecialKeyCombo) -> Void
+    // Clipboard dropdown callbacks
+    let canPullClipboard: Bool
+    let canPushClipboard: Bool
+    let canTypeClipboard: Bool
+    let canAutoSyncClipboard: Bool
+    let autoSyncClipboard: Binding<Bool>
+    let onPullClipboard: () -> Void
+    let onPushClipboard: () -> Void
+    let onTypeClipboard: () -> Void
+    // Disconnect callback
+    let onDisconnect: () -> Void
+    // Protocol-specific extra icon buttons (receives exact (x, y) cursor origin)
+    let extraTools: (Float, Float) -> Void
+
+    init(
+        windowKey: String,
+        totalWidth: Float,
+        computerName: String,
+        capture: RemoteScreenCaptureState,
+        isControlMode: Bool,
+        canControl: Bool,
+        disabledControlTooltip: String = "Control Mode unavailable",
+        canSendKeys: Bool,
+        onSelectMode: @escaping (Bool) -> Void,
+        onSendKeyCombo: @escaping (ClassicMacSpecialKeyCombo) -> Void,
+        canPullClipboard: Bool,
+        canPushClipboard: Bool,
+        canTypeClipboard: Bool,
+        canAutoSyncClipboard: Bool,
+        autoSyncClipboard: Binding<Bool>,
+        onPullClipboard: @escaping () -> Void,
+        onPushClipboard: @escaping () -> Void,
+        onTypeClipboard: @escaping () -> Void,
+        onDisconnect: @escaping () -> Void,
+        @UIBuilder extraTools: @escaping (Float, Float) -> Void
+    ) {
+        self.windowKey = windowKey
+        self.totalWidth = totalWidth
+        self.computerName = computerName
+        self.capture = capture
+        self.isControlMode = isControlMode
+        self.canControl = canControl
+        self.disabledControlTooltip = disabledControlTooltip
+        self.canSendKeys = canSendKeys
+        self.onSelectMode = onSelectMode
+        self.onSendKeyCombo = onSendKeyCombo
+        self.canPullClipboard = canPullClipboard
+        self.canPushClipboard = canPushClipboard
+        self.canTypeClipboard = canTypeClipboard
+        self.canAutoSyncClipboard = canAutoSyncClipboard
+        self.autoSyncClipboard = autoSyncClipboard
+        self.onPullClipboard = onPullClipboard
+        self.onPushClipboard = onPushClipboard
+        self.onTypeClipboard = onTypeClipboard
+        self.onDisconnect = onDisconnect
+        self.extraTools = extraTools
+    }
+
+    @UIBuilder var body: Void {
+        let icons = SystemIconTextures.shared
+        let rowY = UI.cursorPos.y
+        let startX = UI.cursorPos.x
+        let segTotalW = RemoteToolbarMetrics.segmentWidth * 2
+        let divW = RemoteToolbarMetrics.separatorWidth
+        let iconW = RemoteToolbarMetrics.iconButtonWidth
+        let dropW = RemoteToolbarMetrics.dropdownButtonWidth
+        let gap = RemoteToolbarMetrics.itemSpacing
+        let recW = RemoteToolbarRecordButton.width(capture: capture)
+
+        // Exact pixel X coordinates for every item (immune to TapArea/Canvas SameLine resets)
+        let xMode    = startX
+        let xDiv1    = xMode + segTotalW
+        let xShot    = xDiv1 + divW
+        let xRec     = xShot + iconW + gap
+        let xDiv2    = xRec + recW
+        let xKeys    = xDiv2 + divW
+        let xClip    = xKeys + dropW + gap
+        let xDiv3    = xClip + dropW
+        let xTools   = xDiv3 + divW
+        let xDisc    = startX + totalWidth - iconW
+
+        // 1. Observe | Control 2-segment icon-only Platinum bevel toggle
+        SetCursorPos(ImVec2(xMode, rowY))
+        RemoteObserveControlSegmentedToggle(
+            id: "rc_mode_\(windowKey)",
+            isControlMode: isControlMode,
+            canControl: canControl,
+            disabledControlTooltip: disabledControlTooltip,
+            onSelectMode: onSelectMode
+        )
+
+        SetCursorPos(ImVec2(xDiv1, rowY))
+        RemoteToolbarDivider()
+
+        // 2. Capture group: 1× PNG Screenshot + Live GIF Record/Stop
+        SetCursorPos(ImVec2(xShot, rowY))
+        RemoteToolbarIconButton(
+            "##rc_shot_\(windowKey)",
+            icon: icons.remoteCamera16,
+            disabledIcon: icons.remoteCamera16Disabled,
+            enabled: capture.hasFramebuffer,
+            tooltip: "Save 1× Screenshot (⌘⇧S)"
+        ) { [self] in
+            _ = capture.saveScreenshot(computerName: computerName)
+        }
+
+        SetCursorPos(ImVec2(xRec, rowY))
+        RemoteToolbarRecordButton(
+            id: "##rc_rec_\(windowKey)",
+            computerName: computerName,
+            capture: capture
+        )
+
+        SetCursorPos(ImVec2(xDiv2, rowY))
+        RemoteToolbarDivider()
+
+        // 3. Input & Clipboard dropdowns: Keys ▾ + Clipboard ▾
+        SetCursorPos(ImVec2(xKeys, rowY))
+        RemoteToolbarDropdownButton(
+            "##rc_keys_btn_\(windowKey)",
+            popupID: "##rc_keys_popup_\(windowKey)",
+            icon: icons.remoteKeys16,
+            disabledIcon: icons.remoteKeys16Disabled,
+            enabled: canSendKeys,
+            tooltip: canSendKeys ? "Send Special Key" : "Switch to Control Mode to send special keys",
+            openTrigger: capture.$demoOpenKeysMenu
+        ) { [self] in
             let systemCombos = ClassicMacSpecialKeyCombo.systemCombos
             ForEachIndex(systemCombos.indices) { i in
                 let combo = systemCombos[i]
-                MenuItem(combo.menuTitle, shortcut: combo.shortcutLegend, enabled: enabled) {
+                MenuItem(combo.menuTitle, shortcut: combo.shortcutLegend, enabled: canSendKeys) {
                     onSendKeyCombo(combo)
                 }
             }
@@ -349,102 +783,69 @@ struct RemoteKeysMenuButton: Screen {
             let editingKeys = ClassicMacSpecialKeyCombo.editingKeys
             ForEachIndex(editingKeys.indices) { i in
                 let combo = editingKeys[i]
-                MenuItem(combo.menuTitle, shortcut: combo.shortcutLegend, enabled: enabled) {
+                MenuItem(combo.menuTitle, shortcut: combo.shortcutLegend, enabled: canSendKeys) {
                     onSendKeyCombo(combo)
                 }
             }
             Separator()
             let functionKeys = ClassicMacSpecialKeyCombo.functionKeys
-            Menu("Function Keys (F1–F15)", enabled: enabled) { [self] in
+            Menu("Function Keys (F1–F15)", enabled: canSendKeys) { [self] in
                 ForEachIndex(functionKeys.indices) { i in
                     let combo = functionKeys[i]
-                    MenuItem(combo.menuTitle, enabled: enabled) {
+                    MenuItem(combo.menuTitle, enabled: canSendKeys) {
                         onSendKeyCombo(combo)
                     }
                 }
             }
         }
-    }
-}
 
-// MARK: - Unified Capture & Keys Toolbar Cluster
-
-/// Reusable Platinum toolbar cluster exposing 1× PNG `Screenshot`, animated GIF89a
-/// `Record` / `● m:ss Stop`, and the `Keys ▾` special-key menu for both Timbuktu Pro
-/// and Apple Network Assistant (ANA/ARD) Remote Control windows.
-@MainActor
-struct RemoteCaptureAndKeysStrip: Screen {
-    static let screenshotButtonWidth: Float = 84
-    static let recordButtonWidth: Float = 64
-    static let stopButtonWidth: Float = 50
-    static let savingButtonWidth: Float = 72
-    static let keysButtonWidth: Float = 66
-    static let itemSpacing: Float = 6
-
-    let windowKey: String
-    let computerName: String
-    let capture: RemoteScreenCaptureState
-    let canSendKeys: Bool
-    let onSendKeyCombo: (ClassicMacSpecialKeyCombo) -> Void
-
-    /// Computes the exact horizontal width of this cluster so parent toolbars can
-    /// right-align it cleanly without overlapping left-aligned controls.
-    static func totalWidth(capture: RemoteScreenCaptureState) -> Float {
-        let midW: Float
-        if capture.isRecording {
-            let timerW = UI.calcTextSize(capture.formattedElapsedTime()).x
-            // 10px LED + 4px gap + timer + 6px gap + Stop button
-            midW = 10 + 4 + timerW + itemSpacing + stopButtonWidth
-        } else if capture.isFinalizingRecording {
-            midW = savingButtonWidth
-        } else {
-            midW = recordButtonWidth
-        }
-        return screenshotButtonWidth + itemSpacing + midW + itemSpacing + keysButtonWidth
-    }
-
-    @UIBuilder var body: Void {
-        let rowY = UI.cursorPos.y
-
-        BeginDisabled(!capture.hasFramebuffer) { [self] in
-            Button("Screenshot", size: ImVec2(Self.screenshotButtonWidth, 0)) { [self] in
-                _ = capture.saveScreenshot(computerName: computerName)
+        SetCursorPos(ImVec2(xClip, rowY))
+        RemoteToolbarDropdownButton(
+            "##rc_clip_btn_\(windowKey)",
+            popupID: "##rc_clip_popup_\(windowKey)",
+            icon: icons.remoteClipboard16,
+            enabled: true,
+            tooltip: "Clipboard"
+        ) { [self] in
+            MenuItem("Pull Clipboard from Mac", enabled: canPullClipboard) {
+                onPullClipboard()
             }
-            .tooltip("Save 1× Screenshot (PNG) — ⌘⇧S")
+            MenuItem("Push Clipboard to Mac", enabled: canPushClipboard) {
+                onPushClipboard()
+            }
+            MenuItem("Type Clipboard as Keystrokes", enabled: canTypeClipboard) {
+                onTypeClipboard()
+            }
+            Separator()
+            MenuItem("Auto-Sync Clipboard", selected: autoSyncClipboard, enabled: canAutoSyncClipboard)
         }
 
-        SameLine(spacing: Self.itemSpacing)
-        SetCursorPosY(rowY)
-        if capture.isRecording {
-            RemoteRecordingIndicator(elapsedText: capture.formattedElapsedTime())
-            SameLine(spacing: Self.itemSpacing)
-            SetCursorPosY(rowY)
-            Button("Stop", size: ImVec2(Self.stopButtonWidth, 0)) { [self] in
-                capture.toggleRecording(computerName: computerName)
-            }
-            .tooltip("Stop Recording & Save Animated GIF — ⌘⇧R")
-        } else if capture.isFinalizingRecording {
-            BeginDisabled(true) {
-                Button("Saving...", size: ImVec2(Self.savingButtonWidth, 0)) {}
-            }
-        } else {
-            BeginDisabled(!capture.hasFramebuffer) { [self] in
-                Button("Record", size: ImVec2(Self.recordButtonWidth, 0)) { [self] in
-                    capture.toggleRecording(computerName: computerName)
-                }
-                .tooltip("Record Animated GIF — ⌘⇧R")
-            }
+        SetCursorPos(ImVec2(xDiv3, rowY))
+        RemoteToolbarDivider()
+
+        // 4. Protocol-specific icon tools (Timbuktu FlashNote; ANA Lock + Actions ▾)
+        SetCursorPos(ImVec2(xTools, rowY))
+        extraTools(xTools, rowY)
+
+        // 5. Right-aligned Disconnect icon button
+        SetCursorPos(ImVec2(xDisc, rowY))
+        RemoteToolbarIconButton(
+            "##rc_disc_\(windowKey)",
+            icon: icons.remoteDisconnect16,
+            tooltip: "Disconnect"
+        ) { [self] in
+            onDisconnect()
         }
 
-        SameLine(spacing: Self.itemSpacing)
-        SetCursorPosY(rowY)
-        RemoteKeysMenuButton(
-            id: "##remote_keys_btn_\(windowKey)",
-            popupID: "##remote_keys_popup_\(windowKey)",
-            width: Self.keysButtonWidth,
-            enabled: canSendKeys,
-            openTrigger: capture.$demoOpenKeysMenu,
-            onSendKeyCombo: onSendKeyCombo
-        )
+        // Crisp 2px CDEF 21 etched Platinum bottom separation rule directly above the framebuffer
+        SetCursorPos(ImVec2(startX, rowY + RemoteToolbarMetrics.barHeight + 5))
+        Canvas(width: totalWidth, height: 2) { dl, rect in
+            let l = Int32(rect.minX.rounded())
+            let t = Int32(rect.minY.rounded())
+            let r = Int32(rect.maxX.rounded())
+            let b = Int32(rect.maxY.rounded())
+            platinum_draw_separator(dl, l, t, r, b, true)
+        }
+        SetCursorPos(ImVec2(startX, rowY + RemoteToolbarMetrics.barHeight + 13))
     }
 }

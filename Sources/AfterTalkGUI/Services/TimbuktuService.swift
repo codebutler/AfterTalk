@@ -68,10 +68,14 @@ final class TimbuktuRemoteScreenWindow: Identifiable {
     let hostID: String
     var computerName: String
     var addressString: String
+    /// True when the underlying Timbuktu session was negotiated with Control privileges (Service 0),
+    /// allowing instant UI switching between Observe and Control modes without reconnecting.
+    let canControl: Bool
     var isControlMode: Bool
 
     @State var isOpen: Bool = true
     @State var statusText: String = "Connecting..."
+    @State var connectionErrorText: String = ""
     @State var frameCount: Int = 0
     @State var pixelDepth: Int = 8
     @State var showFlashNoteModal: Bool = false
@@ -99,6 +103,7 @@ final class TimbuktuRemoteScreenWindow: Identifiable {
         self.hostID = entry.id
         self.computerName = entry.endpoint.name
         self.addressString = entry.endpoint.address.displayString
+        self.canControl = controlMode
         self.isControlMode = controlMode
         self.statusText = controlMode ? "Connecting (Control)..." : "Connecting (Observe)..."
     }
@@ -140,6 +145,7 @@ final class TimbuktuRemoteScreenWindow: Identifiable {
         pixelDepth = frame.pixelDepth
         frameCount += 1
         statusText = isControlMode ? "Controlling" : "Observing"
+        connectionErrorText = ""
         capture.updateFramebuffer(rgba: frame.rgba, width: frame.width, height: frame.height)
     }
 }
@@ -324,6 +330,7 @@ final class TimbuktuService {
             } catch {
                 await MainActor.run { [weak self] in
                     win?.statusText = "Error: \(error.localizedDescription)"
+                    win?.connectionErrorText = error.localizedDescription
                     entry.statusText = "Available"
                     self?.lastError = error.localizedDescription
                     if case TimbuktuError.authenticationFailed = error {
