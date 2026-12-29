@@ -18,11 +18,6 @@
 // - QEMU `-netdev dgram` raw L2 datagram backend (`net/dgram.c`): one raw IEEE 802.3
 //   Ethernet frame per UDP datagram starting at the 6-byte destination MAC (no FCS).
 
-#if os(WASI)
-import FoundationEssentials
-#else
-import Foundation
-#endif
 import Logging
 public import AppleTalkCore
 
@@ -137,7 +132,9 @@ public actor UDPEthernetRouterPort: RouterPort {
 
         let dev: any RawFrameDevice
         let macBytes: [UInt8]
+        #if !os(WASI)
         var openedOwnedUDPDevice = false
+        #endif
 
         if let injectedDevice {
             dev = injectedDevice
@@ -205,12 +202,14 @@ public actor UDPEthernetRouterPort: RouterPort {
             )
             return acquired
         } catch {
+            #if !os(WASI)
             // If inner.open threw after starting RawFrameSource, inner.close() already
             // stopped RawFrameSource (which closes dev in setCancelHandler); if it failed
             // earlier, closing an owned UDPEthernetDevice is idempotent and ensures zero FD leaks.
             if openedOwnedUDPDevice {
                 dev.close()
             }
+            #endif
             self.innerPort = nil
             self.activeHardwareAddress = nil
             #if !os(WASI)

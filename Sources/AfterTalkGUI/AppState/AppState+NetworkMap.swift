@@ -505,9 +505,14 @@ extension AppState {
                 }
             case .etherTalk:
                 if isUDPEthernet {
-                    let shortEndpoint = trimmed
-                        .replacingOccurrences(of: UDPEthernetSpec.interfacePrefix, with: "", options: .caseInsensitive)
-                        .replacingOccurrences(of: UDPEthernetSpec.aliasPrefix, with: "", options: .caseInsensitive)
+                    let shortEndpoint: String
+                    if lower.hasPrefix(UDPEthernetSpec.interfacePrefix) {
+                        shortEndpoint = String(trimmed.dropFirst(UDPEthernetSpec.interfacePrefix.count))
+                    } else if lower.hasPrefix(UDPEthernetSpec.aliasPrefix) {
+                        shortEndpoint = String(trimmed.dropFirst(UDPEthernetSpec.aliasPrefix.count))
+                    } else {
+                        shortEndpoint = trimmed
+                    }
                     label = "UDP Ethernet (\(shortEndpoint))"
                 } else {
                     label = "EtherTalk (\(trimmed))"

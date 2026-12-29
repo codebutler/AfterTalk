@@ -363,7 +363,6 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
         if lowerTrimmed.hasPrefix(UDPEthernetSpec.interfacePrefix)
             || lowerTrimmed.hasPrefix(UDPEthernetSpec.aliasPrefix)
             || lowerTrimmed.hasPrefix("udp-eth@") {
-            let isAtForm = lowerTrimmed.hasPrefix("udp-eth@")
             let prefixLen: Int
             let scheme: String
             if lowerTrimmed.hasPrefix(UDPEthernetSpec.interfacePrefix) {
@@ -401,7 +400,6 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
                 head = "\(scheme)\(parts[0]):\(parts[1])"
                 tailParts = Array(parts.dropFirst(2))
             }
-            _ = isAtForm
             guard UDPEthernetSpec.parse(head) != nil else {
                 throw RouterConfigError.invalidPortSpec(spec)
             }
