@@ -4,7 +4,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
-import AppleTalkCore
+public import AppleTalkCore
 import Logging
 import Utilities
 
@@ -16,9 +16,13 @@ public enum ATPWaitResult: Sendable {
     case timedOut
 }
 
+/// Response received from an ATP transaction (*Inside AppleTalk, 2nd Ed.*, Ch. 9 p. 9-23).
 public struct ATPResponse: Sendable {
     public let userBytes: UInt32
     public let payload: Data
+    /// The responder's AppleTalk source address (`TResp.source`), used to address XO `TRel`
+    /// packets to the responding ATP socket (*Inside AppleTalk, 2nd Ed.*, Ch. 9 p. 9-23 Step 7).
+    public var source: AppleTalkAddress? = nil
     /// The hardware address the response's (first) packet came from, when
     /// the link has one.
     public var linkSource: [UInt8]? = nil
@@ -98,9 +102,11 @@ actor ATPClient {
 
                 switch await dispatcher.waitForTransaction(transactionID, timeoutSeconds: timeout) {
                 case .response(let response):
-                    // Success - send TRel and return
+                    // Inside AppleTalk, 2nd Ed., Ch. 9 p. 9-23 Step 7: send XO TRel to the
+                    // responder's ATP socket (`TResp.source`), falling back to `destination`.
                     if exactlyOnce {
-                        Task { try? await self.sendTRel(destination: destination, transactionID: transactionID) }
+                        let trelDestination = response.source ?? destination
+                        Task { try? await self.sendTRel(destination: trelDestination, transactionID: transactionID) }
                     }
                     return response
                 case .resendRequested where statusResends < Self.maxStatusResends:
@@ -123,7 +129,8 @@ actor ATPClient {
         if let onLateResponse, lateResponseWindow > .zero {
             await dispatcher.abandonTransaction(transactionID, window: lateResponseWindow) { [weak self] response in
                 if exactlyOnce {
-                    try? await self?.sendTRel(destination: destination, transactionID: transactionID)
+                    let trelDestination = response.source ?? destination
+                    try? await self?.sendTRel(destination: trelDestination, transactionID: transactionID)
                 }
                 await onLateResponse(response)
             }

@@ -119,6 +119,9 @@ public final class NetworkNumberRemapper: @unchecked Sendable {
             if let mapped = alias.toLocal(src.network) {
                 src = AppleTalkAddress(network: mapped, node: src.node, socket: src.socket)
                 changed = true
+                // Apply at most one alias mapping per hop (docs/P2P_PROTOCOL.md §7.1);
+                // continuing would chain-remap if alias 1's local output overlaps alias 2's remote input.
+                break
             }
         }
 
@@ -155,6 +158,8 @@ public final class NetworkNumberRemapper: @unchecked Sendable {
             if let mapped = alias.toRemote(dst.network) {
                 dst = AppleTalkAddress(network: mapped, node: dst.node, socket: dst.socket)
                 changed = true
+                // Apply at most one alias mapping per hop (docs/P2P_PROTOCOL.md §7.1).
+                break
             }
         }
 

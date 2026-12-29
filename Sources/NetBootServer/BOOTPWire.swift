@@ -1614,9 +1614,9 @@ public struct NetBoot1IPRange: Sendable, Equatable {
         ip.rawValue >= start.rawValue && ip.rawValue <= end.rawValue
     }
 
-    /// Total number of addresses in `[start, end]`.
+    /// Total number of addresses in `[start, end]` (clamped safely for full `0.0.0.0...255.255.255.255` range).
     public var count: UInt32 {
-        (end.rawValue - start.rawValue) + 1
+        UInt32(clamping: UInt64(end.rawValue) - UInt64(start.rawValue) + 1)
     }
 }
 

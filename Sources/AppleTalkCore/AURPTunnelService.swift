@@ -200,6 +200,25 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
         self.localPort = localPort
     }
 
+    deinit {
+        let (sockFD, source) = lock.withLock { () -> (Int32, (any DispatchSourceRead)?) in
+            let f = fd
+            let s = readSource
+            fd = -1
+            readSource = nil
+            return (f, s)
+        }
+        if let source {
+            source.cancel()
+        } else if sockFD >= 0 {
+            #if canImport(Darwin)
+            Darwin.close(sockFD)
+            #elseif canImport(Glibc)
+            Glibc.close(sockFD)
+            #endif
+        }
+    }
+
     public func open(onPacket: @escaping @Sendable (Data) -> Void) async throws -> (
         localDI: AURPDomainIdentifier,
         peerDI: AURPDomainIdentifier
@@ -226,15 +245,16 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
         }
 
         do {
-            // Only enable SO_REUSEADDR + SO_REUSEPORT when binding an explicit static port
-            // (e.g. AURP well-known UDP 387 per AppleTalk Update-Based Routing Protocol Spec);
-            // keep both disabled for ephemeral `port == 0` so Linux `udp_lib_get_port()`
-            // guarantees exclusive port ownership across concurrent UDP sockets.
+            // Only enable SO_REUSEADDR when binding an explicit static port (e.g. AURP
+            // well-known UDP 387 per AppleTalk Update-Based Routing Protocol Spec); keep it
+            // disabled for ephemeral `port == 0` so Linux `udp_lib_get_port()` guarantees
+            // exclusive port ownership across concurrent UDP sockets.
+            // Do NOT set SO_REUSEPORT on unicast UDP 387: setting it prevents EADDRINUSE
+            // fallback to an ephemeral port and causes the kernel to hash peer replies across
+            // competing sockets (which drop each other's packets on IP mismatch).
             if localPort != 0 {
                 var reuse: Int32 = 1
                 _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
-                var reusePort: Int32 = 1
-                _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &reusePort, socklen_t(MemoryLayout<Int32>.size))
             }
 
             // Bind requested local port (default 387); if unprivileged bind on 387 fails with
@@ -256,8 +276,8 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
             }
 
             let flags = fcntl(sockFD, F_GETFL, 0)
-            if flags >= 0 {
-                _ = fcntl(sockFD, F_SETFL, flags | O_NONBLOCK)
+            guard flags >= 0, fcntl(sockFD, F_SETFL, flags | O_NONBLOCK) == 0 else {
+                throw AURPError.socketFailed(operation: "fcntl(O_NONBLOCK)", errno: errno)
             }
 
             var dest = sockaddr_in()
@@ -298,7 +318,12 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
                         } else if sender.sin_addr.s_addr == expectedPeerAddr {
                             onPacket(Data(buf.prefix(received)))
                         }
+                    } else if received == 0 {
+                        // Zero-byte UDP datagram: discard and keep draining.
+                        continue
                     } else {
+                        let err = errno
+                        if err == EINTR { continue }
                         break
                     }
                 }
@@ -332,18 +357,23 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
         let (sockFD, dest) = lock.withLock { (fd, peerAddr) }
         guard sockFD >= 0 else { throw AURPError.notOpen }
         var target = dest
-        let sent = unsafe data.withUnsafeBytes { raw -> Int in
-            guard let base = raw.baseAddress else { return 0 }
-            return unsafe withSockAddr(&target) { sa in
-                #if canImport(Darwin)
-                return unsafe Darwin.sendto(sockFD, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                #elseif canImport(Glibc)
-                return unsafe Glibc.sendto(sockFD, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                #endif
+        while true {
+            let sent = unsafe data.withUnsafeBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return 0 }
+                return unsafe withSockAddr(&target) { sa in
+                    #if canImport(Darwin)
+                    return unsafe Darwin.sendto(sockFD, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #elseif canImport(Glibc)
+                    return unsafe Glibc.sendto(sockFD, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #endif
+                }
             }
-        }
-        if sent < 0 {
-            throw AURPError.socketFailed(operation: "sendto", errno: errno)
+            if sent >= 0 { return }
+            let err = errno
+            if err == EINTR { continue }
+            // Transient UDP send buffer exhaustion on non-blocking socket: drop gracefully like Ethernet/UDP.
+            if err == EAGAIN || err == EWOULDBLOCK || err == ENOBUFS { return }
+            throw AURPError.socketFailed(operation: "sendto", errno: err)
         }
     }
 
@@ -1209,6 +1239,14 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
     private func handleIncomingPacket(_ raw: Data) async {
         guard isOpen, let packet = AURPPacket.decode(raw) else { return }
 
+        // In passive wildcard mode (`peerDI == .null`), adopt the peer's non-null source Domain
+        // Identifier so all subsequent replies (`Open-Rsp`, `RI-Rsp`, `ZI-Rsp`, `Tickle-Ack`,
+        // tunneled DDP) emit a valid 22-byte IPv4 Domain Header accepted by AIR 3.0.1
+        // (`IPTunnel` `atlk:4` @ `0x47a`, `docs/reverse-engineering/09-appletalk-core-aurp.md` §3.1).
+        if peerDI == .null && packet.domainHeader.sourceDI != .null {
+            peerDI = packet.domainHeader.sourceDI
+        }
+
         switch packet.body {
         case .appleTalkDDP(let ddpBytes):
             await handleIncomingDDP(ddpBytes)
@@ -1560,15 +1598,16 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
             }
 
         case .ziReq(let networks):
-            guard header.sequenceNumber == 0 else { return }
-            if let senderConnID, header.connectionID != senderConnID { return }
+            // AIR 3.0.1 CODE:3 `RouteReceive` (`0x51ca`, `09-appletalk-core-aurp.md` §3.3):
+            // require an active `senderConnID` match; never answer after sender teardown.
+            guard header.sequenceNumber == 0, let senderConnID, header.connectionID == senderConnID else { return }
             let targetNets = networks.isEmpty ? exportedRoutes.map(\.rangeStart) : networks
             await sendPaginatedZoneInfo(for: targetNets, connectionID: header.connectionID)
 
         case .gznReq(let zoneName):
-            // AIR 3.0.1 CODE:3 (0x5288) & CODE:1 RTMGETZONENETSFUNC (0x7296): reject empty zone / seq != 0.
-            guard header.sequenceNumber == 0, !zoneName.isEmpty else { return }
-            if let senderConnID, header.connectionID != senderConnID { return }
+            // AIR 3.0.1 CODE:3 (0x5288) & CODE:1 RTMGETZONENETSFUNC (0x7296): reject empty zone / seq != 0 / inactive sender.
+            guard header.sequenceNumber == 0, !zoneName.isEmpty,
+                  let senderConnID, header.connectionID == senderConnID else { return }
             let matching = exportedRoutes.filter { route in
                 (exportedZones[route.rangeStart] ?? []).contains {
                     AppleTalkNameCodec.equalsCaseInsensitive($0, zoneName)
@@ -1597,8 +1636,8 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
             try? await sendWire(rsp.encode())
 
         case .gdzlReq(let startIndex):
-            guard header.sequenceNumber == 0 else { return }
-            if let senderConnID, header.connectionID != senderConnID { return }
+            // AIR 3.0.1 CODE:3 (`0x5312`): require active `senderConnID` match.
+            guard header.sequenceNumber == 0, let senderConnID, header.connectionID == senderConnID else { return }
             var seen = Set<String>()
             var allExported: [String] = []
             for list in exportedZones.values {
@@ -1636,8 +1675,9 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
             try? await sendWire(rsp.encode())
 
         case .tickle:
-            guard header.sequenceNumber == 0 else { return }
-            if let senderConnID, header.connectionID != senderConnID { return }
+            // AIR 3.0.1 CODE:3 (`0x4818`): require active `senderConnID` match so torn-down
+            // sender sessions do not keep a remote peer's stale AURP session alive.
+            guard header.sequenceNumber == 0, let senderConnID, header.connectionID == senderConnID else { return }
             let ack = AURPPacket.routing(
                 destinationDI: peerDI,
                 sourceDI: localDI,

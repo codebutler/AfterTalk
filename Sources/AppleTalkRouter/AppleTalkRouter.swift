@@ -379,7 +379,8 @@ public actor AppleTalkRouter {
     }
 
     /// Returns all AppleTalk network ranges currently claimed by this router
-    /// (used by P2P Network Number Remapping to pick collision-free alias ranges).
+    /// (used by P2P Network Number Remapping to pick collision-free alias ranges,
+    /// `docs/P2P_PROTOCOL.md` §7.1).
     ///
     /// Includes both active routing table entries (optionally excluding `excludingPortID`'s
     /// own previous remappings so subsequent `routesSync` updates preserve sticky aliases)
@@ -819,13 +820,12 @@ public actor AppleTalkRouter {
                 return
             }
 
-            // Check hop limit when crossing from one port to another network (Ch. 4 p. 4-12)
+            // Inside AppleTalk, 2nd Ed., Ch. 4 p. 4-17 ("Hop counts") & Ch. 5 Fig. 5-7 (p. 5-26):
+            // An IR receiving a datagram with hopCount == 15 MUST NOT forward it to another IR,
+            // BUT if the destination node is on a network directly connected to this IR (distance == 0),
+            // the IR MUST deliver it to that destination node. Clamp hopCount at 15 (maxDistance) so
+            // the 4-bit DDP hop-count field never wraps past 15 on direct delivery.
             let crossingPorts = (route.portID != packet.portID)
-            if crossingPorts && ddp.hopCount >= RTMPConstants.maxDistance {
-                hopLimitDrops += 1
-                recordDrop(on: packet.portID)
-                return
-            }
 
             // Enforce exterior isolation and P2P directly-connected-LAN-only bridging before
             // either local broadcast delivery or egress transmission.
@@ -845,12 +845,13 @@ public actor AppleTalkRouter {
                 await deliverLocally(packet, effectivePortID: route.portID)
             }
 
+            let nextHopCount = crossingPorts ? min(ddp.hopCount + 1, RTMPConstants.maxDistance) : ddp.hopCount
             let forwarded = DDPDatagram(
                 source: ddp.source,
                 destination: ddp.destination,
                 protocolType: ddp.protocolType,
                 payload: ddp.payload,
-                hopCount: crossingPorts ? (ddp.hopCount + 1) : ddp.hopCount,
+                hopCount: nextHopCount,
                 checksum: ddp.checksum,
                 isShortHeader: false
             )
@@ -1123,13 +1124,13 @@ public actor AppleTalkRouter {
 
         switch ddp.destination.socket {
         case DDPConstants.rtmpSocket:
-            await handleRTMPSocket(packet)
+            await handleRTMPSocket(packet, effectivePortID: effectivePortID)
         case DDPConstants.nisSocket:
             await handleNBPSocket(packet, effectivePortID: effectivePortID)
         case DDPConstants.aepSocket:
-            await handleAEPSocket(packet)
+            await handleAEPSocket(packet, effectivePortID: effectivePortID)
         case DDPConstants.zisSocket:
-            await handleZIPSocket(packet)
+            await handleZIPSocket(packet, effectivePortID: effectivePortID)
         default:
             break
         }
@@ -1137,32 +1138,27 @@ public actor AppleTalkRouter {
 
     // MARK: - RTMP Engine (Socket 1, Inside AppleTalk Ch. 5)
 
-    private func handleRTMPSocket(_ packet: IncomingRouterPacket) async {
+    private func handleRTMPSocket(_ packet: IncomingRouterPacket, effectivePortID: String) async {
         let ddp = packet.datagram
         guard let ingress = activePorts[packet.portID] else { return }
+        let addressedPort = activePorts[effectivePortID] ?? ingress
 
         // RTMP Request / Route Data Request (DDP Type 5)
         if ddp.protocolType == RTMPConstants.requestProtocolType, let fn = ddp.payload.first {
-            guard ingress.isSeeded, let range = ingress.networkRange else { return }
-            let routerSrc = AppleTalkAddress(network: ingress.address.network, node: ingress.address.node, socket: RTMPConstants.socket)
+            guard addressedPort.isSeeded, let range = addressedPort.networkRange else { return }
+            let routerSrc = AppleTalkAddress(network: addressedPort.address.network, node: addressedPort.address.node, socket: RTMPConstants.socket)
             let replyAsPhase1 = !ingress.port.isExtended || packet.isPhase1Frame
-            let replyTarget: RouterPortDeliveryTarget = {
-                if packet.isPhase1Frame, let srcLink = packet.sourceLinkAddress {
-                    return .phase1DirectLink(mac: srcLink, node: ddp.source.node)
-                }
-                return packet.sourceLinkAddress.map { .directLink($0) } ?? .unicast(ddp.source)
-            }()
 
             switch fn {
             case RTMPConstants.requestFunction:
                 let payload = replyAsPhase1
                     ? RTMPBuilder.nonExtendedResponsePacket(
-                        routerNet: ingress.address.network,
-                        routerNode: ingress.address.node
+                        routerNet: addressedPort.address.network,
+                        routerNode: addressedPort.address.node
                     )
                     : RTMPBuilder.extendedResponsePacket(
-                        routerNet: ingress.address.network,
-                        routerNode: ingress.address.node,
+                        routerNet: addressedPort.address.network,
+                        routerNode: addressedPort.address.node,
                         rangeStart: range.start,
                         rangeEnd: range.end
                     )
@@ -1172,7 +1168,13 @@ public actor AppleTalkRouter {
                     protocolType: RTMPConstants.dataProtocolType,
                     payload: payload
                 )
-                await transmit(reply, outPort: packet.portID, target: replyTarget)
+                await sendReply(
+                    reply,
+                    to: ddp.source,
+                    preferredPort: packet.portID,
+                    sourceLink: packet.sourceLinkAddress,
+                    preferPhase1Frame: packet.isPhase1Frame
+                )
 
             case RTMPConstants.routeDataRequestSplitHorizon, RTMPConstants.routeDataRequestNoSplitHorizon:
                 let splitHorizon = (fn == RTMPConstants.routeDataRequestSplitHorizon)
@@ -1184,11 +1186,11 @@ public actor AppleTalkRouter {
                     zoneCountForRange: { zitSnapshot.localZones(for: $0).count }
                 )
                 let effectiveRange = replyAsPhase1
-                    ? AppleTalkNetworkRange(start: ingress.address.network, end: ingress.address.network)
+                    ? AppleTalkNetworkRange(start: addressedPort.address.network, end: addressedPort.address.network)
                     : range
                 let payloads = RTMPBuilder.dataPackets(
-                    routerNet: ingress.address.network,
-                    routerNode: ingress.address.node,
+                    routerNet: addressedPort.address.network,
+                    routerNode: addressedPort.address.node,
                     portRange: effectiveRange,
                     isExtended: !replyAsPhase1,
                     tuples: tuples
@@ -1200,7 +1202,13 @@ public actor AppleTalkRouter {
                         protocolType: RTMPConstants.dataProtocolType,
                         payload: payload
                     )
-                    await transmit(reply, outPort: packet.portID, target: replyTarget)
+                    await sendReply(
+                        reply,
+                        to: ddp.source,
+                        preferredPort: packet.portID,
+                        sourceLink: packet.sourceLinkAddress,
+                        preferPhase1Frame: packet.isPhase1Frame
+                    )
                 }
 
             default:
@@ -1212,6 +1220,11 @@ public actor AppleTalkRouter {
         // RTMP Data / Response (DDP Type 1)
         if ddp.protocolType == RTMPConstants.dataProtocolType,
            let rtmp = RTMPParser.parseDataPacket(ddp.payload) {
+            // Exterior ports (.aurp and .p2p) sync routes exclusively via their control channel
+            // (AURP RI-Rsp/RI-Upd or P2P "ctrl" + NetworkNumberRemapper; docs/P2P_PROTOCOL.md §5.2).
+            // Never accept raw RTMP Data broadcasts to seed or inject un-remapped routes on exterior ports.
+            guard !ingress.port.config.kind.isExterior else { return }
+
             // Ignore packets from ourselves
             if rtmp.header.routerAddress.network == ingress.address.network &&
                rtmp.header.routerAddress.node == ingress.address.node {
@@ -1219,9 +1232,12 @@ public actor AppleTalkRouter {
             }
 
             // Non-seed or soft-seed range acquisition from existing seed router
-            if !ingress.isSeeded && ingress.port.config.kind != .aurp {
-                softSeedTasks.removeValue(forKey: packet.portID)?.cancel()
+            if !ingress.isSeeded {
                 let learnedRange = rtmp.header.networkRange
+                // Inside AppleTalk Ch. 4 p. 4-6 & Ch. 5 p. 5-24: reject unseeded/reserved net 0
+                // or startup-range (> 0xFEFF) RTMP headers so crafted frames cannot seed 0...0.
+                guard learnedRange.start >= 1 && learnedRange.end <= 0xFEFF else { return }
+                softSeedTasks.removeValue(forKey: packet.portID)?.cancel()
                 // Commit `isSeeded = true` and `networkRange` synchronously BEFORE awaiting
                 // `port.updateAddress(...)` so neither a concurrent `GetNetInfoReply` nor a
                 // racing `completeSoftSeedFallbackIfNeeded` task can re-enter and seed the
@@ -1286,7 +1302,7 @@ public actor AppleTalkRouter {
 
     private func broadcastRTMPData(outPort portID: String) async {
         guard let active = activePorts[portID],
-              active.port.config.kind != .aurp,
+              !active.port.config.kind.isExterior,
               active.isSeeded,
               let range = active.networkRange else {
             return
@@ -1356,26 +1372,36 @@ public actor AppleTalkRouter {
 
     // MARK: - ZIP Engine (Socket 6, Inside AppleTalk Ch. 8)
 
-    private func handleZIPSocket(_ packet: IncomingRouterPacket) async {
+    private func handleZIPSocket(_ packet: IncomingRouterPacket, effectivePortID: String) async {
         let ddp = packet.datagram
         guard let ingress = activePorts[packet.portID] else { return }
+        let addressedPort = activePorts[effectivePortID] ?? ingress
 
         let usePhase1Semantics = !ingress.port.isExtended || packet.isPhase1Frame
 
         // ATP-based ZIP queries: GetMyZone (7), GetZoneList (8), GetLocalZones (9)
+        // Inside AppleTalk Ch. 8 p. 8-7: ATP ZIP requests may be addressed to any router port's ZIS;
+        // replies MUST stamp `addressedPort.address` so the client's ATP TCB matches `(sourceAddr, TID)`,
+        // and `GetLocalZones`/`GetMyZone` resolve the requestor's network range (not just ingress).
         if ddp.protocolType == DDPConstants.protocolATP {
+            let requestorRange: AppleTalkNetworkRange?
+            if ddp.source.network != 0, let srcRoute = routingTable.lookup(network: ddp.source.network) {
+                requestorRange = srcRoute.networkRange
+            } else {
+                requestorRange = ingress.networkRange
+            }
             guard let req = ZIPParser.parseATPQueryRequest(ddp.payload),
                   let replyPayload = zit.buildATPZoneReply(
                     function: req.function,
                     transactionID: req.transactionID,
                     startIndex: req.startIndex,
-                    portRange: ingress.networkRange,
+                    portRange: requestorRange,
                     isExtendedPort: !usePhase1Semantics
                   ) else {
                 return
             }
             let reply = DDPDatagram(
-                source: AppleTalkAddress(network: ingress.address.network, node: ingress.address.node, socket: ZIPConstants.socket),
+                source: AppleTalkAddress(network: addressedPort.address.network, node: addressedPort.address.node, socket: ZIPConstants.socket),
                 destination: ddp.source,
                 protocolType: DDPConstants.protocolATP,
                 payload: replyPayload
@@ -1448,7 +1474,7 @@ public actor AppleTalkRouter {
             softSeedTasks.removeValue(forKey: packet.portID)?.cancel()
             nonSeedBootstrapTasks.removeValue(forKey: packet.portID)?.cancel()
 
-            if !ingress.isSeeded && ingress.port.config.kind != .aurp {
+            if !ingress.isSeeded && !ingress.port.config.kind.isExterior {
                 // Commit `isSeeded = true`, `networkRange`, and clear `pendingGetNetInfoRequest`
                 // synchronously BEFORE awaiting `port.updateAddress(...)` to avoid actor-reentrancy
                 // races with RTMP Data or the soft-seed fallback timer.
@@ -1534,7 +1560,7 @@ public actor AppleTalkRouter {
             )
             for payload in packets {
                 let reply = DDPDatagram(
-                    source: AppleTalkAddress(network: ingress.address.network, node: ingress.address.node, socket: ZIPConstants.socket),
+                    source: AppleTalkAddress(network: addressedPort.address.network, node: addressedPort.address.node, socket: ZIPConstants.socket),
                     destination: ddp.source,
                     protocolType: ZIPConstants.ddpProtocolType,
                     payload: payload
@@ -1593,7 +1619,7 @@ public actor AppleTalkRouter {
         var byTarget: [String: (portID: String, nextIR: AppleTalkAddress?, nets: [UInt16])] = [:]
         for net in incomplete {
             guard let route = routingTable.lookup(network: net) else { continue }
-            guard let active = activePorts[route.portID], active.port.config.kind != .aurp else { continue }
+            guard let active = activePorts[route.portID], !active.port.config.kind.isExterior else { continue }
             let key = "\(route.portID):\(route.nextIR?.network ?? 0).\(route.nextIR?.node ?? 0)"
             var group = byTarget[key] ?? (route.portID, route.nextIR, [])
             group.nets.append(net)
@@ -1874,7 +1900,7 @@ public actor AppleTalkRouter {
 
     // MARK: - AEP Echoer (Socket 4, Inside AppleTalk Ch. 6)
 
-    private func handleAEPSocket(_ packet: IncomingRouterPacket) async {
+    private func handleAEPSocket(_ packet: IncomingRouterPacket, effectivePortID: String) async {
         let ddp = packet.datagram
         guard ddp.protocolType == AEPConstants.protocolType,
               ddp.source.node != 0, ddp.source.node != 0xFF,
@@ -1883,8 +1909,9 @@ public actor AppleTalkRouter {
               let ingress = activePorts[packet.portID] else {
             return
         }
+        let addressedPort = activePorts[effectivePortID] ?? ingress
         let reply = DDPDatagram(
-            source: AppleTalkAddress(network: ingress.address.network, node: ingress.address.node, socket: AEPConstants.echoerSocket),
+            source: AppleTalkAddress(network: addressedPort.address.network, node: addressedPort.address.node, socket: AEPConstants.echoerSocket),
             destination: ddp.source,
             protocolType: AEPConstants.protocolType,
             payload: replyPayload
@@ -2044,7 +2071,7 @@ public actor AppleTalkRouter {
                 guard let route = ev.route else { continue }
                 let range = AppleTalkNetworkRange(start: route.rangeStart, end: route.rangeEnd)
                 switch ev.eventCode {
-                case .netAdded, .netDistChange, .netRouteChange:
+                case .netAdded, .netDistChange:
                     routingTable.upsertExteriorRoute(
                         range: range,
                         distance: route.distance,
@@ -2057,7 +2084,9 @@ public actor AppleTalkRouter {
                         zit.ensureNetwork(range)
                     }
                     routesChanged = true
-                case .netDeleted:
+                case .netDeleted, .netRouteChange:
+                    // RFC 1504 p. 36 & AIR 3.0.1 CODE:1 `0x628c` (`09-appletalk-core-aurp.md` §3.4):
+                    // `NRC` (event code 3, `.netRouteChange`) deletes the route from the peer.
                     routingTable.removeExteriorRoute(range: range, portID: portID)
                     zit.removeNetwork(range)
                     routesChanged = true

@@ -920,7 +920,10 @@ public actor LToUDPRouterPort: RouterPort {
             guard isOpen, openGeneration == gen else {
                 throw CancellationError()
             }
-            let initialNet = (config.seedMode != .nonSeed ? config.networkRange?.start : nil) ?? 0
+            // Inside AppleTalk, 2nd Ed., Ch. 4 p. 4-18 & Ch. 5 p. 5-17: only authoritative `.seed`
+            // ports immediately claim their configured network; `.softSeed` and `.nonSeed` MUST probe
+            // with `THIS-NET = 0` so an existing LocalTalk router delivers RTMP replies locally.
+            let initialNet = (config.seedMode == .seed ? config.networkRange?.start : nil) ?? 0
             self.address = AppleTalkAddress(network: initialNet, node: acquiredNode, socket: 0)
             portLogger.info("LToUDP router port '\(id)' opened at \(initialNet).\(acquiredNode) on \(parsed.group):\(parsed.port)")
             return self.address
@@ -1173,6 +1176,8 @@ public actor AURPRouterPort: RouterPort {
 
     private var learnedRoutes: [UInt16: AURPRouteTuple] = [:]
     private var learnedZones: [UInt16: [String]] = [:]
+    /// Expected total zone count per network during multi-packet Extended `ZI-Rsp` reassembly (RFC 1504 §6.5.2).
+    private var expectedExtendedZoneCount: [UInt16: Int] = [:]
 
     private var rxTask: Task<Void, Never>?
     private var tickleTask: Task<Void, Never>?
@@ -1536,7 +1541,22 @@ public actor AURPRouterPort: RouterPort {
         guard let link else { return }
 
         switch command {
-        case .openReq(_, _):
+        case .openReq(let version, _):
+            // RFC 1504 & AIR 3.0.1 CODE:3 (`09-appletalk-core-aurp.md` §3.3):
+            // Open-Req requires non-zero connectionID and sequenceNumber == 0; reject unsupported versions with -5.
+            guard header.connectionID != 0, header.sequenceNumber == 0 else { return }
+            guard version == AURPConstants.aurpVersion else {
+                let errRsp = AURPPacket.routing(
+                    destinationDI: peerDI,
+                    sourceDI: localDI,
+                    connectionID: header.connectionID,
+                    sequenceNumber: 0,
+                    flags: [],
+                    command: .openRsp(updateRateOrError: AURPErrorCode.invalidVersion.rawValue, options: [])
+                )
+                try? await link.send(errRsp.encode())
+                return
+            }
             senderConnID = header.connectionID
             nextSendSeq = 1
             let rsp = AURPPacket.routing(
@@ -1550,7 +1570,7 @@ public actor AURPRouterPort: RouterPort {
             try? await link.send(rsp.encode())
 
         case .openRsp(let rateOrError, _):
-            guard header.connectionID == receiverConnID else { return }
+            guard header.connectionID == receiverConnID, header.sequenceNumber == 0 else { return }
             if rateOrError < 0 {
                 openWaiter?.resume(throwing: AURPError.peerRejected(rateOrError))
                 openWaiter = nil
@@ -1561,6 +1581,7 @@ public actor AURPRouterPort: RouterPort {
             }
 
         case .riReq:
+            guard header.sequenceNumber == 0, let senderConnID, header.connectionID == senderConnID else { return }
             let exported = await exportProvider?() ?? (routes: [], zones: [:])
             let seq = nextSendSeq
             nextSendSeq = AURPHeader.nextSequence(nextSendSeq)
@@ -1575,10 +1596,13 @@ public actor AURPRouterPort: RouterPort {
             try? await link.send(rsp.encode())
 
         case .riRsp(let routes):
-            for r in routes {
-                learnedRoutes[r.rangeStart] = r
+            guard header.connectionID == receiverConnID, header.sequenceNumber != 0 else { return }
+            if header.sequenceNumber == expectedRecvSeq {
+                for r in routes {
+                    learnedRoutes[r.rangeStart] = r
+                }
+                expectedRecvSeq = AURPHeader.nextSequence(header.sequenceNumber)
             }
-            expectedRecvSeq = AURPHeader.nextSequence(header.sequenceNumber)
             let ack = AURPPacket.routing(
                 destinationDI: peerDI,
                 sourceDI: localDI,
@@ -1595,25 +1619,31 @@ public actor AURPRouterPort: RouterPort {
             }
 
         case .riAck:
-            break
+            guard let senderConnID, header.connectionID == senderConnID else { return }
 
         case .riUpd(let events):
+            guard header.connectionID == receiverConnID, header.sequenceNumber != 0 else { return }
             var newNetsToQuery: [UInt16] = []
-            for ev in events {
-                guard let route = ev.route else { continue }
-                switch ev.eventCode {
-                case .netAdded, .netDistChange, .netRouteChange:
-                    learnedRoutes[route.rangeStart] = route
-                    if learnedZones[route.rangeStart] == nil {
+            if header.sequenceNumber == expectedRecvSeq {
+                expectedRecvSeq = AURPHeader.nextSequence(header.sequenceNumber)
+                for ev in events {
+                    guard let route = ev.route else { continue }
+                    switch ev.eventCode {
+                    case .netAdded, .netDistChange:
+                        learnedRoutes[route.rangeStart] = route
+                        if learnedZones[route.rangeStart] == nil {
+                            newNetsToQuery.append(route.rangeStart)
+                        }
+                    case .netDeleted, .netRouteChange:
+                        // RFC 1504 p. 36 & AIR 3.0.1 CODE:1 `0x628c`: NRC deletes the route.
+                        learnedRoutes.removeValue(forKey: route.rangeStart)
+                        learnedZones.removeValue(forKey: route.rangeStart)
+                        expectedExtendedZoneCount.removeValue(forKey: route.rangeStart)
+                    case .netZoneChange:
                         newNetsToQuery.append(route.rangeStart)
+                    case .null:
+                        break
                     }
-                case .netDeleted:
-                    learnedRoutes.removeValue(forKey: route.rangeStart)
-                    learnedZones.removeValue(forKey: route.rangeStart)
-                case .netZoneChange:
-                    newNetsToQuery.append(route.rangeStart)
-                case .null:
-                    break
                 }
             }
             let ack = AURPPacket.routing(
@@ -1639,6 +1669,7 @@ public actor AURPRouterPort: RouterPort {
             }
 
         case .ziReq(let requestedNets):
+            guard header.sequenceNumber == 0, let senderConnID, header.connectionID == senderConnID else { return }
             let exported = await exportProvider?() ?? (routes: [], zones: [:])
             var tuples: [AURPZoneTuple] = []
             for net in requestedNets {
@@ -1656,19 +1687,45 @@ public actor AURPRouterPort: RouterPort {
             )
             try? await link.send(rsp.encode())
 
-        case .ziRsp(_, _, let tuples):
+        case .ziRsp(let isExtended, let declaredCount, let tuples):
+            guard header.connectionID == receiverConnID, header.sequenceNumber == 0 else { return }
             var byNet: [UInt16: [String]] = [:]
             for t in tuples {
                 byNet[t.network, default: []].append(t.zoneName)
             }
-            for (net, zones) in byNet {
-                learnedZones[net] = zones
+            if isExtended, let firstNet = tuples.first?.network {
+                // RFC 1504 §6.5.2 (subcode 2 Extended ZI-Rsp): accumulate across packets until
+                // `declaredCount` unique zones have arrived for `firstNet`.
+                var existing = learnedZones[firstNet] ?? []
+                if expectedExtendedZoneCount[firstNet] == nil {
+                    existing = []
+                    expectedExtendedZoneCount[firstNet] = Int(declaredCount)
+                }
+                for z in byNet[firstNet] ?? [] {
+                    if !existing.contains(where: { AppleTalkNameCodec.equalsCaseInsensitive($0, z) }) {
+                        existing.append(z)
+                    }
+                }
+                learnedZones[firstNet] = existing
+                let target = expectedExtendedZoneCount[firstNet] ?? existing.count
+                if existing.count >= target {
+                    expectedExtendedZoneCount.removeValue(forKey: firstNet)
+                    zonesWaiter?.resume()
+                    zonesWaiter = nil
+                    await emitRoutesSynced()
+                }
+            } else {
+                for (net, zones) in byNet {
+                    learnedZones[net] = zones
+                    expectedExtendedZoneCount.removeValue(forKey: net)
+                }
+                zonesWaiter?.resume()
+                zonesWaiter = nil
+                await emitRoutesSynced()
             }
-            zonesWaiter?.resume()
-            zonesWaiter = nil
-            await emitRoutesSynced()
 
         case .gznReq(let zoneName):
+            guard header.sequenceNumber == 0, !zoneName.isEmpty, let senderConnID, header.connectionID == senderConnID else { return }
             let exported = await exportProvider?() ?? (routes: [], zones: [:])
             var matching: [AURPRouteTuple] = []
             for route in exported.routes {
@@ -1688,6 +1745,7 @@ public actor AURPRouterPort: RouterPort {
             try? await link.send(rsp.encode())
 
         case .gdzlReq(let startIndex):
+            guard header.sequenceNumber == 0, let senderConnID, header.connectionID == senderConnID else { return }
             let exported = await exportProvider?() ?? (routes: [], zones: [:])
             var seen = Set<[UInt8]>()
             var allZones: [String] = []
@@ -1710,6 +1768,7 @@ public actor AURPRouterPort: RouterPort {
             try? await link.send(rsp.encode())
 
         case .tickle:
+            guard header.sequenceNumber == 0, let senderConnID, header.connectionID == senderConnID else { return }
             let ack = AURPPacket.routing(
                 destinationDI: peerDI,
                 sourceDI: localDI,
@@ -1721,10 +1780,40 @@ public actor AURPRouterPort: RouterPort {
             try? await link.send(ack.encode())
 
         case .routerDown:
-            learnedRoutes.removeAll()
-            learnedZones.removeAll()
-            receiverOpen = false
-            await onExteriorEventCallback?(.peerDisconnected(portID: id))
+            // AIR 3.0.1 CODE:3 `0x5118..0x51a0` (`09-appletalk-core-aurp.md` §3.3):
+            // - `seq == 0` tears down our data-sender connection (matching `senderConnID`)
+            //   and replies with `RI-Ack(connID: senderConnID, seq: 0)`.
+            // - `seq != 0` tears down our data-receiver connection (matching `receiverConnID`)
+            //   and replies with `RI-Ack(connID: receiverConnID, seq: header.sequenceNumber)`.
+            if header.sequenceNumber == 0 {
+                guard let currentSender = senderConnID, header.connectionID == currentSender else { return }
+                let ack = AURPPacket.routing(
+                    destinationDI: peerDI,
+                    sourceDI: localDI,
+                    connectionID: currentSender,
+                    sequenceNumber: 0,
+                    flags: [],
+                    command: .riAck
+                )
+                try? await link.send(ack.encode())
+                senderConnID = nil
+            } else {
+                guard header.connectionID == receiverConnID else { return }
+                let ack = AURPPacket.routing(
+                    destinationDI: peerDI,
+                    sourceDI: localDI,
+                    connectionID: receiverConnID,
+                    sequenceNumber: header.sequenceNumber,
+                    flags: [],
+                    command: .riAck
+                )
+                try? await link.send(ack.encode())
+                learnedRoutes.removeAll()
+                learnedZones.removeAll()
+                expectedExtendedZoneCount.removeAll()
+                receiverOpen = false
+                await onExteriorEventCallback?(.peerDisconnected(portID: id))
+            }
 
         case .gznRsp, .gdzlRsp, .tickleAck:
             break
@@ -1865,7 +1954,9 @@ public actor TashTalkRouterPort: RouterPort {
 
             let acquiredNode = try await acquireLLAPNodeID(preferred: config.preferredNode)
             guard isOpen, !isClosing, openGeneration == gen else { throw CancellationError() }
-            let initialNet = (config.seedMode != .nonSeed ? config.networkRange?.start : nil) ?? 0
+            // Inside AppleTalk, 2nd Ed., Ch. 4 p. 4-18 & Ch. 5 p. 5-17: `.softSeed` probes from
+            // `THIS-NET = 0` so existing LocalTalk routers reply locally instead of dropping/routing.
+            let initialNet = (config.seedMode == .seed ? config.networkRange?.start : nil) ?? 0
             self.address = AppleTalkAddress(network: initialNet, node: acquiredNode, socket: 0)
 
             // Program TashTalk firmware's 256-bit node-ID bitmap

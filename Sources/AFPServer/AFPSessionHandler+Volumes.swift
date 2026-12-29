@@ -105,7 +105,7 @@ extension AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        let volumeID = UInt16(payload[2]) << 8 | UInt16(payload[3])
+        let volumeID = payload.readUInt16(at: 2)
         // Inside AppleTalk Ch. 13 p. 13-62: closing a volume not currently open in this session
         // returns kFPParamErr (-5019).
         guard openVolumes.remove(volumeID) != nil else {
@@ -126,8 +126,8 @@ extension AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        let volumeID = UInt16(payload[2]) << 8 | UInt16(payload[3])
-        let bitmap = UInt16(payload[4]) << 8 | UInt16(payload[5])
+        let volumeID = payload.readUInt16(at: 2)
+        let bitmap = payload.readUInt16(at: 4)
 
         guard let entry = openVolumeEntry(volumeID) else {
             return .error(AFPServerResultCode.paramErr.rawValue)
@@ -155,7 +155,7 @@ extension AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        let volumeID = UInt16(payload[2]) << 8 | UInt16(payload[3])
+        let volumeID = payload.readUInt16(at: 2)
 
         logger.debug("Flush: volID=\(volumeID)")
 

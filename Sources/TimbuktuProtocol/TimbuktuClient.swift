@@ -412,7 +412,9 @@ public actor TimbuktuScreenSession {
                 let reply = TimbuktuWire.encodeFontIntersect(entries: pendingFontClears)
                 pendingFontClears.removeAll()
                 try await stream.send(reply)
-            } else {
+            } else if pendingFontClears.count < Int(Int16.max) - 1 {
+                // Cap pending font entries below Int16.max so malformed hosts cannot overflow the
+                // 16-bit entry count header in `encodeFontIntersect`.
                 pendingFontClears.append((fontID, 0xFFFF, 0xFFFF, 0xFFFF))
             }
         case .hostCapabilities(let flags):

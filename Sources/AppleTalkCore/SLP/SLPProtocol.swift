@@ -857,7 +857,8 @@ public enum SLPCodec {
             let errCode = try cursor.readUInt16()
             let count = cursor.remaining >= 2 ? Int(try cursor.readUInt16()) : 0
             var entries: [SLPURLEntry] = []
-            entries.reserveCapacity(count)
+            // Cap preallocation to maximum possible 4-byte entries (2B lifetime + 2B url len) in remaining bytes.
+            entries.reserveCapacity(min(count, cursor.remaining / 4))
             for _ in 0..<count {
                 let lifetime = try cursor.readUInt16()
                 let url = try readLengthPrefixedString(&cursor, charset: charEncoding)
@@ -919,7 +920,8 @@ public enum SLPCodec {
             let errCode = try cursor.readUInt16()
             let count = cursor.remaining >= 2 ? Int(try cursor.readUInt16()) : 0
             var types: [String] = []
-            types.reserveCapacity(count)
+            // Cap preallocation to maximum possible 2-byte length-prefixed entries in remaining bytes.
+            types.reserveCapacity(min(count, cursor.remaining / 2))
             for _ in 0..<count {
                 types.append(try readLengthPrefixedString(&cursor, charset: charEncoding))
             }
@@ -996,7 +998,8 @@ public enum SLPCodec {
             let errCode = try cursor.readUInt16()
             let count = cursor.remaining >= 2 ? Int(try cursor.readUInt16()) : 0
             var entries: [SLPURLEntry] = []
-            entries.reserveCapacity(count)
+            // Cap preallocation to maximum possible 6-byte entries (1B rsv + 2B lifetime + 2B url len + 1B numAuths).
+            entries.reserveCapacity(min(count, cursor.remaining / 6))
             for _ in 0..<count {
                 _ = try cursor.readUInt8() // 1-byte reserved field (RFC 2608 §4.3)
                 let lifetime = try cursor.readUInt16()

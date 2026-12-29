@@ -140,6 +140,7 @@ public actor PAPConnection {
     // Pending CloseConnReply waiter
     private var closeReplyTID: UInt16?
     private var closeReplyWaiter: CheckedContinuation<Void, Never>?
+    private var closeReplyReceived = false
 
     private var readerTask: Task<Void, Never>?
     private var maintenanceTask: Task<Void, Never>?
@@ -338,6 +339,7 @@ public actor PAPConnection {
 
         // Wait briefly for CloseConnReply (retrying once halfway through closeTimeout)
         let closeTimeout = timing.closeTimeout
+        closeReplyReceived = false
         await withTaskGroup(of: Void.self) { group in
             group.addTask {
                 await self.waitForCloseReply()
@@ -353,6 +355,9 @@ public actor PAPConnection {
             }
             _ = await group.next()
             group.cancelAll()
+            // Ensure any still-parked `waitForCloseReply()` continuation is resumed promptly
+            // before exiting the task group (prevents continuation leak / hang on cancellation).
+            self.finishCloseWaiter()
         }
 
         await teardown(error: PAPError.connectionClosed)
@@ -457,17 +462,26 @@ public actor PAPConnection {
     }
 
     private func waitForCloseReply() async {
-        guard !isClosed else { return }
-        await withCheckedContinuation { continuation in
-            if isClosed {
-                continuation.resume()
-            } else {
-                closeReplyWaiter = continuation
+        guard !isClosed && !closeReplyReceived else { return }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if isClosed || closeReplyReceived {
+                    continuation.resume()
+                } else {
+                    if let previous = closeReplyWaiter {
+                        closeReplyWaiter = nil
+                        previous.resume()
+                    }
+                    closeReplyWaiter = continuation
+                }
             }
+        } onCancel: {
+            Task { await self.finishCloseWaiter() }
         }
     }
 
     private func finishCloseWaiter() {
+        closeReplyReceived = true
         if let waiter = closeReplyWaiter {
             closeReplyWaiter = nil
             waiter.resume()
@@ -567,6 +581,13 @@ public actor PAPConnection {
     private func handleIncoming(_ datagram: AppleTalkDatagram) async {
         guard !isClosed else { return }
         guard datagram.protocolType == PAPConstants.ddpProtocolType else { return }
+        // Inside AppleTalk, 2nd Ed., Ch. 9 p. 9-28 & Ch. 10 pp. 10-7–10-11: filter to our
+        // local PAP socket and peer (network, node) so promiscuous raw transports never feed
+        // echoed self-packets or unrelated stations' frames sharing the 8-bit ConnID into
+        // this connection. (Network 0 acts as wildcard for unnumbered LocalTalk/short-header.)
+        if datagram.destinationSocket != 0, datagram.destinationSocket != localSocket {
+            return
+        }
         guard let header = PAPATPHeader.parse(datagram.payload) else { return }
 
         let sender = AppleTalkAddress(
@@ -574,14 +595,21 @@ public actor PAPConnection {
             node: datagram.sourceNode,
             socket: datagram.sourceSocket
         )
+        let matchesPeerNode = (sender.node == peerAddress.node || sender.node == 0 || peerAddress.node == 0)
+            && (sender.network == peerAddress.network || sender.network == 0 || peerAddress.network == 0)
+        guard matchesPeerNode else { return }
+        // Reject echoed copies of our own outbound packets on promiscuous links (same socket
+        // as our local socket when our peer is on another socket, or when peerAddress != sender
+        // for same-node loopback).
+        if sender.socket == localSocket && peerAddress.socket != localSocket {
+            return
+        }
 
         // ATP Release (TRel) has no PAP ConnID in user bytes; match by peer + TID
         if header.isRelease {
-            if sender.network == peerAddress.network && sender.node == peerAddress.node {
-                lastHeardAt = .now
-                if let cached = lastXOResponse, cached.tid == header.transactionID {
-                    lastXOResponse = nil
-                }
+            lastHeardAt = .now
+            if let cached = lastXOResponse, cached.tid == header.transactionID {
+                lastXOResponse = nil
             }
             return
         }
@@ -838,7 +866,11 @@ public actor PAPClient {
 
             let stepDeadline = min(deadline, nextRetry)
             if let datagram = try await readDDP(from: io, until: stepDeadline) {
-                if datagram.protocolType == PAPConstants.ddpProtocolType,
+                let matchesSocket = (datagram.destinationSocket == 0 || datagram.destinationSocket == localSocket)
+                let matchesPeer = (datagram.sourceNode == sls.node || datagram.sourceNode == 0 || sls.node == 0)
+                    && (datagram.sourceNet == sls.network || datagram.sourceNet == 0 || sls.network == 0)
+                if matchesSocket, matchesPeer,
+                   datagram.protocolType == PAPConstants.ddpProtocolType,
                    let header = PAPATPHeader.parse(datagram.payload),
                    header.transactionID == tid,
                    let statusReply = PAPWire.parseStatus(header) {
@@ -910,7 +942,11 @@ public actor PAPClient {
                     let retryDeadline = ContinuousClock.now + timing.openConnRetryInterval
                     while !Task.isCancelled && ContinuousClock.now < retryDeadline {
                         if let datagram = try await readDDP(from: io, until: retryDeadline) {
-                            if datagram.protocolType == PAPConstants.ddpProtocolType,
+                            let matchesSocket = (datagram.destinationSocket == 0 || datagram.destinationSocket == localSocket)
+                            let matchesPeer = (datagram.sourceNode == sls.node || datagram.sourceNode == 0 || sls.node == 0)
+                                && (datagram.sourceNet == sls.network || datagram.sourceNet == 0 || sls.network == 0)
+                            if matchesSocket, matchesPeer,
+                               datagram.protocolType == PAPConstants.ddpProtocolType,
                                let header = PAPATPHeader.parse(datagram.payload),
                                header.transactionID == tid,
                                header.connID == connID,

@@ -2055,7 +2055,7 @@ public actor AFPClient {
             // Construct a synthetic file-entry buffer prefixed with FileDirFlag = 0x00 so parseFileInfo
             // reuses the canonical AFP file-parameter decoder with offsets relative to offset 6.
             var entryBuf = Data([0x00])
-            entryBuf.append(response.subdata(in: 6..<response.count))
+            entryBuf.append(response.dropFirst(6))
             let info = try entryBuf.withParserSpan { span in
                 try parseFileInfo(
                     input: &span,

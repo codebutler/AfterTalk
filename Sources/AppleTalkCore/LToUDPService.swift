@@ -382,8 +382,8 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
 
             // Set non-blocking mode for DispatchSourceRead
             let currentFlags = fcntl(sockFD, F_GETFL, 0)
-            if currentFlags >= 0 {
-                _ = fcntl(sockFD, F_SETFL, currentFlags | O_NONBLOCK)
+            guard currentFlags >= 0, fcntl(sockFD, F_SETFL, currentFlags | O_NONBLOCK) == 0 else {
+                throw LToUDPError.socketFailed(operation: "fcntl(O_NONBLOCK)", errno: errno)
             }
 
             var dest = sockaddr_in()
@@ -427,7 +427,11 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
                             }
                         }
                         onPacket(Data(buf.prefix(received)))
+                    } else if received == 0 {
+                        // Zero-byte UDP datagram: discard and keep draining.
+                        continue
                     } else {
+                        if errno == EINTR { continue }
                         break
                     }
                 }
@@ -481,27 +485,42 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
 
         func sendOn(_ descriptor: Int32) -> (Int, Int32) {
             var target = dest
-            let n = unsafe data.withUnsafeBytes { raw -> Int in
-                guard let base = raw.baseAddress else { return 0 }
-                return unsafe withSockAddr(&target) { sa in
-                    #if canImport(Darwin)
-                    return unsafe Darwin.sendto(descriptor, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                    #elseif canImport(Glibc)
-                    return unsafe Glibc.sendto(descriptor, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                    #endif
+            while true {
+                let n = unsafe data.withUnsafeBytes { raw -> Int in
+                    guard let base = raw.baseAddress else { return 0 }
+                    return unsafe withSockAddr(&target) { sa in
+                        #if canImport(Darwin)
+                        return unsafe Darwin.sendto(descriptor, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                        #elseif canImport(Glibc)
+                        return unsafe Glibc.sendto(descriptor, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                        #endif
+                    }
                 }
+                if n >= 0 { return (n, 0) }
+                let err = errno
+                if err == EINTR { continue }
+                return (n, err)
             }
-            return (n, errno)
         }
 
         let (sentMain, errMain) = sendOn(sockFD)
         var sentLo = -1
+        var errLo: Int32 = 0
         if sendOnLoopback, loFD >= 0 {
-            (sentLo, _) = sendOn(loFD)
+            (sentLo, errLo) = sendOn(loFD)
         }
         if sentMain < 0 && sentLo < 0 {
-            throw LToUDPError.socketFailed(operation: "sendto", errno: errMain)
+            // Transient send-buffer exhaustion on non-blocking multicast sockets behaves like a link drop.
+            let isTransientMain = (errMain == EAGAIN || errMain == EWOULDBLOCK || errMain == ENOBUFS)
+            let isTransientLo = (!sendOnLoopback || loFD < 0 || errLo == EAGAIN || errLo == EWOULDBLOCK || errLo == ENOBUFS)
+            if !(isTransientMain && isTransientLo) {
+                throw LToUDPError.socketFailed(operation: "sendto", errno: errMain)
+            }
         }
+    }
+
+    deinit {
+        close()
     }
 
     /// Close the multicast socket and cancel its read dispatch source.

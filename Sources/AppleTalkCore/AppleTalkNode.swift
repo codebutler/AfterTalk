@@ -662,25 +662,33 @@ public final class AppleTalkNode: @unchecked Sendable {
             guard let (id, request) = NBPParser.parseLookupRequest(payload) else { return }
             let matches = localMatches(object: request.object, type: request.type, zone: request.zone)
             guard !matches.isEmpty else { return }
-            let reply = NBPBuilder.lookupReplyPacket(id: id, tuples: matches)
-            // Inside AppleTalk Ch. 8 p. 8-20: reply to the NBP tuple's requester address
-            // (NOT the incoming DDP source, which is the router on a routed network).
+            // Inside AppleTalk, 2nd Ed., Ch. 4 pp. 4-5–4-7 & Ch. 7 p. 7-15: reply to the NBP
+            // tuple's originator address when BOTH node and socket are valid unicast values
+            // (`1...254`); otherwise fall back to `datagram.source` if valid, and never emit a
+            // lookup reply to reserved node `0`/`0xFF` or invalid socket `0`/`0xFF`.
             let requester: AppleTalkAddress
-            if request.node != 0 || request.socket != 0 {
+            if (1...254).contains(request.node) && (1...254).contains(request.socket) {
                 requester = AppleTalkAddress(network: request.network, node: request.node, socket: request.socket)
-            } else {
+            } else if (1...254).contains(datagram.sourceNode) && (1...254).contains(datagram.sourceSocket) {
                 requester = AppleTalkAddress(network: datagram.sourceNet, node: datagram.sourceNode, socket: datagram.sourceSocket)
+            } else {
+                return
             }
             // Only bypass routing with `replyingTo` when the requester is directly on our link.
             let isDirectLocalRequester = (requester.network == datagram.sourceNet || requester.network == 0)
                 && requester.node == datagram.sourceNode
-            do {
-                try await send(
-                    from: NBPConstants.nisSocket, to: requester, protocolType: DDPConstants.protocolNBP, payload: reply,
-                    replyingTo: isDirectLocalRequester ? datagram.linkSource : nil
-                )
-            } catch {
-                logger.debug("NBP reply failed: \(error)")
+            // Inside AppleTalk Ch. 7 pp. 7-15–7-16 & Ch. 4 p. 4-13: split LkUp-Reply across
+            // multiple DDP datagrams so each stays within <= 15 tuples and <= 586 B DDP payload.
+            let replies = NBPBuilder.lookupReplyPackets(id: id, tuples: matches)
+            for reply in replies {
+                do {
+                    try await send(
+                        from: NBPConstants.nisSocket, to: requester, protocolType: DDPConstants.protocolNBP, payload: reply,
+                        replyingTo: isDirectLocalRequester ? datagram.linkSource : nil
+                    )
+                } catch {
+                    logger.debug("NBP reply failed: \(error)")
+                }
             }
         case NBPConstants.lookupReply:
             let id = payload[1]

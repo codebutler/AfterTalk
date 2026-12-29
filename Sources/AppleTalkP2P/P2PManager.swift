@@ -2135,6 +2135,9 @@ public actor P2PManager {
             closesLinkOnClose: false,
             occupiedRangesProvider: {
                 guard let routerRef else { return [] }
+                // Exclude this P2PRouterPort's own previously installed ranges so repeated
+                // `routesSync`/`routesDelta` updates never self-collide and ping-pong aliases
+                // (`docs/P2P_PROTOCOL.md` §7.1).
                 return await routerRef.usedNetworkRanges(excludingPortID: selfPortID)
             }
         )

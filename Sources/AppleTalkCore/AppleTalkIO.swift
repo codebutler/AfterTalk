@@ -31,10 +31,14 @@ public protocol AppleTalkDatagramIO: Sendable {
     /// drivers such as `LaserWriter`, `ImageWriter`, and `tardis`, which transmit Chooser's
     /// `STR -4096` placeholder `"Reserved for use by the Chooser."` on unrouted LocalTalk links).
     nonisolated var isNonExtendedLocalTalk: Bool { get }
+    /// `true` when this transport is bound to a single fixed DDP socket and cannot transmit
+    /// from or receive on arbitrary dynamic sockets (e.g., `XPCDDPDatagramIO` over `AfterTalkHelper`).
+    nonisolated var isSingleSocketBound: Bool { get }
 }
 
 extension AppleTalkDatagramIO {
     public nonisolated var isNonExtendedLocalTalk: Bool { false }
+    public nonisolated var isSingleSocketBound: Bool { false }
 }
 
 /// Datagram I/O that acquires its own AppleTalk local address during

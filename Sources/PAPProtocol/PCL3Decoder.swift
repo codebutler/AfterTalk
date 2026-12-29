@@ -252,12 +252,35 @@ public struct PCL3Decoder: Sendable {
             reconfigureBlankPageIfEmpty()
         }
 
+        /// Safely add a wire-controlled delta to a non-negative coordinate without trapping on `Int` overflow.
+        func clampAddNonNegative(_ base: Int, _ delta: Int) -> Int {
+            let (sum, overflow) = base.addingReportingOverflow(delta)
+            if overflow {
+                return delta >= 0 ? Self.maxCoordinate : 0
+            }
+            return min(Self.maxCoordinate, max(0, sum))
+        }
+
+        /// Convert a wire-controlled `Double` to a safely bounded `Int` without trapping on
+        /// `±inf`, `NaN`, or out-of-range magnitudes (`Int(Double)` traps in Swift).
+        func safeBoundedInt(_ value: Double) -> Int {
+            guard value.isFinite else { return 0 }
+            let rounded = value.rounded()
+            let limit = Double(Self.maxCoordinate)
+            if rounded >= limit { return Self.maxCoordinate }
+            if rounded <= -limit { return -Self.maxCoordinate }
+            return Int(rounded)
+        }
+
         /// Composite accumulated color plane byte arrays onto `currentPage` at
         /// `(rasterLeftX + rasterXOffset, cursorY)` and advance `cursorY` by 1 raster row.
         func flushRasterRow() {
             let maxBytesInPlanes = planeBuffers.prefix(colorMode.planeCount).map(\.count).max() ?? 0
-            let pixelWidth = rasterWidthPixels ?? (maxBytesInPlanes * 8)
-            let xOrigin = rasterLeftX + rasterXOffset
+            // Bound pixel iteration by actual decoded plane data so a huge `ESC * r <n> S`
+            // combined with a 1-byte plane cannot hang or overflow `xOrigin + px`.
+            let maxPixelsInPlanes = min(Self.maxRasterWidthPixels, maxBytesInPlanes * 8)
+            let pixelWidth = min(rasterWidthPixels ?? maxPixelsInPlanes, maxPixelsInPlanes)
+            let xOrigin = clampAddNonNegative(rasterLeftX, rasterXOffset)
             let y = cursorY
 
             if y >= 0 && y < currentPage.height && pixelWidth > 0 {
@@ -326,7 +349,7 @@ public struct PCL3Decoder: Sendable {
                 }
             }
 
-            cursorY += 1
+            cursorY = clampAddNonNegative(cursorY, 1)
             rasterRowsDecoded += 1
             resetPlaneBuffers()
         }
@@ -377,7 +400,7 @@ public struct PCL3Decoder: Sendable {
                 : .normal
 
             let parsedVal = parsePCLNumber(rawValueBytes)
-            let intVal = Int(parsedVal.value.rounded())
+            let intVal = safeBoundedInt(parsedVal.value)
 
             switch (paramChar, groupChar, cmd) {
             // --- Raster Resolution: ESC * t <dpi> R ---
@@ -390,7 +413,7 @@ public struct PCL3Decoder: Sendable {
 
             // --- Raster Graphics Setup: ESC * r ... ---
             case (0x2A, 0x72, 0x53): // * r <width> S (Source Raster Width)
-                rasterWidthPixels = intVal > 0 ? intVal : nil
+                rasterWidthPixels = intVal > 0 ? min(intVal, Self.maxRasterWidthPixels) : nil
                 return nextDefault
 
             case (0x2A, 0x72, 0x55): // * r <n> U (Simple Color: 1, 3, -3, -4)
@@ -435,12 +458,12 @@ public struct PCL3Decoder: Sendable {
                 // Verified in `DW 3.1 (AppleTalk)` `CODE 8170` `FUN_00000270` (`0x0270..0x0380`):
                 // emits `<n> x` (0x78) inside combined `*b` raster blocks to indent bands horizontally
                 // and `0 x` when returning to the raster left margin.
-                rasterXOffset = parsedVal.isRelative ? max(0, rasterXOffset + intVal) : max(0, intVal)
+                rasterXOffset = parsedVal.isRelative ? clampAddNonNegative(rasterXOffset, intVal) : min(Self.maxCoordinate, max(0, intVal))
                 return nextDefault
 
             case (0x2A, 0x62, 0x59): // * b <n> Y (Vertical Y Offset in raster rows)
                 if intVal > 0 {
-                    cursorY += intVal
+                    cursorY = clampAddNonNegative(cursorY, intVal)
                 }
                 // HP PCL 5 Tech Ref Ch. 15: Y-offset clears seed rows to all zeros.
                 resetSeedRows()
@@ -462,22 +485,22 @@ public struct PCL3Decoder: Sendable {
 
             // --- Cursor Positioning: ESC * p <n> X / Y (dots at current DPI) ---
             case (0x2A, 0x70, 0x58): // * p X
-                cursorX = parsedVal.isRelative ? max(0, cursorX + intVal) : max(0, intVal)
+                cursorX = parsedVal.isRelative ? clampAddNonNegative(cursorX, intVal) : min(Self.maxCoordinate, max(0, intVal))
                 return nextDefault
 
             case (0x2A, 0x70, 0x59): // * p Y
-                cursorY = parsedVal.isRelative ? max(0, cursorY + intVal) : max(0, intVal)
+                cursorY = parsedVal.isRelative ? clampAddNonNegative(cursorY, intVal) : min(Self.maxCoordinate, max(0, intVal))
                 return nextDefault
 
             // --- Cursor Positioning in Decipoints (1/720"): ESC & a <n> H / V ---
             case (0x26, 0x61, 0x48): // & a H
-                let dots = Int((parsedVal.value * Double(dpi) / 720.0).rounded())
-                cursorX = parsedVal.isRelative ? max(0, cursorX + dots) : max(0, dots)
+                let dots = safeBoundedInt(parsedVal.value * Double(dpi) / 720.0)
+                cursorX = parsedVal.isRelative ? clampAddNonNegative(cursorX, dots) : min(Self.maxCoordinate, max(0, dots))
                 return nextDefault
 
             case (0x26, 0x61, 0x56): // & a V
-                let dots = Int((parsedVal.value * Double(dpi) / 720.0).rounded())
-                cursorY = parsedVal.isRelative ? max(0, cursorY + dots) : max(0, dots)
+                let dots = safeBoundedInt(parsedVal.value * Double(dpi) / 720.0)
+                cursorY = parsedVal.isRelative ? clampAddNonNegative(cursorY, dots) : min(Self.maxCoordinate, max(0, dots))
                 return nextDefault
 
             // --- Page Setup: ESC & l ... ---
@@ -547,16 +570,17 @@ public struct PCL3Decoder: Sendable {
                     let charAdvance = max(8, dpi / 10)
                     let leftX = Int((options.marginLeftInches * Double(dpi)).rounded())
                     let col = max(0, (cursorX - leftX) / charAdvance)
-                    cursorX = leftX + ((col / 8) + 1) * 8 * charAdvance
+                    let nextTabDelta = ((col / 8) + 1) * 8 * charAdvance
+                    cursorX = clampAddNonNegative(leftX, nextTabDelta)
                 case 0x00, 0x07, 0x08:
                     break
                 default:
                     if byte >= 0x20 && !inRasterMode {
                         let charAdvance = max(8, dpi / 10) // 10 cpi Courier fallback
                         let leftX = Int((options.marginLeftInches * Double(dpi)).rounded())
-                        if cursorX + charAdvance > currentPage.width - leftX {
+                        if clampAddNonNegative(cursorX, charAdvance) > currentPage.width - leftX {
                             cursorX = leftX
-                            cursorY += max(1, Int((Double(dpi) / linesPerInch).rounded()))
+                            cursorY = clampAddNonNegative(cursorY, max(1, Int((Double(dpi) / linesPerInch).rounded())))
                         }
                         let scaleX = max(1, charAdvance / 8)
                         let scaleY = max(1, dpi / 72)
@@ -568,7 +592,7 @@ public struct PCL3Decoder: Sendable {
                             scaleY: scaleY,
                             color: .black
                         )
-                        cursorX += charAdvance
+                        cursorX = clampAddNonNegative(cursorX, charAdvance)
                         if byte <= 0x7E {
                             extractedChars.append(byte)
                         }
@@ -606,7 +630,10 @@ public struct PCL3Decoder: Sendable {
                 let isNumericChar = (byte >= 0x30 && byte <= 0x39)
                     || byte == 0x2B || byte == 0x2D || byte == 0x2E // '+', '-', '.'
                 if isNumericChar {
-                    valueBytes.append(byte)
+                    // Cap numeric parameter length so wire input cannot overflow Double or allocate unboundedly.
+                    if valueBytes.count < Self.maxParamValueBytes {
+                        valueBytes.append(byte)
+                    }
                     state = .paramValue(paramChar: paramChar, groupChar: groupChar, valueBytes: valueBytes)
                 } else if (byte >= 0x40 && byte <= 0x5E) || (byte >= 0x60 && byte <= 0x7E) {
                     state = executeParameterized(
@@ -748,6 +775,9 @@ public struct PCL3Decoder: Sendable {
 
             cursor += offset
             let neededLength = cursor + replaceCount
+            guard cursor >= 0, neededLength <= Self.maxDeltaRowBytes else {
+                break
+            }
             if row.count < neededLength {
                 row.append(contentsOf: repeatElement(0, count: neededLength - row.count))
             }
@@ -809,6 +839,9 @@ public struct PCL3Decoder: Sendable {
 
                 cursor += offset
                 let neededLength = cursor + replaceCount
+                guard cursor >= 0, neededLength <= Self.maxDeltaRowBytes else {
+                    break
+                }
                 if row.count < neededLength {
                     row.append(contentsOf: repeatElement(0, count: neededLength - row.count))
                 }
@@ -829,6 +862,9 @@ public struct PCL3Decoder: Sendable {
 
                 cursor += offset
                 let neededLength = cursor + repeatCount
+                guard cursor >= 0, neededLength <= Self.maxDeltaRowBytes else {
+                    break
+                }
                 if row.count < neededLength {
                     row.append(contentsOf: repeatElement(0, count: neededLength - row.count))
                 }
@@ -840,6 +876,18 @@ public struct PCL3Decoder: Sendable {
         }
         return row
     }
+
+    // MARK: - Wire Safety Bounds
+
+    /// Maximum coordinate / numeric parameter magnitude accepted from PCL3 wire commands
+    /// (prevents `Int(Double)` traps and signed `Int` overflow on malformed print streams).
+    private static let maxCoordinate = 1_000_000
+    /// Maximum raster width in pixels (32,768 px covers 27" at 1200 DPI).
+    private static let maxRasterWidthPixels = 32_768
+    /// Maximum decompressed bytes per delta-row raster plane (64 KiB = 524,288 px monochrome).
+    private static let maxDeltaRowBytes = 65_536
+    /// Maximum ASCII characters retained in one numeric PCL parameter value.
+    private static let maxParamValueBytes = 32
 
     // MARK: - PCL Numeric Parameter Parser
 

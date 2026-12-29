@@ -146,9 +146,6 @@ public actor UDPEthernetRouterPort: RouterPort {
 
         let dev: any RawFrameDevice
         let macBytes: [UInt8]
-        #if !os(WASI)
-        var openedOwnedUDPDevice = false
-        #endif
 
         if let injectedDevice {
             dev = injectedDevice
@@ -184,7 +181,6 @@ public actor UDPEthernetRouterPort: RouterPort {
             dev = udpDev
             macBytes = injectedMac ?? udpDev.hardwareAddress
             self.activeBoundLocalPort = udpDev.boundLocalPort
-            openedOwnedUDPDevice = true
             #endif
         }
 
@@ -224,14 +220,11 @@ public actor UDPEthernetRouterPort: RouterPort {
             )
             return acquired
         } catch {
-            #if !os(WASI)
-            // If inner.open threw after starting RawFrameSource, inner.close() already
-            // stopped RawFrameSource (which closes dev in setCancelHandler); if it failed
-            // earlier, closing an owned UDPEthernetDevice is idempotent and ensures zero FD leaks.
-            if openedOwnedUDPDevice {
-                dev.close()
-            }
-            #endif
+            // Note: `EtherTalkRouterPort.open` invokes `await inner.close()` on every failure path
+            // after taking ownership of `dev`, which cancels `RawFrameSource` (closing `dev` strictly
+            // inside `setCancelHandler`) or closes `dev` directly if no `RawFrameSource` was started.
+            // Do NOT call `dev.close()` synchronously here, as that races `RawFrameSource`'s async
+            // cancel handler and risks closing a reused FD.
             self.innerPort = nil
             self.activeHardwareAddress = nil
             #if !os(WASI)

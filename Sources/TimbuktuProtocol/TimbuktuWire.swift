@@ -498,11 +498,12 @@ public enum TimbuktuWire {
     public static func encodeFontIntersect(
         entries: [(fontID: Int16, clearMask0: UInt16, clearMask1: UInt16, clearMask2: UInt16)]
     ) -> Data {
-        var buf = [UInt8](repeating: 0, count: 4 + entries.count * 8)
+        let bounded = entries.prefix(Int(Int16.max))
+        var buf = [UInt8](repeating: 0, count: 4 + bounded.count * 8)
         buf[0] = 0x03
         buf[1] = 0x00
-        writeI16BE(Int16(entries.count), into: &buf, at: 2)
-        for (idx, e) in entries.enumerated() {
+        writeI16BE(Int16(bounded.count), into: &buf, at: 2)
+        for (idx, e) in bounded.enumerated() {
             let off = 4 + idx * 8
             writeI16BE(e.fontID, into: &buf, at: off)
             writeU16BE(e.clearMask0, into: &buf, at: off + 2)

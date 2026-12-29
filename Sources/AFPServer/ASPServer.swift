@@ -33,6 +33,11 @@ enum ATPConstants {
     static let controlMask: UInt8 = 0xC0
     static let exactlyOnceBit: UInt8 = 0x20
     static let endOfMessageBit: UInt8 = 0x10
+    /// ATP Send Transmission Status (`STS`, bit 3 = `0x08`) — *Inside AppleTalk, 2nd Ed.*,
+    /// Ch. 9 p. 9-12 & Fig. 9-4 (p. 9-19): responder requests an immediate `TReq` resend with
+    /// the requester's updated bitmap so buffer-constrained responders do not wait for timeout.
+    static let sendTransmissionStatusBit: UInt8 = 0x08
+    static let bitmapNone: UInt8 = 0x00
     static let bitmapSingle: UInt8 = 0x01
 
     static func requestControl(exactlyOnce: Bool) -> UInt8 {
@@ -888,36 +893,40 @@ public actor ASPServer: AFPServerTransport {
         }
         heard(sessionID)
 
-        // An exactly-once request seen before: resend the kept response (the
-        // packets the request's bitmap still asks for), or, while it is
-        // still being executed, wait for it to finish.
+        // Inside AppleTalk, 2nd Ed., Ch. 9 p. 9-25 ("Event: TReq packet received from DDP", Step 1):
+        // ONLY check/populate the XO RspCB cache when the request's XO bit is set. An ALO (XO=0)
+        // request sharing a colliding TID MUST execute freshly instead of returning a cached XO reply.
+        let isXO = (header.control & ATPConstants.exactlyOnceBit) != 0
         let key = XOKey(
             network: datagram.sourceNet, node: datagram.sourceNode, socket: datagram.sourceSocket,
             transactionID: header.transactionID
         )
-        if let kept = xoResponses[key] {
-            let wanted = header.bitmapOrSeq
-            let resend = kept.packets.enumerated().filter { wanted & (1 << UInt8(min($0.offset, 7))) != 0 }.map(\.element)
-            logger.debug("Retransmitted request tid=\(header.transactionID): resending \(resend.count) packet(s)")
-            try? await reply(to: datagram, packets: resend.isEmpty ? kept.packets : resend)
-            return
+        if isXO {
+            if let kept = xoResponses[key] {
+                let wanted = header.bitmapOrSeq
+                let resend = kept.packets.enumerated().filter { wanted & (1 << UInt8(min($0.offset, 7))) != 0 }.map(\.element)
+                logger.debug("Retransmitted request tid=\(header.transactionID): resending \(resend.count) packet(s)")
+                try? await reply(to: datagram, packets: resend.isEmpty ? kept.packets : resend)
+                return
+            }
+            if xoInProgress.contains(key) {
+                logger.debug("Retransmitted request tid=\(header.transactionID) still in progress: dropped")
+                return
+            }
+            xoInProgress.insert(key)
         }
-        if xoInProgress.contains(key) {
-            logger.debug("Retransmitted request tid=\(header.transactionID) still in progress: dropped")
-            return
-        }
-        if header.control & ATPConstants.exactlyOnceBit != 0 { xoInProgress.insert(key) }
 
         // Determine if this is a Write command (function 6) vs Command (function 2)
         let isWrite = (function == ASPConstants.functionWrite)
 
-        // For Write, the payload may have a 2-byte CBSize prefix
+        // For Write, the payload may have a 2-byte CBSize prefix (slice-safe via startIndex).
         var commandPayload = header.payload
         if isWrite && commandPayload.count >= 2 {
             // Skip CBSize prefix (2 bytes)
-            let cbSize = Int(commandPayload[0]) << 8 | Int(commandPayload[1])
+            let base = commandPayload.startIndex
+            let cbSize = Int(commandPayload[base]) << 8 | Int(commandPayload[base + 1])
             if cbSize <= commandPayload.count - 2 {
-                commandPayload = commandPayload.subdata(in: 2..<(2 + cbSize))
+                commandPayload = commandPayload.subdata(in: (base + 2)..<(base + 2 + cbSize))
             } else {
                 // No CBSize prefix (Mac OS 9 style)
                 commandPayload = header.payload
@@ -940,39 +949,30 @@ public actor ASPServer: AFPServerTransport {
             isWrite: isWrite,
             source: source,
             linkSource: datagram.linkSource,
-            exactlyOnce: header.control & ATPConstants.exactlyOnceBit != 0
+            exactlyOnce: isXO
         )
     }
 
+    /// Handle an inbound workstation `SPTickle` (ASP function `5`, ATP ALO, `bitmap = 0x00`).
+    ///
+    /// Per *Inside AppleTalk, 2nd Ed.*, Ch. 11 pp. 11-9 & 11-34–11-35 (Fig. 11-15) and
+    /// System 7.6.1 `.XPP` (`DRVR:40` `0x488..0x4b4`, `0xaa0..0xae2`;
+    /// `docs/reverse-engineering/09-appletalk-core-aurp.md` §5.2):
+    /// `SPTickle` is an infinite-retry ATP ALO request that expects **NO `TResp`**.
+    /// Emitting a `TResp` would complete and terminate the Classic Mac workstation's
+    /// infinite-retry Tickle transaction, causing idle mounted volumes to time out after 120 s.
     private func handleTickle(header: ATPHeader, from datagram: AppleTalkDatagram) async {
         let sessionID = UInt8((header.userBytes >> 16) & 0xFF)
 
         logger.trace("Tickle from session \(sessionID)")
-        // The workstation tickles the SLS. Answer only for a session that
-        // the sender opened (or a tickle before one is known to us).
+        // Only refresh the maintenance timer for an open session whose workstation sent the tickle.
         if isForeign(datagram) { return }
-        let session = sessions[sessionID]
-        if let session {
+        if let session = sessions[sessionID] {
             guard session.isOnSession(datagram) else {
                 logger.debug("Tickle for session \(sessionID) not from its workstation: ignored")
                 return
             }
             heard(sessionID)
-        }
-
-        // Echo back the userBytes
-        let response = buildATPResponse(
-            transactionID: header.transactionID,
-            userBytes: header.userBytes,
-            payload: Data(),
-            sequence: 0,
-            endOfMessage: true
-        )
-
-        if let session {
-            try? await send(to: session, destination: datagramSource(datagram), packets: [response])
-        } else {
-            try? await reply(to: datagram, packets: [response])
         }
     }
 
@@ -1009,13 +1009,21 @@ public actor ASPServer: AFPServerTransport {
 
     // MARK: - WriteContinue Support
 
+    /// Route an incoming ATP `TResp` for a pending `SPWrtContinue` transaction to the owning session,
+    /// propagating both `EOM` (`0x10`), `STS` (`0x08`), and the responder's actual ATP source address
+    /// so `TRel` is always addressed to `TResp.source` (*Inside AppleTalk, 2nd Ed.*, Ch. 9 p. 9-23).
     private func handleWriteContinueResponse(header: ATPHeader, from datagram: AppleTalkDatagram) async {
+        let responder = datagramSource(datagram)
+        let hasEOM = (header.control & ATPConstants.endOfMessageBit) != 0
+        let hasSTS = (header.control & ATPConstants.sendTransmissionStatusBit) != 0
         // Find the session that's waiting for this response
         for (_, session) in sessions where session.isOnSession(datagram) {
             if await session.handleWriteContinueResponse(
                 transactionID: header.transactionID,
                 sequence: header.bitmapOrSeq,
-                endOfMessage: header.control & ATPConstants.endOfMessageBit != 0,
+                endOfMessage: hasEOM,
+                sendTransmissionStatus: hasSTS,
+                responderAddress: responder,
                 payload: header.payload
             ) {
                 return
@@ -1175,6 +1183,10 @@ public actor ASPServer: AFPServerTransport {
 
     /// The ATP response packets carrying one ASP command reply (at most
     /// eight of 578 bytes); a larger reply becomes a miscErr reply.
+    ///
+    /// Per *Inside AppleTalk, 2nd Ed.*, Ch. 11 Figs. 11-12 & 11-13 (pp. 11-31, 11-33),
+    /// `CmdResult` occupies the 4 ATP `userBytes` in response packet `0` ONLY; subsequent
+    /// response packets (`seq = 1..7`) carry `userBytes = 0`.
     static func responsePackets(transactionID: UInt16, errorCode: Int32, payload: Data) -> [Data] {
         let packetCount = max(1, (payload.count + kATPMaxPayloadSize - 1) / kATPMaxPayloadSize)
         guard packetCount <= kATPMaxPacketsPerTransaction else {
@@ -1183,13 +1195,16 @@ public actor ASPServer: AFPServerTransport {
                 sequence: 0, endOfMessage: true
             )]
         }
-        let userBytes = UInt32(bitPattern: errorCode)
+        let cmdResultUserBytes = UInt32(bitPattern: errorCode)
         return (0..<packetCount).map { seq in
             let start = payload.startIndex + seq * kATPMaxPayloadSize
             let end = min(start + kATPMaxPayloadSize, payload.endIndex)
             return buildATPResponse(
-                transactionID: transactionID, userBytes: userBytes, payload: payload.subdata(in: start..<end),
-                sequence: UInt8(seq), endOfMessage: seq == packetCount - 1
+                transactionID: transactionID,
+                userBytes: seq == 0 ? cmdResultUserBytes : 0,
+                payload: payload.subdata(in: start..<end),
+                sequence: UInt8(seq),
+                endOfMessage: seq == packetCount - 1
             )
         }
     }
@@ -1274,13 +1289,16 @@ public actor ASPServer: AFPServerTransport {
         }
     }
 
-    /// Tickle (ATP ALO) from the server to a workstation's WSS. Not waited
-    /// for: any packet the workstation sends restarts the session timer.
+    /// Tickle (ATP ALO, `bitmap = 0x00`) from the server to a workstation's WSS.
+    ///
+    /// Per *Inside AppleTalk, 2nd Ed.*, Ch. 11 p. 11-35 and System 7.6.1 `.XPP` (`DRVR:40`
+    /// `0x488..0x4b4`; `docs/reverse-engineering/09-appletalk-core-aurp.md` §5.2), `SPTickle`
+    /// MUST carry `bitmap = 0x00` (`numOfBuffs = 0`) because no `TResp` is ever expected.
     private func sendTickle(sessionID: UInt8, to session: ASPServerSessionImpl) async {
         let userBytes = UInt32(ASPConstants.functionTickle) << 24 | UInt32(sessionID) << 16
         let packet = Self.requestPacket(
             transactionID: UInt16.random(in: 1...65535), userBytes: userBytes, exactlyOnce: false,
-            bitmap: ATPConstants.bitmapSingle
+            bitmap: ATPConstants.bitmapNone
         )
         do {
             try await send(to: session, packets: [packet])
@@ -1434,10 +1452,19 @@ actor ASPServerSessionImpl: AFPServerSession {
     // WriteContinue tracking: the response of each WriteContinue
     // transaction, by the requester's ATP rule (`ATPResponseAssembler`):
     // complete when every packet asked for arrived, or every packet up to
-    // the one marked EOM.
+    // the one marked EOM. Also tracks STS (`0x08`) resend requests and the
+    // responder's actual ATP source socket for `TRel` routing (Ch. 9 p. 9-23).
+    enum WriteContinueWaitResult {
+        case complete
+        case resendRequested
+        case timedOut
+    }
+
     struct WriteContinueResponse {
         var assembler: ATPResponseAssembler
-        var waiter: CheckedContinuation<Void, Never>?
+        var waiter: CheckedContinuation<WriteContinueWaitResult, Never>?
+        var resendRequested = false
+        var responderAddress: AppleTalkAddress?
 
         init(wanted: UInt8) { assembler = ATPResponseAssembler(requestBitmap: wanted) }
 
@@ -1453,9 +1480,10 @@ actor ASPServerSessionImpl: AFPServerSession {
     }
     private var writeContinues: [UInt16: WriteContinueResponse] = [:]
     /// How long one WriteContinue request waits before it is sent again, and
-    /// how many times it is sent.
+    /// how many times it is sent (plus bounded STS immediate resends per Ch. 9 p. 9-23).
     private static let writeContinueRetryNanoseconds: UInt64 = 2_000_000_000
     private static let writeContinueAttempts = 8
+    private static let maxWriteContinueStatusResends = 8
 
     struct PendingCommand {
         let transactionID: UInt16
@@ -1545,8 +1573,8 @@ actor ASPServerSessionImpl: AFPServerSession {
     private var receivedWaiters: [CheckedContinuation<Void, Never>] = []
 
     private func processCommand(_ cmd: PendingCommand) async -> AFPIncomingCommand {
-        // Extract AFP command code (first byte of payload)
-        let commandCode = cmd.payload.isEmpty ? 0 : cmd.payload[0]
+        // Extract AFP command code (first byte of payload, slice-safe via `.first`)
+        let commandCode = cmd.payload.first ?? 0
         let afpPayload = cmd.payload
 
         var writeData: Data? = nil
@@ -1711,40 +1739,89 @@ actor ASPServerSessionImpl: AFPServerSession {
         }
     }
 
-    func handleWriteContinueResponse(transactionID: UInt16, sequence: UInt8, endOfMessage: Bool, payload: Data) -> Bool {
+    /// Process an incoming `WriteContinueReply` ATP `TResp` packet, honoring `EOM` (`0x10`),
+    /// `STS` (`0x08`, immediate resend request per *Inside AppleTalk, 2nd Ed.*, Ch. 9 p. 9-12 &
+    /// p. 9-23 Step 6), and recording `responderAddress` so `TRel` targets `TResp.source`.
+    func handleWriteContinueResponse(
+        transactionID: UInt16,
+        sequence: UInt8,
+        endOfMessage: Bool,
+        sendTransmissionStatus: Bool = false,
+        responderAddress: AppleTalkAddress? = nil,
+        payload: Data
+    ) -> Bool {
         guard var response = writeContinues[transactionID] else { return false }
-        // Duplicates and packets not asked for are ignored.
-        guard response.receive(sequence: sequence, data: payload, isEOM: endOfMessage) != .ignored else { return true }
-        if response.isComplete, let waiter = response.waiter {
-            response.waiter = nil
-            writeContinues[transactionID] = response
-            waiter.resume()
-        } else {
-            writeContinues[transactionID] = response
+        if response.responderAddress == nil, let responderAddress {
+            response.responderAddress = responderAddress
         }
+        // Duplicates and packets not asked for are ignored (still honor STS on incomplete txn).
+        let progress = response.receive(sequence: sequence, data: payload, isEOM: endOfMessage)
+        if progress == .ignored && !sendTransmissionStatus {
+            writeContinues[transactionID] = response
+            return true
+        }
+        if response.isComplete {
+            if let waiter = response.waiter {
+                response.waiter = nil
+                writeContinues[transactionID] = response
+                waiter.resume(returning: .complete)
+            } else {
+                writeContinues[transactionID] = response
+            }
+            return true
+        }
+        // Inside AppleTalk Ch. 9 p. 9-23 Step 6: if STS is set on an incomplete transaction,
+        // wake the requester immediately to retransmit TReq with the current missing bitmap.
+        if sendTransmissionStatus {
+            if let waiter = response.waiter {
+                response.waiter = nil
+                writeContinues[transactionID] = response
+                waiter.resume(returning: .resendRequested)
+            } else {
+                response.resendRequested = true
+                writeContinues[transactionID] = response
+            }
+            return true
+        }
+        writeContinues[transactionID] = response
         return true
     }
 
-    /// Waits until the transaction's response is complete or `nanoseconds`
-    /// pass; true when complete.
-    private func waitForWriteContinue(_ tid: UInt16, nanoseconds: UInt64) async -> Bool {
-        if writeContinues[tid]?.isComplete ?? true { return true }
-        if draining || isClosed { return false }
+    /// Waits until the transaction's response is complete, the responder sets `STS`,
+    /// or `nanoseconds` pass.
+    private func waitForWriteContinue(_ tid: UInt16, nanoseconds: UInt64) async -> WriteContinueWaitResult {
+        guard var existing = writeContinues[tid] else { return .complete }
+        if existing.isComplete { return .complete }
+        if existing.resendRequested {
+            existing.resendRequested = false
+            writeContinues[tid] = existing
+            return .resendRequested
+        }
+        if draining || isClosed { return .timedOut }
         let timeout = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: nanoseconds)
+            // Only wake the waiter if the sleep actually elapsed; swallowing CancellationError
+            // would immediately fire `wakeWriteContinue(tid)` on cancellation and prematurely
+            // time out the next STS-triggered wait on the same `tid`.
+            do {
+                try await Task.sleep(nanoseconds: nanoseconds)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
             await self?.wakeWriteContinue(tid)
         }
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        let result = await withCheckedContinuation { (continuation: CheckedContinuation<WriteContinueWaitResult, Never>) in
             writeContinues[tid]?.waiter = continuation
         }
         timeout.cancel()
-        return writeContinues[tid]?.isComplete ?? false
+        if writeContinues[tid]?.isComplete ?? false { return .complete }
+        return result
     }
 
     private func wakeWriteContinue(_ tid: UInt16) {
         if let waiter = writeContinues[tid]?.waiter {
             writeContinues[tid]?.waiter = nil
-            waiter.resume()
+            waiter.resume(returning: .timedOut)
         }
     }
 
@@ -1780,32 +1857,50 @@ actor ASPServerSessionImpl: AFPServerSession {
         defer { writeContinues[tid] = nil }
 
         var complete = false
+        var statusResends = 0
         for attempt in 0..<Self.writeContinueAttempts where !isClosed && !draining {
-            let missing = writeContinues[tid]?.missing ?? 0
-            do {
-                _ = try await server.sendWriteContinue(
-                    to: source,
-                    link: link,
-                    sessionID: sessionID,
-                    sequence: sequence,
-                    bufferSize: size,
-                    transactionID: tid,
-                    bitmap: attempt == 0 || missing == 0 ? wanted : missing
-                )
-            } catch {
-                logger.error("WriteContinue failed: \(error)")
-                break
+            var sendAgain = true
+            while sendAgain && !isClosed && !draining {
+                sendAgain = false
+                let missing = writeContinues[tid]?.missing ?? 0
+                let bitmapToSend = (attempt == 0 && statusResends == 0) || missing == 0 ? wanted : missing
+                do {
+                    _ = try await server.sendWriteContinue(
+                        to: source,
+                        link: link,
+                        sessionID: sessionID,
+                        sequence: sequence,
+                        bufferSize: size,
+                        transactionID: tid,
+                        bitmap: bitmapToSend
+                    )
+                } catch {
+                    logger.error("WriteContinue failed: \(error)")
+                    return Data()
+                }
+                switch await waitForWriteContinue(tid, nanoseconds: Self.writeContinueRetryNanoseconds) {
+                case .complete:
+                    complete = true
+                case .resendRequested where statusResends < Self.maxWriteContinueStatusResends:
+                    // Inside AppleTalk Ch. 9 p. 9-23 Step 6: responder set STS; immediately
+                    // retransmit TReq with the remaining missing bitmap and reset the retry timer.
+                    statusResends += 1
+                    sendAgain = true
+                case .resendRequested, .timedOut:
+                    break
+                }
+                if complete { break }
             }
-            if await waitForWriteContinue(tid, nanoseconds: Self.writeContinueRetryNanoseconds) {
-                complete = true
-                break
-            }
+            if complete { break }
         }
         guard complete, let response = writeContinues[tid] else {
             logger.error("WriteContinue tid=\(tid): no complete response")
             return Data()
         }
-        try? await server.sendRelease(to: source, link: link, transactionID: tid)
+        // Inside AppleTalk Ch. 9 p. 9-23 Step 7: send TRel to the responder's ATP socket
+        // (`TResp.source`), falling back to `source` (WSS) only if unavailable.
+        let releaseDestination = response.responderAddress ?? source
+        try? await server.sendRelease(to: releaseDestination, link: link, transactionID: tid)
         return response.data.prefix(totalSize)
     }
 }

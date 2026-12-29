@@ -502,7 +502,9 @@ private extension ASPClient {
                     return nil
                 }
 
-                let chunk = writeData.subdata(in: chunkResult.range)
+                // Slice relative to `writeData.startIndex` so sliced `Data` buffers never trap.
+                let chunkStart = writeData.startIndex + chunkResult.range.lowerBound
+                let chunk = writeData.subdata(in: chunkStart..<(chunkStart + chunkResult.chunkSize))
                 offset += chunkResult.chunkSize
                 sentChunksByTID[request.transactionID] = chunk
                 progressCount += 1
@@ -573,8 +575,10 @@ private extension ASPClient {
                             switch await self.dispatcher.waitForTransaction(transactionID, timeoutSeconds: timeout) {
                             case .response(let response):
                                 self.logger.debug("Write: Got final response resultCode=0x\(response.userBytes.hex(8))")
-                                // Send TRel to release the XO transaction (Inside AppleTalk Ch. 9 p. 9-23).
-                                try? await self.atpClient.sendTRel(destination: serverSSS, transactionID: transactionID)
+                                // Send TRel to the responder's ATP socket (`TResp.source`, falling
+                                // back to `serverSSS`) per Inside AppleTalk, 2nd Ed., Ch. 9 p. 9-23 Step 7.
+                                let trelDestination = response.source ?? serverSSS
+                                try? await self.atpClient.sendTRel(destination: trelDestination, transactionID: transactionID)
                                 return ASPWriteResponse(resultCode: response.userBytes, payload: response.payload)
                             case .resendRequested where statusResends < ATPClient.maxStatusResends:
                                 statusResends += 1

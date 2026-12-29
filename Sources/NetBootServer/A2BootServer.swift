@@ -1309,7 +1309,8 @@ public enum A2BootClient {
         while ContinuousClock.now < deadline {
             if let dgm = try await io.readDDP(),
                dgm.protocolType == DDPConstants.protocolATP,
-               dgm.sourceNet == server.network,
+               (dgm.destinationSocket == 0 || dgm.destinationSocket == localSocket),
+               (server.network == 0 || dgm.sourceNet == 0 || dgm.sourceNet == server.network),
                dgm.sourceNode == server.node,
                dgm.sourceSocket == server.socket,
                let parsed = A2BootResponse.parse(atpPacket: dgm.payload),

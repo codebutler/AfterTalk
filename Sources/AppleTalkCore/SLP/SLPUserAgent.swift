@@ -686,7 +686,8 @@ public struct SLPUserAgent: Sendable {
 
         // Do NOT set SO_REUSEADDR / SO_REUSEPORT on an ephemeral `port == 0` UDP socket:
         // Linux `udp_lib_get_port()` will otherwise assign duplicate ephemeral ports to
-        // concurrent UDP sockets in parallel processes/tests.
+        // concurrent UDP sockets in parallel processes/tests, and SO_REUSEPORT can steal
+        // unicast SrvRply/AttrRply datagrams across concurrent client sockets.
 
         // Multicast TTL=16 reaches local routed subnets; IP_MULTICAST_LOOP=1 lets local SA respond too.
         // Darwin `ip(4)` expects `u_char` (`UInt8`) for IP_MULTICAST_TTL / IP_MULTICAST_LOOP,
@@ -721,8 +722,10 @@ public struct SLPUserAgent: Sendable {
         }
 
         let flags = fcntl(sockFD, F_GETFL, 0)
-        if flags >= 0 {
-            _ = fcntl(sockFD, F_SETFL, flags | O_NONBLOCK)
+        guard flags >= 0, fcntl(sockFD, F_SETFL, flags | O_NONBLOCK) == 0 else {
+            let err = errno
+            _ = close(sockFD)
+            throw SLPAgentError.socketFailed(operation: "fcntl(O_NONBLOCK)", errno: err)
         }
         return sockFD
     }
@@ -750,8 +753,11 @@ public struct SLPUserAgent: Sendable {
         func transmit() {
             unsafe data.withUnsafeBytes { rawBuf in
                 guard let base = rawBuf.baseAddress else { return }
-                _ = unsafe withSockAddr(&dst) { sa in
-                    unsafe sendto(sockFD, base, data.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                while true {
+                    let sent = unsafe withSockAddr(&dst) { sa in
+                        unsafe sendto(sockFD, base, data.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
+                    if sent >= 0 || errno != EINTR { break }
                 }
             }
         }
@@ -781,7 +787,11 @@ public struct SLPUserAgent: Sendable {
                     unsafe recvfrom(sockFD, rawBuf.baseAddress, rawBuf.count, 0, sa, &peerLen)
                 }
             }
-            if n <= 0 { break }
+            if n < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if n == 0 { continue }
             let data = Data(buf[0..<n])
             if let pkt = try? SLPCodec.decode(data) {
                 let host = SLPNetworkInterfaceHelper.formatIPv4(peer.sin_addr)

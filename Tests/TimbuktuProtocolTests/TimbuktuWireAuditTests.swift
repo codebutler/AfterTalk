@@ -1,0 +1,74 @@
+// TimbuktuWireAuditTests.swift
+// Targeted regression tests for Timbuktu QDP decoder crashes, cursor cache hit desync, and wire bounds.
+
+import Testing
+import Foundation
+@testable import TimbuktuProtocol
+
+@Suite("Timbuktu Protocol Wire Audit Regression Tests")
+struct TimbuktuWireAuditTests {
+
+    private func makeInitializedDecoder() throws -> TimbuktuQDPDecoder {
+        let dec = TimbuktuQDPDecoder(initialWidth: 64, initialHeight: 64, initialDepth: 8)
+        let hdr = TimbuktuQDPEncoder.encodeStreamHeader(width: 64, height: 64, depth: 8, qdpVersion: 11)
+        _ = try dec.feed(Data(hdr))
+        return dec
+    }
+
+    private func wrapOpcodeChunk(_ opcode: UInt8, payload: [UInt8]) -> Data {
+        var bytes: [UInt8] = [opcode]
+        bytes.append(UInt8((payload.count >> 8) & 0xFF))
+        bytes.append(UInt8(payload.count & 0xFF))
+        bytes.append(contentsOf: payload)
+        return Data(bytes)
+    }
+
+    @Test("TimbuktuQDPDecoder rejects invalid wire bpp and negative staged bitmap dimensions without trapping")
+    func qdpRejectsMalformedBppAndNegativeStagedDimensions() throws {
+        // 1. 0x71 Start Staged Bitmap with invalid bpp=9 (used to trap UInt8((1 << 9) - 1))
+        let dec1 = try makeInitializedDecoder()
+        let badBpp71 = wrapOpcodeChunk(0x71, payload: [0x00, 0x01, 9, 0x00, 0x00, 0x08, 0x00, 0x01, 0x00])
+        #expect(throws: TimbuktuError.self) {
+            _ = try dec1.feed(badBpp71)
+        }
+
+        // 2. 0x71 with negative rowsInChunk = -1 (used to cause negative dstStart OOB crash on 0x72)
+        let dec2 = try makeInitializedDecoder()
+        let negRows71 = wrapOpcodeChunk(0x71, payload: [0xFF, 0xFF, 8, 0x00, 0x00, 0x08, 0x00, 0x04, 0x00])
+        #expect(throws: TimbuktuError.self) {
+            _ = try dec2.feed(negRows71)
+        }
+
+        // 3. 0x71 with negative bytesPerRow = -10, totalRows = -10 (positive product, negative row offsets)
+        let dec3 = try makeInitializedDecoder()
+        let negBpr71 = wrapOpcodeChunk(0x71, payload: [0x00, 0x01, 8, 0x00, 0xFF, 0xF6, 0xFF, 0xF6, 0x00])
+        #expect(throws: TimbuktuError.self) {
+            _ = try dec3.feed(negBpr71)
+        }
+
+        // 4. 0x77 wrapper containing 0x3E CopyBits with invalid 6-bit srcBpp = 24
+        let dec4 = try makeInitializedDecoder()
+        var copyBitsPayload: [UInt8] = [0x3E]
+        copyBitsPayload.append(contentsOf: TimbuktuQDPEncoder.encodeDeltaRect(dt: 0, dl: 0, dh: 4, dw: 4))
+        copyBitsPayload.append(contentsOf: [0x00, 0x30]) // srcBpp = 24
+        #expect(throws: TimbuktuError.self) {
+            _ = try dec4.feed(Data(TimbuktuQDPEncoder.wrapChunk(payload: copyBitsPayload)))
+        }
+
+        // 5. 0x77 wrapper containing 0x39 Set Screen Dimensions with huge 32767x32767
+        let dec5 = try makeInitializedDecoder()
+        let hugeDimsPayload: [UInt8] = [0x39, 0x80, 0x7F, 0xFF, 0x80, 0x7F, 0xFF]
+        #expect(throws: TimbuktuError.self) {
+            _ = try dec5.feed(Data(TimbuktuQDPEncoder.wrapChunk(payload: hugeDimsPayload)))
+        }
+    }
+
+    @Test("TimbuktuWire.encodeFontIntersect caps >32767 entries safely without Int16 overflow trap")
+    func fontIntersectCapsAtInt16Max() {
+        let oversized = Array(repeating: (fontID: Int16(1), clearMask0: UInt16(0xFFFF), clearMask1: UInt16(0xFFFF), clearMask2: UInt16(0xFFFF)), count: 33_000)
+        let encoded = TimbuktuWire.encodeFontIntersect(entries: oversized)
+        let count = Int16(bitPattern: (UInt16(encoded[2]) << 8) | UInt16(encoded[3]))
+        #expect(count == Int16.max)
+        #expect(encoded.count == 4 + Int(Int16.max) * 8)
+    }
+}

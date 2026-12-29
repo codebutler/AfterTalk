@@ -1067,21 +1067,24 @@ struct EmbedClientWireTests {
         await dispatcher.onAttention { codes.add($0) }
         await dispatcher.start()
         defer { Task { await dispatcher.stop() } }
-        func attention(tid: UInt16, session: UInt8 = 7, socket: UInt8 = 250, code: UInt16 = 0x8005) -> AppleTalkDatagram {
-            AppleTalkDatagram(sourceNet: 0xFF00, sourceNode: 5, sourceSocket: socket, destinationNet: 0xFF00, destinationNode: 9,
+        func attention(tid: UInt16, session: UInt8 = 7, node: UInt8 = 5, socket: UInt8 = 250, code: UInt16 = 0x8005) -> AppleTalkDatagram {
+            AppleTalkDatagram(sourceNet: 0xFF00, sourceNode: node, sourceSocket: socket, destinationNet: 0xFF00, destinationNode: 9,
                               destinationSocket: 130, protocolType: 3,
                               payload: Data([0x40, 0x01, UInt8(tid >> 8), UInt8(tid & 0xFF), 8, session, UInt8(code >> 8), UInt8(code & 0xFF)]))
         }
         io.deliver(attention(tid: 0x1111))
         io.deliver(attention(tid: 0x1111))
         io.deliver(attention(tid: 0x2222, session: 8))          // another session
-        io.deliver(attention(tid: 0x3333, socket: 251))         // not the server session socket
-        io.deliver(attention(tid: 0x4444, code: 0x2000))
-        let end = ContinuousClock.now + .seconds(3)
+        io.deliver(attention(tid: 0x3333, node: 6))             // forged from a different node
+        io.deliver(attention(tid: 0x4444, socket: 251, code: 0x2000)) // valid server ephemeral socket (Inside AppleTalk Ch. 9 p. 9-17)
+        let end = ContinuousClock.now + .seconds(10)
         while io.sent.count < 3, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
         try await Task.sleep(for: .milliseconds(100))
-        #expect(io.sent.count == 3)
-        #expect(io.sent.allSatisfy { $0.0 == AppleTalkAddress(network: 0xFF00, node: 5, socket: 250) })
+        try #require(io.sent.count == 3)
+        // First two replies go back to socket 250; third goes back to the server's ephemeral socket 251.
+        #expect(io.sent[0].0 == AppleTalkAddress(network: 0xFF00, node: 5, socket: 250))
+        #expect(io.sent[1].0 == AppleTalkAddress(network: 0xFF00, node: 5, socket: 250))
+        #expect(io.sent[2].0 == AppleTalkAddress(network: 0xFF00, node: 5, socket: 251))
         // Each reply is an ATP response (function TResp) with zero user bytes.
         #expect(io.sent.allSatisfy { $0.1.count == 8 && $0.1[0] & 0xC0 == 0x80 && $0.1[4...7].allSatisfy { $0 == 0 } })
         #expect(codes.all == [0x8005, 0x2000])

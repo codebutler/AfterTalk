@@ -526,8 +526,8 @@ public enum SNTPClient {
         version: UInt8 = 4,
         timeout: Duration = .seconds(3)
     ) async throws -> SNTPQueryResult {
-        // Offload blocking `getaddrinfo(3)` resolution off Swift's cooperative pool before
-        // allocating the NIO EventLoopGroup so resolution failures never leak threads.
+        // Resolve hostname off Swift's cooperative pool BEFORE allocating the EventLoopGroup
+        // so blocking `getaddrinfo(3)` never starves cooperative threads and DNS errors never leak `group`.
         let targetAddress: SocketAddress = try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {

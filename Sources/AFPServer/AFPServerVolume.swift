@@ -1634,6 +1634,10 @@ actor LocalForkHandle: ForkHandle {
     }
 
     func read(offset: Int64, length: Int32) async throws -> Data {
+        // Inside AppleTalk Ch. 13 p. 13-124 (`FPRead`): negative offset or length is invalid.
+        guard offset >= 0, length >= 0 else {
+            throw AFPVolumeError(.paramErr, "Negative read offset or length")
+        }
         let handle = try getHandle(forWriting: false)
         try handle.seek(toOffset: UInt64(offset))
         return handle.readData(ofLength: Int(length))
@@ -1644,10 +1648,18 @@ actor LocalForkHandle: ForkHandle {
             logger.warning("LocalForkHandle.write: readOnly=\(readOnly) isResourceFork=\(isResourceFork) url=\(url.path)")
             throw AFPVolumeError.accessDenied
         }
+        // Guard against negative offsets and signed Int64 end-of-write overflow (e.g., crafted
+        // AFP 3.0+ FPWriteExt offset = Int64.max - 5 with >= 6 bytes).
+        guard offset >= 0 else {
+            throw AFPVolumeError(.paramErr, "Negative write offset")
+        }
+        let (newEnd, overflow) = offset.addingReportingOverflow(Int64(data.count))
+        guard !overflow else {
+            throw AFPVolumeError(.paramErr, "Write offset + length overflows Int64")
+        }
 
         let handle = try getHandle(forWriting: true)
         let currentLength = try currentFileLength(handle)
-        let newEnd = offset + Int64(data.count)
         let growthBytes: UInt64 = newEnd > currentLength ? UInt64(newEnd - currentLength) : 0
 
         if growthBytes > 0 {

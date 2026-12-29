@@ -854,7 +854,9 @@ public enum ZIPParser {
         let count = (UInt16(data[base + 6]) << 8) | UInt16(data[base + 7])
 
         var zones: [String] = []
-        zones.reserveCapacity(Int(count))
+        // Cap preallocation to maximum possible 1B-length + >=1B-name entries in remaining bytes.
+        let maxPossibleZones = max(0, (data.count - 8) / 2)
+        zones.reserveCapacity(min(Int(count), maxPossibleZones))
         var offset = base + 8
         for _ in 0..<Int(count) {
             guard offset < data.endIndex else { break }
@@ -1109,18 +1111,30 @@ public enum AppleTalkZoneDiscovery {
 
             let stepDeadline = min(deadline, lastSend + retryInterval)
             if let datagram = try await readDDP(from: io, until: stepDeadline) {
+                // Inside AppleTalk, 2nd Ed., Ch. 7 pp. 7-15–7-16: filter LkUp-Reply to our reply
+                // socket, read NBP ID via slice-safe `startIndex + 1`, verify returned tuples match
+                // our query object/type (so colliding 8-bit NBP IDs on promiscuous links never leak
+                // unrelated entities), and preserve `tuple.enumerator`.
+                if datagram.destinationSocket != 0 && datagram.destinationSocket != replySocket {
+                    continue
+                }
                 guard datagram.protocolType == DDPConstants.protocolNBP,
                       datagram.payload.count >= 2,
-                      datagram.payload[1] == nbpID else { continue }
+                      datagram.payload[datagram.payload.startIndex + 1] == nbpID else { continue }
                 let tuples = NBPParser.parseLookupReply(datagram.payload)
                 for tuple in tuples {
+                    guard NBPNameMatcher.matches(object, tuple.object),
+                          NBPNameMatcher.matches(type, tuple.type) else {
+                        continue
+                    }
                     let resolvedZone = (tuple.zone == "*" && effectiveZone != "*") ? effectiveZone : tuple.zone
-                    let key = "\(tuple.network).\(tuple.node).\(tuple.socket):\(tuple.object):\(tuple.type)"
+                    let key = "\(tuple.network).\(tuple.node).\(tuple.socket).\(tuple.enumerator):\(tuple.object):\(tuple.type)"
                     if seen.insert(key).inserted {
                         results.append(NBPTuple(
                             network: tuple.network,
                             node: tuple.node,
                             socket: tuple.socket,
+                            enumerator: tuple.enumerator,
                             object: tuple.object,
                             type: tuple.type,
                             zone: resolvedZone
@@ -1402,7 +1416,11 @@ public enum AppleTalkZoneDiscovery {
 
             let stepDeadline = retried ? deadline : min(deadline, retryAt)
             if let datagram = try? await readDDP(from: io, inbox: inbox, until: stepDeadline) {
-                if datagram.protocolType == DDPConstants.protocolATP,
+                let matchesSocket = (datagram.destinationSocket == 0 || datagram.destinationSocket == replySocket)
+                let matchesRouter = (datagram.sourceNode == router.node || datagram.sourceNode == 0 || router.node == 0)
+                    && (datagram.sourceNet == router.network || datagram.sourceNet == 0 || router.network == 0)
+                if matchesSocket, matchesRouter,
+                   datagram.protocolType == DDPConstants.protocolATP,
                    datagram.sourceSocket == ZIPConstants.socket,
                    let parsed = ZIPParser.parseATPQueryReply(datagram.payload),
                    parsed.transactionID == tid {

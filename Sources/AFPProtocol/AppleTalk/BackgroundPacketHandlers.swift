@@ -84,10 +84,13 @@ public struct TickleHandler: BackgroundPacketHandler {
         let reqSessionID = ASPPacketBuilder.sessionID(from: atpHeader.userBytes)
         let currentSession = await dispatcher.sessionID
 
-        // Only accept tickles for our open session from its server session socket (SSS);
-        // any other tickle is silently consumed and ignored.
+        // Inside AppleTalk, 2nd Ed., Ch. 9 p. 9-17 & Ch. 11 pp. 11-9, 11-35: ASP fixes the
+        // destination socket (`WSS`) for server-to-workstation Tickles, not the source socket
+        // they leave from (real Classic Mac servers often send from `SLS` or ephemeral ATP
+        // requesting sockets while `SSS` differs). Enforce server net/node (+ bound hardware
+        // MAC checked in `AppleTalkPacketDispatcher.dispatch`) via `isFromServerNode`.
         guard currentSession != 0, reqSessionID == currentSession,
-              await dispatcher.isFromServerSessionSocket(packet.datagram) else {
+              await dispatcher.isFromServerNode(packet.datagram) else {
             logger.trace("-> Ignoring Tickle (not our session's server, ours=\(currentSession))")
             return .consumed
         }
@@ -121,12 +124,13 @@ public struct CloseSessionHandler: BackgroundPacketHandler {
         // Use ASPPacketBuilder for session ID extraction (no code duplication)
         let reqSessionID = ASPPacketBuilder.sessionID(from: atpHeader.userBytes)
         let datagram = packet.datagram
-        // CloseSess counts only for our session and only from its server
-        // session socket: the session ID is one guessable byte, so anyone
-        // else's is dropped without a reply.
+        // Inside AppleTalk, 2nd Ed., Ch. 9 p. 9-17 & Ch. 11 p. 11-8 (Fig. 11-3): server-initiated
+        // CloseSess targets the workstation's WSS, but may originate from the server's SLS or an
+        // ephemeral ATP requesting socket rather than SSS. Validate server node + bound link MAC
+        // via `isFromServerNode` so forged packets from third stations are still rejected.
         let currentSession = await dispatcher.sessionID
         guard currentSession != 0, reqSessionID == currentSession,
-              await dispatcher.isFromServerSessionSocket(datagram) else {
+              await dispatcher.isFromServerNode(datagram) else {
             logger.debug("-> Ignoring CloseSession for session \(reqSessionID) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
             return .consumed
         }
@@ -192,9 +196,12 @@ public struct AttentionHandler: BackgroundPacketHandler {
         }
         let reqSessionID = ASPPacketBuilder.sessionID(from: atpHeader.userBytes)
         let datagram = packet.datagram
+        // Inside AppleTalk, 2nd Ed., Ch. 9 p. 9-17 & Ch. 11 p. 11-36: SPAttention targets the
+        // workstation's WSS, while the server may transmit from SLS or an ephemeral ATP requesting
+        // socket (`PSendRequest`). Validate server node + bound hardware MAC via `isFromServerNode`.
         let currentSession = await dispatcher.sessionID
         guard currentSession != 0, reqSessionID == currentSession,
-              await dispatcher.isFromServerSessionSocket(datagram) else {
+              await dispatcher.isFromServerNode(datagram) else {
             logger.debug("-> Ignoring Attention for session \(reqSessionID) from \(datagram.sourceNet).\(datagram.sourceNode):\(datagram.sourceSocket)")
             return .consumed
         }

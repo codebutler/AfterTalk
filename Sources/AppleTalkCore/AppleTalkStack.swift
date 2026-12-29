@@ -412,42 +412,72 @@ public enum NBPBuilder {
         return data
     }
 
-    /// Build an NBP `LkUp-Reply` (function `3`) packet containing up to 15 tuples
-    /// (*Inside AppleTalk*, 2nd Ed., Ch. 7 Figs. 7-1 & 7-2, pp. 7-14–7-17).
+    /// Build an NBP `LkUp-Reply` (function `3`) packet containing as many tuples as fit within
+    /// both the 4-bit NBP tuple count limit (15) and the 586-byte DDP payload limit
+    /// (*Inside AppleTalk*, 2nd Ed., Ch. 4 p. 4-13 & Ch. 7 Figs. 7-1 & 7-2, pp. 7-14–7-17).
     ///
     /// Preserves each tuple's supplied `enumerator` verbatim (`0...255`, where `0` is a valid
-    /// enumerator per Ch. 7 p. 7-9); callers allocating multiple aliases on a single socket
-    /// must assign distinct enumerators when registering or constructing tuples.
+    /// enumerator per Ch. 7 p. 7-9); callers that may have more matches than fit in one DDP
+    /// datagram should use ``lookupReplyPackets(id:tuples:)``.
     public static func lookupReplyPacket(id: UInt8, tuples: [NBPTuple]) -> Data {
-        var data = Data()
-        // Ch. 7 Fig. 7-1 (p. 7-14): Function = 3 (LkUp-Reply) in high nibble, 4-bit tuple count (max 15) in low nibble.
-        let count = UInt8(min(tuples.count, 15))
-        data.append((NBPConstants.lookupReply << 4) | count)
-        data.append(id)
+        lookupReplyPackets(id: id, tuples: tuples).first ?? Data([(NBPConstants.lookupReply << 4), id])
+    }
 
-        for tuple in tuples.prefix(15) {
-            // Ch. 7 Fig. 7-2 (p. 7-15): Matching entity address (net BE16, node, socket) + verbatim enumerator.
-            data.append(UInt8((tuple.network >> 8) & 0xFF))
-            data.append(UInt8(tuple.network & 0xFF))
-            data.append(tuple.node)
-            data.append(tuple.socket)
-            data.append(tuple.enumerator)
-
-            // Packed Pascal strings (1-byte length <= 32 + MacRoman bytes).
-            let objectBytes = AppleTalkNameCodec.encode(tuple.object)
-            data.append(UInt8(objectBytes.count))
-            data.append(contentsOf: objectBytes)
-
-            let typeBytes = AppleTalkNameCodec.encode(tuple.type)
-            data.append(UInt8(typeBytes.count))
-            data.append(contentsOf: typeBytes)
-
-            let zoneBytes = AppleTalkNameCodec.encode(tuple.zone)
-            data.append(UInt8(zoneBytes.count))
-            data.append(contentsOf: zoneBytes)
+    /// Split a list of matching NBP tuples into one or more `LkUp-Reply` (function `3`) packets,
+    /// each strictly bounded to `<= 15` tuples and `<= DDPConstants.maxPayloadSize` (586 bytes)
+    /// (*Inside AppleTalk*, 2nd Ed., Ch. 4 p. 4-13 & Ch. 7 pp. 7-15–7-16).
+    public static func lookupReplyPackets(id: UInt8, tuples: [NBPTuple]) -> [Data] {
+        guard !tuples.isEmpty else {
+            return [Data([(NBPConstants.lookupReply << 4), id])]
         }
 
-        return data
+        var packets: [Data] = []
+        var currentTuplesData = Data()
+        var currentCount: UInt8 = 0
+
+        func flushCurrent() {
+            guard currentCount > 0 else { return }
+            var packet = Data(capacity: 2 + currentTuplesData.count)
+            // Ch. 7 Fig. 7-1 (p. 7-14): Function = 3 (LkUp-Reply) in high nibble, 4-bit tuple count in low nibble.
+            packet.append((NBPConstants.lookupReply << 4) | currentCount)
+            packet.append(id)
+            packet.append(currentTuplesData)
+            packets.append(packet)
+            currentTuplesData.removeAll(keepingCapacity: true)
+            currentCount = 0
+        }
+
+        for tuple in tuples {
+            let objectBytes = AppleTalkNameCodec.encode(tuple.object)
+            let typeBytes = AppleTalkNameCodec.encode(tuple.type)
+            let zoneBytes = AppleTalkNameCodec.encode(tuple.zone)
+            let encodedSize = 5 + (1 + objectBytes.count) + (1 + typeBytes.count) + (1 + zoneBytes.count)
+
+            if currentCount >= 15 || (currentCount > 0 && 2 + currentTuplesData.count + encodedSize > DDPConstants.maxPayloadSize) {
+                flushCurrent()
+            }
+
+            // Ch. 7 Fig. 7-2 (p. 7-15): Matching entity address (net BE16, node, socket) + verbatim enumerator.
+            currentTuplesData.append(UInt8((tuple.network >> 8) & 0xFF))
+            currentTuplesData.append(UInt8(tuple.network & 0xFF))
+            currentTuplesData.append(tuple.node)
+            currentTuplesData.append(tuple.socket)
+            currentTuplesData.append(tuple.enumerator)
+
+            // Packed Pascal strings (1-byte length <= 32 + MacRoman bytes).
+            currentTuplesData.append(UInt8(objectBytes.count))
+            currentTuplesData.append(contentsOf: objectBytes)
+
+            currentTuplesData.append(UInt8(typeBytes.count))
+            currentTuplesData.append(contentsOf: typeBytes)
+
+            currentTuplesData.append(UInt8(zoneBytes.count))
+            currentTuplesData.append(contentsOf: zoneBytes)
+
+            currentCount += 1
+        }
+        flushCurrent()
+        return packets
     }
 }
 
@@ -992,7 +1022,7 @@ public enum EtherTalkFramer {
         frame.append(destination.data)
         frame.append(source.data)
 
-        let llcLength = UInt16(3 + 5 + payload.count)
+        let llcLength = UInt16(clamping: 3 + 5 + payload.count)
         frame.append(UInt8((llcLength >> 8) & 0xFF))
         frame.append(UInt8(llcLength & 0xFF))
 
@@ -1018,7 +1048,7 @@ public enum DDPHelper {
         protocolType: UInt8,
         payload: Data
     ) -> Data {
-        let length = UInt16(DDPConstants.shortHeaderSize + payload.count)
+        let length = UInt16(clamping: DDPConstants.shortHeaderSize + payload.count)
         let lengthWord = length & DDPConstants.lengthMask
         var data = Data()
         data.append(UInt8((lengthWord >> 8) & 0xFF))
@@ -1038,7 +1068,7 @@ public enum DDPHelper {
         hopCount: UInt8 = 0,
         checksum: UInt16 = 0
     ) -> Data {
-        let length = UInt16(DDPConstants.longHeaderSize + payload.count)
+        let length = UInt16(clamping: DDPConstants.longHeaderSize + payload.count)
         let hopBits = UInt16(hopCount & 0x0F) << 10
         let lengthWord = hopBits | (length & DDPConstants.lengthMask)
         var data = Data(capacity: DDPConstants.longHeaderSize + payload.count)
@@ -1059,13 +1089,23 @@ public enum DDPHelper {
         return data
     }
 
-    /// Compute the Inside AppleTalk Ch. 4 16-bit DDP checksum over bytes 4..<length
-    /// of a long DDP packet (starting at Destination Network, excluding hop/length/checksum).
+    /// Compute the Inside AppleTalk, 2nd Ed., Ch. 4 p. 4-17 16-bit DDP checksum over bytes
+    /// `4..<ddpLength` of a long DDP packet (starting at Destination Network, excluding
+    /// hop/length/checksum and any trailing Ethernet L2 padding past `ddpLength`).
     public static func computeChecksum(forLongPacket packet: Data) -> UInt16 {
         guard packet.count >= DDPConstants.longHeaderSize else { return 0 }
         let base = packet.startIndex
+        let headerWord = (UInt16(packet[base]) << 8) | UInt16(packet[base + 1])
+        let declaredLength = Int(headerWord & DDPConstants.lengthMask)
+        // Per Ch. 4 p. 4-17, cover only bytes `4..<ddpLength` (clamped safely if header length is 0/invalid).
+        let effectiveLength: Int
+        if declaredLength >= DDPConstants.longHeaderSize && declaredLength <= packet.count {
+            effectiveLength = declaredLength
+        } else {
+            effectiveLength = packet.count
+        }
         var cksum: UInt16 = 0
-        for idx in (base + 4)..<packet.endIndex {
+        for idx in (base + 4)..<(base + effectiveLength) {
             let sum = UInt32(cksum) + UInt32(packet[idx])
             let wrapped = UInt16(sum & 0xFFFF)
             cksum = (wrapped << 1) | (wrapped >> 15)

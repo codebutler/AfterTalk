@@ -194,10 +194,13 @@ public struct RasterPage: Equatable, Sendable {
     ) {
         let w = max(1, dotWidth)
         let h = max(1, dotHeight)
-        let maxX = min(width, x + w)
-        let maxY = min(height, y + h)
+        guard x < width, y < height else { return }
         let startX = max(0, x)
         let startY = max(0, y)
+        let (xPlusW, xOverflow) = x.addingReportingOverflow(w)
+        let (yPlusH, yOverflow) = y.addingReportingOverflow(h)
+        let maxX = xOverflow ? width : min(width, xPlusW)
+        let maxY = yOverflow ? height : min(height, yPlusH)
         guard startX < maxX, startY < maxY else { return }
 
         hasInk = true

@@ -89,6 +89,8 @@ public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
         conn.invalidate()
     }
 
+    public nonisolated var isSingleSocketBound: Bool { true }
+
     public func setLocalAddress(network: UInt16, node: UInt8) async throws {
         // Already set during bind - the helper handles AARP / UDP binding
         if let existing = localAddress {

@@ -310,10 +310,19 @@ struct RouterQuirkGuardTests {
         #expect(learnedPort.networkRange == AppleTalkNetworkRange(start: 400, end: 405))
         #expect(learnedPort.defaultZone == "DefaultLab")
 
-        // Verify the non-seed port followed up GNI Reply with a ZIP Query (0x01) for network 400
-        let sentZIPQuery = await nonSeedPort.sent().contains(where: {
-            $0.protocolType == DDPConstants.protocolZIP && $0.payload.first == ZIPConstants.query
-        })
+        // Verify the non-seed port followed up GNI Reply with a ZIP Query (0x01) for network 400.
+        // Because `handleZIPSocket` commits `isSeeded = true` before awaiting `port.updateAddress`
+        // and `queryIncompleteZones()`, wait briefly for the follow-up ZIP Query to be transmitted.
+        var sentZIPQuery = false
+        let zipQueryDeadline = ContinuousClock.now + .seconds(5)
+        while !sentZIPQuery && ContinuousClock.now < zipQueryDeadline {
+            sentZIPQuery = await nonSeedPort.sent().contains(where: {
+                $0.protocolType == DDPConstants.protocolZIP && $0.payload.first == ZIPConstants.query
+            })
+            if !sentZIPQuery {
+                try await Task.sleep(for: .milliseconds(15))
+            }
+        }
         #expect(sentZIPQuery)
 
         // Feed a multi-zone ZIP Reply (0x02) listing ["OtherLab", "DefaultLab"] and verify
