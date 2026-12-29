@@ -18,14 +18,21 @@ sdk_args=(--swift-sdk swift-6.4.4-RELEASE_wasm)
 swift build -c release --disable-index-store --product AfterTalkEmbed --scratch-path "$scratch" "${sdk_args[@]}" ${SWIFTPM_FLAGS:-}
 raw="$(swift build -c release --disable-index-store --product AfterTalkEmbed --scratch-path "$scratch" "${sdk_args[@]}" ${SWIFTPM_FLAGS:-} --show-bin-path)/AfterTalkEmbed.wasm"
 cp "$raw" "$out/AfterTalkEmbed.raw.wasm"
-# FoundationEssentials keeps the module near 22 MB raw; full Foundation (an
-# unconditional `import Foundation` on WASI) links ICU and roughly triples it.
+# FoundationEssentials keeps the unstripped module (including DWARF debug
+# symbols) around 35 MB raw; full Foundation (an unconditional
+# `import Foundation` on WASI) links ICU and jumps past 65–70 MB raw.
 raw_bytes=$(wc -c < "$raw")
-if (( raw_bytes > 35000000 )); then
+if (( raw_bytes > 45000000 )); then
   echo "AfterTalkEmbed.wasm is $raw_bytes bytes raw: is full Foundation (ICU) linked?" >&2
   exit 1
 fi
 "${WASM_OPT:-wasm-opt}" -Oz --strip-debug --strip-producers "$raw" -o "$out/AfterTalkEmbed.wasm"
+# Stripped baseline sits near 10.9 MB; guard against real runtime bloat above 15 MB.
+opt_bytes=$(wc -c < "$out/AfterTalkEmbed.wasm")
+if (( opt_bytes > 15000000 )); then
+  echo "AfterTalkEmbed.wasm is $opt_bytes bytes stripped: unexpected runtime bloat (limit 15000000)" >&2
+  exit 1
+fi
 
 node --check scripts/wasm/web/p2p-client.js
 node scripts/wasm/test/sizes.mjs "$out/AfterTalkEmbed.raw.wasm" "$out/AfterTalkEmbed.wasm"

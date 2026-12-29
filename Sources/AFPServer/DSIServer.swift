@@ -704,6 +704,9 @@ actor DSIServerSessionImpl: AFPServerSession {
     /// TCP/DSI supports AFP 3.0 / 3.1 / 3.2 alongside AFP 1.1–2.2.
     public nonisolated var supportsAFP3: Bool { true }
 
+    /// TCP/DSI transport classification for per-transport UAM policies (`Netatalk #3280`).
+    public nonisolated var transportKind: AFPTransportKind { .tcp }
+
     /// DSI reply quantum (128 KiB, matching `DSIOpenSession` Server Request Quantum).
     public nonisolated var maxReplyQuantum: Int { 131_072 }
 

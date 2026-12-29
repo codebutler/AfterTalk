@@ -79,13 +79,11 @@ public enum AppleTalkDatagramOpener {
         if serialDevice != nil
             || lowerTx == "tashtalk"
             || (interface.map { TashTalkConstants.isTashTalkInterface($0) } ?? false) {
-            let rawDev = serialDevice ?? interface ?? SerialPortDiscovery.availableDevices().first?.path ?? ""
-            let devPath = TashTalkConstants.parseSpec(rawDev) ?? rawDev.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !devPath.isEmpty else {
-                throw ServiceFactoryError.transportCreationFailed(
-                    "A serial device path (e.g. /dev/cu.usbserial-...) is required for TashTalk."
-                )
-            }
+            let rawDev = serialDevice ?? interface ?? TashTalkConstants.autoDeviceToken
+            let trimmed = rawDev.trimmingCharacters(in: .whitespacesAndNewlines)
+            let devPath = TashTalkConstants.isAutoSpec(trimmed)
+                ? TashTalkConstants.autoDeviceToken
+                : (TashTalkConstants.parseSpec(trimmed) ?? trimmed)
             return .tashTalk(device: devPath)
         }
         if ltoudp
