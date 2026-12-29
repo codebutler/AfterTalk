@@ -21,7 +21,7 @@
 - [AppleTalk Router](https://codebutler.github.io/AfterTalk/docs/routing/): Route AppleTalk between local networks and tunnel AppleTalk over IP with AURP and GlobalTalk.
 - [Dial-In & MacIP](https://codebutler.github.io/AfterTalk/docs/dial-in/): Connect a vintage Mac by serial cable, modem, or emulator (ARAP & PPP), or give LocalTalk and AppleTalk-only Macs IPv4 internet access with MacIP.
 - [Time Server](https://codebutler.github.io/AfterTalk/docs/time/): Set a vintage Mac’s clock from the computer running AfterTalk over AppleTalk or a local IP network.
-- [NetBoot](https://codebutler.github.io/AfterTalk/docs/netboot/): Start a compatible PowerPC Mac from a system image on your network.
+- [NetBoot](https://codebutler.github.io/AfterTalk/docs/netboot/): Start a compatible PowerPC Mac or Apple IIgs / Apple IIe from a system image on your network.
 - [AppleTalk Tools](https://codebutler.github.io/AfterTalk/docs/network-tools/): Inspect AppleTalk zones, NBP entities, routing tables, AEP pings, live packets, and the macOS AfterTalk Helper daemon.
 - [Customization](https://codebutler.github.io/AfterTalk/docs/customization/): Adjust Platinum Light/Dark themes, classic color schemes, toolbar buttons, and startup options.
 
@@ -1075,7 +1075,7 @@ https://codebutler.github.io/AfterTalk/docs/peers/
 
 Link your vintage Mac network directly to a friend’s over the internet with a single invite code — no port forwarding, VPN, or central server required. Their Macs show up right in your Chooser so you can share files, print across town, or play classic LAN games like [Marathon](https://macintoshgarden.org/games/marathon) and [Bolo](https://macintoshgarden.org/games/bolo).
 
-Connections are end-to-end encrypted and isolated per peer. Friends who connect to you can’t reach one another through your computer, and you control which folders, printers, and local Macs each person can access.
+Connections are end-to-end encrypted and isolated per peer. Friends who connect to you can’t reach one another through your computer, and you control which folders, printers, and local Macs each person can access. When local AppleTalk network linking is enabled, AfterTalk only shares directly connected local segments and never leaks remote networks learned from external routers such as Apple Internet Router or GlobalTalk.
 
 ## Link with a friend
 
@@ -1310,28 +1310,23 @@ See [`aft time`](https://codebutler.github.io/AfterTalk/docs/cli/#aft-time--time
 
 https://codebutler.github.io/AfterTalk/docs/netboot/
 
-AfterTalk can start compatible PowerPC Macs from a system image on your network instead of their internal disks. It keeps each Mac’s changes in a separate file, so the image itself stays unchanged.
+AfterTalk can start compatible **New World PowerPC Macs** (via ProxyDHCP BSDP, TFTP, and AFP-over-TCP) and **Apple IIgs / Apple IIe Workstation Card** machines (via the `a2boot` AppleTalk NBP/ATP responder and paired AFP 1.1/2.0 server with ProDOS metadata) from your network with zero floppy rot.
 
-## Prepare a startup image
+## PowerPC Macs (BSDP / TFTP / AFP)
+
+AfterTalk keeps each booting Mac’s changes in a separate per-client shadow file, so the shared system image itself stays unchanged.
 
 1. Connect the Mac and the computer running AfterTalk to the same Ethernet network. For a standard NetBoot setup, leave your network’s DHCP server running to assign addresses.
 2. On the host, put a compatible `.nbi` bundle or a matching `Mac OS ROM` file and `.img` system disk image in your NetBoot images folder.
-3. Open **Settings → NetBoot**. Click **Choose…** beside **Images Folder** and select the folder. Click **Rescan** and check the **NetBoot Images** list for the expected system.
+3. Open **Settings → NetBoot → PowerPC Macs**. Click **Choose…** beside **Images Folder** and select the folder. Click **Rescan** and check the **NetBoot Images** list for the expected system.
 4. Set **Server IP** to the host’s address on that Ethernet network. Check that AfterTalk can use UDP ports `67` and `69` and TCP port `548`. The host may require special permission to open these ports.
 
-![NetBoot settings in AfterTalk showing two discovered Mac OS 9 PowerPC NetBoot images with BSDP, TFTP, and AFP running](https://codebutler.github.io/AfterTalk/gui/light/netboot.png)
-![NetBoot settings in AfterTalk showing two discovered Mac OS 9 PowerPC NetBoot images with BSDP, TFTP, and AFP running](https://codebutler.github.io/AfterTalk/gui/dark/netboot.png)
+![NetBoot settings in AfterTalk showing the PowerPC Macs tab with two discovered Mac OS 9 NetBoot images and BSDP, TFTP, AFP, and a2boot running](https://codebutler.github.io/AfterTalk/gui/light/netboot.png)
+![NetBoot settings in AfterTalk showing the PowerPC Macs tab with two discovered Mac OS 9 NetBoot images and BSDP, TFTP, AFP, and a2boot running](https://codebutler.github.io/AfterTalk/gui/dark/netboot.png)
 
-*NetBoot settings in AfterTalk*
+*NetBoot settings — PowerPC Macs tab in AfterTalk*
 
-## Start the Mac
-
-Click **Start** in NetBoot settings, then **Activity…**. Hold **N** as you power on the Mac, or select **Network Disk** in the **Startup Disk** control panel and click **Restart**. Watch NetBoot Activity for the Mac’s request, the transfer of its startup files and the connection to its system disk.
-
-![NetBoot Activity window in AfterTalk showing live TFTP, BSDP SELECT, BSDP LIST, and NetBoot 1.0 client events](https://codebutler.github.io/AfterTalk/gui/light/netboot-activity.png)
-![NetBoot Activity window in AfterTalk showing live TFTP, BSDP SELECT, BSDP LIST, and NetBoot 1.0 client events](https://codebutler.github.io/AfterTalk/gui/dark/netboot-activity.png)
-
-*NetBoot Activity tracking BSDP, NetBoot 1.0, and TFTP transfers*
+Click **Start** in NetBoot settings, then **Activity…**. Hold **N** as you power on the Mac, or select **Network Disk** in the **Startup Disk** control panel and click **Restart**. Watch **NetBoot Activity** for the Mac’s request, the transfer of its startup files, and the connection to its system disk.
 
 ![The Startup Disk control panel on Mac OS 9.2.2 with Network Disk selected for NetBoot](https://codebutler.github.io/AfterTalk/classic/startup-disk.png)
 
@@ -1339,15 +1334,48 @@ Click **Start** in NetBoot settings, then **Activity…**. Hold **N** as you pow
 
 Some early iMac G3 and blue-and-white Power Mac G3 models need NetBoot 1.0. For those machines, stop the server, select **Enable filtered NetBoot 1.0 BOOTP responder** and enter a reservation in **MAC=IP List**. Use an unused address outside your DHCP pool, check the subnet mask and restart the server.
 
-## Inspect images from Terminal
+## Apple IIgs & Apple IIe (`a2boot` / ProDOS & GS/OS)
 
-To check which systems AfterTalk recognizes before starting the server, run this with your images folder.
+AfterTalk implements the Apple II Workstation Card and Apple IIgs ROM 01/03 diskless boot protocol (`a2boot`) over AppleTalk NBP and ATP (default DDP socket `3`), paired with AfterTalk’s built-in AppleTalk AFP 1.1/2.0 server (`ProDOS Info` + `HasConfigInfo`). It works over **TashTalk** USB LocalTalk, zero-privilege **LToUDP** (e.g., GSport / KEGS), or **EtherTalk** — with no Linux kernel `atalkd` required.
+
+1. Place your AppleShare Stage 0–2 boot block files in a boot folder (for example `~/NetBoot/a2boot`):
+   - `ProDOS16 Boot Blocks` — advertised as NBP `Apple //gs` (Apple IIgs Stage 0/1)
+   - `Apple //e Boot Blocks` (or Netatalk’s `Apple :2f:2fe Boot Blocks`) — advertised as NBP `Apple //e Boot` (Apple IIe Workstation Card / Mac LC //e Card)
+   - `ProDOS16 Image` — advertised as NBP `ProDOS16 Image` (Apple IIgs Stage 2 “Fizzy”)
+2. Place your ProDOS 8 or GS/OS startup files in an `A2FILES` subfolder (or choose a custom **Volume Folder**).
+3. Open **Settings → NetBoot → Apple IIgs / IIe**, select **Enable Apple IIgs / Apple IIe NetBoot (a2boot over AppleTalk ATP)**, pick your **Boot Folder** and AppleTalk **Interface**, and click **Rescan** to verify the Stage 0–2 boot files.
+4. Keep **Pair AppleTalk AFP 1.1/2.0 startup volume (ProDOS Info + HasConfigInfo)** checked, click **Start**, and set the Apple IIgs or Apple IIe Workstation Card startup slot to **AppleTalk**.
+
+![NetBoot settings in AfterTalk showing the Apple IIgs / IIe tab with a2boot NBP/ATP configuration and Stage 0–2 boot block files](https://codebutler.github.io/AfterTalk/gui/light/netboot-apple2.png)
+![NetBoot settings in AfterTalk showing the Apple IIgs / IIe tab with a2boot NBP/ATP configuration and Stage 0–2 boot block files](https://codebutler.github.io/AfterTalk/gui/dark/netboot-apple2.png)
+
+*NetBoot settings — Apple IIgs / IIe (`a2boot`) tab in AfterTalk*
+
+## Monitor live boot activity
+
+Open **NetBoot Activity** (click **Activity…** in Settings) to watch PowerPC BSDP/BOOTP, TFTP, and Apple II `a2boot` Stage 0–2 boot transfers in real time, and filter by protocol (`All`, `BSDP`, `TFTP`, `NetBoot 1.0`, or `Apple II`).
+
+![NetBoot Activity window in AfterTalk showing live a2boot, TFTP, BSDP SELECT, BSDP LIST, and NetBoot 1.0 client events](https://codebutler.github.io/AfterTalk/gui/light/netboot-activity.png)
+![NetBoot Activity window in AfterTalk showing live a2boot, TFTP, BSDP SELECT, BSDP LIST, and NetBoot 1.0 client events](https://codebutler.github.io/AfterTalk/gui/dark/netboot-activity.png)
+
+*NetBoot Activity tracking PowerPC BSDP/TFTP and Apple II `a2boot` transfers*
+
+## Run from Terminal
+
+To inspect discovered PowerPC `.nbi` bundles and Apple II `a2boot` files before starting the server:
 
 ```bash
 aft netboot list --images-dir ~/NetBoot
 ```
 
-See [`aft netboot`](https://codebutler.github.io/AfterTalk/docs/cli/#aft-netboot--classic-mac-netboot-1020-server) in the [CLI reference](https://codebutler.github.io/AfterTalk/docs/cli/) for serving NetBoot 1.0/2.0 and inspecting client shadow images.
+To run standalone Apple IIgs / Apple IIe diskless NetBoot over TashTalk or LToUDP (without binding privileged UDP ports `67`/`69`):
+
+```bash
+aft netboot serve --apple2 --boot-dir ~/NetBoot/a2boot --interface ltoudp
+aft netboot serve --apple2 --boot-dir ~/NetBoot/a2boot --interface tashtalk:/dev/cu.usbserial-FT1234
+```
+
+See [`aft netboot`](https://codebutler.github.io/AfterTalk/docs/cli/#aft-netboot--classic-mac--apple-ii-netboot-server) in the [CLI reference](https://codebutler.github.io/AfterTalk/docs/cli/) for every PowerPC and Apple II option.
 
 # AppleTalk Tools
 
@@ -1910,13 +1938,13 @@ aft time query --sntp 127.0.0.1 --port 123
 
 ***
 
-## `aft netboot` — Classic Mac NetBoot 1.0/2.0 server
+## `aft netboot` — Classic Mac & Apple II NetBoot server
 
-| Subcommand            | Description                                                                     | Key flags                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| --------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `aft netboot serve`   | Run BSDP ProxyDHCP + TFTP + integrated AFPServer (+ optional NetBoot 1.0 BOOTP) | `--images-dir <dir>` (required), `--clients-dir <dir>`, `--server-ip <ip>`, `--bind-host <0.0.0.0>`, `--tftp-port <69>`, `--bsdp-port <67>`, `--afp` / `--no-afp`, `--afp-port <548>`, `--name <AfterTalk NetBoot>`, `--afp-user <netboot>`, `--afp-password <netboot>`, `--enable-netboot1`, `--netboot1-range <start-end>`, `--reservation <MAC=IP>` (repeatable), `--netboot1-mask <255.255.255.0>`, `--netboot1-router <ip>`, `--netboot1-dns <ip>` |
-| `aft netboot list`    | Scan and list discovered `.nbi` / Classic Mac boot sets                         | `--images-dir <dir>` (required)                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `aft netboot shadows` | Inspect per-client writable shadow `.img` files                                 | `--clients-dir <dir>` (required)                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Subcommand            | Description                                                                                                                           | Key flags                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aft netboot serve`   | Run PowerPC BSDP ProxyDHCP + TFTP + AFP-TCP (+ optional NetBoot 1.0 BOOTP) and/or Apple IIgs/IIe `a2boot` ATP + AppleTalk AFP 1.1/2.0 | `--images-dir <dir>`, `--clients-dir <dir>`, `--server-ip <ip>`, `--bind-host <0.0.0.0>`, `--tftp-port <69>`, `--bsdp-port <67>`, `--afp` / `--no-afp`, `--afp-port <548>`, `--name <AfterTalk NetBoot>`, `--afp-user <netboot>`, `--afp-password <netboot>`, `--enable-netboot1`, `--netboot1-range <start-end>`, `--reservation <MAC=IP>` (repeatable), `--netboot1-mask <255.255.255.0>`, `--netboot1-router <ip>`, `--netboot1-dns <ip>`, `--apple2`, `--boot-dir <dir>`, `--interface <iface>`, `--zone <*>`, `--a2-socket <3>`, `--prodos16-boot-blocks <path>`, `--apple2e-boot-blocks <path>`, `--prodos16-image <path>`, `--a2-afp` / `--no-a2-afp`, `--a2-volume-dir <dir>`, `--a2-volume-name <Apple II Boot>`, `--a2-guest` / `--no-a2-guest` |
+| `aft netboot list`    | Scan and list discovered PowerPC `.nbi` boot sets and Apple II `a2boot` files                                                         | `--images-dir <dir>` (required)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `aft netboot shadows` | Inspect per-client writable PowerPC shadow `.img` files                                                                               | `--clients-dir <dir>` (required)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 ***
 
@@ -2028,7 +2056,7 @@ Load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.codebu
 
 https://codebutler.github.io/AfterTalk/docs/mcp/
 
-AfterTalk exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server so AI assistants can discover vintage Macs, run unified multi-protocol host probes (`talk_probe` across NBP, AARP/OUI, AEP, AFP, ANA, Timbuktu, Program Linking, PAP, and optional deep Finder Apple Events), browse and transfer files, inspect resource forks, recursively unpack nested Classic Mac archives (`.hqx`, `.bin`, `.sit`, `.zip`, `.dsk`/`.img`/`.smi`) via `mac_unpack_archive`, manage services, print, and run AppleScript — with per-client approval and optional Read-Only Mode.
+AfterTalk exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server so AI assistants can discover vintage Macs, run unified multi-protocol host probes (`talk_probe` across NBP, AARP/OUI, AEP, AFP, ANA, Timbuktu, Program Linking, PAP, and optional deep Finder Apple Events), browse and transfer files, inspect resource forks, recursively unpack nested Classic Mac archives (`.hqx`, `.bin`, `.sit`, `.zip`, `.dsk`/`.img`/`.smi`) via `mac_unpack_archive`, manage host services (including PowerPC and Apple IIgs/IIe `a2boot` NetBoot via `service_start` / `service_status` / `service_action`), print, and run AppleScript — with per-client approval and optional Read-Only Mode.
 
 > **Archive unpacking over MCP:** In the `core` profile, `mac_unpack_archive` supports read-only dry-run inspection (omit `destination` or pass `"dry_run": true`) to report the unwrapped layer chain, fork sizes, and HFS Type/Creator codes even in **Read-Only Mode**, or writes the unpacked dual-fork Classic Mac tree directly to an `afp` or `local` `FileTarget` destination when mutating tools are permitted.
 
