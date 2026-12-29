@@ -507,3 +507,102 @@ struct LaserWriterUtilityLoopbackTests {
         #expect(errExec.stderr.contains("Error: undefined"))
     }
 }
+
+// MARK: - PostScript Syntax Highlighter Tests
+
+@Suite("PostScript Syntax Highlighter")
+struct PostScriptSyntaxHighlighterTests {
+
+    private func tokenText(_ tok: PostScriptHighlightToken, in source: String) -> String {
+        let bytes = Array(source.utf8)
+        return String(decoding: bytes[tok.utf8Range], as: UTF8.self)
+    }
+
+    private func assertContiguousCoverage(_ tokens: [PostScriptHighlightToken], for source: String) {
+        let totalBytes = source.utf8.count
+        if totalBytes == 0 {
+            #expect(tokens.isEmpty)
+            return
+        }
+        #expect(tokens.first?.utf8Range.lowerBound == 0)
+        #expect(tokens.last?.utf8Range.upperBound == totalBytes)
+        for idx in 1..<tokens.count {
+            #expect(tokens[idx - 1].utf8Range.upperBound == tokens[idx].utf8Range.lowerBound)
+        }
+    }
+
+    @Test("Tokenizes comments, DSC comments, and PostScript error diagnostics")
+    func commentsAndErrorDiagnostics() {
+        let source = """
+        %!PS-Adobe-2.0
+        % Regular comment with Café
+        %%[ Error: undefined; OffendingCommand: bogus ]%%
+        """
+        let tokens = PostScriptSyntaxHighlighter.tokenize(source)
+        assertContiguousCoverage(tokens, for: source)
+
+        let comments = tokens.filter { $0.kind == .comment }.map { tokenText($0, in: source) }
+        let errors = tokens.filter { $0.kind == .errorDiagnostic }.map { tokenText($0, in: source) }
+
+        #expect(comments == ["%!PS-Adobe-2.0", "% Regular comment with Café"])
+        #expect(errors == ["%%[ Error: undefined; OffendingCommand: bogus ]%%"])
+    }
+
+    @Test("Tokenizes nested parenthesized strings, escapes, hex strings, and ASCII85 strings")
+    func stringLiterals() {
+        let source = "(Hello (nested \\(escaped\\)) world) <48656C6C6F> <~87cURD]j~>"
+        let tokens = PostScriptSyntaxHighlighter.tokenize(source)
+        assertContiguousCoverage(tokens, for: source)
+
+        let strings = tokens.filter { $0.kind == .string }.map { tokenText($0, in: source) }
+        #expect(strings == [
+            "(Hello (nested \\(escaped\\)) world)",
+            "<48656C6C6F>",
+            "<~87cURD]j~>",
+        ])
+    }
+
+    @Test("Tokenizes literal names, numbers, radix integers, operators, and structural delimiters")
+    func namesNumbersOperatorsDelimiters() {
+        let source = """
+        statusdict begin
+          /Helvetica-Bold findfont 12.5 scalefont setfont
+          -3.14 16#FF 2#1010 1.5e-2
+          << /PageSize [612 792] >> setpagedevice
+          /product where { pop product == } ifelse
+          //systemdict customIdent 16#ZZ
+        end flush
+        """
+        let tokens = PostScriptSyntaxHighlighter.tokenize(source)
+        assertContiguousCoverage(tokens, for: source)
+
+        let names = tokens.filter { $0.kind == .name }.map { tokenText($0, in: source) }
+        #expect(names == ["/Helvetica-Bold", "/PageSize", "/product", "//systemdict"])
+
+        let numbers = tokens.filter { $0.kind == .number }.map { tokenText($0, in: source) }
+        #expect(numbers == ["12.5", "-3.14", "16#FF", "2#1010", "1.5e-2", "612", "792"])
+
+        let operators = tokens.filter { $0.kind == .operator }.map { tokenText($0, in: source) }
+        #expect(operators.contains("statusdict"))
+        #expect(operators.contains("begin"))
+        #expect(operators.contains("findfont"))
+        #expect(operators.contains("scalefont"))
+        #expect(operators.contains("setfont"))
+        #expect(operators.contains("setpagedevice"))
+        #expect(operators.contains("where"))
+        #expect(operators.contains("pop"))
+        #expect(operators.contains("product"))
+        #expect(operators.contains("=="))
+        #expect(operators.contains("ifelse"))
+        #expect(operators.contains("end"))
+        #expect(operators.contains("flush"))
+
+        let delimiters = tokens.filter { $0.kind == .delimiter }.map { tokenText($0, in: source) }
+        #expect(delimiters == ["<<", "[", "]", ">>", "{", "}"])
+
+        // Invalid radix number `16#ZZ` and user identifier `customIdent` stay plain
+        let plains = tokens.filter { $0.kind == .plain }.map { tokenText($0, in: source) }.joined()
+        #expect(plains.contains("customIdent"))
+        #expect(plains.contains("16#ZZ"))
+    }
+}

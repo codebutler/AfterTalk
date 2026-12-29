@@ -17,6 +17,7 @@
 // execute the exact same live AppleTalk PAP protocol engine.
 
 import Foundation
+import CImGui
 import SwiftImGui
 import AppleTalkCore
 import PAPProtocol
@@ -49,11 +50,12 @@ struct LaserWriterTargetPrinter: Equatable, Identifiable {
 final class LaserWriterUtilityService {
     /// Starter PostScript diagnostic snippet displayed in the PostScript Console tab.
     static let defaultConsoleSnippet = """
+    % Query printer identity, page count & VM
     statusdict begin
-      product ==
+      /product where { pop product == } if
       pagecount ==
     end
-    vmstatus == == ==
+    vmstatus == == ==   % level used max (bytes)
     flush
     """
 
@@ -86,6 +88,87 @@ final class LaserWriterUtilityService {
     @State var consoleInput: String = LaserWriterUtilityService.defaultConsoleSnippet
     @State var consoleOutput: String = ""
     var consoleHasError: Bool = false
+
+    // MARK: - Syntax Highlighting Cache (Light & Dark Platinum)
+
+    private var cachedInputSource: String = ""
+    private var cachedInputDarkMode: Bool = false
+    private var cachedInputSpans: [CodeEditorSpan] = []
+
+    private var cachedOutputSource: String = ""
+    private var cachedOutputDarkMode: Bool = false
+    private var cachedOutputSpans: [CodeEditorSpan] = []
+
+    /// Cached real-time PostScript syntax spans for the interactive PostScript Console editor.
+    func highlightedInputSpans(for source: String, darkMode: Bool) -> [CodeEditorSpan] {
+        if source == cachedInputSource && darkMode == cachedInputDarkMode {
+            return cachedInputSpans
+        }
+        let spans = Self.buildPostScriptSpans(for: source, darkMode: darkMode)
+        cachedInputSource = source
+        cachedInputDarkMode = darkMode
+        cachedInputSpans = spans
+        return spans
+    }
+
+    /// Cached PostScript syntax spans for the console output well (`%stdout` & `%%[ Error: ... ]%%`).
+    func highlightedOutputSpans(for source: String, darkMode: Bool) -> [CodeEditorSpan] {
+        if source == cachedOutputSource && darkMode == cachedOutputDarkMode {
+            return cachedOutputSpans
+        }
+        let spans: [CodeEditorSpan]
+        if source == "(no output)" {
+            spans = [CodeEditorSpan(
+                utf8Range: 0..<source.utf8.count,
+                color: Self.color(for: .comment, darkMode: darkMode),
+                isBold: false
+            )]
+        } else {
+            spans = Self.buildPostScriptSpans(for: source, darkMode: darkMode)
+        }
+        cachedOutputSource = source
+        cachedOutputDarkMode = darkMode
+        cachedOutputSpans = spans
+        return spans
+    }
+
+    private static func buildPostScriptSpans(for source: String, darkMode: Bool) -> [CodeEditorSpan] {
+        PostScriptSyntaxHighlighter.tokenize(source).map { tok in
+            CodeEditorSpan(
+                utf8Range: tok.utf8Range,
+                color: color(for: tok.kind, darkMode: darkMode),
+                isBold: tok.isBold
+            )
+        }
+    }
+
+    /// High-contrast PostScript syntax palette tuned for Light Platinum (`#FFFFFF`) and
+    /// Dark Platinum (`#1B1B1F`), harmonized with AfterTalk's Classic Mac Script Editor.
+    private static func color(for kind: PostScriptTokenKind, darkMode: Bool) -> ImU32 {
+        if darkMode {
+            switch kind {
+            case .comment:         return CodeEditorSpan.packColor(r: 0x7A, g: 0xB8, b: 0x8E) // Soft sage green
+            case .errorDiagnostic: return CodeEditorSpan.packColor(r: 0xFF, g: 0x6B, b: 0x6B) // Bright error coral
+            case .string:          return CodeEditorSpan.packColor(r: 0xFF, g: 0x85, b: 0x7A) // Warm coral
+            case .name:            return CodeEditorSpan.packColor(r: 0x56, g: 0xD4, b: 0xE8) // Bright sky cyan
+            case .number:          return CodeEditorSpan.packColor(r: 0x7D, g: 0xE2, b: 0xB8) // Mint emerald
+            case .operator:        return CodeEditorSpan.packColor(r: 0x8B, g: 0xAE, b: 0xFF) // Crisp periwinkle indigo
+            case .delimiter:       return CodeEditorSpan.packColor(r: 0xA6, g: 0xAA, b: 0xBB) // Cool silver
+            case .plain:           return CodeEditorSpan.packColor(r: 0xEC, g: 0xEC, b: 0xF2) // Crisp off-white
+            }
+        } else {
+            switch kind {
+            case .comment:         return CodeEditorSpan.packColor(r: 0x2F, g: 0x6F, b: 0x4E) // Muted forest slate-green
+            case .errorDiagnostic: return CodeEditorSpan.packColor(r: 0xB8, g: 0x1C, b: 0x1C) // Deep crimson error
+            case .string:          return CodeEditorSpan.packColor(r: 0xA3, g: 0x15, b: 0x15) // Warm crimson
+            case .name:            return CodeEditorSpan.packColor(r: 0x00, g: 0x5A, b: 0x8D) // Platinum royal blue
+            case .number:          return CodeEditorSpan.packColor(r: 0x09, g: 0x69, b: 0x5B) // Deep emerald teal
+            case .operator:        return CodeEditorSpan.packColor(r: 0x00, g: 0x00, b: 0xA8) // Classic Script Editor indigo
+            case .delimiter:       return CodeEditorSpan.packColor(r: 0x4A, g: 0x4A, b: 0x52) // Crisp slate
+            case .plain:           return CodeEditorSpan.packColor(r: 0x00, g: 0x00, b: 0x00) // Black
+            }
+        }
+    }
 
     // MARK: - Execution & Status State
 

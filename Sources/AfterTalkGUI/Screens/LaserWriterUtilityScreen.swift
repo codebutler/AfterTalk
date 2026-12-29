@@ -58,11 +58,15 @@ struct LaserWriterUtilityScreen: Screen {
             Spacing()
 
             // 3. CDEF 8 Tab Well: Installed Fonts | PostScript Console
+            // Extends cleanly to the bottom margin; only reserves a compact inline banner
+            // when an active error or in-flight progress message needs attention.
+            let showInlineBanner = !utility.errorMessage.isEmpty
+                || (utility.isBusy && !utility.statusMessage.isEmpty)
             ContentRegion { [self] avail in
                 let itemGap = UI.itemSpacing.y
-                let statusRowH = ceil(UI.calcTextSize("Ag", font: AppFonts.geneva).y) + 2
-                let footerHeight = (itemGap * 4 + 1 + statusRowH).rounded(.up)
-                let tabHeight = max(180, avail.y - footerHeight)
+                let bannerRowH = ceil(UI.calcTextSize("Ag", font: AppFonts.geneva).y) + 2
+                let bannerReserve = showInlineBanner ? (itemGap * 2 + bannerRowH).rounded(.up) : Float(2)
+                let tabHeight = max(180, avail.y - bannerReserve)
 
                 let fontsTabLabel = utility.fonts.isEmpty
                     ? "Installed Fonts"
@@ -83,11 +87,11 @@ struct LaserWriterUtilityScreen: Screen {
                 }
             }
 
-            // 4. Bottom Classic Mac status placard
-            Spacing()
-            Separator()
-            Spacing()
-            renderStatusFooter(selected: selectedPrinter)
+            // 4. Compact inline error / active progress banner (hidden when idle)
+            if showInlineBanner {
+                Spacing()
+                renderInlineBanner()
+            }
 
             // 5. Classic Mac Rename Printer modal
             OpenPopupTrigger(Self.renameModalID, trigger: utility.$triggerRenameModal)
@@ -397,19 +401,21 @@ struct LaserWriterUtilityScreen: Screen {
 
         Spacing()
 
-        // Split Monospace PostScript Input (top) + Printer Output Well (bottom)
+        // Split Syntax-Highlighted PostScript Input (top) + Highlighted Output Well (bottom)
+        let isDark = UI.isDarkMode
         ContentRegion { [self] avail in
             let totalH = max(100, avail.y - 2)
-            let inputH = max(56, (totalH * 0.44).rounded(.down))
+            let inputH = max(64, (totalH * 0.46).rounded(.down))
             let outputH = max(44, totalH - inputH - 8)
 
             MonospaceScope { [self] in
-                InputTextMultiline(
+                SyntaxHighlightedCodeEditor(
                     "##lw_ps_console_input",
                     text: utility.$consoleInput,
-                    bufferSize: 16_384,
                     size: ImVec2(avail.x, inputH)
-                )
+                ) { src in
+                    utility.highlightedInputSpans(for: src, darkMode: isDark)
+                }
                 .styleColor(ImGuiCol(ImGuiCol_FrameBg.rawValue), UI.platinumDocumentBgColor)
                 .styleColor(ImGuiCol(ImGuiCol_FrameBgHovered.rawValue), UI.platinumDocumentBgColor)
                 .styleColor(ImGuiCol(ImGuiCol_FrameBgActive.rawValue), UI.platinumDocumentBgColor)
@@ -417,74 +423,55 @@ struct LaserWriterUtilityScreen: Screen {
 
             Spacing()
 
-            Child(
-                "##lw_ps_console_output",
-                size: ImVec2(avail.x, outputH),
-                childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
-            ) { [self] in
-                if utility.consoleOutput.isEmpty {
+            if utility.consoleOutput.isEmpty {
+                Child(
+                    "##lw_ps_console_output_empty",
+                    size: ImVec2(avail.x, outputH),
+                    childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                ) {
                     GenevaScope {
                         TextDisabled("PostScript %stdout and %%[ Error: ... ]%% output will appear here.")
                     }
-                } else {
-                    MonospaceScope { [self] in
-                        if utility.consoleHasError {
-                            Text(utility.consoleOutput)
-                                .wrapped()
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-                        } else {
-                            Text(utility.consoleOutput)
-                                .wrapped()
-                        }
+                }
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+            } else {
+                MonospaceScope { [self] in
+                    HighlightedTextView(
+                        "##lw_ps_console_output",
+                        text: utility.consoleOutput,
+                        size: ImVec2(avail.x, outputH)
+                    ) { text in
+                        utility.highlightedOutputSpans(for: text, darkMode: isDark)
                     }
-                    PopupContextWindow("##lw_ps_output_ctx", allowOverItems: true) { [self] in
+                    .contextMenu { [self] in
                         MenuItem("Copy Output") { [self] in
                             PlatformBridge.copyToClipboard(utility.consoleOutput)
                         }
                     }
+                    .styleColor(ImGuiCol(ImGuiCol_FrameBg.rawValue), UI.platinumDocumentBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_FrameBgHovered.rawValue), UI.platinumDocumentBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_FrameBgActive.rawValue), UI.platinumDocumentBgColor)
                 }
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         }
     }
 
-    // MARK: - Bottom Status Footer
+    // MARK: - Inline Error / Active Progress Banner
 
-    @UIBuilder private func renderStatusFooter(selected: LaserWriterTargetPrinter?) -> Void {
+    @UIBuilder private func renderInlineBanner() -> Void {
         let icons = SystemIconTextures.shared
-        let hasError = !utility.errorMessage.isEmpty
-        if hasError && icons.stop32 != ImTextureID_Invalid {
-            Image(textureID: icons.stop32, size: ImVec2(14, 14))
-            SameLine(spacing: 6)
-        }
-        if hasError {
+        if !utility.errorMessage.isEmpty {
+            if icons.stop32 != ImTextureID_Invalid {
+                Image(textureID: icons.stop32, size: ImVec2(14, 14))
+                SameLine(spacing: 6)
+            }
             GenevaScope {
                 Text(utility.errorMessage)
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
-        } else {
+        } else if utility.isBusy && !utility.statusMessage.isEmpty {
             Caption(utility.statusMessage)
         }
-
-        let rightText: String = {
-            if let selected {
-                let iface = selected.interface.isEmpty ? "AppleTalk" : NetworkInterfaceDisplay.shortLabel(for: selected.interface)
-                return "\(selected.addressString)  ·  \(iface)"
-            }
-            if !utility.activePrinterAddress.isEmpty {
-                return utility.activePrinterAddress
-            }
-            return "PAP"
-        }()
-
-        let rightW = UI.calcTextSize(rightText, font: AppFonts.geneva).x
-        let contentStartX = UI.cursorPos.x
-        let contentRight = contentStartX + UI.contentRegionAvail.x
-        let leftText = hasError ? utility.errorMessage : utility.statusMessage
-        let leftW = (hasError ? Float(20) : 0) + UI.calcTextSize(leftText, font: AppFonts.geneva).x
-        let rightX = max(contentStartX + leftW + 16, contentRight - rightW)
-        SameLine(offsetFromStartX: rightX)
-        Caption(rightText)
     }
 
     // MARK: - Classic Mac Rename Printer Modal
