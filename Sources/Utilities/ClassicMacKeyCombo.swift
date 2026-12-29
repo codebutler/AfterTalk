@@ -18,11 +18,24 @@
 //   (ADB) Power / Programmer's Interrupt key (`0x7F`, `Cmd+Power` for MacsBug /
 //   MicroBug).
 
-#if os(WASI)
-import FoundationEssentials
-#else
-import Foundation
-#endif
+/// Pure-Swift whitespace & newline trimmer (avoids `NSString.trimmingCharacters(in:)`
+/// so `Utilities` compiles cleanly against `FoundationEssentials` on WASI).
+private func trimWhitespaceAndNewlines(_ raw: String) -> String {
+    var start = raw.startIndex
+    var end = raw.endIndex
+    while start < end && (raw[start].isWhitespace || raw[start].isNewline) {
+        start = raw.index(after: start)
+    }
+    while end > start {
+        let prev = raw.index(before: end)
+        if raw[prev].isWhitespace || raw[prev].isNewline {
+            end = prev
+        } else {
+            break
+        }
+    }
+    return String(raw[start..<end])
+}
 
 // MARK: - Classic Mac EventModifiers
 
@@ -63,7 +76,7 @@ public struct ClassicMacModifiers: OptionSet, Sendable, Hashable, Codable {
     public static func parse(_ names: [String]) -> ClassicMacModifiers? {
         var result: ClassicMacModifiers = []
         for raw in names {
-            let norm = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let norm = trimWhitespaceAndNewlines(raw).lowercased()
             guard !norm.isEmpty else { continue }
             switch norm {
             case "command", "cmd", "meta", "super":
@@ -459,11 +472,12 @@ public enum ClassicMacSpecialKeyCombo: String, Sendable, Equatable, Hashable, Ca
     /// `"command+option+escape"`, `"force_quit"`, `"macsbug"`, `"cmd+power"`, `"cmd+tab"`,
     /// `"help"`, `"clear"`, `"del"`, `"forward_delete"`, `"f1"`..`"f15"`).
     public static func parse(_ raw: String) -> ClassicMacSpecialKeyCombo? {
-        let normalized = raw
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: " ", with: "")
+        let trimmed = trimWhitespaceAndNewlines(raw).lowercased()
+        let normalized = String(trimmed.compactMap { ch -> Character? in
+            if ch == " " { return nil }
+            if ch == "-" { return "+" }
+            return ch
+        })
 
         // Canonicalize modifier & key synonyms token-by-token so variants like
         // "command+option+escape" or "cmd-alt-esc" all normalize cleanly.
@@ -509,7 +523,7 @@ public enum ClassicMacSpecialKeyCombo: String, Sendable, Equatable, Hashable, Ca
     /// `power`, arrows, `home`, `end`, `page_up`, `page_down`, `f1`–`f15`) into its
     /// Classic Mac ADB virtual key code and MacRoman character byte.
     public static func resolveNamedKey(_ raw: String) -> (adbKeyCode: UInt8, macRomanChar: UInt8)? {
-        let norm = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let norm = trimWhitespaceAndNewlines(raw).lowercased()
         switch norm {
         case "return", "ret":
             return (ClassicMacADBKeyCode.returnKey, 0x0D)

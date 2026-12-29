@@ -285,7 +285,8 @@ public actor TimbuktuScreenSession {
         key: String,
         modifiers: TimbuktuModifiers = []
     ) async throws -> (adbKeyCode: UInt8, character: UInt8, modifiers: TimbuktuModifiers) {
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = String(key.drop(while: { $0.isWhitespace || $0.isNewline })
+            .reversed().drop(while: { $0.isWhitespace || $0.isNewline }).reversed())
         let adbCode: UInt8
         let charByte: UInt8
         var effectiveMods = modifiers

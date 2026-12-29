@@ -96,7 +96,7 @@ public enum RemoteScreenshotEncoder {
         date: Date = Date()
     ) -> String {
         let stem = sanitizeComputerName(computerName)
-        let ext = fileExtension.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let ext = String(fileExtension.filter { !$0.isWhitespace && !$0.isNewline && $0 != "." }).lowercased()
         let stamp = formatTimestampUTC(date)
         return "\(stem)-\(stamp).\(ext.isEmpty ? "png" : ext)"
     }
