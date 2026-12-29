@@ -354,6 +354,8 @@ extension StandaloneMCPBackend {
                     switch portCfg.kind {
                     case .etherTalk:
                         extraPorts.append(EtherTalkRouterPort(config: portCfg))
+                    case .udpEthernet:
+                        extraPorts.append(UDPEthernetRouterPort(config: portCfg))
                     case .ltoUDP:
                         extraPorts.append(LToUDPRouterPort(config: portCfg))
                     case .tashTalk:
@@ -361,7 +363,7 @@ extension StandaloneMCPBackend {
                     case .aurp:
                         extraPorts.append(AURPRouterPort(config: portCfg, passiveOnly: portCfg.passiveOnly))
                     case .p2p, .arap:
-                        throw AfterTalkMCPError.invalidArgument("ARAP bridge_ports entry '\(spec)' must be an EtherTalk, LToUDP, TashTalk, or AURP port.")
+                        throw AfterTalkMCPError.invalidArgument("ARAP bridge_ports entry '\(spec)' must be an EtherTalk, UDP Ethernet, LToUDP, TashTalk, or AURP port.")
                     }
                 }
                 arap = ARAPServer(configuration: parsed.config, bridgePorts: extraPorts)

@@ -489,6 +489,9 @@ extension AppState {
             guard !lower.hasPrefix("aurp:"), !lower.hasPrefix("p2p:"), !lower.hasPrefix("arap:") else { return }
             guard seenPortIfaces.insert(lower).inserted else { return }
 
+            let routerPort = routerPortsByIface[lower]
+            let isUDPEthernet = UDPEthernetSpec.isUDPEthernetInterface(trimmed)
+                || routerPort?.kind == .udpEthernet
             let fabric = NetworkMapSnapshot.fabric(forInterface: trimmed)
             let label: String
             switch fabric {
@@ -501,18 +504,26 @@ extension AppState {
                     label = "LocalTalk"
                 }
             case .etherTalk:
-                label = "EtherTalk (\(trimmed))"
+                if isUDPEthernet {
+                    let shortEndpoint = trimmed
+                        .replacingOccurrences(of: UDPEthernetSpec.interfacePrefix, with: "", options: .caseInsensitive)
+                        .replacingOccurrences(of: UDPEthernetSpec.aliasPrefix, with: "", options: .caseInsensitive)
+                    label = "UDP Ethernet (\(shortEndpoint))"
+                } else {
+                    label = "EtherTalk (\(trimmed))"
+                }
             default:
                 label = NetworkInterfaceDisplay.shortLabel(for: trimmed)
             }
 
-            let routerPort = routerPortsByIface[lower]
             var netSummary: String? = nil
             if let range = routerPort?.networkRange {
                 netSummary = range.start == range.end ? "Net \(range.start)" : "Net \(range.start)–\(range.end)"
             } else if let rInfo = nbpBrowser.routerInfo(for: trimmed) {
                 let range = rInfo.networkRange
                 netSummary = range.start == range.end ? "Net \(range.start)" : "Net \(range.start)–\(range.end)"
+            } else if isUDPEthernet {
+                netSummary = "QEMU UDP"
             } else if TashTalkConstants.isTashTalkInterface(trimmed),
                       let devPath = TashTalkConstants.parseSpec(trimmed) {
                 netSummary = TashTalkConstants.shortDeviceName(for: devPath)
@@ -546,7 +557,7 @@ extension AppState {
         for iface in browseInterfaces {
             appendLocalPort(iface: iface, isActive: appleTalkBrowsingMode == 1)
         }
-        for rp in routerService.snapshot.ports where rp.isActive && (rp.kind == .etherTalk || rp.kind == .ltoUDP || rp.kind == .tashTalk) {
+        for rp in routerService.snapshot.ports where rp.isActive && (rp.kind == .etherTalk || rp.kind == .udpEthernet || rp.kind == .ltoUDP || rp.kind == .tashTalk) {
             appendLocalPort(iface: rp.interface, isActive: true)
         }
 

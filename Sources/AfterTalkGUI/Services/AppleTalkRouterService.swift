@@ -45,6 +45,12 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
         switch kind {
         case .etherTalk:
             return interface.isEmpty ? "Unassigned" : interface
+        case .udpEthernet:
+            if interface.isEmpty { return "Unassigned" }
+            if let spec = UDPEthernetSpec.resolve(interface) {
+                return spec.canonicalString
+            }
+            return interface
         case .ltoUDP:
             return interface.isEmpty ? "239.192.76.84:1954" : interface
         case .tashTalk:
@@ -93,6 +99,40 @@ struct RouterPortDraft: Identifiable, Codable, Equatable {
                 id: trimmedIface,
                 kind: .etherTalk,
                 interface: trimmedIface,
+                seedMode: seedMode,
+                networkRange: range,
+                zones: zoneList,
+                defaultZone: zoneList.first
+            )
+            try cfg.validate()
+            return cfg
+
+        case .udpEthernet:
+            guard let spec = UDPEthernetSpec.resolve(trimmedIface) else {
+                throw RouterConfigError.invalidPortSpec(
+                    "UDP Ethernet port \(index + 1) requires a valid endpoint (e.g. udp://127.0.0.1:15000)."
+                )
+            }
+            let normalizedEndpoint = UDPEthernetSpec.isUDPEthernetInterface(trimmedIface)
+                ? trimmedIface
+                : spec.canonicalString
+            if seedMode == .nonSeed {
+                return RouterPortConfig(
+                    id: normalizedEndpoint,
+                    kind: .udpEthernet,
+                    interface: normalizedEndpoint,
+                    seedMode: .nonSeed
+                )
+            }
+            let rangeStr = rangeEnd.trimmingCharacters(in: .whitespaces).isEmpty
+                ? rangeStart
+                : "\(rangeStart)-\(rangeEnd)"
+            let range = try RouterPortConfig.parseNetworkRange(rangeStr)
+            let zoneList = parsedZones
+            let cfg = RouterPortConfig(
+                id: normalizedEndpoint,
+                kind: .udpEthernet,
+                interface: normalizedEndpoint,
                 seedMode: seedMode,
                 networkRange: range,
                 zones: zoneList,
@@ -475,7 +515,7 @@ final class AppleTalkRouterService {
                     self.appendLog(
                         category: "Router",
                         source: "Core",
-                        message: "Router started · \(PlatinumForm.plural(initialSnap.ports.count, "port")), \(PlatinumForm.plural(initialSnap.routes.count, "route")), \(PlatinumForm.plural(initialSnap.zones.count, "zone"))."
+                        message: "Router started, \(PlatinumForm.plural(initialSnap.ports.count, "port")), \(PlatinumForm.plural(initialSnap.routes.count, "route")), \(PlatinumForm.plural(initialSnap.zones.count, "zone"))."
                     )
                     self.onRouterStateChanged?(instance)
                     self.startPolling(instance)
@@ -645,6 +685,14 @@ final class AppleTalkRouterService {
                 zones: "Engineering, QA"
             ),
             RouterPortDraft(
+                kind: .udpEthernet,
+                interface: "udp://127.0.0.1:15000",
+                seedMode: .seed,
+                rangeStart: "110",
+                rangeEnd: "115",
+                zones: "QEMU Lab"
+            ),
+            RouterPortDraft(
                 kind: .ltoUDP,
                 interface: "239.192.76.84:1954",
                 seedMode: .seed,
@@ -662,7 +710,7 @@ final class AppleTalkRouterService {
                 localPort: "387"
             ),
         ]
-        selectedPortIndex = 0
+        selectedPortIndex = 1
         selectedAURPIndex = 0
         phase1TransitionRouting = true
         isRunning = true
@@ -692,6 +740,25 @@ final class AppleTalkRouterService {
                     forwardedPackets: 1428,
                     droppedPackets: 3,
                     localDeliveredPackets: 1940
+                ),
+                RouterPortSnapshot(
+                    id: "udp://127.0.0.1:15000",
+                    kind: .udpEthernet,
+                    interface: "udp://127.0.0.1:15000",
+                    seedMode: .seed,
+                    isExtended: true,
+                    phase1TransitionEnabled: true,
+                    isActive: true,
+                    isSeeded: true,
+                    address: AppleTalkAddress(network: 110, node: 1, socket: 0),
+                    networkRange: AppleTalkNetworkRange(start: 110, end: 115),
+                    zones: ["QEMU Lab"],
+                    defaultZone: "QEMU Lab",
+                    rxPackets: 1284,
+                    txPackets: 1310,
+                    forwardedPackets: 612,
+                    droppedPackets: 0,
+                    localDeliveredPackets: 642
                 ),
                 RouterPortSnapshot(
                     id: "ltoudp",
@@ -741,6 +808,15 @@ final class AppleTalkRouterService {
                     zones: ["Engineering", "QA"]
                 ),
                 RouteTableEntrySnapshot(
+                    networkRange: AppleTalkNetworkRange(start: 110, end: 115),
+                    portID: "udp://127.0.0.1:15000",
+                    nextHop: nil,
+                    hops: 0,
+                    state: .good,
+                    isExtended: true,
+                    zones: ["QEMU Lab"]
+                ),
+                RouteTableEntrySnapshot(
                     networkRange: AppleTalkNetworkRange(start: 200, end: 200),
                     portID: "ltoudp",
                     nextHop: nil,
@@ -783,12 +859,13 @@ final class AppleTalkRouterService {
                 ZoneTableEntrySnapshot(zoneName: "LocalTalk", networks: [AppleTalkNetworkRange(start: 200, end: 200)], portIDs: ["ltoudp"]),
                 ZoneTableEntrySnapshot(zoneName: "Media Lab", networks: [AppleTalkNetworkRange(start: 310, end: 315)], portIDs: [iface]),
                 ZoneTableEntrySnapshot(zoneName: "QA", networks: [AppleTalkNetworkRange(start: 100, end: 105)], portIDs: [iface]),
+                ZoneTableEntrySnapshot(zoneName: "QEMU Lab", networks: [AppleTalkNetworkRange(start: 110, end: 115)], portIDs: ["udp://127.0.0.1:15000"]),
                 ZoneTableEntrySnapshot(zoneName: "RetroNet", networks: [AppleTalkNetworkRange(start: 5100, end: 5100)], portIDs: ["aurp:air.globaltalk.example:387"]),
             ],
             stats: RouterStatsSnapshot(
-                totalForwarded: 2704,
+                totalForwarded: 3316,
                 totalDropped: 4,
-                totalLocalDelivered: 3190,
+                totalLocalDelivered: 3832,
                 hopLimitDrops: 2,
                 noRouteDrops: 2,
                 checksumDrops: 0
@@ -800,9 +877,10 @@ final class AppleTalkRouterService {
             RouterActivityLogEntry(timestamp: now.addingTimeInterval(-185), category: "Zone", source: "aurp:air.globaltalk.example:387", message: "Learned zones \"GlobalTalk\", \"RetroNet\" via ZIP."),
             RouterActivityLogEntry(timestamp: now.addingTimeInterval(-190), category: "Route", source: "aurp:air.globaltalk.example:387", message: "Learned route to Net 4200–4210 (2 hops)."),
             RouterActivityLogEntry(timestamp: now.addingTimeInterval(-640), category: "Route", source: iface, message: "Learned route to Net 310–315 via 100.254 (1 hop, Zone: Media Lab)."),
-            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-3836), category: "Port", source: "ltoudp", message: "LocalTalk over UDP port active at 200.128 (Net 200 · LocalTalk)."),
-            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-3838), category: "Port", source: iface, message: "EtherTalk port active at 100.1 (Net 100–105 · Engineering, QA · Phase 1/2 transition)."),
-            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-3840), category: "Router", source: "Core", message: "Router started · 3 ports, 5 routes, 6 zones."),
+            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-3835), category: "Port", source: "udp://127.0.0.1:15000", message: "UDP Ethernet (QEMU) port active at 110.1 (Net 110–115, QEMU Lab)."),
+            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-3836), category: "Port", source: "ltoudp", message: "LocalTalk over UDP port active at 200.128 (Net 200, LocalTalk)."),
+            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-3838), category: "Port", source: iface, message: "EtherTalk port active at 100.1 (Net 100–105, Engineering, QA, Phase 1/2 transition)."),
+            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-3840), category: "Router", source: "Core", message: "Router started, 4 ports, 6 routes, 7 zones."),
         ]
     }
 
