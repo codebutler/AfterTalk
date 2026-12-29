@@ -70,8 +70,12 @@ struct QuickLookDialog: Screen {
 
     private static let headerHeight: Float = 28
     private static let closeBoxSize: Float = 13
-    private static let arrowButtonSize: Float = 18
-    private static let headerButtonHeight: Float = 20
+    private static let closeBoxX: Float = 7
+    private static let stepperX: Float = 28
+    private static let stepperSegWidth: Float = 19
+    private static let stepperHeight: Float = 19
+    private static let stepperTotalWidth: Float = stepperSegWidth * 2 - 1 // 37pt sharing 1px center divider
+    private static let headerButtonHeight: Float = 19
     private static let infoLabels = [
         "Size:", "Forks:", "Type / Creator:", "Where:", "Modified:"
     ]
@@ -85,10 +89,12 @@ struct QuickLookDialog: Screen {
             let viewerPos = PlatformBridge.initialWindowPosition(for: .textViewer, viewportWidth: vpWidth)
             let headerActions = buildHeaderActions()
             let showSteppers = (position?.count ?? 0) > 1
-            let leftExclude: Float = showSteppers ? (8 + Self.closeBoxSize + 8 + Self.arrowButtonSize * 2 + 2 + 6) : (8 + Self.closeBoxSize + 6)
+            let leftExclude: Float = showSteppers
+                ? (Self.stepperX + Self.stepperTotalWidth + 4)
+                : (Self.closeBoxX + Self.closeBoxSize + 4)
             let rightExclude: Float = headerActions.isEmpty
                 ? 8
-                : (8 + headerActions.reduce(Float(0)) { $0 + $1.width } + Float(max(0, headerActions.count - 1)) * 5 + 6)
+                : (8 + headerActions.reduce(Float(0)) { $0 + $1.width } + Float(max(0, headerActions.count - 1)) * 5 + 5)
 
             let panelFlags = ImGuiWindowFlags(
                 ImGuiWindowFlags_NoTitleBar.rawValue |
@@ -414,108 +420,121 @@ struct QuickLookDialog: Screen {
         let winPos = UI.windowPos
         let winSize = UI.windowSize
         let h = Self.headerHeight
+        let isActive = PlatinumIsWindowActive()
+        let barBgCol = PlatinumGetTitleBarBgU32(isActive)
+        let isDark = UI.isDarkMode
 
-        // Paint sleek 28pt Platinum header surface + subtle top bevel highlight + crisp bottom hairline
+        // 1. Authentic WDEF 64 horizontal Platinum titlebar stripes across the entire top strip
         let _ = {
             if let dl = ImGui.GetWindowDrawList() {
-                let bgCol = UI.colorU32(UI.platinumWindowBgColor)
-                dl.pointee.AddRectFilled(
-                    ImVec2(winPos.x + 1, winPos.y + 1),
-                    ImVec2(winPos.x + winSize.x - 1, winPos.y + h),
-                    bgCol, 0, 0
-                )
-                // Crisp 1px top highlight inside outer border
-                dl.pointee.AddLine(
-                    ImVec2(winPos.x + 1, winPos.y + 1),
-                    ImVec2(winPos.x + winSize.x - 1, winPos.y + 1),
-                    UI.platinumRecessedBevelHighlightU32, 1.0
-                )
-                // Crisp 1px bottom hairline separating header from pure preview area
-                dl.pointee.AddLine(
-                    ImVec2(winPos.x + 1, winPos.y + h - 1),
-                    ImVec2(winPos.x + winSize.x - 1, winPos.y + h - 1),
-                    UI.platinumHairlineRuleU32, 1.0
+                PlatinumDrawTitleBarStripes(
+                    dl,
+                    winPos.x + 1,
+                    winPos.y + 1,
+                    winPos.x + winSize.x - 1,
+                    winPos.y + h,
+                    isActive
                 )
             }
         }()
 
-        // 1. Left: Authentic Mac OS 9 Platinum 13x13 beveled close box
+        // 2. Left: Exact WDEF 64 Platinum Close Box (pixel-for-pixel identical to normal windows)
+        //    with clean solid bar-background knockout behind the close box.
+        let closeX = Self.closeBoxX
         let closeY = floorf((h - Self.closeBoxSize) * 0.5)
-        SetCursorPos(ImVec2(8, closeY))
+        SetCursorPos(ImVec2(closeX, closeY))
         let _ = {
+            if let dl = ImGui.GetWindowDrawList() {
+                dl.pointee.AddRectFilled(
+                    ImVec2(winPos.x + max(2, closeX - 3), winPos.y + 3),
+                    ImVec2(winPos.x + closeX + Self.closeBoxSize + 4, winPos.y + h - 3),
+                    barBgCol, 0, 0
+                )
+            }
             let clicked = ImGui.InvisibleButton("##ql_close", ImVec2(Self.closeBoxSize, Self.closeBoxSize))
             let hovered = ImGui.IsItemHovered(0)
             let active = ImGui.IsItemActive()
             if let dl = ImGui.GetWindowDrawList() {
-                let p0 = ImVec2(winPos.x + 8, winPos.y + closeY)
-                let p1 = ImVec2(p0.x + Self.closeBoxSize, p0.y + Self.closeBoxSize)
-                let borderCol = UI.platinumSwatchBorderU32
-                let fillCol = active
-                    ? UI.platinumRecessedBevelShadowU32
-                    : (hovered ? UI.platinumDocumentBgU32 : UI.colorU32(UI.platinumWindowBgColor))
-                dl.pointee.AddRectFilled(p0, p1, fillCol, 0, 0)
-                dl.pointee.AddRect(p0, p1, borderCol, 0, 0, 1.0)
-                if !active {
-                    dl.pointee.AddLine(
-                        ImVec2(p0.x + 1, p0.y + 1),
-                        ImVec2(p1.x - 2, p0.y + 1),
-                        UI.platinumRecessedBevelHighlightU32, 1.0
-                    )
-                    dl.pointee.AddLine(
-                        ImVec2(p0.x + 1, p0.y + 1),
-                        ImVec2(p0.x + 1, p1.y - 2),
-                        UI.platinumRecessedBevelHighlightU32, 1.0
-                    )
-                    dl.pointee.AddLine(
-                        ImVec2(p0.x + 2, p1.y - 2),
-                        ImVec2(p1.x - 1, p1.y - 2),
-                        UI.platinumRecessedBevelShadowU32, 1.0
-                    )
-                    dl.pointee.AddLine(
-                        ImVec2(p1.x - 2, p0.y + 2),
-                        ImVec2(p1.x - 2, p1.y - 1),
-                        UI.platinumRecessedBevelShadowU32, 1.0
-                    )
-                }
+                PlatinumDrawCloseBox(
+                    dl,
+                    winPos.x + closeX,
+                    winPos.y + closeY,
+                    Self.closeBoxSize,
+                    active && hovered
+                )
             }
             if clicked {
                 closeAndRefocusOwner()
             }
         }()
 
-        // 2. Compact Prev/Next stepper arrows (when folder has 2+ items)
+        // 3. Fused [◀|▶] Classic Mac Platinum segmented bevel group (shared 1px center divider, zero gap)
         if showSteppers {
             let canPrev = position?.canStepPrevious ?? false
             let canNext = position?.canStepNext ?? false
-            let arrowY = floorf((h - Self.arrowButtonSize) * 0.5)
-            let prevX: Float = 8 + Self.closeBoxSize + 8
+            let segX = Self.stepperX
+            let segY = floorf((h - Self.stepperHeight) * 0.5)
+            let segW = Self.stepperSegWidth
+            let segH = Self.stepperHeight
+            let totalW = Self.stepperTotalWidth
 
-            let _ = { ImGui.PushStyleVar(ImGuiStyleVar(ImGuiStyleVar_FramePadding.rawValue), ImVec2(2, 1)) }()
-            SetCursorPos(ImVec2(prevX, arrowY))
-            BeginDisabled(!canPrev) {
-                ArrowButton("##ql_prev", direction: ImGuiDir(ImGuiDir_Left.rawValue)) { [self] in
+            // Interactive hit boxes (zero gap; right half shares the 1px divider) + fused bevel draw
+            let _ = {
+                if let dl = ImGui.GetWindowDrawList() {
+                    dl.pointee.AddRectFilled(
+                        ImVec2(winPos.x + segX - 4, winPos.y + 3),
+                        ImVec2(winPos.x + segX + totalW + 4, winPos.y + h - 3),
+                        barBgCol, 0, 0
+                    )
+                }
+
+                ImGui.SetCursorPos(ImVec2(segX, segY))
+                let prevClicked = ImGui.InvisibleButton("##ql_prev", ImVec2(segW, segH)) && canPrev
+                let prevHovered = ImGui.IsItemHovered(0) && canPrev
+                let prevPressed = ImGui.IsItemActive() && prevHovered
+
+                ImGui.SetCursorPos(ImVec2(segX + segW - 1, segY))
+                let nextClicked = ImGui.InvisibleButton("##ql_next", ImVec2(segW, segH)) && canNext
+                let nextHovered = ImGui.IsItemHovered(0) && canNext
+                let nextPressed = ImGui.IsItemActive() && nextHovered
+
+                if let dl = ImGui.GetWindowDrawList() {
+                    Self.drawFusedStepperGroup(
+                        dl: dl,
+                        x0: winPos.x + segX,
+                        y0: winPos.y + segY,
+                        segW: segW,
+                        segH: segH,
+                        canPrev: canPrev,
+                        prevHovered: prevHovered,
+                        prevPressed: prevPressed,
+                        canNext: canNext,
+                        nextHovered: nextHovered,
+                        nextPressed: nextPressed,
+                        isDark: isDark
+                    )
+                }
+
+                if prevClicked {
                     actions.onStepSelection(-1)
                 }
-            }
-            SetCursorPos(ImVec2(prevX + Self.arrowButtonSize + 2, arrowY))
-            BeginDisabled(!canNext) {
-                ArrowButton("##ql_next", direction: ImGuiDir(ImGuiDir_Right.rawValue)) { [self] in
+                if nextClicked {
                     actions.onStepSelection(1)
                 }
-            }
-            let _ = { ImGui.PopStyleVar(1) }()
+            }()
         }
 
-        // 3. Single-line filename + quiet metadata + single-viewport drag region
-        let titleStartX = leftExclude + 2
-        let titleEndX = max(titleStartX + 24, winSize.x - rightExclude - 4)
-        let dragW = max(16, titleEndX - titleStartX)
+        // 4. Single-line filename + quiet metadata centered in the open stripe span,
+        //    with clean ~6pt Platinum bar-bg knockout on both sides (stripes stay visible around it!)
+        let spanMinX = leftExclude + 6
+        let spanMaxX = max(spanMinX + 24, winSize.x - rightExclude - 6)
+        let spanW = max(16, spanMaxX - spanMinX)
 
-        // Single-viewport / WASI fallback drag handle (native OS mode handles drag via .dragStrip)
+        // Single-viewport / WASI fallback drag handle across the stripe/title span
         if !NativeWindowManager.shared.isEnabled {
-            SetCursorPos(ImVec2(titleStartX, 1))
+            SetCursorPos(ImVec2(spanMinX, 1))
             let _ = {
-                _ = ImGui.InvisibleButton("##ql_drag", ImVec2(dragW, h - 2))
+                _ = ImGui.InvisibleButton("##ql_drag", ImVec2(spanW, h - 2))
                 if ImGui.IsItemActive() && ImGui.IsMouseDragging(0, 1.0) {
                     let delta = ImGui.GetIO().pointee.MouseDelta
                     ImGui.SetWindowPos(ImVec2(winPos.x + delta.x, winPos.y + delta.y), 0)
@@ -530,41 +549,76 @@ struct QuickLookDialog: Screen {
 
         let _ = {
             if let dl = ImGui.GetWindowDrawList() {
-                let clipMin = ImVec2(winPos.x + titleStartX, winPos.y + 2)
-                let clipMax = ImVec2(winPos.x + titleEndX, winPos.y + h - 2)
-                dl.pointee.PushClipRect(clipMin, clipMax, true)
-
                 let textCol = ImGui.GetColorU32(ImGuiCol(ImGuiCol_Text.rawValue))
                 let disabledCol = ImGui.GetColorU32(ImGuiCol(ImGuiCol_TextDisabled.rawValue))
 
-                let nameWidth: Float
+                var nameW: Float = 0
+                var nameH: Float = 13
+                var nameFontSize: Float = 0
                 if let nf = nameFont {
                     ImGui.PushFont(nf)
                     let sz = ImGui.CalcTextSize(displayName, nil, false, 0)
-                    let fSize = ImGui.GetFontSize()
-                    let nameY = winPos.y + floorf((h - sz.y) * 0.5)
-                    dl.pointee.AddText(nf, fSize, ImVec2(winPos.x + titleStartX, nameY), textCol, displayName, nil, 0, nil)
-                    nameWidth = sz.x
+                    nameW = sz.x
+                    nameH = sz.y
+                    nameFontSize = ImGui.GetFontSize()
                     ImGui.PopFont()
                 } else {
                     let sz = ImGui.CalcTextSize(displayName, nil, false, 0)
-                    let nameY = winPos.y + floorf((h - sz.y) * 0.5)
-                    dl.pointee.AddText(ImVec2(winPos.x + titleStartX, nameY), textCol, displayName, nil)
-                    nameWidth = sz.x
+                    nameW = sz.x
+                    nameH = sz.y
                 }
 
-                let metaX = titleStartX + nameWidth + 10
-                if !metaText.isEmpty && metaX + 32 < titleEndX {
+                var metaW: Float = 0
+                var metaH: Float = 11
+                var metaFontSize: Float = 0
+                if !metaText.isEmpty {
                     if let mf = metaFont {
                         ImGui.PushFont(mf)
                         let sz = ImGui.CalcTextSize(metaText, nil, false, 0)
-                        let fSize = ImGui.GetFontSize()
-                        let metaY = winPos.y + floorf((h - sz.y) * 0.5)
-                        dl.pointee.AddText(mf, fSize, ImVec2(winPos.x + metaX, metaY), disabledCol, metaText, nil, 0, nil)
+                        metaW = sz.x
+                        metaH = sz.y
+                        metaFontSize = ImGui.GetFontSize()
                         ImGui.PopFont()
                     } else {
                         let sz = ImGui.CalcTextSize(metaText, nil, false, 0)
-                        let metaY = winPos.y + floorf((h - sz.y) * 0.5)
+                        metaW = sz.x
+                        metaH = sz.y
+                    }
+                }
+
+                let metaGap: Float = 8
+                let knockoutPad: Float = 6
+                let maxContentW = max(16, spanW - knockoutPad * 2)
+                let showMeta = !metaText.isEmpty && (nameW + metaGap + metaW <= maxContentW)
+                let totalContentW = min(maxContentW, showMeta ? (nameW + metaGap + metaW) : nameW)
+                let blockX = floorf(spanMinX + max(knockoutPad, (spanW - totalContentW) * 0.5))
+
+                // Knock out stripes cleanly behind the filename + metadata pill
+                let koMinX = max(spanMinX, blockX - knockoutPad)
+                let koMaxX = min(spanMaxX, blockX + totalContentW + knockoutPad)
+                dl.pointee.AddRectFilled(
+                    ImVec2(winPos.x + koMinX, winPos.y + 3),
+                    ImVec2(winPos.x + koMaxX, winPos.y + h - 3),
+                    barBgCol, 0, 0
+                )
+
+                let clipMin = ImVec2(winPos.x + blockX, winPos.y + 2)
+                let clipMax = ImVec2(winPos.x + min(spanMaxX - knockoutPad, blockX + totalContentW + 1), winPos.y + h - 2)
+                dl.pointee.PushClipRect(clipMin, clipMax, true)
+
+                let nameY = winPos.y + floorf((h - nameH) * 0.5)
+                if let nf = nameFont {
+                    dl.pointee.AddText(nf, nameFontSize, ImVec2(winPos.x + blockX, nameY), textCol, displayName, nil, 0, nil)
+                } else {
+                    dl.pointee.AddText(ImVec2(winPos.x + blockX, nameY), textCol, displayName, nil)
+                }
+
+                if showMeta {
+                    let metaX = blockX + nameW + metaGap
+                    let metaY = winPos.y + floorf((h - metaH) * 0.5)
+                    if let mf = metaFont {
+                        dl.pointee.AddText(mf, metaFontSize, ImVec2(winPos.x + metaX, metaY), disabledCol, metaText, nil, 0, nil)
+                    } else {
                         dl.pointee.AddText(ImVec2(winPos.x + metaX, metaY), disabledCol, metaText, nil)
                     }
                 }
@@ -573,12 +627,23 @@ struct QuickLookDialog: Screen {
             }
         }()
 
-        // 4. Right: 1-2 compact contextual action buttons
+        // 5. Right: 1-2 compact contextual action buttons with clean stripe knockout behind them
         if !headerActions.isEmpty {
             let btnY = floorf((h - Self.headerButtonHeight) * 0.5)
             let totalW = headerActions.reduce(Float(0)) { $0 + $1.width } + Float(max(0, headerActions.count - 1)) * 5
-            var curX = winSize.x - 8 - totalW
+            let btnsStartX = winSize.x - 8 - totalW
 
+            let _ = {
+                if let dl = ImGui.GetWindowDrawList() {
+                    dl.pointee.AddRectFilled(
+                        ImVec2(winPos.x + btnsStartX - 5, winPos.y + 3),
+                        ImVec2(winPos.x + winSize.x - 3, winPos.y + h - 3),
+                        barBgCol, 0, 0
+                    )
+                }
+            }()
+
+            var curX = btnsStartX
             let _ = { ImGui.PushStyleVar(ImGuiStyleVar(ImGuiStyleVar_FramePadding.rawValue), ImVec2(6, 1)) }()
             WithFont(AppFonts.charcoalSmall ?? AppFonts.charcoal) {
                 ForEachIndex(0..<headerActions.count) { i in
@@ -592,6 +657,81 @@ struct QuickLookDialog: Screen {
             }
             let _ = { ImGui.PopStyleVar(1) }()
         }
+    }
+
+    /// Renders Prev (`◀`) and Next (`▶`) fused into one compact Classic Mac OS 9 Platinum
+    /// segmented bevel control with a shared 1px center divider and pixel-drawn triangles.
+    private static func drawFusedStepperGroup(
+        dl: UnsafeMutablePointer<ImDrawList>,
+        x0: Float,
+        y0: Float,
+        segW: Float,
+        segH: Float,
+        canPrev: Bool,
+        prevHovered: Bool,
+        prevPressed: Bool,
+        canNext: Bool,
+        nextHovered: Bool,
+        nextPressed: Bool,
+        isDark: Bool
+    ) {
+        let bx0 = floorf(x0)
+        let by0 = floorf(y0)
+        let midX = bx0 + segW - 1
+        let bx1 = bx0 + segW * 2 - 1
+        let by1 = by0 + segH
+
+        let borderCol: ImU32 = isDark ? IM_COL32(0x08, 0x08, 0x0A, 0xFF) : IM_COL32(0x00, 0x00, 0x00, 0xFF)
+        let enabledArrowCol: ImU32 = isDark ? IM_COL32(0xEC, 0xEC, 0xF2, 0xFF) : IM_COL32(0x00, 0x00, 0x00, 0xFF)
+        let disabledArrowCol: ImU32 = isDark ? IM_COL32(0x66, 0x66, 0x70, 0xFF) : IM_COL32(0x88, 0x88, 0x88, 0xFF)
+
+        func drawHalf(minX: Float, maxX: Float, enabled: Bool, hovered: Bool, pressed: Bool, pointLeft: Bool) {
+            let fillCol: ImU32
+            let hiCol: ImU32
+            let shCol: ImU32
+            if pressed {
+                fillCol = isDark ? IM_COL32(0x20, 0x20, 0x26, 0xFF) : IM_COL32(0xB4, 0xB4, 0xB4, 0xFF)
+                hiCol   = isDark ? IM_COL32(0x14, 0x14, 0x18, 0xFF) : IM_COL32(0x77, 0x77, 0x77, 0xFF)
+                shCol   = isDark ? IM_COL32(0x3C, 0x3C, 0x46, 0xFF) : IM_COL32(0xE8, 0xE8, 0xE8, 0xFF)
+            } else if hovered {
+                fillCol = isDark ? IM_COL32(0x46, 0x46, 0x52, 0xFF) : IM_COL32(0xE8, 0xE8, 0xE8, 0xFF)
+                hiCol   = isDark ? IM_COL32(0x5E, 0x5E, 0x6B, 0xFF) : IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
+                shCol   = isDark ? IM_COL32(0x1D, 0x1D, 0x22, 0xFF) : IM_COL32(0x88, 0x88, 0x88, 0xFF)
+            } else {
+                fillCol = isDark ? IM_COL32(0x3A, 0x3A, 0x43, 0xFF) : IM_COL32(0xDD, 0xDD, 0xDD, 0xFF)
+                hiCol   = isDark ? IM_COL32(0x52, 0x52, 0x5E, 0xFF) : IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
+                shCol   = isDark ? IM_COL32(0x1B, 0x1B, 0x20, 0xFF) : IM_COL32(0x99, 0x99, 0x99, 0xFF)
+            }
+
+            dl.pointee.AddRectFilled(ImVec2(minX, by0 + 1), ImVec2(maxX, by1 - 1), fillCol, 0, 0)
+            // Top & left 1px inner bevel
+            dl.pointee.AddRectFilled(ImVec2(minX, by0 + 1), ImVec2(maxX, by0 + 2), hiCol, 0, 0)
+            dl.pointee.AddRectFilled(ImVec2(minX, by0 + 1), ImVec2(minX + 1, by1 - 1), hiCol, 0, 0)
+            // Bottom & right 1px inner bevel
+            dl.pointee.AddRectFilled(ImVec2(minX, by1 - 2), ImVec2(maxX, by1 - 1), shCol, 0, 0)
+            dl.pointee.AddRectFilled(ImVec2(maxX - 1, by0 + 1), ImVec2(maxX, by1 - 1), shCol, 0, 0)
+
+            // Crisp 4x7 pixel-drawn Classic Mac triangle centered inside the segment
+            let cx = floorf((minX + maxX) * 0.5) + (pressed ? 1 : 0)
+            let cy = floorf((by0 + by1) * 0.5) + (pressed ? 1 : 0)
+            let arrowCol = enabled ? enabledArrowCol : disabledArrowCol
+            for colIdx in 0..<4 {
+                let halfH = Float(colIdx)
+                let px = pointLeft ? (cx - 2 + Float(colIdx)) : (cx + 1 - Float(colIdx))
+                dl.pointee.AddRectFilled(
+                    ImVec2(px, cy - halfH),
+                    ImVec2(px + 1, cy + halfH + 1),
+                    arrowCol, 0, 0
+                )
+            }
+        }
+
+        drawHalf(minX: bx0 + 1, maxX: midX, enabled: canPrev, hovered: prevHovered, pressed: prevPressed, pointLeft: true)
+        drawHalf(minX: midX + 1, maxX: bx1 - 1, enabled: canNext, hovered: nextHovered, pressed: nextPressed, pointLeft: false)
+
+        // Crisp 1px outer border & shared 1px center divider
+        dl.pointee.AddRect(ImVec2(bx0, by0), ImVec2(bx1, by1), borderCol, 0, 0, 1.0)
+        dl.pointee.AddRectFilled(ImVec2(midX, by0 + 1), ImVec2(midX + 1, by1 - 1), borderCol, 0, 0)
     }
 
     // MARK: - Pure Preview Body
