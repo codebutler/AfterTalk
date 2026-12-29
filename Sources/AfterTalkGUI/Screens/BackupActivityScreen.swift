@@ -2,8 +2,8 @@
 // AfterTalkGUI
 //
 // Dedicated Classic Mac OS 9 Platinum Backup Activity window:
-// - Live status & overdue health for configured vintage Mac AFP backup targets
-// - Active incremental transfer progress bar (copied / unchanged hard-linked / bytes)
+// - Live status, inline Platinum progress bar, and overdue health for configured
+//   vintage Mac AFP backup targets
 // - Snapshot history table with Reveal Snapshot and Back Up Now controls
 
 import Foundation
@@ -69,7 +69,7 @@ struct BackupActivityScreen: Screen {
                         TableSetupColumn("Machine / Volume", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
                         TableSetupColumn("Schedule", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 74)
                         TableSetupColumn("Last Backup", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 96)
-                        TableSetupColumn("Health", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                        TableSetupColumn("Status", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
                         TableSetupScrollFreeze(cols: 0, rows: 1)
                         TableHeadersRow()
 
@@ -115,23 +115,53 @@ struct BackupActivityScreen: Screen {
                             }
 
                             TableNextColumn()
-                            let healthText: String = {
-                                if let overdueBy = row.overdueBySeconds {
-                                    let overStr = AFPBackupHealthEvaluator.formatElapsedBrief(overdueBy)
-                                    return "Overdue (by \(overStr))"
-                                }
-                                if let err = row.lastError, !err.isEmpty {
-                                    return "Error — \(err)"
-                                }
-                                if row.isRunning, let prog = row.activeProgress {
-                                    return "\(prog.phase.displayName) (\(Int((prog.fraction * 100.0).rounded()))%)"
-                                }
-                                return row.health.displayName
-                            }()
-                            let healthTooltip = row.overdueWarning ?? row.lastError ?? healthText
-                            Text(healthText)
-                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-                                .tooltip(healthTooltip)
+                            if row.isRunning, let prog = row.activeProgress {
+                                let pct = Int((prog.fraction * 100.0).rounded())
+                                let pctLabel = "\(pct)%"
+                                let fileDetail = prog.currentFile.isEmpty ? "Preparing..." : prog.currentFile
+                                let tip = "\(prog.phase.displayName) (\(pct)%), \(fileDetail), \(prog.filesCopied) copied, \(prog.filesSkipped) unchanged, \(Formatters.formatSize(prog.bytesTransferred)) transferred"
+                                let rowBaseX = UI.cursorPos.x
+                                let rowBaseY = UI.cursorPos.y
+                                let barH: Float = 11
+                                let barOffsetY = max(1, ((UI.fontSize - barH) * 0.5).rounded())
+                                let pctW = max(30, UI.calcTextSize("100%").x)
+                                let barW = max(56, UI.contentRegionAvail.x - pctW - 6)
+                                let barFraction: Float = (prog.phase == .connecting || prog.phase == .scanning) && prog.fraction <= 0
+                                    ? -1.0
+                                    : Float(prog.fraction)
+
+                                // Draw percentage text first so it shares the exact row baseline
+                                // with the other columns (avoiding ProgressBar's FramePadding offset).
+                                SetCursorPosX(rowBaseX + barW + 6)
+                                Text(pctLabel)
+                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+                                    .tooltip(tip)
+
+                                SameLine(spacing: 0)
+                                SetCursorPosX(rowBaseX)
+                                SetCursorPosY(rowBaseY + barOffsetY)
+                                ProgressBar(
+                                    fraction: barFraction,
+                                    size: ImVec2(barW, barH),
+                                    overlay: ""
+                                )
+                                .tooltip(tip)
+                            } else {
+                                let statusText: String = {
+                                    if let overdueBy = row.overdueBySeconds {
+                                        let overStr = AFPBackupHealthEvaluator.formatElapsedBrief(overdueBy)
+                                        return "Overdue (by \(overStr))"
+                                    }
+                                    if let err = row.lastError, !err.isEmpty {
+                                        return "Error — \(err)"
+                                    }
+                                    return row.health.displayName
+                                }()
+                                let statusTooltip = row.overdueWarning ?? row.lastError ?? statusText
+                                Text(statusText)
+                                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+                                    .tooltip(statusTooltip)
+                            }
                         }
                     }
                     .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
@@ -172,47 +202,17 @@ struct BackupActivityScreen: Screen {
                 Button("Refresh##bk_act_refresh", size: ImVec2(72, 0)) { [self] in
                     backups.refreshFromDisk()
                 }
-            }
-
-            Spacing()
-
-            // Group 2: Live Progress / Overdue Status Strip
-            PlatinumGroupBox("Current Activity", width: contentWidth) { [self] in
-                if let prog = backups.activeProgress {
-                    let pct = Int((prog.fraction * 100.0).rounded())
-                    Text("\(prog.jobName) — \(prog.phase.displayName) (\(pct)%)")
-                    ProgressBar(
-                        fraction: Float(prog.fraction),
-                        size: ImVec2(boxInnerWidth, 12),
-                        overlay: ""
-                    )
-                    let fileDetail = prog.currentFile.isEmpty ? "Preparing…" : prog.currentFile
-                    Caption(
-                        "\(fileDetail), \(prog.filesCopied) copied, \(prog.filesSkipped) unchanged, \(Formatters.formatSize(prog.bytesTransferred)) transferred"
-                    )
-                } else if let selected = backups.selectedJobStatus, let warn = selected.overdueWarning {
-                    Image(textureID: SystemIconTextures.shared.stop32, size: ImVec2(16, 16))
-                    SameLine(spacing: 6)
-                    Text("\(selected.job.name): \(warn)").wrapped()
-                } else if !backups.errorMessage.isEmpty {
+                if !backups.errorMessage.isEmpty {
+                    Spacing()
                     Text(backups.errorMessage)
                         .wrapped()
                         .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-                } else if let selected = backups.selectedJobStatus {
-                    if let next = selected.nextScheduledAt {
-                        let until = AFPBackupHealthEvaluator.formatElapsedBrief(max(0, next.timeIntervalSinceNow))
-                        Caption("Idle, next scheduled backup for \(selected.job.name) in \(until).")
-                    } else {
-                        Caption("Idle, \(selected.job.name) is set to manual backups.")
-                    }
-                } else {
-                    Caption("No backup targets configured. Open Settings → Backups to add a vintage Mac.")
                 }
             }
 
             Spacing()
 
-            // Group 3: Snapshot History for Selected Target
+            // Group 2: Snapshot History for Selected Target
             let snapTitle: String = {
                 if let sel = backups.selectedJobStatus {
                     return "Snapshot History — \(sel.job.name)"

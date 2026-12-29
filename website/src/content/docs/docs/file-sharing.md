@@ -89,8 +89,8 @@ Each snapshot compares AFP modification dates, data/resource fork lengths, and 3
 
 *Scheduled Backups configuration in AfterTalk Settings*
 
-![Backup Activity window in AfterTalk showing healthy, live-running, and overdue vintage Mac backup targets, active transfer progress, and snapshot history](/AfterTalk/gui/light/backup-activity.png)
-![Backup Activity window in AfterTalk showing healthy, live-running, and overdue vintage Mac backup targets, active transfer progress, and snapshot history](/AfterTalk/gui/dark/backup-activity.png)
+![Backup Activity window in AfterTalk showing healthy, live-running, and overdue vintage Mac backup targets with inline transfer progress and snapshot history](/AfterTalk/gui/light/backup-activity.png)
+![Backup Activity window in AfterTalk showing healthy, live-running, and overdue vintage Mac backup targets with inline transfer progress and snapshot history](/AfterTalk/gui/dark/backup-activity.png)
 
 *Backup Activity monitoring vintage Mac backup health, live progress, and snapshot history*
 
