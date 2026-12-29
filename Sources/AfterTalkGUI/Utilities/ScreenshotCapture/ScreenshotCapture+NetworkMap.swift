@@ -69,7 +69,7 @@ extension ScreenshotCapture {
                 interface: "en0",
                 isGuest: true,
                 username: "",
-                lastVolume: "System 7.5.5"
+                lastVolume: "Quadra 800 HD"
             ),
         ])
 
@@ -89,7 +89,7 @@ extension ScreenshotCapture {
         // & printer silhouettes alongside OS-era fallback
         appState.networkMapState.demoDeviceHints = [
             "macintosh se/30": (osVersion: "System 7.5.5", machineType: "Macintosh SE/30", afpVersions: ["AFPVersion 2.1"]),
-            "quadra 800": (osVersion: "System 7.5.5", machineType: "Macintosh Quadra 800", afpVersions: ["AFPVersion 2.1"]),
+            "quadra 800": (osVersion: "Mac OS 8.1", machineType: "Macintosh Quadra 800", afpVersions: ["AFPVersion 2.1", "AFP2.2"]),
             "mac plus": (osVersion: "System 6.0.8", machineType: "Macintosh Plus", afpVersions: []),
             "powerbook g3": (osVersion: "Mac OS 8.6", machineType: "PowerBook G3", afpVersions: ["AFP2.2"]),
             "bondi imac": (osVersion: "Mac OS 9.2.2", machineType: "iMac G3", afpVersions: ["AFP2.2"]),
@@ -139,32 +139,32 @@ extension ScreenshotCapture {
                 ],
                 ana: RemoteHostANAStatusInfo(
                     computerName: "Quadra 800",
-                    osVersion: "System 7.5.5",
+                    osVersion: "Mac OS 8.1",
                     clientVersion: "4.0.3",
                     currentUser: "Alex",
-                    frontmostApp: "SimpleText",
-                    frontmostCreator: "ttxt",
+                    frontmostApp: "Finder",
+                    frontmostCreator: "MACS",
                     activityLabel: "Active",
                     idleSeconds: 2,
                     isScreenLocked: false,
                     macAddress: "08:00:07:1A:2B:3C",
-                    screenWidth: 1024,
-                    screenHeight: 768,
-                    colorDepthBits: 16,
+                    screenWidth: 800,
+                    screenHeight: 600,
+                    colorDepthBits: 24,
                     isColorDisplay: true,
                     machineModel: "Macintosh Quadra 800",
                     cpuDescription: "Motorola 68040 @ 33 MHz",
                     ramMegabytes: 64,
                     uptimeSeconds: 18_420,
-                    mountedVolumes: ["Macintosh HD", "Classic Apps"],
+                    mountedVolumes: ["Quadra 800 HD", "Classic Apps"],
                     runningApplications: ["Finder", "SimpleText", "Script Editor", "ClarisWorks"],
                     isDeepInventory: true
                 ),
                 finder: RemoteHostFinderSystemInfo(
-                    finderVersion: "System 7.5.5",
-                    startupDisk: "Macintosh HD",
+                    finderVersion: "Mac OS 8.1",
+                    startupDisk: "Quadra 800 HD",
                     mountedVolumes: [
-                        RemoteHostVolumeInfo(name: "Macintosh HD", capacityBytes: 1_073_741_824, freeBytes: 536_870_912, isStartupDisk: true, isLocal: true),
+                        RemoteHostVolumeInfo(name: "Quadra 800 HD", capacityBytes: 2_147_483_648, freeBytes: 1_932_735_283, isStartupDisk: true, isLocal: true),
                         RemoteHostVolumeInfo(name: "Classic Apps", capacityBytes: 524_288_000, freeBytes: 188_743_680, isStartupDisk: false, isLocal: true),
                     ],
                     runningProcesses: ["Finder", "SimpleText", "Script Editor", "ClarisWorks"]

@@ -29,7 +29,7 @@ Connect over Ethernet, a TashTalk USB LocalTalk adapter, LocalTalk over UDP (for
 AfterTalk opens to a single Platinum window with an icon-only top toolbar and a live **Network Map** showing your local ports, peers, routers, vintage Macs, and AppleTalk printers at a glance:
 
 - **Top toolbar:** Click **Connect to Server…** (**⌘K**) for direct TCP/IP or AppleTalk connections, **Mounts** to view or reveal mounted volumes, **Utilities** for diagnostic tools, Program Linking, Script Editor, and LaserWriter Utility, and 1:1 service buttons for your hosted services (running services display in full color; a small top-right status dot appears only when a service is stopped, starting, or has an error).
-- **Map & Chooser views:** Switch between **Network Map** (**⌘1**) and the classic **Chooser** (**⌘2**) using the toggle on the right side of the toolbar, or press **⌘0** (or click the titlebar zoom box) to collapse into compact mini toolbar mode.
+- **Map & Chooser views:** Switch between [Network Map](/AfterTalk/docs/network-map/) (**⌘1**) and the classic [Chooser](/AfterTalk/docs/chooser/) (**⌘2**) using the toggle on the right side of the toolbar, or press **⌘0** (or click the titlebar zoom box) to collapse into compact mini toolbar mode.
 
 ![AfterTalk main window showing the unified icon-only top toolbar and live 3-level orthogonal Network Map across EtherTalk, LocalTalk, and Internet Peering](/AfterTalk/gui/light/network-map.png)
 ![AfterTalk main window showing the unified icon-only top toolbar and live 3-level orthogonal Network Map across EtherTalk, LocalTalk, and Internet Peering](/AfterTalk/gui/dark/network-map.png)

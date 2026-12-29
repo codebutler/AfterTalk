@@ -9,7 +9,7 @@ description: Run AfterTalk’s AppleTalk and file sharing engine in a web browse
 
 - **Classic Mac emulators in the browser.** An emulator such as [Infinite Mac](https://infinitemac.org) can connect its virtual Ethernet port to the module. The emulated Mac then sees an AppleShare server in its Chooser, backed by storage that the web page provides.
 - **Web apps that browse Mac disks.** A page can list the AppleTalk file servers it can reach and copy files to and from their shared disks.
-- **Browser-to-browser networks.** With the [sample web client](https://github.com/codebutler/AfterTalk/tree/main/scripts/wasm/web), two browsers, or a browser and AfterTalk, connect over WebRTC as [Trusted Peers](/AfterTalk/docs/peers/). JavaScript handles discovery and the connection, and the module handles AppleTalk and file sharing.
+- **Browser-to-browser networks & Web Demo `wasm0` peering:** With the [sample web client](https://github.com/codebutler/AfterTalk/tree/main/scripts/wasm/web) or the interactive [Web Demo](/AfterTalk/demo/) (which bridges its booted System 6.0.8 / System 7.5.5 virtual Macs on `wasm0` directly across WebRTC and `BroadcastChannel` tabs with deterministic `AfterTalk-<4HEX>` display names), two browsers — or a browser and native AfterTalk — connect over WebRTC as [Trusted Peers](/AfterTalk/docs/peers/). JavaScript handles discovery and the connection, and the module handles AppleTalk and file sharing.
 
 The web page supplies the network connection and the storage. The module doesn’t open network connections of its own.
 
@@ -22,7 +22,7 @@ The web page supplies the network connection and the storage. The module doesn�
 
 Download `AfterTalkEmbed-<version>.wasm` from [GitHub Releases](https://github.com/codebutler/AfterTalk/releases). Serve it as `AfterTalkEmbed.wasm` alongside your page with the content type `application/wasm`.
 
-To build from source, install the Swift.org 6.4.2 toolchain, its [WebAssembly SDK](https://github.com/codebutler/AfterTalk/blob/main/docs/WASM_EMBED.md#building), Node.js 22 or later and Binaryen’s `wasm-opt`. Then run this from the repository root:
+To build from source, install the Swift.org 6.4.4 toolchain, its [WebAssembly SDK](https://github.com/codebutler/AfterTalk/blob/main/docs/WASM_EMBED.md#building), Node.js 22 or later and Binaryen’s `wasm-opt`. Then run this from the repository root:
 
 ```bash
 ./scripts/build-wasm.sh

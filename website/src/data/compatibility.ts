@@ -78,17 +78,17 @@ export const vintageRows: VintageRow[] = [
   },
   {
     name: 'Apple IIgs',
-    arch: 'ROM 01/03 · ProDOS 8 & GS/OS · 65C816',
+    arch: 'ROM 01/03, ProDOS 8 & GS/OS, 65C816',
     support: {
       files: 'AFP 1.1 / 2.0 + ProDOS Info & HasConfigInfo (verified live over LToUDP in headless GSport)',
-      print: 'ImageWriter II & LaserWriter',
+      print: 'ImageWriter II & LaserWriter (PAP & AirPrint / IPP Everywhere bridge)',
       time: 'TimeLord over AppleTalk',
       netboot: 'Diskless a2boot Stage 0–2 + AFP 2.0 ProDOS startup (verified live in headless GSport ROM 03)',
     },
   },
   {
     name: 'A/UX 3.1.1',
-    arch: '68030 / 68040 · EtherTalk Phase 2',
+    arch: '68030 / 68040, EtherTalk Phase 2',
     support: {
       files: 'Bidirectional AFP 2.0 / 2.1 over AppleTalk ASP — A/UX client & AppleShare Pro 1.1 server (Guest, Cleartext, Randnum, 2-Way Randnum, FPChangePassword, FPGetSrvrMsg, DTDB; 2 GiB cap — verified live in headless Snow)',
       print: 'LaserWriter PAP (atprint / Chooser) & LPR (PAP verified live in headless Snow)',
@@ -140,11 +140,11 @@ export const vintageRows: VintageRow[] = [
     },
   },
   {
-    name: 'Mac OS X 10.0–10.6',
+    name: 'Mac OS X 10.0–10.7',
     arch: 'PPC / Intel',
     support: {
-      files: 'AFP 3.0–3.2 over TCP/IP (DHX2, UTF-8, >2 GB, Bonjour)',
-      print: 'LPR printing',
+      files: 'AFP 3.0–3.2 over TCP/IP (DHX2, UTF-8, >2 GB, Bonjour, Time Machine _adisk._tcp, and zero-mount AppleTalk-to-TCP RemoteAFPProxyVolume bridging for 10.6+)',
+      print: 'LPR & AirPrint / IPP 2.0 / IPP Everywhere bridge',
       remote: 'Apple Remote Desktop 1.0–1.2',
     },
   },

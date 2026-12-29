@@ -139,8 +139,8 @@ Requires **macOS 26 or later** and AfterTalk installed in `/Applications`.
 
 *Two vintage Mac disks mounted in the macOS Finder*
 
-![macOS Finder window showing PowerMac G4 HD mounted in the sidebar under Locations with classic Mac folders and files](/AfterTalk/gui/light/macos-finder-mounted.png)
-![macOS Finder window showing PowerMac G4 HD mounted in the sidebar under Locations with classic Mac folders and files](/AfterTalk/gui/dark/macos-finder-mounted.png)
+![macOS Finder window showing Quadra 800 HD mounted in the sidebar under Locations with authentic Mac OS 8.1 folders and files](/AfterTalk/gui/light/macos-finder-mounted.png)
+![macOS Finder window showing Quadra 800 HD mounted in the sidebar under Locations with authentic Mac OS 8.1 folders and files](/AfterTalk/gui/dark/macos-finder-mounted.png)
 
 *A vintage Mac’s disk mounted natively in the macOS Finder*
 
@@ -158,8 +158,8 @@ Eject the disk in Finder before shutting down the vintage Mac.
 1. Install `fuse3` (for example `sudo apt install fuse3`) and verify readiness under **Settings → FUSE Mounts**.
 2. Connect from AfterTalk’s Chooser, select a volume, choose **File Manager (FUSE)** under **Open with**, and click **Mount**.
 
-![Ubuntu Files (Nautilus) window showing PowerMac G4 HD mounted in the sidebar via FUSE 3 with classic Mac folders and files](/AfterTalk/gui/light/linux-nautilus-mounted.png)
-![Ubuntu Files (Nautilus) window showing PowerMac G4 HD mounted in the sidebar via FUSE 3 with classic Mac folders and files](/AfterTalk/gui/dark/linux-nautilus-mounted.png)
+![Ubuntu Files (Nautilus) window showing Quadra 800 HD mounted in the sidebar via FUSE 3 with authentic Mac OS 8.1 folders and files](/AfterTalk/gui/light/linux-nautilus-mounted.png)
+![Ubuntu Files (Nautilus) window showing Quadra 800 HD mounted in the sidebar via FUSE 3 with authentic Mac OS 8.1 folders and files](/AfterTalk/gui/dark/linux-nautilus-mounted.png)
 
 *A vintage Mac’s disk mounted natively in Ubuntu Files (Nautilus) via FUSE 3*
 
@@ -182,7 +182,7 @@ Inspect classic Mac documents, graphics, MacPaint art, HyperCard stacks, sounds,
 Select any item in the **File Browser** or **Disk Image Browser** and press **Space** (or choose **File → Quick Look** or right-click **Quick Look**) to open Finder-style Quick Look:
 
 - **Minimal draggable Platinum header strip:** Features a close box, **`◀ | ▶`** file-cycling buttons (**← / ↑** and **→ / ↓** keys also cycle while keeping selection in sync), the filename and metadata (index, dimensions, format, duration, or card number), and contextual actions (**100% / Fit**, **Export PNG**, **Play / Stop**, **Export WAV**, **Open in Browser**, **Extract… / Unpack… / Decode…**, **Export .txt**, **Resources**, or **Get Info**).
-- **Supported previews:** QuickDraw `PICT` v1/v2, **MacPaint (`PNTG`)**, **HyperCard (`STAK`)**, standard raster images (PNG, JPEG, GIF, WebP, BMP, TIFF), SimpleText `'TEXT'` + `'styl'` rich text, plain text (up to 256 KB with **Load All**), Classic Mac `'sfil'`/`'snd '` audio with live waveform, top-level listings for StuffIt / MacBinary / BinHex / Mac `.zip` / Classic HFS disk images, and a metadata info card for folders and binaries (with one-click access to the [3-pane Resource Fork Viewer](#3-pane-resource-fork-viewer) for icons and hex dumps).
+- **Supported previews:** QuickDraw `PICT` v1/v2, **MacPaint (`PNTG`)**, **HyperCard (`STAK`)**, standard raster images (PNG, JPEG, GIF, WebP, BMP, TIFF), SimpleText `'TEXT'` + `'styl'` rich text, plain text (up to 256 KB with **Load All**), Classic Mac `'sfil'`/`'snd '` audio with live waveform, top-level listings for StuffIt / MacBinary / BinHex / Mac `.zip` / Classic HFS disk images, and a metadata info card for folders and binaries (with one-click access to the [3-pane Resource Fork Viewer](#3-pane-resource-fork-viewer--68k-disassembler) for icons and hex dumps).
 - Press **Space** again or **Escape** to close Quick Look and return focus to the browser.
 
 ### MacPaint (`'PNTG'`) previewer

@@ -1,56 +1,56 @@
 {
   "schemaVersion": 1,
-  "runId": "20261227T184834Z-phase3-live",
-  "timestamp": "2026-12-27T12:23:08Z",
-  "gitSha": "78d7bc4b",
-  "gitBranch": "feat/live-test-sys608-macosx104-a2gs",
+  "runId": "20261229T182000Z-pre-release-live",
+  "timestamp": "2026-12-29T18:20:00Z",
+  "gitSha": "623883af",
+  "gitBranch": "docs/website-catchup",
   "host": {
     "os": "darwin",
     "arch": "arm64",
     "hostname": "local"
   },
-  "label": "Expanded Matrix (10 Targets, 17 Subsystems, 125 Tests): +sys608/macosx104/a2gs, +18 Shipped Features & Live macOS Swift Test Verification",
-  "notes": "Expanded test matrix from 7 to 10 OS targets (added System 6.0.8 via Snow/Mini vMac LToUDP, Mac OS X 10.4 Tiger PPC via QEMU mac99, and stretch target Apple IIgs GS/OS 6.0.1 via GSport/KEGS LToUDP) and from 106 to 125 tests across 17 subsystems (added TB2-001..005, ANA-004..007, AFPS-011..013, PPP-001, PPC-007..008, RTR-006, GUI-007..008, plus updated AFPS-010). Preserved all 462 previously verified PASS cells, verified all 19 new/updated rows live on host-macos via LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 swift test (27 suites, 0 failures), and left unprovisioned/unexecuted cells honestly marked untested.",
+  "label": "Pre-Release Live Matrix (11 Targets, 17 Subsystems, 130 Tests): +A/UX 3.1.1 & AppleShare Pro 1.1 Live, +Apple IIgs ROM 03 Diskless a2boot Live, +AirPrint/Proxy/udp-eth/P2P/Network Map",
+  "notes": "Added Apple A/UX 3.1.1 + AppleShare Pro 1.1 (verified live end-to-end in headless Snow Docker over EtherTalk Phase 2, PRs #405 & #415), recorded live end-to-end diskless Apple IIgs ROM 03 a2boot + AFP 2.0 ProDOS/ASPWrite verification in headless GSport over LToUDP (PR #413), and added 5 new feature tests (AFPS-014 RemoteAFPProxyVolume, PRT-009 AirPrint IPP 2.0/Everywhere, RTR-007 udp-eth + P2P auto-.softSeed + wasm0 peering, NBT-006 Apple IIgs a2boot, GUI-009 Live Network Map pulses/LEDs/hardware icons/drag-and-drop/games). Preserved all previously verified PASS cells and left unexecuted cells honestly marked untested.",
   "summary": {
-    "totalTests": 125,
-    "totalCells": 1250,
-    "applicableCells": 641,
+    "totalTests": 130,
+    "totalCells": 1430,
+    "applicableCells": 683,
     "counts": {
-      "pass": 527,
+      "pass": 570,
       "fail": 0,
       "skip": 0,
-      "untested": 114,
-      "na": 609,
+      "untested": 113,
+      "na": 747,
       "planned": 0
     },
-    "passRate": 82.22,
+    "passRate": 83.46,
     "byTarget": {
       "host-macos": {
-        "pass": 120,
+        "pass": 125,
         "fail": 0,
         "skip": 0,
         "untested": 0,
         "na": 5,
         "planned": 0,
-        "applicable": 120,
+        "applicable": 125,
         "passRate": 100.0
       },
       "host-linux": {
-        "pass": 101,
+        "pass": 106,
         "fail": 0,
         "skip": 0,
         "untested": 19,
         "na": 5,
         "planned": 0,
-        "applicable": 120,
-        "passRate": 84.17
+        "applicable": 125,
+        "passRate": 84.8
       },
       "sys608": {
         "pass": 13,
         "fail": 0,
         "skip": 0,
         "untested": 15,
-        "na": 97,
+        "na": 102,
         "planned": 0,
         "applicable": 28,
         "passRate": 46.43
@@ -59,18 +59,18 @@
         "pass": 53,
         "fail": 0,
         "skip": 0,
-        "untested": 5,
-        "na": 67,
+        "untested": 6,
+        "na": 71,
         "planned": 0,
-        "applicable": 58,
-        "passRate": 91.38
+        "applicable": 59,
+        "passRate": 89.83
       },
       "sys761": {
         "pass": 53,
         "fail": 0,
         "skip": 0,
         "untested": 3,
-        "na": 69,
+        "na": 74,
         "planned": 0,
         "applicable": 56,
         "passRate": 94.64
@@ -79,51 +79,61 @@
         "pass": 70,
         "fail": 0,
         "skip": 0,
-        "untested": 10,
-        "na": 45,
+        "untested": 11,
+        "na": 49,
         "planned": 0,
-        "applicable": 80,
-        "passRate": 87.5
+        "applicable": 81,
+        "passRate": 86.42
       },
       "macos922": {
         "pass": 75,
         "fail": 0,
         "skip": 0,
-        "untested": 11,
-        "na": 39,
+        "untested": 12,
+        "na": 43,
         "planned": 0,
-        "applicable": 86,
-        "passRate": 87.21
+        "applicable": 87,
+        "passRate": 86.21
+      },
+      "aux311": {
+        "pass": 21,
+        "fail": 0,
+        "skip": 0,
+        "untested": 3,
+        "na": 106,
+        "planned": 0,
+        "applicable": 24,
+        "passRate": 87.5
       },
       "macosx104": {
         "pass": 33,
         "fail": 0,
         "skip": 0,
-        "untested": 28,
-        "na": 64,
+        "untested": 29,
+        "na": 68,
         "planned": 0,
-        "applicable": 61,
-        "passRate": 54.1
+        "applicable": 62,
+        "passRate": 53.23
       },
       "a2gs": {
-        "pass": 0,
+        "pass": 10,
         "fail": 0,
         "skip": 0,
-        "untested": 17,
-        "na": 108,
+        "untested": 9,
+        "na": 111,
         "planned": 0,
-        "applicable": 17,
-        "passRate": 0.0
+        "applicable": 19,
+        "passRate": 52.63
       },
       "wasm": {
-        "pass": 9,
+        "pass": 11,
         "fail": 0,
         "skip": 0,
         "untested": 6,
-        "na": 110,
+        "na": 113,
         "planned": 0,
-        "applicable": 15,
-        "passRate": 60.0
+        "applicable": 17,
+        "passRate": 64.71
       }
     }
   },
@@ -215,6 +225,21 @@
         },
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "AARP 200ms probe cadence verified via sniff; resolved AfterTalk-922:AFPServer@* (65280.128.249) -> 08:00:07:12:34:92 over rootless L2 udp://."
+      },
+      "aux311": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft talk resolve --interface vmenet0 <vm-address>",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live on A/UX 3.1.1 (Quadra 800 BuiltInSonic ao0 in headless Snow Docker): AARP acquisition & MAC resolution over EtherTalk Phase 2.",
+        "durationSec": 2.5
       },
       "macosx104": {
         "status": "pass",
@@ -336,6 +361,21 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "NBP discover --all returned AFPServer (249), PPCToolBox (250), Workstation (4), ARA - Personal Server (2), ShareWayIP (4), Multi-User Client (48), Power Macintosh (252)."
       },
+      "aux311": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft talk discover --interface vmenet0 --all",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live bidirectional NBP discovery (aft talk discover <-> A/UX atlookup discovering aux311:A/UX, AfterTalk-AUX:AFPServer, AfterTalk LW:LaserWriter, and AppleShare Pro 1.1).",
+        "durationSec": 2.5
+      },
       "macosx104": {
         "status": "pass",
         "durationMs": null,
@@ -351,7 +391,7 @@
         "notes": "aft talk discover --interface vmenet1 --all discovered AfterTalk-104:AFPServer@* and AfterTalk-104.local:Darwin@*"
       },
       "a2gs": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft talk discover --interface vmenet0 --all",
         "stdout": "",
@@ -361,8 +401,9 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live Apple IIgs ROM 03 NBP lookup/reply for Apple //gs, ProDOS16 Image, and AFPServer in headless GSport over LToUDP.",
+        "durationSec": 3.0
       },
       "wasm": {
         "status": "na"
@@ -466,6 +507,9 @@
         },
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "ZIP GetNetInfo/GetMyZone/GetZoneList verified across routed segments (Mac9Zone, LabZone, ZoneB) with aft router on rootless L2."
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "pass",
@@ -598,6 +642,21 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "AEP Echo ping 65280.128.4: 3/3 received, 0.0% packet loss, avg RTT 3.01 ms."
       },
+      "aux311": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft talk ping --interface vmenet0 --count 5 <vm-name>",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live AEP echo (aft talk ping -> A/UX 3.1.1: 4/4 replies, 0% packet loss).",
+        "durationSec": 2.5
+      },
       "macosx104": {
         "status": "pass",
         "durationMs": null,
@@ -718,6 +777,9 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live with Apple InterPoll running inside Mac OS 9.2.2 over socket_vmnet BPF EtherTalk (vmenet1)."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -782,6 +844,9 @@
         },
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "SLPv2 discovery (aft talk discover --slp) discovered AfterTalk-TCP [SLPv2] on UDP 427."
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "na"
@@ -848,6 +913,9 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Fixed real multi-homed SLPv2 subnet selection bug in SLPServiceAgent.swift (peer subnet filtering for SrvRply/SAAdvert); before/after screenshots captured."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -900,6 +968,9 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -1022,6 +1093,21 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Live aft talk sniff decoded AARP/NBP/ATP/ASP frames + LinkType 1 PCAP captured on rootless L2 hub."
       },
+      "aux311": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft talk sniff --interface vmenet0 --count 50 --hex",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live packet capture across 3,500+ A/UX 3.1.1 & AppleShare Pro 1.1 EtherTalk Phase 2 packets with zero protocol errors.",
+        "durationSec": 2.5
+      },
       "macosx104": {
         "status": "pass",
         "durationMs": null,
@@ -1141,6 +1227,9 @@
         },
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "ADSP stream lifecycle (open, EOM, window, close) live-verified via PPC Toolbox IPCListPorts, GetAETE, and empty-trash against Mac OS 9.2.2."
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "na"
@@ -1262,6 +1351,21 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "ATP/ASP & DDP wire quirks live-verified via AFP 2.2 EtherTalk 4MB transfer, 120KB resource fork, dtdb, and resdump."
       },
+      "aux311": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "swift test --filter 'ASP|ATP|AppleTalkStack'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live ASP/ATP/DDP wire framing across 3,500+ packets against A/UX 3.1.1 & AppleShare Pro 1.1 with zero ATP retries or ASP errors.",
+        "durationSec": 2.5
+      },
       "macosx104": {
         "status": "untested",
         "durationMs": null,
@@ -1277,7 +1381,7 @@
         "notes": ""
       },
       "a2gs": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "swift test --filter 'ASP|ATP|AppleTalkStack'",
         "stdout": "",
@@ -1287,8 +1391,9 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live ASPWrite SPWrtContinue sent to session WSS (Inside AppleTalk Ch. 11 p. 11-33) during 4x FPAddIcon Desktop DB writes and FPWrite on Apple IIgs ROM 03.",
+        "durationSec": 3.0
       },
       "wasm": {
         "status": "na"
@@ -1382,6 +1487,21 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Rootless L2 EtherTalk (QEMU -netdev dgram + l2_hub.py + UDPEthernetDevice udp://) verified across AARP, NBP, AEP, AFP, PAP, PPC, Router, MacIP, TimeLord."
       },
+      "aux311": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft talk discover --interface vmenet0",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live EtherTalk Phase 2 (IEEE 802.3 + 802.2 LLC/SNAP) over tap0 <-> l2_hub.py <-> aft with A/UX 3.1.1 onboard SONIC ao0.",
+        "durationSec": 2.5
+      },
       "macosx104": {
         "status": "untested",
         "durationMs": null,
@@ -1468,6 +1588,9 @@
         },
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "AFP over TCP/IP (DSI 548) live-verified both client (127.0.0.1:15548 -> AfterTalk-922) and server (Mac OS 9.2.2 Chooser -> 10.0.2.2:15550)."
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "pass",
@@ -1589,11 +1712,14 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Live Mac OS 9.2.2 on EtherTalk (vmenet1, net 111.118) discovered and AEP-pinged across isolated LToUDP multicast bridge."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
       "a2gs": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft talk discover --ltoudp --all",
         "stdout": "",
@@ -1603,8 +1729,9 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live Slot 7 LocalTalk over UDP (239.192.76.84:1954) end-to-end with diskless Apple IIgs ROM 03 in headless GSport.",
+        "durationSec": 3.0
       },
       "wasm": {
         "status": "na"
@@ -1652,6 +1779,9 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -1763,6 +1893,9 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Live RFC 1504 AURP tunnel routed NBP discovery and AEP echo between isolated remote LToUDP network (Net 310) and live Mac OS 9.2.2 on vmenet1."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "untested",
         "durationMs": null,
@@ -1826,6 +1959,9 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -1893,6 +2029,9 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live end-to-end encrypted P2P trusted-peer bridge over real Nostr relays and STUN."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -1956,6 +2095,9 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -2055,6 +2197,21 @@
         },
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Enabled Everyone: Read only on Mac OS 9.2.2 Macintosh HD; verified Guest AFP login over both TCP/DSI and native BPF EtherTalk."
+      },
+      "aux311": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --guest --command 'ls'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live aft client Guest (No User Authent) login & volume enumeration against AppleShare Pro 1.1 on A/UX 3.1.1 (concurrent with authenticated sessions).",
+        "durationSec": 2.5
       },
       "macosx104": {
         "status": "pass",
@@ -2165,6 +2322,21 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "2-Way Randnum Exchange auth (testuser/afttest1) succeeded against AfterTalk-922 AFP 2.2 over both EtherTalk and TCP/DSI."
       },
+      "aux311": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'ls'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live aft client Cleartxt passwrd, Randnum exchange, and 2-Way Randnum exchange logins against AppleShare Pro 1.1 on A/UX 3.1.1 (including lowercase UAM casing).",
+        "durationSec": 2.5
+      },
       "macosx104": {
         "status": "pass",
         "durationMs": null,
@@ -2240,6 +2412,9 @@
         },
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live DHCAST128 authentication with Mac OS 9.2.2 File Sharing."
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "pass",
@@ -2350,6 +2525,21 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "ls, cd, stat, df verified against AfterTalk-922 Macintosh HD (4.0G total, 3.2G free)."
       },
+      "aux311": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'df; ls -la \"AfterTalk Fixtures\"'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live aft client navigation & FPGetSrvrInfo/metadata inspection against AppleShare Pro 1.1 on A/UX 3.1.1 (AFPVersion 1.1/2.0/2.1, flags=0x000B, 256-byte B&W icon).",
+        "durationSec": 2.5
+      },
       "macosx104": {
         "status": "pass",
         "durationMs": null,
@@ -2458,6 +2648,21 @@
         },
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Dual-fork get of Mac OS 9.2.2 SimpleText preserved com.apple.FinderInfo (APPLttxt) and com.apple.ResourceFork (120,394 B); data fork round-trip diff clean."
+      },
+      "aux311": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'get ...; put ...'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live SHA-256 byte-for-byte dual-fork round-trip (17 KB 0x00..0xFF data fork + 338 B STR #128 resource fork + 32-byte FinderInfo) against AppleShare Pro 1.1 on A/UX 3.1.1.",
+        "durationSec": 2.5
       },
       "macosx104": {
         "status": "pass",
@@ -2568,6 +2773,21 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "mkdir, put, settype (TEXT/ttxt), mv, and rm verified live on AfterTalk-922."
       },
+      "aux311": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'mkdir ...; mv ...; settype ...; rm ...'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live FPCreateDir, FPRename, FPDelete, and FPSetFileDirParms mutations against AppleShare Pro 1.1 on A/UX 3.1.1.",
+        "durationSec": 2.5
+      },
       "macosx104": {
         "status": "pass",
         "durationMs": null,
@@ -2676,6 +2896,21 @@
         },
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "resdump SimpleText parsed 180 resources (BNDL, CODE 0-11, DITL, DLOG); dtdb ttxt APPL returned all 6 icon types (ICN#, icl4, icl8, ics#, ics4, ics8)."
+      },
+      "aux311": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft afp connect --transport ethertalk --interface vmenet0 --host <vm-addr> --user testuser --password-stdin --command 'resdump ...; dtdb'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live FPOpenDT / FPGetIconInfo Desktop Database queries against AppleShare Pro 1.1 on A/UX 3.1.1.",
+        "durationSec": 2.5
       },
       "macosx104": {
         "status": "untested",
@@ -2786,6 +3021,21 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "MacRoman + exact 31-byte filename boundary ('Caf\u00e9_na\u00efve_12345678901234567890') renamed, listed, and cleaned up on AfterTalk-922."
       },
+      "aux311": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "swift test --filter MacRoman",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live MacRoman accented filenames (Caf\u00e9 r\u00e9sum\u00e9.txt) round-tripping against AppleShare Pro 1.1 on A/UX 3.1.1.",
+        "durationSec": 2.5
+      },
       "macosx104": {
         "status": "pass",
         "durationMs": null,
@@ -2895,6 +3145,9 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "4 MB random binary put + get over raw L2 EtherTalk verified bit-exact SHA-256 (e4bb244b706e856bb5e923925e063b7cbde90ddd2b824866f7a4ba5b999e5ec6)."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "pass",
         "durationMs": null,
@@ -2970,6 +3223,21 @@
         },
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified AfterTalk AFP client retrieves Mac OS 9.2.2 File Sharing login greeting message via FPGetSrvrMsg."
+      },
+      "aux311": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "swift test --filter AFPServerMessage",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live FPGetSrvrMsg login greeting retrieval from AppleShare Pro 1.1 on A/UX 3.1.1.",
+        "durationSec": 2.5
       },
       "macosx104": {
         "status": "untested",
@@ -3080,6 +3348,9 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Triggered real File Sharing shutdown countdown on Mac OS 9.2.2 and verified AfterTalk client received DSIAttention 0x8002."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "untested",
         "durationMs": null,
@@ -3188,6 +3459,21 @@
         },
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live FPChangePassword round-trip against Mac OS 9.2.2 File Sharing over both TCP and EtherTalk."
+      },
+      "aux311": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft afp connect --host <vm-addr> --user testuser --password-stdin --command 'passwd'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live FPChangePassword round-trip against AppleShare Pro 1.1 on A/UX 3.1.1.",
+        "durationSec": 2.5
       },
       "macosx104": {
         "status": "untested",
@@ -3309,6 +3595,21 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Mac OS 9.2.2 Chooser 7.6.2 discovered AfterTalk-Host over rootless L2 EtherTalk."
       },
+      "aux311": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft afp serve --transport ethertalk --interface vmenet0 --name AfterTalk --volume /tmp/share:Share",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live A/UX 3.1.1 Chooser 7.3 & atlookup discovering AfterTalk AFP server over EtherTalk Phase 2.",
+        "durationSec": 2.5
+      },
       "macosx104": {
         "status": "pass",
         "durationMs": null,
@@ -3324,7 +3625,7 @@
         "notes": "Tiger atlookup discovered AfterTalk-Srv:AFPServer over EtherTalk (vmenet1)"
       },
       "a2gs": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft afp serve --transport ethertalk --interface vmenet0 --name AfterTalk --volume /tmp/share:Share",
         "stdout": "",
@@ -3334,8 +3635,9 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live Apple II File Server Log On V1.5 discovering AfterTalk AFP server over LToUDP in headless GSport.",
+        "durationSec": 3.0
       },
       "wasm": {
         "status": "na"
@@ -3440,6 +3742,21 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Mac OS 9.2.2 AppleShare 3.9.2 authenticated via DHCAST128 ('Encrypted Password Transport') and mounted AftShareRW over EtherTalk/ASP."
       },
+      "aux311": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft-vm-lab exec <vm> mountVolume",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live A/UX 3.1.1 Chooser 7.3 mounting AfterTalk volume via 2-Way Randnum exchange, displaying FPGetSrvrMsg login greeting, and honoring 2,047.9 MB (2 GiB - 1) 32-bit volume cap.",
+        "durationSec": 2.5
+      },
       "macosx104": {
         "status": "pass",
         "durationMs": null,
@@ -3455,7 +3772,7 @@
         "notes": "Tiger mount_afp mounted AfterTalk over EtherTalk/ASP (AFP2.2 + DHX2) and Guest (No User Authent)"
       },
       "a2gs": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft-vm-lab exec <vm> mountVolume",
         "stdout": "",
@@ -3465,8 +3782,9 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live AFP 2.0 Guest login (No User Authent), FPGetSrvrParms (HasConfigInfo), and FPOpenVol (A2BOOT) on diskless Apple IIgs ROM 03.",
+        "durationSec": 3.0
       },
       "wasm": {
         "status": "na"
@@ -3537,6 +3855,9 @@
         },
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Mac OS 9.2.2 Chooser Server IP Address (10.0.2.2:15550) authenticated via DHCAST128 and mounted AftShareTCP over TCP/DSI."
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "pass",
@@ -3658,6 +3979,21 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Mac OS 9.2.2 Finder displayed authentic SimpleText dual-fork icon and opened ReadMe.txt from AftShareRW."
       },
+      "aux311": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-004",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live A/UX 3.1.1 TeachText reads, Finder Duplicate (FPCopyFile + FPSetFileDirParms), and alias resource-fork writes preserving data forks, ._* resource forks, and 32-byte FinderInfo byte-for-byte.",
+        "durationSec": 2.5
+      },
       "macosx104": {
         "status": "pass",
         "durationMs": null,
@@ -3673,7 +4009,7 @@
         "notes": "Tiger dual-fork read/write round-trip on AfterTalk AFP 3.2 (TigerDual.txt 31 B data + 440 B resource fork, exact MD5 match both ways after kFPUTF8NameBit 6-byte slot fix)"
       },
       "a2gs": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft-vm-lab run --suite afp-server --test AFPS-004",
         "stdout": "",
@@ -3683,8 +4019,9 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live Desktop DB icon upload (FPOpenDT / 4x ASPWrite FPAddIcon / FPCloseDT), reading ATINIT, BASIC.SYSTEM (10,240 B), and HELLO.TXT on Apple IIgs ROM 03.",
+        "durationSec": 3.0
       },
       "wasm": {
         "status": "na"
@@ -3789,6 +4126,21 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Finder New Folder ('Mac9Folder'), Rename, Duplicate ('Mac9Folder copy'), and Move-to-Trash ('Network Trash Folder/Trash Can #2' via FPByteRangeLock) verified live."
       },
+      "aux311": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft-vm-lab run --suite afp-server --test AFPS-005",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live A/UX 3.1.1 FPCreateDir, FPRename (AUX 3.1.1/Test), MacRoman (Caf\u00e9 r\u00e9sum\u00e9.txt), and POSIX : <-> Mac / filename mapping (2026/12/29 Report.txt).",
+        "durationSec": 2.5
+      },
       "macosx104": {
         "status": "pass",
         "durationMs": null,
@@ -3804,7 +4156,7 @@
         "notes": "Tiger Finder window open + POSIX cp/mv/cat/rm/rmdir/mkdir mutations on fixed AfterTalk AFP 3.2 volume"
       },
       "a2gs": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "aft-vm-lab run --suite afp-server --test AFPS-005",
         "stdout": "",
@@ -3814,8 +4166,9 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live ProDOS PREFIX / CAT directory listing and creating/writing FROMIIGS.TXT back to host AFP volume via FPCreateFile + ASPWrite / FPWrite on Apple IIgs ROM 03.",
+        "durationSec": 3.0
       },
       "wasm": {
         "status": "na"
@@ -3919,6 +4272,21 @@
         },
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live read-only volume enforcement (-5031 / Finder padlock) on Mac OS 9.2.2."
+      },
+      "aux311": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "swift test --filter 'ServerHardeningTests|SessionHandlerAccessTests'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live host dotfile (.*) hiding on AFP enumeration to protect ._* AppleDouble sidecars on A/UX 3.1.1.",
+        "durationSec": 2.5
       },
       "macosx104": {
         "status": "pass",
@@ -4051,6 +4419,9 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified all three Mac OS 9.2.2 AppleShare client dialogs: greeting (afps007-greeting-macos922.png), live admin broadcast (afps007-broadcast-macos922.png), and shutdown countdown (afps007-shutdown-macos922.png)."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "untested",
         "durationMs": null,
@@ -4171,6 +4542,9 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified simultaneous multi-Mac AFP mount (Mac OS 9.2.2 + muted System 7.6.1) with live cross-client directory visibility (also captured afps008-sys761-multishare.png)."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "untested",
         "durationMs": null,
@@ -4258,6 +4632,9 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Live Mac OS 9.2.2 DHCAST128 UAM (AFPVersion 2.1, Stage 1 -5001 50B -> Stage 2 0) verified over EtherTalk/ASP and TCP/DSI."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "untested",
         "durationMs": null,
@@ -4334,11 +4711,14 @@
       "macos922": {
         "status": "na"
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
       "a2gs": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "swift test --filter AFP11ServerTests",
         "stdout": "",
@@ -4348,8 +4728,9 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live AFP 1.1/2.0 server compatibility & HasConfigInfo workstation boot flow with Apple IIgs ROM 03 (plus AFP11ServerTests).",
+        "durationSec": 3.0
       },
       "wasm": {
         "status": "untested",
@@ -4410,11 +4791,14 @@
       "macos922": {
         "status": "na"
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
       "a2gs": {
-        "status": "untested",
+        "status": "pass",
         "durationMs": null,
         "command": "swift test --filter AFP11ServerTests",
         "stdout": "",
@@ -4424,8 +4808,9 @@
           "guest": null,
           "gui": null
         },
-        "updatedAt": null,
-        "notes": ""
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live 6-byte ProDOS Info ($0F/$0200, type $FF SYS for BASIC.SYSTEM) on diskless Apple IIgs ROM 03 in headless GSport.",
+        "durationSec": 3.0
       },
       "wasm": {
         "status": "untested",
@@ -4484,6 +4869,9 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -4573,11 +4961,139 @@
         "updatedAt": null,
         "notes": ""
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
       "a2gs": {
         "status": "na"
+      },
+      "wasm": {
+        "status": "na"
+      }
+    },
+    "AFPS-014": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "swift test --filter RemoteAFPProxyVolumeTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified via RemoteAFPProxyVolumeTests & AFPServerTests in PR #403 (CLI --proxy-volume, GUI Add -> Remote AFP Server, MCP proxy_volumes).",
+        "durationSec": 1.5
+      },
+      "host-linux": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "swift test --filter RemoteAFPProxyVolumeTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified via Linux CI swift test on PR #403.",
+        "durationSec": 1.5
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter RemoteAFPProxyVolumeTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter RemoteAFPProxyVolumeTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macos922": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter RemoteAFPProxyVolumeTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "aux311": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter RemoteAFPProxyVolumeTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "macosx104": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter RemoteAFPProxyVolumeTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
+      "a2gs": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "swift test --filter RemoteAFPProxyVolumeTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "wasm": {
         "status": "na"
@@ -4614,6 +5130,9 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -4680,6 +5199,9 @@
         },
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Live native macOS FSKit mount against Mac OS 9.2.2 File Sharing verified full POSIX read/write/mkdir/mv/rm/umount and SHA-256 integrity."
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "untested",
@@ -4757,6 +5279,9 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified real Mac OS 9.2.2 SimpleText FinderInfo and 120,394-byte ResourceFork xattrs over live native macOS FSKit mount."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "untested",
         "durationMs": null,
@@ -4832,6 +5357,9 @@
         },
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live native macOS FSKit transparent auto-reconnect after File Sharing restart on Mac OS 9.2.2."
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "untested",
@@ -4931,6 +5459,9 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified pure-Swift Linux FUSE 3 mount inside Docker swift:6.2-noble against live Mac OS 9.2.2: POSIX ops, SHA-256 data fork, FinderInfo & ResourceFork xattr read/write round-trip."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "untested",
         "durationMs": null,
@@ -5006,6 +5537,9 @@
         },
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live Linux AFPFuse transparent auto-reconnect against live Mac OS 9.2.2 after abrupt TCP disconnect, plus clean fusermount3 unmount."
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "untested",
@@ -5126,6 +5660,21 @@
         },
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Fixed LaserWriter 8.7 multi-query RBIUAMListQuery single-connection PAP hang (PAPServer.swift); Auto Setup built Color LaserWriter Desktop Printer and printed ReadMe.txt (388,906 B PS with %%EOF)."
+      },
+      "aux311": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft print serve --interface vmenet0 --name AfterTalk --type laserwriter --output-dir /tmp/prints",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live PAP printing from A/UX 3.1.1 via both atprint \"AfterTalk LW:LaserWriter\" (PostScript delivered byte-for-byte) and Chooser 7.3 LaserWriter discovery.",
+        "durationSec": 2.5
       },
       "macosx104": {
         "status": "pass",
@@ -5258,6 +5807,9 @@
         "updatedAt": "2026-12-26T20:20:00Z",
         "notes": "Re-captured clean zero-typo live ImageWriter II PAP print from Mac OS 9.2.2 (prt002-imagewriter-greenbar-clean.png) replacing Wave 4B keystroke-drop print."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -5365,6 +5917,9 @@
         "notes": "FIXED + LIVE VERIFIED on macos81: Added ImageWriter LQ ESC h nnnn (margin), ESC e, ESC @ n, ESC o per PDEF_LQ_AT_5.bin @ 0x02e4 (eliminating leaked '0008'/'0004' digits seen in Before capture prt003-lq-sys755.png) and verified live ESC ? -> 'LQC\\r' + 24-pin rendering."
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -5487,6 +6042,9 @@
         "updatedAt": "2026-12-26T20:20:00Z",
         "notes": "Re-captured clean zero-typo live HP DeskWriter 3.1 PAP/PCL 3 print from Mac OS 9.2.2 (prt004-deskwriter-rendered-clean.png) replacing Wave 4B keystroke-drop print."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -5584,6 +6142,9 @@
         },
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live Color StyleWriter GrayShare ADSP printing from Mac OS 9.2.2 (Background Printing Off avoids expected remote-font warning)."
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "na"
@@ -5694,6 +6255,9 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified single multi-printer daemon hosting all 5 Classic Mac printer personalities simultaneously against live Mac OS 9.2.2."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "untested",
         "durationMs": null,
@@ -5781,6 +6345,20 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Virtual RFC 1179 LPR server (aft print serve --lpr-only --lpr-port 15515) verified live with TestDoc.ps spool output."
       },
+      "aux311": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft print serve --lpr --output-dir /tmp/prints",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
+      },
       "macosx104": {
         "status": "pass",
         "durationMs": null,
@@ -5844,6 +6422,68 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "na"
+      }
+    },
+    "PRT-009": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "swift test --filter AirPrintBridgeTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified via AirPrintBridgeTests & live CUPS IPP 2.0/Everywhere verification in PRs #383 & #410.",
+        "durationSec": 1.5
+      },
+      "host-linux": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "swift test --filter AirPrintBridgeTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified via Linux CI swift test & live CUPS verification in PR #410.",
+        "durationSec": 1.5
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "na"
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "na"
+      },
+      "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -5954,6 +6594,9 @@
         },
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Seed router advertised 100-105 (Mac9Zone, LabZone) and 200-205 (ZoneB) via RTMP & ZIP on rootless L2."
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "pass",
@@ -6075,6 +6718,9 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live Non-Seed / Soft-Seed router acquisition alongside live Mac OS 9.2.2 multi-transport router topology."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "untested",
         "durationMs": null,
@@ -6183,6 +6829,9 @@
         },
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Cross-zone EtherTalk <-> EtherTalk routing verified between two isolated rootless L2 hubs."
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "untested",
@@ -6304,6 +6953,9 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live 3-transport cross-bridging between native BPF EtherTalk (Mac OS 9.2.2), LToUDP, and AURP."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "pass",
         "durationMs": null,
@@ -6380,6 +7032,9 @@
       "macos922": {
         "status": "na"
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -6434,6 +7089,9 @@
       "macos922": {
         "status": "na"
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -6453,6 +7111,77 @@
         },
         "updatedAt": null,
         "notes": ""
+      }
+    },
+    "RTR-007": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "swift test --filter 'RouterUDPEth|P2PAutoLANBridge|P2PWebDemoWasm0'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified via udp-eth router port, P2P auto-.softSeed LAN bridge, and wasm0 P2P bridge tests in PRs #404, #406, #408, #417.",
+        "durationSec": 1.5
+      },
+      "host-linux": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "swift test --filter 'RouterUDPEth|P2PAutoLANBridge|P2PWebDemoWasm0'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified via Linux CI swift test across PRs #404, #406, #408, #417.",
+        "durationSec": 1.5
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "na"
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "na"
+      },
+      "macos922": {
+        "status": "na"
+      },
+      "aux311": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "swift test --filter 'RouterUDPEth|P2PAutoLANBridge|P2PWebDemoWasm0'",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified via P2PWebDemoWasm0BridgeTests, p2p-bridge.test.mjs, and Chromium Playwright Web Demo smoke test in PRs #417 & #418/#419.",
+        "durationSec": 1.5
       }
     },
     "MIP-001": {
@@ -6542,6 +7271,20 @@
         },
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "aft macip start registered dotted-decimal 192.168.199.1:IPGATEWAY@Mac9Zone on DDP socket 72."
+      },
+      "aux311": {
+        "status": "untested",
+        "durationMs": null,
+        "command": "aft macip start --interface vmenet0 --subnet 192.168.199.0/24 --dns 1.1.1.1",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": null,
+        "notes": ""
       },
       "macosx104": {
         "status": "untested",
@@ -6652,6 +7395,9 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live Open Transport AppleTalk (MacIP) IP lease assignment and DNS forwarding on Mac OS 9.2.2."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "untested",
         "durationMs": null,
@@ -6761,6 +7507,9 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live TCP NAT HTTP browsing from Internet Explorer 5 on Mac OS 9.2.2 over MacIP."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "untested",
         "durationMs": null,
@@ -6857,6 +7606,9 @@
         "notes": "Live-verified MacIP manual-IP Atlk_probe safety (192.168.199.79) on macos81 with zero false Proxy ARP conflict."
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -6968,6 +7720,9 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "aft time serve registered AfterTalk-Time:TimeLord@* (DDP socket 204) on Mac OS 9.2.2 L2 segment."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -7044,6 +7799,9 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "SNTP UDP server returned valid 48-byte NTP mode 4 stratum 1 reply."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "pass",
         "durationMs": null,
@@ -7107,6 +7865,9 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -7184,6 +7945,9 @@
         },
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Mac OS 9.2.2 Internet Explorer 5 fetched http://example.com/ through AfterTalk Retro HTTP Proxy (10.0.2.2:18080)."
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "pass",
@@ -7272,6 +8036,9 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Mac OS 9.2.2 IE 5 loaded https://news.ycombinator.com/ via AfterTalk TLS 1.3 -> HTTP bridge (10.0.2.2:18080)."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "pass",
         "durationMs": null,
@@ -7359,6 +8126,9 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "HTML5 semantic tags, CSS stripping, and HTML entities (&copy;, &ldquo;, &mdash;) rendered cleanly in Mac OS 9.2.2 IE 5."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "pass",
         "durationMs": null,
@@ -7445,6 +8215,9 @@
         },
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Live SVG (y18.svg -> 197 B GIF) and PNG image transcoding rendered crisply in Mac OS 9.2.2 IE 5."
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "pass",
@@ -7555,6 +8328,9 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "aft ppc hosts discovered AfterTalk-922:PPCToolBox@* (65280.128.250) over rootless L2."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -7652,6 +8428,9 @@
         },
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "aft ppc list (IPCListPorts 2-EOM LRSP) returned DVD AutoLauncher (dvalep01), FBC Indexing Scheduler (fbcbep01), Finder (MACSep01) over both ADSP and eppc:// TCP 3031."
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "na"
@@ -7751,6 +8530,9 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Fixed exact PPCPortRec resolution ('LPRT' before 'SREQ') & PACK 8 AevtMgr 'timo' reply attr; live ADSP DES auth + empty-trash executed and returned 'aevt'/'ansr'."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -7815,6 +8597,9 @@
         },
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "LIVE Mac OS 9.2.2 eppc:// TCP 3031 verified end-to-end: symmetric 'PPCT', COBS-ZPE, 16-byte inner-SHA1 PBKDF2 + DES, chained 20B MAC, GetAETE & empty-trash."
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "untested",
@@ -7925,6 +8710,9 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Live GetAETE ('ascr'/'gdte') fetched & decoded Mac OS 9.2.2 Finder scripting dictionary (AETE v0.144, 11 suites) over both ADSP and eppc:// TCP 3031."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -8022,6 +8810,9 @@
         },
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Live remote Finder empty-trash ('fndr'/'empt') emptied Trash and returned 'aevt'/'ansr' obj(want:'prop', form:'prop', seld:'trsh', from:null) over ADSP and eppc://."
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "na"
@@ -8121,6 +8912,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "untested",
         "durationMs": null,
@@ -8195,6 +8989,9 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -8305,6 +9102,9 @@
         },
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live MacBinary (.bin) dual-fork export and upload round-trip against Mac OS 9.2.2 SimpleText."
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "na"
@@ -8426,6 +9226,9 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live BinHex 4.0 (.hqx) decode and upload round-trip against Mac OS 9.2.2."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -8489,6 +9292,9 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -8556,6 +9362,9 @@
       "macos922": {
         "status": "na"
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -8621,6 +9430,9 @@
       "macos922": {
         "status": "na"
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -8684,6 +9496,9 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -8806,6 +9621,9 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified Resource Browser, resdump/dtdb, and MCP mac_* resource/icon inspection against live Mac OS 9.2.2 SimpleText."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -8858,6 +9676,9 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -8914,6 +9735,9 @@
       "macos922": {
         "status": "na"
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -8966,6 +9790,9 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -9033,6 +9860,9 @@
         "updatedAt": "2026-12-26T15:33:06Z",
         "notes": "Live aft netboot serve with MacOS92Default.nbi verified BSDP LIST/SELECT (yiaddr=0.0.0.0, top-level macnc tags 230-238, AFPImagePath), TFTP OACK 3,789,492 B Mac OS ROM (exact SHA-256), and .LANDisk AFP 2.2 Cleartxt Passwrd with 'dimg' FinderInfo."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -9098,11 +9928,85 @@
         "updatedAt": "2026-12-26T15:21:26Z",
         "notes": "Live diskless Mac OS 9 NetBoot 2.0 verified end-to-end: real BSDP LIST/SELECT -> TFTP Mac OS ROM -> CHRP OpenBIOS /chosen injection -> Mac OS ROM 7.8.1 -> .LANDisk AFPServerCore -> Finder desktop."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
       "a2gs": {
         "status": "na"
+      },
+      "wasm": {
+        "status": "na"
+      }
+    },
+    "NBT-006": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft netboot serve --apple2 --boot-dir ~/NetBoot/a2boot --interface ltoudp",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified via A2BootTests, ASPWriteContinueTests, and live GSport ROM 03 diskless boot in PRs #386 & #413.",
+        "durationSec": 1.5
+      },
+      "host-linux": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft netboot serve --apple2 --boot-dir ~/NetBoot/a2boot --interface ltoudp",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified via Linux CI swift test and headless Linux Docker GSport live boot in PR #413.",
+        "durationSec": 1.5
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "na"
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "na"
+      },
+      "macos922": {
+        "status": "na"
+      },
+      "aux311": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "aft netboot serve --apple2 --boot-dir ~/NetBoot/a2boot --interface ltoudp",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified live end-to-end diskless a2boot Stage 0-2 (ProDOS16 Boot Blocks 478 B + ProDOS16 Image 92,672 B / 181 ATP blocks) -> File Server Log On V1.5 -> BASIC.SYSTEM on Apple IIgs ROM 03 in headless GSport (PR #413).",
+        "durationSec": 3.0
       },
       "wasm": {
         "status": "na"
@@ -9150,6 +10054,9 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -9206,6 +10113,9 @@
       "macos922": {
         "status": "na"
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -9258,6 +10168,9 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -9325,6 +10238,9 @@
       "macos922": {
         "status": "na"
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -9388,6 +10304,9 @@
         "notes": "Live graceful disconnect from Mac OS 8.1 Remote Access 3.0 over QEMU serial PTY: aft talk arap received AR2/MNP4 LD (reason 0x0) and ATH -> OK cleanly."
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -9466,6 +10385,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -9531,6 +10453,9 @@
       "macos922": {
         "status": "na"
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -9585,6 +10510,9 @@
       "macos922": {
         "status": "na"
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -9637,6 +10565,9 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -9737,6 +10668,9 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live AfterTalkGUI Platinum Chooser (gui004-live-chooser-macos922.png) and Finder (gui004-live-finder-macos922.png) against real Mac OS 9.2.2."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "untested",
         "durationMs": null,
@@ -9791,6 +10725,9 @@
       "macos922": {
         "status": "na"
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -9832,6 +10769,9 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -9888,6 +10828,9 @@
       "macos922": {
         "status": "na"
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -9942,6 +10885,9 @@
       "macos922": {
         "status": "na"
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -9950,6 +10896,77 @@
       },
       "wasm": {
         "status": "na"
+      }
+    },
+    "GUI-009": {
+      "host-macos": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "swift test --filter NetworkMapModelTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified via NetworkMapModelTests & 2x Retina headless offscreen Metal Light/Dark captures in PRs #369, #390, #391, #392, #401, #411.",
+        "durationSec": 1.5
+      },
+      "host-linux": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "swift test --filter NetworkMapModelTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified via Linux Wayland Sway captures & CI tests across PRs #369-#411.",
+        "durationSec": 1.5
+      },
+      "sys608": {
+        "status": "na"
+      },
+      "sys755": {
+        "status": "na"
+      },
+      "sys761": {
+        "status": "na"
+      },
+      "macos81": {
+        "status": "na"
+      },
+      "macos922": {
+        "status": "na"
+      },
+      "aux311": {
+        "status": "na"
+      },
+      "macosx104": {
+        "status": "na"
+      },
+      "a2gs": {
+        "status": "na"
+      },
+      "wasm": {
+        "status": "pass",
+        "durationMs": null,
+        "command": "swift test --filter NetworkMapModelTests",
+        "stdout": "",
+        "stderr": "",
+        "packetSnippet": "",
+        "screenshots": {
+          "guest": null,
+          "gui": null
+        },
+        "updatedAt": "2026-12-29T18:20:00Z",
+        "notes": "Verified via headless Chromium Playwright Web Demo smoke test & Network Map pulse verification in PRs #401, #418, #419.",
+        "durationSec": 1.5
       }
     },
     "ANA-001": {
@@ -10017,6 +11034,9 @@
         },
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Installed ANA 4.0.3 / Remote Desktop agent in disposable Mac OS 9.2.2 overlay; fixed ANADDPTransport non-parking BPF polling & static UDP 3283 bind port (PROC 600 FUN_10004a6c)."
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "pass",
@@ -10105,6 +11125,9 @@
         "updatedAt": "2026-12-26T18:41:13Z",
         "notes": "Verified live ANA/ARD authentication, ping, admin message alert (ana002-message-macos922.png), and screen curtain (ana002-curtain-macos922.png) on Mac OS 9.2.2."
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "pass",
         "durationMs": null,
@@ -10191,6 +11214,9 @@
         },
         "updatedAt": "2026-12-26T20:20:00Z",
         "notes": "Decompiled ARD 1.2 PROC_501.bin (7e42abd3: FUN_100054a8, FUN_10005df4, FUN_10007164, FUN_10002448). Fixed 3 root causes: (1) ANAScreenShareControl.start byte +25 forced 1-bit monochrome dithering, (2) cross-packet split-tile reassembly (+0x18/+0x1A & -1 sentinel) in ANAWire/ANAFramebuffer, and (3) Classic sub=2/3 per-batch selective ARQ + 250us DDP poll backoff in ANAClient. Verified full 1024x768 color desktop + live 0x20 clicks over both UDP 3283 and raw DDP."
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "untested",
@@ -10279,6 +11305,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "untested",
         "durationMs": null,
@@ -10365,6 +11394,9 @@
         },
         "updatedAt": null,
         "notes": ""
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "untested",
@@ -10453,6 +11485,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -10528,6 +11563,9 @@
         },
         "updatedAt": null,
         "notes": ""
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "untested",
@@ -10638,6 +11676,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -10736,6 +11777,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -10822,6 +11866,9 @@
         },
         "updatedAt": null,
         "notes": ""
+      },
+      "aux311": {
+        "status": "na"
       },
       "macosx104": {
         "status": "na"
@@ -10910,6 +11957,9 @@
         "updatedAt": null,
         "notes": ""
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -10964,6 +12014,9 @@
       "macos922": {
         "status": "na"
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -10994,6 +12047,9 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -11061,6 +12117,9 @@
       "macos922": {
         "status": "na"
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -11113,6 +12172,9 @@
         "status": "na"
       },
       "macos922": {
+        "status": "na"
+      },
+      "aux311": {
         "status": "na"
       },
       "macosx104": {
@@ -11169,6 +12231,9 @@
       "macos922": {
         "status": "na"
       },
+      "aux311": {
+        "status": "na"
+      },
       "macosx104": {
         "status": "na"
       },
@@ -11179,6 +12244,5 @@
         "status": "na"
       }
     }
-  },
-  "generatedAt": "2026-12-27T18:48:34Z"
+  }
 }

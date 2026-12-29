@@ -18,8 +18,8 @@
 # Window layout (exact logical coordinates matching Ubuntu Wayland hero):
 #   - Top-left:     AfterTalk             (14,   40), 644x444  [ACTIVE]
 #   - Bottom-left:  Peers Activity        (14,  498), 644x360  [ACTIVE]
-#   - Top-right:    Finder (PowerMac G4 HD) (673, 40), 673x320 [ACTIVE / FOCUSED, 204px sidebar]
-#   - Bottom-right: PowerMac G4 — Control (673, 374), 673x579  [ACTIVE]
+#   - Top-right:    Finder (Quadra 800 HD) (673, 40), 673x320  [ACTIVE / FOCUSED, 204px sidebar]
+#   - Bottom-right: Quadra 800 — Control   (673, 374), 673x579 [ACTIVE]
 
 set -euo pipefail
 
@@ -62,7 +62,7 @@ cleanup() {
     osascript -e 'tell application "AfterTalk" to quit' >/dev/null 2>&1 || true
     pkill -f "${AFTERTALK_APP_PATH}/Contents/MacOS/AfterTalk" >/dev/null 2>&1 || true
   fi
-  osascript -e 'tell application "Finder" to close (every Finder window whose name is "PowerMac G4 HD")' >/dev/null 2>&1 || true
+  osascript -e 'tell application "Finder" to close (every Finder window whose name is "Quadra 800 HD")' >/dev/null 2>&1 || true
   if [[ -n "$ATTACHED_DEV" ]]; then
     hdiutil detach -force "$ATTACHED_DEV" >/dev/null 2>&1 || true
   fi
@@ -185,16 +185,16 @@ else
   echo "==> Note: --app <AfterTalk.app> not provided; reusing existing 54px AfterTalk menu bar strip."
 fi
 
-# Mount a real local HFS+ disk image volume named "PowerMac G4 HD" (unless --mount-path
+# Mount a real local HFS+ disk image volume named "Quadra 800 HD" (unless --mount-path
 # points to an already-mounted FSKit / AFP volume) so Finder's sidebar clearly contrasts
-# local "Macintosh HD" above and remote "PowerMac G4 HD" with an eject icon below.
+# local "Macintosh HD" above and remote "Quadra 800 HD" with an eject icon below.
 if [[ -n "$CUSTOM_MOUNT_PATH" ]]; then
   STAGE_DIR="$CUSTOM_MOUNT_PATH"
   echo "==> Using existing mounted volume at $STAGE_DIR"
 else
-  echo "==> Creating and attaching temporary HFS+ volume 'PowerMac G4 HD'..."
-  DMG_PATH="$WORK_DIR/PowerMacG4HD.dmg"
-  hdiutil create -size 32m -fs HFS+ -volname "PowerMac G4 HD" "$DMG_PATH" >/dev/null
+  echo "==> Creating and attaching temporary HFS+ volume 'Quadra 800 HD'..."
+  DMG_PATH="$WORK_DIR/Quadra800HD.dmg"
+  hdiutil create -size 32m -fs HFS+ -volname "Quadra 800 HD" "$DMG_PATH" >/dev/null
   ATTACH_PLIST="$WORK_DIR/attach.plist"
   hdiutil attach -readwrite -plist "$DMG_PATH" >"$ATTACH_PLIST"
   IFS=$'\t' read -r ATTACHED_DEV STAGE_DIR < <(python3 - "$ATTACH_PLIST" <<'PY'
@@ -211,12 +211,12 @@ print(f"{dev}\t{mp}")
 PY
 )
   if [[ -z "$STAGE_DIR" || ! -d "$STAGE_DIR" ]]; then
-    echo "Error: failed to attach temporary PowerMac G4 HD disk image" >&2
+    echo "Error: failed to attach temporary Quadra 800 HD disk image" >&2
     exit 1
   fi
   echo "==> Attached $ATTACHED_DEV at $STAGE_DIR"
 
-  echo "==> Populating PowerMac G4 HD volume with authentic Classic Mac items..."
+  echo "==> Populating Quadra 800 HD volume with authentic Mac OS 8.1 items..."
   swift - "$STAGE_DIR" <<'SWIFT'
 import AppKit
 import Foundation
@@ -225,7 +225,7 @@ import UniformTypeIdentifiers
 let stageRoot = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 let fm = FileManager.default
 
-for folder in ["Applications (Mac OS 9)", "Documents", "System Folder", "Utilities"] {
+for folder in ["Apple Extras", "Applications", "System Folder", "Utilities"] {
     try fm.createDirectory(at: stageRoot.appendingPathComponent(folder, isDirectory: true), withIntermediateDirectories: true)
 }
 
@@ -245,25 +245,19 @@ func writeFile(_ name: String, data: Data, typeCode: String, creatorCode: String
     NSWorkspace.shared.setIcon(icon, forFile: url.path, options: [])
 }
 
-let readmeData = Data("QuickTime 4.1.2 for Mac OS 9\n\nWelcome to QuickTime.\n".utf8)
-var movData = Data()
-movData.append(contentsOf: [0x00, 0x00, 0x00, 0x14])
-movData.append(contentsOf: "ftypqt  ".utf8)
-movData.append(contentsOf: [0x20, 0x05, 0x03, 0x00])
-movData.append(contentsOf: "qt  ".utf8)
-movData.append(contentsOf: [0x00, 0x00, 0x00, 0x08])
-movData.append(contentsOf: "moov".utf8)
+let readmeData = Data("About Mac OS 8.1 Update\n\nWelcome to Mac OS 8.1 on Macintosh Quadra 800.\n".utf8)
 let appStub = Data("Joy!peffpwpc".utf8)
 
 let appIcon = NSImage(contentsOfFile: "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericApplicationIcon.icns")
     ?? NSWorkspace.shared.icon(for: .applicationBundle)
 let textIcon = NSWorkspace.shared.icon(for: .plainText)
-let movIcon = NSWorkspace.shared.icon(for: .quickTimeMovie)
+let videoIcon = NSWorkspace.shared.icon(for: .quickTimeMovie)
+let audioIcon = NSWorkspace.shared.icon(for: .audio)
 
-try writeFile("Disk Copy", data: appStub, typeCode: "APPL", creatorCode: "dCpy", icon: appIcon)
-try writeFile("QuickTime READ ME", data: readmeData, typeCode: "TEXT", creatorCode: "ttxt", icon: textIcon)
-try writeFile("Sample Movie", data: movData, typeCode: "MooV", creatorCode: "TVOD", icon: movIcon)
-try writeFile("SimpleText", data: appStub, typeCode: "APPL", creatorCode: "ttxt", icon: appIcon)
+try writeFile("About Mac OS 8.1 Update", data: readmeData, typeCode: "TEXT", creatorCode: "ttxt", icon: textIcon)
+try writeFile("Apple Video Player", data: appStub, typeCode: "APPL", creatorCode: "avpl", icon: videoIcon)
+try writeFile("AppleCD Audio Player", data: appStub, typeCode: "APPL", creatorCode: "aucd", icon: audioIcon)
+try writeFile("Drive Setup", data: appStub, typeCode: "APPL", creatorCode: "dSet", icon: appIcon)
 SWIFT
 
   # Write a clean spec-compliant .DS_Store with icvp (gridSpacing=58, iconSize=48, textSize=11,
@@ -337,7 +331,7 @@ for w in list {
     let owner = w[kCGWindowOwnerName as String] as? String ?? ""
     let name = w[kCGWindowName as String] as? String ?? ""
     let wid = w[kCGWindowNumber as String] as? Int ?? 0
-    if layer == 0 && owner == "Finder" && name == "PowerMac G4 HD" && wid > 0 {
+    if layer == 0 && owner == "Finder" && name == "Quadra 800 HD" && wid > 0 {
         print(wid)
         break
     }
@@ -385,11 +379,11 @@ APPLESCRIPT
     wid="$(find_finder_wid)"
   fi
   if [[ -z "$wid" ]]; then
-    echo "Error: could not locate active Finder window for PowerMac G4 HD" >&2
+    echo "Error: could not locate active Finder window for Quadra 800 HD" >&2
     exit 1
   fi
   screencapture -l "$wid" -o -x "$out_png"
-  osascript -e 'tell application "Finder" to close (every Finder window whose name is "PowerMac G4 HD")' >/dev/null 2>&1 || true
+  osascript -e 'tell application "Finder" to close (every Finder window whose name is "Quadra 800 HD")' >/dev/null 2>&1 || true
 }
 
 capture_focused_finder light "$WORK_DIR/finder-light.png"
