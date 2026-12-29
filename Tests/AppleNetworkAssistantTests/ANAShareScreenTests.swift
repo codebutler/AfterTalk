@@ -401,8 +401,15 @@ struct ANAShareScreenTests {
         let sentPackets = try await share.sendFrame(image, forceKeyFrame: true)
         #expect(sentPackets > 0)
 
-        // Allow receiver to composite and send `0x05` ACK.
-        try await Task.sleep(for: .milliseconds(100))
+        // Wait for receiver to composite and send `0x05` ACK.
+        let ackDeadline = ContinuousClock.now + .seconds(3)
+        while ContinuousClock.now < ackDeadline {
+            if await agent.receivedSharedScreenFramebuffer() != nil,
+               (await share.stats).acksReceived >= 1 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(15))
+        }
 
         // Verify mock client reports receiving shared screen and decoded pixels match!
         #expect(await agent.isReceivingSharedScreen())
@@ -420,7 +427,14 @@ struct ANAShareScreenTests {
         }
 
         await share.stop()
-        try await Task.sleep(for: .milliseconds(50))
+        let stopDeadline = ContinuousClock.now + .seconds(3)
+        while ContinuousClock.now < stopDeadline {
+            if !(await agent.isReceivingSharedScreen()),
+               (await agent.snapshotLog()).shareScreenStopCount >= 1 {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(15))
+        }
 
         let stats = await share.stats
         #expect(stats.framesSent == 1)
@@ -764,7 +778,20 @@ struct ANAShareScreenTests {
             backend: "SyntheticMultiFrameTest"
         )
         try await share.stream(from: captureStream, duration: .seconds(5))
-        try await Task.sleep(for: .milliseconds(80))
+        let settleDeadline = ContinuousClock.now + .seconds(3)
+        let expectedBR = ANAMacSystemPalette.unpackRGB555(ANAMacSystemPalette.packRGB555(r: 0xF8, g: 0xE0, b: 0x10))
+        let brOff = (120 * 160 + 150) * 4
+        while ContinuousClock.now < settleDeadline {
+            if (await share.stats).acksReceived >= 1,
+               let fb = await agent.receivedSharedScreenFramebuffer(),
+               fb.rgba.count > brOff + 2,
+               fb.rgba[brOff] == expectedBR.r,
+               fb.rgba[brOff + 1] == expectedBR.g,
+               fb.rgba[brOff + 2] == expectedBR.b {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(15))
+        }
         await share.stop()
 
         let stats = await share.stats
@@ -776,11 +803,9 @@ struct ANAShareScreenTests {
         // Verify both top-left and bottom-right animated pixels arrived accurately on the mock Mac!
         let receivedFB = try #require(await agent.receivedSharedScreenFramebuffer())
         let expectedTL = ANAMacSystemPalette.unpackRGB555(ANAMacSystemPalette.packRGB555(r: 0x10, g: 0xE8, b: 0x28))
-        let expectedBR = ANAMacSystemPalette.unpackRGB555(ANAMacSystemPalette.packRGB555(r: 0xF8, g: 0xE0, b: 0x10))
         #expect(receivedFB.rgba[0] == expectedTL.r)
         #expect(receivedFB.rgba[1] == expectedTL.g)
         #expect(receivedFB.rgba[2] == expectedTL.b)
-        let brOff = (120 * 160 + 150) * 4
         #expect(receivedFB.rgba[brOff] == expectedBR.r)
         #expect(receivedFB.rgba[brOff + 1] == expectedBR.g)
         #expect(receivedFB.rgba[brOff + 2] == expectedBR.b)

@@ -370,7 +370,11 @@ struct UDPEthernetDeviceTests {
 
         // Wait via event-driven waitForFrames(until:) and verify only the AARP frame passes the SNAP filter
         // (both devA's 8-byte AFTL2REG control datagram and the IPv4 frame are discarded).
+        // Retransmit periodically on silence so a transient loopback UDP drop / ENOBUFS under
+        // parallel CI load cannot flake the test.
         let deadline = ContinuousClock.now + .seconds(5)
+        let retryInterval: Duration = .milliseconds(300)
+        var nextRetry = ContinuousClock.now + retryInterval
         var received: [Data] = []
         while received.isEmpty && ContinuousClock.now < deadline {
             let chunk = try devB.readFrames()
@@ -378,11 +382,18 @@ struct UDPEthernetDeviceTests {
                 received.append(contentsOf: chunk)
                 break
             }
-            _ = try await devB.waitForFrames(until: deadline)
+            if ContinuousClock.now >= nextRetry {
+                try devA.writeFrame(ipv4Frame)
+                try devA.writeFrame(aarpFrame)
+                nextRetry = ContinuousClock.now + retryInterval
+            }
+            let stepDeadline = min(deadline, nextRetry)
+            _ = try await devB.waitForFrames(until: stepDeadline)
         }
 
         #expect(received.count == 1)
-        let parsed = try #require(EtherTalkFramer.parse(received[0]))
+        let firstFrame = try #require(received.first)
+        let parsed = try #require(EtherTalkFramer.parse(firstFrame))
         #expect(parsed.isAppleTalk == false)
         let aarp = try #require(AARPHelper.parse(parsed.payload))
         #expect(aarp.function == 3)
@@ -469,17 +480,22 @@ struct UDPEthernetDeviceTests {
             id: nbpID,
             address: AppleTalkAddress(network: 65280, node: 41, socket: 0x20)
         )
-        try await nodeA.sendDDP(
-            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: DDPConstants.nisSocket),
-            sourceSocket: 0x20,
-            protocolType: DDPConstants.protocolNBP,
-            payload: nbpReq
-        )
-
         var discoveredName: String?
         let nbpDeadline = ContinuousClock.now + .seconds(5)
+        let nbpRetry: Duration = .milliseconds(400)
+        var nextNBPSend = ContinuousClock.now
         while ContinuousClock.now < nbpDeadline {
-            if let rx = try await nodeA.readDDP(until: nbpDeadline),
+            if ContinuousClock.now >= nextNBPSend {
+                try await nodeA.sendDDP(
+                    destination: AppleTalkAddress(network: 0, node: 0xFF, socket: DDPConstants.nisSocket),
+                    sourceSocket: 0x20,
+                    protocolType: DDPConstants.protocolNBP,
+                    payload: nbpReq
+                )
+                nextNBPSend = ContinuousClock.now + nbpRetry
+            }
+            let stepDeadline = min(nbpDeadline, nextNBPSend)
+            if let rx = try await nodeA.readDDP(until: stepDeadline),
                rx.protocolType == DDPConstants.protocolNBP {
                 let tuples = NBPParser.parseLookupReply(rx.payload)
                 if let first = tuples.first {
@@ -492,17 +508,22 @@ struct UDPEthernetDeviceTests {
 
         // 2. Unicast AEP Echo Request from nodeA -> nodeB (triggers AARP resolution + AEP Echo Reply).
         let echoPayload = Data([AEPConstants.echoRequest] + Array("RootlessL2!".utf8))
-        try await nodeA.sendDDP(
-            destination: AppleTalkAddress(network: 65280, node: 42, socket: DDPConstants.aepSocket),
-            sourceSocket: 0x21,
-            protocolType: DDPConstants.protocolAEP,
-            payload: echoPayload
-        )
-
         var echoReply: AppleTalkDatagram?
         let aepDeadline = ContinuousClock.now + .seconds(5)
+        let aepRetry: Duration = .milliseconds(400)
+        var nextAEPSend = ContinuousClock.now
         while ContinuousClock.now < aepDeadline {
-            if let rx = try await nodeA.readDDP(until: aepDeadline),
+            if ContinuousClock.now >= nextAEPSend {
+                try await nodeA.sendDDP(
+                    destination: AppleTalkAddress(network: 65280, node: 42, socket: DDPConstants.aepSocket),
+                    sourceSocket: 0x21,
+                    protocolType: DDPConstants.protocolAEP,
+                    payload: echoPayload
+                )
+                nextAEPSend = ContinuousClock.now + aepRetry
+            }
+            let stepDeadline = min(aepDeadline, nextAEPSend)
+            if let rx = try await nodeA.readDDP(until: stepDeadline),
                rx.protocolType == DDPConstants.protocolAEP,
                rx.destinationSocket == 0x21 {
                 echoReply = rx

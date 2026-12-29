@@ -98,9 +98,10 @@ struct AUXPAPInteropTests {
         }
 
         // Discover via NBP ("LaserWriter")
-        let tuples = try await clientNode.lookup(object: "AUX-LaserWriter", type: "LaserWriter", zone: "*", timeout: .milliseconds(400))
+        let tuples = try await clientNode.lookup(object: "AUX-LaserWriter", type: "LaserWriter", zone: "*", timeout: .seconds(2))
         #expect(tuples.count == 1)
-        #expect(tuples[0].socket == slsAddr.socket)
+        let firstTuple = try #require(tuples.first)
+        #expect(firstTuple.socket == slsAddr.socket)
 
         // Query status via PAP SendStatus -> Status
         let client = PAPClient(node: clientNode, timing: fastTiming)
