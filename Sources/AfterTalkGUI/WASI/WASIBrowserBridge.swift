@@ -12,6 +12,7 @@ import Logging
 import CImGui
 import SwiftImGui
 import AFPProtocol
+import AfterTalkClient
 import AppleTalkP2P
 import ClassicMacArchives
 import Utilities
