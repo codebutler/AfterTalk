@@ -231,14 +231,14 @@ MainActor.assumeIsolated {
         }
     ) {
         NativeMenu("File") {
-            NativeMenuItem("Chooser...", shortcut: "k") {
+            NativeMenuItem("Connect to Server...", shortcut: "k") {
+                appState.openServerAddressModal()
+            }
+            NativeMenuItem("Chooser...") {
                 appState.openChooserWindow()
             }
             NativeMenuItem("Setup Assistant...") {
                 appState.openSetupWizard()
-            }
-            NativeMenuItem("Server Address...", shortcut: "k", modifiers: [.command, .shift]) {
-                appState.openServerAddressModal()
             }
             NativeMenuItem("Open Disk Image...") {
                 PlatformBridge.chooseOpenURLsAsync(

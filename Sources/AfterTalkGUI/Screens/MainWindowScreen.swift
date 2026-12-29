@@ -2,15 +2,17 @@
 // AfterTalkGUI
 //
 // Unified main "AfterTalk" Classic Mac OS 9 Platinum window consolidating the
-// 1:1 customizable top toolbar strip and the resizable Network Map / Chooser
-// body into a single normal-level window with an authentic WDEF 64 Zoom Box:
-// - Expanded mode (default): top toolbar strip + etched Platinum horizontal
-//   divider + live Centered Orthogonal Bus Network Map (default) or Classic
-//   Mac OS 9 Chooser, switchable via the bottom-left `Map | Chooser` toggle
-//   or Cmd+1 / Cmd+2 without adding a second toolbar.
-// - Zoom-collapsed mode: exact-fit compact toolbar-only window (grow box
-//   hidden cleanly, overflowing 1:1 dropdown popups intact). Clicking the
-//   titlebar Zoom Box again (or Cmd+0) restores the user's exact expanded size.
+// 48x42 icon-only top toolbar strip and the frameless edge-to-edge Network Map
+// / Chooser body into a single normal-level window with an authentic WDEF 64 Zoom Box:
+// - Expanded mode (default): unified 48x42 large 32x32 icon-only top toolbar
+//   (Connect... on left, Mounts + services, Utilities + icon-only Map | Chooser
+//   segmented bevel toggle on right) directly above the frameless edge-to-edge
+//   Network Map canvas (default) or Classic Mac OS 9 Chooser body — zero footer
+//   bar, zero status bar, zero horizontal dividers.
+// - Zoom-collapsed mode: exact-fit mini toolbar-only window using the identical
+//   48x42 icon-only buttons (Map | Chooser hidden, grow box hidden, overflowing
+//   1:1 dropdown popups intact). Clicking the titlebar Zoom Box again (or Cmd+0)
+//   restores the user's exact expanded size with zero button morph.
 
 import AfterTalkClient
 import SwiftImGui
@@ -39,7 +41,9 @@ struct MainWindowScreen: Screen {
             pinned: state.pinnedToolbarServices,
             states: serviceStates
         )
-        let minExpandedW: Float = 580
+        // Reserve 14pt horizontal Platinum WDEF outer frame chrome alongside toolbar width
+        let toolbarMinW = MainToolbarStrip.minimumExpandedWidth(serviceCount: visibleServices.count) + 14
+        let minExpandedW: Float = max(580, toolbarMinW)
         let restoreSizeNow = !isCompact && state.pendingMainWindowSizeRestore
         let targetExpandedSize = ImVec2(
             max(minExpandedW, state.mainWindowExpandedSize.x),
@@ -68,6 +72,10 @@ struct MainWindowScreen: Screen {
                 state._focusedWindow = .mainWindow
             }
 
+            KeyboardShortcut(ImGuiKey(ImGuiKey_K.rawValue), modifiers: .command) { [self] in
+                state.openServerAddressModal()
+            }
+
             if !isCompact {
                 KeyboardShortcut(ImGuiKey(ImGuiKey_1.rawValue), modifiers: .command) { [self] in
                     state.setMainWindowViewMode(.map)
@@ -84,7 +92,8 @@ struct MainWindowScreen: Screen {
                 }
             }
 
-            // Always-visible 1:1 Platinum top toolbar strip
+            // Always-visible unified 48x42 icon-only Platinum top toolbar strip
+            let toolbarOrigin = UI.cursorPos
             MainToolbarStrip(
                 appState: state,
                 isCompact: isCompact,
@@ -93,10 +102,8 @@ struct MainWindowScreen: Screen {
             )
 
             if !isCompact {
-                Spacing()
-                Separator()
-                Spacing()
-
+                // Edge-to-edge frameless body directly beneath the unified top toolbar (no dividers or footer!)
+                SetCursorPos(ImVec2(toolbarOrigin.x, toolbarOrigin.y + MainToolbarStrip.stripHeight))
                 switch state.mainWindowViewMode {
                 case .map:
                     NetworkMapView(state: state)
@@ -107,7 +114,7 @@ struct MainWindowScreen: Screen {
         }
         .styleVar(
             ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue),
-            isCompact ? ImVec2(4, 4) : ImVec2(8, 6)
+            ImVec2(0, 0)
         )
     }
 }

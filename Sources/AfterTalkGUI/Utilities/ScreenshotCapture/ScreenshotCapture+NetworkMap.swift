@@ -22,6 +22,7 @@ import AppleNetworkAssistant
 import MacIPGateway
 import ARAPServer
 import RetroProxy
+import PPCToolbox
 
 extension ScreenshotCapture {
     static func runNetworkMapCaptureSequence(appState: AppState, outputDir: URL) async {
@@ -88,25 +89,28 @@ extension ScreenshotCapture {
         // - TashTalk USB: Macintosh SE/30 (AFP + MacIP 10.42.0.5 teal pill!)
         // - P2P Peer (alice): PowerMac G4 on virtual network 41000
         // - AURP Router: AppleShare IP 6.3 on remote network 4201
-        appState.nbpBrowser.seedDemo(
-            entries: [
-                DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Engineering", network: 100, node: 42, socket: 250, interface: "en0"),
-                DiscoveredServer(object: "Quadra 800", type: "Workstation", zone: "Engineering", network: 100, node: 42, socket: 4, interface: "en0"),
-                DiscoveredServer(object: "LaserWriter 16/600 PS", type: "LaserWriter", zone: "Engineering", network: 100, node: 71, socket: 129, interface: "en0"),
-                DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "LocalTalk", network: 200, node: 88, socket: 254, interface: tashTalkIface),
-                DiscoveredServer(object: "ImageWriter II", type: "ImageWriter", zone: "LocalTalk", network: 200, node: 44, socket: 250, interface: tashTalkIface),
-                DiscoveredServer(object: "PowerMac G4", type: "AFPServer", zone: "Alice Lab", network: 41000, node: 12, socket: 254, interface: "p2p:alice-peer-01"),
-                DiscoveredServer(object: "AppleShare IP 6.3", type: "AFPServer", zone: "GlobalTalk", network: 4201, node: 9, socket: 254, interface: "aurp:air.globaltalk.example:387"),
-            ],
-            statuses: [
-                InterfaceBrowseStatus(interface: "en0", state: .browsing),
-                InterfaceBrowseStatus(interface: tashTalkIface, state: .browsing),
-            ],
-            zones: ["Engineering", "LocalTalk", "Alice Lab", "GlobalTalk", "Dial-In"],
-            selectedZone: "Engineering"
-        )
+        func seedDemoNBPEntries() {
+            appState.nbpBrowser.seedDemo(
+                entries: [
+                    DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Engineering", network: 100, node: 42, socket: 250, interface: "en0"),
+                    DiscoveredServer(object: "Quadra 800", type: "Workstation", zone: "Engineering", network: 100, node: 42, socket: 4, interface: "en0"),
+                    DiscoveredServer(object: "LaserWriter 16/600 PS", type: "LaserWriter", zone: "Engineering", network: 100, node: 71, socket: 129, interface: "en0"),
+                    DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "LocalTalk", network: 200, node: 88, socket: 254, interface: tashTalkIface),
+                    DiscoveredServer(object: "PowerMac G4", type: "AFPServer", zone: "Alice Lab", network: 41000, node: 12, socket: 254, interface: "p2p:alice-peer-01"),
+                    DiscoveredServer(object: "AppleShare IP 6.3", type: "AFPServer", zone: "GlobalTalk", network: 4201, node: 9, socket: 254, interface: "aurp:air.globaltalk.example:387"),
+                ],
+                statuses: [
+                    InterfaceBrowseStatus(interface: "en0", state: .browsing),
+                    InterfaceBrowseStatus(interface: tashTalkIface, state: .browsing),
+                ],
+                zones: ["Engineering", "LocalTalk", "Alice Lab", "GlobalTalk", "Dial-In"],
+                selectedZone: "Engineering"
+            )
+        }
+        seedDemoNBPEntries()
 
-        // Merge ANA capability onto Quadra 800 (100.42) so it shows "100.42 · AFP, ANA"
+        // Merge ANA + Program Linking (PPC) onto Quadra 800 (100.42) so both Remote Control
+        // and #348 Clipboard Sync / Typing actions appear in its context menu & Get Info modal!
         appState.anaService.isDemoMode = true
         appState.anaService.machines = [
             ANALabMachine(
@@ -121,6 +125,18 @@ extension ScreenshotCapture {
                 isScreenLocked: false
             ),
         ]
+        appState.ppcService.isDemoMode = true
+        appState.ppcService.hosts = [
+            PPCHostEntry(
+                host: PPCHost(
+                    name: "Quadra 800",
+                    zone: "Engineering",
+                    address: AppleTalkAddress(network: 100, node: 42, socket: 251)
+                ),
+                interface: "en0"
+            ),
+        ]
+        appState.ppcService.manualEPPCHosts = []
 
         // Seed MacIP lease for Macintosh SE/30 (200.88 -> 10.42.0.5) so it gets the crisp teal MacIP pill!
         let now = Date()
@@ -278,6 +294,7 @@ extension ScreenshotCapture {
         func capturePair(_ suffix: String, mode: AppearanceMode) async {
             appState.appearanceOverride = mode
             appState.applyCurrentAppearance()
+            seedDemoNBPEntries()
             await waitFrames(250)
 
             // 1. Multi-fabric Network Map — Top-Down Overview
@@ -327,18 +344,20 @@ extension ScreenshotCapture {
             await snap("05-network-map-inspector-\(suffix).png", in: outputDir, focusedOnly: true)
             appState.closeNetworkMapInspector()
 
-            // 6. Toggled to Classic Chooser via bottom-left `Map | Chooser` toggle
+            // 6. Toggled to Classic Chooser via top-right icon-only `Map | Chooser` toggle
             appState.setNetworkMapOrientation(.topDown, persist: false)
             appState.setMainWindowViewMode(.chooser, persist: false)
             appState.selectChooserService(.appleShare)
             await waitFrames(300)
             await snap("06-network-map-chooser-toggle-\(suffix).png", in: outputDir, focusedOnly: true)
 
-            // 7. Classic Chooser Printers tab showing ImageWriter II + LaserWriter 16/600 PS icons
-            appState.discoveredPrinters = appState.nbpBrowser.laserWriters
-            appState.selectChooserService(.printers)
+            // 7. Zoom-collapsed mini toolbar mode (identical 48x42 buttons, Map|Chooser hidden)
+            appState.setMainWindowCompact(true, persist: false)
+            SetWindowPosition.now(AfterTalkWindowID.main, x: 80, y: 60)
+            SetWindowFocus.now(AfterTalkWindowID.main)
             await waitFrames(300)
-            await snap("07-chooser-printers-\(suffix).png", in: outputDir, focusedOnly: true)
+            await snap("07-toolbar-compact-\(suffix).png", in: outputDir, focusedOnly: true)
+            appState.setMainWindowCompact(false, persist: false)
         }
 
         await capturePair("light", mode: .light)
@@ -358,6 +377,8 @@ extension ScreenshotCapture {
         appState.arapService.clearDemo()
         appState.mcpService.clearDemo()
         appState.anaService.stopAll()
+        appState.ppcService.isDemoMode = false
+        appState.ppcService.hosts = []
         appState.showMainWindow = false
         await waitFrames(150)
         Application.quit()

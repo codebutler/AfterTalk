@@ -16,6 +16,18 @@ import AppleNetworkAssistant
 import MacIPGateway
 import PAPProtocol
 import ARAPServer
+import PPCToolbox
+import TimbuktuProtocol
+
+/// Capability flags controlling which `#348` Classic Mac clipboard actions appear
+/// in the Network Map right-click context menu and Get Info inspector modal.
+struct NetworkMapClipboardCapabilities: Equatable {
+    let canPull: Bool
+    let canPush: Bool
+    let canTypeKeystrokes: Bool
+
+    var hasAny: Bool { canPull || canPush || canTypeKeystrokes }
+}
 
 /// Pixel-crisp 5x5 square transceiver LED state for a Network Map node card.
 enum NetworkMapLEDMode: Equatable {
@@ -50,6 +62,8 @@ final class NetworkMapViewState {
     var contextMenuAnchor: ImVec2?
     var inspectorNodeID: String?
     @State var isInspectorOpen: Bool = false
+    /// Compact feedback string from the most recent Network Map clipboard action.
+    var clipboardStatusText: String = ""
 
     // Camera (world coordinate at viewport center + zoom scale)
     var zoom: Float = 1.0
@@ -748,6 +762,9 @@ extension AppState {
 
     /// Opens the Platinum Get Info inspector floating window for a Network Map node.
     func openNetworkMapInspector(for node: NetworkMapNode) {
+        if networkMapState.inspectorNodeID != node.id {
+            networkMapState.clipboardStatusText = ""
+        }
         networkMapState.selectedNodeID = node.id
         networkMapState.inspectorNodeID = node.id
         networkMapState.isInspectorOpen = true
@@ -758,6 +775,7 @@ extension AppState {
     func closeNetworkMapInspector() {
         networkMapState.isInspectorOpen = false
         networkMapState.inspectorNodeID = nil
+        networkMapState.clipboardStatusText = ""
         if case .networkMapInspector = _focusedWindow {
             _focusedWindow = nil
         }
@@ -832,22 +850,186 @@ extension AppState {
         openPrintersWindow()
     }
 
+    /// Resolves the live unified `RemoteControlHost` matching a Network Map device node.
+    func remoteControlHost(for node: NetworkMapNode) -> RemoteControlHost? {
+        if let id = node.remoteControlHostID,
+           let direct = remoteControlHosts.first(where: { $0.id == id }) {
+            return direct
+        }
+        if let net = node.appleTalkNetwork, let nd = node.appleTalkNode {
+            if let byAddr = remoteControlHosts.first(where: { host in
+                let hNet = host.anaEndpoint?.network ?? host.timbuktuEndpoint?.network ?? host.programLinkingEndpoint?.network
+                let hNode = host.anaEndpoint?.node ?? host.timbuktuEndpoint?.node ?? host.programLinkingEndpoint?.node
+                return hNet == net && hNode == nd
+            }) {
+                return byAddr
+            }
+        }
+        let needle = node.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return nil }
+        return remoteControlHosts.first { $0.name.lowercased() == needle }
+    }
+
+    /// Resolves a Program Linking clipboard target (AppleTalk ADSP or `eppc://` TCP) for a Network Map node.
+    private func resolvedPPCClipboardTarget(
+        for node: NetworkMapNode,
+        host: RemoteControlHost?
+    ) -> RemoteClipboardTarget? {
+        if let ppcEP = host?.programLinkingEndpoint {
+            if ppcEP.isEPPCTCP, let ip = ppcEP.ipAddress, !ip.isEmpty {
+                return .ppcEPPC(
+                    host: ip,
+                    port: ppcEP.port ?? PPCConstants.defaultEPPCPort,
+                    auth: ppcService.currentAuth
+                )
+            }
+            if let existing = ppcService.hosts.first(where: { $0.id == ppcEP.id }) {
+                return .ppcAppleTalk(host: existing, auth: ppcService.currentAuth)
+            }
+            if let net = ppcEP.network, let nd = ppcEP.node, let sock = ppcEP.socket {
+                let entry = PPCHostEntry(
+                    host: PPCHost(
+                        name: ppcEP.name,
+                        zone: ppcEP.zone.isEmpty ? "*" : ppcEP.zone,
+                        address: AppleTalkAddress(network: net, node: nd, socket: sock)
+                    ),
+                    interface: ppcEP.interface.isEmpty ? selectedInterfaceName : ppcEP.interface
+                )
+                return .ppcAppleTalk(host: entry, auth: ppcService.currentAuth)
+            }
+        }
+        if let matched = matchingPPCHost(forComputerName: node.title) {
+            return .ppcAppleTalk(host: matched, auth: ppcService.currentAuth)
+        }
+        if node.services.contains(.ppc), let net = node.appleTalkNetwork, let nd = node.appleTalkNode {
+            if let byAddr = ppcService.hosts.first(where: { $0.address.network == net && $0.address.node == nd }) {
+                return .ppcAppleTalk(host: byAddr, auth: ppcService.currentAuth)
+            }
+            let entry = PPCHostEntry(
+                host: PPCHost(
+                    name: node.title,
+                    zone: node.zone.isEmpty ? "*" : node.zone,
+                    address: AppleTalkAddress(network: net, node: nd, socket: 251)
+                ),
+                interface: node.interfaceName ?? selectedInterfaceName
+            )
+            return .ppcAppleTalk(host: entry, auth: ppcService.currentAuth)
+        }
+        return nil
+    }
+
+    /// Returns which `#348` Classic Mac clipboard actions apply to a Network Map node
+    /// based on its live PPC / Timbuktu / ANA capabilities (shared by context menu & Get Info).
+    func networkMapClipboardCapabilities(for node: NetworkMapNode) -> NetworkMapClipboardCapabilities {
+        guard node.kind.isDevice && !node.isDedicatedPrinter else {
+            return NetworkMapClipboardCapabilities(canPull: false, canPush: false, canTypeKeystrokes: false)
+        }
+        let host = remoteControlHost(for: node)
+        let hasTimbuktu = (host.flatMap { timbuktuHost(for: $0) } != nil) || node.services.contains(.timbuktu)
+        let hasPPC = (resolvedPPCClipboardTarget(for: node, host: host) != nil) || node.services.contains(.ppc)
+        let hasANA = (host.flatMap { anaMachine(for: $0) } != nil) || node.services.contains(.ana)
+        let canPullPush = hasTimbuktu || hasPPC
+        let canType = hasANA || hasTimbuktu
+        return NetworkMapClipboardCapabilities(
+            canPull: canPullPush,
+            canPush: canPullPush,
+            canTypeKeystrokes: canType
+        )
+    }
+
+    /// Pulls the Classic Mac clipboard from a Network Map node into the host clipboard
+    /// via Timbuktu Service 4 or Program Linking (`AppState+Clipboard.swift`).
+    func pullClipboardFromNetworkMapNode(_ node: NetworkMapNode) {
+        let host = remoteControlHost(for: node)
+        if let tbEntry = host.flatMap({ timbuktuHost(for: $0) }) {
+            pullClipboard(from: .timbuktu(entry: tbEntry)) { [weak self] status in
+                self?.networkMapState.clipboardStatusText = status
+            }
+            return
+        }
+        if let ppcTarget = resolvedPPCClipboardTarget(for: node, host: host) {
+            pullClipboard(from: ppcTarget) { [weak self] status in
+                self?.networkMapState.clipboardStatusText = status
+            }
+            return
+        }
+        networkMapState.clipboardStatusText = "Pull requires Program Linking or Timbuktu"
+    }
+
+    /// Pushes the host clipboard to a Network Map node via Timbuktu Service 4 or
+    /// Program Linking (`AppState+Clipboard.swift`).
+    func pushClipboardToNetworkMapNode(_ node: NetworkMapNode) {
+        let host = remoteControlHost(for: node)
+        if let tbEntry = host.flatMap({ timbuktuHost(for: $0) }) {
+            pushClipboard(to: .timbuktu(entry: tbEntry)) { [weak self] status in
+                self?.networkMapState.clipboardStatusText = status
+            }
+            return
+        }
+        if let ppcTarget = resolvedPPCClipboardTarget(for: node, host: host) {
+            pushClipboard(to: ppcTarget) { [weak self] status in
+                self?.networkMapState.clipboardStatusText = status
+            }
+            return
+        }
+        networkMapState.clipboardStatusText = "Push requires Program Linking or Timbuktu"
+    }
+
+    /// Types the host text clipboard as ADB keystrokes into a Network Map node's
+    /// active ANA or Timbuktu Control session (opening Control mode if needed).
+    func typeClipboardToNetworkMapNode(_ node: NetworkMapNode) {
+        let host = remoteControlHost(for: node)
+
+        // Prefer an already-open ANA Control/Observe window, or open ANA Control mode
+        if let machine = host.flatMap({ anaMachine(for: $0) }) {
+            if let existing = anaService.remoteWindows.first(where: { $0.machineID == machine.id && $0.isOpen }) {
+                if !existing.isControlMode {
+                    existing.isControlMode = true
+                }
+                SetWindowFocus.now(existing.windowID)
+                anaService.typeClipboard(to: existing)
+                networkMapState.clipboardStatusText = existing.clipboardStatusText
+                return
+            }
+            let iface = machine.endpoint.interface
+            let useXPC = (!iface.isEmpty && iface != "udp") ? shouldUseHelper(forInterface: iface) : false
+            anaService.openRemoteScreen(for: machine, controlMode: true, useHelper: useXPC)
+            if let win = anaService.remoteWindows.first(where: { $0.machineID == machine.id && $0.isOpen }) {
+                anaService.typeClipboard(to: win)
+                networkMapState.clipboardStatusText = win.clipboardStatusText
+            } else {
+                networkMapState.clipboardStatusText = "Opening Control session to type clipboard..."
+            }
+            return
+        }
+
+        // Fallback to Timbuktu Pro Remote Control keystroke typing
+        if let tbEntry = host.flatMap({ timbuktuHost(for: $0) }) {
+            if let existing = timbuktuService.remoteWindows.first(where: { $0.hostID == tbEntry.id && $0.isOpen }) {
+                if existing.isControlMode {
+                    SetWindowFocus.now(existing.windowID)
+                    timbuktuService.typeClipboard(to: existing)
+                    networkMapState.clipboardStatusText = existing.clipboardStatusText
+                    return
+                }
+            }
+            timbuktuService.promptAndOpenRemoteScreen(for: tbEntry, controlMode: true)
+            if let win = timbuktuService.remoteWindows.first(where: { $0.hostID == tbEntry.id && $0.isOpen }),
+               win.isControlMode {
+                timbuktuService.typeClipboard(to: win)
+                networkMapState.clipboardStatusText = win.clipboardStatusText
+            } else {
+                networkMapState.clipboardStatusText = "Opening Timbuktu Control session..."
+            }
+            return
+        }
+
+        networkMapState.clipboardStatusText = "Type keystrokes requires ANA or Timbuktu"
+    }
+
     /// Opens Remote Control (ANA Observe / Timbuktu / Program Linking) for a workstation card in the Network Map.
     func openRemoteControlForNetworkMapNode(_ node: NetworkMapNode) {
-        let host: RemoteControlHost? = {
-            if let id = node.remoteControlHostID,
-               let direct = remoteControlHosts.first(where: { $0.id == id }) {
-                return direct
-            }
-            if let net = node.appleTalkNetwork, let nd = node.appleTalkNode {
-                return remoteControlHosts.first(where: { host in
-                    let hNet = host.anaEndpoint?.network ?? host.timbuktuEndpoint?.network ?? host.programLinkingEndpoint?.network
-                    let hNode = host.anaEndpoint?.node ?? host.timbuktuEndpoint?.node ?? host.programLinkingEndpoint?.node
-                    return hNet == net && hNode == nd
-                })
-            }
-            return nil
-        }()
+        let host = remoteControlHost(for: node)
 
         if let host {
             selectRemoteControlHost(host)

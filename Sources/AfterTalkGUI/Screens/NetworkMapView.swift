@@ -20,122 +20,6 @@ import SwiftImGui
 import CImGui
 import AfterTalkClient
 
-// MARK: - Shared Bottom-Left `Map | Chooser` Platinum Segmented Toggle
-
-/// Compact 2-segment Classic Mac OS 9 Platinum bevel switch (`Map | Chooser`).
-/// Placed at the exact same bottom-left origin in both `NetworkMapView` and
-/// `ChooserBodyView` so toggling back and forth never moves the mouse target.
-@MainActor
-struct MainWindowViewModeToggle: UIComponent {
-    static let mapSegmentWidth: Float = 52
-    static let chooserSegmentWidth: Float = 66
-    static let totalWidth: Float = mapSegmentWidth + chooserSegmentWidth
-
-    let state: AppState
-
-    func render() {
-        renderBody()
-    }
-
-    @UIBuilder private func renderBody() -> Void {
-        let height = UI.frameHeight
-        let mapW = Self.mapSegmentWidth
-        let chooserW = Self.chooserSegmentWidth
-        let totalW = Self.totalWidth
-        let mode = state.mainWindowViewMode
-        let isDark = UI.isDarkMode
-
-        Group {
-            let origin = UI.cursorPos
-            Canvas(width: totalW, height: height) { dl, rect in
-                let leftRect = (rect.minX, rect.minY, rect.minX + mapW, rect.maxY)
-                let rightRect = (rect.minX + mapW, rect.minY, rect.maxX, rect.maxY)
-                Self.drawSegment(
-                    dl: dl,
-                    bounds: leftRect,
-                    label: "Map",
-                    isSelected: mode == .map,
-                    isLeftCap: true,
-                    isDark: isDark
-                )
-                Self.drawSegment(
-                    dl: dl,
-                    bounds: rightRect,
-                    label: "Chooser",
-                    isSelected: mode == .chooser,
-                    isLeftCap: false,
-                    isDark: isDark
-                )
-            }
-            SetCursorPos(origin)
-            TapArea("##mw_toggle_map", size: ImVec2(mapW, height))
-                .onTap { state.setMainWindowViewMode(.map) }
-            SetCursorPos(ImVec2(origin.x + mapW, origin.y))
-            TapArea("##mw_toggle_chooser", size: ImVec2(chooserW, height))
-                .onTap { state.setMainWindowViewMode(.chooser) }
-        }
-    }
-
-    private static func drawSegment(
-        dl: UnsafeMutablePointer<ImDrawList>,
-        bounds: (minX: Float, minY: Float, maxX: Float, maxY: Float),
-        label: String,
-        isSelected: Bool,
-        isLeftCap: Bool,
-        isDark: Bool
-    ) {
-        let x0 = bounds.minX.rounded(.down)
-        let y0 = bounds.minY.rounded(.down)
-        let x1 = bounds.maxX.rounded(.down)
-        let y1 = bounds.maxY.rounded(.down)
-        let width = x1 - x0
-        let height = y1 - y0
-        let font = AppFonts.charcoalSmall ?? AppFonts.charcoal
-        let fontSize = font != nil ? (AppFonts.charcoalSmall != nil ? Float(13) : UI.fontSize) : UI.fontSize
-
-        let borderCol: ImU32 = isDark ? IM_COL32(0x10, 0x10, 0x14, 0xFF) : IM_COL32(0x00, 0x00, 0x00, 0xFF)
-        let fillCol: ImU32
-        let topLeftBevel: ImU32
-        let botRightBevel: ImU32
-        let textCol: ImU32
-
-        if isSelected {
-            fillCol = isDark ? IM_COL32(0x20, 0x20, 0x26, 0xFF) : IM_COL32(0xBF, 0xBF, 0xBF, 0xFF)
-            topLeftBevel = isDark ? IM_COL32(0x14, 0x14, 0x18, 0xFF) : IM_COL32(0x88, 0x88, 0x88, 0xFF)
-            botRightBevel = isDark ? IM_COL32(0x3C, 0x3C, 0x46, 0xFF) : IM_COL32(0xE8, 0xE8, 0xE8, 0xFF)
-            textCol = isDark ? IM_COL32(0xF4, 0xF4, 0xFA, 0xFF) : IM_COL32(0x00, 0x00, 0x00, 0xFF)
-        } else {
-            fillCol = isDark ? IM_COL32(0x34, 0x34, 0x3D, 0xFF) : IM_COL32(0xE2, 0xE2, 0xE2, 0xFF)
-            topLeftBevel = isDark ? IM_COL32(0x4C, 0x4C, 0x58, 0xFF) : IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
-            botRightBevel = isDark ? IM_COL32(0x1D, 0x1D, 0x22, 0xFF) : IM_COL32(0x99, 0x99, 0x99, 0xFF)
-            textCol = isDark ? IM_COL32(0xDC, 0xDC, 0xE6, 0xFF) : IM_COL32(0x11, 0x11, 0x11, 0xFF)
-        }
-
-        CImGui_DrawListAddRectFilled(dl, x0, y0, x1, y1, fillCol)
-
-        let bx0 = isLeftCap ? x0 + 1 : x0
-        let bx1 = x1 - 1
-        CImGui_DrawListAddLine(dl, bx0, y0 + 1.5, bx1, y0 + 1.5, topLeftBevel, 1.0)
-        CImGui_DrawListAddLine(dl, bx0 + 0.5, y0 + 1, bx0 + 0.5, y1 - 1, topLeftBevel, 1.0)
-        CImGui_DrawListAddLine(dl, bx0, y1 - 1.5, bx1, y1 - 1.5, botRightBevel, 1.0)
-        CImGui_DrawListAddLine(dl, bx1 - 0.5, y0 + 1, bx1 - 0.5, y1 - 1, botRightBevel, 1.0)
-
-        CImGui_DrawListAddLine(dl, x0, y0 + 0.5, x1, y0 + 0.5, borderCol, 1.0)
-        CImGui_DrawListAddLine(dl, x0, y1 - 0.5, x1, y1 - 0.5, borderCol, 1.0)
-        if isLeftCap {
-            CImGui_DrawListAddLine(dl, x0 + 0.5, y0, x0 + 0.5, y1, borderCol, 1.0)
-        }
-        CImGui_DrawListAddLine(dl, x1 - 0.5, y0, x1 - 0.5, y1, borderCol, 1.0)
-
-        let textSize = UI.calcTextSize(label, font: font)
-        let tx = (x0 + (width - textSize.x) * 0.5).rounded()
-        let ty = (y0 + (height - textSize.y) * 0.5 + (isSelected ? 0.5 : 0.0)).rounded()
-        label.withCString { cstr in
-            CImGui_DrawListAddText(dl, font, fontSize, tx, ty, textCol, cstr)
-        }
-    }
-}
-
 // MARK: - Live Interactive Network Map v2 Screen Body
 
 @MainActor
@@ -171,12 +55,10 @@ struct NetworkMapView: Screen {
         // Keyboard shortcuts while main window is focused in Map mode
         handleKeyboardNavigation(snapshot: snapshot, layout: layout, selectedNode: selectedNode)
 
-        // Exact same height calculation as `ChooserBodyView` so the bottom Separator and
-        // `Map | Chooser` toggle never shift by a single pixel when toggling views!
+        // Frameless edge-to-edge 2x2 dither Network Map canvas filling the entire area
+        // beneath the unified top toolbar (zero bottom footer bar, zero dividers!).
         ContentRegion { [self] avail in
-            let itemGap = UI.itemSpacing.y
-            let footerReserve = (itemGap * 4 + 1 + UI.frameHeight + 1).rounded(.up)
-            let canvasH = max(180, avail.y - footerReserve)
+            let canvasH = max(180, avail.y)
             let canvasW = max(320, avail.x)
 
             renderMapCanvas(
@@ -188,14 +70,8 @@ struct NetworkMapView: Screen {
             )
         }
 
-        // #349 Capability-aware Platinum right-click & Shift+F10 context menu popup
+        // #349 + #348 Capability-aware Platinum right-click & Shift+F10 context menu popup
         renderNodeContextMenu(snapshot: snapshot, layout: layout)
-
-        Spacing()
-        Separator()
-        Spacing()
-
-        renderFooter(snapshot: snapshot, layout: layout, selectedNode: selectedNode)
     }
 
     // MARK: - Keyboard Accessibility (Spatial Arrows, Tab, Enter, Cmd+I, Shift+F10, Esc, +/-/0)
@@ -635,6 +511,29 @@ struct NetworkMapView: Screen {
                                 state.openRemoteControlForNetworkMapNode(node)
                             }
                         }
+                        let clipCaps = state.networkMapClipboardCapabilities(for: node)
+                        if clipCaps.hasAny {
+                            Separator()
+                            if clipCaps.canPull {
+                                MenuItem("Pull Clipboard from Mac") {
+                                    mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
+                                    state.pullClipboardFromNetworkMapNode(node)
+                                }
+                            }
+                            if clipCaps.canPush {
+                                MenuItem("Push Clipboard to Mac") {
+                                    mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
+                                    state.pushClipboardToNetworkMapNode(node)
+                                }
+                            }
+                            if clipCaps.canTypeKeystrokes {
+                                MenuItem("Type Clipboard as Keystrokes") {
+                                    mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
+                                    state.typeClipboardToNetworkMapNode(node)
+                                }
+                            }
+                            Separator()
+                        }
                         if node.supportsPrinting {
                             MenuItem("Print Document...") {
                                 mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
@@ -1059,9 +958,9 @@ struct NetworkMapView: Screen {
         let x1 = rect.maxX.rounded(.down)
         let y1 = rect.maxY.rounded(.down)
 
-        // 1. Classic Mac 2x2 Dither canvas background (tiled 128x128 texture, zero per-pixel draw call spam)
-        CImGui_DrawListPushClipRect(dl, x0 + 2, y0 + 2, x1 - 2, y1 - 2, true)
-        drawClassicMacDitherBackground(dl: dl, x0: x0 + 2, y0: y0 + 2, x1: x1 - 2, y1: y1 - 2, isDark: isDark)
+        // 1. Frameless edge-to-edge Classic Mac 2x2 Dither canvas background (tiled 128x128 texture)
+        CImGui_DrawListPushClipRect(dl, x0, y0, x1, y1, true)
+        drawClassicMacDitherBackground(dl: dl, x0: x0, y0: y0, x1: x1, y1: y1, isDark: isDark)
 
         // 2. Pixel-crisp 90° orthogonal wires (zero 1px corner notches, symmetric per-segment dashes/dots)
         for edgeLayout in layout.edges {
@@ -1138,21 +1037,6 @@ struct NetworkMapView: Screen {
         )
 
         CImGui_DrawListPopClipRect(dl)
-
-        // 10. Authentic Classic Mac OS 9 recessed well outer bevel frame
-        let shadowCol = UI.platinumRecessedBevelShadowU32
-        let hiCol = UI.platinumRecessedBevelHighlightU32
-        let innerBorder = UI.platinumRecessedBorderU32
-
-        CImGui_DrawListAddLine(dl, x0, y0 + 0.5, x1 - 1, y0 + 0.5, shadowCol, 1.0)
-        CImGui_DrawListAddLine(dl, x0 + 0.5, y0, x0 + 0.5, y1 - 1, shadowCol, 1.0)
-        CImGui_DrawListAddLine(dl, x0 + 1, y1 - 0.5, x1, y1 - 0.5, hiCol, 1.0)
-        CImGui_DrawListAddLine(dl, x1 - 0.5, y0 + 1, x1 - 0.5, y1, hiCol, 1.0)
-
-        CImGui_DrawListAddLine(dl, x0 + 1, y0 + 1.5, x1 - 1, y0 + 1.5, innerBorder, 1.0)
-        CImGui_DrawListAddLine(dl, x0 + 1, y1 - 1.5, x1 - 1, y1 - 1.5, innerBorder, 1.0)
-        CImGui_DrawListAddLine(dl, x0 + 1.5, y0 + 1, x0 + 1.5, y1 - 1, innerBorder, 1.0)
-        CImGui_DrawListAddLine(dl, x1 - 1.5, y0 + 1, x1 - 1.5, y1 - 1, innerBorder, 1.0)
     }
 
     private func drawClassicMacDitherBackground(
@@ -1940,214 +1824,5 @@ struct NetworkMapView: Screen {
             }
         }
         return String(chars) + ellipsis
-    }
-
-    // MARK: - Single Bottom Inspector & Action Footer
-
-    @UIBuilder private func renderFooter(
-        snapshot: NetworkMapSnapshot,
-        layout: NetworkMapLayout,
-        selectedNode: NetworkMapNode?
-    ) -> Void {
-        let trailingButtons = buildTrailingActions(for: selectedNode, layout: layout)
-
-        // Exact same bottom-left `Map | Chooser` position as ChooserBodyView!
-        MainWindowViewModeToggle(state: state)
-        SameLine(spacing: 10)
-
-        let originX = UI.cursorPos.x
-        let remainingW = UI.contentRegionAvail.x
-        let trailingWidths = trailingButtons.map { btn -> Float in
-            let tw = UI.calcTextSize(btn.title).x.rounded(.up)
-            return max(btn.minWidth, tw + 24)
-        }
-        let btnSpacing: Float = 8
-        let trailingTotalW = trailingWidths.reduce(0, +) + Float(max(0, trailingButtons.count - 1)) * btnSpacing
-        let hasDefault = trailingButtons.last?.isDefault == true && trailingButtons.last?.isEnabled == true
-        let rightInset: Float = hasDefault ? 3 : 0
-        let trailingStartX = max(
-            originX,
-            (originX + remainingW - rightInset - trailingTotalW).rounded(.down)
-        )
-        let infoAvailW = max(0, trailingStartX - originX - 12)
-
-        // Live selected-node metadata summary (all addresses, zones, latency, Direct/Relayed live here & Get Info!)
-        if infoAvailW >= 60 {
-            let summaryText = buildInspectorLine(snapshot: snapshot, selectedNode: selectedNode)
-            let infoFont = AppFonts.genevaList ?? AppFonts.geneva
-            let clipped = truncateText(summaryText, maxWidth: infoAvailW, font: infoFont)
-            WithFont(infoFont) {
-                Text(clipped).alignTextToFramePadding()
-            }
-        }
-
-        // Right-aligned contextual action buttons
-        var xCursor = trailingStartX
-        ForEachIndex(trailingButtons.indices) { i in
-            let btn = trailingButtons[i]
-            let w = trailingWidths[i]
-            SameLine(offsetFromStartX: xCursor)
-            BeginDisabled(!btn.isEnabled) {
-                Button(btn.title, size: ImVec2(w, 0), action: btn.action)
-                    .isDefault(btn.isDefault && btn.isEnabled)
-            }
-            xCursor += w + btnSpacing
-        }
-    }
-
-    private func buildInspectorLine(snapshot: NetworkMapSnapshot, selectedNode: NetworkMapNode?) -> String {
-        guard let node = selectedNode else {
-            let devText = PlatinumForm.plural(snapshot.deviceCount, "device")
-            if snapshot.zoneCount > 0 {
-                let zoneText = PlatinumForm.plural(snapshot.zoneCount, "zone")
-                return "\(devText) · \(zoneText)"
-            }
-            if state.isDiscovering && snapshot.deviceCount == 0 {
-                return "Scanning network..."
-            }
-            return devText
-        }
-
-        var parts: [String] = [node.title]
-        if let addr = node.appleTalkAddress, !addr.isEmpty {
-            parts.append(addr)
-        } else if let host = node.tcpHost, !host.isEmpty {
-            parts.append(host)
-        }
-        if !node.zone.isEmpty && node.zone != "*" {
-            parts.append(node.zone)
-        }
-        if node.kind == .p2pPeer {
-            let mode = node.isRelayed ? "Relayed" : "Direct"
-            if let ms = node.latencyMs {
-                parts.append("\(mode) · \(ms) ms")
-            } else {
-                parts.append(mode)
-            }
-        } else if node.kind == .localPort {
-            if let iface = node.interfaceName, !iface.isEmpty, node.fabric != .tcpIP {
-                parts.append(iface)
-            }
-            if !node.subtitle.isEmpty {
-                let clean = node.subtitle.replacingOccurrences(of: "\(node.interfaceName ?? "") · ", with: "")
-                if !clean.isEmpty { parts.append(clean) }
-            }
-        } else {
-            if let ip = node.macIPAddress, !ip.isEmpty {
-                parts.append("MacIP \(ip)")
-            }
-            if let hop = node.hopCount {
-                parts.append(hop == 1 ? "1 hop" : "\(hop) hops")
-            } else if let stateLbl = node.connectionStateLabel, !stateLbl.isEmpty, node.kind != .localDevice {
-                parts.append(stateLbl)
-            }
-        }
-        return parts.joined(separator: " · ")
-    }
-
-    private func buildTrailingActions(
-        for selectedNode: NetworkMapNode?,
-        layout: NetworkMapLayout
-    ) -> [DialogButton] {
-        guard let node = selectedNode else {
-            return [
-                DialogButton("Refresh", minWidth: 74, enabled: !state.isDiscovering) { [self] in
-                    state.refreshNetworkMapDiscovery()
-                },
-                DialogButton("Server Address...", minWidth: 122) { [self] in
-                    state.openServerAddressModal()
-                },
-            ]
-        }
-
-        let infoBtn = DialogButton("Get Info...", minWidth: 84) { [self] in
-            state.openNetworkMapInspector(for: node)
-        }
-
-        switch node.kind {
-        case .hub:
-            return [
-                infoBtn,
-                DialogButton("Settings...", minWidth: 88, isDefault: true) { [self] in
-                    state.openSettingsWindow()
-                },
-            ]
-
-        case .localPort:
-            return [
-                infoBtn,
-                DialogButton("Settings...", minWidth: 88, isDefault: true) { [self] in
-                    state.openSettingsForNetworkMapGateway(node)
-                },
-            ]
-
-        case .p2pPeer:
-            return [
-                infoBtn,
-                DialogButton("Ping Peer", minWidth: 84, isDefault: true) { [self] in
-                    mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
-                    state.pingP2PPeerFromNetworkMap(node)
-                },
-            ]
-
-        case .routerGateway:
-            return [
-                infoBtn,
-                DialogButton("Router Activity", minWidth: 112, isDefault: true) { [self] in
-                    state.openRouterActivityWindow()
-                },
-            ]
-
-        case .arapGateway, .arapClient:
-            return [
-                infoBtn,
-                DialogButton("Dial-In Activity", minWidth: 112, isDefault: true) { [self] in
-                    state.openARAPActivityWindow()
-                },
-            ]
-
-        case .localDevice, .remoteDevice:
-            if node.supportsAFP {
-                return [
-                    infoBtn,
-                    DialogButton("Browse Files", minWidth: 98, isDefault: true) { [self] in
-                        mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
-                        state.connectNetworkMapNodeAFP(node)
-                    },
-                ]
-            }
-            if node.supportsPrinting {
-                return [
-                    infoBtn,
-                    DialogButton("Print...", minWidth: 78, isDefault: true) { [self] in
-                        mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
-                        state.printToNetworkMapNode(node)
-                    },
-                ]
-            }
-            if node.supportsRemoteControl {
-                return [
-                    infoBtn,
-                    DialogButton("Remote Control", minWidth: 112, isDefault: true) { [self] in
-                        mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
-                        state.openRemoteControlForNetworkMapNode(node)
-                    },
-                ]
-            }
-            if node.supportsPing {
-                return [
-                    infoBtn,
-                    DialogButton("Ping", minWidth: 68, isDefault: true) { [self] in
-                        mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
-                        state.pingNetworkMapNode(node)
-                    },
-                ]
-            }
-            return [
-                DialogButton("Get Info...", minWidth: 92, isDefault: true) { [self] in
-                    state.openNetworkMapInspector(for: node)
-                },
-            ]
-        }
     }
 }

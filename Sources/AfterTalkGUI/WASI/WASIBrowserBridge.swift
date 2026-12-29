@@ -428,11 +428,11 @@ private struct BrowserDesktopScene: Scene {
         let hasResourceFork = (singleFile?.resourceForkLength ?? 0) > 0
 
         if ImGui.BeginMenu("File", true) {
-            if ImGui.MenuItem("Chooser...", "Cmd+K", false, true) {
-                appState.openChooserWindow()
-            }
-            if ImGui.MenuItem("Server Address...", nil, false, true) {
+            if ImGui.MenuItem("Connect to Server...", "Cmd+K", false, true) {
                 appState.openServerAddressModal()
+            }
+            if ImGui.MenuItem("Chooser...", "Cmd+2", false, true) {
+                appState.openChooserWindow()
             }
             ImGui.Separator()
             if ImGui.MenuItem("New Folder...", "Cmd+N", false, hasBrowser) {

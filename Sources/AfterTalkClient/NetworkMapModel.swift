@@ -35,7 +35,7 @@ public enum MainWindowViewMode: String, CaseIterable, Codable, Sendable, Hashabl
     /// `UserDefaults` key storing the persisted main window view mode.
     public static let userDefaultsKey = "AfterTalkGUI.MainWindowViewMode.v1"
 
-    /// Concise segment label shown in the bottom-left `Map | Chooser` Platinum toggle.
+    /// Concise segment label for the `Map | Chooser` main window view mode.
     public var segmentLabel: String {
         switch self {
         case .map: return "Map"
@@ -410,6 +410,18 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
 
     public var supportsPing: Bool {
         appleTalkNetwork != nil && appleTalkNode != nil
+    }
+
+    /// True when this device node supports native bidirectional Classic Mac clipboard
+    /// pull/push via Program Linking (PPC Toolbox / `eppc://`) or Timbuktu Pro Service 4.
+    public var supportsClipboardSync: Bool {
+        kind.isDevice && !isDedicatedPrinter && (services.contains(.ppc) || services.contains(.timbuktu))
+    }
+
+    /// True when this device node supports typing the host text clipboard as ADB keystrokes
+    /// via Apple Network Assistant (ANA/ARD) or Timbuktu Pro Remote Control.
+    public var supportsClipboardTyping: Bool {
+        kind.isDevice && !isDedicatedPrinter && (services.contains(.ana) || services.contains(.timbuktu))
     }
 
     /// True when this device node is a standalone network printer whose only interactive

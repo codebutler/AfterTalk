@@ -130,6 +130,10 @@ struct NetworkMapInspectorDialog: Screen {
                     Dummy(size: ImVec2(0, 4))
                     PlatinumGroupBox("Actions", width: contentWidth - 4) { [self] in
                         renderWrappedActionButtons(actions, maxRowWidth: contentWidth - 32)
+                        if !state.networkMapState.clipboardStatusText.isEmpty {
+                            Dummy(size: ImVec2(0, 2))
+                            Caption(state.networkMapState.clipboardStatusText)
+                        }
                     }
                 }
 
@@ -402,6 +406,25 @@ struct NetworkMapInspectorDialog: Screen {
                         state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                         state.closeNetworkMapInspector()
                         state.openRemoteControlForNetworkMapNode(node)
+                    })
+                }
+                let clipCaps = state.networkMapClipboardCapabilities(for: node)
+                if clipCaps.canPull {
+                    items.append(ActionItem(label: "Pull Clipboard from Mac") {
+                        state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
+                        state.pullClipboardFromNetworkMapNode(node)
+                    })
+                }
+                if clipCaps.canPush {
+                    items.append(ActionItem(label: "Push Clipboard to Mac") {
+                        state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
+                        state.pushClipboardToNetworkMapNode(node)
+                    })
+                }
+                if clipCaps.canTypeKeystrokes {
+                    items.append(ActionItem(label: "Type Clipboard as Keystrokes") {
+                        state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
+                        state.typeClipboardToNetworkMapNode(node)
                     })
                 }
                 if node.supportsPrinting {

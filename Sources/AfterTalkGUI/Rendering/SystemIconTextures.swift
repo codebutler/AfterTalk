@@ -70,6 +70,9 @@ final class SystemIconTextures {
     private(set) var router32: ImTextureID = ImTextureID_Invalid
     private(set) var modem32: ImTextureID = ImTextureID_Invalid
     private(set) var remoteControl32: ImTextureID = ImTextureID_Invalid
+    private(set) var connect32: ImTextureID = ImTextureID_Invalid
+    private(set) var utilities32: ImTextureID = ImTextureID_Invalid
+    private(set) var networkMap32: ImTextureID = ImTextureID_Invalid
 
     // 32x32 50% checkerboard disabled icons (Classic Mac OS kTransformDisabled)
     private(set) var appleShare32Disabled: ImTextureID = ImTextureID_Invalid
@@ -181,6 +184,9 @@ final class SystemIconTextures {
         router32 = loadIcon("router_32")
         modem32 = loadIcon("modem_32")
         remoteControl32 = loadIcon("remoteControl_32")
+        connect32 = loadIcon("connect_32")
+        utilities32 = loadIcon("utilities_32")
+        networkMap32 = loadIcon("networkMap_32")
 
         // Classic Mac OS kTransformDisabled 50% checkerboard-masked 32x32 service icons
         appleShare32Disabled = loadCheckerboardDisabledIcon("appleShare_32")
