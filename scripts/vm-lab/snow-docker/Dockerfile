@@ -1,0 +1,33 @@
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    xvfb \
+    x11-utils \
+    xdotool \
+    scrot \
+    openbox \
+    libasound2t64 \
+    libgl1 \
+    libglx-mesa0 \
+    libegl1 \
+    libegl-mesa0 \
+    libgbm1 \
+    libx11-6 \
+    libxcursor1 \
+    libxi6 \
+    libxrandr2 \
+    libxkbcommon0 \
+    libxkbcommon-x11-0 \
+    libxcb1 \
+    libxcb-render0 \
+    libxcb-shape0 \
+    libxcb-xfixes0 \
+    libwayland-client0 \
+    libvulkan1 \
+    mesa-vulkan-drivers \
+    iproute2 \
+    iputils-ping \
+    tcpdump \
+    python3 \
+    && rm -rf /var/lib/apt/lists/*
