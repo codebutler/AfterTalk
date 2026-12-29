@@ -4,7 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  buildChromiumLaunchOptions,
   buildDemoUrl,
+  createLineRingBuffer,
   evaluateIdleSamples,
   evaluateRafSamples,
   isBenignEmulatorStderrInfo,
@@ -85,6 +87,9 @@ test('startStaticServer serves website/dist/demo with COOP/COEP headers and prop
 
       const missingRes = await fetch(`http://127.0.0.1:${srv.port}/demo/missing.js`);
       assert.equal(missingRes.status, 404);
+
+      const faviconRes = await fetch(`http://127.0.0.1:${srv.port}/favicon.ico`);
+      assert.equal(faviconRes.status, 204);
     } finally {
       await srv.close();
     }
@@ -188,4 +193,37 @@ test('isBenignEmulatorStderrInfo only matches Snow env_logger non-error diagnost
     isBenignEmulatorStderrInfo('Uncaught TypeError: Cannot read properties of null'),
     false,
   );
+});
+
+test('buildChromiumLaunchOptions defaults to full chromium channel with GPU sandbox disabled and stderr crash logging', () => {
+  const opts = parseArgs(['--dist', 'website/dist']);
+  assert.equal(opts.channel, 'chromium');
+
+  const launch = buildChromiumLaunchOptions(opts);
+  assert.equal(launch.headless, true);
+  assert.equal(launch.channel, 'chromium');
+  assert.equal(launch.executablePath, undefined);
+  assert.ok(launch.args.includes('--disable-gpu-sandbox'));
+  assert.ok(launch.args.includes('--enable-logging=stderr'));
+  assert.ok(launch.args.includes('--log-level=2'));
+
+  const customExec = buildChromiumLaunchOptions(
+    parseArgs(['--dist', 'website/dist', '--executable-path', '/usr/bin/chromium']),
+  );
+  assert.equal(customExec.executablePath, '/usr/bin/chromium');
+  assert.equal(customExec.channel, undefined);
+
+  const noChannel = buildChromiumLaunchOptions(
+    parseArgs(['--dist', 'website/dist', '--channel', 'none']),
+  );
+  assert.equal(noChannel.channel, undefined);
+});
+
+test('createLineRingBuffer reassembles split chunks and enforces ring capacity', () => {
+  const buf = createLineRingBuffer(3);
+  buf.append('line1\nli');
+  buf.append('ne2\nline3\nline4\npartial');
+  assert.deepEqual(buf.snapshot(), ['line2', 'line3', 'line4', 'partial']);
+  buf.flush();
+  assert.deepEqual(buf.snapshot(), ['line3', 'line4', 'partial']);
 });

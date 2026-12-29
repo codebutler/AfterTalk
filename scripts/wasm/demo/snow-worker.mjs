@@ -106,6 +106,10 @@ async function boot({
     cliArgs.push('--ethernet-scsi-id', String(ethernetScsiId));
   }
 
+  // Suppress repetitive Macintosh SE/30 ROM NuBus slot probing bus-error floods
+  // (500+ identical lines in ~25ms during boot) so worker->CDP console IPC stays quiet.
+  const seenBusProbeWarnings = new Set();
+
   const module = {
     arguments: cliArgs,
     locateFile: (file) => new URL(file, engineUrl).href,
@@ -116,6 +120,14 @@ async function boot({
       if (/^\[\d{4}-\d{2}-\d{2}T[\d:.]+Z\s+(?:INFO|DEBUG|TRACE)\s+/.test(line)) {
         console.debug(line);
       } else if (/^\[\d{4}-\d{2}-\d{2}T[\d:.]+Z\s+WARN\s+/.test(line)) {
+        const busProbeMatch = line.match(/snow_core::mac::macii::bus\]\s+(.+)$/);
+        if (busProbeMatch) {
+          const key = busProbeMatch[1];
+          if (seenBusProbeWarnings.has(key)) return;
+          seenBusProbeWarnings.add(key);
+          console.debug(line);
+          return;
+        }
         console.warn(line);
       } else {
         console.error(line);
