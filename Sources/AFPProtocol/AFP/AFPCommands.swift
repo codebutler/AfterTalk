@@ -548,12 +548,18 @@ extension AFPCommandBuilder {
     // MARK: - Directory Commands
 
     /// FPEnumerate - List directory contents
+    ///
+    /// Per *Inside AppleTalk, 2nd Ed.*, Ch. 11 (p. 11-11, App. C p. C-12) and Ch. 13
+    /// (`FPEnumerate`, pp. 13-73–13-74), `maxReplySize` must not exceed the ASP reply quantum
+    /// (`4624` bytes) on AppleTalk/ASP sessions; TCP/DSI sessions may request larger replies
+    /// (default `AFPConstants.enumerateMaxReplySize` = `16384`).
     static func enumerate(volumeID: UInt16,
                           directoryID: UInt32,
                           fileBitmap: FileBitmap,
                           directoryBitmap: FileBitmap,
                           reqCount: UInt16 = 100,
                           startIndex: UInt16 = 1,
+                          maxReplySize: UInt16 = AFPConstants.enumerateMaxReplySize,
                           path: String = "") -> Data {
         var cmd = AFPCommandBuilder(command: .enumerate)
         cmd.writeUInt16(volumeID)
@@ -562,7 +568,7 @@ extension AFPCommandBuilder {
         cmd.writeUInt16(directoryBitmap.rawValue)
         cmd.writeUInt16(reqCount)
         cmd.writeUInt16(startIndex)
-        cmd.writeUInt16(AFPConstants.enumerateMaxReplySize)
+        cmd.writeUInt16(maxReplySize)
         cmd.writePathname(path, type: .longName)
         cmd.padToEven()  // AFP 2.x requires even-byte alignment
         return cmd.build()

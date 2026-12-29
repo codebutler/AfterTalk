@@ -3,7 +3,9 @@ title: MCP & AI assistants
 description: Connect Claude Code, Claude Desktop, Codex, Cursor, VS Code, or any Model Context Protocol (MCP) assistant to AfterTalk.
 ---
 
-AfterTalk exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server so AI assistants can discover vintage Macs, browse and transfer files, inspect resource forks, manage services, print, and run AppleScript — with per-client approval and optional Read-Only Mode.
+AfterTalk exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server so AI assistants can discover vintage Macs, browse and transfer files, inspect resource forks, recursively unpack nested Classic Mac archives (`.hqx`, `.bin`, `.sit`, `.zip`, `.dsk`/`.img`/`.smi`) via `mac_unpack_archive`, manage services, print, and run AppleScript — with per-client approval and optional Read-Only Mode.
+
+> **Archive unpacking over MCP:** In the `core` profile, `mac_unpack_archive` supports read-only dry-run inspection (omit `destination` or pass `"dry_run": true`) to report the unwrapped layer chain, fork sizes, and HFS Type/Creator codes even in **Read-Only Mode**, or writes the unpacked dual-fork Classic Mac tree directly to an `afp` or `local` `FileTarget` destination when mutating tools are permitted.
 
 ## Connect through the desktop app
 
@@ -158,4 +160,11 @@ On a headless computer or Raspberry Pi, launch `aft mcp --standalone` directly w
 }
 ```
 
-Standalone mode communicates over standard input and output (or `--transport http`) outside the desktop app’s **Clients** list. See [`aft mcp`](/AfterTalk/docs/cli/#aft-mcp--model-context-protocol-server) for every profile, pacing, and HTTP flag.
+Standalone mode communicates over standard input and output (or `--transport http`) outside the desktop app’s **Clients** list. With the `services` or `all` profile, assistants can start, stop, inspect, and control background services — including AppleShare, virtual printers, the **AirPrint / IPP 2.0 Bridge** (`kind: "airprint_bridge"`, with `list_printers` and `list_jobs` actions via `service_action`), Retro Proxy, MacIP, Time, NetBoot, Router, and Dial-In. See [`aft mcp`](/AfterTalk/docs/cli/#aft-mcp--model-context-protocol-server) for every profile, pacing, and HTTP flag.
+
+## Real-hardware service & transport options
+
+When managing services and transports through MCP tools (`talk_list_interfaces`, `service_start`, `service_action`, `service_status`):
+
+- **TashTalk v2 Self-ID & hotplug:** Pass `probe_tashtalk: true` to `talk_list_interfaces` to probe USB serial bridges via Self-ID (`0x04`), omit `serial_device` (or pass `"auto"`) on `type: "tashtalk"` transports, and configure `tashtalk@auto:<net>:<zone>` plus optional `tashtalk_hotplug: false` on `router` services (whose `service_status` counters include `bogus_source_drops`).
+- **Classic AFP server quirk guards (`afp_server`):** Configure `legacy_volume_cap` (`"none"`, `"2gb"`, or `"4gb"`, server-wide or per-volume), `fix_a_fork` / `auto_restore_type_creator` (boolean, server-wide or per-volume), `uam_policy` (`"uniform"`, `"strict-tcp"`, `"modern-tcp"`), `appletalk_uams` / `localtalk_uams` / `ethertalk_uams` / `tcp_uams`, `mac_encoding` (`"macroman"`, `"shift-jis"`), and `unicode_normalization` (`"nfc"`, `"nfd"`, `"preserve"`). Live per-volume `legacy_volume_cap` and `fix_a_fork` updates are also supported via `service_action(action: "update_volume")`.

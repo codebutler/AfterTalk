@@ -279,6 +279,28 @@ extension ScreenshotCapture {
             await waitFrames(300)
             await snap("02-network-map-selected-\(suffix).png", in: outputDir, focusedOnly: true)
 
+            // 2b. Multi-fabric Network Map — Live Drag-and-Drop Hover Highlights (#359)
+            if let q800 = snapNow.nodes.first(where: { $0.title == "Quadra 800" }) {
+                appState.networkMapState.selectedNodeID = nil
+                appState.networkMapState.demoHoveredDropAction = .uploadToAFPServer(
+                    nodeID: q800.id,
+                    serverName: q800.title,
+                    isInAppCopy: false
+                )
+            }
+            await waitFrames(250)
+            await snap("02b-network-map-drop-upload-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            if let lw = snapNow.nodes.first(where: { $0.title == "LaserWriter IIg" }) {
+                appState.networkMapState.demoHoveredDropAction = .printToPrinter(
+                    nodeID: lw.id,
+                    printerName: lw.title
+                )
+            }
+            await waitFrames(250)
+            await snap("02c-network-map-drop-print-\(suffix).png", in: outputDir, focusedOnly: true)
+            appState.networkMapState.demoHoveredDropAction = nil
+
             // 3. Multi-fabric Network Map — Left-to-Right Orientation
             appState.setNetworkMapOrientation(.leftToRight, persist: false)
             await waitFrames(350)

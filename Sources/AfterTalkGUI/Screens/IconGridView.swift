@@ -321,23 +321,15 @@ struct IconGridView: Screen {
     }
 
     @UIBuilder private func renderCrossWindowDropHighlight() -> Void {
-        if let drag = appState?.activeDrag,
-           drag.sourceSession !== session,
-           ObjectIdentifier(drag.sourceSession.client) == ObjectIdentifier(session.client),
-           drag.sourceSession.volumeID == session.volumeID,
-           drag.sourceDirectoryID != session.currentDirectoryID,
-           let rect = session.lastScreenRect {
-            let m = UI.mousePos
-            if m.x >= rect.minX && m.x <= rect.maxX && m.y >= rect.minY && m.y <= rect.maxY {
-                let winPos = UI.windowPos
-                let winSize = UI.windowSize
-                DrawList(.window) { dl in
-                    dl.pointee.AddRect(
-                        ImVec2(winPos.x + 1, winPos.y + 1),
-                        ImVec2(winPos.x + winSize.x - 1, winPos.y + winSize.y - 1),
-                        UI.platinumHighlightU32(alpha: 220), 0.0, Float(2.0), ImDrawFlags(0)
-                    )
-                }
+        if let appState, appState.isSessionHoveredByCrossWindowDrag(session) {
+            let winPos = UI.windowPos
+            let winSize = UI.windowSize
+            DrawList(.window) { dl in
+                dl.pointee.AddRect(
+                    ImVec2(winPos.x + 1, winPos.y + 1),
+                    ImVec2(winPos.x + winSize.x - 1, winPos.y + winSize.y - 1),
+                    UI.platinumHighlightU32(alpha: 220), 0.0, Float(2.0), ImDrawFlags(0)
+                )
             }
         }
     }
@@ -602,23 +594,16 @@ struct IconGridView: Screen {
         let draggedItems = session.selectedItems
         guard !draggedItems.isEmpty else { return false }
 
-        // 1. Drop onto another open Finder window on the same server & volume
+        // 1. Drop onto a Network Map node or another open writable AFP Finder window
+        //    (same-volume move OR cross-server / cross-volume copy!)
         if let appState {
-            for target in appState.browserSessions where target.isOpen && target !== session {
-                guard ObjectIdentifier(target.client) == ObjectIdentifier(session.client),
-                      target.volumeID == session.volumeID,
-                      target.currentDirectoryID != session.currentDirectoryID,
-                      let rect = target.lastScreenRect else { continue }
-                if mousePos.x >= rect.minX && mousePos.x <= rect.maxX
-                    && mousePos.y >= rect.minY && mousePos.y <= rect.maxY {
-                    target.moveItems(
-                        draggedItems,
-                        from: session.currentDirectoryID,
-                        to: target.currentDirectoryID,
-                        sourceSession: session
-                    )
-                    return true
-                }
+            let payload = ActiveDragPayload(
+                sourceSession: session,
+                sourceDirectoryID: session.currentDirectoryID,
+                items: draggedItems
+            )
+            if appState.completeInAppDragDrop(payload: payload) {
+                return true
             }
         }
 

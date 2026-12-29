@@ -3,23 +3,39 @@ title: AppleTalk Tools
 description: Inspect AppleTalk zones, NBP entities, routing tables, AEP pings, live packets, and the macOS AfterTalk Helper daemon.
 ---
 
-AfterTalk includes a live **Network Map** and built-in AppleTalk diagnostic tools modeled on classic Mac utilities like [InterPoll](https://macintoshgarden.org/apps/apple-inter-poll). Use them to visualize every fabric and vintage Mac on your network, verify cables and routers, see every service advertised on your network, test round-trip latency, and decode live AppleTalk packets.
+AfterTalk includes built-in AppleTalk diagnostic tools modeled on classic Mac utilities like [InterPoll](https://macintoshgarden.org/apps/apple-inter-poll), alongside a live interactive **Network Map** in the main AfterTalk window. Use them to visualize every fabric and vintage Mac on your network, verify cables and routers, see every service advertised on your network, drop files straight onto vintage Macs and printers, test round-trip latency, and decode live AppleTalk packets.
 
-## Live Network Map & Vintage Hardware Icons
+## Live Network Map, Vintage Hardware Icons & Drag-and-Drop
 
-Switch the main AfterTalk window to **Map** (`Cmd+1`) to view an interactive 3-level orthogonal topology across EtherTalk, LocalTalk (TashTalk / LToUDP), TCP/IP, MacIP, P2P WebRTC peers, routers, and ARAP dial-in clients.
+Switch between **Map** (`⌘1`) and **Chooser** (`⌘2`) in the main AfterTalk window to view a live 3-level orthogonal topology across EtherTalk, LocalTalk, TCP/IP, MacIP, P2P WebRTC peers, RTMP/AURP routers, and ARAP Dial-In clients.
+
+### Automatic Vintage Hardware Icons
 
 AfterTalk automatically matches discovered Macs and printers to 32×32 Classic Mac Platinum hardware silhouettes (**Compact Mac**, **LC Pizza Box**, **Desktop Mac**, **Beige Tower**, **All-in-One Performa**, **PowerBook**, **iMac G3**, **iBook**, **G3/G4/G5 Tower**, **Mac mini G4**, **Apple IIgs**, **LaserWriter**, **ImageWriter**, and **StyleWriter / DeskWriter**):
 
 - **Bonjour `_device-info._tcp` (zero auth):** Passively reads `model=...` TXT records (`PowerMac3,6`, `PowerMac10,1`, `PowerBook6,5`, `iMac`, `Xserve`).
 - **Apple `Gestalt('mach')` & model heuristics:** Maps Apple machine IDs (e.g., LC II, Quadra 840AV, PowerBook 540c) and classic model names/hostnames to the matching chassis.
 - **Printers (zero auth via NBP & PAP):** Distinguishes **ImageWriter II / LQ**, **StyleWriter / DeskWriter**, and **LaserWriter** from NBP types and PAP `product` queries.
-- **OS-era fallback & manual picker:** Stock Classic Macs fall back to OS-era icons (System 6, System 7, Mac OS 8, Mac OS 9). Press `Cmd+I` (or double-click a node) to open **Get Info**, then click its 32×32 icon to pick any vintage silhouette or reset to **Automatic**.
+- **OS-era fallback & manual picker:** Stock Classic Macs fall back to OS-era icons (System 6, System 7, Mac OS 8, Mac OS 9). Press `⌘I` (or double-click a node) to open **Get Info**, then click its 32×32 icon to pick any vintage silhouette or reset to **Automatic**.
 
 ![Live Network Map in AfterTalk showing vintage Mac and printer hardware icons across EtherTalk, LocalTalk, and P2P](/AfterTalk/gui/light/network-map.png)
 ![Live Network Map in AfterTalk showing vintage Mac and printer hardware icons across EtherTalk, LocalTalk, and P2P](/AfterTalk/gui/dark/network-map.png)
 
 *Live Network Map in AfterTalk with automatic vintage Mac and printer hardware icons*
+
+### Drag-and-Drop onto Network Map Nodes
+
+You can drag files and folders from your OS (macOS Finder, Linux file manager, or browser) — or drag items directly out of an open AFP File Browser or Disk Image Browser window — onto any capable Network Map node:
+
+- **Mac / File Server nodes (`AFP` / `ANA` / `Timbuktu`):** Uploads dropped files and folders (preserving Classic Mac resource forks and Finder metadata) into an open AFP volume, prompts to select a destination volume if multiple are open or when connecting, or opens **Copy Items** when only Apple Network Assistant is available.
+- **Printer nodes (`LaserWriter`, `ImageWriter`, `DeskWriter`, `Color StyleWriter`):** Dropping a PDF, PostScript, image, or text file opens the Print dialog pre-targeted to that printer.
+- **Center AfterTalk Hub node:** Dropping a Classic Mac disk image (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.image`) opens it in the Disk Image Browser (or offers read-only AppleShare sharing when File Sharing is running); dropping a classic archive (`.sit`, `.hqx`, `.bin`) opens the Archive Inspector; dropping regular files or folders copies them into your local shared AppleShare folder when File Sharing is active.
+- **Non-droppable nodes:** Pure routers, local transport ports, and gateways never highlight as drop targets.
+
+![Network Map in AfterTalk highlighting Quadra 800 with a Platinum focus halo and Upload to Quadra 800 placard during drag-and-drop](/AfterTalk/gui/light/network-map-drop.png)
+![Network Map in AfterTalk highlighting Quadra 800 with a Platinum focus halo and Upload to Quadra 800 placard during drag-and-drop](/AfterTalk/gui/dark/network-map-drop.png)
+
+*Dragging files directly onto a Classic Mac node on the live Network Map*
 
 ## Open AppleTalk Tools
 

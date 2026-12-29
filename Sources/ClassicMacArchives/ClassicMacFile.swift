@@ -38,6 +38,9 @@ public enum ClassicMacArchiveError: Error, LocalizedError, Equatable, Sendable {
     /// An internal data structure (B-Tree chain, extent chain, Huffman tree, LZW table, BWT index) is malformed.
     case corruptedStructure(String)
 
+    /// An archive exceeded a configured recursion depth, file count, or unpacked byte safety limit.
+    case archiveLimitExceeded(String)
+
     /// Human-readable error description suitable for Platinum Finder error alerts.
     public var errorDescription: String? {
         switch self {
@@ -55,6 +58,8 @@ public enum ClassicMacArchiveError: Error, LocalizedError, Equatable, Sendable {
             return "Unsupported disk image format: \(detail)"
         case .corruptedStructure(let detail):
             return "Corrupted archive or filesystem structure: \(detail)"
+        case .archiveLimitExceeded(let detail):
+            return "Archive unpack safety limit exceeded: \(detail)"
         }
     }
 }
@@ -159,6 +164,9 @@ public enum ClassicMacArchiveFormat: String, Equatable, Hashable, Sendable {
                 return .stuffIt
             // Authentic Disk Copy 6.3.2 (hdi6 ID 32) and Disk Copy 4.2 ('dImg') image file types.
             case "dimg", "rohd", "hdro", "hdc ", "hdcm", "hdrv", "DDim", "dImg", "UDIF", "ndif":
+                return .diskImage
+            // Disk Copy 6.x Self-Mounting Images (.smi: 'APPL' created by 'oneb' or 'sImg', 08-archives-media.md §3.2).
+            case "APPL" where creatorStr == "oneb" || creatorStr == "sImg":
                 return .diskImage
             case "disk":
                 // StuffIt Deluxe self-mounting/archive disk types reuse 'disk' with a StuffIt creator.
