@@ -33,6 +33,12 @@ public final class Application {
     /// Callback invoked on the main thread when files are dropped onto any app window from macOS Finder.
     @MainActor public static var onDropFile: ((URL) -> Void)?
 
+    /// Callback invoked on the main thread with all dropped URLs and exact drop coordinates/window key.
+    @MainActor public static var onDropFiles: ((ExternalFileDropEvent) -> Void)?
+
+    /// Live OS-level external file drag-hover state updated continuously while files are dragged over an app window.
+    @MainActor public static var externalFileDragState: ExternalFileDragState = .inactive
+
     /// Callback invoked on the main thread when the Dock icon is clicked with no visible windows (or on app reopen).
     @MainActor public static var onReopen: ((Bool) -> Void)?
 
@@ -99,12 +105,75 @@ public final class Application {
         let dpiScale = HeadlessCaptureConfig.effectiveBackingScale(screenScale: screenScale)
         ImGui_ImplMetal_Bridge_SetDevice(Unmanaged.passUnretained(device).toOpaque())
         if !isHeadless {
+            ImGui_ImplOSX_Bridge_SetFileDragHoverCallback { active, x, y, cFilenames, hasDirectory, winPtr in
+                let names: [String] = cFilenames.map {
+                    String(cString: $0).split(separator: "\n").map(String.init)
+                } ?? []
+                let winAddress = winPtr.map { UInt(bitPattern: $0) } ?? 0
+                DispatchQueue.main.async {
+                    if !active {
+                        Application.externalFileDragState = .inactive
+                        return
+                    }
+                    let windowKey: String? = {
+                        guard NativeWindowManager.shared.isEnabled,
+                              winAddress != 0,
+                              let ptr = UnsafeRawPointer(bitPattern: winAddress) else {
+                            return nil
+                        }
+                        return NativeWindowManager.shared.windowKey(forNativeWindowPtr: ptr)
+                    }()
+                    Application.externalFileDragState = ExternalFileDragState(
+                        isActive: true,
+                        windowKey: windowKey,
+                        position: ImVec2(x, y),
+                        filenames: names,
+                        hasDirectory: hasDirectory
+                    )
+                }
+            }
+
+            ImGui_ImplOSX_Bridge_SetFileDropWithPositionCallback { cPaths, x, y, winPtr in
+                guard let cPaths else { return }
+                let paths = String(cString: cPaths).split(separator: "\n").map(String.init)
+                guard !paths.isEmpty else { return }
+                let urls = paths.map { URL(fileURLWithPath: $0) }
+                let winAddress = winPtr.map { UInt(bitPattern: $0) } ?? 0
+                DispatchQueue.main.async {
+                    Application.externalFileDragState = .inactive
+                    let windowKey: String? = {
+                        guard NativeWindowManager.shared.isEnabled,
+                              winAddress != 0,
+                              let ptr = UnsafeRawPointer(bitPattern: winAddress) else {
+                            return nil
+                        }
+                        return NativeWindowManager.shared.windowKey(forNativeWindowPtr: ptr)
+                    }()
+                    if let onDropFiles = Application.onDropFiles {
+                        onDropFiles(ExternalFileDropEvent(
+                            urls: urls,
+                            windowKey: windowKey,
+                            position: ImVec2(x, y)
+                        ))
+                    } else {
+                        for url in urls {
+                            Application.onDropFile?(url)
+                        }
+                    }
+                }
+            }
+
             ImGui_ImplOSX_Bridge_SetFileDropCallback { cPath, _ in
                 guard let cPath else { return }
                 let path = String(cString: cPath)
                 let url = URL(fileURLWithPath: path)
                 DispatchQueue.main.async {
-                    Application.onDropFile?(url)
+                    Application.externalFileDragState = .inactive
+                    if let onDropFiles = Application.onDropFiles {
+                        onDropFiles(ExternalFileDropEvent(urls: [url]))
+                    } else {
+                        Application.onDropFile?(url)
+                    }
                 }
             }
         }
@@ -706,6 +775,8 @@ public final class Application {
     nonisolated(unsafe) public static var pendingFramebufferCapturePath: String?
 
     @MainActor public static var onDropFile: ((URL) -> Void)?
+    @MainActor public static var onDropFiles: ((ExternalFileDropEvent) -> Void)?
+    @MainActor public static var externalFileDragState: ExternalFileDragState = .inactive
     @MainActor public static var onReopen: ((Bool) -> Void)?
     @MainActor private static var pendingSnapshot: (url: URL, focusedOnly: Bool, completion: (() -> Void)?)?
 
@@ -714,6 +785,8 @@ public final class Application {
     private var rootContext: OpaquePointer?
     private var sharedFontAtlas: UnsafeMutablePointer<ImFontAtlas>?
     private var linuxHost: LinuxNativeWindowHost?
+    private var pendingSingleWindowDropURLs: [URL] = []
+    private var pendingSingleWindowDropPos: ImVec2?
     private var running = false
     private var iniFilenamePtr: UnsafeMutablePointer<CChar>?
 
@@ -1028,10 +1101,45 @@ public final class Application {
                    event.window.windowID == SDL_GetWindowID(window) {
                     running = false
                 }
+                if event.type == SDL_EVENT_DROP_BEGIN.rawValue {
+                    pendingSingleWindowDropURLs.removeAll()
+                    let pos = ImVec2(event.drop.x, event.drop.y)
+                    pendingSingleWindowDropPos = pos
+                    Application.externalFileDragState = ExternalFileDragState(
+                        isActive: true,
+                        windowKey: nil,
+                        position: pos
+                    )
+                }
+                if event.type == SDL_EVENT_DROP_POSITION.rawValue {
+                    let pos = ImVec2(event.drop.x, event.drop.y)
+                    pendingSingleWindowDropPos = pos
+                    Application.externalFileDragState = ExternalFileDragState(
+                        isActive: true,
+                        windowKey: nil,
+                        position: pos
+                    )
+                }
                 if event.type == SDL_EVENT_DROP_FILE.rawValue,
                    let dataPtr = event.drop.data {
                     let path = String(cString: dataPtr)
-                    Application.onDropFile?(URL(fileURLWithPath: path))
+                    pendingSingleWindowDropURLs.append(URL(fileURLWithPath: path))
+                }
+                if event.type == SDL_EVENT_DROP_COMPLETE.rawValue {
+                    let urls = pendingSingleWindowDropURLs
+                    let pos = pendingSingleWindowDropPos
+                    pendingSingleWindowDropURLs.removeAll()
+                    pendingSingleWindowDropPos = nil
+                    Application.externalFileDragState = .inactive
+                    if !urls.isEmpty {
+                        if let onDropFiles = Application.onDropFiles {
+                            onDropFiles(ExternalFileDropEvent(urls: urls, windowKey: nil, position: pos))
+                        } else {
+                            for url in urls {
+                                Application.onDropFile?(url)
+                            }
+                        }
+                    }
                 }
             }
         }

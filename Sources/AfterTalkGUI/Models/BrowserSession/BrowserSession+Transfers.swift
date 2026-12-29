@@ -203,7 +203,7 @@ extension BrowserSession {
         downloadItems([item], to: localURL.deletingLastPathComponent())
     }
 
-    nonisolated private static func downloadSingleFile(
+    nonisolated static func downloadSingleFile(
         client: AFPClient,
         volumeID: UInt16,
         directoryID: UInt32,

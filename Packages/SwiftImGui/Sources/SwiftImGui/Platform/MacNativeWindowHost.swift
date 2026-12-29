@@ -215,6 +215,7 @@ final class MacNativeWindowHost: NativeWindowHost {
 
     private var handlesByKey: [String: MacNativeWindowHandle] = [:]
     private var handlesByViewPtr: [UnsafeRawPointer: MacNativeWindowHandle] = [:]
+    private var handlesByWindowPtr: [UnsafeRawPointer: MacNativeWindowHandle] = [:]
     private var cascadeIndex: Int = 0
     private var appActiveState: Bool = true
     private var activeObserver: NSObjectProtocol?
@@ -286,6 +287,44 @@ final class MacNativeWindowHost: NativeWindowHost {
 
     func handle(forKey key: String) -> MacNativeWindowHandle? {
         handlesByKey[key]
+    }
+
+    func windowKey(forNativeWindowPtr ptr: UnsafeRawPointer) -> String? {
+        handlesByWindowPtr[ptr]?.key
+    }
+
+    func windowOriginTopLeft(forKey key: String) -> ImVec2? {
+        guard let handle = handlesByKey[key] else { return nil }
+        return topLeftPosition(of: handle)
+    }
+
+    func globalPointerLocation() -> ImVec2? {
+        guard !isHeadless else { return nil }
+        let pt = NSEvent.mouseLocation
+        return ImVec2(Float(pt.x), Float(primaryScreenHeight - pt.y))
+    }
+
+    func pointerLocation(inWindowKey key: String) -> ImVec2? {
+        guard !isHeadless,
+              let handle = handlesByKey[key],
+              let window = handle.window,
+              handle.isVisible else {
+            return nil
+        }
+        let mouseScreen = NSEvent.mouseLocation
+        let topWinNum = NSWindow.windowNumber(at: mouseScreen, belowWindowWithWindowNumber: 0)
+        if topWinNum != 0 && topWinNum != window.windowNumber {
+            return nil
+        }
+        let origin = topLeftPosition(of: handle)
+        let localX = Float(mouseScreen.x) - origin.x
+        let localY = Float(primaryScreenHeight - mouseScreen.y) - origin.y
+        guard localX >= 0, localY >= 0,
+              localX <= handle.currentSize.x,
+              localY <= handle.currentSize.y else {
+            return nil
+        }
+        return ImVec2(localX, localY)
     }
 
     // MARK: - Focus Tracking
@@ -438,6 +477,9 @@ final class MacNativeWindowHost: NativeWindowHost {
         if let metalView {
             handlesByViewPtr[UnsafeRawPointer(Unmanaged.passUnretained(metalView).toOpaque())] = handle
         }
+        if let window {
+            handlesByWindowPtr[UnsafeRawPointer(Unmanaged.passUnretained(window).toOpaque())] = handle
+        }
         return handle
     }
 
@@ -530,6 +572,9 @@ final class MacNativeWindowHost: NativeWindowHost {
         if let metalView {
             handlesByViewPtr[UnsafeRawPointer(Unmanaged.passUnretained(metalView).toOpaque())] = handle
         }
+        if let window {
+            handlesByWindowPtr[UnsafeRawPointer(Unmanaged.passUnretained(window).toOpaque())] = handle
+        }
         return handle
     }
 
@@ -539,6 +584,9 @@ final class MacNativeWindowHost: NativeWindowHost {
         handlesByKey.removeValue(forKey: mac.key)
         if let metalView = mac.metalView {
             handlesByViewPtr.removeValue(forKey: UnsafeRawPointer(Unmanaged.passUnretained(metalView).toOpaque()))
+        }
+        if let window = mac.window {
+            handlesByWindowPtr.removeValue(forKey: UnsafeRawPointer(Unmanaged.passUnretained(window).toOpaque()))
         }
         if focusedWindowKey == mac.key {
             if isHeadless, mac.isPopup, let parentKey = mac.parentKey, handlesByKey[parentKey] != nil {
