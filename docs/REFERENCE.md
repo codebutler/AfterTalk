@@ -373,7 +373,7 @@ In AfterTalk, configure the built-in MCP bridge, open **Agent Instructions…** 
 
 ### Built-in AppleTalk Router (`aft router`)
 
-Bridge EtherTalk (Phase 2 802.3 LLC/SNAP and optional Phase 1 Ethernet II `0x809B` / `0x80F3`), LocalTalk over UDP (LToUDP), **TashTalk USB LocalTalk**, AURP (RFC 1504), and dynamic Peer-to-Peer ports into one multi-zone AppleTalk internet. Non-extended LocalTalk ports (`ltoudp`, `tashtalk`) automatically serve Phase 1 non-extended RTMP (3-byte tuples) and single-zone ZIP replies while translating routes and NBP lookups bidirectionally with Phase 2 ports; pass `--phase1-transition` to also serve EtherTalk Phase 1 Ethernet II framing on Ethernet ports:
+Bridge EtherTalk (Phase 2 802.3 LLC/SNAP and optional Phase 1 Ethernet II `0x809B` / `0x80F3`), **UDP Ethernet (QEMU)** (`udp-eth` zero-root raw L2 Ethernet over IPv4 UDP for QEMU `-netdev dgram` & `l2_hub.py`), LocalTalk over UDP (LToUDP), **TashTalk USB LocalTalk**, AURP (RFC 1504), ARAP dial-in, and dynamic Peer-to-Peer ports into one multi-zone AppleTalk internet. Non-extended LocalTalk ports (`ltoudp`, `tashtalk`) automatically serve Phase 1 non-extended RTMP (3-byte tuples) and single-zone ZIP replies while translating routes and NBP lookups bidirectionally with Phase 2 ports; pass `--phase1-transition` to also serve EtherTalk Phase 1 Ethernet II framing on Ethernet and UDP Ethernet ports:
 
 ```bash
 # Seed EtherTalk (nets 100–105, zones Engineering & QA) + bridge LToUDP (net 200)
@@ -399,9 +399,9 @@ aft router start \
   --port en0:nonseed \
   --aurp-peer air.globaltalk.example:387
 
-# Bridge two rootless QEMU L2 hubs (multi-zone lab with zero sudo)
+# Bridge a zero-root QEMU Classic Mac VM (`-netdev dgram` / `l2_hub.py`) to LToUDP or another QEMU hub
 aft router start \
-  --port udp://127.0.0.1:15000:100-105:ZoneA \
+  --port udp-eth://127.0.0.1:15000:100-105:ZoneA \
   --port udp://127.0.0.1:15001:200-205:ZoneB
 ```
 
@@ -1093,7 +1093,7 @@ All R2, Sparkle, GPG, and Sentry upload steps are gracefully gated so dry-run or
 - Desktop database (DTDB) icon & application mapping support
 
 ### Protocol Support
-- AFP 1.1 (System 6.0.x AppleShare, AppleShare Workstation Boot, Apple IIgs GS/OS), AFP 2.0 (including 6-byte `ProDOS Info` for Apple IIgs GS/OS and Apple A/UX 3.1.1), 2.1 (System 7.x & Apple A/UX 3.1.1 — A/UX 3.1.1 EtherTalk Phase 2 / NBP / AEP / AFP 2.0–2.1 / PAP / MacIP compatibility is spec-audited and wire-loopback verified; live Snow/hardware verification pending), 2.2, and AFP 3.0 / 3.1 / 3.2 (`AFPX03` / `AFP3.1` / `AFP3.2` over TCP/DSI for Mac OS X 10.0–10.6: `FPLoginExt`, DHX2 UAM, UTF-8 long filenames with NFC/NFD normalization, 64-bit `>2 GB` `FPReadExt`/`FPWriteExt`/`FPByteRangeLockExt`/`FPSetForkParms`, `FPEnumerateExt`/`FPEnumerateExt2`, `FPGetSessionToken`/`FPDisconnectOldSession`, and 64-bit volume capacities) — client & server
+- AFP 1.1 (System 6.0.x AppleShare, AppleShare Workstation Boot, Apple IIgs GS/OS), AFP 2.0 (including 6-byte `ProDOS Info` for Apple IIgs GS/OS and Apple A/UX 3.1.1), 2.1 (System 7.x & Apple A/UX 3.1.1 — verified live end-to-end on A/UX 3.1.1 in headless Snow Docker over EtherTalk Phase 2 for NBP/AEP, AFP 2.1 `2-Way Randnum exchange`, dual forks, FinderInfo, MacRoman, `:`↔`/`, and PAP LaserWriter printing, alongside wire-loopback test suites), 2.2, and AFP 3.0 / 3.1 / 3.2 (`AFPX03` / `AFP3.1` / `AFP3.2` over TCP/DSI for Mac OS X 10.0–10.6: `FPLoginExt`, DHX2 UAM, UTF-8 long filenames with NFC/NFD normalization, 64-bit `>2 GB` `FPReadExt`/`FPWriteExt`/`FPByteRangeLockExt`/`FPSetForkParms`, `FPEnumerateExt`/`FPEnumerateExt2`, `FPGetSessionToken`/`FPDisconnectOldSession`, and 64-bit volume capacities) — client & server
 - AFP server messages (`FPGetSrvrMsg`, MacRoman & AFP 3.0+ UTF-8) and asynchronous ASP/DSI Attention notifications (login greetings, live server broadcasts, ASIP 6.2.0 shutdown countdown cadence, cancellations, targeted user disconnect, `0x3001` server notifications, and disconnect/crash notices)
 - MacRoman & UTF-8 (`kFPUTF8Name`) filename encoding and AppleDouble format
 

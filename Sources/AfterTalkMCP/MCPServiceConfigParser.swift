@@ -868,8 +868,16 @@ public enum MCPServiceConfigParser {
                     aurpCfg.passiveOnly = obj["passive_only"]?.boolValue ?? false
                     structuredPorts.append(aurpCfg)
                 } else if let kindRaw = obj["kind"]?.stringValue,
-                          let kind = RouterPortKind(rawValue: kindRaw.lowercased()),
-                          let iface = obj["interface"]?.stringValue {
+                          let kind = Self.parseRouterPortKind(kindRaw),
+                          let rawIface = obj["interface"]?.stringValue {
+                    let iface: String
+                    if kind == .udpEthernet, let resolved = UDPEthernetSpec.resolve(rawIface) {
+                        iface = UDPEthernetSpec.isUDPEthernetInterface(rawIface)
+                            ? rawIface.trimmingCharacters(in: .whitespacesAndNewlines)
+                            : resolved.canonicalString
+                    } else {
+                        iface = rawIface
+                    }
                     let seedMode = obj["seed_mode"]?.stringValue.flatMap { RouterSeedMode(rawValue: $0.lowercased()) } ?? .softSeed
                     let range: AppleTalkNetworkRange?
                     if let rangeStr = obj["network_range"]?.stringValue {
@@ -927,9 +935,22 @@ public enum MCPServiceConfigParser {
             }
         }
         guard !config.ports.isEmpty else {
-            throw AfterTalkMCPError.invalidArgument("router requires config.ports (e.g. ['vmenet0:100-105:Engineering', 'ltoudp:200:LocalTalk']).")
+            throw AfterTalkMCPError.invalidArgument("router requires config.ports (e.g. ['vmenet0:100-105:Engineering', 'udp://127.0.0.1:15000:110-115:QEMU', 'ltoudp:200:LocalTalk']).")
         }
         return config
+    }
+
+    private static func parseRouterPortKind(_ raw: String) -> RouterPortKind? {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let exact = RouterPortKind(rawValue: lower) {
+            return exact
+        }
+        switch lower {
+        case "udp_eth", "udpethernet", "udp-ethernet", "udp_ethernet", "qemu":
+            return .udpEthernet
+        default:
+            return nil
+        }
     }
 
     // MARK: 8. NetBoot 2.0 / 1.0 & Apple II (a2boot) Server

@@ -89,9 +89,9 @@ export const vintageRows: VintageRow[] = [
     name: 'A/UX 3.1.1',
     arch: '68030 / 68040 · EtherTalk Phase 2',
     support: {
-      files: 'AFP 2.0 / 2.1 over AppleTalk ASP (Guest, Cleartext, Randnum; 2 GiB cap — spec-audited & wire-loopback verified, live Snow/hardware run pending)',
-      print: 'LaserWriter PAP (atprint / lpr) & LPR (spec-audited & wire-loopback verified, live run pending)',
-      macip: 'MacTCP over AppleTalk (IPGATEWAY; spec-audited & wire-loopback verified; native BSD TCP/IP also built in)',
+      files: 'AFP 2.0 / 2.1 over AppleTalk ASP (Guest, Cleartext, Randnum, 2-Way Randnum; 2 GiB cap — verified live in headless Snow)',
+      print: 'LaserWriter PAP (atprint / Chooser) & LPR (PAP verified live in headless Snow)',
+      macip: 'Native BSD TCP/IP & A/UX MacTCP bridge (verified live); MacIP (IPGATEWAY) wire-loopback verified',
     },
   },
   {

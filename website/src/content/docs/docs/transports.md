@@ -72,6 +72,13 @@ From Terminal, pass `--ltoudp`:
 aft talk discover --ltoudp --all
 ```
 
+## UDP Ethernet (QEMU)
+
+**UDP Ethernet** carries raw IEEE 802.3 EtherTalk Phase 2 frames inside unprivileged IPv4 UDP datagrams — matching QEMU’s `-netdev dgram` backend and `scripts/vm-lab/l2_hub.py` with zero `sudo`, zero `/dev/bpf`, and zero `vmnet`.
+
+- Use `--interface udp://127.0.0.1:<port>` (or `udp-eth://127.0.0.1:<port>`) with any `aft talk`, `aft afp`, `aft print`, `aft ana`, or `aft timbuktu` command.
+- To bridge a QEMU Classic Mac VM directly to **Internet Peering (P2P)**, physical **EtherTalk**, **LToUDP**, **TashTalk**, **ARAP**, or **AURP**, add a **UDP Ethernet (QEMU)** port in **Settings → Router → Ports** or pass `--port udp-eth://127.0.0.1:15000:110-115:QEMU` to `aft router start`.
+
 ## TCP/IP
 
 Macs running **Mac OS 7.5 through 9** (with [Open Transport](https://macintoshgarden.org/apps/open-transport) and [AppleShare Client 3.7](https://macintoshgarden.org/apps/appleshare-client-372) or later) and **Mac OS X 10.0 through 10.6** can also share files over standard TCP/IP on port `548`, without AppleTalk.
