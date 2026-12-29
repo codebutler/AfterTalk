@@ -88,6 +88,64 @@ extension MCPToolRegistrar {
         }
 
         await ctx.add(Tool(
+            name: "ppc_clipboard_get",
+            description: "Read a Classic Mac's clipboard over Program Linking (EtherTalk PPC/ADSP or Mac OS 9 eppc:// TCP 3031) using Standard Additions ('Jons'/'gClp' with Core Suite 'pcli' fallback). Automatically converts MacRoman+CR 'TEXT' to UTF-8+LF and QuickDraw 'PICT' to an inline PNG image block. Remote Mac requirement: built-in Program Linking enabled.",
+            inputSchema: objSchema(
+                properties: [
+                    "target": ["type": "string", "description": "AppleTalk address/NBP name (PPCToolBox) or eppc://host[:3031]."],
+                    "port_name": ["type": "string", "description": "Optional target linkable application (default 'Finder')."],
+                    "requested_type": ["type": "string", "enum": ["auto", "text", "pict"], "description": "Optional preferred flavor ('auto', 'text', or 'pict'; default 'auto')."],
+                    "timeout_seconds": ["type": "number", "description": "Reply timeout in seconds (default 15)."],
+                    "transport": transportSchema(),
+                    "credentials": credentialSchema(),
+                ],
+                required: ["target"]
+            ),
+            annotations: [.readOnly, .openWorld]
+        )) { args, _ in
+            let (payload, png) = try await backend.ppcClipboardGet(
+                target: try reqString(args, "target"),
+                portName: args["port_name"]?.stringValue,
+                requestedType: args["requested_type"]?.stringValue,
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"]),
+                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 15.0
+            )
+            let extra: [Tool.Content] = png.map { [.image($0, mimeType: "image/png")] } ?? []
+            return MCPValueCodec.result(payload, extraContent: extra)
+        }
+
+        await ctx.add(Tool(
+            name: "ppc_clipboard_set",
+            description: "Set a Classic Mac's clipboard over Program Linking (EtherTalk PPC/ADSP or Mac OS 9 eppc:// TCP 3031) using Standard Additions ('Jons'/'pClp' with Core Suite 'pcli' fallback). Automatically converts UTF-8+LF text to MacRoman+CR 'TEXT' and PNG images to QuickDraw Extended v2 'PICT'.",
+            inputSchema: objSchema(
+                properties: [
+                    "target": ["type": "string", "description": "AppleTalk address/NBP name (PPCToolBox) or eppc://host[:3031]."],
+                    "port_name": ["type": "string", "description": "Optional target linkable application (default 'Finder')."],
+                    "text": ["type": "string", "description": "UTF-8 text string to place on the remote Mac's clipboard."],
+                    "image_path": ["type": "string", "description": "Optional local PNG or QuickDraw PICT file path to push as 'PICT'."],
+                    "image_base64": ["type": "string", "description": "Optional base64-encoded PNG image bytes to push as 'PICT'."],
+                    "timeout_seconds": ["type": "number", "description": "Reply timeout in seconds (default 15)."],
+                    "transport": transportSchema(),
+                    "credentials": credentialSchema(),
+                ],
+                required: ["target"]
+            ),
+            annotations: [.destructive, .openWorld]
+        ), mutating: true) { args, _ in
+            MCPValueCodec.result(try await backend.ppcClipboardSet(
+                target: try reqString(args, "target"),
+                portName: args["port_name"]?.stringValue,
+                text: args["text"]?.stringValue,
+                imagePath: args["image_path"]?.stringValue,
+                imageBase64: args["image_base64"]?.stringValue,
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"]),
+                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 15.0
+            ))
+        }
+
+        await ctx.add(Tool(
             name: "applescript_run",
             description: "Execute (or syntax-check) a multi-step Classic Mac OS AppleScript using AfterTalk's pure-Swift AppleScript interpreter over Program Linking (AppleTalk ADSP or Mac OS 9 eppc:// TCP 3031). Dynamically resolves commands, properties, object specifiers ('obj '), and 'whose' filter clauses ('test') against each remote application's live GetAETE ('ascr'/'gdte') dictionary and returns structured result, logs, event_log, and error info.",
             inputSchema: objSchema(
@@ -582,6 +640,58 @@ extension MCPToolRegistrar {
                 timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 10.0
             ))
         }
+
+        await ctx.add(Tool(
+            name: "timbuktu_clipboard_get",
+            description: "Pull the remote Classic Mac's Scrap Manager clipboard over Timbuktu Pro Service 4 ('clipboard', version 2). Automatically converts MacRoman+CR 'TEXT' to UTF-8+LF and QuickDraw 'PICT' to an inline PNG image block.",
+            inputSchema: objSchema(
+                properties: [
+                    "target": ["type": "string", "description": "AppleTalk address, NBP name, or IP/hostname."],
+                    "transport": transportSchema(),
+                    "credentials": credentialSchema(),
+                    "timeout_seconds": ["type": "number", "description": "Transfer timeout in seconds (default 15.0)."],
+                ],
+                required: ["target"]
+            ),
+            annotations: [.readOnly, .openWorld]
+        )) { args, _ in
+            let (payload, png) = try await backend.timbuktuClipboardGet(
+                target: try reqString(args, "target"),
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"]),
+                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 15.0
+            )
+            let extra: [Tool.Content] = png.map { [.image($0, mimeType: "image/png")] } ?? []
+            return MCPValueCodec.result(payload, extraContent: extra)
+        }
+
+        await ctx.add(Tool(
+            name: "timbuktu_clipboard_set",
+            description: "Push UTF-8 text and/or a PNG/PICT image to a remote Classic Mac's Scrap Manager clipboard over Timbuktu Pro Service 4 ('clipboard', version 2). Automatically converts UTF-8+LF text to MacRoman+CR 'TEXT' and PNG images to QuickDraw Extended v2 'PICT'.",
+            inputSchema: objSchema(
+                properties: [
+                    "target": ["type": "string", "description": "AppleTalk address, NBP name, or IP/hostname."],
+                    "text": ["type": "string", "description": "UTF-8 text string to place on the remote Mac's clipboard."],
+                    "image_path": ["type": "string", "description": "Optional local PNG or QuickDraw PICT file path to push as 'PICT'."],
+                    "image_base64": ["type": "string", "description": "Optional base64-encoded PNG image bytes to push as 'PICT'."],
+                    "transport": transportSchema(),
+                    "credentials": credentialSchema(),
+                    "timeout_seconds": ["type": "number", "description": "Transfer timeout in seconds (default 15.0)."],
+                ],
+                required: ["target"]
+            ),
+            annotations: [.destructive, .openWorld]
+        ), mutating: true) { args, _ in
+            MCPValueCodec.result(try await backend.timbuktuClipboardSet(
+                target: try reqString(args, "target"),
+                text: args["text"]?.stringValue,
+                imagePath: args["image_path"]?.stringValue,
+                imageBase64: args["image_base64"]?.stringValue,
+                transport: decodeOpt(TransportSpec.self, args["transport"]),
+                credentials: decodeOpt(CredentialRef.self, args["credentials"]),
+                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 15.0
+            ))
+        }
     }
 
     static func registerGUI(_ ctx: Context) async {
@@ -603,7 +713,7 @@ extension MCPToolRegistrar {
             description: "Dispatch a generic GUIAction onto the LOCAL host AfterTalk desktop app (open_window, focus_window, close_window, navigate, select, quick_look, refresh, patch_settings, set_view, dismiss_alert). Requires AfterTalk running with MCP Bridge enabled; controls the host GUI, not a remote Classic Mac (use ppc_send_event or ana_input for a remote Mac).",
             inputSchema: objSchema(
                 properties: [
-                    "action": ["type": "string", "enum": ["open_window", "focus_window", "close_window", "navigate", "select", "quick_look", "refresh", "patch_settings", "set_view", "dismiss_alert"]],
+                    "action": ["type": "string", "enum": ["open_window", "focus_window", "close_window", "navigate", "select", "quick_look", "refresh", "patch_settings", "set_view", "dismiss_alert", "clipboard_pull", "clipboard_push", "clipboard_type"]],
                     "params": ["type": "object"],
                 ],
                 required: ["action"]

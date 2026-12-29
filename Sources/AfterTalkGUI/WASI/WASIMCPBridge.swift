@@ -1550,6 +1550,8 @@ final class WASIMCPBridge {
                 "chooser": .bool(appState.showMainWindow),
                 "main_window_view": .string(appState.mainWindowViewMode.rawValue),
                 "network_map": .bool(appState.showMainWindow && !appState.isMainWindowCompact && appState.mainWindowViewMode == .map),
+                "network_map_orientation": .string(appState.networkMapState.orientation.rawValue),
+                "network_map_inspector": .bool(appState.networkMapState.isInspectorOpen),
                 "settings": .bool(appState.showSettings),
                 "mcp_activity": .bool(appState.showMCPActivity),
                 "appletalk_tools": .bool(appState.showAppleTalkTools),
@@ -1617,6 +1619,55 @@ final class WASIMCPBridge {
                 throw WASIMCPError.invalidArgument("Expected view 'map' or 'chooser'.")
             }
             return .successJSON(.object(["action": "set_main_view", "view": .string(mode), "ok": true]))
+
+        case "set_map_orientation":
+            let raw = (try reqString(args, "orientation")).lowercased()
+            let orientation: NetworkMapOrientation
+            switch raw {
+            case "topdown", "top_down", "top-down", "td": orientation = .topDown
+            case "lefttoright", "left_to_right", "left-to-right", "lr": orientation = .leftToRight
+            default:
+                throw WASIMCPError.invalidArgument("Expected orientation 'topDown' or 'leftToRight'.")
+            }
+            appState.setNetworkMapOrientation(orientation)
+            return .successJSON(.object(["action": "set_map_orientation", "orientation": .string(orientation.rawValue), "ok": true]))
+
+        case "select_map_node":
+            let query = args["node"]?.stringValue ?? args["id"]?.stringValue ?? ""
+            let snap = appState.buildNetworkMapSnapshot()
+            if query.isEmpty {
+                appState.networkMapState.selectedNodeID = nil
+                return .successJSON(.object(["action": "select_map_node", "node_id": .null, "ok": true]))
+            }
+            guard let matched = snap.nodes.first(where: { $0.id == query || $0.title.caseInsensitiveCompare(query) == .orderedSame }) else {
+                throw WASIMCPError.notFound("Network Map node '\(query)' not found.")
+            }
+            appState.networkMapState.selectedNodeID = matched.id
+            return .successJSON(.object(["action": "select_map_node", "node_id": .string(matched.id), "ok": true]))
+
+        case "open_map_inspector":
+            let query = args["node"]?.stringValue ?? args["id"]?.stringValue ?? appState.networkMapState.selectedNodeID ?? ""
+            let snap = appState.buildNetworkMapSnapshot()
+            guard let matched = snap.nodes.first(where: { $0.id == query || $0.title.caseInsensitiveCompare(query) == .orderedSame }) else {
+                throw WASIMCPError.notFound("Network Map node '\(query)' not found.")
+            }
+            appState.openNetworkMapInspector(for: matched)
+            return .successJSON(.object(["action": "open_map_inspector", "node_id": .string(matched.id), "ok": true]))
+
+        case "close_map_inspector":
+            appState.closeNetworkMapInspector()
+            return .successJSON(.object(["action": "close_map_inspector", "ok": true]))
+
+        case "open_map_context_menu":
+            let query = args["node"]?.stringValue ?? args["id"]?.stringValue ?? appState.networkMapState.selectedNodeID ?? ""
+            let snap = appState.buildNetworkMapSnapshot()
+            guard let matched = snap.nodes.first(where: { $0.id == query || $0.title.caseInsensitiveCompare(query) == .orderedSame }) else {
+                throw WASIMCPError.notFound("Network Map node '\(query)' not found.")
+            }
+            appState.networkMapState.selectedNodeID = matched.id
+            appState.networkMapState.contextMenuNodeID = matched.id
+            appState.networkMapState.pendingOpenContextMenu = true
+            return .successJSON(.object(["action": "open_map_context_menu", "node_id": .string(matched.id), "ok": true]))
 
         case "refresh_nbp":
             WASIVirtualEnvironment.shared.triggerNBPRefresh()

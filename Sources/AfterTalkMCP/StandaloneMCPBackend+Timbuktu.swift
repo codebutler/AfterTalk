@@ -12,6 +12,7 @@ public import MCP
 import AppleTalkCore
 public import TimbuktuProtocol
 import Shared
+import Utilities
 
 extension StandaloneMCPBackend {
 
@@ -85,6 +86,90 @@ extension StandaloneMCPBackend {
         defer { Task { await cleanup() } }
         let info = try await TimbuktuClient.queryHostInfo(provider: provider, service: svc, timeout: timeoutDur)
         return Self.encodeTimbuktuHostInfo(info, target: provider.endpointDescription)
+    }
+
+    // MARK: - Timbuktu Service 4 Clipboard (`timbuktu_clipboard_get` / `timbuktu_clipboard_set`)
+
+    public func timbuktuClipboardGet(
+        target: String,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> (payload: Value, pngData: Data?) {
+        let timeoutDur = Duration.milliseconds(max(1000, Int((timeoutSeconds * 1000.0).rounded())))
+        let creds = resolveTimbuktuCredentials(credentials)
+        let (provider, cleanup) = try await openTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur)
+        defer { Task { await cleanup() } }
+        return try await Self.executeTimbuktuClipboardGet(
+            provider: provider,
+            credentials: creds,
+            timeout: timeoutDur
+        )
+    }
+
+    public func timbuktuClipboardSet(
+        target: String,
+        text: String?,
+        imagePath: String?,
+        imageBase64: String?,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> Value {
+        let timeoutDur = Duration.milliseconds(max(1000, Int((timeoutSeconds * 1000.0).rounded())))
+        let creds = resolveTimbuktuCredentials(credentials)
+        let (provider, cleanup) = try await openTimbuktuProvider(target: target, transport: transport, timeout: timeoutDur)
+        defer { Task { await cleanup() } }
+        return try await Self.executeTimbuktuClipboardSet(
+            provider: provider,
+            text: text,
+            imagePath: imagePath,
+            imageBase64: imageBase64,
+            credentials: creds,
+            timeout: timeoutDur
+        )
+    }
+
+    /// Pure testable helper executing Timbuktu Pro Service 4 clipboard pull against any
+    /// ``TimbuktuTransportProvider`` (including ``TimbuktuMockHost``).
+    public static func executeTimbuktuClipboardGet(
+        provider: any TimbuktuTransportProvider,
+        credentials: TimbuktuCredentials = .guest,
+        timeout: Duration = .seconds(15)
+    ) async throws -> (payload: Value, pngData: Data?) {
+        let content = try await TimbuktuClient.pullClipboard(
+            provider: provider,
+            credentials: credentials,
+            timeout: timeout
+        )
+        return encodeClipboardPayload(content, target: provider.endpointDescription, protocolName: "timbuktu")
+    }
+
+    /// Pure testable helper executing Timbuktu Pro Service 4 clipboard push against any
+    /// ``TimbuktuTransportProvider`` (including ``TimbuktuMockHost``).
+    public static func executeTimbuktuClipboardSet(
+        provider: any TimbuktuTransportProvider,
+        text: String? = nil,
+        imagePath: String? = nil,
+        imageBase64: String? = nil,
+        credentials: TimbuktuCredentials = .guest,
+        timeout: Duration = .seconds(15)
+    ) async throws -> Value {
+        let content = try buildMCPClipboardContent(text: text, imagePath: imagePath, imageBase64: imageBase64)
+        try await TimbuktuClient.pushClipboard(
+            content,
+            provider: provider,
+            credentials: credentials,
+            timeout: timeout
+        )
+        return .object([
+            "ok": .bool(true),
+            "target": .string(provider.endpointDescription),
+            "protocol": .string("timbuktu"),
+            "summary": .string(content.summaryDescription),
+            "has_text": .bool(content.hasText),
+            "has_image": .bool(content.hasImage),
+        ])
     }
 
     // MARK: - Timbuktu Observe Screenshot (`timbuktu_screenshot`)

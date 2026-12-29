@@ -279,18 +279,20 @@ extension ScreenshotCapture {
             appState.applyCurrentAppearance()
             await waitFrames(250)
 
-            // 1. Multi-fabric Network Map — Overview (nothing selected)
+            // 1. Multi-fabric Network Map — Top-Down Overview
             appState.setMainWindowViewMode(.map, persist: false)
             appState.setMainWindowCompact(false, persist: false)
+            appState.setNetworkMapOrientation(.topDown, persist: false)
             appState.networkMapState.selectedNodeID = nil
+            appState.closeNetworkMapInspector()
             appState.networkMapState.requestFit()
             appState.showMainWindow = true
             SetWindowPosition.now(AfterTalkWindowID.main, x: 80, y: 60)
             SetWindowFocus.now(AfterTalkWindowID.main)
             await waitFrames(400)
-            await snap("01-network-map-overview-\(suffix).png", in: outputDir, focusedOnly: true)
+            await snap("01-network-map-topdown-\(suffix).png", in: outputDir, focusedOnly: true)
 
-            // 2. Multi-fabric Network Map — Selected node ("Quadra 800" with AFP + ANA contextual actions!)
+            // 2. Multi-fabric Network Map — Selected node ("Quadra 800" with accent-derived fill)
             let snapNow = appState.buildNetworkMapSnapshot()
             if let q800 = snapNow.nodes.first(where: { $0.title == "Quadra 800" }) {
                 appState.networkMapState.selectedNodeID = q800.id
@@ -298,11 +300,38 @@ extension ScreenshotCapture {
             await waitFrames(300)
             await snap("02-network-map-selected-\(suffix).png", in: outputDir, focusedOnly: true)
 
-            // 3. Toggled to Classic Chooser via bottom-left `Map | Chooser` toggle
+            // 3. Multi-fabric Network Map — Left-to-Right Orientation
+            appState.setNetworkMapOrientation(.leftToRight, persist: false)
+            await waitFrames(350)
+            await snap("03-network-map-leftright-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            // 4. #349 Capability-Aware Right-Click Context Menu (on Quadra 800)
+            appState.setNetworkMapOrientation(.topDown, persist: false)
+            await waitFrames(200)
+            if let q800 = snapNow.nodes.first(where: { $0.title == "Quadra 800" }) {
+                appState.networkMapState.selectedNodeID = q800.id
+                appState.networkMapState.contextMenuNodeID = q800.id
+                appState.networkMapState.pendingOpenContextMenu = true
+            }
+            await waitFrames(250)
+            await snap("04-network-map-context-menu-\(suffix).png", in: outputDir, focusedOnly: false)
+            NativeWindowManager.shared.dismissAllPopups()
+            await waitFrames(150)
+
+            // 5. Unified Platinum Get Info Inspector Modal (100% action parity!)
+            if let q800 = snapNow.nodes.first(where: { $0.title == "Quadra 800" }) {
+                appState.openNetworkMapInspector(for: q800)
+            }
+            await waitFrames(300)
+            await snap("05-network-map-inspector-\(suffix).png", in: outputDir, focusedOnly: true)
+            appState.closeNetworkMapInspector()
+
+            // 6. Toggled to Classic Chooser via bottom-left `Map | Chooser` toggle
+            appState.setNetworkMapOrientation(.topDown, persist: false)
             appState.setMainWindowViewMode(.chooser, persist: false)
             appState.selectChooserService(.appleShare)
             await waitFrames(300)
-            await snap("03-network-map-chooser-toggle-\(suffix).png", in: outputDir, focusedOnly: true)
+            await snap("06-network-map-chooser-toggle-\(suffix).png", in: outputDir, focusedOnly: true)
         }
 
         await capturePair("light", mode: .light)

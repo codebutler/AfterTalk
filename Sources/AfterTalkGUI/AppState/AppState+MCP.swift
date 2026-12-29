@@ -63,6 +63,7 @@ extension AppState {
             case .mainWindow:
                 if isMainWindowCompact { return "toolbar" }
                 return mainWindowViewMode == .map ? "network_map" : "chooser"
+            case .networkMapInspector: return "network_map_inspector"
             case .customizeToolbar: return "customize_toolbar"
             case .serverAddress: return "server_address"
             case .login: return "login"
@@ -173,11 +174,14 @@ extension AppState {
             ]),
             "network_map": .object([
                 "view_mode": .string(mainWindowViewMode.rawValue),
+                "orientation": .string(networkMapState.orientation.rawValue),
                 "node_count": .int(mapSnapshot.nodes.count),
                 "device_count": .int(mapSnapshot.deviceCount),
                 "zone_count": .int(mapSnapshot.zoneCount),
                 "active_fabrics": .array(mapSnapshot.activeFabrics.map { .string($0.rawValue) }),
                 "selected_node_id": networkMapState.selectedNodeID.map { .string($0) } ?? .null,
+                "inspector_open": .bool(networkMapState.isInspectorOpen),
+                "inspector_node_id": networkMapState.inspectorNodeID.map { .string($0) } ?? .null,
             ]),
             "chooser": .object([
                 "service": .string({
@@ -479,6 +483,48 @@ extension AppState {
             openMainWindow(compact: false, viewMode: mode)
             return .object(["action": .string(action), "view": .string(mode.rawValue), "ok": .bool(true)])
 
+        case "network_map.set_orientation":
+            let raw = (params["orientation"] ?? params["mode"])?.stringValue ?? ""
+            let parsed: NetworkMapOrientation
+            switch raw.lowercased() {
+            case "topdown", "top_down", "top-down", "td": parsed = .topDown
+            case "lefttoright", "left_to_right", "left-to-right", "lr": parsed = .leftToRight
+            default:
+                throw AfterTalkMCPError.invalidArgument("Invalid orientation '\(raw)'. Expected 'topDown' or 'leftToRight'.")
+            }
+            setNetworkMapOrientation(parsed)
+            return .object(["action": .string(action), "orientation": .string(parsed.rawValue), "ok": .bool(true)])
+
+        case "network_map.select_node":
+            let nodeID = (params["node_id"] ?? params["id"] ?? params["title"])?.stringValue
+            let snap = buildNetworkMapSnapshot()
+            if let nodeID, !nodeID.isEmpty {
+                let matched = snap.nodes.first {
+                    $0.id == nodeID || $0.title.caseInsensitiveCompare(nodeID) == .orderedSame
+                }
+                guard let matched else {
+                    throw AfterTalkMCPError.invalidArgument("Network Map node '\(nodeID)' not found.")
+                }
+                networkMapState.selectedNodeID = matched.id
+                return .object(["action": .string(action), "node_id": .string(matched.id), "ok": .bool(true)])
+            }
+            networkMapState.selectedNodeID = nil
+            return .object(["action": .string(action), "node_id": .null, "ok": .bool(true)])
+
+        case "network_map.open_inspector":
+            let nodeID = (params["node_id"] ?? params["id"] ?? params["title"])?.stringValue ?? networkMapState.selectedNodeID
+            let snap = buildNetworkMapSnapshot()
+            guard let nodeID,
+                  let matched = snap.nodes.first(where: { $0.id == nodeID || $0.title.caseInsensitiveCompare(nodeID) == .orderedSame }) else {
+                throw AfterTalkMCPError.invalidArgument("No Network Map node found for Get Info inspector.")
+            }
+            openNetworkMapInspector(for: matched)
+            return .object(["action": .string(action), "node_id": .string(matched.id), "ok": .bool(true)])
+
+        case "network_map.close_inspector":
+            closeNetworkMapInspector()
+            return .object(["action": .string(action), "ok": .bool(true)])
+
         case "patch_settings", "settings.set":
             if let compact = params["compact_mode"]?.boolValue {
                 setMainWindowCompact(compact)
@@ -507,6 +553,18 @@ extension AppState {
 
         case "dismiss_alert", "alert.dismiss":
             dismissErrorAlert()
+            return .object(["action": .string(action), "ok": .bool(true)])
+
+        case "clipboard_pull":
+            pullFocusedClipboard()
+            return .object(["action": .string(action), "ok": .bool(true)])
+
+        case "clipboard_push":
+            pushFocusedClipboard()
+            return .object(["action": .string(action), "ok": .bool(true)])
+
+        case "clipboard_type":
+            typeFocusedClipboard()
             return .object(["action": .string(action), "ok": .bool(true)])
 
         default:

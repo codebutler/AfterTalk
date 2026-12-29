@@ -259,6 +259,10 @@ extension AFPSessionHandler {
             var attributes: UInt16
             if isAFP21 {
                 attributes = info.attributes & ~(AFPVolumeAttributes.readOnly | AFPVolumeAttributes.hasVolumePassword)
+                // Advertise kSupportsCatSearch (bit 3 = 0x0008; AFP Version 2.1 p. 8) on all AFP 2.1+
+                // and AFP 3.x volumes so Classic Mac Find File/Sherlock and macOS Finder use server-side
+                // FPCatSearch / FPCatSearchExt automatically.
+                attributes |= AFPVolumeAttributes.supportsCatSearch
                 if isReadOnly(entry) { attributes |= AFPVolumeAttributes.readOnly }
                 if access.password != nil { attributes |= AFPVolumeAttributes.hasVolumePassword }
                 if isAFP3 {
@@ -682,6 +686,7 @@ extension AFPSessionHandler {
                 params.attributes = normalized
             }
             try await entry.volume.setFileDirParams(directoryID: directory, path: name, params: params)
+            shared.noteCatalogMutation(volumeID: entry.volumeID)
             return .success()
         } catch {
             logger.warning("SetFileDirParms failed: \(error)")
@@ -724,8 +729,8 @@ extension AFPSessionHandler {
         if bitmap & 0x0008 != 0 {  // Bit 3: Modification date (4B)
             entry.append(contentsOf: item.modificationDate.bigEndianBytes)
         }
-        if bitmap & 0x0010 != 0 {  // Bit 4: Backup date (4B)
-            entry.append(contentsOf: UInt32(0x80000000).bigEndianBytes)  // Never
+        if bitmap & 0x0010 != 0 {  // Bit 4: Backup date (4B; 0x80000000 = never backed up)
+            entry.append(contentsOf: item.backupDate.bigEndianBytes)
         }
         if bitmap & 0x0020 != 0 {  // Bit 5: FinderInfo (32B)
             entry.append(Self.finderInfo32(item.finderInfo))

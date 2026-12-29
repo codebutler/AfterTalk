@@ -9,6 +9,7 @@
 import Foundation
 import CImGui
 import SwiftImGui
+import Utilities
 
 /// Cross-platform state for the "Launch automatically at login" toggle.
 enum LoginItemState: Equatable {
@@ -69,5 +70,31 @@ enum PlatformBridge {
         } catch {
             return false
         }
+    }
+
+    /// Reads the host OS/browser clipboard into a unified ``MacClipboardContent`` snapshot
+    /// containing UTF-8 text and/or PNG image data.
+    static func readClipboardContent() -> MacClipboardContent? {
+        let text = readClipboardText()
+        let png = readClipboardImagePNG()
+        let nonEmptyText = (text?.isEmpty == false) ? text : nil
+        guard nonEmptyText != nil || png != nil else { return nil }
+        var width: Int?
+        var height: Int?
+        if let png, let decoded = try? MacPNGDecoder.decode(png) {
+            width = decoded.width
+            height = decoded.height
+        }
+        return MacClipboardContent(
+            text: nonEmptyText,
+            pngImage: png,
+            imageWidth: width,
+            imageHeight: height
+        )
+    }
+
+    /// Writes a ``MacClipboardContent`` snapshot (text and/or PNG image) to the host OS/browser clipboard.
+    static func writeClipboardContent(_ content: MacClipboardContent) {
+        writeClipboard(text: content.text, pngImage: content.pngImage)
     }
 }

@@ -332,6 +332,10 @@ final class AFPServerSharedState: @unchecked Sendable {
     private var liveVolumes: [LiveVolumeEntry] = []
     private var nextVolumeIDCursor: UInt16 = 1
     private var desktops: [UInt16: InMemoryDesktopDatabase] = [:]
+    /// Per-volume monotonic catalog modification counters incremented on structural/metadata
+    /// AFP mutations so `FPCatSearch` / `FPCatSearchExt` detects stale `CatPosition` cursors
+    /// across sessions and returns `kFPCatalogChanged` (`-5037`; *AFP Version 2.1* pp. 23, 28).
+    private var catalogGenerations: [UInt16: UInt64] = [:]
     /// AFP 3.1+ session tokens (`FPGetSessionToken` `0x40` / `FPDisconnectOldSession` `0x41`):
     /// maps opaque 16-byte server token -> owning session + user identity.
     private var sessionTokens: [Data: SessionTokenRecord] = [:]
@@ -445,6 +449,7 @@ final class AFPServerSharedState: @unchecked Sendable {
             }
             let removed = liveVolumes.remove(at: idx)
             desktops.removeValue(forKey: volumeID)
+            catalogGenerations.removeValue(forKey: volumeID)
             return removed
         }
     }
@@ -493,6 +498,18 @@ final class AFPServerSharedState: @unchecked Sendable {
             let database = InMemoryDesktopDatabase()
             desktops[volumeID] = database
             return database
+        }
+    }
+
+    /// Return the current monotonic catalog generation counter for `volumeID`.
+    func catalogGeneration(for volumeID: UInt16) -> UInt64 {
+        lock.withLock { catalogGenerations[volumeID] ?? 0 }
+    }
+
+    /// Increment the catalog generation counter for `volumeID` after any catalog-mutating AFP operation.
+    func noteCatalogMutation(volumeID: UInt16) {
+        lock.withLock {
+            catalogGenerations[volumeID, default: 0] &+= 1
         }
     }
 

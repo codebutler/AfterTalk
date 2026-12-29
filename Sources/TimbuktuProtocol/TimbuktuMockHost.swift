@@ -10,7 +10,7 @@
 
 public import Foundation
 import AppleTalkCore
-import Utilities
+public import Utilities
 
 /// Deterministic in-memory mock Timbuktu Pro host implementing ``TimbuktuTransportProvider``
 /// for loopback tests of auth (Guest, Registered User DES, Old Guest), QDP Observe/Control
@@ -43,6 +43,10 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
         public var screenHeight: Int = 48
         public var challenge: Data = Data([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88])
         public var initialQDPFrames: [Data] = []
+        /// Initial Scrap Manager flavors served by Service 4 (`clipboard`).
+        public var initialClipboardFlavors: [MacScrapFlavor] = []
+        /// Optional forced OSStatus error returned by Service 4 (`clipboard`) for error-path tests.
+        public var clipboardErrorStatus: Int16 = 0
         public init() {}
     }
 
@@ -59,12 +63,14 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
     private var nextToken: UInt32 = 0x1020_3040
     private var receivedInputs: [ReceivedInput] = []
     private var receivedFiles: [ReceivedFile] = []
+    private var clipboardFlavors: [MacScrapFlavor]
     private var activeTasks: [Task<Void, Never>] = []
 
     public nonisolated let endpointDescription: String = "mock-timbuktu-host"
 
     public init(configuration: Configuration = Configuration()) {
         self.config = configuration
+        self.clipboardFlavors = configuration.initialClipboardFlavors
     }
 
     public func recordedInputs() -> [ReceivedInput] {
@@ -73,6 +79,16 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
 
     public func recordedFiles() -> [ReceivedFile] {
         receivedFiles
+    }
+
+    /// Returns the mock host's current Scrap Manager flavors (updated by Service 4 push).
+    public func currentClipboardFlavors() -> [MacScrapFlavor] {
+        clipboardFlavors
+    }
+
+    /// Replaces the mock host's Scrap Manager flavors (served by Service 4 pull).
+    public func setClipboardFlavors(_ flavors: [MacScrapFlavor]) {
+        clipboardFlavors = flavors
     }
 
     // MARK: - TimbuktuTransportProvider
@@ -141,7 +157,12 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
             buf[0x6A + i] = config.challenge[config.challenge.startIndex + i]
         }
         buf[0x76] = service.rawValue
-        let svcVer: UInt16 = (service == .send) ? TimbuktuConstants.maxSendVersion : TimbuktuConstants.maxScreenShareVersion
+        let svcVer: UInt16
+        switch service {
+        case .send: svcVer = TimbuktuConstants.maxSendVersion
+        case .clipboard: svcVer = TimbuktuConstants.maxClipboardVersion
+        default: svcVer = TimbuktuConstants.maxScreenShareVersion
+        }
         TimbuktuWire.writeU16BE(svcVer, into: &buf, at: 0x78)
         buf[0x7B] = config.guestAllowed ? 1 : 0
         buf[0x7C] = config.guestAllowed ? 0 : 1
@@ -166,7 +187,13 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
             buf[off + 1] = config.guestAllowed ? 1 : 0
             buf[off + 2] = config.guestAllowed ? 0 : 1
             buf[off + 3] = config.oldGuestPassword != nil ? 1 : 0
-            TimbuktuWire.writeU16BE(svc == 2 ? 5 : 11, into: &buf, at: off + 6)
+            let legacyVer: UInt16
+            switch svc {
+            case 2: legacyVer = TimbuktuConstants.maxSendVersion
+            case 4: legacyVer = TimbuktuConstants.maxClipboardVersion
+            default: legacyVer = TimbuktuConstants.maxScreenShareVersion
+            }
+            TimbuktuWire.writeU16BE(legacyVer, into: &buf, at: off + 6)
             TimbuktuWire.writeU16BE(UInt16(150 + svc), into: &buf, at: off + 8)
         }
         return Data(buf)
@@ -240,7 +267,12 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
         nextPort = (nextPort >= 250) ? 200 : nextPort + 1
         let token = nextToken
         nextToken &+= 1
-        let maxSupported: UInt16 = (svcID == .send) ? TimbuktuConstants.maxSendVersion : TimbuktuConstants.maxScreenShareVersion
+        let maxSupported: UInt16
+        switch svcID {
+        case .send: maxSupported = TimbuktuConstants.maxSendVersion
+        case .clipboard: maxSupported = TimbuktuConstants.maxClipboardVersion
+        default: maxSupported = TimbuktuConstants.maxScreenShareVersion
+        }
         let negVer = min(maxSvcVer, maxSupported)
         pendingSessions[port] = PendingSession(
             clientCookie: clientCookie,
@@ -309,7 +341,13 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
         var reply = [UInt8](repeating: 0, count: 0x1A)
         TimbuktuWire.writeI16BE(err, into: &reply, at: 0x00)
         reply[0x05] = svcID.rawValue
-        let negVer = min(maxSvcVer, svcID == .send ? 5 : 11)
+        let maxLegacy: UInt16
+        switch svcID {
+        case .send: maxLegacy = TimbuktuConstants.maxSendVersion
+        case .clipboard: maxLegacy = TimbuktuConstants.maxClipboardVersion
+        default: maxLegacy = TimbuktuConstants.maxScreenShareVersion
+        }
+        let negVer = min(maxSvcVer, maxLegacy)
         TimbuktuWire.writeU16BE(negVer, into: &reply, at: 0x06)
         TimbuktuWire.writeI16BE(Int16(config.screenWidth), into: &reply, at: 0x08)
         TimbuktuWire.writeI16BE(Int16(config.screenHeight), into: &reply, at: 0x0A)
@@ -326,16 +364,106 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
             await runScreenShareHost(stream, qdpVer: negotiatedVersion)
         case .send:
             await runSendHost(stream, version: negotiatedVersion)
+        case .clipboard:
+            await runClipboardHost(stream)
         default:
             break
         }
     }
 
+    /// Simulates Timbuktu Pro 5.0 Service 4 (`CH_TClipboardServiceHandler`,
+    /// `pef_2_Host.ScreenSharingHost.ppc.pef @ 0x1000aba0..0x1000add4`) over `stream`.
+    private func runClipboardHost(_ stream: TimbuktuLoopbackStream) async {
+        while let opData = try? await TimbuktuClient.readExact(from: stream, count: 1, timeout: .seconds(5)) {
+            let op = opData[opData.startIndex]
+            if op == TimbuktuClipboardOpcode.noop.rawValue {
+                continue
+            } else if op == TimbuktuClipboardOpcode.pushStart.rawValue {
+                // Read 4-byte allocSize, reply Int16 status.
+                guard (try? await TimbuktuClient.readExact(from: stream, count: 4, timeout: .seconds(5))) != nil else {
+                    return
+                }
+                let startErr = config.clipboardErrorStatus
+                try? await stream.send(TimbuktuClipboardWire.encodeStatus(startErr))
+                guard startErr == 0 else { continue }
+
+                var incoming = Data()
+                var aborted = false
+                while let subOpData = try? await TimbuktuClient.readExact(from: stream, count: 1, timeout: .seconds(5)) {
+                    let subOp = subOpData[subOpData.startIndex]
+                    if subOp == TimbuktuClipboardOpcode.pushChunk.rawValue {
+                        guard let lenData = try? await TimbuktuClient.readExact(from: stream, count: 2, timeout: .seconds(5)) else {
+                            return
+                        }
+                        let len = Int(TimbuktuWire.readU16BE(lenData, at: 0))
+                        guard len < 0x404 else { return }
+                        if len > 0 {
+                            guard let chunk = try? await TimbuktuClient.readExact(from: stream, count: len, timeout: .seconds(5)) else {
+                                return
+                            }
+                            incoming.append(chunk)
+                        }
+                    } else if subOp == TimbuktuClipboardOpcode.pushEnd.rawValue {
+                        guard let flagData = try? await TimbuktuClient.readExact(from: stream, count: 1, timeout: .seconds(5)) else {
+                            return
+                        }
+                        aborted = flagData[flagData.startIndex] != 0
+                        break
+                    } else {
+                        return
+                    }
+                }
+                if !aborted {
+                    if let decoded = try? MacClipboardCodec.decodeScrapBuffer(incoming) {
+                        clipboardFlavors = decoded
+                        try? await stream.send(TimbuktuClipboardWire.encodeStatus(0))
+                    } else {
+                        try? await stream.send(TimbuktuClipboardWire.encodeStatus(-50))
+                    }
+                }
+            } else if op == TimbuktuClipboardOpcode.pullStart.rawValue {
+                let prepErr = config.clipboardErrorStatus
+                try? await stream.send(TimbuktuClipboardWire.encodeStatus(prepErr))
+                guard prepErr == 0 else { continue }
+
+                let (scrapData, maxFlavorBytes) = MacClipboardCodec.encodeScrapBuffer(clipboardFlavors)
+                let header = TimbuktuClipboardWire.encodePullHeader(
+                    maxFlavorBytes: maxFlavorBytes,
+                    totalScrapBytes: UInt32(scrapData.count)
+                )
+                try? await stream.send(header)
+
+                guard let ackData = try? await TimbuktuClient.readExact(from: stream, count: 2, timeout: .seconds(5)),
+                      let ackStatus = try? TimbuktuClipboardWire.decodeStatus(ackData),
+                      ackStatus == 0 else {
+                    continue
+                }
+
+                var offset = scrapData.startIndex
+                while offset < scrapData.endIndex {
+                    let end = min(offset + TimbuktuConstants.clipboardMaxChunkSize, scrapData.endIndex)
+                    let chunk = Data(scrapData[offset..<end])
+                    if let framed = try? TimbuktuClipboardWire.encodePullChunk(chunk) {
+                        try? await stream.send(framed)
+                    }
+                    offset = end
+                }
+                try? await stream.send(TimbuktuClipboardWire.encodePullEnd(status: 0))
+            } else {
+                return
+            }
+        }
+    }
+
     private func runScreenShareHost(_ stream: TimbuktuLoopbackStream, qdpVer: UInt16) async {
-        // Advertise Host Capabilities (0x82, 5 bytes: [0x82][caps:u32 BE]) with compact keys enabled.
+        // Advertise Host Capabilities (0x82, 5 bytes: [0x82][caps:u32 BE]) with compact keys + clipboard enabled.
         var caps = [UInt8](repeating: 0, count: 5)
         caps[0] = 0x82
-        TimbuktuWire.writeU32BE(TimbuktuConstants.hostCapCompactKeys, into: &caps, at: 1)
+        TimbuktuWire.writeU32BE(
+            TimbuktuConstants.hostCapCompactKeys | TimbuktuConstants.hostCapClipboard,
+            into: &caps,
+            at: 1
+        )
         try? await stream.send(Data(caps))
 
         // Send QDP stream header + configured frames (or default solid test frame).

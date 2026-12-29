@@ -229,6 +229,12 @@ public actor TimbuktuScreenSession {
         try await sendInput(.key(adbKeyCode: adbKeyCode, character: character, isKeyUp: true, modifiers: modifiers))
     }
 
+    /// True if the remote Timbuktu host advertised ``TimbuktuConstants/hostCapClipboard``
+    /// (`0x04000000`) in its ScreenShare `0x82` capabilities message.
+    public var supportsClipboard: Bool {
+        (hostCapabilities & TimbuktuConstants.hostCapClipboard) != 0
+    }
+
     /// Types an ASCII/MacRoman string into the remote Classic Mac using authentic US Mac ADB
     /// virtual keycodes (`Inside Macintosh: Toolbox Essentials` Fig. 2-10).
     public func typeText(_ text: String, interKeyDelay: Duration = .milliseconds(30)) async throws {
@@ -239,6 +245,26 @@ public actor TimbuktuScreenSession {
                 try await Task.sleep(for: interKeyDelay)
             }
         }
+    }
+
+    /// Types host clipboard text as keystrokes into the remote Classic Mac (fallback for System 6
+    /// or older Timbuktu hosts that do not advertise ``TimbuktuConstants/hostCapClipboard``).
+    ///
+    /// Normalizes `\r\n` and `\n` to Classic Mac Return (`0x0D`) before emitting ADB keystrokes.
+    /// Returns the number of keystrokes transmitted.
+    @discardableResult
+    public func typeClipboardText(_ text: String, interKeyDelay: Duration = .milliseconds(25)) async throws -> Int {
+        let normalized = MacClipboardCodec.normalizeLineEndingsToCR(text)
+        var count = 0
+        for scalar in normalized.unicodeScalars {
+            let (code, charByte, mods) = TimbuktuADBKeyMap.lookup(scalar)
+            try await pressKey(adbKeyCode: code, character: charByte, modifiers: mods, holdDuration: .milliseconds(15))
+            count += 1
+            if interKeyDelay > .zero {
+                try await Task.sleep(for: interKeyDelay)
+            }
+        }
+        return count
     }
 
     /// Gracefully closes the screen-sharing session and stops the reader task.

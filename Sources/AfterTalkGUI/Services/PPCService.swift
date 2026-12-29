@@ -19,6 +19,7 @@ import AppleTalkCore
 import AFPProtocol
 import PPCToolbox
 import Shared
+import Utilities
 
 /// Transport mode selectable in the Program Linking window.
 enum PPCTransportMode: Int32, CaseIterable {
@@ -120,6 +121,8 @@ final class PPCService {
     @State var isListingPorts: Bool = false
     @State var isSendingEvent: Bool = false
     @State var isFetchingDictionary: Bool = false
+    @State var isSyncingClipboard: Bool = false
+    @State var clipboardStatusText: String = "Ready"
     @State var statusMessage: String = "Click Scan Hosts to discover Macs with Program Linking enabled."
     @State var errorMessage: String = ""
     @State var eventLog: [PPCEventLogEntry] = []
@@ -584,6 +587,272 @@ final class PPCService {
             label: "\(cls.quotedDescription)/\(eid.quotedDescription)",
             useHelper: useHelper
         )
+    }
+
+    // MARK: - Bidirectional Clipboard Sync (Standard Additions 'Jons'/'gClp' & 'pClp')
+
+    /// Pulls the remote Classic Mac's clipboard over Program Linking (EtherTalk PPC or `eppc://`)
+    /// and writes the converted UTF-8 text and/or PNG image to the host clipboard.
+    func pullClipboard(
+        useHelper: (String) -> Bool,
+        onComplete: (@MainActor (Result<MacClipboardContent, any Error>) -> Void)? = nil
+    ) {
+        let mode = activeTransportMode
+        let host = selectedHost
+        let eppcHostVal = eppcHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let eppcPortVal = UInt16(eppcPort) ?? PPCConstants.defaultEPPCPort
+        let targetPort = selectedPort?.port
+            ?? PPCClient.matchPort(named: "Finder", in: ports)
+            ?? PPCPortRec(name: "Finder", kind: .string("MACSep01"))
+        let auth = currentAuth
+
+        if isDemoMode {
+            let demoText = "Copied from \(host?.name ?? "Power Mac G4") via Program Linking"
+            let content = MacClipboardContent(text: demoText)
+            PlatformBridge.writeClipboardContent(content)
+            clipboardStatusText = "Pulled \(content.summaryDescription)"
+            statusMessage = clipboardStatusText
+            appendLog(
+                target: "\(targetPort.name) @ \(host?.name ?? eppcHostVal)",
+                summary: "Get Clipboard ('Jons'/'gClp')",
+                reply: "OK — \(content.summaryDescription)"
+            )
+            onComplete?(.success(content))
+            return
+        }
+
+        if mode != .eppcTCP && host == nil {
+            errorMessage = "Select a Program Linking host first."
+            clipboardStatusText = errorMessage
+            return
+        }
+        if mode == .eppcTCP && eppcHostVal.isEmpty {
+            errorMessage = "Enter an eppc:// host or IP address first."
+            clipboardStatusText = errorMessage
+            return
+        }
+
+        errorMessage = ""
+        isSyncingClipboard = true
+        clipboardStatusText = "Pulling clipboard..."
+        statusMessage = "Pulling clipboard from \(targetPort.name)..."
+        let hostUseXPC = host.map { useHelper($0.interface) } ?? false
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isSyncingClipboard = false }
+            do {
+                let content: MacClipboardContent
+                let targetLabel: String
+                if mode == .eppcTCP {
+                    targetLabel = "\(targetPort.name) @ \(eppcHostVal)"
+                    content = try await PlatformBridge.pullEPPCClipboard(
+                        host: eppcHostVal,
+                        port: eppcPortVal,
+                        targetPort: targetPort,
+                        auth: auth
+                    )
+                } else {
+                    guard let host else { throw PPCError.protocolError("No Program Linking host selected.") }
+                    targetLabel = "\(targetPort.name) @ \(host.name)"
+                    content = try await Self.pullAppleTalkClipboard(
+                        host: host,
+                        targetPort: targetPort,
+                        auth: auth,
+                        useXPC: hostUseXPC
+                    )
+                }
+
+                if content.isEmpty {
+                    self.clipboardStatusText = "Remote clipboard is empty"
+                } else {
+                    PlatformBridge.writeClipboardContent(content)
+                    self.clipboardStatusText = "Pulled \(content.summaryDescription)"
+                }
+                self.statusMessage = self.clipboardStatusText
+                self.appendLog(
+                    target: targetLabel,
+                    summary: "Get Clipboard ('Jons'/'gClp')",
+                    reply: "OK — \(content.summaryDescription)"
+                )
+                onComplete?(.success(content))
+            } catch {
+                self.errorMessage = error.localizedDescription
+                self.clipboardStatusText = "Pull failed: \(error.localizedDescription)"
+                self.statusMessage = "Failed to pull clipboard."
+                onComplete?(.failure(error))
+            }
+        }
+    }
+
+    /// Pushes the host clipboard (or `overrideContent`) to the remote Classic Mac over Program
+    /// Linking (`'Jons'`/`'pClp'`, converting UTF-8→MacRoman/CR and PNG→PICT v2).
+    func pushClipboard(
+        overrideContent: MacClipboardContent? = nil,
+        useHelper: (String) -> Bool,
+        onComplete: (@MainActor (Result<MacClipboardContent, any Error>) -> Void)? = nil
+    ) {
+        guard let content = overrideContent ?? PlatformBridge.readClipboardContent(), !content.isEmpty else {
+            clipboardStatusText = "Host clipboard is empty"
+            statusMessage = clipboardStatusText
+            return
+        }
+
+        let mode = activeTransportMode
+        let host = selectedHost
+        let eppcHostVal = eppcHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let eppcPortVal = UInt16(eppcPort) ?? PPCConstants.defaultEPPCPort
+        let targetPort = selectedPort?.port
+            ?? PPCClient.matchPort(named: "Finder", in: ports)
+            ?? PPCPortRec(name: "Finder", kind: .string("MACSep01"))
+        let auth = currentAuth
+
+        if isDemoMode {
+            clipboardStatusText = "Pushed \(content.summaryDescription)"
+            statusMessage = clipboardStatusText
+            appendLog(
+                target: "\(targetPort.name) @ \(host?.name ?? eppcHostVal)",
+                summary: "Set Clipboard ('Jons'/'pClp')",
+                reply: "OK — \(content.summaryDescription)"
+            )
+            onComplete?(.success(content))
+            return
+        }
+
+        if mode != .eppcTCP && host == nil {
+            errorMessage = "Select a Program Linking host first."
+            clipboardStatusText = errorMessage
+            return
+        }
+        if mode == .eppcTCP && eppcHostVal.isEmpty {
+            errorMessage = "Enter an eppc:// host or IP address first."
+            clipboardStatusText = errorMessage
+            return
+        }
+
+        errorMessage = ""
+        isSyncingClipboard = true
+        clipboardStatusText = "Pushing clipboard..."
+        statusMessage = "Pushing clipboard to \(targetPort.name)..."
+        let hostUseXPC = host.map { useHelper($0.interface) } ?? false
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.isSyncingClipboard = false }
+            do {
+                let targetLabel: String
+                if mode == .eppcTCP {
+                    targetLabel = "\(targetPort.name) @ \(eppcHostVal)"
+                    try await PlatformBridge.pushEPPCClipboard(
+                        host: eppcHostVal,
+                        port: eppcPortVal,
+                        targetPort: targetPort,
+                        auth: auth,
+                        content: content
+                    )
+                } else {
+                    guard let host else { throw PPCError.protocolError("No Program Linking host selected.") }
+                    targetLabel = "\(targetPort.name) @ \(host.name)"
+                    try await Self.pushAppleTalkClipboard(
+                        content,
+                        to: host,
+                        targetPort: targetPort,
+                        auth: auth,
+                        useXPC: hostUseXPC
+                    )
+                }
+
+                self.clipboardStatusText = "Pushed \(content.summaryDescription)"
+                self.statusMessage = self.clipboardStatusText
+                self.appendLog(
+                    target: targetLabel,
+                    summary: "Set Clipboard ('Jons'/'pClp')",
+                    reply: "OK — \(content.summaryDescription)"
+                )
+                onComplete?(.success(content))
+            } catch {
+                self.errorMessage = error.localizedDescription
+                self.clipboardStatusText = "Push failed: \(error.localizedDescription)"
+                self.statusMessage = "Failed to push clipboard."
+                onComplete?(.failure(error))
+            }
+        }
+    }
+
+    /// Reusable non-UI helper pulling clipboard from a specific AppleTalk `PPCHostEntry`
+    /// (called by `PPCService`, `AppState+Clipboard`, and future Network Map actions).
+    nonisolated static func pullAppleTalkClipboard(
+        host: PPCHostEntry,
+        targetPort: PPCPortRec? = nil,
+        portName: String = "Finder",
+        auth: PPCAuth = .guest,
+        useXPC: Bool = false
+    ) async throws -> MacClipboardContent {
+        let replySocket: UInt8 = 0x97
+        let (io, localAddr) = try await openIO(
+            interface: host.interface,
+            useXPC: useXPC,
+            replySocket: replySocket
+        )
+        defer { Task { await io.close() } }
+        let resolvedPort: PPCPortRec
+        if let targetPort {
+            resolvedPort = targetPort
+        } else {
+            resolvedPort = await PPCClient.resolveTargetPort(
+                named: portName,
+                on: host.address,
+                over: io,
+                localSocket: localAddr.socket
+            )
+        }
+        let session = try await PPCClient.connect(
+            to: host.address,
+            port: resolvedPort,
+            auth: auth,
+            over: io,
+            localSocket: localAddr.socket
+        )
+        defer { Task { await session.end() } }
+        return try await session.getClipboard()
+    }
+
+    /// Reusable non-UI helper pushing clipboard to a specific AppleTalk `PPCHostEntry`.
+    nonisolated static func pushAppleTalkClipboard(
+        _ content: MacClipboardContent,
+        to host: PPCHostEntry,
+        targetPort: PPCPortRec? = nil,
+        portName: String = "Finder",
+        auth: PPCAuth = .guest,
+        useXPC: Bool = false
+    ) async throws {
+        let replySocket: UInt8 = 0x98
+        let (io, localAddr) = try await openIO(
+            interface: host.interface,
+            useXPC: useXPC,
+            replySocket: replySocket
+        )
+        defer { Task { await io.close() } }
+        let resolvedPort: PPCPortRec
+        if let targetPort {
+            resolvedPort = targetPort
+        } else {
+            resolvedPort = await PPCClient.resolveTargetPort(
+                named: portName,
+                on: host.address,
+                over: io,
+                localSocket: localAddr.socket
+            )
+        }
+        let session = try await PPCClient.connect(
+            to: host.address,
+            port: resolvedPort,
+            auth: auth,
+            over: io,
+            localSocket: localAddr.socket
+        )
+        defer { Task { await session.end() } }
+        try await session.setClipboard(content)
     }
 
     func fetchDictionary(useHelper: (String) -> Bool) {
