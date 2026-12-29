@@ -46,6 +46,9 @@ extension StandaloneMCPBackend {
     }
 
     public func startService(kind: String, config: [String: Value]?, serviceID: String?) async throws -> Value {
+        guard !isShuttingDown else {
+            throw AfterTalkMCPError.operationFailed("Backend is shutting down.")
+        }
         let lowerKind = kind.lowercased()
         let sid = serviceID ?? "\(lowerKind)_\(nextServiceNumber)"
         nextServiceNumber += 1
@@ -434,6 +437,11 @@ extension StandaloneMCPBackend {
 
         default:
             throw AfterTalkMCPError.invalidArgument("Unknown service kind '\(kind)'.")
+        }
+
+        if isShuttingDown {
+            _ = try? await stopService(serviceID: sid, graceSeconds: 0, message: nil)
+            throw AfterTalkMCPError.operationFailed("Backend is shutting down.")
         }
 
         await eventBus.notifyResourceUpdated("aftertalk://services", "aftertalk://services/\(sid)/snapshot")

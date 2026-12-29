@@ -278,11 +278,25 @@ public actor BSDPServer {
         responder.images = images
     }
 
+    private var isStarting = false
+    private var lifecycleGeneration: UInt64 = 0
+
     /// Start listening on UDP `configuration.host:configuration.port` and return the actual bound port.
     @discardableResult
     public func start() async throws -> UInt16 {
         if isRunning, let port = boundPortValue {
             return port
+        }
+        guard !isStarting else {
+            throw BSDPServerError.bindFailed(port: configuration.port, underlying: "BSDPServer start already in progress")
+        }
+        isStarting = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        defer {
+            if lifecycleGeneration == gen {
+                isStarting = false
+            }
         }
 
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
@@ -305,6 +319,11 @@ public actor BSDPServer {
                 host: configuration.host,
                 port: Int(configuration.port)
             ).get()
+            guard lifecycleGeneration == gen else {
+                try? await bound.close().get()
+                try? await group.shutdownGracefully()
+                throw CancellationError()
+            }
             let actualPort = UInt16(bound.localAddress?.port ?? Int(configuration.port))
             self.eventLoopGroup = group
             self.channel = bound
@@ -316,6 +335,9 @@ public actor BSDPServer {
             )
             await onEvent?(.started(host: configuration.host, port: actualPort))
             return actualPort
+        } catch is CancellationError {
+            try? await group.shutdownGracefully()
+            throw CancellationError()
         } catch {
             try? await group.shutdownGracefully()
             throw Self.classifyBindError(error, port: configuration.port)
@@ -324,6 +346,8 @@ public actor BSDPServer {
 
     /// Stop listening and gracefully shut down the NIO event loop group.
     public func stop() async {
+        lifecycleGeneration &+= 1
+        isStarting = false
         guard isRunning || channel != nil || eventLoopGroup != nil else { return }
         isRunning = false
 
@@ -380,10 +404,12 @@ public actor BSDPServer {
 
         // Pre-provision the per-client shadow image asynchronously before entering the synchronous responder
         // when this is a BSDP SELECT or eligible NetBoot 1.0 request.
+        let gen = lifecycleGeneration
         var precomputedShadow: NetBootShadowReplyInfo? = nil
         if let targetImage = resolveImageForPreProvision(request: request) {
             precomputedShadow = await shadowProvisioner(mac, targetImage)
         }
+        guard isRunning, lifecycleGeneration == gen, let activeChannel = self.channel else { return }
 
         let fallbackShared = configuration.sharedVolumeName
         let fallbackShadow = configuration.shadowVolumeName
@@ -421,7 +447,7 @@ public actor BSDPServer {
         }
 
         let wireBytes = reply.packet.encode()
-        var outBuf = channel.allocator.buffer(capacity: wireBytes.count)
+        var outBuf = activeChannel.allocator.buffer(capacity: wireBytes.count)
         outBuf.writeBytes(wireBytes)
         let envelope = AddressedEnvelope(remoteAddress: destAddress, data: outBuf)
         channel.writeAndFlush(envelope, promise: nil)

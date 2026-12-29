@@ -781,6 +781,8 @@ extension ARAPSharingService {
             autoStart = true
         }
         persistConfig()
+        runToken &+= 1
+        let myToken = runToken
         isStarting = true
         statusMessage = "Starting Dial-In Server..."
 
@@ -789,7 +791,8 @@ extension ARAPSharingService {
             router: attachedRouter,
             onUpdate: { [weak self] snap in
                 Task { @MainActor [weak self] in
-                    self?.applySnapshot(snap)
+                    guard let self, self.runToken == myToken else { return }
+                    self.applySnapshot(snap)
                 }
             }
         )
@@ -798,9 +801,17 @@ extension ARAPSharingService {
         serviceTask = Task { [weak self] in
             do {
                 try await arapServer.start()
+                let stillActive = await MainActor.run { [weak self] in
+                    guard let self else { return false }
+                    return self.runToken == myToken && !Task.isCancelled
+                }
+                guard stillActive else {
+                    await arapServer.stop()
+                    return
+                }
                 let snap = await arapServer.snapshot()
                 await MainActor.run {
-                    guard let self else { return }
+                    guard let self, self.runToken == myToken, !Task.isCancelled else { return }
                     self.isStarting = false
                     self.isRunning = true
                     self.applySnapshot(snap)
@@ -811,25 +822,29 @@ extension ARAPSharingService {
                     )
                 }
             } catch {
+                await arapServer.stop()
                 await MainActor.run {
-                    guard let self else { return }
+                    guard let self, self.runToken == myToken else { return }
                     self.isStarting = false
                     self.isRunning = false
                     self.server = nil
-                    self.errorMessage = error.localizedDescription
-                    self.statusMessage = "Dial-In Server failed to start."
-                    self.appendLog(
-                        event: "Error",
-                        clientLabel: "Server",
-                        detail: error.localizedDescription,
-                        isError: true
-                    )
+                    if !(error is CancellationError) {
+                        self.errorMessage = error.localizedDescription
+                        self.statusMessage = "Dial-In Server failed to start."
+                        self.appendLog(
+                            event: "Error",
+                            clientLabel: "Server",
+                            detail: error.localizedDescription,
+                            isError: true
+                        )
+                    }
                 }
             }
         }
     }
 
     func stop(persistStop: Bool = true) {
+        runToken &+= 1
         if persistStop {
             autoStart = false
             persistConfig()
@@ -970,8 +985,18 @@ extension TimeServerService {
         let tlConfig = serviceConfig.buildTimeLordConfiguration()
         let sntpConfig = serviceConfig.buildSNTPConfiguration()
 
+        runToken &+= 1
+        let myToken = runToken
+        let priorStop = pendingStopTask
+
         serviceTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            if let priorStop {
+                await priorStop.value
+            }
+            guard let self, self.runToken == myToken, !Task.isCancelled else {
+                if let io = timeLordIO { await io.close() }
+                return
+            }
 
             var activeTL: TimeLordServer?
             var activeSNTP: SNTPServer?
@@ -985,6 +1010,10 @@ extension TimeServerService {
                 )
                 do {
                     let bound = try await server.start()
+                    guard self.runToken == myToken, !Task.isCancelled else {
+                        await server.stop()
+                        return
+                    }
                     activeTL = server
                     self.timeLordServer = server
                     self.timeLordRunning = true
@@ -992,22 +1021,37 @@ extension TimeServerService {
                     self.timeLordAddress = "\(bound.network).\(bound.node).\(bound.socket)"
                 } catch {
                     await server.stop()
-                    self.timeLordWarning = PlatinumForm.friendlyError(error)
+                    if self.runToken == myToken {
+                        self.timeLordWarning = PlatinumForm.friendlyError(error)
+                    }
                 }
             }
 
-            if startSNTP {
+            if startSNTP && self.runToken == myToken && !Task.isCancelled {
                 let server = SNTPServer(configuration: sntpConfig)
                 do {
                     let boundPort = try await server.start()
+                    guard self.runToken == myToken, !Task.isCancelled else {
+                        await server.stop()
+                        await activeTL?.stop()
+                        return
+                    }
                     activeSNTP = server
                     self.sntpServer = server
                     self.sntpRunning = true
                     self.sntpBoundPort = boundPort
                 } catch {
                     await server.stop()
-                    self.sntpWarning = error.localizedDescription
+                    if self.runToken == myToken {
+                        self.sntpWarning = error.localizedDescription
+                    }
                 }
+            }
+
+            guard self.runToken == myToken, !Task.isCancelled else {
+                await activeSNTP?.stop()
+                await activeTL?.stop()
+                return
             }
 
             if activeTL == nil && activeSNTP == nil {
@@ -1024,15 +1068,17 @@ extension TimeServerService {
             self.isRunning = true
             self.updateStatusSummary()
 
-            while !Task.isCancelled && self.isRunning {
+            while !Task.isCancelled && self.runToken == myToken && self.isRunning {
                 let tlSnap = await activeTL?.snapshot()
                 let sntpSnap = await activeSNTP?.snapshot()
+                guard !Task.isCancelled, self.runToken == myToken, self.isRunning else { break }
                 self.applySnapshots(timeLord: tlSnap, sntp: sntpSnap)
                 try? await Task.sleep(for: .milliseconds(500))
             }
 
             await activeSNTP?.stop()
             await activeTL?.stop()
+            guard self.runToken == myToken else { return }
             self.timeLordServer = nil
             self.sntpServer = nil
             self.isStarting = false
@@ -1054,6 +1100,7 @@ extension TimeServerService {
     }
 
     func stop(persistStop: Bool = true) {
+        runToken &+= 1
         if persistStop {
             autoStart = false
             persistConfig()
@@ -1073,7 +1120,7 @@ extension TimeServerService {
         timeLordServer = nil
         sntpServer = nil
         if tl != nil || sntp != nil {
-            Task {
+            pendingStopTask = Task {
                 await sntp?.stop()
                 await tl?.stop()
             }
@@ -1282,8 +1329,18 @@ extension PrintSharingService {
             papSetup = .none
         }
 
+        printRunToken &+= 1
+        let myToken = printRunToken
+        let priorStop = pendingStopTask
+
         serverTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            if let priorStop {
+                await priorStop.value
+            }
+            guard let self, self.printRunToken == myToken, !Task.isCancelled else {
+                if case .sharedIO(let io) = papSetup { await io.close() }
+                return
+            }
             let resolver = self.peerNameResolver
 
             var activePAP: PAPMultiPrinterServer?
@@ -1334,6 +1391,9 @@ extension PrintSharingService {
                     )
                     let boundPort = try await lpr.start()
                     activeLPR = lpr
+                    guard self.printRunToken == myToken, !Task.isCancelled else {
+                        throw CancellationError()
+                    }
                     self.lprServer = lpr
                     self.boundLPRPort = boundPort
                     let hostIP = LPRNetworkHelper.localIPv4Addresses().first ?? "127.0.0.1"
@@ -1411,6 +1471,9 @@ extension PrintSharingService {
                     self.multiServer = multi
                     let boundList = try await multi.start()
                     activePAP = multi
+                    guard self.printRunToken == myToken, !Task.isCancelled else {
+                        throw CancellationError()
+                    }
                     self.boundInterface = interfaceName
                     if let first = boundList.first {
                         self.boundAddress = "\(first.address.network).\(first.address.node)"
@@ -1418,6 +1481,9 @@ extension PrintSharingService {
                     self.activePrinterSummary = boundList.map(\.printerType.displayName).joined(separator: ", ")
                 }
 
+                guard self.printRunToken == myToken, !Task.isCancelled else {
+                    throw CancellationError()
+                }
                 self.isStarting = false
                 self.isRunning = true
                 if !self.activePrinterSummary.isEmpty && !self.boundLPRAddress.isEmpty {
@@ -1428,19 +1494,24 @@ extension PrintSharingService {
                     self.statusMessage = "Sharing \(self.activePrinterSummary) on \(ifaceLabel) (\(self.boundAddress))"
                 }
 
-                while !Task.isCancelled && self.isRunning {
+                while !Task.isCancelled && self.printRunToken == myToken && self.isRunning {
                     try? await Task.sleep(for: .milliseconds(250))
                 }
             } catch is CancellationError {
                 // Normal stop
             } catch let lprError as LPRServerError {
-                self.errorMessage = lprError.localizedDescription
+                if self.printRunToken == myToken {
+                    self.errorMessage = lprError.localizedDescription
+                }
             } catch {
-                self.errorMessage = PlatinumForm.friendlyError(error)
+                if self.printRunToken == myToken {
+                    self.errorMessage = PlatinumForm.friendlyError(error)
+                }
             }
 
             await activeLPR?.stop()
             await activePAP?.stop()
+            guard self.printRunToken == myToken else { return }
             self.lprServer = nil
             self.multiServer = nil
             self.isStarting = false
@@ -1459,6 +1530,7 @@ extension PrintSharingService {
     }
 
     func stop(persistStop: Bool = true) {
+        printRunToken &+= 1
         if persistStop {
             autoStart = false
             persistConfig()
@@ -1482,7 +1554,7 @@ extension PrintSharingService {
         boundLPRPort = 0
         activePrinterSummary = ""
         if activePAP != nil || activeLPR != nil {
-            Task {
+            pendingStopTask = Task {
                 await activeLPR?.stop()
                 await activePAP?.stop()
             }
@@ -1589,11 +1661,17 @@ extension PrintSharingService {
         }
         persistConfig()
 
+        airPrintRunToken &+= 1
+        let myToken = airPrintRunToken
+        let priorStop = pendingAirPrintStopTask
         isAirPrintStarting = true
         airPrintStatusMessage = "Starting AirPrint Bridge on :\(effectivePort)..."
 
         airPrintTask = Task { @MainActor [weak self] in
-            guard let self else {
+            if let priorStop {
+                await priorStop.value
+            }
+            guard let self, self.airPrintRunToken == myToken, !Task.isCancelled else {
                 await io.close()
                 return
             }
@@ -1615,6 +1693,9 @@ extension PrintSharingService {
             do {
                 let boundPort = try await bridge.start()
                 let advertisedHost = await bridge.advertisedHost
+                guard self.airPrintRunToken == myToken, !Task.isCancelled else {
+                    throw CancellationError()
+                }
                 self.airPrintBoundPort = boundPort
                 self.airPrintBoundAddress = "\(advertisedHost):\(boundPort)"
                 self.isAirPrintStarting = false
@@ -1622,16 +1703,19 @@ extension PrintSharingService {
                 let bonjourLabel = bridgeConfig.enableBonjour ? ", Bonjour _ipp._tcp" : ""
                 self.airPrintStatusMessage = "Listening on \(self.airPrintBoundAddress), \(PlatinumForm.plural(bridgeConfig.activePrinters.count, "printer"))\(bonjourLabel)"
 
-                while !Task.isCancelled && self.isAirPrintRunning {
+                while !Task.isCancelled && self.airPrintRunToken == myToken && self.isAirPrintRunning {
                     try? await Task.sleep(for: .milliseconds(250))
                 }
             } catch is CancellationError {
                 // Normal stop
             } catch {
-                self.airPrintErrorMessage = PlatinumForm.friendlyError(error)
+                if self.airPrintRunToken == myToken {
+                    self.airPrintErrorMessage = PlatinumForm.friendlyError(error)
+                }
             }
 
             await bridge.stop()
+            guard self.airPrintRunToken == myToken else { return }
             if self.airPrintBridge === bridge {
                 self.airPrintBridge = nil
             }
@@ -1646,6 +1730,7 @@ extension PrintSharingService {
     }
 
     func stopAirPrintBridge(persistStop: Bool = true) {
+        airPrintRunToken &+= 1
         if persistStop {
             autoStartAirPrint = false
             persistConfig()
@@ -1664,7 +1749,7 @@ extension PrintSharingService {
         airPrintBoundAddress = ""
         airPrintBoundPort = 0
         if let active {
-            Task {
+            pendingAirPrintStopTask = Task {
                 await active.stop()
             }
         }
@@ -1835,8 +1920,18 @@ extension MacIPGatewayService {
             return
         }
 
+        runToken &+= 1
+        let myToken = runToken
+        let priorStop = pendingStopTask
+
         gatewayTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            if let priorStop {
+                await priorStop.value
+            }
+            guard let self, self.runToken == myToken, !Task.isCancelled else {
+                await io.close()
+                return
+            }
             let gw = MacIPGateway(
                 io: io,
                 interface: interfaceName,
@@ -1846,6 +1941,9 @@ extension MacIPGatewayService {
             self.gateway = gw
             do {
                 let bound = try await gw.start()
+                guard self.runToken == myToken, !Task.isCancelled else {
+                    throw CancellationError()
+                }
                 self.isStarting = false
                 self.isRunning = true
                 self.boundInterface = interfaceName
@@ -1853,18 +1951,22 @@ extension MacIPGatewayService {
                 self.gatewayIPDisplay = config.gatewayIP.description
                 self.statusMessage = "Active on \(ifaceLabel), \(self.boundAddress)"
 
-                while !Task.isCancelled && self.isRunning {
+                while !Task.isCancelled && self.runToken == myToken && self.isRunning {
                     let snap = await gw.snapshot()
+                    guard !Task.isCancelled, self.runToken == myToken, self.isRunning else { break }
                     self.applySnapshot(snap)
                     try? await Task.sleep(for: .milliseconds(500))
                 }
             } catch is CancellationError {
                 // Normal stop
             } catch {
-                self.errorMessage = PlatinumForm.friendlyError(error)
+                if self.runToken == myToken {
+                    self.errorMessage = PlatinumForm.friendlyError(error)
+                }
             }
 
             await gw.stop()
+            guard self.runToken == myToken else { return }
             self.gateway = nil
             self.isStarting = false
             self.isRunning = false
@@ -1886,6 +1988,7 @@ extension MacIPGatewayService {
     }
 
     func stop(persistStop: Bool = true) {
+        runToken &+= 1
         if persistStop {
             autoStart = false
             persistConfig()
@@ -1901,7 +2004,7 @@ extension MacIPGatewayService {
         gatewayTask = nil
         if let active = gateway {
             gateway = nil
-            Task { await active.stop() }
+            pendingStopTask = Task { await active.stop() }
         }
         leases = []
         activeTCPConnections = 0
@@ -2306,18 +2409,31 @@ extension FileSharingService {
         let ioFactory: (@Sendable () throws -> any AppleTalkDatagramIO)? = nil
         #endif
 
+        runToken &+= 1
+        let myToken = runToken
         let tcpEnabled = enableTCP
         serverTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.runToken == myToken, !Task.isCancelled else { return }
+            var createdCore: AFPServerCore?
             do {
                 let core = try await AFPServerCore(config: config, volumes: serverVolumes, ioFactory: ioFactory)
+                createdCore = core
+                guard self.runToken == myToken, !Task.isCancelled else {
+                    await core.stop()
+                    return
+                }
                 await core.setSessionObserver { [weak self] _ in
                     Task { @MainActor [weak self] in
-                        guard let self, let activeCore = self.serverCore else { return }
-                        let sessions = await activeCore.sessions()
+                        guard let self, self.runToken == myToken, self.serverCore === core else { return }
+                        let sessions = await core.sessions()
+                        guard self.runToken == myToken, self.serverCore === core else { return }
                         self.connectedSessions = sessions
                         self.connectedClients = sessions.count
                     }
+                }
+                guard self.runToken == myToken, !Task.isCancelled else {
+                    await core.stop()
+                    return
                 }
                 self.serverCore = core
                 self.onServerStateChanged?(core)
@@ -2329,12 +2445,14 @@ extension FileSharingService {
 
                 let statusWatcher = Task { @MainActor [weak self] in
                     await core.waitUntilListening()
-                    guard let self, self.serverCore != nil else { return }
+                    guard let self, !Task.isCancelled, self.runToken == myToken, self.serverCore === core else { return }
+                    let slp = await core.isSLPActive
+                    let actualPort = tcpEnabled ? (await core.boundTCPPort ?? parsedTCPPort) : 0
+                    guard !Task.isCancelled, self.runToken == myToken, self.serverCore === core else { return }
                     self.isStarting = false
                     self.isRunning = true
-                    self.slpActive = await core.isSLPActive
+                    self.slpActive = slp
                     if tcpEnabled {
-                        let actualPort = await core.boundTCPPort ?? parsedTCPPort
                         self.boundTCPPort = actualPort
                         let hostIP = DSINetworkAddressHelper.localIPv4Addresses().first ?? "127.0.0.1"
                         self.boundTCPAddress = actualPort == 548 ? hostIP : "\(hostIP):\(actualPort)"
@@ -2354,11 +2472,19 @@ extension FileSharingService {
                 try await core.start()
                 statusWatcher.cancel()
             } catch is CancellationError {
-                // Normal stop
+                if let core = createdCore {
+                    await core.stop()
+                }
             } catch {
-                self.errorMessage = PlatinumForm.friendlyError(error)
+                if let core = createdCore {
+                    await core.stop()
+                }
+                if self.runToken == myToken {
+                    self.errorMessage = PlatinumForm.friendlyError(error)
+                }
             }
 
+            guard self.runToken == myToken else { return }
             self.serverCore = nil
             self.liveVolumeIDs.removeAll()
             self.liveVolumeMeta.reset([:])

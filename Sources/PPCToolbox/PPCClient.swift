@@ -982,18 +982,15 @@ internal final class EPPCByteCollectorHandler: ChannelInboundHandler, @unchecked
 /// SwiftNIO-backed ``EPPCByteStream`` connecting to a Mac OS 9 `eppc://` host over TCP port 3031
 /// without blocking Swift's cooperative thread pool.
 internal final class NIOEPPCByteStream: EPPCByteStream, @unchecked Sendable {
-    private let group: MultiThreadedEventLoopGroup
     private let channel: any Channel
     private let inboundQueue: EPPCInboundQueue
     private let lock = NSLock()
     private var isClosed = false
 
     private init(
-        group: MultiThreadedEventLoopGroup,
         channel: any Channel,
         queue: EPPCInboundQueue
     ) {
-        self.group = group
         self.channel = channel
         self.inboundQueue = queue
     }
@@ -1002,20 +999,15 @@ internal final class NIOEPPCByteStream: EPPCByteStream, @unchecked Sendable {
         host: String,
         port: UInt16 = PPCConstants.defaultEPPCPort
     ) async throws -> NIOEPPCByteStream {
-        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let group = NIOSingletons.posixEventLoopGroup
         let queue = EPPCInboundQueue()
-        do {
-            let bootstrap = ClientBootstrap(group: group)
-                .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
-                .channelInitializer { channel in
-                    channel.pipeline.addHandler(EPPCByteCollectorHandler(queue: queue))
-                }
-            let channel = try await bootstrap.connect(host: host, port: Int(port)).get()
-            return NIOEPPCByteStream(group: group, channel: channel, queue: queue)
-        } catch {
-            try? await group.shutdownGracefully()
-            throw error
-        }
+        let bootstrap = ClientBootstrap(group: group)
+            .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .channelInitializer { channel in
+                channel.pipeline.addHandler(EPPCByteCollectorHandler(queue: queue))
+            }
+        let channel = try await bootstrap.connect(host: host, port: Int(port)).get()
+        return NIOEPPCByteStream(channel: channel, queue: queue)
     }
 
     func write(_ data: Data) async throws {
@@ -1036,8 +1028,9 @@ internal final class NIOEPPCByteStream: EPPCByteStream, @unchecked Sendable {
         }
         guard shouldClose else { return }
         inboundQueue.finish()
-        try? await channel.close().get()
-        try? await group.shutdownGracefully()
+        if channel.isActive {
+            try? await channel.close().get()
+        }
     }
 }
 

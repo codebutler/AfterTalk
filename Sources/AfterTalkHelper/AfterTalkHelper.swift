@@ -111,7 +111,11 @@ final class LogStore: @unchecked Sendable {
     private var logs: [XPCLogMessage] = []
     private var subscribers: [ObjectIdentifier: NSXPCConnection] = [:]
     private var activeConnections: [String: XPCConnectionInfo] = [:]
-    private(set) var connectionCount: Int = 0
+    private var _connectionCount: Int = 0
+
+    var connectionCount: Int {
+        withLock { _connectionCount }
+    }
 
     private init() {}
 
@@ -150,11 +154,11 @@ final class LogStore: @unchecked Sendable {
 
     /// Track connection count
     func incrementConnectionCount() {
-        withLock { connectionCount += 1 }
+        withLock { _connectionCount += 1 }
     }
 
     func decrementConnectionCount() {
-        withLock { connectionCount = max(0, connectionCount - 1) }
+        withLock { _connectionCount = max(0, _connectionCount - 1) }
     }
 
     /// Clear all logs

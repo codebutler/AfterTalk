@@ -23,6 +23,8 @@ private struct PersistedMacIPConfig: Codable {
 @MainActor
 final class MacIPGatewayService {
     private static let defaultsKey = "AfterTalkGUI.MacIPGatewayConfig.v1"
+    var runToken: UInt64 = 0
+    var pendingStopTask: Task<Void, Never>?
 
     @State var gatewayName: String = MacIPGatewayConfiguration.Defaults.gatewayName
     @State var selectedInterface: String = ""

@@ -19,6 +19,7 @@ import Foundation
 import Logging
 
 #if !os(WASI)
+import Dispatch
 import NIOCore
 import NIOPosix
 #if canImport(Darwin)
@@ -389,11 +390,17 @@ public actor TFTPServer {
     /// Actual bound UDP listening port while running, or `nil` when stopped.
     public var boundPort: UInt16? { boundPortValue }
 
+    private var isStarting = false
+    private var lifecycleGeneration: UInt64 = 0
+
     /// Start listening on UDP `configuration.host:configuration.port` and return the actual bound port.
     @discardableResult
     public func start() async throws -> UInt16 {
         if isRunning, let port = boundPortValue {
             return port
+        }
+        guard !isStarting else {
+            throw TFTPServerError.bindFailed(port: configuration.port, underlying: "TFTPServer start already in progress")
         }
 
         // Verify root directory exists and is a directory before binding UDP port 69.
@@ -401,6 +408,15 @@ public actor TFTPServer {
         guard unsafe FileManager.default.fileExists(atPath: configuration.rootDirectory.path, isDirectory: &isDir),
               isDir.boolValue else {
             throw TFTPServerError.invalidRootDirectory(configuration.rootDirectory.path)
+        }
+
+        isStarting = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        defer {
+            if lifecycleGeneration == gen {
+                isStarting = false
+            }
         }
 
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
@@ -421,6 +437,11 @@ public actor TFTPServer {
                 host: configuration.host,
                 port: Int(configuration.port)
             ).get()
+            guard lifecycleGeneration == gen else {
+                try? await bound.close().get()
+                try? await group.shutdownGracefully()
+                throw CancellationError()
+            }
             let actualPort = UInt16(bound.localAddress?.port ?? Int(configuration.port))
             self.eventLoopGroup = group
             self.listenerChannel = bound
@@ -432,12 +453,15 @@ public actor TFTPServer {
             return actualPort
         } catch {
             try? await group.shutdownGracefully()
+            if error is CancellationError { throw error }
             throw Self.classifyBindError(error, port: configuration.port)
         }
     }
 
     /// Stop listening and gracefully shut down the NIO event loop group (closing all active TIDs).
     public func stop() async {
+        lifecycleGeneration &+= 1
+        isStarting = false
         guard isRunning || listenerChannel != nil || eventLoopGroup != nil else { return }
         isRunning = false
 
@@ -857,8 +881,18 @@ public enum TFTPClient {
         requestTransferSize: Bool = false,
         timeout: Duration = .seconds(5)
     ) async throws -> TFTPDownloadResult {
+        // Offload blocking `getaddrinfo(3)` resolution off Swift's cooperative pool before
+        // allocating the NIO EventLoopGroup so resolution failures never leak threads.
+        let target: SocketAddress = try await withCheckedThrowingContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    cont.resume(returning: try SocketAddress.makeAddressResolvingHost(host, port: Int(port)))
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        let target = try SocketAddress.makeAddressResolvingHost(host, port: Int(port))
 
         var opts: [TFTPOption] = []
         if let blockSize {

@@ -108,6 +108,10 @@ private struct PersistedPrintSharingConfig: Codable {
 @MainActor
 final class PrintSharingService {
     private static let defaultsKey = "AfterTalkGUI.PrintSharingConfig.v1"
+    var printRunToken: UInt64 = 0
+    var airPrintRunToken: UInt64 = 0
+    var pendingStopTask: Task<Void, Never>?
+    var pendingAirPrintStopTask: Task<Void, Never>?
 
     /// Active sub-tab in Settings -> Printing (`0` = Virtual Printers, `1` = AirPrint Bridge).
     @State var selectedSettingsTab: Int32 = 0

@@ -46,10 +46,30 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
 
     // MARK: - AfterTalkDSIProtocol
 
+    private var generation: UInt64 = 0
+
     func connect(host: String, port: UInt16, reply: @escaping @Sendable ((any Error)?) -> Void) {
         logger.info("DSI connect: \(host):\(port)")
 
+        let (gen, oldChannel) = lock.withLock { () -> (UInt64, (any Channel)?) in
+            self.generation &+= 1
+            let prev = self.channel
+            self.channel = nil
+            self.isConnected = false
+            self.disconnectError = nil
+            self.readPaused = false
+            self.receivedFrames.removeAll()
+            return (self.generation, prev)
+        }
+
         Task { [self] in
+            if let oldChannel {
+                try? await oldChannel.close()
+            }
+            guard self.lock.withLock({ self.generation == gen }) else {
+                reply(DSIHandlerError.disconnected)
+                return
+            }
             do {
                 let group = NIOSingletons.posixEventLoopGroup
                 let bootstrap = ClientBootstrap(group: group)
@@ -59,22 +79,27 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
                         guard let self else {
                             return channel.eventLoop.makeSucceededFuture(())
                         }
-                        let handler = DSIFrameHandler(onFrame: self.handleIncomingFrame, onError: self.handleChannelError)
+                        let handler = DSIFrameHandler(
+                            onFrame: { [weak self] data in self?.handleIncomingFrame(data, generation: gen) },
+                            onError: { [weak self] err in self?.handleChannelError(err, generation: gen) }
+                        )
                         return channel.pipeline.addHandler(handler)
                     }
 
                 let channel = try await bootstrap.connect(host: host, port: Int(port)).get()
-                let oldChannel = self.lock.withLock { () -> (any Channel)? in
-                    let prev = self.channel
+                let installed: Bool = self.lock.withLock {
+                    guard self.generation == gen else { return false }
                     self.channel = channel
                     self.isConnected = true
                     self.disconnectError = nil
                     self.readPaused = false
                     self.receivedFrames.removeAll()
-                    return prev
+                    return true
                 }
-                if let oldChannel {
-                    try? await oldChannel.close()
+                guard installed else {
+                    try? await channel.close()
+                    reply(DSIHandlerError.disconnected)
+                    return
                 }
                 self.onConnected?("\(host):\(port)")
                 self.logger.info("DSI connected to \(host):\(port)")
@@ -144,19 +169,20 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
     func disconnect(reply: @escaping @Sendable ((any Error)?) -> Void) {
         logger.info("DSI disconnect")
 
-        Task {
-            let (channelToClose, pending) = self.lock.withLock { () -> ((any Channel)?, (@Sendable (Data?, (any Error)?) -> Void)?) in
-                let ch = self.channel
-                self.channel = nil
-                self.isConnected = false
-                self.disconnectError = nil
-                self.readPaused = false
-                self.receivedFrames.removeAll()
-                let recv = self.pendingRecv
-                self.pendingRecv = nil
-                return (ch, recv)
-            }
+        let (channelToClose, pending) = self.lock.withLock { () -> ((any Channel)?, (@Sendable (Data?, (any Error)?) -> Void)?) in
+            self.generation &+= 1
+            let ch = self.channel
+            self.channel = nil
+            self.isConnected = false
+            self.disconnectError = nil
+            self.readPaused = false
+            self.receivedFrames.removeAll()
+            let recv = self.pendingRecv
+            self.pendingRecv = nil
+            return (ch, recv)
+        }
 
+        Task {
             if let channelToClose {
                 try? await channelToClose.close()
             }
@@ -170,11 +196,15 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
     // MARK: - Internal Frame Handling
 
     /// Called by the NIO channel handler when a complete DSI frame is received
-    private func handleIncomingFrame(_ frameData: Data) {
+    private func handleIncomingFrame(_ frameData: Data, generation gen: UInt64) {
         var pendingToDeliver: (@Sendable (Data?, (any Error)?) -> Void)?
         var channelToPause: (any Channel)?
 
         lock.lock()
+        guard self.generation == gen else {
+            lock.unlock()
+            return
+        }
         if let pending = pendingRecv {
             pendingRecv = nil
             pendingToDeliver = pending
@@ -194,16 +224,18 @@ final class DSIHandler: NSObject, AfterTalkDSIProtocol, @unchecked Sendable {
     }
 
     /// Called when the channel encounters an error or closes
-    private func handleChannelError(_ error: (any Error)?) {
-        let pending = lock.withLock { () -> (@Sendable (Data?, (any Error)?) -> Void)? in
+    private func handleChannelError(_ error: (any Error)?, generation gen: UInt64) {
+        let (stillCurrent, pending) = lock.withLock { () -> (Bool, (@Sendable (Data?, (any Error)?) -> Void)?) in
+            guard self.generation == gen else { return (false, nil) }
             isConnected = false
             readPaused = false
             disconnectError = error ?? DSIHandlerError.connectionLost
             let recv = pendingRecv
             pendingRecv = nil
-            return recv
+            return (true, recv)
         }
 
+        guard stillCurrent else { return }
         onDisconnected?()
         pending?(nil, error ?? DSIHandlerError.connectionLost)
     }

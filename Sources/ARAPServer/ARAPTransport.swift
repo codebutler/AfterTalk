@@ -226,10 +226,13 @@ public actor ARAPServer {
         )
     }
 
+    private var isStarting = false
+    private var lifecycleGeneration: UInt64 = 0
+
     /// Start the ARAP router port (when enabled), PPP NAT bridge (when enabled),
     /// optional serial listener, and optional TCP listener.
     public func start() async throws {
-        guard !isRunning else { return }
+        guard !isRunning, !isStarting else { return }
 
         let trimmedSerial = configuration.serialDevicePath?.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasSerial = !(trimmedSerial?.isEmpty ?? true)
@@ -241,32 +244,76 @@ public actor ARAPServer {
             throw ARAPServerError.invalidNetwork(configuration.network)
         }
 
-        // Attach ARAPRouterPort when ARAP is enabled (.auto or .arap).
-        if configuration.protocolMode != .ppp {
-            if let externalRouter {
-                try await externalRouter.attachPort(routerPort)
-            } else if let ownedRouter {
-                try await ownedRouter.start()
+        isStarting = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        defer {
+            if lifecycleGeneration == gen {
+                isStarting = false
             }
         }
 
-        // Start PPP userspace NAT bridge when PPP is enabled (.auto or .ppp).
-        if configuration.protocolMode != .arap {
-            await pppNATBridge.start()
+        var attachedExternal = false
+        var startedOwned = false
+        var startedNAT = false
+
+        let rollback: () async -> Void = {
+            if startedNAT {
+                await self.pppNATBridge.stop()
+            }
+            if attachedExternal, let externalRouter = self.externalRouter {
+                await externalRouter.detachPort(id: self.routerPort.id)
+            }
+            if startedOwned, let ownedRouter = self.ownedRouter {
+                await ownedRouter.stop()
+            }
         }
 
-        isRunning = true
-        startedAt = Date()
-
         do {
+            // Attach ARAPRouterPort when ARAP is enabled (.auto or .arap).
+            if configuration.protocolMode != .ppp {
+                if let externalRouter {
+                    try await externalRouter.attachPort(routerPort)
+                    attachedExternal = true
+                } else if let ownedRouter {
+                    try await ownedRouter.start()
+                    startedOwned = true
+                }
+            }
+            guard lifecycleGeneration == gen else {
+                await rollback()
+                throw CancellationError()
+            }
+
+            // Start PPP userspace NAT bridge when PPP is enabled (.auto or .ppp).
+            if configuration.protocolMode != .arap {
+                await pppNATBridge.start()
+                startedNAT = true
+            }
+            guard lifecycleGeneration == gen else {
+                await rollback()
+                throw CancellationError()
+            }
+
+            isRunning = true
+            startedAt = Date()
+
             if let port = configuration.tcpPort {
                 try await startTCPListener(host: configuration.tcpBindHost, port: port)
+            }
+            guard lifecycleGeneration == gen else {
+                await stop()
+                throw CancellationError()
             }
             if let devPath = trimmedSerial, !devPath.isEmpty {
                 startSerialLoop(devicePath: devPath)
             }
         } catch {
-            await stop()
+            if isRunning {
+                await stop()
+            } else {
+                await rollback()
+            }
             throw error
         }
 
@@ -278,6 +325,8 @@ public actor ARAPServer {
 
     /// Stop all listeners, disconnect active dial-in sessions, stop PPP NAT, and detach from `AppleTalkRouter`.
     public func stop() async {
+        lifecycleGeneration &+= 1
+        isStarting = false
         guard isRunning || tcpServerChannel != nil || serialLoopTask != nil else { return }
         isRunning = false
         startedAt = nil

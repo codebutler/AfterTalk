@@ -557,7 +557,7 @@ public struct TimbuktuCoordCoder: Sendable {
 /// handles partial frames across packet boundaries, maintains the native-depth backing store
 /// (`1`, `2`, `4`, `8`, `16`, or `32` bpp) + 256-entry CLUT + 7-slot GrafPort cache + 7-deep
 /// SaveBits stack + synchronized `PUP_Cache`, and produces crisp RGBA8888 frames and PNGs.
-public final class TimbuktuQDPDecoder: @unchecked Sendable {
+public final class TimbuktuQDPDecoder {
     private enum StreamState {
         case unframedInit
         case framedChunks

@@ -255,7 +255,9 @@ struct ConfiguredServer {
         let gate = LinkGate()
         let device = QueuedFrameDevice { frame in if gate.open { lan.forward(frame, from: mac) } }
         lan.add(mac: mac) { frame in if gate.open { device.deliver(frame) } }
-        let node = AppleTalkNode(device: device, mac: mac)
+        var limits = AppleTalkNode.Limits()
+        limits.aarpProbeIntervalSeconds = 0.005
+        let node = AppleTalkNode(device: device, mac: mac, limits: limits)
         let local = try await node.start()
         let socket = try await node.openSocket(250, capacity: 256)
         var config = AFPServerConfig(serverName: name, interface: "node", localNode: local.node, network: local.network)
@@ -278,22 +280,36 @@ final class OpsDriver: @unchecked Sendable {
     let station: EmbedStation
     private let lock = NSLock()
     private var recorded: [EmbedRecord] = []
+    private var responseWaiters: [UInt32: CheckedContinuation<[UInt8]?, Never>] = [:]
 
-    init(lan: ClosureSwitch, last: UInt8) {
+    init(lan: ClosureSwitch, last: UInt8, maxWholeRead: Int = EmbedStation.maxWholeRead) {
         let mac: [UInt8] = [0x02, 0, 0, 0, 2, last]
         let box = OpsDriverBox()
+        var options = EmbedStation.Options()
+        options.node.aarpProbeIntervalSeconds = 0.005
+        options.maxWholeRead = maxWholeRead
         station = EmbedStation(mac: mac, host: EmbedHost(
             sendFrame: { lan.forward(Data($0), from: mac) },
             event: { [box] bytes in box.driver?.record(bytes) },
             volumeCall: { _ in }
-        ))
+        ), options: options)
         box.driver = self
         let station = self.station
         lan.add(mac: mac) { station.receiveFrame(Array($0)) }
     }
 
     private func record(_ bytes: [UInt8]) {
-        guard let event = EmbedRecord(decoding: bytes), event.op != EmbedOp.responseReady.rawValue else { return }
+        guard let event = EmbedRecord(decoding: bytes) else { return }
+        if event.op == EmbedOp.responseReady.rawValue {
+            let reqID = event.id
+            let waiter: CheckedContinuation<[UInt8]?, Never>? = lock.withLock {
+                responseWaiters.removeValue(forKey: reqID)
+            }
+            if let waiter {
+                waiter.resume(returning: station.takeResponse(reqID))
+            }
+            return
+        }
         lock.withLock { recorded.append(event) }
     }
 
@@ -318,12 +334,33 @@ final class OpsDriver: @unchecked Sendable {
     func call(raw bytes: [UInt8]) async throws -> EmbedRecord {
         let id = station.request(bytes)
         guard id > 0 else { return EmbedRecord(op: 0, status: id) }
-        let end = ContinuousClock.now + .seconds(25)
-        while ContinuousClock.now < end {
-            if let bytes = station.takeResponse(UInt32(id)) { return try #require(EmbedRecord(decoding: bytes)) }
-            try await Task.sleep(for: .milliseconds(5))
+        let reqID = UInt32(id)
+        if let immediate = station.takeResponse(reqID) {
+            return try #require(EmbedRecord(decoding: immediate))
         }
-        throw EmbedTestError.noResponse
+        let response: [UInt8]? = await withCheckedContinuation { cont in
+            let immediate: [UInt8]? = lock.withLock {
+                if let ready = station.takeResponse(reqID) {
+                    return ready
+                }
+                responseWaiters[reqID] = cont
+                return nil
+            }
+            if let immediate {
+                cont.resume(returning: immediate)
+                return
+            }
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(25))
+                guard let self else { return }
+                let timedOut: CheckedContinuation<[UInt8]?, Never>? = self.lock.withLock {
+                    self.responseWaiters.removeValue(forKey: reqID)
+                }
+                timedOut?.resume(returning: self.station.takeResponse(reqID))
+            }
+        }
+        guard let response else { throw EmbedTestError.noResponse }
+        return try #require(EmbedRecord(decoding: response))
     }
 
     func connect(_ server: AppleTalkAddress) async throws -> UInt32 {
@@ -459,14 +496,19 @@ struct EmbedClientOpsTests {
         await alpha.stop()
     }
 
-    @Test("clientRead returns at most 16 MiB whole; a larger data fork fails with -4")
+    @Test("clientRead returns at most maxWholeRead whole; a larger data fork fails with -4")
     func wholeReadIsCapped() async throws {
+        // Default production cap is 16 MiB (`EmbedStation.maxWholeRead`); exercise the exact
+        // same multi-quantum streaming cap logic with a 64 KiB (~14 ASP quanta) cap so strict
+        // cooperative-pool and TSan runs stay fast without transferring 72,580 in-process frames.
+        #expect(EmbedStation.maxWholeRead == 16 * 1024 * 1024)
+        let testCap = 64 * 1024
         let lan = ClosureSwitch()
         let volume = TreeVolume(name: "Shared", volumeID: 1)
         await volume.add("Small", data: Data("small".utf8))
-        await volume.add("Huge", data: Data(count: EmbedStation.maxWholeRead + 1))
+        await volume.add("Huge", data: Data(count: testCap + 1))
         let alpha = try await ConfiguredServer.start(on: lan, last: 1, name: "Alpha", volumes: [volume])
-        let c = OpsDriver(lan: lan, last: 3)
+        let c = OpsDriver(lan: lan, last: 3, maxWholeRead: testCap)
         defer { c.station.close() }
         let handle = try await c.connect(alpha.address)
         #expect(try await c.login(handle, 0) == 0)
@@ -474,11 +516,11 @@ struct EmbedClientOpsTests {
         #expect(try await c.call(.clientRead) { $0.u32(handle); $0.string("Small") }.payload == Array("small".utf8))
         #expect(try await c.call(.clientRead) { $0.u32(handle); $0.string("Huge") }.status == EmbedStatus.failed.rawValue)
         // A lying server: reports 10 bytes, holds more than the cap.
-        let liar = await volume.add("Liar", data: Data(count: EmbedStation.maxWholeRead + 5000))
+        let liar = await volume.add("Liar", data: Data(count: testCap + 5000))
         await volume.report(liar, length: 10)
         #expect(try await c.call(.clientRead) { $0.u32(handle); $0.string("Liar") }.status == EmbedStatus.failed.rawValue)
         // A huge resource fork is never read for clientRead.
-        await volume.add("Big Resource", data: Data("tiny".utf8), resource: Data(count: 8_000_000))
+        await volume.add("Big Resource", data: Data("tiny".utf8), resource: Data(count: 256 * 1024))
         #expect(try await c.call(.clientRead) { $0.u32(handle); $0.string("Big Resource") }.payload == Array("tiny".utf8))
         #expect(await volume.resourceOpens == 0)
         await alpha.stop()

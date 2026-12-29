@@ -1704,9 +1704,22 @@ actor LocalForkHandle: ForkHandle {
         }
     }
 
+    private var activeSyncCount = 0
+    private var isClosing = false
+    private var closeWaiters: [CheckedContinuation<Void, Never>] = []
+
     /// Flush buffered writes for `FPFlushFork` (`0x0B`; *Inside AppleTalk* Ch. 13 p. 13-78).
     func flush() async throws {
-        guard !readOnly, let handle = fileHandle else { return }
+        guard !readOnly, !isClosing, let handle = fileHandle else { return }
+        activeSyncCount += 1
+        defer {
+            activeSyncCount -= 1
+            if activeSyncCount == 0 && !closeWaiters.isEmpty {
+                let waiters = closeWaiters
+                closeWaiters.removeAll()
+                waiters.forEach { $0.resume() }
+            }
+        }
         try await AFPVolumeDurableSync.syncFileDescriptor(handle.fileDescriptor, fullSync: false)
     }
 
@@ -1716,11 +1729,30 @@ actor LocalForkHandle: ForkHandle {
     /// Uses `fcntl(fd, F_FULLFSYNC)` (with `fsync` fallback) on macOS and `fsync(fd)` on Linux,
     /// dispatched off Swift's cooperative thread pool.
     func sync() async throws {
-        guard let handle = fileHandle else { return }
+        guard !isClosing, let handle = fileHandle else { return }
+        activeSyncCount += 1
+        defer {
+            activeSyncCount -= 1
+            if activeSyncCount == 0 && !closeWaiters.isEmpty {
+                let waiters = closeWaiters
+                closeWaiters.removeAll()
+                waiters.forEach { $0.resume() }
+            }
+        }
         try await AFPVolumeDurableSync.syncFileDescriptor(handle.fileDescriptor, fullSync: true)
     }
 
     func close() async throws {
+        isClosing = true
+        while activeSyncCount > 0 {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                if activeSyncCount == 0 {
+                    cont.resume()
+                } else {
+                    closeWaiters.append(cont)
+                }
+            }
+        }
         try fileHandle?.close()
         fileHandle = nil
     }

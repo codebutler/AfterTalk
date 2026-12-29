@@ -627,8 +627,19 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
 
     // MARK: - AppleTalkDatagramIO
 
+    private var isOpening = false
+    private var openGeneration: UInt64 = 0
+
     public func open(interface: String, promiscuous: Bool) async throws {
-        guard !isOpen else { return }
+        guard !isOpen, !isOpening else { return }
+        isOpening = true
+        openGeneration &+= 1
+        let gen = openGeneration
+        defer {
+            if openGeneration == gen {
+                isOpening = false
+            }
+        }
 
         let activeLink: any AURPWireLink
         if let customLink {
@@ -651,8 +662,16 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
             }
         } catch {
             continuation.finish()
-            self.rxContinuation = nil
+            if openGeneration == gen {
+                self.rxContinuation = nil
+            }
             throw error
+        }
+
+        guard openGeneration == gen else {
+            continuation.finish()
+            await activeLink.close()
+            throw AURPError.notOpen
         }
 
         self.link = activeLink
@@ -678,10 +697,15 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
 
         do {
             try await performHandshake()
+            guard isOpen, openGeneration == gen else {
+                throw AURPError.notOpen
+            }
             startTickleLoop()
             aurpLogger.info("AURP connected to \(peerHost):\(peerPort) — learned \(remoteRoutes.count) route(s), \(learnedZones().count) zone(s)")
         } catch {
-            await close()
+            if openGeneration == gen {
+                await close()
+            }
             throw error
         }
     }
@@ -689,7 +713,15 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
     /// Open the underlying link and serve as a passive/bidirectional peer without
     /// blocking on initiating an outbound `Open-Req` first (useful in two-peer tests).
     public func startListenerOnly() async throws {
-        guard !isOpen else { return }
+        guard !isOpen, !isOpening else { return }
+        isOpening = true
+        openGeneration &+= 1
+        let gen = openGeneration
+        defer {
+            if openGeneration == gen {
+                isOpening = false
+            }
+        }
         let activeLink: any AURPWireLink
         if let customLink {
             activeLink = customLink
@@ -698,8 +730,22 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
         }
         let (stream, continuation) = AsyncStream.makeStream(of: Data.self)
         self.rxContinuation = continuation
-        let ids = try await activeLink.open { data in
-            continuation.yield(data)
+        let ids: (localDI: AURPDomainIdentifier, peerDI: AURPDomainIdentifier)
+        do {
+            ids = try await activeLink.open { data in
+                continuation.yield(data)
+            }
+        } catch {
+            continuation.finish()
+            if openGeneration == gen {
+                self.rxContinuation = nil
+            }
+            throw error
+        }
+        guard openGeneration == gen else {
+            continuation.finish()
+            await activeLink.close()
+            throw AURPError.notOpen
         }
         self.link = activeLink
         self.localDI = ids.localDI
@@ -714,12 +760,48 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
     }
 
     public func close() async {
+        openGeneration &+= 1
+        isOpening = false
         let wasOpen = isOpen
         let wasReceiverOpen = receiverOpen
         let recvConn = receiverConnID
         let sendConn = senderConnID
         let sendSeq = nextSendSeq
         let activeLink = link
+
+        // Transition actor state synchronously BEFORE awaiting best-effort Router-Down sends so
+        // concurrent `close()` calls never double-send Router-Down or double-close `activeLink`.
+        isOpen = false
+        receiverOpen = false
+        senderConnID = nil
+        link = nil
+        lastSentRouteNetworks.removeAll()
+        expectedExtendedZoneCount.removeAll()
+
+        if let ow = openWaiter {
+            openWaiter = nil
+            ow.resume(throwing: AURPError.notOpen)
+        }
+        if let rw = routesWaiter {
+            routesWaiter = nil
+            rw.resume()
+        }
+        if let zw = zonesWaiter {
+            zonesWaiter = nil
+            zw.resume()
+        }
+        if let dw = readWaiter {
+            readWaiter = nil
+            dw.resume(returning: nil)
+        }
+
+        tickleTask?.cancel()
+        tickleTask = nil
+        rxTask?.cancel()
+        rxTask = nil
+        rxContinuation?.finish()
+        rxContinuation = nil
+        pendingDatagrams.removeAll()
 
         // AIR 3.0.1 CODE:3 (0x3b74): send Router-Down (errorCode = -1 normalClose) on active
         // sender connection (with nextSendSeq) AND on active receiver connection (with seq = 0).
@@ -749,41 +831,9 @@ public actor AURPTunnelService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO {
             }
         }
 
-        isOpen = false
-        receiverOpen = false
-        senderConnID = nil
-        lastSentRouteNetworks.removeAll()
-        expectedExtendedZoneCount.removeAll()
-
-        if let ow = openWaiter {
-            openWaiter = nil
-            ow.resume(throwing: AURPError.notOpen)
-        }
-        if let rw = routesWaiter {
-            routesWaiter = nil
-            rw.resume()
-        }
-        if let zw = zonesWaiter {
-            zonesWaiter = nil
-            zw.resume()
-        }
-        if let dw = readWaiter {
-            readWaiter = nil
-            dw.resume(returning: nil)
-        }
-
-        tickleTask?.cancel()
-        tickleTask = nil
-        rxTask?.cancel()
-        rxTask = nil
-        rxContinuation?.finish()
-        rxContinuation = nil
-
         if let activeLink {
             await activeLink.close()
         }
-        link = nil
-        pendingDatagrams.removeAll()
     }
 
     public func setLocalAddress(network: UInt16, node: UInt8) async throws {

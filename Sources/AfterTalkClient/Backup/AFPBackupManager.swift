@@ -33,11 +33,16 @@ public actor AFPBackupManager {
     private let sessionOpener: AFPBackupSessionOpener
     private let pollInterval: Duration
 
+    private struct RunningBackup {
+        let token: UUID
+        let task: Task<AFPBackupSnapshotManifest, any Error>
+    }
+
     private var jobs: [AFPBackupJobConfig] = []
     private var snapshotCache: [String: [AFPBackupSnapshotManifest]] = [:]
     private var lastErrors: [String: String] = [:]
     private var activeProgress: [String: AFPBackupProgress] = [:]
-    private var runningTasks: [String: Task<AFPBackupSnapshotManifest, any Error>] = [:]
+    private var runningTasks: [String: RunningBackup] = [:]
 
     private var schedulerTask: Task<Void, Never>?
     private var _isSchedulerRunning: Bool = false
@@ -133,7 +138,9 @@ public actor AFPBackupManager {
 
         await persistJobs()
         let manifests = await AFPBackupEngine.listSnapshots(in: job.destinationPath)
-        snapshotCache[job.id] = manifests
+        if jobs.contains(where: { $0.id == job.id }) {
+            snapshotCache[job.id] = manifests
+        }
         notifyObserver()
         return job
     }
@@ -160,7 +167,9 @@ public actor AFPBackupManager {
         let currentJobs = jobs
         for job in currentJobs {
             let snaps = await AFPBackupEngine.listSnapshots(in: job.destinationPath)
-            snapshotCache[job.id] = snaps
+            if jobs.contains(where: { $0.id == job.id }) {
+                snapshotCache[job.id] = snaps
+            }
         }
         notifyObserver()
     }
@@ -171,7 +180,9 @@ public actor AFPBackupManager {
             throw AFPBackupError.jobNotFound(jobID)
         }
         let snaps = await AFPBackupEngine.listSnapshots(in: job.destinationPath)
-        snapshotCache[jobID] = snaps
+        if jobs.contains(where: { $0.id == jobID }) {
+            snapshotCache[jobID] = snaps
+        }
         return snaps
     }
 
@@ -226,8 +237,8 @@ public actor AFPBackupManager {
         _isSchedulerRunning = false
         schedulerTask?.cancel()
         schedulerTask = nil
-        for (_, task) in runningTasks {
-            task.cancel()
+        for (_, running) in runningTasks {
+            running.task.cancel()
         }
         runningTasks.removeAll()
         activeProgress.removeAll()
@@ -281,13 +292,14 @@ public actor AFPBackupManager {
 
         let resolvedCreds = resolveCredentials(for: job, override: credentials)
         let opener = sessionOpener
+        let runToken = UUID()
 
         let task = Task<AFPBackupSnapshotManifest, any Error> { [weak self] in
             let weakManager = self
             let reportProgress: @Sendable (AFPBackupProgress) -> Void = { prog in
                 progress?(prog)
                 if let weakManager {
-                    Task { await weakManager.recordProgress(prog) }
+                    Task { await weakManager.recordProgress(prog, runToken: runToken) }
                 }
             }
 
@@ -311,34 +323,47 @@ public actor AFPBackupManager {
             )
         }
 
-        runningTasks[jobID] = task
+        runningTasks[jobID] = RunningBackup(token: runToken, task: task)
         lastErrors.removeValue(forKey: jobID)
         notifyObserver()
 
         do {
             let manifest = try await task.value
-            runningTasks.removeValue(forKey: jobID)
-            activeProgress.removeValue(forKey: jobID)
+            let isCurrentRun = runningTasks[jobID]?.token == runToken
+            if isCurrentRun {
+                runningTasks.removeValue(forKey: jobID)
+                activeProgress.removeValue(forKey: jobID)
+            }
             if !dryRun {
                 let updated = await AFPBackupEngine.listSnapshots(in: job.destinationPath)
-                snapshotCache[jobID] = updated
+                if jobs.contains(where: { $0.id == jobID }) {
+                    snapshotCache[jobID] = updated
+                }
             }
-            if manifest.status == .failed {
-                lastErrors[jobID] = manifest.errors.first?.message ?? "Backup failed."
-            } else {
-                lastErrors.removeValue(forKey: jobID)
+            if isCurrentRun && jobs.contains(where: { $0.id == jobID }) {
+                if manifest.status == .failed {
+                    lastErrors[jobID] = manifest.errors.first?.message ?? "Backup failed."
+                } else {
+                    lastErrors.removeValue(forKey: jobID)
+                }
             }
             notifyObserver()
             return manifest
         } catch is CancellationError {
-            runningTasks.removeValue(forKey: jobID)
-            activeProgress.removeValue(forKey: jobID)
+            if runningTasks[jobID]?.token == runToken {
+                runningTasks.removeValue(forKey: jobID)
+                activeProgress.removeValue(forKey: jobID)
+            }
             notifyObserver()
             throw CancellationError()
         } catch {
-            runningTasks.removeValue(forKey: jobID)
-            activeProgress.removeValue(forKey: jobID)
-            lastErrors[jobID] = error.localizedDescription
+            if runningTasks[jobID]?.token == runToken {
+                runningTasks.removeValue(forKey: jobID)
+                activeProgress.removeValue(forKey: jobID)
+                if jobs.contains(where: { $0.id == jobID }) {
+                    lastErrors[jobID] = error.localizedDescription
+                }
+            }
             notifyObserver()
             throw error
         }
@@ -372,15 +397,16 @@ public actor AFPBackupManager {
 
     /// Cancels an active backup run for `jobID`, if one is running.
     public func cancelBackup(jobID: String) {
-        guard let task = runningTasks.removeValue(forKey: jobID) else { return }
-        task.cancel()
+        guard let running = runningTasks.removeValue(forKey: jobID) else { return }
+        running.task.cancel()
         activeProgress.removeValue(forKey: jobID)
         notifyObserver()
     }
 
     // MARK: - Helpers
 
-    private func recordProgress(_ prog: AFPBackupProgress) {
+    private func recordProgress(_ prog: AFPBackupProgress, runToken: UUID) {
+        guard runningTasks[prog.jobID]?.token == runToken else { return }
         activeProgress[prog.jobID] = prog
         notifyObserver()
     }

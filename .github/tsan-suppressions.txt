@@ -26,3 +26,22 @@ race:AppleTalkDatagram.init
 #    `Metal.framework` invokes the block via `MTLDispatchListApply` on a GCD worker thread
 #    after GPU completion, hiding the happens-before edge between block copy and invocation.
 race:MTLDispatchListApply
+
+# 4. Vendored upstream FreeBSD `usrsctp` (`Packages/CLibDataChannel/Sources/CUsrSCTP/usrsctplib/`):
+#    FreeBSD's kernel-derived SCTP stack performs deliberate lockless reads/writes of scalar
+#    state/counter fields (`stcb->asoc.state`, `stcb->asoc.cumulative_tsn`, `freed_by_sorcv_sincelast`,
+#    `tmr->stopped_from`, `c->c_flags`, `do_not_ref_stcb`, `sctp_inpcb`, `system_base_info`) across
+#    `sctp_sorecvmsg`, `sctp_add_to_readq`, `sctp_send_sack`, `sctp_setopt`, `sctp_timer_start`/`stop`,
+#    `sctp_free_assoc`, and `sctp_handle_tick` (known upstream sctplab/usrsctp TSan warnings, also
+#    suppressed in Chromium/WebRTC).
+#    Uses `race_top:` on exact `.c` basenames (macOS `atos` strips directory paths to basenames) so
+#    only races whose top racing instruction is inside vendored `usrsctplib` C files are suppressed;
+#    all AfterTalk Swift code, `CLibDataChannel` C++ (`sctptransport.cpp`), and `CLibJuice` remain
+#    100% TSan-checked.
+race_top:sctp_*.c
+race_top:sctp6_usrreq.c
+race_top:sctputil.c
+race_top:user_environment.c
+race_top:user_mbuf.c
+race_top:user_recv_thread.c
+race_top:user_socket.c

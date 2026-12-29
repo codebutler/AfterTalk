@@ -141,14 +141,26 @@ public actor DialInAutoSession {
         )
     }
 
+    private var isStarting = false
+
     /// Open the stream and start AT negotiation + protocol auto-detection.
     public func start() async throws {
-        guard readTask == nil, !isStopped else { return }
+        guard readTask == nil, !isStarting, !isStopped else { return }
+        isStarting = true
+        defer { isStarting = false }
 
         try await stream.open()
+        guard !isStopped else {
+            await stream.close()
+            return
+        }
         let initBytes = modem.initialOutboundBytes()
         if !initBytes.isEmpty {
             try await stream.write(initBytes)
+        }
+        guard !isStopped else {
+            await stream.close()
+            return
         }
 
         if arapConfig.modemMode == .directRawMNP4 {
@@ -160,6 +172,10 @@ public actor DialInAutoSession {
         publishPreHandoffSnapshot()
 
         let incoming = await stream.incomingBytes()
+        guard !isStopped else {
+            await stream.close()
+            return
+        }
         readTask = Task { [weak self] in
             for await chunk in incoming {
                 guard let self, !Task.isCancelled else { break }

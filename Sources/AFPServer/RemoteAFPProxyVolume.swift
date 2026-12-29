@@ -589,6 +589,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
     ///
     /// Safe to call multiple times or during shutdown; errors on close are ignored.
     public func disconnect() async {
+        connectEpoch &+= 1
         connectTask?.cancel()
         connectTask = nil
         let oldClient = upstreamClient
@@ -603,6 +604,8 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         }
     }
 
+    private var connectEpoch: UInt64 = 0
+
     /// Return an active `(AFPClient, upstreamVolumeID, sessionGeneration)` tuple, establishing
     /// and authenticating the upstream TCP/DSI session lazily if not yet connected.
     private func ensureConnected() async throws -> (client: AFPClient, volumeID: UInt16, generation: UInt64) {
@@ -616,6 +619,8 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         let cfg = self.config
         let factory = self.clientFactory
         let log = self.logger
+        connectEpoch &+= 1
+        let epoch = connectEpoch
 
         let task = Task<(AFPClient, UInt16, UInt64), any Error> {
             let client = factory(cfg)
@@ -630,14 +635,18 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
                 let volID = try await client.openVolume(name: cfg.remoteVolume, password: cfg.volumePassword)
                 let version = await client.afpVersion
                 log.info("Bridged upstream volume '\(cfg.remoteVolume)' (upstreamVolID=\(volID), negotiated=\(version.rawValue))")
-                return self.commitConnectedSession(client: client, upstreamVolumeID: volID)
+                return try await self.commitConnectedSession(client: client, upstreamVolumeID: volID, epoch: epoch)
             } catch {
                 await client.disconnect()
                 throw error
             }
         }
         connectTask = task
-        defer { connectTask = nil }
+        defer {
+            if connectEpoch == epoch {
+                connectTask = nil
+            }
+        }
         do {
             return try await task.value
         } catch {
@@ -645,7 +654,16 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         }
     }
 
-    private func commitConnectedSession(client: AFPClient, upstreamVolumeID: UInt16) -> (AFPClient, UInt16, UInt64) {
+    private func commitConnectedSession(
+        client: AFPClient,
+        upstreamVolumeID: UInt16,
+        epoch: UInt64
+    ) async throws -> (AFPClient, UInt16, UInt64) {
+        guard connectEpoch == epoch, !Task.isCancelled else {
+            try? await client.closeVolume(upstreamVolumeID)
+            await client.disconnect()
+            throw CancellationError()
+        }
         self.upstreamClient = client
         self.upstreamVolumeID = upstreamVolumeID
         self.sessionGeneration &+= 1

@@ -176,12 +176,15 @@ final class TimbuktuService {
 
     private var savedCredentialsByHostID: [String: TimbuktuCredentials] = [:]
     private var discoveryTask: Task<Void, Never>?
+    private var discoveryGeneration: UInt64 = 0
 
     // MARK: - Discovery & Manual IP
 
     func discover(interfaces: [String], zone: String, appleTalkActive: Bool) {
         guard !isDemoMode else { return }
         discoveryTask?.cancel()
+        discoveryGeneration &+= 1
+        let gen = discoveryGeneration
         guard appleTalkActive, !interfaces.isEmpty else {
             isDiscovering = false
             return
@@ -197,7 +200,7 @@ final class TimbuktuService {
                 zone: targetZone
             )
             await MainActor.run { [weak self] in
-                guard let self else { return }
+                guard let self, !Task.isCancelled, self.discoveryGeneration == gen else { return }
                 self.mergeDiscoveredAppleTalk(found)
                 self.isDiscovering = false
             }

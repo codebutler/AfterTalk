@@ -274,7 +274,9 @@ final class AppState {
     var clientNoticeStates: [ObjectIdentifier: ClientNoticeState] = [:]
     var clientEventTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     var connectTask: Task<Void, Never>?
+    var connectGeneration: UInt64 = 0
     var openVolumeTask: Task<Void, Never>?
+    var openVolumeGeneration: UInt64 = 0
     var printerStatusTask: Task<Void, Never>?
     var printJobTask: Task<Void, Never>?
 

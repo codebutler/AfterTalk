@@ -363,11 +363,17 @@ extension StandaloneMCPBackend {
             let current = await managed.session.volumeName
             if current != vol {
                 try await managed.session.openVolume(vol)
-                managed.openVolumes.insert(vol)
-                sessions[sessionID] = managed
+                // Re-fetch after suspension so a concurrent disconnect or volume update is not clobbered.
+                guard var fresh = sessions[sessionID] else {
+                    throw AfterTalkMCPError.sessionNotFound(sessionID)
+                }
+                fresh.openVolumes.insert(vol)
+                fresh.lastUsed = Date()
+                sessions[sessionID] = fresh
+                return fresh
             }
         }
-        return managed
+        return sessions[sessionID] ?? managed
     }
 
     private func markVolumeOpen(sessionID: String, volume: String, open: Bool) async {

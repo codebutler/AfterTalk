@@ -407,6 +407,7 @@ public actor ANAChatSession {
 
     /// Emit `.opened` and launch the FIFO incoming processor + periodic `sub=4` keepalive loop.
     internal func activate() {
+        guard state == .active else { return }
         lastOutgoingActivity = .now
         lastPeerActivity = .now
         lastSessionKeepalive = .now
@@ -735,15 +736,21 @@ extension ANASession {
         keepaliveInterval: Duration = ANAConstants.textChatKeepaliveInterval,
         peerTimeout: Duration = ANAConstants.textChatPeerTimeout
     ) async throws -> ANAChatSession {
-        guard !isClosed else { throw ANAClientError.sessionClosed }
-        guard activeChatSession == nil else {
+        guard !isClosed, !isDisconnecting else { throw ANAClientError.sessionClosed }
+        guard activeChatSession == nil, !isStartingChat else {
             throw ANAClientError.remoteError(.inUse, "Text Chat is already active on this session")
         }
+        isStartingChat = true
+        defer { isStartingChat = false }
 
         let openPayload = ANAWireCodec.encodeTextChat(
             .open(adminUserName: adminUserName, adminComputerName: adminName)
         )
         _ = try await sendStatusRPC(handlerID: ANAOpcodes.textChatAdmin, payload: openPayload)
+
+        guard !isClosed, !isDisconnecting, activeChatSession == nil else {
+            throw ANAClientError.sessionClosed
+        }
 
         let chat = ANAChatSession(
             session: self,
@@ -761,6 +768,10 @@ extension ANASession {
         // right after `startTextChat()` is never dropped by the busy mailbox and short peer timeouts
         // never expire during dialog startup.
         try? await Task.sleep(for: .milliseconds(200))
+        guard !isClosed, !isDisconnecting, activeChatSession === chat else {
+            await chat.handleSessionDisconnected()
+            throw ANAClientError.sessionClosed
+        }
         await chat.activate()
         return chat
     }

@@ -1147,6 +1147,9 @@ public actor GrayShareServer {
     /// Bound AppleTalk listening socket address (`net.node.socket`), once started.
     public var listeningAddress: AppleTalkAddress? { boundAddress }
 
+    private var isStarting = false
+    private var lifecycleGeneration: UInt64 = 0
+
     /// Start the ADSP Connection Listener, register spaceless GrayShare NBP names, and
     /// begin accepting Color StyleWriter / StyleWriter 1200 client sessions.
     @discardableResult
@@ -1154,11 +1157,26 @@ public actor GrayShareServer {
         guard !isRunning else {
             return boundAddress ?? AppleTalkAddress(network: 0, node: 0, socket: configuration.listenerSocket)
         }
+        guard !isStarting else {
+            throw PAPError.alreadyConnected
+        }
+        isStarting = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        defer {
+            if lifecycleGeneration == gen {
+                isStarting = false
+            }
+        }
 
         let adspListener: ADSPListener
         switch mode {
         case .node(let node):
             let socket = try await node.openSocket()
+            guard lifecycleGeneration == gen else {
+                await socket.close()
+                throw CancellationError()
+            }
             let fittedName = NBPNameMatcher.fitted(configuration.printerName)
             do {
                 for nbpType in configuration.allAdvertisedNBPTypes {
@@ -1177,11 +1195,19 @@ public actor GrayShareServer {
                 configuration: configuration.adspConfiguration,
                 ownsIO: true
             )
+            guard lifecycleGeneration == gen else {
+                await adspListener.close()
+                throw CancellationError()
+            }
             self.boundAddress = socket.address
 
         case .standalone(let io, let interface, let preferredAddress, let ownsIO):
             if ownsIO {
                 try await io.open(interface: interface, promiscuous: true)
+            }
+            guard lifecycleGeneration == gen else {
+                if ownsIO { await io.close() }
+                throw CancellationError()
             }
             let acquired: AppleTalkAddress
             if let preferred = preferredAddress {
@@ -1197,6 +1223,10 @@ public actor GrayShareServer {
                 )
                 acquired = addr
                 self.learnedLocalZone = discovery.myZone
+            }
+            guard lifecycleGeneration == gen else {
+                if ownsIO { await io.close() }
+                throw CancellationError()
             }
             let listenAddr = AppleTalkAddress(
                 network: acquired.network,
@@ -1214,6 +1244,13 @@ public actor GrayShareServer {
                 configuration: configuration.adspConfiguration,
                 ownsIO: true
             )
+            guard lifecycleGeneration == gen else {
+                await adspListener.close()
+                mux.closeAll()
+                self.standaloneMux = nil
+                if ownsIO { await io.close() }
+                throw CancellationError()
+            }
 
             standaloneReaderTask = Task { [weak self] in
                 guard let self else { return }
@@ -1227,6 +1264,10 @@ public actor GrayShareServer {
                 configuration: configuration.adspConfiguration,
                 ownsIO: true
             )
+            guard lifecycleGeneration == gen else {
+                await adspListener.close()
+                throw CancellationError()
+            }
             self.boundAddress = listenerAddress
         }
 
@@ -1247,6 +1288,8 @@ public actor GrayShareServer {
 
     /// Stop the GrayShare ADSP server, cancel active sessions, and release sockets.
     public func stop() async {
+        lifecycleGeneration &+= 1
+        isStarting = false
         guard isRunning || listener != nil else { return }
         isRunning = false
 
@@ -1282,6 +1325,11 @@ public actor GrayShareServer {
             do {
                 conn = try await listener.accept()
             } catch {
+                break
+            }
+
+            guard !Task.isCancelled && isRunning else {
+                await conn.close()
                 break
             }
 
