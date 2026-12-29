@@ -1,0 +1,822 @@
+/* platinum.css
+ * Classic Mac OS 9 Platinum desktop chrome, windows, icons, taskbar,
+ * shared form controls, overlays, and modal dialogs for the AfterTalk browser demo.
+ */
+
+:root {
+  --desk-bg: #666699;
+  --bar-bg: #dddddd;
+  --bar-border: #000000;
+  --bar-hi: #ffffff;
+  --bar-lo: #888888;
+  --win-bg: #dddddd;
+  --win-border: #000000;
+  --win-hi: #ffffff;
+  --win-lo: #888888;
+  --win-text: #000000;
+  --win-muted: #555555;
+  --stripe-a: #ffffff;
+  --stripe-b: #999999;
+  --inactive-title: #cccccc;
+  --icon-label-bg: rgba(255, 255, 255, 0.86);
+  --icon-label-fg: #000000;
+  --accent-bg: #333366;
+  --accent-fg: #ffffff;
+  --taskbar-active-bg: #c4c4cc;
+  --tray-well-bg: #d0d0d0;
+  --tray-well-shadow: #999999;
+  --tray-icon-fg: #19191e;
+  --menu-bg: #dddddd;
+  --field-bg: #ffffff;
+  --well-bg: #e6e6e6;
+  --row-alt: #f2f2f6;
+}
+html[data-theme="dark"] {
+  --desk-bg: #20202e;
+  --bar-bg: #2b2b34;
+  --bar-border: #0e0e14;
+  --bar-hi: #444452;
+  --bar-lo: #17171e;
+  --win-bg: #2b2b34;
+  --win-border: #0a0a10;
+  --win-hi: #484858;
+  --win-lo: #181820;
+  --win-text: #ececf2;
+  --win-muted: #9e9eb2;
+  --stripe-a: #3f3f4c;
+  --stripe-b: #202028;
+  --inactive-title: #26262f;
+  --icon-label-bg: rgba(24, 24, 34, 0.82);
+  --icon-label-fg: #f0f0f6;
+  --accent-bg: #6666aa;
+  --accent-fg: #ffffff;
+  --taskbar-active-bg: #1e1e26;
+  --tray-well-bg: #22222a;
+  --tray-well-shadow: #14141a;
+  --tray-icon-fg: #f9f7ef;
+  --menu-bg: #2b2b34;
+  --field-bg: #1b1b22;
+  --well-bg: #23232c;
+  --row-alt: #21212a;
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--desk-bg);
+  color: var(--win-text);
+  font-family: "Charcoal", "Geneva", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 12px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Full-Viewport Desktop Stage starting at y = 0, bounded cleanly above bottom taskbar */
+#desktop-stage {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 36px;
+  overflow: hidden;
+}
+
+/* Right-aligned Classic Mac Desktop Icons (wraps right-to-left like Finder) */
+#desktop-icons {
+  position: absolute;
+  top: 16px;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-flow: column wrap-reverse;
+  gap: 14px 12px;
+  align-items: center;
+  align-content: flex-start;
+  z-index: 1;
+}
+.desktop-icon {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 96px;
+  padding: 2px;
+  border: 0;
+  background: transparent;
+  color: var(--icon-label-fg);
+  cursor: pointer;
+  outline: none;
+}
+.desktop-icon-art {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+}
+.desktop-icon-art img {
+  display: block;
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+}
+.desktop-icon-art img.is-pixelated {
+  image-rendering: pixelated;
+}
+.desktop-icon-label {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.15;
+  padding: 2px 5px;
+  background: var(--icon-label-bg);
+  color: var(--icon-label-fg);
+  text-align: center;
+  white-space: nowrap;
+}
+.desktop-icon.selected .desktop-icon-label,
+.desktop-icon:focus-visible .desktop-icon-label {
+  background: var(--accent-bg);
+  color: var(--accent-fg);
+}
+
+/* Authentic Mac OS 9 Platinum Floating Windows (Classic Mac Emulators) */
+.mac-window {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  background: var(--win-bg);
+  border: 1px solid var(--win-border);
+  box-shadow:
+    inset 1px 1px 0 var(--win-hi),
+    inset -1px -1px 0 var(--win-lo),
+    2px 2px 0 rgba(0, 0, 0, 0.35);
+}
+.mac-titlebar {
+  height: 22px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px;
+  background: var(--inactive-title);
+  border-bottom: 1px solid var(--win-border);
+  cursor: move;
+}
+.mac-window.is-active .mac-titlebar {
+  background: var(--win-bg);
+}
+.mac-close-box {
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  flex-shrink: 0;
+  background: var(--win-bg);
+  border: 1px solid var(--win-border);
+  box-shadow: inset 1px 1px 0 var(--win-hi), inset -1px -1px 0 var(--win-lo);
+  cursor: pointer;
+}
+.mac-close-box:active {
+  background: var(--win-lo);
+}
+.mac-title-stripes {
+  flex: 1;
+  height: 11px;
+  background: transparent;
+}
+.mac-window.is-active .mac-title-stripes {
+  background: repeating-linear-gradient(
+    to bottom,
+    var(--stripe-a) 0px,
+    var(--stripe-a) 1px,
+    var(--stripe-b) 1px,
+    var(--stripe-b) 2px
+  );
+}
+.mac-title-text {
+  font-weight: 700;
+  font-size: 12px;
+  color: var(--win-muted);
+  white-space: nowrap;
+}
+.mac-window.is-active .mac-title-text {
+  color: var(--win-text);
+}
+.mac-led {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border: 1px solid var(--win-border);
+  background: #666666;
+}
+.mac-led.active {
+  background: #33aa44;
+}
+
+.mac-window-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--desk-bg);
+}
+/* Full-viewport transparent AfterTalk WebGL2 overlay:
+   individual AfterTalk Platinum windows float directly on the desktop */
+#aftertalk-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  outline: none;
+  touch-action: none;
+  pointer-events: none;
+  z-index: 20;
+}
+.machine-body {
+  background: #000000;
+  margin: 0 auto;
+}
+.machine-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  cursor: none;
+  outline: none;
+}
+.machine-canvas.is-scaled {
+  image-rendering: auto;
+}
+.mac-status-strip {
+  height: 20px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 8px;
+  overflow: hidden;
+  font-size: 11px;
+  color: var(--win-muted);
+  background: var(--win-bg);
+  border-top: 1px solid var(--win-border);
+  box-shadow: inset 0 1px 0 var(--win-hi);
+}
+.machine-hw-label,
+.machine-net-label {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Ghostty Platinum Terminal Window (edge-to-edge viewport, no bottom status bar) */
+.terminal-window {
+  min-width: 440px;
+  min-height: 240px;
+}
+.terminal-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  padding: 0;
+  background: var(--field-bg);
+}
+.terminal-surface {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 6px 8px;
+  overflow: hidden;
+  background: var(--field-bg);
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.terminal-surface canvas {
+  display: block;
+  outline: none;
+}
+.mac-resize-handle {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 14px;
+  height: 14px;
+  z-index: 4;
+  cursor: nwse-resize;
+  opacity: 0.72;
+  background:
+    linear-gradient(135deg,
+      transparent 0 42%,
+      var(--win-lo) 42% 48%,
+      var(--win-hi) 48% 54%,
+      transparent 54% 62%,
+      var(--win-lo) 62% 68%,
+      var(--win-hi) 68% 74%,
+      transparent 74% 82%,
+      var(--win-lo) 82% 88%,
+      var(--win-hi) 88% 94%,
+      transparent 94% 100%);
+}
+.mac-resize-handle:hover {
+  opacity: 1;
+}
+
+/* Classic Mac Boot Overlay inside Emulator Window */
+.machine-boot-cover {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #888899;
+  z-index: 3;
+}
+.machine-boot-cover.hidden {
+  display: none;
+}
+.machine-boot-box {
+  background: #dddddd;
+  color: #000000;
+  border: 2px solid #000000;
+  box-shadow: inset 1px 1px 0 #ffffff, inset -1px -1px 0 #888888, 3px 3px 0 rgba(0, 0, 0, 0.35);
+  padding: 16px 24px;
+  min-width: min(280px, calc(100% - 24px));
+  max-width: calc(100% - 24px);
+  text-align: center;
+}
+.machine-boot-box img {
+  margin-bottom: 8px;
+  image-rendering: pixelated;
+}
+.machine-boot-title {
+  font-weight: 700;
+  font-size: 13px;
+  margin-bottom: 4px;
+}
+.machine-boot-sub {
+  font-size: 11px;
+  color: #333333;
+}
+
+/* Classic Platinum Bottom Taskbar & System Tray */
+#taskbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 6px;
+  background: var(--bar-bg);
+  border-top: 1px solid var(--bar-border);
+  box-shadow: inset 0 1px 0 var(--bar-hi), inset 0 -1px 0 var(--bar-lo);
+  z-index: 1200;
+}
+#taskbar-windows {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+.taskbar-win-btn {
+  height: 26px;
+  min-width: 132px;
+  max-width: 210px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--win-text);
+  background: var(--win-bg);
+  border: 1px solid var(--win-border);
+  box-shadow: inset 1px 1px 0 var(--win-hi), inset -1px -1px 0 var(--win-lo);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.taskbar-win-btn:active,
+.taskbar-win-btn.is-active {
+  background: var(--taskbar-active-bg);
+  box-shadow: inset 1px 1px 0 var(--win-lo), inset -1px -1px 0 var(--win-hi);
+  font-weight: 700;
+}
+.taskbar-win-btn img {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.taskbar-win-btn img.is-pixelated {
+  image-rendering: pixelated;
+}
+.taskbar-win-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#system-tray {
+  height: 26px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px;
+  background: var(--tray-well-bg);
+  border: 1px solid var(--win-lo);
+  box-shadow: inset 1px 1px 0 var(--tray-well-shadow), 1px 1px 0 var(--win-hi);
+}
+.tray-icon-btn {
+  position: relative;
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--tray-icon-fg);
+  cursor: pointer;
+}
+.tray-icon-btn:hover,
+.tray-icon-btn.is-open {
+  background: var(--accent-bg);
+  color: var(--accent-fg);
+  border-color: var(--win-border);
+}
+#tray-aftertalk-btn svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+#tray-network-btn svg,
+#tray-serial-btn svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+.tray-net-dot,
+.tray-serial-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 6px;
+  height: 6px;
+  border: 1px solid var(--win-border);
+  background: #777777;
+  pointer-events: none;
+}
+.tray-net-dot.is-online,
+.tray-serial-dot.is-connected {
+  background: #2e9e42;
+}
+.tray-net-dot.is-online.is-activity,
+.tray-serial-dot.is-connected.is-activity {
+  background: #64e87c;
+}
+.tray-net-dot.is-wisp-connecting {
+  background: #d4961a;
+}
+.tray-net-dot.is-wisp-connected {
+  background: #2f80ed;
+}
+.tray-net-dot.is-wisp-connected.is-activity {
+  background: #74b4ff;
+}
+.tray-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: var(--win-lo);
+  box-shadow: 1px 0 0 var(--win-hi);
+}
+#tray-clock {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--win-text);
+  padding: 0 5px;
+  white-space: nowrap;
+}
+
+/* Shared Classic Platinum Form Controls */
+.plat-btn {
+  height: 22px;
+  padding: 0 9px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--win-text);
+  background: var(--win-bg);
+  border: 1px solid var(--win-border);
+  box-shadow: inset 1px 1px 0 var(--win-hi), inset -1px -1px 0 var(--win-lo);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.plat-btn:active:not(:disabled) {
+  background: var(--taskbar-active-bg);
+  box-shadow: inset 1px 1px 0 var(--win-lo), inset -1px -1px 0 var(--win-hi);
+}
+.plat-btn:disabled {
+  color: var(--win-muted);
+  cursor: default;
+  opacity: 0.72;
+}
+.plat-btn.is-active {
+  background: var(--taskbar-active-bg);
+  box-shadow: inset 1px 1px 0 var(--win-lo), inset -1px -1px 0 var(--win-hi);
+  font-weight: 700;
+}
+.plat-btn-default {
+  margin-right: 2px;
+  outline: 2px solid var(--win-text);
+  outline-offset: 1px;
+  font-weight: 700;
+}
+.plat-input {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  padding: 0 5px;
+  font: inherit;
+  font-size: 11px;
+  color: var(--win-text);
+  background: var(--field-bg);
+  border: 1px solid var(--win-border);
+  box-shadow: inset 1px 1px 0 var(--win-lo), 1px 1px 0 var(--win-hi);
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.plat-input:focus {
+  outline: 2px solid var(--accent-bg);
+  outline-offset: 0;
+}
+.plat-select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.plat-select {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 22px;
+  padding: 0 24px 0 8px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--win-text);
+  background: var(--win-bg);
+  border: 1px solid var(--win-border);
+  box-shadow: inset 1px 1px 0 var(--win-hi), inset -1px -1px 0 var(--win-lo);
+  border-radius: 0;
+  outline: none;
+  cursor: pointer;
+}
+.plat-select:active:not(:disabled) {
+  background: var(--taskbar-active-bg);
+  box-shadow: inset 1px 1px 0 var(--win-lo), inset -1px -1px 0 var(--win-hi);
+}
+.plat-select:focus-visible {
+  outline: 2px solid var(--accent-bg);
+  outline-offset: 0;
+}
+.plat-select:disabled {
+  color: var(--win-muted);
+  background: var(--win-bg);
+  opacity: 0.65;
+  cursor: default;
+}
+.plat-select-arrows {
+  position: absolute;
+  right: 1px;
+  top: 2px;
+  bottom: 2px;
+  width: 17px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-left: 1px solid var(--win-lo);
+  box-shadow: inset 1px 0 0 var(--win-hi);
+  color: var(--win-text);
+  pointer-events: none;
+}
+.plat-select:disabled + .plat-select-arrows {
+  color: var(--win-muted);
+  opacity: 0.65;
+}
+
+/* Global Boot Overlay */
+#boot-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--desk-bg);
+  z-index: 2000;
+}
+#boot-overlay.hidden {
+  display: none;
+}
+.splash-box {
+  background: #dddddd;
+  color: #000000;
+  border: 2px solid #000000;
+  box-shadow: inset 1px 1px 0 #ffffff, inset -1px -1px 0 #888888, 3px 3px 0 rgba(0, 0, 0, 0.35);
+  padding: 18px 26px;
+  min-width: 340px;
+  text-align: center;
+}
+.splash-box h1 {
+  margin: 0 0 8px 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+.splash-box p {
+  margin: 0;
+  font-size: 12px;
+  color: #333333;
+}
+
+#drop-overlay {
+  position: fixed;
+  inset: 14px 14px 48px 14px;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed #ffffff;
+  background: rgba(51, 51, 102, 0.45);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 700;
+  pointer-events: none;
+  z-index: 1500;
+}
+#drop-overlay.visible {
+  display: flex;
+}
+
+/* Classic Mac OS 9 Platinum Print Notification Strip (above bottom taskbar) */
+#print-banner {
+  position: fixed;
+  right: 10px;
+  bottom: 44px;
+  min-width: 340px;
+  max-width: 560px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--win-bg);
+  color: var(--win-text);
+  border: 1px solid var(--win-border);
+  box-shadow:
+    inset 1px 1px 0 var(--win-hi),
+    inset -1px -1px 0 var(--win-lo),
+    2px 2px 0 rgba(0, 0, 0, 0.35);
+  z-index: 1250;
+}
+#print-banner.hidden {
+  display: none;
+}
+.print-banner-icon {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  image-rendering: pixelated;
+}
+.print-banner-copy {
+  flex: 1;
+  min-width: 0;
+}
+.print-banner-title {
+  font-weight: 700;
+  font-size: 12px;
+  color: var(--win-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.print-banner-sub {
+  font-size: 11px;
+  color: var(--win-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.print-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.print-banner-close {
+  padding: 0 6px;
+  font-weight: 700;
+}
+
+/* Single-Tab Profile Lock & Confirmation Platinum Modals */
+.profile-lock-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: var(--desk-bg);
+  z-index: 2200;
+}
+.profile-lock-overlay.is-dimmed {
+  background: rgba(0, 0, 0, 0.35);
+}
+.profile-lock-overlay.hidden {
+  display: none;
+}
+.profile-lock-dialog {
+  position: relative;
+  width: 452px;
+  max-width: calc(100vw - 32px);
+  background: var(--win-bg);
+  color: var(--win-text);
+}
+.profile-lock-titlebar {
+  cursor: default;
+}
+.profile-lock-content {
+  padding: 16px 18px 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.profile-lock-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+.profile-lock-icon {
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+  object-fit: contain;
+}
+.profile-lock-copy {
+  flex: 1;
+  min-width: 0;
+}
+.profile-lock-title {
+  margin: 0 0 6px 0;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--win-text);
+}
+.profile-lock-body {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--win-text);
+}
+.profile-lock-status {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--win-muted);
+  line-height: 1.35;
+}
+.profile-lock-status.hidden {
+  display: none;
+}
+.profile-lock-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 2px;
+}
+.profile-lock-actions .plat-btn {
+  min-width: 92px;
+  height: 24px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+.profile-lock-actions .plat-btn:disabled {
+  color: var(--win-muted);
+  cursor: default;
+}
