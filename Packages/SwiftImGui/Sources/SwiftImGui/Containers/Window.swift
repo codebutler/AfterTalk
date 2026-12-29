@@ -43,6 +43,7 @@ public struct Window: UIComponent {
     var nextSizeConstraints: (min: ImVec2, max: ImVec2)?
     var nextContentSize: ImVec2?
     var styleOverrides: [WindowStyleOverride] = []
+    var customDragStrip: PlatinumDragStrip? = nil
     var onZoom: (() -> Void)?
     let content: () -> Void
 
@@ -90,6 +91,7 @@ public struct Window: UIComponent {
                 nextSizeConstraints: nextSizeConstraints,
                 nextContentSize: nextContentSize,
                 styleOverrides: styleOverrides,
+                customDragStrip: customDragStrip,
                 onZoom: onZoom,
                 content: content
             ))
@@ -130,10 +132,11 @@ public struct Window: UIComponent {
             if ImGui.IsWindowFocused(ImGuiFocusedFlags(ImGuiFocusedFlags_RootAndChildWindows.rawValue)) {
                 WindowFocusTracker.shared.recordFocus(windowName: name, isPalette: isPalette)
             }
+            let hasTitleBar = (flags & Int32(ImGuiWindowFlags_NoTitleBar.rawValue)) == 0
             let isResizable = (flags & Int32(ImGuiWindowFlags_NoResize.rawValue)) == 0
                 && (flags & Int32(ImGuiWindowFlags_AlwaysAutoResize.rawValue)) == 0
             let prevGutter = Window.currentBottomGutter
-            Window.currentBottomGutter = isResizable ? Window.resizableBottomGutter : 0
+            Window.currentBottomGutter = (isResizable && hasTitleBar) ? Window.resizableBottomGutter : 0
             defer { Window.currentBottomGutter = prevGutter }
             content()
         }
@@ -155,6 +158,17 @@ public struct Window: UIComponent {
     public func onZoom(_ handler: @escaping () -> Void) -> Window {
         var copy = self
         copy.onZoom = handler
+        return copy
+    }
+
+    /// Defines a draggable top strip for borderless (`ImGuiWindowFlags_NoTitleBar`) floating panels.
+    public func dragStrip(height: Float, leftExclude: Float = 0, rightExclude: Float = 0) -> Window {
+        var copy = self
+        copy.customDragStrip = PlatinumDragStrip(
+            height: height,
+            leftExclude: leftExclude,
+            rightExclude: rightExclude
+        )
         return copy
     }
 

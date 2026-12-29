@@ -42,6 +42,20 @@ public enum PlatinumHitTestRegion: Equatable, Sendable {
 }
 
 /// Pure geometric hit-test classifier matching `imgui.cpp` + `platinum_wdef.cpp` WDEF 64 coordinates.
+/// Custom top draggable strip for borderless (`ImGuiWindowFlags_NoTitleBar`) floating panels
+/// such as Finder-style Quick Look.
+public struct PlatinumDragStrip: Equatable, Sendable {
+    public var height: Float
+    public var leftExclude: Float
+    public var rightExclude: Float
+
+    public init(height: Float, leftExclude: Float = 0, rightExclude: Float = 0) {
+        self.height = height
+        self.leftExclude = leftExclude
+        self.rightExclude = rightExclude
+    }
+}
+
 public enum PlatinumHitTest {
     /// WDEF 64 bottom-right grow box width/height in logical points (`platinum_wdef.cpp`: `s - 22`).
     public static let growBoxSize: Float = 22.0
@@ -67,6 +81,7 @@ public enum PlatinumHitTest {
         public var isResizable: Bool
         public var isCollapsed: Bool
         public var isActive: Bool
+        public var customDragStrip: PlatinumDragStrip?
 
         public init(
             windowWidth: Float,
@@ -78,7 +93,8 @@ public enum PlatinumHitTest {
             hasCollapseButton: Bool = true,
             isResizable: Bool = false,
             isCollapsed: Bool = false,
-            isActive: Bool = true
+            isActive: Bool = true,
+            customDragStrip: PlatinumDragStrip? = nil
         ) {
             self.windowWidth = windowWidth
             self.windowHeight = windowHeight
@@ -90,13 +106,22 @@ public enum PlatinumHitTest {
             self.isResizable = isResizable
             self.isCollapsed = isCollapsed
             self.isActive = isActive
+            self.customDragStrip = customDragStrip
         }
     }
 
     /// Classifies a window-local point `(x, y)` (top-left origin, logical points) into a Platinum WDEF 64 region.
     public static func classify(x: Float, y: Float, metrics: Metrics) -> PlatinumHitTestRegion {
         guard x >= 0, y >= 0, x <= metrics.windowWidth, y <= metrics.windowHeight else {
-            return .normal
+            // 3. Borderless floating panel custom drag strip (e.g. Quick Look header)
+        if !metrics.hasTitleBar, let strip = metrics.customDragStrip,
+           y < strip.height,
+           x >= strip.leftExclude,
+           x <= metrics.windowWidth - strip.rightExclude {
+            return .titleBar
+        }
+
+        return .normal
         }
 
         // 1. Bottom-right grow box (only on expanded resizable windows)
@@ -149,6 +174,14 @@ public enum PlatinumHitTest {
                     }
                 }
             }
+            return .titleBar
+        }
+
+        // 3. Borderless floating panel custom drag strip (e.g. Quick Look header)
+        if !metrics.hasTitleBar, let strip = metrics.customDragStrip,
+           y < strip.height,
+           x >= strip.leftExclude,
+           x <= metrics.windowWidth - strip.rightExclude {
             return .titleBar
         }
 

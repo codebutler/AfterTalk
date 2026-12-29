@@ -148,6 +148,7 @@ public struct NativeWindowSpec {
     public let nextSizeConstraints: (min: ImVec2, max: ImVec2)?
     public let nextContentSize: ImVec2?
     public let styleOverrides: [WindowStyleOverride]
+    public let customDragStrip: PlatinumDragStrip?
     public let onZoom: (() -> Void)?
     public let content: () -> Void
 }
@@ -696,7 +697,7 @@ public final class NativeWindowManager {
                 WindowFocusTracker.shared.recordFocus(windowName: spec.name, isPalette: spec.isPalette)
             }
             let prevGutter = Window.currentBottomGutter
-            Window.currentBottomGutter = isResizable ? Window.resizableBottomGutter : 0
+            Window.currentBottomGutter = (isResizable && hasTitleBar) ? Window.resizableBottomGutter : 0
             spec.content()
             Window.currentBottomGutter = prevGutter
             if isAutoResized && !measuredCollapsed {
@@ -785,7 +786,8 @@ public final class NativeWindowManager {
             hasCollapseButton: hasCollapseButton,
             isResizable: isResizable,
             isCollapsed: managed.isCollapsed,
-            isActive: isVisuallyActive
+            isActive: isVisuallyActive,
+            customDragStrip: spec.customDragStrip
         )
         host.updateWindowMetadata(
             handle,
