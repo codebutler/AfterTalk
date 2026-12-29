@@ -284,6 +284,7 @@ jobs:
         run: |
           mkdir -p /tmp/playwright-smoke
           npm --prefix /tmp/playwright-smoke install --no-audit --no-fund playwright
+          /tmp/playwright-smoke/node_modules/.bin/playwright --version
           /tmp/playwright-smoke/node_modules/.bin/playwright install --with-deps chromium
 
       - name: Run Web Demo Playwright smoke test

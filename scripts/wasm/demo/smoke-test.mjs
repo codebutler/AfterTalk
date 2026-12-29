@@ -69,6 +69,7 @@ Options:
   --idle-timeout-ms <ms>      Timeout for Network Map idle settling (default: ${DEFAULT_IDLE_TIMEOUT_MS})
   --raf-intervals <n>         Consecutive RAF sampling intervals (default: ${DEFAULT_RAF_INTERVALS})
   --raf-interval-ms <ms>      Duration per RAF sampling interval in ms (default: ${DEFAULT_RAF_INTERVAL_MS})
+  --channel <name>            Playwright Chromium channel (default: chromium; pass "none" for default headless-shell)
   --executable-path <path>    Optional Chromium executable path
   --help                      Show this help message`);
 }
@@ -82,6 +83,7 @@ export function parseArgs(argv) {
     idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
     rafIntervals: DEFAULT_RAF_INTERVALS,
     rafIntervalMs: DEFAULT_RAF_INTERVAL_MS,
+    channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL || 'chromium',
     executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || process.env.CHROME_PATH || null,
     help: false,
   };
@@ -127,6 +129,10 @@ export function parseArgs(argv) {
         break;
       case '--raf-interval-ms':
         opts.rafIntervalMs = Number(readValue(i, arg));
+        i++;
+        break;
+      case '--channel':
+        opts.channel = readValue(i, arg);
         i++;
         break;
       case '--executable-path':
@@ -238,6 +244,14 @@ export function startStaticServer(distDir) {
       }
 
       if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+        // Full Chrome (`--headless=new`) probes `/favicon.ico` at the browser level;
+        // return 204 when no root favicon.ico exists so it does not emit a spurious
+        // 404 console error while missing demo assets still fail strictly with 404.
+        if (urlPath === '/favicon.ico') {
+          res.writeHead(204, { ...ISOLATION_HEADERS });
+          res.end();
+          return;
+        }
         res.writeHead(404, {
           'Content-Type': 'text/plain; charset=utf-8',
           ...ISOLATION_HEADERS,
@@ -476,6 +490,75 @@ async function safeEvaluate(page, fn, arg) {
 }
 
 /**
+ * Builds Playwright Chromium launch options aligned with `verify-harness.mjs`:
+ * full Chrome for Testing (`channel: 'chromium'`, i.e., `--headless=new`) instead of
+ * legacy `chrome-headless-shell`, `--disable-gpu-sandbox` for SwiftShader WebGL2 on
+ * Linux CI, and stderr error/fatal logging (`--enable-logging=stderr --log-level=2`)
+ * so any future crash prints its exact root cause.
+ */
+export function buildChromiumLaunchOptions(opts = {}) {
+  const launchOptions = {
+    headless: true,
+    args: [
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--disable-gpu-sandbox',
+      '--disable-dev-shm-usage',
+      '--use-gl=angle',
+      '--use-angle=swiftshader',
+      '--enable-unsafe-swiftshader',
+      '--enable-webgl',
+      '--ignore-gpu-blocklist',
+      '--enable-logging=stderr',
+      '--log-level=2',
+    ],
+  };
+  if (opts.executablePath) {
+    launchOptions.executablePath = opts.executablePath;
+  } else if (opts.channel && opts.channel !== 'none') {
+    launchOptions.channel = opts.channel;
+  }
+  return launchOptions;
+}
+
+/**
+ * Bounded line-reassembling ring buffer for Chromium stderr chunks so stack traces
+ * and fatal errors never split mid-line or grow unbounded.
+ */
+export function createLineRingBuffer(maxLines = 120) {
+  const lines = [];
+  let remainder = '';
+
+  const pushLine = (line) => {
+    if (!line) return;
+    lines.push(line);
+    if (lines.length > maxLines) {
+      lines.shift();
+    }
+  };
+
+  return {
+    append(chunk) {
+      const text = remainder + String(chunk ?? '');
+      const parts = text.split(/\r?\n/);
+      remainder = parts.pop() ?? '';
+      for (const line of parts) {
+        pushLine(line);
+      }
+    },
+    flush() {
+      if (remainder) {
+        pushLine(remainder);
+        remainder = '';
+      }
+    },
+    snapshot() {
+      return remainder ? [...lines, remainder] : [...lines];
+    },
+  };
+}
+
+/**
  * Returns true ONLY for Rust `env_logger` non-error diagnostic lines (INFO/WARN/DEBUG/TRACE)
  * written to Emscripten stderr by the Snow emulator worker (which Emscripten routes to
  * `console.error` by default when `printErr` is unset, e.g. on older deployed builds).
@@ -491,8 +574,27 @@ export async function runSmokeTest(opts) {
   const playwright = await loadPlaywright();
 
   let staticServer = null;
+  let browserServer = null;
   let browser = null;
   let page = null;
+  let currentPhase = 'init';
+  let lastKnownMachines = null;
+  const stderrBuffer = createLineRingBuffer(120);
+
+  const crashDiagnostics = {
+    channel: null,
+    executablePath: opts.executablePath || null,
+    browserPid: null,
+    browserDisconnected: false,
+    browserDisconnectedAt: null,
+    pageCrashed: false,
+    pageCrashedAt: null,
+    browserExitCode: null,
+    browserExitSignal: null,
+    phaseAtFailure: null,
+    lastKnownMachines: null,
+    stderrTail: [],
+  };
 
   const telemetry = {
     status: 'running',
@@ -514,6 +616,7 @@ export async function runSmokeTest(opts) {
       webglErrors: 0,
       webglContextLost: false,
     },
+    crashDiagnostics,
     lastSnapshot: null,
     failure: null,
     screenshotPath: null,
@@ -532,29 +635,64 @@ export async function runSmokeTest(opts) {
     const targetOrigin = new URL(telemetry.targetUrl).origin;
     let demoReady = false;
 
-    const launchOptions = {
-      headless: true,
-      args: [
-        '--no-sandbox',
-        '--disable-setuid-sandbox',
-        '--disable-dev-shm-usage',
-        '--use-gl=angle',
-        '--use-angle=swiftshader',
-        '--enable-unsafe-swiftshader',
-        '--enable-webgl',
-        '--ignore-gpu-blocklist',
-      ],
+    const launchOptions = buildChromiumLaunchOptions(opts);
+    const launchWithStderrCapture = async (options) => {
+      if (typeof playwright.chromium.launchServer === 'function') {
+        const srv = await playwright.chromium.launchServer(options);
+        const proc = srv.process?.();
+        crashDiagnostics.browserPid = proc?.pid ?? null;
+        proc?.stderr?.on('data', (chunk) => stderrBuffer.append(chunk));
+        proc?.on('exit', (code, signal) => {
+          crashDiagnostics.browserExitCode = code;
+          crashDiagnostics.browserExitSignal = signal;
+        });
+        const connected = await playwright.chromium.connect(srv.wsEndpoint());
+        return { srv, connected };
+      }
+      const launched = await playwright.chromium.launch(options);
+      return { srv: null, connected: launched };
     };
-    if (opts.executablePath) {
-      launchOptions.executablePath = opts.executablePath;
+
+    try {
+      const launched = await launchWithStderrCapture(launchOptions);
+      browserServer = launched.srv;
+      browser = launched.connected;
+      crashDiagnostics.channel = launchOptions.channel || (launchOptions.executablePath ? 'executablePath' : 'default');
+    } catch (launchErr) {
+      // Fall back to default bundled headless shell only if full `chromium` channel
+      // binary is not installed in a custom local environment.
+      if (launchOptions.channel && /Executable doesn't exist|Failed to launch/i.test(String(launchErr?.message || launchErr))) {
+        console.warn(`==> Chromium channel "${launchOptions.channel}" unavailable; falling back to default Playwright Chromium.`);
+        const fallbackOptions = { ...launchOptions };
+        delete fallbackOptions.channel;
+        const launched = await launchWithStderrCapture(fallbackOptions);
+        browserServer = launched.srv;
+        browser = launched.connected;
+        crashDiagnostics.channel = 'fallback-default';
+      } else {
+        throw launchErr;
+      }
     }
 
-    browser = await playwright.chromium.launch(launchOptions);
+    browser.on('disconnected', () => {
+      crashDiagnostics.browserDisconnected = true;
+      crashDiagnostics.browserDisconnectedAt = new Date().toISOString();
+    });
+
     const context = await browser.newContext({
       viewport: { width: 1440, height: 900 },
       deviceScaleFactor: 1,
     });
     page = await context.newPage();
+
+    page.on('crash', () => {
+      crashDiagnostics.pageCrashed = true;
+      crashDiagnostics.pageCrashedAt = new Date().toISOString();
+      console.error(
+        `==> [Chromium CRASH] Page renderer crashed during phase "${currentPhase}"` +
+        (lastKnownMachines ? ` (machines=${JSON.stringify(lastKnownMachines)})` : ''),
+      );
+    });
 
     // Track WebGL context loss early before scripts initialize WebGL2.
     await page.addInitScript(() => {
@@ -620,7 +758,10 @@ export async function runSmokeTest(opts) {
     });
 
     // 1. Navigate & wait for AfterTalk WASM + WebGL2 boot
-    console.log('==> Loading Web Demo (1440x900, ?wisp=off&nonostr=1)...');
+    currentPhase = 'wasm-boot';
+    console.log(
+      `==> Loading Web Demo (1440x900, ?wisp=off&nonostr=1, browser=${crashDiagnostics.channel})...`,
+    );
     await page.goto(telemetry.targetUrl, {
       waitUntil: 'domcontentloaded',
       timeout: opts.bootTimeoutMs,
@@ -691,6 +832,7 @@ export async function runSmokeTest(opts) {
     );
 
     // 2. Verify WebGL2 canvas dimensions and non-blank rendered pixels
+    currentPhase = 'canvas-verify';
     const canvasCheck = await page.evaluate(() => {
       const canvas = document.getElementById('aftertalk-canvas');
       if (!canvas) return { found: false };
@@ -762,6 +904,7 @@ export async function runSmokeTest(opts) {
     );
 
     // 3. Wait for real emulated Classic Mac(s) to boot onto the shared L2 switch & Network Map
+    currentPhase = 'ethertalk-discovery';
     console.log('==> Waiting for Classic Mac EtherTalk discovery on Network Map...');
     const etherWaitStart = Date.now();
     const baselineTx = bootProbe.status.ethTxCount || 0;
@@ -780,6 +923,9 @@ export async function runSmokeTest(opts) {
         }).filter(Boolean);
         return { status, sw, machines };
       });
+      if (Array.isArray(snap?.machines)) {
+        lastKnownMachines = snap.machines;
+      }
 
       const nm = snap?.status?.networkMap;
       const activeFabrics = Array.isArray(nm?.activeFabrics) ? nm.activeFabrics : [];
@@ -840,6 +986,7 @@ export async function runSmokeTest(opts) {
     );
 
     // 4. Zero RAF loop multiplication guard (PR #401 regression guard)
+    currentPhase = 'raf-guard';
     console.log(
       `==> Checking RAF loop stability (${opts.rafIntervals} x ${opts.rafIntervalMs}ms, stationary cursor, live ethTx)...`,
     );
@@ -911,6 +1058,7 @@ export async function runSmokeTest(opts) {
     // 5. Clean idle settling: stop all emulators and verify pulses/LEDs/needsAnimationFrame
     // drain completely and stay continuously idle across consecutive samples (handling any
     // transient periodic NBP lookup pulse that may fire right after port detach).
+    currentPhase = 'idle-settling';
     console.log('==> Stopping emulators and verifying clean Network Map idle settling...');
     const stoppedMachines = await page.evaluate(async () => {
       const api = window.afterTalkDemo;
@@ -999,6 +1147,7 @@ export async function runSmokeTest(opts) {
     );
 
     // 6. Final zero-error audit (console.error, pageerror, failed local HTTP, WebGL errors)
+    currentPhase = 'final-health-audit';
     const finalHealth = await page.evaluate(() => {
       const stats = window.afterTalkDemo?.getAfterTalkStats?.() || {};
       const status = window.afterTalkDemo?.getAfterTalkStatus?.() || null;
@@ -1037,17 +1186,26 @@ export async function runSmokeTest(opts) {
       throw new Error(`Browser error check failed: ${errorFailures.join(', ')}`);
     }
 
+    stderrBuffer.flush();
+    crashDiagnostics.stderrTail = stderrBuffer.snapshot();
     telemetry.status = 'pass';
     telemetry.durationMs = Date.now() - startTime;
     console.log('==> Web Demo Playwright smoke test PASSED');
     console.log(JSON.stringify(telemetry, null, 2));
     return telemetry;
   } catch (err) {
+    // Allow a brief window for Chromium to finish flushing any crash stack trace to stderr.
+    await sleep(150);
+    stderrBuffer.flush();
+    crashDiagnostics.phaseAtFailure = currentPhase;
+    crashDiagnostics.lastKnownMachines = lastKnownMachines;
+    crashDiagnostics.stderrTail = stderrBuffer.snapshot();
+
     telemetry.status = 'fail';
     telemetry.durationMs = Date.now() - startTime;
     telemetry.failure = String(err?.message || err);
 
-    if (page && !page.isClosed()) {
+    if (page && !page.isClosed() && !crashDiagnostics.pageCrashed && !crashDiagnostics.browserDisconnected) {
       try {
         telemetry.lastSnapshot = await safeEvaluate(page, () => {
           const api = window.afterTalkDemo;
@@ -1096,14 +1254,33 @@ export async function runSmokeTest(opts) {
         path.join(opts.outDir, 'smoke-telemetry.json'),
         JSON.stringify(telemetry, null, 2) + '\n',
       );
+      if (crashDiagnostics.stderrTail.length > 0) {
+        fs.writeFileSync(
+          path.join(opts.outDir, 'browser-stderr.log'),
+          crashDiagnostics.stderrTail.join('\n') + '\n',
+        );
+      }
     } catch {}
 
     console.error('==> Web Demo Playwright smoke test FAILED:', telemetry.failure);
+    if (crashDiagnostics.pageCrashed || crashDiagnostics.browserDisconnected || crashDiagnostics.stderrTail.length > 0) {
+      console.error(
+        `==> Chromium diagnostics: channel=${crashDiagnostics.channel}, phase=${crashDiagnostics.phaseAtFailure}, ` +
+        `pageCrashed=${crashDiagnostics.pageCrashed}, browserDisconnected=${crashDiagnostics.browserDisconnected}, ` +
+        `exitCode=${crashDiagnostics.browserExitCode}, exitSignal=${crashDiagnostics.browserExitSignal}`,
+      );
+      if (crashDiagnostics.stderrTail.length > 0) {
+        console.error('==> Chromium stderr (tail):\n' + crashDiagnostics.stderrTail.join('\n'));
+      }
+    }
     console.error(JSON.stringify(telemetry, null, 2));
     throw err;
   } finally {
     if (browser) {
       await browser.close().catch(() => {});
+    }
+    if (browserServer) {
+      await browserServer.close().catch(() => {});
     }
     if (staticServer) {
       await staticServer.close().catch(() => {});
