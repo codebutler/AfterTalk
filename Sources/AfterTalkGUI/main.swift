@@ -57,7 +57,7 @@ MainActor.assumeIsolated {
     // (complete no-op when unconfigured, in DEBUG/CI/screenshot runs, or opted out).
     CrashReportingService.shared.startIfAllowed(config: .forComponent(.gui))
 
-    let appState = AppState()
+    let appState = AppState(isInteractiveMockMode: ScreenshotCapture.isInteractiveMockMode)
     appState.refreshInterfaces()
     parseWidgetGalleryArgs(into: appState)
     let statusBar = StatusBarController(appState: appState)

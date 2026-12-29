@@ -279,9 +279,13 @@ final class AppState {
     var networkMonitor: DarwinNetworkInterfaceMonitor?
     #endif
 
+    /// True when launched with `--mock` or `AFTERTALK_MOCK=1` for hermetically offline UI iteration.
+    let isInteractiveMockMode: Bool
+
     // MARK: - Init & Preferences
 
-    init() {
+    init(isInteractiveMockMode: Bool = false) {
+        self.isInteractiveMockMode = isInteractiveMockMode
         let defaults = UserDefaults.standard
         if let stored = defaults.object(forKey: Self.schemeDefaultsKey) as? Int,
            stored >= 0, stored < platinumSchemes.count {
@@ -402,7 +406,7 @@ final class AppState {
         #if os(macOS)
         // Observe macOS network interface/link changes automatically via SCDynamicStore
         // (disabled in interactive mock mode so real NIC/Bonjour/AppleTalk events never leak in)
-        if !ScreenshotCapture.isInteractiveMockMode {
+        if !isInteractiveMockMode {
             let monitor = DarwinNetworkInterfaceMonitor { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self else { return }

@@ -1427,7 +1427,7 @@ extension AppState {
 
     /// Triggers a live refresh across AppleTalk NBP, Bonjour, SLP, and Remote Control discovery.
     func refreshNetworkMapDiscovery() {
-        guard !ScreenshotCapture.isInteractiveMockMode else { return }
+        guard !isInteractiveMockMode else { return }
         startBonjourDiscovery()
         if appleTalkBrowsingMode == 1 {
             restartDiscovery()
