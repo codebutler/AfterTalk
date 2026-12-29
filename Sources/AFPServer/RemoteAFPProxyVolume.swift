@@ -11,10 +11,10 @@
 public import FoundationEssentials
 #else
 public import Foundation
-#endif
 public import AFPProtocol
 import Logging
 public import Utilities
+#endif
 
 // MARK: - Remote AFP Proxy Configuration & RFC 3986 Parser (All Platforms, incl. WASI)
 
@@ -165,7 +165,7 @@ public struct RemoteAFPProxyConfig: Sendable, Codable, Equatable {
     /// - Returns: Validated ``RemoteAFPProxyConfig``.
     public static func parse(_ rawSpec: String) throws -> RemoteAFPProxyConfig {
         let trimmed = trimWhitespace(rawSpec)
-        guard let schemeRange = trimmed.range(of: "://") else {
+        guard let schemeRange = findASCII("://", in: trimmed) else {
             throw RemoteAFPProxyConfigError.invalidScheme(trimmed)
         }
         let scheme = String(trimmed[..<schemeRange.lowerBound]).lowercased()
@@ -391,6 +391,28 @@ public struct RemoteAFPProxyConfig: Sendable, Codable, Equatable {
             }
         }
         return String(decoding: out, as: UTF8.self)
+    }
+
+    /// Pure-Swift UTF-8 ASCII substring search (avoids Foundation `NSString.range(of:)`,
+    /// which is unavailable in WASI `FoundationEssentials`).
+    private static func findASCII(_ needle: String, in haystack: String) -> Range<String.Index>? {
+        let h = haystack.utf8
+        let n = Array(needle.utf8)
+        guard !n.isEmpty, h.count >= n.count else { return nil }
+        var i = h.startIndex
+        while i < h.endIndex {
+            var hi = i
+            var ni = 0
+            while ni < n.count && hi < h.endIndex && h[hi] == n[ni] {
+                hi = h.index(after: hi)
+                ni += 1
+            }
+            if ni == n.count {
+                return i..<hi
+            }
+            i = h.index(after: i)
+        }
+        return nil
     }
 
     private static func trimWhitespace(_ value: String) -> String {
