@@ -322,6 +322,12 @@ public actor P2PManager {
         var answered: Bool
     }
 
+    private struct TrackedRouterPort {
+        let peerKey: String
+        let portID: String
+        let router: AppleTalkRouter
+    }
+
     private var isRunning = false
     private var activeGameLobbySockets: Set<UInt8> = []
     private var lastPresencePublishAt: Date = .distantPast
@@ -331,6 +337,14 @@ public actor P2PManager {
     private var publicGuests: [String: (encryptionPublicKeyHex: String, displayName: String)] = [:]
     private var pendingWebRTCTransports: [String: PendingWebRTC] = [:]
     private var inMemoryEstablishingPeers: Set<String> = []
+    /// Per-peer monotonic generation bumped on every disconnect/revoke/stop so an in-flight
+    /// `activateSession` or `attachPeerRouterPort` cannot resurrect a port after disconnect returns.
+    private var peerLifecycleGenerations: [String: UInt64] = [:]
+    /// All `P2PRouterPort` attachments currently in-flight or attached, keyed by `port.id`.
+    /// Registered synchronously *before* `await router.attachPort(port)` so concurrent
+    /// `disconnectPeer`, `attachRouter`, or `stop()` always detaches ports from the exact
+    /// router instance even while `attachPort` or `activateSession` is still suspended.
+    private var trackedRouterPorts: [String: TrackedRouterPort] = [:]
     private var subscribedTopics: Set<String> = []
     private let enableSTUN: Bool
 
@@ -490,7 +504,9 @@ public actor P2PManager {
         // 1. User-managed router always takes precedence; never start a competing auto-bridge.
         if let userRouter = userAttachedRouter {
             await stopAutoManagedRouter()
-            await attachAllBridgedSessions(to: userRouter)
+            if isRunning {
+                await attachAllBridgedSessions(to: userRouter)
+            }
             let snap = await userRouter.snapshot()
             let localIfaces = snap.ports.filter { !$0.kind.isExterior }.map(\.interface)
             autoBridgeStatus = P2PAutoLANBridgeStatus(
@@ -658,24 +674,128 @@ public actor P2PManager {
         p2pLogger.info("Stopped auto-started P2P soft-seed LAN bridge")
     }
 
+    /// Attaches a `P2PRouterPort` to `router`, registering it in `trackedRouterPorts` before
+    /// any suspension so a concurrent `disconnectPeer`, `attachRouter`, or `stop()` can
+    /// immediately detach it from `router` even if `router.attachPort` has already added the
+    /// port to `router.activePorts` before returning to this actor.
+    private func attachPeerRouterPort(
+        _ port: P2PRouterPort,
+        forPeerKey key: String,
+        to router: AppleTalkRouter,
+        expectedLifecycleGen: UInt64,
+        expectedPeerGen: UInt64
+    ) async -> Bool {
+        guard isRunning,
+              lifecycleGeneration == expectedLifecycleGen,
+              (peerLifecycleGenerations[key] ?? 0) == expectedPeerGen,
+              effectiveRouter === router else {
+            return false
+        }
+
+        trackedRouterPorts[port.id] = TrackedRouterPort(peerKey: key, portID: port.id, router: router)
+        await port.updateGameLobbySockets(activeGameLobbySockets)
+
+        guard isRunning,
+              lifecycleGeneration == expectedLifecycleGen,
+              (peerLifecycleGenerations[key] ?? 0) == expectedPeerGen,
+              effectiveRouter === router,
+              trackedRouterPorts[port.id]?.router === router else {
+            if trackedRouterPorts[port.id]?.router === router {
+                trackedRouterPorts.removeValue(forKey: port.id)
+            }
+            return false
+        }
+
+        do {
+            try await router.attachPort(port)
+        } catch {
+            if trackedRouterPorts[port.id]?.router === router {
+                trackedRouterPorts.removeValue(forKey: port.id)
+            }
+            return false
+        }
+
+        guard isRunning,
+              lifecycleGeneration == expectedLifecycleGen,
+              (peerLifecycleGenerations[key] ?? 0) == expectedPeerGen,
+              effectiveRouter === router,
+              trackedRouterPorts[port.id]?.router === router else {
+            if trackedRouterPorts[port.id]?.router === router {
+                trackedRouterPorts.removeValue(forKey: port.id)
+            }
+            await router.detachPort(id: port.id)
+            return false
+        }
+        return true
+    }
+
+    private func detachPeerRouterPort(portID: String, fallbackRouter: AppleTalkRouter? = nil) async {
+        let router = trackedRouterPorts.removeValue(forKey: portID)?.router ?? fallbackRouter ?? effectiveRouter
+        if let router {
+            await router.detachPort(id: portID)
+        }
+    }
+
+    private func detachTrackedRouterPorts(forPeerKey key: String) async {
+        let matching = trackedRouterPorts.values.filter { $0.peerKey == key }
+        for entry in matching {
+            trackedRouterPorts.removeValue(forKey: entry.portID)
+        }
+        for entry in matching {
+            await entry.router.detachPort(id: entry.portID)
+        }
+    }
+
+    private func detachAllTrackedRouterPorts(on router: AppleTalkRouter? = nil) async {
+        let matching: [TrackedRouterPort]
+        if let router {
+            matching = trackedRouterPorts.values.filter { $0.router === router }
+        } else {
+            matching = Array(trackedRouterPorts.values)
+        }
+        for entry in matching {
+            trackedRouterPorts.removeValue(forKey: entry.portID)
+        }
+        for entry in matching {
+            await entry.router.detachPort(id: entry.portID)
+        }
+    }
+
     private func attachAllBridgedSessions(to router: AppleTalkRouter) async {
+        guard isRunning, effectiveRouter === router else { return }
+        let gen = lifecycleGeneration
         for key in Array(activeSessions.keys) {
-            guard let session = activeSessions[key],
+            guard isRunning,
+                  lifecycleGeneration == gen,
+                  effectiveRouter === router,
+                  let session = activeSessions[key],
                   !session.isPublicGuest,
                   session.routerPort == nil,
                   let peer = trustStore.trustedPeer(for: key),
                   peer.permissions.allowRouterBridge else {
                 continue
             }
+            let peerGen = peerLifecycleGenerations[key] ?? 0
             let policy = peer.permissions.toRouterPolicy(isPublicGuest: false)
             let port = makeRouterPort(for: session, policy: policy, router: router)
-            await port.updateGameLobbySockets(activeGameLobbySockets)
-            if (try? await router.attachPort(port)) != nil {
-                if var latest = activeSessions[key], latest.sessionNonce == session.sessionNonce {
+            if await attachPeerRouterPort(
+                port,
+                forPeerKey: key,
+                to: router,
+                expectedLifecycleGen: gen,
+                expectedPeerGen: peerGen
+            ) {
+                if var latest = activeSessions[key],
+                   latest.sessionNonce == session.sessionNonce,
+                   latest.routerPort == nil,
+                   isRunning,
+                   lifecycleGeneration == gen,
+                   (peerLifecycleGenerations[key] ?? 0) == peerGen,
+                   effectiveRouter === router {
                     latest.routerPort = port
                     activeSessions[key] = latest
                 } else {
-                    await router.detachPort(id: port.id)
+                    await detachPeerRouterPort(portID: port.id, fallbackRouter: router)
                 }
             }
         }
@@ -684,10 +804,14 @@ public actor P2PManager {
     private func detachAllSessionPorts(from router: AppleTalkRouter) async {
         for key in Array(activeSessions.keys) {
             guard var session = activeSessions[key], let port = session.routerPort else { continue }
+            if let tracked = trackedRouterPorts[port.id], tracked.router !== router {
+                continue
+            }
             session.routerPort = nil
             activeSessions[key] = session
-            await router.detachPort(id: port.id)
+            await detachPeerRouterPort(portID: port.id, fallbackRouter: router)
         }
+        await detachAllTrackedRouterPorts(on: router)
     }
 
     public func attachAFPServer(_ server: AFPServerCore?) {
@@ -783,6 +907,7 @@ public actor P2PManager {
         eventLoopTask?.cancel()
         eventLoopTask = Task { [weak self] in
             for await event in evStream {
+                if Task.isCancelled { break }
                 guard let self else { break }
                 await self.handleSignalingEvent(event)
             }
@@ -819,15 +944,26 @@ public actor P2PManager {
 
     public func stop() async {
         lifecycleGeneration &+= 1
-        guard isRunning else { return }
+        let wasRunning = isRunning
         isRunning = false
         stopNetworkPathMonitor()
-        heartbeatTask?.cancel()
+        let hbTask = heartbeatTask
         heartbeatTask = nil
-        pendingPresenceReplyTask?.cancel()
+        hbTask?.cancel()
+        let replyTask = pendingPresenceReplyTask
         pendingPresenceReplyTask = nil
-        eventLoopTask?.cancel()
+        replyTask?.cancel()
+        let evTask = eventLoopTask
         eventLoopTask = nil
+        evTask?.cancel()
+
+        guard wasRunning || !activeSessions.isEmpty || !trackedRouterPorts.isEmpty || autoManagedRouter != nil else {
+            return
+        }
+
+        // Detach all tracked (including in-flight) router ports before awaiting tasks so
+        // any port already visible in `userAttachedRouter` is removed immediately.
+        await detachAllTrackedRouterPorts()
 
         let sessions = Array(activeSessions.values)
         activeSessions.removeAll()
@@ -857,6 +993,12 @@ public actor P2PManager {
         publicGuests.removeAll()
         subscribedTopics.removeAll()
         await signaling.stop()
+        // Wait for cancelled background tasks (especially any in-flight `handleSignalingEvent`)
+        // to unwind completely, then sweep any router port that might have been registered mid-unwind.
+        await evTask?.value
+        await hbTask?.value
+        await replyTask?.value
+        await detachAllTrackedRouterPorts()
         notifCont.yield(.snapshotChanged)
     }
 
@@ -1149,13 +1291,15 @@ public actor P2PManager {
 
         if let session = activeSessions[key] {
             let expectedNonce = session.sessionNonce
+            let gen = lifecycleGeneration
+            let peerGen = peerLifecycleGenerations[key] ?? 0
             if let routerPort = session.routerPort {
                 await routerPort.updatePolicy(newPolicy)
                 if let router = effectiveRouter {
                     if updated.permissions.allowRouterBridge {
                         await router.updatePortPolicy(id: routerPort.id, policy: newPolicy)
                     } else {
-                        await router.detachPort(id: routerPort.id)
+                        await detachPeerRouterPort(portID: routerPort.id, fallbackRouter: router)
                         if var latest = activeSessions[key], latest.sessionNonce == expectedNonce {
                             latest.routerPort = nil
                             activeSessions[key] = latest
@@ -1164,15 +1308,25 @@ public actor P2PManager {
                 }
             } else if updated.permissions.allowRouterBridge, let router = effectiveRouter {
                 let port = makeRouterPort(for: session, policy: newPolicy, router: router)
-                await port.updateGameLobbySockets(activeGameLobbySockets)
-                if (try? await router.attachPort(port)) != nil {
+                if await attachPeerRouterPort(
+                    port,
+                    forPeerKey: key,
+                    to: router,
+                    expectedLifecycleGen: gen,
+                    expectedPeerGen: peerGen
+                ) {
                     // Re-read `activeSessions[key]` after `await` so a concurrent disconnect,
                     // revoke, or reconnect is never resurrected or clobbered.
-                    if var latest = activeSessions[key], latest.sessionNonce == expectedNonce {
+                    if var latest = activeSessions[key],
+                       latest.sessionNonce == expectedNonce,
+                       latest.routerPort == nil,
+                       isRunning,
+                       lifecycleGeneration == gen,
+                       (peerLifecycleGenerations[key] ?? 0) == peerGen {
                         latest.routerPort = port
                         activeSessions[key] = latest
                     } else {
-                        await router.detachPort(id: port.id)
+                        await detachPeerRouterPort(portID: port.id, fallbackRouter: router)
                     }
                 }
             }
@@ -1361,7 +1515,8 @@ public actor P2PManager {
                 let delayMs = max(50, Int((0.55 - elapsed) * 1000))
                 pendingPresenceReplyTask = Task { [weak self] in
                     try? await Task.sleep(for: .milliseconds(delayMs))
-                    await self?.flushPendingPresenceReply()
+                    guard !Task.isCancelled, let self else { return }
+                    await self.flushPendingPresenceReply()
                 }
             }
         }
@@ -1548,10 +1703,7 @@ public actor P2PManager {
                 await existing.transport.close()
                 pendingWebRTCTransports.removeValue(forKey: peerID)
                 if let old = activeSessions.removeValue(forKey: peerID) {
-                    await datagramService.detachPeer(peerID: old.peerID)
-                    if let oldPort = old.routerPort, let router = effectiveRouter {
-                        await router.detachPort(id: oldPort.id)
-                    }
+                    await teardownSession(old)
                 }
             }
 
@@ -1797,6 +1949,7 @@ public actor P2PManager {
     ) async {
         let key = peerID.lowercased()
         let gen = lifecycleGeneration
+        let peerGen = peerLifecycleGenerations[key] ?? 0
         guard isRunning,
               !trustStore.isBlocked(key),
               (isPublicGuest || trustStore.trustedPeer(for: key) != nil) else {
@@ -1807,6 +1960,15 @@ public actor P2PManager {
         // Tear down any superseded existing session for this peer before activating the replacement.
         if let superseded = activeSessions.removeValue(forKey: key) {
             await teardownSession(superseded)
+        }
+
+        guard isRunning,
+              lifecycleGeneration == gen,
+              (peerLifecycleGenerations[key] ?? 0) == peerGen,
+              !trustStore.isBlocked(key),
+              (isPublicGuest || trustStore.trustedPeer(for: key) != nil) else {
+            await link.close()
+            return
         }
 
         let perms = isPublicGuest
@@ -1847,6 +2009,7 @@ public actor P2PManager {
 
         guard isRunning,
               lifecycleGeneration == gen,
+              (peerLifecycleGenerations[key] ?? 0) == peerGen,
               !trustStore.isBlocked(key),
               (isPublicGuest || trustStore.trustedPeer(for: key) != nil) else {
             await teardownSession(session)
@@ -1860,6 +2023,7 @@ public actor P2PManager {
 
         guard isRunning,
               lifecycleGeneration == gen,
+              (peerLifecycleGenerations[key] ?? 0) == peerGen,
               !trustStore.isBlocked(key),
               (isPublicGuest || trustStore.trustedPeer(for: key) != nil) else {
             await teardownSession(session)
@@ -1869,14 +2033,20 @@ public actor P2PManager {
         // Dynamically hot-plug into AppleTalkRouter (user-managed or auto-started soft-seed) if Bridge Local Macs is enabled!
         if !isPublicGuest, perms.allowRouterBridge, let router = effectiveRouter {
             let port = makeRouterPort(for: session, policy: policy, router: router)
-            await port.updateGameLobbySockets(activeGameLobbySockets)
-            if (try? await router.attachPort(port)) != nil {
+            if await attachPeerRouterPort(
+                port,
+                forPeerKey: key,
+                to: router,
+                expectedLifecycleGen: gen,
+                expectedPeerGen: peerGen
+            ) {
                 session.routerPort = port
             }
         }
 
         guard isRunning,
               lifecycleGeneration == gen,
+              (peerLifecycleGenerations[key] ?? 0) == peerGen,
               !trustStore.isBlocked(key),
               (isPublicGuest || trustStore.trustedPeer(for: key) != nil) else {
             await teardownSession(session)
@@ -1893,6 +2063,7 @@ public actor P2PManager {
 
         guard isRunning,
               lifecycleGeneration == gen,
+              (peerLifecycleGenerations[key] ?? 0) == peerGen,
               !trustStore.isBlocked(key),
               (isPublicGuest || trustStore.trustedPeer(for: key) != nil) else {
             await teardownSession(session)
@@ -1971,10 +2142,15 @@ public actor P2PManager {
 
     private func disconnectPeerImmediately(peerID: String) async {
         let key = peerID.lowercased()
+        // Bump synchronously before any `await` so in-flight `activateSession` or
+        // `attachPeerRouterPort` calls for this peer abort and never resurrect a port.
+        peerLifecycleGenerations[key, default: 0] &+= 1
         publicGuests.removeValue(forKey: key)
         if let pending = pendingWebRTCTransports.removeValue(forKey: key) {
             await pending.transport.close()
         }
+        // Detach any router ports already registered (including mid-attach) for this peer.
+        await detachTrackedRouterPorts(forPeerKey: key)
         if let session = activeSessions.removeValue(forKey: key) {
             await teardownSession(session)
             notifCont.yield(.peerDisconnected(peerID: key, displayName: session.displayName))
@@ -1990,8 +2166,8 @@ public actor P2PManager {
     private func teardownSession(_ session: ActivePeerSession) async {
         peerOriginTable.remove(peerID: session.peerID)
         await datagramService.detachPeer(peerID: session.peerID)
-        if let port = session.routerPort, let router = effectiveRouter {
-            await router.detachPort(id: port.id)
+        if let port = session.routerPort {
+            await detachPeerRouterPort(portID: port.id)
         }
         await session.serviceLink.close()
         await session.linkFanout.close()
