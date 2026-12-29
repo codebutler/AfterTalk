@@ -1,0 +1,215 @@
+// TalkInfoCommand.swift
+// AfterTalkCLI
+//
+// Unified Remote Computer / Printer Get Info CLI subcommand (`aft talk info <target>`)
+// powered by the shared `RemoteHostInspectorService` in `AfterTalkClient`.
+
+import ArgumentParser
+import Foundation
+import AfterTalkClient
+import AFPProtocol
+import AFPSession
+import AppleTalkCore
+import Shared
+
+extension TalkCommand {
+    /// Unified multi-protocol Remote Computer / Printer inspection (`aft talk info`).
+    struct Info: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "info",
+            abstract: "Inspect a remote Classic Mac, AFP server, or printer across all protocols (NBP, AARP/OUI, AEP, AFP, ANA, Timbuktu, PPC, PAP)"
+        )
+
+        @OptionGroup var parent: TalkCommand
+
+        @Argument(help: "NBP name (e.g. Mac9), AppleTalk address (65280.128 or 65280.128.250), or TCP host[:port]")
+        var target: String
+
+        @Option(name: .long, help: "AppleTalk zone for NBP lookup (default: *)")
+        var zone: String = "*"
+
+        @Flag(name: .long, help: "Treat target as a TCP/IP host (probes AFP DSI, ANA UDP 3283, Timbuktu UDP 407, and eppc:// TCP 3031)")
+        var tcp: Bool = false
+
+        @Option(name: .long, help: "TCP port for AFP DSI GetStatus (default: 548)")
+        var port: UInt16 = 548
+
+        @Option(name: .long, help: "AEP Echo ping packet count (default: 3, 0 to skip)")
+        var pingCount: Int = 3
+
+        @Option(name: .long, help: "Per-protocol probe timeout in seconds (default: 2.5)")
+        var timeout: Double = 2.5
+
+        @Flag(name: .long, help: "Run authenticated deep probe (ANA 0x16 inventory and Program Linking Finder Apple Events)")
+        var deep: Bool = false
+
+        @Option(name: [.short, .long], help: "Username for authenticated deep probe (ANA / Program Linking)")
+        var user: String?
+
+        @Flag(name: .long, help: "Read password for deep probe from stdin (or set AFTERTALK_PASSWORD)")
+        var passwordStdin: Bool = false
+
+        @Flag(name: .long, help: "Output full RemoteHostInfo report as JSON")
+        var json: Bool = false
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+
+            let timeoutMs = max(500, Int((timeout * 1000.0).rounded()))
+            let probeTimeout = Duration.milliseconds(timeoutMs)
+
+            let effectiveMode = tcp
+                ? "tcp"
+                : (parent.transport?.lowercased() ?? NetworkInterfaces.detectTransport(from: target))
+
+            let isTCP = effectiveMode == "tcp"
+            var probeTarget: RemoteHostProbeTarget
+            var ioFactory: RemoteHostDatagramIOFactory? = nil
+
+            if isTCP {
+                let (hostOnly, parsedPort) = Self.splitHostPort(target, defaultPort: port)
+                probeTarget = RemoteHostProbeTarget(
+                    id: "cli:tcp:\(hostOnly)",
+                    title: hostOnly,
+                    zone: zone,
+                    fabricLabel: "TCP/IP",
+                    tcpHost: hostOnly,
+                    tcpPort: parsedPort,
+                    anaUDPPort: 3283,
+                    timbuktuUDPPort: 407,
+                    eppcPort: 3031
+                )
+            } else {
+                let tx = parent.resolveTransport()
+                let runtimeMode = parent.root.globalOptions.mode
+                let iface: String
+                let fabricLabel: String
+                switch tx {
+                case .etherTalk(let i):
+                    iface = i
+                    fabricLabel = "EtherTalk"
+                case .ltoUDP(let g, let p):
+                    iface = LToUDPConstants.interfaceString(group: g, port: p)
+                    fabricLabel = "LocalTalk (LToUDP)"
+                case .tashTalk(let dev):
+                    iface = TashTalkConstants.interfaceString(device: dev)
+                    fabricLabel = "LocalTalk (TashTalk)"
+                case .aurp(let host, let port, let localPort):
+                    iface = AURPConstants.interfaceString(peerHost: host, peerPort: port, localPort: localPort)
+                    fabricLabel = "Router / AURP"
+                default:
+                    iface = parent.resolveInterface()
+                    fabricLabel = "EtherTalk"
+                }
+
+                var net: UInt16?
+                var nd: UInt8?
+                var explicitAFPSock: UInt8?
+                var title = target
+                var effectiveZone = zone
+
+                if let full = try? AddressParser.parseAddress(target) {
+                    net = full.network
+                    nd = full.node
+                    if full.socket != 0 { explicitAFPSock = full.socket }
+                    title = "\(full.network).\(full.node)"
+                } else if let pair = try? AddressParser.parseAddressWithoutSocket(target) {
+                    net = pair.network
+                    nd = pair.node
+                    title = "\(pair.network).\(pair.node)"
+                } else {
+                    let parsed = NBPNameParser.parse(target)
+                    title = parsed.object
+                    if zone == "*" && parsed.zone != "*" {
+                        effectiveZone = parsed.zone
+                    }
+                }
+
+                probeTarget = RemoteHostProbeTarget(
+                    id: "cli:at:\(title)",
+                    title: title,
+                    zone: effectiveZone,
+                    fabricLabel: fabricLabel,
+                    interfaceName: iface,
+                    appleTalkNetwork: net,
+                    appleTalkNode: nd,
+                    afpSocket: explicitAFPSock
+                )
+
+                ioFactory = { socket in
+                    try AppleTalkDatagramOpener.make(
+                        transport: tx,
+                        mode: runtimeMode,
+                        replySocket: socket
+                    ).io
+                }
+            }
+
+            let options = RemoteHostProbeOptions(
+                probeNBP: !isTCP,
+                probeAARP: !isTCP,
+                probePing: !isTCP && pingCount > 0,
+                probeAFP: true,
+                probeANA: true,
+                probeTimbuktu: true,
+                probePPC: true,
+                probePAP: !isTCP,
+                pingCount: max(1, min(10, pingCount)),
+                perProbeTimeout: probeTimeout
+            )
+
+            var info = await RemoteHostInspectorService.probePassive(
+                target: probeTarget,
+                options: options,
+                ioFactory: ioFactory
+            )
+
+            if deep {
+                let password = try await resolvePassword()
+                let creds = RemoteHostDeepProbeCredentials(
+                    username: user ?? "",
+                    password: password,
+                    tryGuestPPC: true
+                )
+                info = await RemoteHostInspectorService.probeDeep(
+                    target: probeTarget,
+                    existing: info,
+                    credentials: creds,
+                    timeout: max(probeTimeout, .seconds(4)),
+                    ioFactory: ioFactory
+                )
+            }
+
+            if json {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                let data = try encoder.encode(info)
+                if let text = String(data: data, encoding: .utf8) {
+                    print(text)
+                }
+            } else {
+                print(info.formattedPlainTextSummary())
+            }
+        }
+
+        private func resolvePassword() async throws -> String {
+            if passwordStdin {
+                return try await withCheckedThrowingContinuation { cont in
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        let line = readLine(strippingNewline: true) ?? ""
+                        cont.resume(returning: line)
+                    }
+                }
+            }
+            return ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] ?? ""
+        }
+
+        private static func splitHostPort(_ raw: String, defaultPort: UInt16) -> (String, UInt16) {
+            if let colon = raw.lastIndex(of: ":"), !raw.contains("]"),
+               let p = UInt16(raw[raw.index(after: colon)...]), p > 0 {
+                return (String(raw[..<colon]), p)
+            }
+            return (raw, defaultPort)
+        }
+    }
+}

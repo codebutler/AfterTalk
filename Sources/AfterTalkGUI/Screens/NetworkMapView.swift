@@ -508,7 +508,6 @@ struct NetworkMapView: Screen {
             transform: currentTransform
         )
         mapState.hoveredDropAction = activeDropAction
-
         // Anchor keyboard (Shift+F10 / Menu) & programmatic context menus cleanly beside the target node card
         if mapState.pendingOpenContextMenu,
            mapState.contextMenuAnchor == nil,
@@ -717,6 +716,9 @@ struct NetworkMapView: Screen {
                         mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                         state.pingP2PPeerFromNetworkMap(node)
                     }
+                    MenuItem("Invite Peer...") {
+                        state.invitePeerFromNetworkMap()
+                    }
                     MenuItem("Peer Settings...") {
                         state.openSettingsForNetworkMapGateway(node)
                     }
@@ -751,13 +753,21 @@ struct NetworkMapView: Screen {
                             state.printToNetworkMapNode(node)
                         }
                         if node.supportsPing {
-                            MenuItem("Ping (AEP Echo)...") {
+                            let pingLabel = node.hasActiveGameLobby ? "Ping Host (AEP)..." : "Ping (AEP Echo)..."
+                            MenuItem(pingLabel) {
                                 mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                                 state.pingNetworkMapNode(node)
                             }
                         }
-                        MenuItem("Show in Packet Monitor") {
+                        let monitorLabel = node.hasActiveGameLobby ? "Filter in Packet Monitor" : "Show in Packet Monitor"
+                        MenuItem(monitorLabel) {
                             state.showNetworkMapNodeInPacketMonitor(node)
+                        }
+                        if node.hasActiveGameLobby {
+                            Separator()
+                            MenuItem("Invite Peer...") {
+                                state.invitePeerFromNetworkMap()
+                            }
                         }
                         Separator()
                         MenuItem("Get Info", shortcut: "Cmd+I") {
@@ -806,13 +816,21 @@ struct NetworkMapView: Screen {
                             }
                         }
                         if node.supportsPing {
-                            MenuItem("Ping (AEP Echo)...") {
+                            let pingLabel = node.hasActiveGameLobby ? "Ping Host (AEP)..." : "Ping (AEP Echo)..."
+                            MenuItem(pingLabel) {
                                 mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                                 state.pingNetworkMapNode(node)
                             }
                         }
-                        MenuItem("Show in Packet Monitor") {
+                        let monitorLabel = node.hasActiveGameLobby ? "Filter in Packet Monitor" : "Show in Packet Monitor"
+                        MenuItem(monitorLabel) {
                             state.showNetworkMapNodeInPacketMonitor(node)
+                        }
+                        if node.hasActiveGameLobby {
+                            Separator()
+                            MenuItem("Invite Peer...") {
+                                state.invitePeerFromNetworkMap()
+                            }
                         }
                         Separator()
                         MenuItem("Get Info", shortcut: "Cmd+I") {
@@ -1370,7 +1388,7 @@ struct NetworkMapView: Screen {
             case .time: state.openTimeSettingsWindow()
             case .router: state.openRouterSettingsWindow()
             case .p2p: state.openP2PSettingsWindow()
-            case .ana, .timbuktu, .ppc, .workstation, .other:
+            case .ana, .timbuktu, .game, .ppc, .workstation, .other:
                 state.openSettingsWindow()
             }
             return
@@ -1385,7 +1403,7 @@ struct NetworkMapView: Screen {
             state.openRemoteControlForNetworkMapNode(node)
         case .ppc:
             state.openProgramLinkingForNetworkMapNode(node)
-        case .macIP, .time, .router, .p2p, .workstation, .other:
+        case .game, .macIP, .time, .router, .p2p, .workstation, .other:
             state.openNetworkMapInspector(for: node)
         }
     }
@@ -1537,6 +1555,7 @@ struct NetworkMapView: Screen {
             }
             return icons.laserWriter16
         case .ppc: return icons.application16
+        case .game: return icons.gameLobby16 != ImTextureID_Invalid ? icons.gameLobby16 : icons.application16
         case .macIP: return icons.macip16
         case .time: return icons.time16
         case .router: return icons.router16
@@ -2557,6 +2576,24 @@ struct NetworkMapView: Screen {
         case .ppc:
             return ("Program Linking (PPC)", "Remote Apple Events & Program Linking")
 
+        case .game:
+            if let first = node.gameLobbies.first {
+                let extra = node.gameLobbies.count > 1 ? " (+\(node.gameLobbies.count - 1))" : ""
+                let zoneSuffix = (!first.zone.isEmpty && first.zone != "*") ? " (\(first.zone))" : ""
+                let title = "\(first.gameTitle)\(extra)\(zoneSuffix)"
+                let allTitles = node.gameLobbies.map(\.gameTitle).joined(separator: ", ")
+                let activeLatency = node.gameLatency ?? first.latency
+                let subtitle: String
+                if let lat = activeLatency {
+                    let risk = lat.isLockstepStallRisk ? ", Lockstep risk" : ""
+                    subtitle = "\(allTitles), \(lat.compactSummary)\(risk)"
+                } else {
+                    subtitle = "\(allTitles), Zone \(first.zone)"
+                }
+                return (title, subtitle)
+            }
+            return ("LAN Game Lobby", "Active AppleTalk Multiplayer Game")
+
         case .macIP:
             if node.kind == .hub {
                 return ("MacIP IPv4 Gateway", "Serving IPv4 over AppleTalk DDP")
@@ -2607,7 +2644,7 @@ struct NetworkMapView: Screen {
 
         let padX: Float = 8.0
         let padY: Float = 5.0
-        let w = min(260.0, (max(titleW, subW) + padX * 2).rounded(.up))
+        let w = min(340.0, (max(titleW, subW) + padX * 2).rounded(.up))
         let h = (padY * 2 + titleSize + (subtitle.isEmpty ? 0 : (3.0 + subSize))).rounded(.up)
 
         var left = (anchor.minX + anchor.width * 0.5 - w * 0.5).rounded()

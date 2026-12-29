@@ -5,12 +5,13 @@
 // Scans remote directory hierarchies to build file lists for download.
 
 #if os(WASI)
-import FoundationEssentials
+public import FoundationEssentials
 #else
-import Foundation
+public import Foundation
 #endif
 import AFPProtocol
 import Shared
+public import Utilities
 
 /// Entry in the file tree for download planning
 public struct FileEntry: Sendable {
@@ -29,6 +30,21 @@ public struct FileEntry: Sendable {
     /// Resource fork size
     public let rsrcSize: Int64
 
+    /// AFP creation date, when returned by `FPEnumerate`.
+    public let creationDate: Date?
+
+    /// AFP modification date, when returned by `FPEnumerate`.
+    public let modificationDate: Date?
+
+    /// 32-byte Classic Mac FinderInfo, when returned by `FPEnumerate`.
+    public let finderInfo: FinderInfo?
+
+    /// AFP file node ID, when returned by `FPEnumerate`.
+    public let nodeID: UInt32
+
+    /// AFP parent directory ID, when returned by `FPEnumerate`.
+    public let parentDirectoryID: UInt32
+
     /// Total size (data + resource fork)
     public var totalSize: Int64 { dataSize + rsrcSize }
 
@@ -45,13 +61,23 @@ public struct FileEntry: Sendable {
         dirPath: [String],
         localPath: String,
         dataSize: Int64,
-        rsrcSize: Int64
+        rsrcSize: Int64,
+        creationDate: Date? = nil,
+        modificationDate: Date? = nil,
+        finderInfo: FinderInfo? = nil,
+        nodeID: UInt32 = 0,
+        parentDirectoryID: UInt32 = 2
     ) {
         self.fileName = fileName
         self.dirPath = dirPath
         self.localPath = localPath
         self.dataSize = dataSize
         self.rsrcSize = rsrcSize
+        self.creationDate = creationDate
+        self.modificationDate = modificationDate
+        self.finderInfo = finderInfo
+        self.nodeID = nodeID
+        self.parentDirectoryID = parentDirectoryID
     }
 }
 
@@ -125,6 +151,7 @@ public enum DirectoryScanner {
         session: AFPSession,
         remotePath: String,
         localBasePath: String,
+        skipSystemFolders: Bool = false,
         progress: (any ScanProgressHandler)? = nil
     ) async throws -> DirectoryScan {
         var scan = DirectoryScan()
@@ -138,6 +165,7 @@ public enum DirectoryScanner {
                 remotePath: remotePath,
                 localPath: localBasePath,
                 currentDirPath: [],
+                skipSystemFolders: skipSystemFolders,
                 scan: &scan,
                 progress: progress
             )
@@ -159,9 +187,12 @@ public enum DirectoryScanner {
         remotePath: String,
         localPath: String,
         currentDirPath: [String],
+        skipSystemFolders: Bool,
         scan: inout DirectoryScan,
         progress: (any ScanProgressHandler)?
     ) async throws {
+        try Task.checkCancellation()
+
         // Record this directory
         scan.directories.append(localPath)
 
@@ -172,6 +203,12 @@ public enum DirectoryScanner {
             let result = try await session.listDirectory()
 
             for item in result.items {
+                try Task.checkCancellation()
+
+                if skipSystemFolders && item.isSystemFolder {
+                    continue
+                }
+
                 let localItemName = AFPPath(item.name).localName
                 let localItemPath = localPath.hasSuffix("/") ? localPath + localItemName : localPath + "/" + localItemName
 
@@ -182,9 +219,12 @@ public enum DirectoryScanner {
                             remotePath: item.name,
                             localPath: localItemPath,
                             currentDirPath: currentDirPath + [item.name],
+                            skipSystemFolders: skipSystemFolders,
                             scan: &scan,
                             progress: progress
                         )
+                    } catch is CancellationError {
+                        throw CancellationError()
                     } catch {
                         // Skip inaccessible directories
                         let fullPath = (currentDirPath + [item.name]).joined(separator: "/")
@@ -196,7 +236,12 @@ public enum DirectoryScanner {
                         dirPath: currentDirPath,
                         localPath: localItemPath,
                         dataSize: item.dataForkLength,
-                        rsrcSize: item.resourceForkLength
+                        rsrcSize: item.resourceForkLength,
+                        creationDate: item.creationDate,
+                        modificationDate: item.modificationDate,
+                        finderInfo: item.finderInfo,
+                        nodeID: item.nodeID,
+                        parentDirectoryID: item.parentDirectoryID
                     )
                     scan.files.append(entry)
                     scan.totalBytes += entry.totalSize

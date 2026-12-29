@@ -71,6 +71,9 @@ struct AfterTalkScene: Scene {
         if state.showAppleShareActivity {
             AppleShareActivityScreen(appState: state).render()
         }
+        if state.showBackupActivity {
+            BackupActivityScreen(appState: state).render()
+        }
         if state.showPrinters {
             PrintingActivityScreen(appState: state).render()
         }

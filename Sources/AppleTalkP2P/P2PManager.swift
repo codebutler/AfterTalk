@@ -101,6 +101,8 @@ public struct P2PSnapshot: Equatable, Sendable {
     public let connectionStates: [String: PeerConnectionState]
     public let activeAliases: [String: [NetworkRangeAlias]]
     public let activeGuestPeerIDs: [String]
+    /// Cumulative always-on low-latency DDP priority queue telemetry across P2P links.
+    public let ddpPriorityStats: P2PGameModeQueueStats
 
     public var pendingRequestCount: Int { incomingRequests.count }
     public var directoryCount: Int { directoryPeers.count }
@@ -136,7 +138,8 @@ public struct P2PSnapshot: Equatable, Sendable {
         directoryPeers: [DirectoryPeerCard] = [],
         connectionStates: [String: PeerConnectionState] = [:],
         activeAliases: [String: [NetworkRangeAlias]] = [:],
-        activeGuestPeerIDs: [String] = []
+        activeGuestPeerIDs: [String] = [],
+        ddpPriorityStats: P2PGameModeQueueStats = P2PGameModeQueueStats()
     ) {
         self.isRunning = isRunning
         self.peerID = peerID
@@ -154,6 +157,7 @@ public struct P2PSnapshot: Equatable, Sendable {
         self.connectionStates = connectionStates
         self.activeAliases = activeAliases
         self.activeGuestPeerIDs = activeGuestPeerIDs
+        self.ddpPriorityStats = ddpPriorityStats
     }
 }
 
@@ -239,6 +243,7 @@ public actor P2PManager {
     }
 
     private var isRunning = false
+    private var activeGameLobbySockets: Set<UInt8> = []
     private var lastPresencePublishAt: Date = .distantPast
     private var pendingPresenceReplyTask: Task<Void, Never>?
     private var directoryCards: [String: DirectoryPeerCard] = [:]
@@ -356,6 +361,7 @@ public actor P2PManager {
         await datagramService.setLearnedNetworkCallback { peerID, net in
             table.addNetwork(peerID: peerID, network: net)
         }
+        await propagateGameLobbySockets()
         await signaling.start()
 
         // Always subscribe to our personal sealed Trust Inbox (last 7 days for offline request delivery!)
@@ -437,6 +443,25 @@ public actor P2PManager {
             await publishPresenceIfVisible()
         }
         notifCont.yield(.snapshotChanged)
+    }
+
+    /// Registers the active LAN game lobby DDP sockets so the always-on low-latency
+    /// egress priority scheduler promotes traffic on those sockets ahead of background chatter.
+    public func setActiveGameLobbies(count: Int, sockets: Set<UInt8> = []) async {
+        _ = count
+        guard activeGameLobbySockets != sockets else { return }
+        activeGameLobbySockets = sockets
+        await propagateGameLobbySockets()
+    }
+
+    private func propagateGameLobbySockets() async {
+        let sockets = activeGameLobbySockets
+        await datagramService.updateGameLobbySockets(sockets)
+        for session in activeSessions.values {
+            if let port = session.routerPort {
+                await port.updateGameLobbySockets(sockets)
+            }
+        }
     }
 
     public func setVisibility(_ visibility: PeerVisibility) async {
@@ -684,6 +709,7 @@ public actor P2PManager {
                 }
             } else if updated.permissions.allowRouterBridge, let router = attachedRouter {
                 let port = makeRouterPort(for: session, policy: newPolicy)
+                await port.updateGameLobbySockets(activeGameLobbySockets)
                 if (try? await router.attachPort(port)) != nil {
                     session.routerPort = port
                     activeSessions[key] = session
@@ -717,6 +743,7 @@ public actor P2PManager {
         var states: [String: PeerConnectionState] = [:]
         var aliases: [String: [NetworkRangeAlias]] = [:]
         var guests: [String] = []
+        var priorityStats = await datagramService.gameModeQueueStats()
 
         for (pid, session) in activeSessions {
             states[pid] = await session.link.connectionState()
@@ -725,6 +752,7 @@ public actor P2PManager {
                 let portAliases = await port.activeAliases()
                 aliases[pid] = portAliases
                 aliasRanges = portAliases.map(\.localAliasRange)
+                priorityStats = priorityStats + (await port.gameModeQueueStats())
             }
             let origin: AFPSessionOrigin = session.isPublicGuest
                 ? .p2pPublicGuest(peerID: session.peerID, displayName: session.displayName)
@@ -761,7 +789,8 @@ public actor P2PManager {
             directoryPeers: freshDir,
             connectionStates: states,
             activeAliases: aliases,
-            activeGuestPeerIDs: guests
+            activeGuestPeerIDs: guests,
+            ddpPriorityStats: priorityStats
         )
     }
 
@@ -1285,6 +1314,7 @@ public actor P2PManager {
         // Dynamically hot-plug into AppleTalkRouter if Bridge Local Macs is enabled!
         if !isPublicGuest, perms.allowRouterBridge, let router = attachedRouter {
             let port = makeRouterPort(for: session, policy: policy)
+            await port.updateGameLobbySockets(activeGameLobbySockets)
             if (try? await router.attachPort(port)) != nil {
                 session.routerPort = port
             }
@@ -1601,6 +1631,11 @@ public actor P2PManager {
             )
         }
         notifContinuation.yield(.snapshotChanged)
+    }
+
+    public func setActiveGameLobbies(count: Int, sockets: Set<UInt8> = []) {
+        _ = count
+        _ = sockets
     }
 
     public func start() {

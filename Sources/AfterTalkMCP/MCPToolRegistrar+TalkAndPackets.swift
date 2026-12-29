@@ -69,6 +69,7 @@ extension MCPToolRegistrar {
                 "zone": ["type": "string", "description": "AppleTalk zone filter (default '*')."],
                 "probe_afp": ["type": "boolean", "description": "Probe discovered TCP AFP servers with DSI GetStatus (default true)."],
                 "group_by_machine": ["type": "boolean", "description": "Group results into per-Mac capability cards (default true)."],
+                "games_only": ["type": "boolean", "description": "Filter NBP discovery to active Classic Mac AppleTalk LAN game lobbies (Marathon, Bolo, Spectre, NetTrek, MazeWars+, Warcraft II, Myth, Strategic Conquest, etc.)."],
                 "timeout_seconds": ["type": "number", "description": "Discovery timeout in seconds (default 3.0)."],
             ]),
             annotations: [.readOnly, .openWorld]
@@ -80,21 +81,25 @@ extension MCPToolRegistrar {
                 zone: args["zone"]?.stringValue,
                 probeAFP: args["probe_afp"]?.boolValue ?? true,
                 groupByMachine: args["group_by_machine"]?.boolValue ?? true,
-                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 3.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 3.0,
+                gamesOnly: args["games_only"]?.boolValue ?? false
             )
             return MCPValueCodec.result(val)
         }
 
         await ctx.add(Tool(
             name: "talk_probe",
-            description: "Unified single-call L2/L3/L7 probe & liveness check: resolves NBP -> AppleTalk address & AARP MAC, runs AEP Echo ping (RTT/loss; built into every AppleTalk Mac), runs unauthenticated AFP FPGetSrvrInfo/DSI GetStatus on both TCP and AppleTalk targets (reveals AFP version, UAMs, and server name when File Sharing/AppleShare is enabled), optionally checks SNTP time, and checks active session health. Requires no credentials or third-party guest software.",
+            description: "Unified single-call Remote Computer Get Info & L2/L3/L7 host probe backed by RemoteHostInspectorService: resolves NBP -> AppleTalk address & AARP MAC + IEEE OUI vendor, runs AEP Echo ping (RTT/loss), runs unauthenticated AFP FPGetSrvrInfo/DSI GetStatus, ANA 0x14->0x01/0x23 status, Timbuktu Pro GetHostInfo, Program Linking IPCListPorts, and PAP printer status (with ImageWriter 2-byte bitmask decoding), optionally runs authenticated deep ANA 0x16 / Finder Apple Event system info, SNTP time, and checks active session health.",
             inputSchema: objSchema(
                 properties: [
-                    "target": ["type": "string", "description": "Saved server name, session_id, hostname/IP, AppleTalk net.node.socket, or NBP name."],
+                    "target": ["type": "string", "description": "Saved server name, session_id, hostname/IP, AppleTalk net.node[.socket], or NBP name."],
                     "transport": transportSchema(),
-                    "checks": ["type": "array", "items": ["type": "string"], "description": "Subset of ['resolve','ping','afp','time','session'] (default: resolve, ping, afp, session)."],
+                    "checks": ["type": "array", "items": ["type": "string"], "description": "Subset of ['resolve','ping','afp','ana','timbuktu','ppc','pap','finder','time','session','all'] (default: resolve, ping, afp, ana, timbuktu, ppc, pap, session)."],
                     "ping_count": ["type": "integer", "description": "AEP echo packet count (default 3, max 20)."],
                     "payload_size": ["type": "integer", "description": "AEP echo payload bytes (default 32)."],
+                    "deep": ["type": "boolean", "description": "Also run authenticated deep system info (ANA 0x16 inventory & Classic Finder Apple Events for OS version, startup disk, mounted volumes, running processes)."],
+                    "username": ["type": "string", "description": "Optional username for deep ANA/ARD or Program Linking probe."],
+                    "password": ["type": "string", "description": "Optional password for deep ANA/ARD or Program Linking probe."],
                 ],
                 required: ["target"]
             ),
@@ -105,7 +110,10 @@ extension MCPToolRegistrar {
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
                 checks: args["checks"]?.arrayValue?.compactMap(\.stringValue),
                 pingCount: min(20, max(1, args["ping_count"]?.intValue ?? 3)),
-                payloadSize: min(512, max(0, args["payload_size"]?.intValue ?? 32))
+                payloadSize: min(512, max(0, args["payload_size"]?.intValue ?? 32)),
+                deep: args["deep"]?.boolValue ?? false,
+                username: args["username"]?.stringValue,
+                password: args["password"]?.stringValue
             )
             return MCPValueCodec.result(val)
         }

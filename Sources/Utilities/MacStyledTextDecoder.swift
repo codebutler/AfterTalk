@@ -67,7 +67,7 @@ public struct MacTextFace: OptionSet, Sendable, Hashable {
 ///
 /// Reference: *Inside Macintosh: Imaging with QuickDraw*, Chapter 4 ("Color QuickDraw"),
 /// "RGBColor": three big-endian unsigned 16-bit channels in `0...65535`.
-public struct MacRGBColor: Sendable, Equatable, Hashable {
+public struct MacRGBColor: Sendable, Equatable, Hashable, Codable {
     /// 16-bit red intensity (`0...65535`).
     public let red16: UInt16
     /// 16-bit green intensity (`0...65535`).
