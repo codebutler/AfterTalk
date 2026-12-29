@@ -47,8 +47,14 @@ public enum RouterPortKind: String, Codable, CaseIterable, Sendable {
 /// transit (`.p2p <-> .p2p`, `.p2p <-> .aurp`, and `.aurp <-> .aurp`) inside `AppleTalkRouter` —
 /// bridging local LAN ports <-> each exterior peer only.
 public struct PortForwardingPolicy: Equatable, Codable, Sendable {
-    /// When false, prevents forwarding and route export between this exterior port and local
+    /// When `false`, prevents forwarding and route export between this exterior port and local
     /// physical LAN ports (EtherTalk, LToUDP, TashTalk, ARAP).
+    ///
+    /// For `.p2p` exterior ports, even when `allowLocalLANBridge` is `true`, `AppleTalkRouter`
+    /// strictly restricts bridging to directly connected local segments (`distance == 0 &&
+    /// nextIR == nil` per *Inside AppleTalk, 2nd Ed.*, Ch. 5 pp. 5-8–5-9, Fig. 5-3) and never
+    /// leaks or forwards indirect routes learned from external LAN routers (e.g., Apple Internet
+    /// Router 3.0 or `jrouter` on GlobalTalk).
     public var allowLocalLANBridge: Bool
     /// Whether this port may reach local AppleShare (AFP/ASP) services.
     public var allowAppleShare: Bool
