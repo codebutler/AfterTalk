@@ -302,6 +302,12 @@ public actor ASPServer: AFPServerTransport {
         sessionStream
     }
 
+    /// Transport classification of this ASP listener (`.localTalk` for TashTalk / LToUDP,
+    /// `.etherTalk` for EtherTalk / AURP), used for per-transport UAM policies (`Netatalk #3280`).
+    public nonisolated var transportKind: AFPTransportKind {
+        io.isNonExtendedLocalTalk ? .localTalk : .etherTalk
+    }
+
     /// Set the server info payload (built by AFPServer)
     public func setServerInfo(_ payload: Data) {
         self.serverInfoPayload = payload
@@ -799,6 +805,7 @@ public actor ASPServer: AFPServerTransport {
             sessionID: sessionID,
             clientAddress: clientAddress,
             link: datagram.linkSource,
+            transportKind: transportKind,
             server: self
         )
         sessions[sessionID] = session
@@ -1402,6 +1409,8 @@ actor ASPServerSessionImpl: AFPServerSession {
     public nonisolated var workstationAddress: AppleTalkAddress? { clientAddress }
     /// Classic AppleTalk/ASP strictly supports AFP 1.1–2.2 (AFP 3.x is TCP/DSI-only per Apple AFP spec).
     public nonisolated var supportsAFP3: Bool { false }
+    /// Underlying AppleTalk link class (`.localTalk` vs `.etherTalk`) for per-transport UAM policies.
+    public nonisolated let transportKind: AFPTransportKind
     public nonisolated var maxReplyQuantum: Int { kATPMaxTransactionPayload }
     private weak var server: ASPServer?
     private var isClosed = false
@@ -1465,10 +1474,17 @@ actor ASPServerSessionImpl: AFPServerSession {
         isFromWorkstation(datagram) && datagram.linkSource == link
     }
 
-    init(sessionID: UInt8, clientAddress: AppleTalkAddress, link: [UInt8]? = nil, server: ASPServer) {
+    init(
+        sessionID: UInt8,
+        clientAddress: AppleTalkAddress,
+        link: [UInt8]? = nil,
+        transportKind: AFPTransportKind = .etherTalk,
+        server: ASPServer
+    ) {
         self.sessionID = sessionID
         self.clientAddress = clientAddress
         self.link = link
+        self.transportKind = transportKind
         self.server = server
     }
 

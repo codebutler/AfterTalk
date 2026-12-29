@@ -550,16 +550,22 @@ public actor ANAMockClientAgent {
         self.ddpSocket = sock
         let addr = sock.boundAddress
 
-        ddpTask = Task { [weak self] in
-            while !Task.isCancelled {
-                do {
-                    guard let raw = try await sock.readDDP() else { return }
-                    guard raw.protocolType == ANAConstants.ddpProtocolType else { continue }
-                    guard let dgram = try? ANAWireCodec.decodeDatagram(raw.payload) else { continue }
-                    let src = AppleTalkAddress(network: raw.sourceNet, node: raw.sourceNode, socket: raw.sourceSocket)
-                    await self?.handleDatagram(dgram, from: .appleTalk(src))
-                } catch {
-                    return
+        // Wait until the receive loop task has actually been scheduled and entered its loop
+        // before returning so immediate NBP/DDP probes cannot race ahead of an unstarted Task
+        // under strict cooperative-pool contention.
+        await withCheckedContinuation { (ready: CheckedContinuation<Void, Never>) in
+            ddpTask = Task { [weak self] in
+                ready.resume()
+                while !Task.isCancelled {
+                    do {
+                        guard let raw = try await sock.readDDP() else { return }
+                        guard raw.protocolType == ANAConstants.ddpProtocolType else { continue }
+                        guard let dgram = try? ANAWireCodec.decodeDatagram(raw.payload) else { continue }
+                        let src = AppleTalkAddress(network: raw.sourceNet, node: raw.sourceNode, socket: raw.sourceSocket)
+                        await self?.handleDatagram(dgram, from: .appleTalk(src))
+                    } catch {
+                        return
+                    }
                 }
             }
         }
@@ -574,15 +580,21 @@ public actor ANAMockClientAgent {
         self.udpSocket = sock
         let bound = sock.boundPort
 
-        udpTask = Task { [weak self] in
-            while !Task.isCancelled && !sock.isClosed {
-                do {
-                    let item = try await sock.receiveOnceAsync(maxBytes: 2048)
-                    guard let (data, srcIP, srcPort) = item else { continue }
-                    guard let dgram = try? ANAWireCodec.decodeDatagram(data) else { continue }
-                    await self?.handleDatagram(dgram, from: .udp(ipv4: srcIP, port: srcPort))
-                } catch {
-                    return
+        // Wait until the UDP receive loop task has actually been scheduled and entered its loop
+        // before returning the bound port so immediate discovery probes cannot race ahead of an
+        // unstarted Task under strict cooperative-pool contention.
+        await withCheckedContinuation { (ready: CheckedContinuation<Void, Never>) in
+            udpTask = Task { [weak self] in
+                ready.resume()
+                while !Task.isCancelled && !sock.isClosed {
+                    do {
+                        let item = try await sock.receiveOnceAsync(maxBytes: 2048)
+                        guard let (data, srcIP, srcPort) = item else { continue }
+                        guard let dgram = try? ANAWireCodec.decodeDatagram(data) else { continue }
+                        await self?.handleDatagram(dgram, from: .udp(ipv4: srcIP, port: srcPort))
+                    } catch {
+                        return
+                    }
                 }
             }
         }

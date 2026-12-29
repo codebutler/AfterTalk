@@ -193,4 +193,18 @@ public enum MCPToolRegistrar {
         return parts.joined(separator: ", ")
     }
 }
+
+extension Value {
+    /// Coerce any JSON numeric value (`.double` or `.int`) to `Double`.
+    ///
+    /// `JSONEncoder` serializes whole-number `Double` values such as `10.0` as `10`,
+    /// which `MCP.Value.init(from:)` decodes as `.int(10)`. Reading `.doubleValue`
+    /// directly returns `nil` for `.int`, silently discarding caller-supplied numeric
+    /// arguments (e.g. `timeout_seconds: 10.0` falling back to `3.0`).
+    var numericDoubleValue: Double? {
+        if let d = doubleValue { return d }
+        if let i = intValue { return Double(i) }
+        return nil
+    }
+}
 #endif

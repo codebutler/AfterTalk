@@ -242,6 +242,28 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
         let alreadyOpen: Bool = lock.withLock { fd >= 0 }
         if alreadyOpen { return }
 
+        // Execute POSIX open(O_NONBLOCK) and termios/ioctl configuration on the dedicated
+        // serial DispatchQueue so flaky USB-UART drivers never block Swift's cooperative pool.
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
+            ioQueue.async { [weak self] in
+                guard let self else {
+                    cont.resume(throwing: SerialPortError.notOpen)
+                    return
+                }
+                do {
+                    try self.openSyncOnIOQueue()
+                    cont.resume()
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private func openSyncOnIOQueue() throws {
+        let alreadyOpen: Bool = lock.withLock { fd >= 0 }
+        if alreadyOpen { return }
+
         #if canImport(Darwin)
         let rawFD = unsafe Darwin.open(path, O_RDWR | O_NOCTTY | O_NONBLOCK)
         #else

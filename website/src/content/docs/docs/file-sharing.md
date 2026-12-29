@@ -45,7 +45,13 @@ aft afp serve --interface en0 --tcp --name AfterTalk \
   --image "$HOME/Images/MacOS922.iso:Mac OS 9.2.2 Install"
 ```
 
-Add `--time-machine` (with optional `--quota-mb <MB>`) on a writable `--volume` to advertise a native Time Machine AFP target via Bonjour (`_adisk._tcp`). See [`aft afp serve`](/AfterTalk/docs/cli/#aft-afp-serve) for authentication, guest policies, disk image, Time Machine, and transport flags.
+Add `--time-machine` (with optional `--quota-mb <MB>`) on a writable `--volume` to advertise a native Time Machine AFP target via Bonjour (`_adisk._tcp`). For real vintage hardware deployments, `aft afp serve` also includes built-in classic AFP compatibility guards:
+
+- **Legacy free-space caps (`--legacy-volume-cap 2gb|4gb`):** Cap reported volume capacity for System 7 (`2gb`) or System 7.5–Mac OS 9 / AppleShare 3.7.4 (`4gb`), alongside automatic AppleShare 3.7.4 single-packet ASP `FPGetSrvrInfo` (`<= 578B`) and `ICN#` icon safety.
+- **Per-transport UAM policies (`--uam-policy strict-tcp`, `--appletalk-uams`, `--tcp-uams`):** Allow Guest, Cleartext, or 2-Way Randnum on LocalTalk/EtherTalk while requiring `DHX2` on TCP/IP.
+- **Long names, scripts & Fix-a-Fork (`--mac-encoding shift-jis`, `--unicode-normalization nfc|nfd|preserve`, `--fix-a-fork`):** Preserve host filenames longer than 31 characters across AFP 2.x Finder drag-moves via CNID mangling, support MacRoman and Shift-JIS encodings with NFC/NFD normalization, and optionally restore missing HFS Type/Creator codes automatically without overwriting existing Finder metadata.
+
+See [`aft afp serve`](/AfterTalk/docs/cli/#aft-afp-serve) for every authentication, guest, disk image, Time Machine, quirk-guard, and transport flag.
 
 ## As a client
 

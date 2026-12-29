@@ -47,11 +47,15 @@ AfterTalk talks to TashTalk directly over USB serial (1,000,000 baud, 8N1, RTS/C
 
 *LocalTalk over UDP and TashTalk USB settings in Settings → Network*
 
-From Terminal, pass the serial device path directly:
+From Terminal, pass `--serial-device auto` (or omit `--serial-device` with `--transport tashtalk`) to auto-discover attached TashTalk v2 bridges via Self-ID (`0x04`), or specify the serial device path directly:
 
 ```bash
+aft talk tashtalk
+aft talk discover --serial-device auto
 aft talk discover --serial-device /dev/cu.usbserial-FT1234
 ```
+
+TashTalk connections automatically recover if the USB serial bridge is unplugged or reset, preserving your acquired LocalTalk node ID and 256-bit node bitmap, and exit cleanly on shutdown. For mixed Ethernet/LocalTalk hardware setups, AfterTalk’s L2/DDP Wire Doctor also tolerates BlueSCSI Wi-Fi DaynaPORT’s 4-byte-padded 802.3 LLC lengths, drops bogus Linux 6.9+ `0.0` source datagrams, and sends Extended DDP headers for LocalTalk NBP lookups to support ImageWriter LocalTalk Option cards.
 
 To let Macs on a LocalTalk cable see Ethernet Macs and servers, add both ports in [AppleTalk Router](/AfterTalk/docs/routing/).
 
