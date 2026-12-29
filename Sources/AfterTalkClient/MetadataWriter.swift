@@ -29,9 +29,11 @@ public enum MetadataWriter {
             name: ClassicMacMetadata.finderInfo, value: payload, url: url)
         #else
         try updateAppleDouble(for: url) { existing in
-            AppleDouble.build(
+            let parsed = existing.flatMap { AppleDouble.parse($0) }
+            return AppleDouble.build(
                 finderInfo: payload,
-                resourceFork: existing.flatMap { AppleDouble.parse($0)?.resourceFork }
+                resourceFork: parsed?.resourceFork,
+                dates: parsed?.dates
             )
         }
         #endif
@@ -46,11 +48,50 @@ public enum MetadataWriter {
             name: ClassicMacMetadata.resourceFork, value: data, url: url)
         #else
         try updateAppleDouble(for: url) { existing in
-            AppleDouble.build(
-                finderInfo: existing.flatMap { AppleDouble.parse($0)?.finderInfo },
-                resourceFork: data
+            let parsed = existing.flatMap { AppleDouble.parse($0) }
+            return AppleDouble.build(
+                finderInfo: parsed?.finderInfo,
+                resourceFork: data,
+                dates: parsed?.dates
             )
         }
+        #endif
+    }
+
+    /// Sets the creation date (stored natively on macOS and in RFC 1740 AppleDouble Entry ID 8 on Linux/POSIX).
+    public static func writeCreationDate(_ date: Date, to url: URL) throws {
+        #if canImport(Darwin)
+        do {
+            try FileManager.default.setAttributes([.creationDate: date], ofItemAtPath: url.path)
+        } catch {
+            throw TransferError.metadataFailed(
+                "could not set the creation date: \(error.localizedDescription)")
+        }
+        #else
+        try updateAppleDouble(for: url) { existing in
+            let parsed = existing.flatMap { AppleDouble.parse($0) }
+            var dates = parsed?.dates ?? AppleDouble.FileDates()
+            dates.creationDate = date
+            return AppleDouble.build(
+                finderInfo: parsed?.finderInfo,
+                resourceFork: parsed?.resourceFork,
+                dates: dates
+            )
+        }
+        #endif
+    }
+
+    /// Reads the creation date back off a local file, if available.
+    public static func readCreationDate(at url: URL) -> Date? {
+        #if canImport(Darwin)
+        return (try? FileManager.default.attributesOfItem(atPath: url.path))?[.creationDate] as? Date
+        #else
+        if let raw = try? Data(contentsOf: appleDoubleURL(for: url)),
+           let parsed = AppleDouble.parse(raw),
+           let created = parsed.dates?.creationDate {
+            return created
+        }
+        return (try? FileManager.default.attributesOfItem(atPath: url.path))?[.creationDate] as? Date
         #endif
     }
 
@@ -62,6 +103,22 @@ public enum MetadataWriter {
             throw TransferError.metadataFailed(
                 "could not set the modification date: \(error.localizedDescription)")
         }
+        #if !canImport(Darwin)
+        // Also mirror modification date in AppleDouble Entry ID 8 if a sidecar already exists.
+        let sidecar = appleDoubleURL(for: url)
+        if FileManager.default.fileExists(atPath: sidecar.path) {
+            try? updateAppleDouble(for: url) { existing in
+                let parsed = existing.flatMap { AppleDouble.parse($0) }
+                var dates = parsed?.dates ?? AppleDouble.FileDates()
+                dates.modificationDate = date
+                return AppleDouble.build(
+                    finderInfo: parsed?.finderInfo,
+                    resourceFork: parsed?.resourceFork,
+                    dates: dates
+                )
+            }
+        }
+        #endif
     }
 
     /// Reads a resource fork back off a local file, if it has one.

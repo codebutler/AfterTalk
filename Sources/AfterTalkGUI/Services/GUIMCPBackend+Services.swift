@@ -11,6 +11,7 @@ import MCP
 import AfterTalkMCP
 import AFPProtocol
 import AFPServer
+import AfterTalkClient
 import AppleTalkCore
 import AppleTalkRouter
 import ARAPServer
@@ -27,6 +28,7 @@ extension GUIMCPBackend {
     private static func canonicalGUIServiceID(for kind: String) -> String? {
         switch kind.lowercased() {
         case "afp_server": return "gui:file_sharing"
+        case "backup": return "gui:backup"
         case "print_server", "print", "lpr": return "gui:print_sharing"
         case "router": return "gui:router"
         case "macip": return "gui:macip"
@@ -54,6 +56,7 @@ extension GUIMCPBackend {
             guard let appState else { return [] }
             let all: [(id: String, kind: String, running: Bool)] = [
                 ("gui:file_sharing", "afp_server", appState.fileSharingService.isRunning),
+                ("gui:backup", "backup", appState.backupService.isSchedulerRunning),
                 ("gui:print_sharing", "print_server", appState.printSharingService.isRunning),
                 ("gui:router", "router", appState.routerService.isRunning),
                 ("gui:macip", "macip", appState.macIPGatewayService.isRunning),
@@ -108,6 +111,7 @@ extension GUIMCPBackend {
         let alreadyRunning = await MainActor.run { () -> Bool in
             switch guiID {
             case "gui:file_sharing": return appState.fileSharingService.isRunning
+            case "gui:backup": return appState.backupService.isSchedulerRunning
             case "gui:print_sharing": return appState.printSharingService.isRunning
             case "gui:router": return appState.routerService.isRunning
             case "gui:macip": return appState.macIPGatewayService.isRunning
@@ -478,6 +482,9 @@ extension GUIMCPBackend {
                 let useXPC = appState.shouldUseHelper(forInterface: iface)
                 appState.packetMonitor.start(transport: .etherTalk(interface: iface, useXPC: useXPC))
 
+            case "gui:backup":
+                appState.backupService.startScheduler()
+
             default:
                 break
             }
@@ -516,6 +523,9 @@ extension GUIMCPBackend {
                 case "gui:packet_monitor":
                     let s = appState.packetMonitor
                     return (false, s.isCapturing, s.errorMessage)
+                case "gui:backup":
+                    let s = appState.backupService
+                    return (false, s.isSchedulerRunning, s.errorMessage)
                 default:
                     return (false, false, "")
                 }
@@ -560,6 +570,7 @@ extension GUIMCPBackend {
                     case "gui:netboot": appState.netBootService.stop(); return true
                     case "gui:arap": appState.arapService.stop(); return true
                     case "gui:packet_monitor": appState.packetMonitor.stop(); return true
+                    case "gui:backup": appState.backupService.stopScheduler(); return true
                     default: return false
                     }
                 }

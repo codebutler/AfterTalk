@@ -380,6 +380,7 @@ targets:
         DEFINES_MODULE: YES
     dependencies:
       - target: AFPProtocol
+      - target: AFPSession
       - target: AppleTalkCore
       - target: Utilities
       - target: Shared

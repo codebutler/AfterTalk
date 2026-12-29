@@ -67,6 +67,39 @@ Connect to any classic Mac, AppleShare IP, Netatalk, or Mac OS X AFP server from
 - **Previewing files & resources in place:** Double-click files or choose **View Resources** — see [File and resource viewers](#file-and-resource-viewers).
 - **Headless CLI:** For interactive or scripted transfers, use [`aft afp connect`](/AfterTalk/docs/cli/#aft-afp-connect).
 
+## Scheduled incremental backups
+
+Aging vintage Mac SCSI drives fail regularly. AfterTalk can automatically pull incremental backups from your classic Macs over AFP (AppleTalk or TCP/IP) into timestamped local snapshot folders while preserving 100% of data forks, resource forks, 32-byte FinderInfo, Type/Creator codes, and creation/modification dates.
+
+1. Open **Settings → Backups**, click **Add Target** (or **From Saved Server…** to reuse existing Keychain credentials), and choose the volume, local snapshot folder, schedule (**Manual Only**, **Hourly**, **Daily**, or **Weekly**), and optional retention count.
+2. Click **Start** to enable the background backup scheduler.
+3. Click **Activity…** (or **Network → Backup Activity…**) to inspect overdue warnings, watch live incremental transfers, trigger **Back Up Now**, and click **Reveal Snapshot** on any historical snapshot.
+
+Each snapshot compares AFP modification dates, data/resource fork lengths, and 32-byte FinderInfo against the previous snapshot’s `manifest.json`. Unchanged files are hard-linked from the previous snapshot (along with companion `._*` AppleDouble sidecars on Linux), so every timestamped snapshot folder is completely browseable while staying fast and space-efficient.
+
+![Backups settings in AfterTalk showing three configured vintage Mac targets and target schedule configuration](/AfterTalk/gui/light/settings-backups.png)
+![Backups settings in AfterTalk showing three configured vintage Mac targets and target schedule configuration](/AfterTalk/gui/dark/settings-backups.png)
+
+*Scheduled Backups configuration in AfterTalk Settings*
+
+![Backup Activity window in AfterTalk showing healthy, live-running, and overdue vintage Mac backup targets, active transfer progress, and snapshot history](/AfterTalk/gui/light/backup-activity.png)
+![Backup Activity window in AfterTalk showing healthy, live-running, and overdue vintage Mac backup targets, active transfer progress, and snapshot history](/AfterTalk/gui/dark/backup-activity.png)
+
+*Backup Activity monitoring vintage Mac backup health, live progress, and snapshot history*
+
+### Run from Terminal or cron
+
+```bash
+# One-shot incremental backup (great for cron or a headless Raspberry Pi)
+aft afp backup --host 192.168.1.54 --user alex --password-stdin \
+  --volume "Macintosh HD" --dest "$HOME/Vintage Backups/PowerMacG4" --keep 14
+
+# Inspect existing snapshots and overdue health
+aft afp backup --dest "$HOME/Vintage Backups/PowerMacG4" --list-snapshots
+```
+
+See [`aft afp backup`](/AfterTalk/docs/cli/#aft-afp-backup) for `--schedule`, `--dry-run`, `--overdue-hours`, `--json`, and AppleTalk transport flags.
+
 ## Mounting shared disks
 
 Mount a vintage Mac’s shared volume directly in the host OS so any application can read and write its files while preserving resource forks and Finder metadata.

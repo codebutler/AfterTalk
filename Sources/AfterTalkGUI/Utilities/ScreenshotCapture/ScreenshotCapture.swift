@@ -80,6 +80,8 @@ enum ScreenshotCapture {
                 await runNetworkMapCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_WEBSITE_DOCS_CAPTURE"] == "1" {
                 await runWebsiteDocsCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_BACKUP_CAPTURE"] == "1" {
+                await runBackupCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_TOOLBAR_CAPTURE"] == "1" {
                 await runToolbarCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_SETTINGS_NAV_CAPTURE"] == "1" {

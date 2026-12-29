@@ -32,6 +32,7 @@ Complete technical, CLI, packaging, protocol, and repository reference for conne
   - [Program Linking / Remote Apple Events (`aft ppc`)](#program-linking--remote-apple-events-aft-ppc)
   - [AFP Client (`aft afp connect`)](#afp-client-aft-afp-connect)
   - [AFP Server (`aft afp serve`)](#afp-server-aft-afp-serve)
+  - [Scheduled Incremental AFP Backups (`aft afp backup`)](#scheduled-incremental-afp-backups-aft-afp-backup)
   - [Classic Mac NetBoot Server (`aft netboot`)](#classic-mac-netboot-server-aft-netboot)
   - [Classic Mac Archives, Disk Images & Resources (`aft mac`)](#classic-mac-archives-disk-images--resources-aft-mac)
   - [Software Updates (`aft update`)](#software-updates-aft-update)
@@ -725,6 +726,29 @@ aft afp serve --ltoudp --name "AfterTalk" --volume /path/to/share:Share
 aft afp serve --transport tashtalk --serial-device /dev/cu.usbserial-FT1234 \
   --name "AfterTalk" --volume /path/to/share:Share
 ```
+
+### Scheduled Incremental AFP Backups (`aft afp backup`)
+
+Protect aging vintage Mac SCSI drives with automated incremental AFP pull-backups into timestamped local snapshot directories (`<dest>/<YYYY-MM-DD_HHMMSS>/<VolumeName>/` + `manifest.json` + `latest` symlink). Unchanged files (matching AFP modification timestamp, data/resource fork lengths, and 32-byte FinderInfo against the previous snapshot manifest) are hard-linked (including companion `._` AppleDouble sidecars on Linux), while new or modified files preserve 100% of data forks, resource forks, 32-byte FinderInfo, Type/Creator codes, and creation/modification dates:
+
+```bash
+# One-shot incremental backup over TCP/IP (ideal for cron)
+aft afp backup --host 192.168.1.54 --user alex --password-stdin \
+  --volume "Macintosh HD" --dest ~/VintageBackups/PowerMacG4 --keep 14
+
+# Dry-run change summary over EtherTalk without modifying disk
+aft afp backup --transport ethertalk --interface en0 --host 65280.88.250 \
+  --guest --volume "Macintosh HD" --dest ~/VintageBackups/Quadra800 --dry-run
+
+# Continuous foreground scheduler daemon (hourly, daily, or weekly) for Raspberry Pi / systemd
+AFTERTALK_PASSWORD="secret" aft afp backup --host 192.168.1.54 --user alex \
+  --volume "Macintosh HD" --dest /srv/backups/g4 --schedule daily --keep 30
+
+# List existing snapshots and check overdue health (supports --json and --overdue-hours)
+aft afp backup --dest ~/VintageBackups/Quadra800 --list-snapshots --overdue-hours 36
+```
+
+In the AfterTalk desktop app, configure vintage Mac backup targets and schedules under **Settings → Backups** and monitor live progress, snapshot history, and overdue warnings in **Backup Activity**. Over MCP, manage scheduled backups through `service_start(kind: "backup")`, `service_status`, and `service_action` (`list_jobs`, `add_job`, `remove_job`, `run_now`, `cancel`, `list_snapshots`, `refresh`).
 
 ### Classic Mac NetBoot Server (`aft netboot`)
 

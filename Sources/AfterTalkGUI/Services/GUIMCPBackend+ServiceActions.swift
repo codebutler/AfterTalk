@@ -7,6 +7,7 @@
 
 import Foundation
 import MCP
+import AfterTalkClient
 import AfterTalkMCP
 import AppleTalkCore
 import NetBootServer
@@ -227,6 +228,18 @@ extension GUIMCPBackend {
                         "interface": .string(pm.activeInterface),
                         "buffered_count": .int(pm.packets.count),
                         "total_captured": .int(Int(pm.totalCapturedCount)),
+                    ])
+                case "gui:backup":
+                    let bk = appState.backupService
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("backup"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(bk.isSchedulerRunning),
+                        "overdue_count": .int(bk.overdueCount),
+                        "running_count": .int(bk.runningCount),
+                        "jobs": MCPValueCodec.encodeValue(bk.jobStatuses),
                     ])
                 default: return nil
                 }
@@ -543,6 +556,77 @@ extension GUIMCPBackend {
                     "action": .string("broadcast_rtmp"),
                     "ok": .bool(true),
                 ])
+
+            case ("gui:backup", "list_jobs"):
+                let manager = await MainActor.run { appState.backupService.manager }
+                let snap = await manager.snapshot()
+                return .object([
+                    "service_id": .string(serviceID),
+                    "gui_service_id": .string(guiID),
+                    "is_scheduler_running": .bool(snap.isSchedulerRunning),
+                    "overdue_count": .int(snap.overdueCount),
+                    "running_count": .int(snap.runningCount),
+                    "jobs": MCPValueCodec.encodeValue(snap.jobs),
+                ])
+
+            case ("gui:backup", "add_job"):
+                let parsed = try MCPServiceConfigParser.parseBackupJob(p)
+                let manager = await MainActor.run { appState.backupService.manager }
+                let saved = try await manager.upsertJob(parsed.job, credentials: parsed.credentials)
+                return .object([
+                    "service_id": .string(serviceID),
+                    "gui_service_id": .string(guiID),
+                    "job": MCPValueCodec.encodeValue(saved),
+                    "ok": .bool(true),
+                ])
+
+            case ("gui:backup", "remove_job"):
+                guard let jobID = p["job_id"]?.stringValue ?? p["id"]?.stringValue, !jobID.isEmpty else {
+                    throw AfterTalkMCPError.invalidArgument("'job_id' is required for remove_job.")
+                }
+                let manager = await MainActor.run { appState.backupService.manager }
+                await manager.removeJob(id: jobID)
+                return .object(["service_id": .string(serviceID), "job_id": .string(jobID), "removed": .bool(true), "ok": .bool(true)])
+
+            case ("gui:backup", "run_now"):
+                guard let jobID = p["job_id"]?.stringValue ?? p["id"]?.stringValue, !jobID.isEmpty else {
+                    throw AfterTalkMCPError.invalidArgument("'job_id' is required for run_now.")
+                }
+                let dryRun = p["dry_run"]?.boolValue ?? false
+                let manager = await MainActor.run { appState.backupService.manager }
+                let manifest = try await manager.runBackupNow(jobID: jobID, dryRun: dryRun)
+                return .object([
+                    "service_id": .string(serviceID),
+                    "job_id": .string(jobID),
+                    "snapshot": MCPValueCodec.encodeValue(manifest.withoutEntries()),
+                    "ok": .bool(manifest.status != .failed),
+                ])
+
+            case ("gui:backup", "cancel"):
+                guard let jobID = p["job_id"]?.stringValue ?? p["id"]?.stringValue, !jobID.isEmpty else {
+                    throw AfterTalkMCPError.invalidArgument("'job_id' is required for cancel.")
+                }
+                let manager = await MainActor.run { appState.backupService.manager }
+                await manager.cancelBackup(jobID: jobID)
+                return .object(["service_id": .string(serviceID), "job_id": .string(jobID), "cancelled": .bool(true), "ok": .bool(true)])
+
+            case ("gui:backup", "list_snapshots"):
+                let manager = await MainActor.run { appState.backupService.manager }
+                if let jobID = p["job_id"]?.stringValue ?? p["id"]?.stringValue, !jobID.isEmpty {
+                    let snaps = try await manager.listSnapshots(forJobID: jobID).map { $0.withoutEntries() }
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "job_id": .string(jobID),
+                        "count": .int(snaps.count),
+                        "snapshots": MCPValueCodec.encodeValue(snaps),
+                    ])
+                }
+                throw AfterTalkMCPError.invalidArgument("'job_id' is required for list_snapshots.")
+
+            case ("gui:backup", "refresh"):
+                let manager = await MainActor.run { appState.backupService.manager }
+                await manager.refreshSnapshots()
+                return try await serviceStatus(serviceID: serviceID)
 
             default:
                 throw AfterTalkMCPError.invalidArgument("Unsupported action '\(action)' for GUI service '\(guiID)'.")

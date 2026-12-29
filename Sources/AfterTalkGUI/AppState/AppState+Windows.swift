@@ -150,6 +150,9 @@ extension AppState {
         case .appleShareActivity:
             showAppleShareActivity = false
             _focusedWindow = nil
+        case .backupActivity:
+            showBackupActivity = false
+            _focusedWindow = nil
         case .printers:
             showPrinters = false
             _focusedWindow = nil
@@ -231,7 +234,7 @@ extension AppState {
     }
 
     var hasAnyUtilityWindowOpen: Bool {
-        showWidgetGallery || showSetupWizard || showAbout || showUpdateDialog || showCustomizeToolbar || showSettings || showAppleShareActivity || showPrinters || showLaserWriterUtility
+        showWidgetGallery || showSetupWizard || showAbout || showUpdateDialog || showCustomizeToolbar || showSettings || showAppleShareActivity || showBackupActivity || showPrinters || showLaserWriterUtility
             || networkMapState.isInspectorOpen
             || showMountedVolumes || showAppleTalkTools || showRouterActivity || showP2PActivity
             || showProgramLinking || showScriptEditor || showHelperMonitor || showRetroProxyLog
@@ -386,6 +389,16 @@ extension AppState {
     func openAppleShareActivityWindow() {
         showAppleShareActivity = true
         SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
+    }
+
+    func openBackupsSettingsWindow() {
+        openSettingsWindow(tab: 13)
+    }
+
+    func openBackupActivityWindow() {
+        showBackupActivity = true
+        backupService.refreshFromDisk()
+        SetWindowFocus.now(AfterTalkWindowID.backupActivity)
     }
 
     func openPrintersWindow() {

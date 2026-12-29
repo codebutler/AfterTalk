@@ -31,7 +31,8 @@ Avoid passing passwords directly on the command line (where they appear in proce
 
 | Environment variable | Used by |
 | --- | --- |
-| `AFTERTALK_PASSWORD` | `aft afp connect`, `aft afp mount`, `aft afp passwd` (current password), `aft ana`, `aft timbuktu`, `aft ppc` |
+| `AFTERTALK_PASSWORD` | `aft afp connect`, `aft afp backup`, `aft afp mount`, `aft afp passwd` (current password), `aft ana`, `aft timbuktu`, `aft ppc` |
+| `AFTERTALK_VOLUME_PASSWORD` | `aft afp backup` (password-protected AFP volumes) |
 | `AFTERTALK_NEW_PASSWORD` | `aft afp passwd` (new password) |
 | `AFTERTALK_SERVER_PASSWORD` | `aft afp serve --auth-user` |
 | `AFTERTALK_ARAP_PASSWORD` | `aft talk arap` and `aft talk dialin` |
@@ -159,6 +160,31 @@ AFTERTALK_SERVER_PASSWORD="secret" aft afp serve \
 mkdir -p "$HOME/MacShare"
 aft afp mount "$HOME/MacShare" --host 192.168.1.50 \
   --user alex --password-stdin --volume "Macintosh HD"
+```
+
+### `aft afp backup`
+
+Run one-shot or continuously scheduled incremental AFP pull-backups from a vintage Mac into timestamped local snapshot directories (`<dest>/<YYYY-MM-DD_HHMMSS>/<VolumeName>/` plus `manifest.json`). Preserves data forks, resource forks, 32-byte FinderInfo, Type/Creator codes, and creation/modification dates while hard-linking unchanged files from the previous snapshot.
+
+- **Required:** `-d, --dest <dir>` (plus `-H, --host <host|net.node.socket>` unless `--list-snapshots` is set)
+- **Connection & auth:** same transport/auth flags as `aft afp connect` (`-p/--port`, `--transport`, `-i/--interface`, `--ltoudp`, `--ltoudp-group`, `--ltoudp-port`, `--serial-device`, `--aurp`, `--aurp-local-port`, `--local-node`, `-u/--user`, `-P/--pass`, `--password-stdin`, `-g/--guest`, `--uam`, `-v/--volume`, `--volume-password`, `--path <subpath>`)
+- **Backup & scheduling:** `--dry-run`, `--list-snapshots`, `--schedule <hourly|daily|weekly>`, `--keep <n>`, `--overdue-hours <hours>`, `--include-system-folders`, `--name <label>`, `--json`
+
+```bash
+# One-shot incremental backup over TCP/IP (for cron)
+aft afp backup --host 192.168.1.54 --user alex --password-stdin \
+  --volume "Macintosh HD" --dest "$HOME/Vintage Backups/G4" --keep 14
+
+# Dry-run incremental diff over EtherTalk without touching disk
+aft afp backup --transport ethertalk --interface en0 --host 65280.88.250 \
+  --guest --volume "Macintosh HD" --dest "$HOME/Vintage Backups/Quadra800" --dry-run
+
+# Continuous daily backup daemon on a headless Raspberry Pi
+AFTERTALK_PASSWORD="secret" aft afp backup --host 192.168.1.54 --user alex \
+  --volume "Macintosh HD" --dest /srv/backups/g4 --schedule daily --keep 30
+
+# List snapshots and check overdue health
+aft afp backup --dest /srv/backups/g4 --list-snapshots --overdue-hours 36 --json
 ```
 
 ---

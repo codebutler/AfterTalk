@@ -158,4 +158,4 @@ On a headless computer or Raspberry Pi, launch `aft mcp --standalone` directly w
 }
 ```
 
-Standalone mode communicates over standard input and output (or `--transport http`) outside the desktop app’s **Clients** list. See [`aft mcp`](/AfterTalk/docs/cli/#aft-mcp--model-context-protocol-server) for every profile, pacing, and HTTP flag.
+Standalone mode communicates over standard input and output (or `--transport http`) outside the desktop app’s **Clients** list. With the `services` profile enabled, assistants can also configure and run scheduled incremental vintage Mac backups via `service_start(kind: "backup")`, `service_status`, and `service_action` (`list_jobs`, `add_job`, `remove_job`, `run_now`, `cancel`, `list_snapshots`, `refresh`). See [`aft mcp`](/AfterTalk/docs/cli/#aft-mcp--model-context-protocol-server) for every profile, pacing, and HTTP flag.

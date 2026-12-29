@@ -198,6 +198,7 @@ extension ScreenshotCapture {
         // Seed realistic ANA/ARD lab for Remote Audio & Quit Applications dialogs
         let ana = appState.anaService
         ana.seedDemoLab()
+        appState.backupService.seedDemo()
         appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned
 
         func captureSuite(in themeDir: URL, mode: AppearanceMode) async {
@@ -241,6 +242,23 @@ extension ScreenshotCapture {
             await waitFrames(350)
             await snap("mcp-activity.png", in: themeDir, focusedOnly: true)
             appState.showMCPActivity = false
+            await waitFrames(150)
+
+            // 4b. Scheduled Backups (Settings & Activity)
+            appState.backupService.seedDemo()
+            appState.selectedSettingsTab = 13
+            appState.showSettings = true
+            SetWindowFocus.now(AfterTalkWindowID.settings)
+            await waitFrames(350)
+            await snap("settings-backups.png", in: themeDir, focusedOnly: true)
+            appState.showSettings = false
+            await waitFrames(150)
+
+            appState.showBackupActivity = true
+            SetWindowFocus.now(AfterTalkWindowID.backupActivity)
+            await waitFrames(350)
+            await snap("backup-activity.png", in: themeDir, focusedOnly: true)
+            appState.showBackupActivity = false
             await waitFrames(150)
 
             // 5. NetBoot Activity (re-seed after startup rescan so discoveredImages stays populated)
@@ -324,6 +342,63 @@ extension ScreenshotCapture {
         ppc.isDemoMode = false
         ppc.hosts = []
         appState.pinnedToolbarServices = savedPinned
+        appState.selectAppearanceMode(initialMode)
+        appState.appearanceOverride = initialAppearance
+        appState.applyCurrentAppearance()
+        await waitFrames(150)
+        Application.quit()
+    }
+
+    /// Targeted Light & Dark 2× Retina headless Metal capture for Scheduled Backups
+    /// (`light/backup-activity.png`, `dark/backup-activity.png`,
+    ///  `light/settings-backups.png`, `dark/settings-backups.png`).
+    static func runBackupCaptureSequence(appState: AppState, outputDir: URL) async {
+        let initialAppearance = appState.appearanceOverride
+        let initialMode = appState.currentAppearanceMode
+
+        appState.stopDiscovery()
+        appState.bonjourBrowser.clearResults()
+        appState.slpBrowser.clearResults()
+        appState.discoveryError = ""
+        appState.showMainWindow = false
+        appState.showSettings = false
+        appState.showBackupActivity = false
+        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+
+        let fm = FileManager.default
+        let lightDir = outputDir.appendingPathComponent("light", isDirectory: true)
+        let darkDir = outputDir.appendingPathComponent("dark", isDirectory: true)
+        try? fm.createDirectory(at: lightDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: darkDir, withIntermediateDirectories: true)
+
+        func capturePair(in themeDir: URL, mode: AppearanceMode) async {
+            appState.selectAppearanceMode(mode)
+            appState.selectScheme(10)
+            appState.backupService.seedDemo()
+            await waitFrames(300)
+
+            // 1. Settings -> Backups
+            appState.selectedSettingsTab = 13
+            appState.showSettings = true
+            SetWindowFocus.now(AfterTalkWindowID.settings)
+            await waitFrames(350)
+            await snap("settings-backups.png", in: themeDir, focusedOnly: true)
+            appState.showSettings = false
+            await waitFrames(150)
+
+            // 2. Backup Activity monitor window
+            appState.backupService.seedDemo()
+            appState.showBackupActivity = true
+            SetWindowFocus.now(AfterTalkWindowID.backupActivity)
+            await waitFrames(350)
+            await snap("backup-activity.png", in: themeDir, focusedOnly: true)
+            appState.showBackupActivity = false
+            await waitFrames(150)
+        }
+
+        await capturePair(in: lightDir, mode: .light)
+        await capturePair(in: darkDir, mode: .dark)
+
         appState.selectAppearanceMode(initialMode)
         appState.appearanceOverride = initialAppearance
         appState.applyCurrentAppearance()

@@ -614,6 +614,12 @@ MainActor.assumeIsolated {
             NativeMenuItem("AppleShare Activity...") {
                 appState.openAppleShareActivityWindow()
             }
+            NativeMenuItem("Backups Settings...") {
+                appState.openBackupsSettingsWindow()
+            }
+            NativeMenuItem("Backup Activity...") {
+                appState.openBackupActivityWindow()
+            }
             NativeMenuItem("Printing Activity...") {
                 appState.openPrintersWindow()
             }
@@ -747,6 +753,14 @@ MainActor.assumeIsolated {
                         return false
                     }) {
                         SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
+                    }
+                }
+                if appState.showBackupActivity {
+                    NativeMenuItem("Backup Activity", isChecked: {
+                        if case .backupActivity = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.backupActivity)
                     }
                 }
                 if appState.showPrinters {

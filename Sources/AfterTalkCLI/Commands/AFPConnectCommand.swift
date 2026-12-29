@@ -26,7 +26,7 @@ struct AFPCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "afp",
         abstract: "AFP operations",
-        subcommands: [Connect.self, Passwd.self, Serve.self, AFPMountCommand.self]
+        subcommands: [Connect.self, Passwd.self, Serve.self, AFPMountCommand.self, AFPBackupCommand.self]
     )
 
     @OptionGroup var root: AFTCommand

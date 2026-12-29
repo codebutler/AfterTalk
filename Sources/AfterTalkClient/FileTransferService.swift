@@ -127,8 +127,13 @@ public actor FileTransferService {
                 try MetadataWriter.writeFinderInfo(finderInfo.data, to: staging)
             }
 
-            if request.metadata.contains(.timestamps), let modified = info.modificationDate {
-                try MetadataWriter.writeModificationDate(modified, to: staging)
+            if request.metadata.contains(.timestamps) {
+                if let created = info.creationDate {
+                    try? MetadataWriter.writeCreationDate(created, to: staging)
+                }
+                if let modified = info.modificationDate {
+                    try MetadataWriter.writeModificationDate(modified, to: staging)
+                }
             }
 
             // Commit.

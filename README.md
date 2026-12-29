@@ -33,10 +33,12 @@ archives, browse disk images and save a whole app as a single file for safekeepi
 
 Share files with Macs from System 6 through Mac OS 9, with early Mac OS X releases
 (10.0–10.7, including native Time Machine AFP backups via `_adisk._tcp`), and even with
-an Apple IIgs.
+an Apple IIgs. Schedule incremental AFP pull-backups into timestamped local snapshots to
+protect aging vintage Mac drives with full data/resource forks and Finder metadata.
 
 [Open a shared disk](docs/REFERENCE.md#afp-client-aft-afp-connect) ·
 [Share a folder](docs/REFERENCE.md#afp-server-aft-afp-serve) ·
+[Scheduled backups](docs/REFERENCE.md#scheduled-incremental-afp-backups-aft-afp-backup) ·
 [Browse on Linux](docs/REFERENCE.md#mounting-afp-volumes-on-linux-fuse-3) ·
 [Open in Finder](docs/REFERENCE.md#fskit-extension-macos-26)
 
@@ -153,6 +155,7 @@ Linking and Remote Control setup), install the official [Agent Skill](skills/aft
 | Capability | Reference |
 | --- | --- |
 | File sharing (AFP 1.1–3.2 client & server, live shared folders & read-only classic disk images, native Time Machine `_adisk._tcp` targets) | [AFP Client](docs/REFERENCE.md#afp-client-aft-afp-connect) · [AFP Server](docs/REFERENCE.md#afp-server-aft-afp-serve) |
+| Scheduled incremental AFP backups (timestamped hard-linked snapshots, dual-fork + FinderInfo preservation, JSON manifests, overdue health alerts) | [Scheduled Backups (`aft afp backup`)](docs/REFERENCE.md#scheduled-incremental-afp-backups-aft-afp-backup) |
 | Native Finder mounts (macOS FSKit & Linux FUSE 3) | [macOS FSKit](docs/REFERENCE.md#fskit-extension-macos-26) · [Linux FUSE 3](docs/REFERENCE.md#mounting-afp-volumes-on-linux-fuse-3) |
 | AppleTalk & LPR printing (virtual & physical printers, LaserWriter Utility) | [AppleTalk Printing (`aft print`)](docs/REFERENCE.md#appletalk-printing-aft-print) |
 | Remote control — ANA 4.0 / ARD 1.x (Observe, Control, Lock, Chat, Copy Items, Quit, Audio Announce/Talk, Share Screen) | [Apple Network Assistant (`aft ana`)](docs/REFERENCE.md#apple-network-assistant-aft-ana) |

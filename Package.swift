@@ -276,6 +276,7 @@ var packageTargets: [Target] = [
         name: "AfterTalkClient",
         dependencies: [
             "AFPProtocol",
+            "AFPSession",
             "AppleTalkCore",
             "Utilities",
             "Shared",
@@ -410,6 +411,10 @@ var packageTargets: [Target] = [
         dependencies: [
             "AfterTalkClient",
             "AFPProtocol",
+            "AFPSession",
+            "AFPServer",
+            "AppleTalkCore",
+            "Shared",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
