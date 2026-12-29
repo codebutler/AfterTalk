@@ -6,8 +6,8 @@
 // - Two persisted orientations (`Top-Down` default + `Left-to-Right`) toggled via a
 //   compact Platinum bevel control right beside `- | Fit | +` inside the canvas
 // - Classic Mac 2x2 Dither canvas background (tiled 128x128 RGBA texture, crisp @1x & @2x)
-// - Pixel-crisp 90° orthogonal wires (zero 1px corner notches, symmetric per-segment dashes,
-//   dotted stub for Relayed P2P peers, crisp 5x5 tap dots on every fabric device tap)
+// - Pixel-crisp 90° orthogonal wires (zero 1px corner notches, dashed/dotted Hub -> remote
+//   gateway/peer trunk stubs, solid colored fabric spines with crisp 5x5 tap dots)
 // - Ultra-clean Platinum cards (zero subtext, zero thick left stripe, zero hover flash,
 //   frameless 14x14/16x16 service icons with instant Platinum tooltips, OS-era Mac icons)
 // - Accent-derived Platinum selection + keyboard-only `focus-visible` ring + full spatial
@@ -1778,10 +1778,12 @@ struct NetworkMapView: Screen {
                 }
 
             case .dashed:
+                // 8.5pt period with 3.5pt gap renders 3 crisp 6pt dashes on the 25pt Top-Down stub
+                // and 4 crisp 5.4pt dashes on the 32pt Left-to-Right stub — clearly distinct from .dotted.
                 drawSymmetricPatternSegment(
                     dl: dl,
                     ax: ax, ay: ay, bx: bx, by: by,
-                    targetPeriod: 8.0,
+                    targetPeriod: 8.5,
                     gap: 3.5,
                     minCount: 2,
                     minMark: 2.0,
