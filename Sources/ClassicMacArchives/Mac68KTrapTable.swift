@@ -1,5 +1,5 @@
 // Mac68KTrapTable.swift
-// Utilities
+// ClassicMacArchives
 //
 // Classic Macintosh 68K A-line (0xA000..0xAFFF) OS and Toolbox trap lookup table.
 //

@@ -15,6 +15,7 @@
 import Foundation
 import CImGui
 import SwiftImGui
+import ClassicMacArchives
 import Utilities
 
 // MARK: - Shared Platinum Canvas Helpers

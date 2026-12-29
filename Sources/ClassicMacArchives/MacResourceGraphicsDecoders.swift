@@ -1,5 +1,5 @@
 // MacResourceGraphicsDecoders.swift
-// Utilities
+// ClassicMacArchives
 //
 // Pure-Swift, WASI-safe, strict-memory-safe structured ResEdit decoders for
 // Classic Mac OS Graphics, Color Palette, and Bitmap Font resource types:
@@ -21,6 +21,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
+public import Utilities
 
 // MARK: - 'clut' Color Lookup Table & 'pltt' Palette
 

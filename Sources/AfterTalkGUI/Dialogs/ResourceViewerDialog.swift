@@ -13,6 +13,7 @@
 import SwiftImGui
 import CImGui
 import AFPProtocol
+import ClassicMacArchives
 import Utilities
 import Foundation
 

@@ -1,5 +1,5 @@
 // MacResourceDecodersTests.swift
-// UtilitiesTests
+// ClassicMacArchivesTests
 //
 // Thorough unit tests for Classic Mac structured ResEdit resource decoders,
 // pure-Swift PNG export round-trips, Motorola 68000 disassembler, and
@@ -7,7 +7,8 @@
 
 import Foundation
 import Testing
-@testable import Utilities
+@testable import ClassicMacArchives
+import Utilities
 
 @Suite("Classic Mac ResEdit Decoders & 68K Disassembler")
 struct MacResourceDecodersTests {

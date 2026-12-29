@@ -1,5 +1,5 @@
 // MacResourceDecoders.swift
-// Utilities
+// ClassicMacArchives
 //
 // Pure-Swift, WASI-safe, strict-memory-safe structured ResEdit decoders for
 // Classic Mac OS UI, Menu, Metadata, and String resource types:
@@ -20,6 +20,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
+public import Utilities
 
 // MARK: - Shared Classic Mac Geometry & Color Primitives
 

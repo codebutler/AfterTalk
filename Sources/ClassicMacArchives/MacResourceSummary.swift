@@ -1,5 +1,5 @@
 // MacResourceSummary.swift
-// Utilities
+// ClassicMacArchives
 //
 // Unified pure-Swift Classic Mac resource decoding, text formatting, hex dumping,
 // and PNG/WAV export facade shared by AfterTalkGUI, AfterTalkCLI, and AfterTalkMCP.
@@ -9,6 +9,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
+public import Utilities
 
 /// Unified decoded representation of a Classic Mac OS resource fork entry, produced by
 /// ``MacResourceDecoder/decode(type:id:data:allResources:pairedDataFork:)``.

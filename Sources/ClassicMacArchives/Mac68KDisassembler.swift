@@ -1,5 +1,5 @@
 // Mac68KDisassembler.swift
-// Utilities
+// ClassicMacArchives
 //
 // Pure-Swift, WASI-safe, strict-memory-safe Motorola 68000 disassembler for Classic Mac OS
 // code resources ('CODE', 'WDEF', 'CDEF', 'MDEF', 'LDEF', 'INIT', 'DRVR', 'cdev') with
@@ -18,6 +18,7 @@ public import FoundationEssentials
 #else
 public import Foundation
 #endif
+import Utilities
 
 /// Complete disassembly output produced by ``Mac68KDisassembler``.
 public struct Mac68KDisassembly: Sendable, Equatable, Codable {
