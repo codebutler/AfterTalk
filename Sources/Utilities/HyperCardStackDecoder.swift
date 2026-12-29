@@ -1876,9 +1876,41 @@ public enum HyperCardStackDecoder {
 
     private static func decodeMacRomanLines(_ data: Data) -> String {
         let raw = MacRomanCodec.decode(data) ?? ""
-        return raw
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
+        return normalizeLineEndingsToLF(raw)
+    }
+
+    /// Converts Classic Mac CR (`\r`) and CRLF (`\r\n`) line endings to LF (`\n`) using pure
+    /// Swift standard library APIs (no `NSString.replacingOccurrences`, WASI `FoundationEssentials`-safe).
+    private static func normalizeLineEndingsToLF(_ text: String) -> String {
+        var scalars = String.UnicodeScalarView()
+        scalars.reserveCapacity(text.unicodeScalars.count)
+        var prevWasCR = false
+        for scalar in text.unicodeScalars {
+            if scalar == "\r" {
+                scalars.append("\n")
+                prevWasCR = true
+            } else if scalar == "\n" {
+                if !prevWasCR {
+                    scalars.append("\n")
+                }
+                prevWasCR = false
+            } else {
+                scalars.append(scalar)
+                prevWasCR = false
+            }
+        }
+        return String(scalars)
+    }
+
+    /// Converts LF (`\n`) line endings to Classic Mac CR (`\r`) using pure Swift standard
+    /// library APIs (WASI `FoundationEssentials`-safe).
+    private static func normalizeLineEndingsToCR(_ text: String) -> String {
+        var scalars = String.UnicodeScalarView()
+        scalars.reserveCapacity(text.unicodeScalars.count)
+        for scalar in text.unicodeScalars {
+            scalars.append(scalar == "\n" ? "\r" : scalar)
+        }
+        return String(scalars)
     }
 
     /// Formats a 4-byte Macintosh BCD version word (e.g. `0x02418000` -> `"2.4.1"`).
@@ -2085,7 +2117,7 @@ public enum HyperCardStackDecoder {
                 rec.append(0) // null terminator for name
                 rec.append(0) // filler byte before script
                 if !part.script.isEmpty {
-                    let macScript = part.script.replacingOccurrences(of: "\n", with: "\r")
+                    let macScript = normalizeLineEndingsToCR(part.script)
                     rec.append(MacRomanCodec.encodeWithReplacement(macScript))
                     rec.append(0)
                 }
@@ -2101,7 +2133,7 @@ public enum HyperCardStackDecoder {
         func encodeContents(_ pairs: [(Int16, String)]) -> Data {
             var out = Data()
             for (rawID, text) in pairs {
-                let macText = MacRomanCodec.encodeWithReplacement(text.replacingOccurrences(of: "\n", with: "\r"))
+                let macText = MacRomanCodec.encodeWithReplacement(normalizeLineEndingsToCR(text))
                 var payload = Data()
                 if isHC2 {
                     payload.append(0x00) // HC 2.x plain text marker
@@ -2174,7 +2206,7 @@ public enum HyperCardStackDecoder {
             body.append(MacRomanCodec.encodeWithReplacement(bg.name))
             body.append(0)
             if !bg.script.isEmpty {
-                body.append(MacRomanCodec.encodeWithReplacement(bg.script.replacingOccurrences(of: "\n", with: "\r")))
+                body.append(MacRomanCodec.encodeWithReplacement(normalizeLineEndingsToCR(bg.script)))
                 body.append(0)
             }
             builtBlocks.append(makeBlock(tag: "BKGD", id: bg.id, body: body))
@@ -2211,7 +2243,7 @@ public enum HyperCardStackDecoder {
             body.append(MacRomanCodec.encodeWithReplacement(card.name))
             body.append(0)
             if !card.script.isEmpty {
-                body.append(MacRomanCodec.encodeWithReplacement(card.script.replacingOccurrences(of: "\n", with: "\r")))
+                body.append(MacRomanCodec.encodeWithReplacement(normalizeLineEndingsToCR(card.script)))
                 body.append(0)
             }
             builtBlocks.append(makeBlock(tag: "CARD", id: card.id, body: body))
@@ -2271,7 +2303,7 @@ public enum HyperCardStackDecoder {
             put16(438, UInt16(cardWidth))
         }
         if !stackScript.isEmpty {
-            stakHeader.append(MacRomanCodec.encodeWithReplacement(stackScript.replacingOccurrences(of: "\n", with: "\r")))
+            stakHeader.append(MacRomanCodec.encodeWithReplacement(normalizeLineEndingsToCR(stackScript)))
             stakHeader.append(0)
         }
         let stakBlock = makeBlock(tag: "STAK", id: -1, body: stakHeader)
