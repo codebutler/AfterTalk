@@ -277,6 +277,11 @@ extension WASIVirtualEnvironment {
         let p2pIncomingRequests: [P2PIncomingRequestSnapshot]
         let p2pPeerCount: Int
         let p2pRelayCount: Int
+        let p2pAutoBridgeState: String
+        let p2pActiveAliases: [String: [String]]
+        let routerRunning: Bool
+        let routerZones: [String]
+        let routedFlowCount: Int
         let savedServersCount: Int
         let savedServerNames: [String]
         let currentSchemeIndex: Int
@@ -543,6 +548,19 @@ extension WASIVirtualEnvironment {
             totalPeerFlowPackets: totalPeerFlowPackets
         )
 
+        let effectiveRouterSnap = (appState?.routerService.isRunning == true)
+            ? appState?.routerService.snapshot
+            : p2p?.autoBridgeRouterSnapshot
+        var aliasMap: [String: [String]] = [:]
+        if let aliasesByPeer = p2p?.snapshot.activeAliases {
+            for (pid, list) in aliasesByPeer {
+                aliasMap[pid] = list.map { alias in
+                    "\(alias.remoteRange.start)-\(alias.remoteRange.end)->\(alias.localAliasRange.start)-\(alias.localAliasRange.end)"
+                }
+            }
+        }
+        let routedFlowCount = AppleTalkInterfaceTrafficRegistry.shared.routedFlowSnapshot().peerFlows.count
+
         let snapshot = DemoStatusSnapshot(
             mac: macStr,
             nodeAddress: WASIExplicitNull(addrStr),
@@ -577,6 +595,11 @@ extension WASIVirtualEnvironment {
             p2pIncomingRequests: incomingRequests,
             p2pPeerCount: p2p?.snapshot.connectionStates.count ?? 0,
             p2pRelayCount: p2p?.snapshot.connectedRelayCount ?? 0,
+            p2pAutoBridgeState: p2p?.snapshot.autoLANBridgeStatus.state.rawValue ?? "standby",
+            p2pActiveAliases: aliasMap,
+            routerRunning: effectiveRouterSnap?.isRunning ?? false,
+            routerZones: (effectiveRouterSnap?.zones ?? []).map(\.zoneName),
+            routedFlowCount: routedFlowCount,
             savedServersCount: appState?.savedServerStore.servers.count ?? 0,
             savedServerNames: (appState?.savedServerStore.servers ?? []).map(\.name),
             currentSchemeIndex: appState?.currentSchemeIndex ?? 0,

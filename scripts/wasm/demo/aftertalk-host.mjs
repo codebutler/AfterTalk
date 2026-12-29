@@ -581,7 +581,7 @@ function createVNetImports({ vnetRouter, getMemory, getExports, readUTF8, withWa
   };
 }
 
-function createP2PImports({ p2pBridge, readUTF8 }) {
+function createP2PImports({ p2pBridge, getMemory, readUTF8 }) {
   return {
     aftertalk_p2p_start(cfgPtr, cfgLen) {
       if (!p2pBridge) return;
@@ -621,6 +621,20 @@ function createP2PImports({ p2pBridge, readUTF8 }) {
           console.warn('[AfterTalk P2P] Signal error:', err);
         });
       });
+    },
+    aftertalk_p2p_send_ddp(peerIdPtr, peerIdLen, dataPtr, dataLen) {
+      if (!p2pBridge || !dataPtr || dataLen < 13) return;
+      const peerId = readUTF8(peerIdPtr, peerIdLen);
+      if (!peerId) return;
+      const copy = new Uint8Array(getMemory().buffer, dataPtr, dataLen).slice();
+      queueMicrotask(() => p2pBridge.sendPeerDDP(peerId, copy));
+    },
+    aftertalk_p2p_send_ctrl(peerIdPtr, peerIdLen, dataPtr, dataLen) {
+      if (!p2pBridge || !dataPtr || dataLen <= 0) return;
+      const peerId = readUTF8(peerIdPtr, peerIdLen);
+      if (!peerId) return;
+      const copy = new Uint8Array(getMemory().buffer, dataPtr, dataLen).slice();
+      queueMicrotask(() => p2pBridge.sendPeerControl(peerId, copy));
     },
   };
 }
@@ -1063,6 +1077,39 @@ export async function startAfterTalkHost({
     });
   }
   if (p2pBridge) {
+    if (
+      typeof exports.aftertalk_p2p_on_ddp_rx === 'function'
+      && typeof exports.aftertalk_p2p_on_ctrl_rx === 'function'
+      && typeof p2pBridge.enableRoutedLinkMode === 'function'
+    ) {
+      p2pBridge.enableRoutedLinkMode({
+        onPeerDDP: (peerId, bytes) => {
+          if (!bytes || bytes.byteLength < 13) return;
+          const idBytes = encoder.encode(String(peerId || ''));
+          const copy = bytes.slice();
+          queueMicrotask(() => {
+            withWasmBytes(idBytes, (iPtr, iLen) => {
+              withWasmBytes(copy, (dPtr, dLen) => {
+                exports.aftertalk_p2p_on_ddp_rx(iPtr, iLen, dPtr, dLen);
+              });
+            });
+            wakeRendererFn?.();
+          });
+        },
+        onPeerControl: (peerId, bytes) => {
+          if (!bytes || bytes.byteLength === 0) return;
+          const idBytes = encoder.encode(String(peerId || ''));
+          const copy = bytes.slice();
+          queueMicrotask(() => {
+            withWasmBytes(idBytes, (iPtr, iLen) => {
+              withWasmBytes(copy, (dPtr, dLen) => {
+                exports.aftertalk_p2p_on_ctrl_rx(iPtr, iLen, dPtr, dLen);
+              });
+            });
+          });
+        },
+      });
+    }
     const prevHandler = p2pBridge.onEvent;
     p2pBridge.onEvent = (ev) => {
       prevHandler?.(ev);

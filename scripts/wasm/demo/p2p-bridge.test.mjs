@@ -263,3 +263,68 @@ test('start() only opens BroadcastChannel with zero RTCPeerConnection/ICE activi
   p2pA.stop();
   p2pB.stop();
 });
+
+test('routedLinkMode carries raw DDP and JSON ctrl over BroadcastChannel without attaching peer ports to L2EthernetSwitch', () => {
+  const MockBC = createMockBroadcastChannelClass();
+  const swA = new L2EthernetSwitch();
+  const swB = new L2EthernetSwitch();
+  const rxSwitchB = [];
+  swA.attach('aftertalk', () => {});
+  swB.attach('aftertalk', (f) => rxSwitchB.push(f));
+
+  const rxDdpB = [];
+  const rxCtrlB = [];
+  const p2pA = new BrowserP2PBridge({
+    ethSwitch: swA,
+    peerId: 'aaaa1111aaaa1111',
+    displayName: 'Tab A',
+    zoneName: 'ZoneA',
+    BroadcastChannelImpl: MockBC,
+  });
+  const p2pB = new BrowserP2PBridge({
+    ethSwitch: swB,
+    peerId: 'bbbb2222bbbb2222',
+    displayName: 'Tab B',
+    zoneName: 'ZoneB',
+    BroadcastChannelImpl: MockBC,
+  });
+
+  p2pA.enableRoutedLinkMode({ onPeerDDP: () => {}, onPeerControl: () => {} });
+  p2pB.enableRoutedLinkMode({
+    onPeerDDP: (pid, bytes) => rxDdpB.push({ pid, bytes }),
+    onPeerControl: (pid, bytes) => rxCtrlB.push({ pid, bytes }),
+  });
+
+  p2pA.start();
+  p2pB.start();
+
+  // Peers must NOT be attached as raw L2 switch ports in routedLinkMode (WASI AppleTalkRouter owns forwarding).
+  assert.equal(swA.snapshot().ports.some((p) => p.startsWith('p2p:')), false);
+  assert.equal(swB.snapshot().ports.some((p) => p.startsWith('p2p:')), false);
+  assert.equal(p2pA.snapshot().peers.length, 1);
+  assert.equal(p2pB.snapshot().peers.length, 1);
+
+  // Send JSON control message and raw Long-Header DDP via sendPeerControl / sendPeerDDP
+  const ctrlPayload = new TextEncoder().encode(JSON.stringify({ keepalive: {} }));
+  const ddpPayload = new Uint8Array(18);
+  ddpPayload[0] = 0x00; ddpPayload[1] = 18;
+  ddpPayload[4] = 0x00; ddpPayload[5] = 100;
+  ddpPayload[6] = 0x00; ddpPayload[7] = 100;
+  ddpPayload[8] = 5; ddpPayload[9] = 4;
+  ddpPayload[10] = 4; ddpPayload[11] = 128;
+  ddpPayload[12] = 4; // AEP Echo
+
+  assert.equal(p2pA.sendPeerControl('bbbb2222bbbb2222', ctrlPayload), true);
+  assert.equal(p2pA.sendPeerDDP('bbbb2222bbbb2222', ddpPayload), true);
+
+  assert.equal(rxCtrlB.length, 1);
+  assert.equal(rxCtrlB[0].pid, 'aaaa1111aaaa1111');
+  assert.deepEqual(rxCtrlB[0].bytes, ctrlPayload);
+  assert.equal(rxDdpB.length, 1);
+  assert.equal(rxDdpB[0].pid, 'aaaa1111aaaa1111');
+  assert.deepEqual(rxDdpB[0].bytes, ddpPayload);
+  assert.equal(rxSwitchB.length, 0, 'routedLinkMode must never inject raw frames directly onto L2EthernetSwitch');
+
+  p2pA.stop();
+  p2pB.stop();
+});

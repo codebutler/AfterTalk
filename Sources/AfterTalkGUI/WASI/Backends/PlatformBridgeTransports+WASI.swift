@@ -83,17 +83,17 @@ extension PlatformBridge {
         for cfg in configs {
             switch cfg.kind {
             case .etherTalk:
-                let tapDevice = QueuedFrameDevice(capacity: 512) { frame in
-                    WASIVirtualEnvironment.transmitFromRouterTap(frame)
-                }
-                WASIVirtualEnvironment.routerFrameTap = tapDevice
-                let routerMAC: [UInt8] = [0x02, 0xAF, 0x7A, 0x00, 0x00, 0x03]
+                let routerMAC = WASIVirtualEnvironment.routerVirtualMAC
+                let (_, tapDevice) = WASIVirtualEnvironment.attachRouterFrameTap(
+                    mac: routerMAC,
+                    capacity: 1024
+                )
                 built.append(EtherTalkRouterPort(
                     config: cfg,
                     device: tapDevice,
                     mac: routerMAC,
-                    probeCount: 3,
-                    probeInterval: .milliseconds(15),
+                    probeCount: 2,
+                    probeInterval: .milliseconds(10),
                     aarpTimeout: .milliseconds(120)
                 ))
             case .aurp:
