@@ -19,7 +19,21 @@ struct NetworkMapInspectorDialog: Screen {
 
     private struct ActionItem: Sendable {
         let label: String
+        let shortcut: String?
+        let startsGroup: Bool
         let action: @MainActor @Sendable () -> Void
+
+        init(
+            label: String,
+            shortcut: String? = nil,
+            startsGroup: Bool = false,
+            action: @escaping @MainActor @Sendable () -> Void
+        ) {
+            self.label = label
+            self.shortcut = shortcut
+            self.startsGroup = startsGroup
+            self.action = action
+        }
     }
 
     @UIBuilder var body: Void {
@@ -59,19 +73,30 @@ struct NetworkMapInspectorDialog: Screen {
                 KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
                     state.closeNetworkMapInspector()
                 }
+                KeyboardShortcut(ImGuiKey(ImGuiKey_O.rawValue), modifiers: .command) { [self] in
+                    state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
+                    state.closeNetworkMapInspector()
+                    state.triggerPrimaryActionForNetworkMapNode(node)
+                }
 
                 Dummy(size: ImVec2(0, 2))
 
-                // 1. Classic Mac OS 9 Get Info header: 32x32 node icon + title & descriptive role
+                // 1. Classic Mac OS 9 Get Info header: 32x32 node icon + title & optional meaningful role/OS
                 SetCursorPosX(PlatinumForm.windowPadX + 4)
                 let iconTex = NetworkMapView.iconTexture(for: node.icon, dark: isDark)
+                let subtitle = headerSubtitle(for: node, snapshot: snapshot)
                 if iconTex != ImTextureID_Invalid {
                     Image(textureID: iconTex, size: ImVec2(32, 32))
                     SameLine(spacing: 12)
                 }
                 Group {
-                    Text(node.title)
-                    Caption(headerSubtitle(for: node, snapshot: snapshot))
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(node.title)
+                        Caption(subtitle)
+                    } else {
+                        Dummy(size: ImVec2(0, 7))
+                        Text(node.title)
+                    }
                 }
 
                 Dummy(size: ImVec2(0, 6))
@@ -98,52 +123,112 @@ struct NetworkMapInspectorDialog: Screen {
                     }
                 }
 
-                // 3. Services & Capabilities group box (16x16 Platinum icons + descriptions)
+                // 3. Services & Capabilities — authentic Classic Mac OS 9 multi-column Geneva list
                 let serviceItems = inspectorServices(for: node)
                 if !serviceItems.isEmpty {
                     Dummy(size: ImVec2(0, 4))
                     PlatinumGroupBox("Services & Capabilities", width: contentWidth - 4) {
-                        ForEachIndex(serviceItems.indices) { i in
-                            let cap = serviceItems[i]
-                            let detail = NetworkMapView.serviceTooltipDetail(for: node, capability: cap, snapshot: snapshot)
-                            let tex = NetworkMapView.serviceIconTexture(for: cap, node: node)
-                            if tex != ImTextureID_Invalid {
-                                Image(textureID: tex, size: ImVec2(16, 16))
-                                SameLine(spacing: 8)
-                            }
-                            WithFont(labelFont) {
-                                Text(detail.title)
-                            }
-                            if !detail.subtitle.isEmpty {
-                                SameLine(spacing: 6)
-                                WithFont(valueFont) {
-                                    TextDisabled("— \(detail.subtitle)")
+                        let tableW = contentWidth - 28
+                        let rowH: Float = 21
+                        let tableH = min(132, max(62, 22 + Float(serviceItems.count) * rowH + 4))
+                        ListFontScope {
+                            Table(
+                                "##nm_inspector_services_table",
+                                columns: 2,
+                                flags: PlatinumForm.tableFlags,
+                                outerSize: ImVec2(tableW, tableH)
+                            ) {
+                                TableSetupColumn(
+                                    "Service",
+                                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                                    initWidthOrWeight: 164
+                                )
+                                TableSetupColumn(
+                                    "Details",
+                                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+                                    initWidthOrWeight: 1.0
+                                )
+                                TableSetupScrollFreeze(cols: 0, rows: 1)
+                                TableHeadersRow()
+
+                                ForEachIndex(serviceItems.indices) { i in
+                                    let cap = serviceItems[i]
+                                    let detail = NetworkMapView.serviceTooltipDetail(for: node, capability: cap, snapshot: snapshot)
+                                    let tex = NetworkMapView.serviceIconTexture(for: cap, node: node)
+                                    TableNextRow()
+                                    TableSetColumnIndex(0)
+                                    if tex != ImTextureID_Invalid {
+                                        Image(textureID: tex, size: ImVec2(16, 16))
+                                        SameLine(spacing: 6)
+                                    }
+                                    Text(detail.title)
+                                    TableSetColumnIndex(1)
+                                    Text(detail.subtitle.isEmpty ? "Enabled" : detail.subtitle)
                                 }
                             }
                         }
                     }
                 }
 
-                // 4. Actions group box — 100% action parity with every right-click context menu item!
-                let actions = parityActions(for: node, layout: layout)
-                if !actions.isEmpty {
+                if !state.networkMapState.clipboardStatusText.isEmpty {
                     Dummy(size: ImVec2(0, 4))
-                    PlatinumGroupBox("Actions", width: contentWidth - 4) { [self] in
-                        renderWrappedActionButtons(actions, maxRowWidth: contentWidth - 32)
-                    }
+                    SetCursorPosX(PlatinumForm.windowPadX + 4)
+                    Caption(state.networkMapState.clipboardStatusText)
                 }
 
                 Dummy(size: ImVec2(0, 6))
                 Separator()
                 Dummy(size: ImVec2(0, 4))
 
-                // 5. Classic Platinum dialog bottom bar: Copy Info on left, Done (default) aligned to right edge
+                // 4. Clean Classic Mac OS 9 Get Info bottom bar:
+                //    Left: compact `Actions ▾` dropdown button (100% context-menu parity + Copy Info)
+                //    Right: optional concise primary action button + `Done` (default)
+                let actions = parityActions(for: node, layout: layout)
+                let primary = primaryQuickAction(for: node, layout: layout)
                 let barStartX = UI.cursorPos.x
-                Button("Copy Info", size: ImVec2(88, 0)) { [self] in
-                    state.copyNetworkMapNodeInfo(node)
+                let barRightX = barStartX + (contentWidth - 4)
+                let actionBtnFont = AppFonts.charcoalToolbar ?? AppFonts.charcoal
+                let actionsW = PlatinumBevelButton.compactWidth(
+                    label: "Actions",
+                    iconSize: 16,
+                    font: actionBtnFont
+                )
+                PlatinumBevelButton(
+                    "nm_insp_actions_menu",
+                    label: "Actions",
+                    labelFont: actionBtnFont,
+                    icon: SystemIconTextures.shared.tools16,
+                    iconSize: 16,
+                    size: ImVec2(actionsW, max(24, UI.frameHeight))
+                ) { [self] in
+                    ForEachIndex(actions.indices) { i in
+                        let item = actions[i]
+                        if item.startsGroup && i > 0 {
+                            Separator()
+                        }
+                        MenuItem(item.label, shortcut: item.shortcut) {
+                            item.action()
+                        }
+                    }
+                    if !actions.isEmpty {
+                        Separator()
+                    }
+                    MenuItem("Copy Info") {
+                        state.copyNetworkMapNodeInfo(node)
+                    }
                 }
+
                 let doneW: Float = 76
-                SameLine(offsetFromStartX: max(barStartX + 104, barStartX + (contentWidth - 4) - doneW - 3))
+                let primaryW: Float = primary.map { max(88, UI.calcTextSize($0.label).x.rounded(.up) + 22) } ?? 0
+                let rightButtonsW = doneW + (primary != nil ? (primaryW + 8) : 0)
+                let rightStartX = max(barStartX + actionsW + 12, barRightX - rightButtonsW - 3)
+                SameLine(offsetFromStartX: rightStartX)
+                if let primary {
+                    Button(primary.label, size: ImVec2(primaryW, 0)) {
+                        primary.action()
+                    }
+                    SameLine(spacing: 8)
+                }
                 Button("Done", size: ImVec2(doneW, 0)) { [self] in
                     state.closeNetworkMapInspector()
                 }
@@ -159,16 +244,16 @@ struct NetworkMapInspectorDialog: Screen {
 
     // MARK: - Section Builders
 
-    private func headerSubtitle(for node: NetworkMapNode, snapshot: NetworkMapSnapshot) -> String {
+    private func headerSubtitle(for node: NetworkMapNode, snapshot: NetworkMapSnapshot) -> String? {
         switch node.kind {
         case .hub:
             return "Local AfterTalk Host · This Computer"
         case .localPort:
-            return "\(node.fabric.displayName) Interface Gateway"
+            return "\(node.fabric.displayName) Interface"
         case .p2pPeer:
             return node.isRelayed
-                ? "AfterTalk P2P Peer (Relayed via TURN)"
-                : "AfterTalk P2P Peer (Direct WebRTC)"
+                ? "AfterTalk P2P Peer (Relayed)"
+                : "AfterTalk P2P Peer (Direct)"
         case .routerGateway:
             return "AppleTalk Router / AURP Gateway"
         case .arapGateway:
@@ -177,18 +262,18 @@ struct NetworkMapInspectorDialog: Screen {
             return "\(node.connectionStateLabel ?? "ARAP") Dial-In Client"
         case .localDevice, .remoteDevice:
             if node.isDedicatedPrinter {
-                return "AppleTalk Network Printer (\(node.fabric.displayName))"
+                return "AppleTalk Printer"
             }
             if let os = node.osVersion, !os.isEmpty {
                 if let model = node.machineType, !model.isEmpty {
                     return "\(model) · \(os)"
                 }
-                return "\(os) · \(node.fabric.displayName)"
+                return os
             }
             if let model = node.machineType, !model.isEmpty {
-                return "\(model) · \(node.fabric.displayName)"
+                return model
             }
-            return "Network Device · \(node.fabric.displayName)"
+            return nil
         }
     }
 
@@ -391,7 +476,7 @@ struct NetworkMapInspectorDialog: Screen {
                 })
             } else {
                 if node.supportsAFP {
-                    items.append(ActionItem(label: "Browse Files (AFP)") {
+                    items.append(ActionItem(label: "Browse Files (AFP)", shortcut: "Cmd+O") {
                         state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                         state.closeNetworkMapInspector()
                         state.connectNetworkMapNodeAFP(node)
@@ -404,21 +489,47 @@ struct NetworkMapInspectorDialog: Screen {
                         state.openRemoteControlForNetworkMapNode(node)
                     })
                 }
+                let clipCaps = state.networkMapClipboardCapabilities(for: node)
+                var startedClipGroup = false
+                if clipCaps.canPull {
+                    items.append(ActionItem(label: "Pull Clipboard from Mac", startsGroup: !startedClipGroup) {
+                        state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
+                        state.pullClipboardFromNetworkMapNode(node)
+                    })
+                    startedClipGroup = true
+                }
+                if clipCaps.canPush {
+                    items.append(ActionItem(label: "Push Clipboard to Mac", startsGroup: !startedClipGroup) {
+                        state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
+                        state.pushClipboardToNetworkMapNode(node)
+                    })
+                    startedClipGroup = true
+                }
+                if clipCaps.canTypeKeystrokes {
+                    items.append(ActionItem(label: "Type Clipboard as Keystrokes", startsGroup: !startedClipGroup) {
+                        state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
+                        state.typeClipboardToNetworkMapNode(node)
+                    })
+                    startedClipGroup = true
+                }
+                var startedDiagGroup = false
                 if node.supportsPrinting {
-                    items.append(ActionItem(label: "Print Document...") {
+                    items.append(ActionItem(label: "Print Document...", startsGroup: startedClipGroup) {
                         state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                         state.closeNetworkMapInspector()
                         state.printToNetworkMapNode(node)
                     })
+                    startedDiagGroup = true
                 }
                 if node.supportsPing {
-                    items.append(ActionItem(label: "Ping (AEP Echo)...") {
+                    items.append(ActionItem(label: "Ping (AEP Echo)...", startsGroup: startedClipGroup && !startedDiagGroup) {
                         state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                         state.closeNetworkMapInspector()
                         state.pingNetworkMapNode(node)
                     })
+                    startedDiagGroup = true
                 }
-                items.append(ActionItem(label: "Show in Packet Monitor") {
+                items.append(ActionItem(label: "Show in Packet Monitor", startsGroup: startedClipGroup && !startedDiagGroup) {
                     state.closeNetworkMapInspector()
                     state.showNetworkMapNodeInPacketMonitor(node)
                 })
@@ -427,43 +538,48 @@ struct NetworkMapInspectorDialog: Screen {
         }
     }
 
-    @UIBuilder private func renderWrappedActionButtons(
-        _ actions: [ActionItem],
-        maxRowWidth: Float
-    ) -> Void {
-        let gap: Float = 8
-        let widths = actions.map { item -> Float in
-            max(84, UI.calcTextSize(item.label).x.rounded(.up) + 22)
-        }
-        // Pre-partition into tidy horizontal rows
-        var rows: [[Int]] = []
-        var curRow: [Int] = []
-        var curW: Float = 0
-        for idx in actions.indices {
-            let w = widths[idx]
-            let needed = curRow.isEmpty ? w : (curW + gap + w)
-            if !curRow.isEmpty && needed > maxRowWidth {
-                rows.append(curRow)
-                curRow = [idx]
-                curW = w
-            } else {
-                curRow.append(idx)
-                curW = needed
+    /// Returns a single concise primary quick action for the Get Info bottom bar, or `nil` if none applies.
+    private func primaryQuickAction(for node: NetworkMapNode, layout: NetworkMapLayout) -> ActionItem? {
+        switch node.kind {
+        case .hub:
+            return ActionItem(label: "Settings...") {
+                state.closeNetworkMapInspector()
+                state.openSettingsWindow()
             }
-        }
-        if !curRow.isEmpty {
-            rows.append(curRow)
-        }
-
-        ForEachIndex(rows.indices) { r in
-            let rowIndices = rows[r]
-            ForEachIndex(rowIndices.indices) { c in
-                let idx = rowIndices[c]
-                if c > 0 { SameLine(spacing: gap) }
-                Button("\(actions[idx].label)##nm_insp_act_\(idx)", size: ImVec2(widths[idx], 0)) {
-                    actions[idx].action()
+        case .p2pPeer:
+            return ActionItem(label: "Ping Peer") {
+                state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
+                state.closeNetworkMapInspector()
+                state.pingP2PPeerFromNetworkMap(node)
+            }
+        case .localPort, .routerGateway, .arapGateway:
+            return ActionItem(label: "Settings...") {
+                state.closeNetworkMapInspector()
+                state.openSettingsForNetworkMapGateway(node)
+            }
+        case .localDevice, .remoteDevice, .arapClient:
+            if node.isDedicatedPrinter {
+                return ActionItem(label: "Print...") {
+                    state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
+                    state.closeNetworkMapInspector()
+                    state.printToNetworkMapNode(node)
                 }
             }
+            if node.supportsAFP {
+                return ActionItem(label: "Browse Files") {
+                    state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
+                    state.closeNetworkMapInspector()
+                    state.connectNetworkMapNodeAFP(node)
+                }
+            }
+            if node.supportsRemoteControl {
+                return ActionItem(label: "Remote Control") {
+                    state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
+                    state.closeNetworkMapInspector()
+                    state.openRemoteControlForNetworkMapNode(node)
+                }
+            }
+            return nil
         }
     }
 

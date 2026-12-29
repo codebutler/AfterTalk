@@ -12,7 +12,7 @@ Both `docs/screenshots/aftertalk-action{,-dark}.png` (macOS) and `docs/screensho
 
 | Slot | Window | Logical Rect (`x, y, w×h`) | Notes |
 | --- | --- | --- | --- |
-| Top-left | `AfterTalk` (unified toolbar + Chooser) | `(14, 40)`, `644×444` | Active Platinum pinstripes; `Engineering` selected, `PowerMac G4` highlighted |
+| Top-left | `AfterTalk` (unified 48×42 icon-only toolbar + Network Map) | `(14, 40)`, `644×444` | Active Platinum pinstripes; canonical 3-branch topology (`My AfterTalk` → `EtherTalk`, `LocalTalk`, `Alice's MacBook Pro`) with System 6/7/OS 8 & LaserWriter IIg / ImageWriter II icons |
 | Bottom-left | `Peers Activity` | `(14, 498)`, `644×360` | Active Platinum pinstripes; deterministic Peer ID `A7F2-91C4`, 2 peers online, 3 relays |
 | Top-right | Native OS File Manager (`PowerMac G4 HD`) | `(673, 40)`, `673×320` | **Focused/active** real macOS Finder or Ubuntu Files (Nautilus), `~196–204px` sidebar showing mounted `PowerMac G4 HD ⏏` (contrasting cleanly with local `Macintosh HD` on macOS), 4×2 grid of 8 Classic Mac items, **no Get Info dialog** |
 | Bottom-right | `PowerMac G4 — Control` | `(673, 374)`, `673×579` | Active Platinum pinstripes, **`14px` wallpaper gap** below file manager, genuine Classic Mac OS 9.2.2 screen (`website/public/classic/hero-macos9-finder.png`) with `PowerMac G4 HD` open showing the **exact same 8 items** |

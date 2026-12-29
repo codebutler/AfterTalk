@@ -18,6 +18,7 @@
 //   0x01 <frame+FCS>  Transmit LLAP frame (raw bytes, no escaping, 2-byte FCS)
 //   0x02 <32 bytes>   Set Node IDs (256-bit LSB-first bitmap; bits 0 & 255 clear)
 //   0x03 <1 byte>     Set Features (v2.1+: bit 7 = TX CRC calc, bit 6 = RX CRC check)
+//   0x04              Self-ID Query (v2 Self-ID extension; lampmerchant/tashtalk #2)
 //
 // TashTalk -> Host RX escape sequences (0x00 prefix):
 //   0x00 0xFF         Literal 0x00 byte
@@ -25,6 +26,7 @@
 //   0x00 0xFE         Framing Error (discard current frame)
 //   0x00 0xFA         Frame Aborted (discard current frame)
 //   0x00 0xFC         Frame CRC Check Failed (v2.1+ with CRC checking; discard)
+//   0x00 0xFB 'TT'vvv Self-ID Response (v2 Self-ID: 'TT' + 3 ASCII version digits)
 
 #if os(WASI)
 public import FoundationEssentials
@@ -56,6 +58,10 @@ public enum TashTalkConstants {
     public static let cmdSetNodeIDs: UInt8 = 0x02
     /// `0x03` Set Features (firmware v2.1.0+) — followed by 1-byte optional feature bitmask.
     public static let cmdSetFeatures: UInt8 = 0x03
+    /// `0x04` Self-ID Query (TashTalk v2 Self-ID extension, `lampmerchant/tashtalk #2`) —
+    /// elicits `0x00 0xFB 'T' 'T' <major><minor><patch>` ASCII response so hosts can
+    /// auto-discover attached TashTalk USB bridges without manual `/dev/cu.*` selection.
+    public static let cmdSelfID: UInt8 = 0x04
 
     /// Number of consecutive `0x00` NOP bytes guaranteed to resynchronize TashTalk's UART
     /// receiver to the command-awaiting state (`documentation/protocol.md`, "0x00 - No Operation").
@@ -77,6 +83,13 @@ public enum TashTalkConstants {
     public static let escapeFrameAborted: UInt8 = 0xFA
     /// Second byte (`0xFC`) of `0x00 0xFC` — Frame CRC Check Failed (v2.1.0+ with CRC Checking enabled).
     public static let escapeCRCFailed: UInt8 = 0xFC
+    /// Second byte (`0xFB`) of `0x00 0xFB` — TashTalk v2 Self-ID response prefix (`lampmerchant/tashtalk #2`),
+    /// followed immediately by 2-byte ASCII magic `"TT"` (`0x54 0x54`) and 3 ASCII version digits.
+    public static let escapeSelfID: UInt8 = 0xFB
+    /// Fixed byte length of the Self-ID payload immediately following `0x00 0xFB` (`"TT"` + 3 ASCII digits).
+    public static let selfIDPayloadLength = 5
+    /// Canonical token denoting automatic TashTalk v2 Self-ID USB serial bridge discovery.
+    public static let autoDeviceToken = "auto"
 
     // LLAP frame type values (*Inside AppleTalk, 2nd Ed.*, Ch. 1 p. 1-5 & Appendix B p. B-3).
     /// LLAP type `0x01`: Short DDP header (5 bytes + up to 586 bytes data; Ch. 4 p. 4-14).
@@ -141,7 +154,19 @@ public enum TashTalkConstants {
         if trimmed.hasPrefix("/") {
             return trimmed
         }
+        if trimmed.lowercased() == autoDeviceToken {
+            return autoDeviceToken
+        }
         return nil
+    }
+
+    /// Returns `true` when `spec` requests automatic TashTalk v2 Self-ID bridge discovery
+    /// (`"auto"`, `"tashtalk://auto"`, `"tashtalk:auto"`, or empty).
+    public static func isAutoSpec(_ spec: String) -> Bool {
+        let trimmed = trimWhitespace(spec)
+        if trimmed.isEmpty { return true }
+        let parsed = parseSpec(trimmed) ?? trimmed
+        return parsed.lowercased() == autoDeviceToken
     }
 
     /// Returns true if a string looks like a TashTalk URI or POSIX USB serial device path.
@@ -210,6 +235,87 @@ public struct TashTalkFeatures: OptionSet, Equatable, Hashable, Sendable {
     public static let crcCalculation = TashTalkFeatures(rawValue: 0x80)
     /// Bit 6: Firmware checks CRCs for all inbound frames and emits `0x00 0xFC` on failure.
     public static let crcChecking = TashTalkFeatures(rawValue: 0x40)
+}
+
+// MARK: - TashTalk v2 Self-ID Response
+
+/// Decoded TashTalk v2 Self-ID response elicited by host command `0x04`
+/// (`lampmerchant/tashtalk` issue #2 / v2 Self-ID extension).
+///
+/// Wire format emitted by TashTalk firmware on UART RX:
+/// ```
+/// [0x00][0xFB]  In-band Self-ID escape prefix
+/// [0x54][0x54]  ASCII magic "TT"
+/// [d0][d1][d2]  3-byte ASCII firmware revision digits (e.g. "213" -> v2.1.3)
+/// ```
+public struct TashTalkSelfID: Equatable, Hashable, Codable, Sendable {
+    /// Expected 2-byte ASCII signature (`"TT"`, bytes `0x54 0x54`).
+    public static let magicBytes: [UInt8] = [0x54, 0x54]
+
+    /// 2-character ASCII signature (`"TT"`).
+    public let magic: String
+    /// Raw 3-character ASCII revision string as received on the wire (e.g. `"213"`).
+    public let rawVersion: String
+    /// Major firmware revision number (e.g. `2`).
+    public let major: Int
+    /// Minor firmware revision number (e.g. `1`).
+    public let minor: Int
+    /// Patch firmware revision number (e.g. `3`).
+    public let patch: Int
+
+    /// Create a structured Self-ID value from numeric firmware version components (`0...9`).
+    public init(major: Int, minor: Int, patch: Int) {
+        let mj = max(0, min(9, major))
+        let mn = max(0, min(9, minor))
+        let pt = max(0, min(9, patch))
+        self.magic = "TT"
+        self.major = mj
+        self.minor = mn
+        self.patch = pt
+        self.rawVersion = "\(mj)\(mn)\(pt)"
+    }
+
+    /// Parse the 5-byte Self-ID payload immediately following `0x00 0xFB` (`"TT"` + 3 ASCII digits).
+    ///
+    /// Returns `nil` if the magic bytes do not equal `"TT"` (`0x54 0x54`) or any version byte is
+    /// not an ASCII decimal digit (`0x30...0x39`).
+    public static func parse(payloadBytes bytes: [UInt8]) -> TashTalkSelfID? {
+        guard bytes.count == TashTalkConstants.selfIDPayloadLength,
+              bytes[0] == magicBytes[0],
+              bytes[1] == magicBytes[1],
+              (0x30...0x39).contains(bytes[2]),
+              (0x30...0x39).contains(bytes[3]),
+              (0x30...0x39).contains(bytes[4]) else {
+            return nil
+        }
+        return TashTalkSelfID(
+            major: Int(bytes[2] - 0x30),
+            minor: Int(bytes[3] - 0x30),
+            patch: Int(bytes[4] - 0x30)
+        )
+    }
+
+    /// Dotted human-readable firmware version string (e.g. `"2.1.3"`).
+    public var displayVersion: String {
+        "\(major).\(minor).\(patch)"
+    }
+
+    /// `true` when this firmware revision supports `0x03` Set Features (v2.1.0+,
+    /// `lampmerchant/tashtalk/documentation/protocol.md`).
+    public var supportsSetFeatures: Bool {
+        major > 2 || (major == 2 && minor >= 1)
+    }
+
+    /// Raw 5-byte payload (`'T' 'T' <major> <minor> <patch>`) without the `0x00 0xFB` escape prefix.
+    public var payloadBytes: [UInt8] {
+        [
+            Self.magicBytes[0],
+            Self.magicBytes[1],
+            UInt8(0x30 + major),
+            UInt8(0x30 + minor),
+            UInt8(0x30 + patch),
+        ]
+    }
 }
 
 // MARK: - HDLC/SDLC LocalTalk FCS (CRC-16-CCITT)
@@ -551,7 +657,14 @@ public struct LLAPFrame: Equatable, Sendable {
     ///
     /// Short DDP is only used when `preferShortDDP` is true AND both source and
     /// destination networks are `0` (or equal to the local unrouted segment, with
-    /// `hopCount == 0` and `checksum == 0`). Otherwise Long DDP (`0x02`) is emitted.
+    /// `hopCount == 0` and `checksum == 0`), **AND** `protocolType != DDPConstants.protocolNBP`.
+    ///
+    /// **ImageWriter LocalTalk Option Card Quirk (`tashrouter PR #2`):**
+    /// Classic ImageWriter II / LQ LocalTalk option cards unconditionally reply to Short DDP
+    /// (`lapType = 0x01`) NBP `LkUp` packets by addressing the DDP source node instead of the
+    /// requester socket inside the NBP tuple (*Inside AppleTalk* Ch. 8 p. 8-20). Always emitting
+    /// Extended/Long DDP (`lapType = 0x02`) for NBP on LocalTalk guarantees ImageWriter cards
+    /// deliver `LkUp-Reply` packets properly across both direct and routed LocalTalk links.
     public static func fromDDP(
         destination: AppleTalkAddress,
         source: AppleTalkAddress,
@@ -562,7 +675,9 @@ public struct LLAPFrame: Equatable, Sendable {
         checksum: UInt16 = 0,
         preferShortDDP: Bool = false
     ) -> LLAPFrame {
+        // tashrouter PR #2: Never emit Short DDP for NBP on LocalTalk (ImageWriter LocalTalk card quirk).
         let canUseShort = preferShortDDP
+            && protocolType != DDPConstants.protocolNBP
             && source.network == 0
             && destination.network == 0
             && hopCount == 0
@@ -654,6 +769,22 @@ public enum TashTalkFrameCodec {
         Data([TashTalkConstants.cmdSetFeatures, features.rawValue])
     }
 
+    /// Encode a `0x04` Self-ID Query command (TashTalk v2 Self-ID extension,
+    /// `lampmerchant/tashtalk #2`): `[0x04]`.
+    public static func encodeSelfIDQuery() -> Data {
+        Data([TashTalkConstants.cmdSelfID])
+    }
+
+    /// Encode a TashTalk → Host Self-ID response (`lampmerchant/tashtalk #2`):
+    /// `[0x00][0xFB]['T']['T'][major][minor][patch]` (7 bytes total).
+    public static func encodeSelfIDResponse(_ selfID: TashTalkSelfID) -> Data {
+        var out = Data(capacity: 2 + TashTalkConstants.selfIDPayloadLength)
+        out.append(TashTalkConstants.escapePrefix)
+        out.append(TashTalkConstants.escapeSelfID)
+        out.append(contentsOf: selfID.payloadBytes)
+        return out
+    }
+
     // MARK: TashTalk -> Host Escaped RX Framing (for virtual bus & tests)
 
     /// Encode raw LLAP frame bytes (including 2-byte FCS) into TashTalk -> Host escaped
@@ -691,10 +822,14 @@ public enum TashTalkFrameCodec {
         case framingError
         /// Firmware reported an aborted frame (`0x00 0xFA`).
         case frameAborted
+        /// Firmware emitted a TashTalk v2 Self-ID response (`0x00 0xFB 'T' 'T' <ver>`,
+        /// `lampmerchant/tashtalk #2`).
+        case selfID(TashTalkSelfID)
     }
 
     /// Streaming state machine that unescapes TashTalk -> Host UART bytes,
-    /// verifies SDLC CRC-16 FCS, and emits complete `LLAPFrame`s or error events.
+    /// verifies SDLC CRC-16 FCS, and emits complete `LLAPFrame`s, Self-ID responses,
+    /// or error events.
     public struct RXDecoder: Sendable {
         /// Maximum raw frame bytes buffered before treating line noise as overflow.
         private static let maxBufferedBytes = 1024
@@ -703,29 +838,61 @@ public enum TashTalkFrameCodec {
         private var crc = LocalTalkFCS.Accumulator()
         private var inEscape = false
         private var overflowed = false
+        /// Active Self-ID collection buffer (`nil` when not reading a `0x00 0xFB` Self-ID response).
+        private var selfIDBuffer: [UInt8]? = nil
 
         public private(set) var framesReceived: UInt64 = 0
         public private(set) var crcErrors: UInt64 = 0
         public private(set) var framingErrors: UInt64 = 0
         public private(set) var abortedFrames: UInt64 = 0
+        public private(set) var selfIDResponses: UInt64 = 0
 
         public init() {
             buffer.reserveCapacity(TashTalkConstants.maxFrameWithFCS)
         }
 
-        /// Reset decoder state (discards any partial frame in progress).
+        /// Reset decoder state (discards any partial frame or Self-ID in progress).
         public mutating func reset() {
             buffer.removeAll(keepingCapacity: true)
             crc.reset()
             inEscape = false
             overflowed = false
+            selfIDBuffer = nil
         }
 
         /// Feed an arbitrary chunk of bytes (including single-byte UART fragments) into the
-        /// TashTalk → Host unescaping state machine (`documentation/protocol.md`, "Escape Sequences").
+        /// TashTalk → Host unescaping state machine (`documentation/protocol.md`, "Escape Sequences",
+        /// and `lampmerchant/tashtalk #2` Self-ID `0x00 0xFB 'TT' <ver>`).
         public mutating func feed(_ bytes: some Sequence<UInt8>) -> [RXEvent] {
             var events: [RXEvent] = []
             for byte in bytes {
+                // Collect fixed 5-byte Self-ID payload ('T','T',d0,d1,d2) after `0x00 0xFB`
+                // without disturbing any surrounding LLAP frame state.
+                if var sid = selfIDBuffer {
+                    let expectedIdx = sid.count
+                    // Validate magic bytes 'T' 'T' (0x54, 0x54) eagerly so line noise never swallows frames.
+                    if (expectedIdx == 0 || expectedIdx == 1) && byte != TashTalkSelfID.magicBytes[expectedIdx] {
+                        selfIDBuffer = nil
+                        if byte == TashTalkConstants.escapePrefix {
+                            inEscape = true
+                        } else {
+                            appendDataByte(byte)
+                        }
+                        continue
+                    }
+                    sid.append(byte)
+                    if sid.count == TashTalkConstants.selfIDPayloadLength {
+                        selfIDBuffer = nil
+                        if let parsed = TashTalkSelfID.parse(payloadBytes: sid) {
+                            selfIDResponses &+= 1
+                            events.append(.selfID(parsed))
+                        }
+                    } else {
+                        selfIDBuffer = sid
+                    }
+                    continue
+                }
+
                 if inEscape {
                     inEscape = false
                     switch byte {
@@ -768,6 +935,11 @@ public enum TashTalkFrameCodec {
                         crcErrors &+= 1
                         events.append(.crcError(Data(buffer)))
                         resetFrameState()
+
+                    case TashTalkConstants.escapeSelfID:
+                        // 0x00 0xFB -> TashTalk v2 Self-ID response ('TT' + 3 ASCII digits; tashtalk #2).
+                        // Collected out-of-band without disturbing any in-progress LLAP frame buffer.
+                        selfIDBuffer = []
 
                     default:
                         // Unrecognized escape suffix: exit escape state per tashtalkd receiver.py

@@ -357,6 +357,19 @@ public struct CheckboxFlags: UIComponent {
 // MARK: - PlatinumBevelButton (CDEF 2 Toolbar Bevel Button with Optional Popup Menu)
 
 /// Classic Mac OS 9 Platinum CDEF 2 bevel button — ideal for floating
+/// Crisp 7x7 pixelated-circle Classic Mac LED status jewel for toolbar bevel buttons.
+public enum PlatinumStatusDot: Equatable, Sendable {
+    /// Service running normally (bright green LED jewel).
+    case active
+    /// Service starting or transitioning (amber LED jewel).
+    case starting
+    /// Service encountered an error (red LED jewel).
+    case error
+    /// Service stopped / idle (muted gray off LED jewel).
+    case inactive
+}
+
+/// Classic Mac OS 9 Platinum Bevel Button (CDEF 2 / Appearance Manager) for
 /// AppleShare IP–style icon toolbars with an optional bottom-right popup arrow
 /// and anchored dropdown menu.
 public struct PlatinumBevelButton: UIComponent {
@@ -458,6 +471,7 @@ public struct PlatinumBevelButton: UIComponent {
     private let buttonSize: ImVec2
     private let toggled: Bool
     private let badgeCount: Int
+    private let statusDot: PlatinumStatusDot?
     private let hasPopupArrow: Bool
     private let tooltip: String?
     private let action: (() -> Void)?
@@ -503,6 +517,7 @@ public struct PlatinumBevelButton: UIComponent {
         size: ImVec2 = ImVec2(46, 42),
         toggled: Bool = false,
         badgeCount: Int = 0,
+        statusDot: PlatinumStatusDot? = nil,
         hasPopupArrow: Bool = false,
         tooltip: String? = nil,
         action: (() -> Void)? = nil
@@ -516,6 +531,7 @@ public struct PlatinumBevelButton: UIComponent {
         self.buttonSize = size
         self.toggled = toggled
         self.badgeCount = badgeCount
+        self.statusDot = statusDot
         self.hasPopupArrow = hasPopupArrow
         self.tooltip = tooltip
         self.action = action
@@ -532,6 +548,7 @@ public struct PlatinumBevelButton: UIComponent {
         size: ImVec2 = ImVec2(46, 42),
         toggled: Bool = false,
         badgeCount: Int = 0,
+        statusDot: PlatinumStatusDot? = nil,
         tooltip: String? = nil,
         @UIBuilder menu: @escaping () -> Void
     ) {
@@ -544,6 +561,7 @@ public struct PlatinumBevelButton: UIComponent {
         self.buttonSize = size
         self.toggled = toggled
         self.badgeCount = badgeCount
+        self.statusDot = statusDot
         self.hasPopupArrow = true
         self.tooltip = tooltip
         self.action = nil
@@ -661,6 +679,7 @@ public struct PlatinumBevelButton: UIComponent {
                     dl: dl,
                     posX: pos.x,
                     posY: pos.y,
+                    left: l,
                     top: t,
                     right: r,
                     bottom: b,
@@ -783,6 +802,7 @@ public struct PlatinumBevelButton: UIComponent {
         dl: UnsafeMutablePointer<ImDrawList>,
         posX: Float,
         posY: Float,
+        left: Int32,
         top: Int32,
         right: Int32,
         bottom: Int32,
@@ -802,11 +822,82 @@ public struct PlatinumBevelButton: UIComponent {
             platinum_draw_popup_arrow(dl, ax, ay, ax + 8, ay + 6, 3, true, winActive, pressedVisual)
         }
 
-        // Classic Mac OS 9 sharp-cornered pixel badge (3x5 bitmap digits, 1px black border + drop shadow)
-        if badgeCount > 0 {
+        // Top-right indicator slot: mutually exclusive — show non-green status LED dot OR red pixel badge count
+        if let statusDot {
+            Self.drawPixelCircleStatusDot(
+                dl: dl,
+                x: Float(right) - 4 - 7 + pressShift,
+                y: Float(top) + 4 + pressShift,
+                status: statusDot,
+                active: winActive,
+                isDark: UI.isDarkMode
+            )
+        } else if badgeCount > 0 {
             let badgeLabel = badgeCount > 99 ? "99+" : "\(badgeCount)"
             Self.drawClassicPixelBadge(dl: dl, label: badgeLabel, rightEdge: Float(right) - 3, topEdge: Float(top) + 3, active: winActive)
         }
+    }
+
+    private static func col32(_ r: UInt8, _ g: UInt8, _ b: UInt8, _ a: UInt8) -> ImU32 {
+        (ImU32(a) << 24) | (ImU32(b) << 16) | (ImU32(g) << 8) | ImU32(r)
+    }
+
+    /// Draws a crisp 7x7 pixelated-circle Classic Mac LED status jewel (`led-pixelcircle`, zero anti-aliasing).
+    private static func drawPixelCircleStatusDot(
+        dl: UnsafeMutablePointer<ImDrawList>,
+        x: Float,
+        y: Float,
+        status: PlatinumStatusDot,
+        active: Bool,
+        isDark: Bool
+    ) {
+        let alpha: UInt8 = active ? 0xFF : 0xA8
+        let outline: ImU32
+        let fill: ImU32
+        let glint: ImU32
+        switch status {
+        case .active:
+            outline = col32(0x0B, 0x59, 0x22, alpha)
+            fill = col32(0x22, 0xD6, 0x5A, alpha)
+            glint = col32(0xD4, 0xFF, 0xE0, alpha)
+        case .starting:
+            outline = col32(0x78, 0x48, 0x00, alpha)
+            fill = col32(0xF5, 0xA6, 0x18, alpha)
+            glint = col32(0xFF, 0xF2, 0xB8, alpha)
+        case .error:
+            outline = col32(0x6E, 0x11, 0x11, alpha)
+            fill = col32(0xE6, 0x39, 0x39, alpha)
+            glint = col32(0xFF, 0xD4, 0xD4, alpha)
+        case .inactive:
+            let dimAlpha: UInt8 = active ? 0xC8 : 0x88
+            if isDark {
+                outline = col32(0x10, 0x12, 0x18, dimAlpha)
+                fill = col32(0x56, 0x5C, 0x70, dimAlpha)
+                glint = col32(0x8C, 0x93, 0xAB, dimAlpha)
+            } else {
+                outline = col32(0x4A, 0x4E, 0x5C, dimAlpha)
+                fill = col32(0xB2, 0xB6, 0xC2, dimAlpha)
+                glint = col32(0xFF, 0xFF, 0xFF, dimAlpha)
+            }
+        }
+
+        // Outer 7x7 stepped 1px ring
+        CImGui_DrawListAddRectFilled(dl, x + 2, y + 0, x + 5, y + 1, outline)
+        CImGui_DrawListAddRectFilled(dl, x + 2, y + 6, x + 5, y + 7, outline)
+        CImGui_DrawListAddRectFilled(dl, x + 1, y + 1, x + 2, y + 2, outline)
+        CImGui_DrawListAddRectFilled(dl, x + 5, y + 1, x + 6, y + 2, outline)
+        CImGui_DrawListAddRectFilled(dl, x + 1, y + 5, x + 2, y + 6, outline)
+        CImGui_DrawListAddRectFilled(dl, x + 5, y + 5, x + 6, y + 6, outline)
+        CImGui_DrawListAddRectFilled(dl, x + 0, y + 2, x + 1, y + 5, outline)
+        CImGui_DrawListAddRectFilled(dl, x + 6, y + 2, x + 7, y + 5, outline)
+
+        // Inner stepped fill
+        CImGui_DrawListAddRectFilled(dl, x + 2, y + 1, x + 5, y + 2, fill)
+        CImGui_DrawListAddRectFilled(dl, x + 1, y + 2, x + 6, y + 5, fill)
+        CImGui_DrawListAddRectFilled(dl, x + 2, y + 5, x + 5, y + 6, fill)
+
+        // Crisp 1x1 specular highlight glint at (x+2, y+2)
+        CImGui_DrawListAddRectFilled(dl, x + 2, y + 2, x + 3, y + 3, glint)
     }
 
     /// Tiny, sharp-cornered Classic Mac OS 9 pixel-art badge with crisp 3x5 bitmap digits,

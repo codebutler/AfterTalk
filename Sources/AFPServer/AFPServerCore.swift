@@ -269,6 +269,10 @@ public struct AFPServerVolumeSnapshot: Sendable, Equatable {
     public var quotaMegabytes: UInt64?
     /// Whether this volume is backed by a read-only classic Mac disk image.
     public var isDiskImage: Bool
+    /// Per-volume legacy free/total space cap for vintage Macintosh clients (`Netatalk #3038`).
+    public var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap
+    /// Whether Fix-a-Fork automatic HFS Type/Creator restoration is enabled on this volume.
+    public var autoRestoreTypeCreator: Bool
 
     public init(
         volumeID: UInt16,
@@ -277,7 +281,9 @@ public struct AFPServerVolumeSnapshot: Sendable, Equatable {
         access: AFPVolumeAccess,
         isTimeMachineTarget: Bool = false,
         quotaMegabytes: UInt64? = nil,
-        isDiskImage: Bool = false
+        isDiskImage: Bool = false,
+        legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none,
+        autoRestoreTypeCreator: Bool = false
     ) {
         self.volumeID = volumeID
         self.name = name
@@ -286,6 +292,8 @@ public struct AFPServerVolumeSnapshot: Sendable, Equatable {
         self.isTimeMachineTarget = isDiskImage ? false : isTimeMachineTarget
         self.quotaMegabytes = isDiskImage ? nil : quotaMegabytes
         self.isDiskImage = isDiskImage
+        self.legacyVolumeSizeCap = legacyVolumeSizeCap
+        self.autoRestoreTypeCreator = isDiskImage ? false : autoRestoreTypeCreator
     }
 }
 
@@ -305,6 +313,8 @@ final class AFPServerSharedState: @unchecked Sendable {
         var access: AFPVolumeAccess
         var isTimeMachineTarget: Bool
         var quotaMegabytes: UInt64?
+        var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap
+        var autoRestoreTypeCreator: Bool
 
         var volumeID: UInt16 { volume.volumeID }
         var isDiskImage: Bool { volume.isDiskImage }
@@ -317,7 +327,9 @@ final class AFPServerSharedState: @unchecked Sendable {
                 access: access,
                 isTimeMachineTarget: isDiskImage ? false : isTimeMachineTarget,
                 quotaMegabytes: isDiskImage ? nil : quotaMegabytes,
-                isDiskImage: isDiskImage
+                isDiskImage: isDiskImage,
+                legacyVolumeSizeCap: legacyVolumeSizeCap,
+                autoRestoreTypeCreator: isDiskImage ? false : autoRestoreTypeCreator
             )
         }
     }
@@ -374,7 +386,9 @@ final class AFPServerSharedState: @unchecked Sendable {
                     isReadOnly: volume.isReadOnly,
                     access: access,
                     isTimeMachineTarget: volume.isTimeMachineTarget,
-                    quotaMegabytes: volume.quotaMegabytes
+                    quotaMegabytes: volume.quotaMegabytes,
+                    legacyVolumeSizeCap: volume.legacyVolumeSizeCap,
+                    autoRestoreTypeCreator: volume.autoRestoreTypeCreator
                 )
             )
         }
@@ -432,7 +446,9 @@ final class AFPServerSharedState: @unchecked Sendable {
                 isReadOnly: volume.isReadOnly,
                 access: access ?? AFPVolumeAccess(),
                 isTimeMachineTarget: volume.isTimeMachineTarget,
-                quotaMegabytes: volume.quotaMegabytes
+                quotaMegabytes: volume.quotaMegabytes,
+                legacyVolumeSizeCap: volume.legacyVolumeSizeCap,
+                autoRestoreTypeCreator: volume.autoRestoreTypeCreator
             )
             if let idx = liveVolumes.firstIndex(where: { $0.volumeID == vid }) {
                 liveVolumes[idx] = entry
@@ -468,7 +484,9 @@ final class AFPServerSharedState: @unchecked Sendable {
         isReadOnly: Bool? = nil,
         access: AFPVolumeAccess? = nil,
         isTimeMachineTarget: Bool? = nil,
-        quotaMegabytes: UInt64?? = nil
+        quotaMegabytes: UInt64?? = nil,
+        legacyVolumeSizeCap: AFPLegacyVolumeSizeCap? = nil,
+        autoRestoreTypeCreator: Bool? = nil
     ) -> LiveVolumeEntry? {
         let updated: LiveVolumeEntry? = lock.withLock {
             guard let idx = liveVolumes.firstIndex(where: { $0.volumeID == volumeID }) else {
@@ -487,6 +505,12 @@ final class AFPServerSharedState: @unchecked Sendable {
                     ? nil
                     : ((quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil)
             }
+            if let legacyVolumeSizeCap {
+                liveVolumes[idx].legacyVolumeSizeCap = legacyVolumeSizeCap
+            }
+            if let autoRestoreTypeCreator {
+                liveVolumes[idx].autoRestoreTypeCreator = liveVolumes[idx].isDiskImage ? false : autoRestoreTypeCreator
+            }
             return liveVolumes[idx]
         }
         // Propagate name & read-only updates to volumes supporting live metadata mutation
@@ -497,6 +521,12 @@ final class AFPServerSharedState: @unchecked Sendable {
             updated?.volume.updateTimeMachineMetadata(
                 isTimeMachineTarget: isTimeMachineTarget,
                 quotaMegabytes: quotaMegabytes
+            )
+        }
+        if legacyVolumeSizeCap != nil || autoRestoreTypeCreator != nil {
+            updated?.volume.updateQuirkGuardMetadata(
+                legacyVolumeSizeCap: legacyVolumeSizeCap,
+                autoRestoreTypeCreator: autoRestoreTypeCreator
             )
         }
         return updated
@@ -978,7 +1008,9 @@ public actor AFPServerCore {
         isReadOnly: Bool? = nil,
         access: AFPVolumeAccess? = nil,
         isTimeMachineTarget: Bool? = nil,
-        quotaMegabytes: UInt64?? = nil
+        quotaMegabytes: UInt64?? = nil,
+        legacyVolumeSizeCap: AFPLegacyVolumeSizeCap? = nil,
+        autoRestoreTypeCreator: Bool? = nil
     ) -> Bool {
         guard let updated = shared.updateVolume(
             volumeID: volumeID,
@@ -986,7 +1018,9 @@ public actor AFPServerCore {
             isReadOnly: isReadOnly,
             access: access,
             isTimeMachineTarget: isTimeMachineTarget,
-            quotaMegabytes: quotaMegabytes
+            quotaMegabytes: quotaMegabytes,
+            legacyVolumeSizeCap: legacyVolumeSizeCap,
+            autoRestoreTypeCreator: autoRestoreTypeCreator
         ) else {
             return false
         }
@@ -1223,13 +1257,25 @@ public actor AFPServerCore {
         }
         #endif
 
-        let aspInfo = buildServerInfo(forTCP: false, tcpPort: resolvedTCPPort, origin: .localLAN)
+        let aspKind: AFPTransportKind = aspTransport?.transportKind ?? .etherTalk
+        let aspInfo = buildServerInfo(
+            forTCP: false,
+            tcpPort: resolvedTCPPort,
+            origin: .localLAN,
+            transportKind: aspKind
+        )
         let aspP2PInfo = buildServerInfo(
             forTCP: false,
             tcpPort: resolvedTCPPort,
-            origin: .p2pTrusted(peerID: "", displayName: "")
+            origin: .p2pTrusted(peerID: "", displayName: ""),
+            transportKind: aspKind
         )
-        let dsiInfo = buildServerInfo(forTCP: true, tcpPort: resolvedTCPPort, origin: .localLAN)
+        let dsiInfo = buildServerInfo(
+            forTCP: true,
+            tcpPort: resolvedTCPPort,
+            origin: .localLAN,
+            transportKind: .tcp
+        )
         shared.setServerInfo(asp: aspInfo, aspP2P: aspP2PInfo, dsi: dsiInfo)
         shared.setDisconnectSessionHandler { [weak self] oldSessionID in
             await self?.disconnectSession(id: oldSessionID, grace: .zero, replyTimeout: .seconds(2))
@@ -1655,18 +1701,24 @@ public actor AFPServerCore {
     /// - Parameter origin: Session origin used to select advertised UAMs via
     ///   ``AFPServerConfig/advertisedUAMs(for:)`` (verified P2P peers always see `"No User Authent"`
     ///   even when local LAN `allowGuest == false`).
-    func buildServerInfo(forTCP: Bool, tcpPort: UInt16?, origin: AFPSessionOrigin = .localLAN) -> Data {
+    func buildServerInfo(
+        forTCP: Bool,
+        tcpPort: UInt16?,
+        origin: AFPSessionOrigin = .localLAN,
+        transportKind: AFPTransportKind? = nil
+    ) -> Data {
         var data = Data()
 
         let headerSize = 10
+        let effectiveTransport = transportKind ?? (forTCP ? .tcp : .etherTalk)
 
-        // Server name (Pascal string, MacRoman)
-        let serverNameBytes = MacRomanCodec.encode(config.serverName) ?? config.serverName.data(using: .utf8) ?? Data()
-        let serverNamePascal = Data([UInt8(min(serverNameBytes.count, 31))]) + serverNameBytes.prefix(31)
+        // Server name (Pascal string in configured Mac script encoding, max 31 bytes)
+        let serverNameBytes = config.macEncoding.encodeTruncated(config.serverName, maxBytes: 31)
+        let serverNamePascal = Data([UInt8(serverNameBytes.count)]) + serverNameBytes
 
         // Machine type (Pascal string)
-        let machineTypeBytes = MacRomanCodec.encode(config.machineType) ?? Data()
-        let machineTypePascal = Data([UInt8(min(machineTypeBytes.count, 31))]) + machineTypeBytes.prefix(31)
+        let machineTypeBytes = config.macEncoding.encodeTruncated(config.machineType, maxBytes: 31)
+        let machineTypePascal = Data([UInt8(machineTypeBytes.count)]) + machineTypeBytes
 
         // AFP versions: per-transport gating.
         // - DSI/TCP (forTCP == true): when default supportedVersions are in effect, prepend
@@ -1700,8 +1752,9 @@ public actor AFPServerCore {
             versionsData.append(verBytes.prefix(31))
         }
 
-        // UAM list (count + Pascal strings; includes Guest for verified P2P peers even when LAN allowGuest == false)
-        let uams = config.advertisedUAMs(for: origin)
+        // Per-transport & per-origin UAM list (Netatalk #3280; verified P2P peers always see
+        // "No User Authent" even when local LAN allowGuest == false).
+        let uams = config.advertisedUAMs(for: origin, transport: effectiveTransport)
         var uamData = Data([UInt8(uams.count)])
         for uam in uams {
             let uamBytes = MacRomanCodec.encode(uam) ?? Data()
@@ -1764,7 +1817,20 @@ public actor AFPServerCore {
             }
             #endif
 
-            let capped = Array(octetsList.prefix(8))
+            // AppleShare 3.7.4 ASP single-packet GetStatus framing guard (*Inside AppleTalk* Ch. 9 p. 9-4,
+            // Ch. 11 p. 11-28, `docs/reverse-engineering/06-afp-appleshare.md` §5.5):
+            // Keep ASP FPGetSrvrInfo <= kATPMaxPayloadSize (578 bytes) so single-packet ATP GetStatus
+            // replies never fragment or truncate on AppleShare 3.7.4 while preserving the 256B ICN#.
+            let entryBytes = port == 548 ? 6 : 8
+            let maxEntries: Int
+            if !forTCP {
+                let remaining = max(1, kATPMaxPayloadSize - Int(networkAddressesOffset))
+                maxEntries = min(8, max(0, (remaining - 1) / entryBytes))
+            } else {
+                maxEntries = 8
+            }
+
+            let capped = Array(octetsList.prefix(maxEntries))
             netAddrBlock.append(UInt8(capped.count))
             for octets in capped {
                 if port == 548 {

@@ -488,9 +488,12 @@ extension AppState {
             addressDraftInterface = selectedInterfaceName
         }
         if addressDraftTashTalkDevice.isEmpty {
-            addressDraftTashTalkDevice = !tashTalkDevicePath.isEmpty
-                ? tashTalkDevicePath
-                : (availableSerialDevices.first?.path ?? "")
+            if !tashTalkDevicePath.isEmpty,
+               availableSerialDevices.contains(where: { $0.path == tashTalkDevicePath }) {
+                addressDraftTashTalkDevice = tashTalkDevicePath
+            } else {
+                addressDraftTashTalkDevice = availableSerialDevices.first?.path ?? ""
+            }
         }
         addressDraftUseCustomTashTalkPath = false
         showServerAddressModal = true

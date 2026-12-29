@@ -418,6 +418,23 @@ public enum UI {
         return ImGui.CalcTextSize(text, nil, false, wrapWidth)
     }
 
+    @MainActor
+    private static var pendingPinchMagnification: Float = 0
+
+    /// Records a native trackpad pinch-to-zoom magnification delta (e.g. macOS `NSEvent.magnification`).
+    @MainActor
+    public static func addPinchMagnification(_ delta: Float) {
+        pendingPinchMagnification += delta
+    }
+
+    /// Returns and clears any accumulated native trackpad pinch-to-zoom magnification delta for this frame.
+    @MainActor
+    public static func consumePinchMagnification() -> Float {
+        let delta = pendingPinchMagnification
+        pendingPinchMagnification = 0
+        return delta
+    }
+
     /// Forward a native macOS Edit menu command (Cut/Copy/Paste/Select All) into Dear ImGui's active text input.
     @MainActor
     public static func sendTextEditShortcut(_ key: ImGuiKey) {

@@ -22,6 +22,12 @@ public actor AppleTalkRouter {
         var address: AppleTalkAddress
         var networkRange: AppleTalkNetworkRange?
         var isSeeded: Bool
+        /// `true` while this port has an outstanding ZIP `GetNetInfo` bootstrap request in flight
+        /// (`lampmerchant/tashrouter #6`: ignore unsolicited `GetNetInfoReply` broadcasts at all other times).
+        var pendingGetNetInfoRequest: Bool = false
+        /// `true` once a non-seed/soft-seed extended port has learned its authoritative default zone
+        /// via ZIP `GetNetInfo` rather than guessing from ZIP `Query` order (`tashrouter #6`).
+        var learnedDefaultZoneFromGNI: Bool = false
         var policy: PortForwardingPolicy
         var rxPackets: UInt64 = 0
         var txPackets: UInt64 = 0
@@ -47,11 +53,13 @@ public actor AppleTalkRouter {
     private var hopLimitDrops: UInt64 = 0
     private var noRouteDrops: UInt64 = 0
     private var checksumDrops: UInt64 = 0
+    private var bogusSourceDrops: UInt64 = 0
 
     private var rtmpBroadcastTask: Task<Void, Never>?
     private var rtmpValidityTask: Task<Void, Never>?
     private var zipQueryTask: Task<Void, Never>?
     private var softSeedTasks: [String: Task<Void, Never>] = [:]
+    private var nonSeedBootstrapTasks: [String: Task<Void, Never>] = [:]
 
     /// Create a router from `AppleTalkRouterConfig` (spawns live EtherTalk/LToUDP/AURP ports on `start()`),
     /// or inject custom `RouterPort` instances for deterministic in-memory multi-port testing.
@@ -141,6 +149,17 @@ public actor AppleTalkRouter {
                 break
             case .nonSeed:
                 await sendInitialDiscoveryProbes(on: portID)
+                // tashrouter #6: Non-seed Ethernet ports keep retrying ZIP GetNetInfo (and
+                // LocalTalk ports retry RTMP Request) until an existing seed router answers.
+                let interval = config.nonSeedProbeInterval
+                nonSeedBootstrapTasks[portID] = Task { [weak self] in
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: interval)
+                        guard !Task.isCancelled, let self else { return }
+                        let done = await self.retryNonSeedBootstrapIfNeeded(portID: portID)
+                        if done { return }
+                    }
+                }
             case .softSeed:
                 await sendInitialDiscoveryProbes(on: portID)
                 let timeout = config.softSeedProbeTimeout
@@ -190,6 +209,10 @@ public actor AppleTalkRouter {
             task.cancel()
         }
         softSeedTasks.removeAll()
+        for task in nonSeedBootstrapTasks.values {
+            task.cancel()
+        }
+        nonSeedBootstrapTasks.removeAll()
 
         let portsToClose = portOrder.compactMap { activePorts[$0]?.port }
         activePorts.removeAll()
@@ -257,6 +280,8 @@ public actor AppleTalkRouter {
     public func detachPort(id portID: String) async {
         softSeedTasks[portID]?.cancel()
         softSeedTasks.removeValue(forKey: portID)
+        nonSeedBootstrapTasks[portID]?.cancel()
+        nonSeedBootstrapTasks.removeValue(forKey: portID)
 
         let removed = routingTable.removeRoutes(forPort: portID)
         for range in removed {
@@ -372,7 +397,8 @@ public actor AppleTalkRouter {
                 totalLocalDelivered: totalLocalDelivered,
                 hopLimitDrops: hopLimitDrops,
                 noRouteDrops: noRouteDrops,
-                checksumDrops: checksumDrops
+                checksumDrops: checksumDrops,
+                bogusSourceDrops: bogusSourceDrops
             )
         )
     }
@@ -466,6 +492,56 @@ public actor AppleTalkRouter {
         await sendInitialDiscoveryProbes(on: portID)
     }
 
+    /// Periodically re-probe a `.nonSeed` port until it has learned its cable range AND
+    /// (for extended Ethernet ports) its authoritative default zone via ZIP `GetNetInfo`
+    /// (`lampmerchant/tashrouter #6`; *Inside AppleTalk, 2nd Ed.* Ch. 8 pp. 8-16, 8-20–8-21).
+    /// Returns `true` when bootstrapping is complete and the retry task may exit.
+    private func retryNonSeedBootstrapIfNeeded(portID: String) async -> Bool {
+        guard isRunning, let active = activePorts[portID],
+              active.port.config.seedMode == .nonSeed else {
+            nonSeedBootstrapTasks.removeValue(forKey: portID)
+            return true
+        }
+        if active.isSeeded && (!active.port.isExtended || active.learnedDefaultZoneFromGNI) {
+            nonSeedBootstrapTasks.removeValue(forKey: portID)
+            return true
+        }
+        if active.port.isExtended {
+            // Extended non-seed Ethernet port: send ZIP GetNetInfo with empty (NIL) zone name
+            // to acquire the authoritative cable range + default zone (Shiva FastPath / Netatalk / tashrouter #6).
+            await sendZIPGetNetInfoBootstrap(on: portID)
+            if !active.isSeeded {
+                let rtmpReq = DDPDatagram(
+                    source: AppleTalkAddress(network: active.address.network, node: active.address.node, socket: RTMPConstants.socket),
+                    destination: AppleTalkAddress(network: 0, node: 0xFF, socket: RTMPConstants.socket),
+                    protocolType: RTMPConstants.requestProtocolType,
+                    payload: RTMPBuilder.routeDataRequestPacket(splitHorizon: true)
+                )
+                await transmit(rtmpReq, outPort: portID, target: .broadcast)
+            }
+        } else {
+            // Non-extended LocalTalk port: ZIP GetNetInfo is never used on LocalTalk; retry RTMP Request.
+            await sendInitialDiscoveryProbes(on: portID)
+        }
+        return false
+    }
+
+    /// Transmit a ZIP `GetNetInfo` Request with NIL (empty) zone name on an extended port and
+    /// arm `pendingGetNetInfoRequest = true` so the matching `GetNetInfoReply` is accepted
+    /// (`lampmerchant/tashrouter #6`, *Inside AppleTalk* Ch. 8 pp. 8-16–8-17).
+    private func sendZIPGetNetInfoBootstrap(on portID: String) async {
+        guard var active = activePorts[portID], active.port.isExtended else { return }
+        active.pendingGetNetInfoRequest = true
+        activePorts[portID] = active
+        let gni = DDPDatagram(
+            source: AppleTalkAddress(network: active.address.network, node: active.address.node, socket: ZIPConstants.socket),
+            destination: AppleTalkAddress(network: 0, node: 0xFF, socket: ZIPConstants.socket),
+            protocolType: ZIPConstants.ddpProtocolType,
+            payload: ZIPBuilder.getNetInfoRequest(zoneName: "")
+        )
+        await transmit(gni, outPort: portID, target: .broadcast)
+    }
+
     private func completeSoftSeedFallbackIfNeeded(portID: String) async {
         softSeedTasks.removeValue(forKey: portID)
         guard isRunning, var active = activePorts[portID], !active.isSeeded,
@@ -513,13 +589,7 @@ public actor AppleTalkRouter {
         }
 
         if active.port.isExtended {
-            let gni = DDPDatagram(
-                source: AppleTalkAddress(network: active.address.network, node: active.address.node, socket: ZIPConstants.socket),
-                destination: AppleTalkAddress(network: 0, node: 0xFF, socket: ZIPConstants.socket),
-                protocolType: ZIPConstants.ddpProtocolType,
-                payload: ZIPBuilder.getNetInfoRequest(zoneName: "")
-            )
-            await transmit(gni, outPort: portID, target: .broadcast)
+            await sendZIPGetNetInfoBootstrap(on: portID)
         }
     }
 
@@ -531,6 +601,15 @@ public actor AppleTalkRouter {
         activePorts[packet.portID] = ingress
 
         let ddp = packet.datagram
+        // Wire Doctor guard (`lampmerchant/tashrouter #8`): discard bogus Linux 6.9+ `0.0`
+        // (and any `node == 0` / `node == 0xFF`) source datagrams cleanly before routing or
+        // local socket delivery (*Inside AppleTalk* Ch. 1 p. 1-5, Ch. 4 pp. 4-6–4-7).
+        guard DDPWireDoctor.isValidSource(ddp) else {
+            bogusSourceDrops += 1
+            recordDrop(on: packet.portID)
+            routerLogger.debug("Dropped bogus DDP source \(ddp.source.network).\(ddp.source.node) on port '\(packet.portID)'")
+            return
+        }
         let dest = ddp.destination
 
         // 1. Non-extended port (or Phase 1 EtherTalk frame) + short DDP header -> deliver to local router socket
@@ -866,13 +945,7 @@ public actor AppleTalkRouter {
                 routerLogger.info("Port '\(packet.portID)' learned cable range \(learnedRange.start)-\(learnedRange.end) from router \(rtmp.header.routerNet).\(rtmp.header.routerNode)")
                 await sendZIPQuery(for: [learnedRange.start], outPort: packet.portID, target: .broadcast)
                 if updated.port.isExtended {
-                    let gni = DDPDatagram(
-                        source: AppleTalkAddress(network: updated.address.network, node: updated.address.node, socket: ZIPConstants.socket),
-                        destination: AppleTalkAddress(network: 0, node: 0xFF, socket: ZIPConstants.socket),
-                        protocolType: ZIPConstants.ddpProtocolType,
-                        payload: ZIPBuilder.getNetInfoRequest(zoneName: "")
-                    )
-                    await transmit(gni, outPort: packet.portID, target: .broadcast)
+                    await sendZIPGetNetInfoBootstrap(on: packet.portID)
                 }
             }
 
@@ -1049,14 +1122,30 @@ public actor AppleTalkRouter {
 
         case ZIPConstants.getNetInfoReply:
             guard let reply = ZIPParser.parseGetNetInfoReply(ddp.payload) else { return }
+            // tashrouter #6 & Inside AppleTalk Ch. 8 p. 8-16:
+            // - Never mutate an authoritative `.seed` port from a `GetNetInfoReply` on the wire.
+            // - Only consume `GetNetInfoReply` when THIS port actually issued a `GetNetInfo`
+            //   bootstrap request (with empty NIL zone name); ignore unsolicited replies meant
+            //   for other booting Macs on the same cable.
+            guard ingress.port.config.seedMode != .seed,
+                  ingress.port.isExtended,
+                  ingress.pendingGetNetInfoRequest,
+                  reply.requestedZoneName.isEmpty else {
+                return
+            }
+
+            softSeedTasks.removeValue(forKey: packet.portID)?.cancel()
+            nonSeedBootstrapTasks.removeValue(forKey: packet.portID)?.cancel()
+
             if !ingress.isSeeded && ingress.port.config.kind != .aurp {
-                softSeedTasks.removeValue(forKey: packet.portID)?.cancel()
-                // Commit `isSeeded = true` and `networkRange` synchronously BEFORE awaiting
-                // `port.updateAddress(...)` to avoid actor-reentrancy races with RTMP Data or
-                // the soft-seed fallback timer.
+                // Commit `isSeeded = true`, `networkRange`, and clear `pendingGetNetInfoRequest`
+                // synchronously BEFORE awaiting `port.updateAddress(...)` to avoid actor-reentrancy
+                // races with RTMP Data or the soft-seed fallback timer.
                 var updated = ingress
                 updated.networkRange = reply.networkRange
                 updated.isSeeded = true
+                updated.pendingGetNetInfoRequest = false
+                updated.learnedDefaultZoneFromGNI = (reply.effectiveZone != nil)
                 activePorts[packet.portID] = updated
                 routingTable.addDirectlyConnected(
                     range: reply.networkRange,
@@ -1064,7 +1153,7 @@ public actor AppleTalkRouter {
                     isExtended: updated.port.isExtended
                 )
                 zit.ensureNetwork(reply.networkRange)
-                // Populate learned zone info immediately before any `await` so snapshots see it atomically.
+                // Populate learned authoritative default zone immediately before any `await`.
                 if let defZone = reply.effectiveZone {
                     zit.setDefaultZone(defZone, for: reply.networkRange)
                     if reply.onlyOneZone {
@@ -1080,11 +1169,20 @@ public actor AppleTalkRouter {
                         activePorts[packet.portID] = refreshed
                     }
                 }
-                if reply.effectiveZone != nil && !reply.onlyOneZone {
+                // Per Shiva FastPath / tashrouter #6, send a ZIP Query after GNI reply to finish
+                // building the full ZIT for this cable range (especially when multiple zones exist).
+                if reply.effectiveZone == nil || !reply.onlyOneZone {
                     await sendZIPQuery(for: [reply.networkRange.start], outPort: packet.portID, target: .broadcast)
                 }
                 return
             }
+
+            // Port was already seeded via RTMP Data before GNI Reply arrived: latch the
+            // authoritative default zone from GNI Reply (`tashrouter #6`) and disarm pending state.
+            var updated = ingress
+            updated.pendingGetNetInfoRequest = false
+            updated.learnedDefaultZoneFromGNI = (reply.effectiveZone != nil)
+            activePorts[packet.portID] = updated
             if let defZone = reply.effectiveZone {
                 zit.setDefaultZone(defZone, for: reply.networkRange)
                 if reply.onlyOneZone {
@@ -1317,9 +1415,20 @@ public actor AppleTalkRouter {
         await sendNBPLookup(payload: lkUpPayload, zone: tuple.zone, outPort: egressPortID)
     }
 
+    /// Transmit an NBP `LkUp` broadcast/zone-multicast out `portID`.
+    ///
+    /// - Extended Ethernet ports (`isExtended == true`): sets `destNet = 0x0000` and addresses
+    ///   the ELAP zone multicast MAC (`09-00-07-00-00-<hash>`; *Inside AppleTalk* Ch. 8 p. 8-19).
+    /// - Non-extended LocalTalk ports (`isExtended == false`, TashTalk / LToUDP): sets
+    ///   `destNet = portNetwork` (non-zero when seeded) and always emits **Extended/Long DDP**
+    ///   (`isShortHeader = false`, `lapType = 0x02`) so ImageWriter II/LQ LocalTalk Option cards
+    ///   properly reply to the NBP tuple's requester address rather than the router's LLAP source
+    ///   node (`lampmerchant/tashrouter PR #2`; *Inside AppleTalk* Ch. 4 p. 4-15, Ch. 8 p. 8-20).
     private func sendNBPLookup(payload: Data, zone: String, outPort portID: String) async {
         guard let egress = activePorts[portID] else { return }
-        let destNet: UInt16 = egress.port.isExtended ? 0 : egress.address.network
+        let destNet: UInt16 = egress.port.isExtended
+            ? 0
+            : (egress.networkRange?.start ?? egress.address.network)
         let target: RouterPortDeliveryTarget = (egress.port.isExtended && egress.port.supportsMulticast && !zone.isEmpty && zone != "*")
             ? .zoneMulticast(zone)
             : .broadcast
@@ -1329,7 +1438,9 @@ public actor AppleTalkRouter {
             destination: AppleTalkAddress(network: destNet, node: 0xFF, socket: NBPConstants.nisSocket),
             protocolType: DDPConstants.protocolNBP,
             payload: payload,
-            hopCount: 1
+            hopCount: 1,
+            checksum: 0,
+            isShortHeader: false
         )
         await transmit(lkUpDDP, outPort: portID, target: target)
 

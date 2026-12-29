@@ -32,7 +32,20 @@ actor DemoNoOpAFPTransport: AFPTransport {
 
 @MainActor
 enum ScreenshotCapture {
+    /// True when launched in live interactive mock mode (`AFTERTALK_MOCK=1` or `--mock`).
+    static var isInteractiveMockMode: Bool {
+        ProcessInfo.processInfo.environment["AFTERTALK_MOCK"] == "1"
+            || CommandLine.arguments.contains("--mock")
+    }
+
     static func startIfRequested(appState: AppState) {
+        if isInteractiveMockMode {
+            appState.hasAutoStartedDiscovery = true
+            Task { @MainActor in
+                await setupInteractiveMockMode(appState: appState)
+            }
+            return
+        }
         if ProcessInfo.processInfo.environment["AFTERTALK_WAYLAND_DEMO"] == "1" {
             appState.hasAutoStartedDiscovery = true
             Task { @MainActor in
