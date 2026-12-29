@@ -1293,75 +1293,27 @@ public struct NodeIdentity: Sendable, Equatable {
 // MARK: - Deterministic Browser Display Name (Swift <-> JS Cross-Language Parity)
 
 public extension NodeIdentity {
-    /// Curated 64-entry retro adjective table shared byte-for-byte with
-    /// `scripts/wasm/demo/p2p-crypto.mjs` (`BROWSER_DISPLAY_ADJECTIVES`).
-    /// Every entry is ASCII alphanumeric with length <= 9 so any `<Adj> <Noun> <4HEX>`
-    /// combination stays well within the 31-byte AppleTalk NBP/AFP name limit
-    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 7 p. 7-4; *AFP 2.1* §3).
-    static let browserDisplayAdjectives: [String] = [
-        "Amber", "Aqua", "Arctic", "Azure",
-        "Beige", "Blueberry", "Bondi", "Brass",
-        "Bronze", "Cedar", "Chrome", "Citrus",
-        "Cobalt", "Copper", "Coral", "Cosmic",
-        "Crimson", "Crystal", "Cyan", "Emerald",
-        "Flint", "Forest", "Frost", "Garnet",
-        "Glacier", "Golden", "Grape", "Graphite",
-        "Harbor", "Indigo", "Ivory", "Jade",
-        "Lapis", "Lime", "Lunar", "Maple",
-        "Marine", "Mercury", "Mint", "Nordic",
-        "Ochre", "Olive", "Onyx", "Opal",
-        "Pearl", "Pewter", "Pine", "Platinum",
-        "Plum", "Quartz", "Ruby", "Saffron",
-        "Sage", "Scarlet", "Sienna", "Silver",
-        "Slate", "Snow", "Solar", "Spruce",
-        "Tangerine", "Teal", "Topaz", "Violet",
-    ]
-
-    /// Curated 64-entry Classic Mac & AppleTalk noun table shared byte-for-byte with
-    /// `scripts/wasm/demo/p2p-crypto.mjs` (`BROWSER_DISPLAY_NOUNS`).
-    /// Every entry is ASCII alphanumeric with length <= 12, ensuring
-    /// `max(adj) + 1 + max(noun) + 1 + 4 = 27 <= 31` ASCII bytes.
-    static let browserDisplayNouns: [String] = [
-        "Quadra", "Centris", "Performa", "PowerBook",
-        "PowerMac", "Classic", "ColorClassic", "MacPlus",
-        "MacSE", "SE30", "MacII", "MacIIfx",
-        "MacIIci", "MacIIsi", "MacIIcx", "MacIIvx",
-        "MacLC", "LC475", "MacTV", "Portable",
-        "Duo", "DuoDock", "Pismo", "Wallstreet",
-        "Lombard", "Kanga", "G3", "G4",
-        "iMac", "iBook", "Cube", "Lisa",
-        "AppleIIgs", "Newton", "eMate", "Pippin",
-        "QuickTake", "Spartacus", "Yosemite", "Sawtooth",
-        "Gossamer", "Clamshell", "LaserWriter", "ImageWriter",
-        "StyleWriter", "AppleShare", "LocalTalk", "EtherTalk",
-        "TokenTalk", "AppleTalk", "PhoneNet", "Chooser",
-        "Finder", "HyperCard", "QuickDraw", "ResEdit",
-        "Clarus", "Moof", "SimpleText", "Scrapbook",
-        "Stickies", "KeyCaps", "Sherlock", "Timbuktu",
-    ]
-
     /// Deterministic default display name for this node identity in browser `/demo/`
-    /// sessions (e.g., `"Cobalt Quadra A7F2"`).
+    /// sessions (e.g., `"AfterTalk-A7F2"`).
     var defaultBrowserDisplayName: String {
         Self.defaultBrowserDisplayName(fingerprint: fingerprint)
     }
 
-    /// Derives a unique, deterministic, <= 31-byte retro Classic Mac handle from an
-    /// identity's short hex fingerprint (e.g., `"A7F2-91C4"` -> `"Ruby PowerMac A7F2"`).
+    /// Derives a concise, deterministic, 14-byte ASCII display name (`"AfterTalk-<4HEX>"`)
+    /// from an identity's short hex fingerprint (e.g., `"A7F2-91C4"` -> `"AfterTalk-A7F2"`).
     ///
     /// Byte-for-byte identical to `defaultBrowserDisplayName(fingerprint)` in
     /// `scripts/wasm/demo/p2p-crypto.mjs`:
-    /// 1. Strips all non-hex ASCII characters and uppercases the fingerprint (`"A7F291C4"`).
-    /// 2. Takes the first 8 hex chars (right-padding with `'0'` if fewer than 8 hex digits).
-    /// 3. Uses the upper 16 bits modulo 64 for the adjective index and the lower 16 bits
-    ///    modulo 64 for the noun index.
-    /// 4. Appends the first 4 uppercase hex digits with no parentheses.
+    /// 1. Strips all non-hex ASCII characters and uppercases the fingerprint (`"a7f2-91c4"` -> `"A7F2"`).
+    /// 2. Takes the first 4 uppercase hex digits (right-padding with `'0'` if fewer than 4 hex digits).
+    /// 3. Formats as `"AfterTalk-<4HEX>"` (14 ASCII bytes, well within the 31-byte AppleTalk
+    ///    NBP/AFP name limit in *Inside AppleTalk, 2nd Ed.*, Ch. 7 p. 7-4 and *AFP 2.1* §3).
     static func defaultBrowserDisplayName(fingerprint: String) -> String {
         // Strip non-hex ASCII bytes and uppercase without Foundation/regex overhead.
         var hexBytes: [UInt8] = []
-        hexBytes.reserveCapacity(8)
+        hexBytes.reserveCapacity(4)
         for b in fingerprint.utf8 {
-            if hexBytes.count == 8 { break }
+            if hexBytes.count == 4 { break }
             if b >= 0x30 && b <= 0x39 {
                 hexBytes.append(b)
             } else if b >= 0x41 && b <= 0x46 {
@@ -1370,28 +1322,12 @@ public extension NodeIdentity {
                 hexBytes.append(b - 32)
             }
         }
-        while hexBytes.count < 8 {
+        while hexBytes.count < 4 {
             hexBytes.append(0x30) // '0'
         }
 
-        // Parse upper 16 bits (first 4 hex digits) and lower 16 bits (next 4 hex digits).
-        @inline(__always)
-        func hexNibble(_ ascii: UInt8) -> UInt32 {
-            ascii <= 0x39 ? UInt32(ascii - 0x30) : UInt32(ascii - 0x41 + 10)
-        }
-        let hi16: UInt32 = (hexNibble(hexBytes[0]) << 12)
-            | (hexNibble(hexBytes[1]) << 8)
-            | (hexNibble(hexBytes[2]) << 4)
-            | hexNibble(hexBytes[3])
-        let lo16: UInt32 = (hexNibble(hexBytes[4]) << 12)
-            | (hexNibble(hexBytes[5]) << 8)
-            | (hexNibble(hexBytes[6]) << 4)
-            | hexNibble(hexBytes[7])
-
-        let adj = browserDisplayAdjectives[Int(hi16 % UInt32(browserDisplayAdjectives.count))]
-        let noun = browserDisplayNouns[Int(lo16 % UInt32(browserDisplayNouns.count))]
-        let suffix = String(decoding: hexBytes[0..<4], as: UTF8.self)
-        return "\(adj) \(noun) \(suffix)"
+        let suffix = String(decoding: hexBytes, as: UTF8.self)
+        return "AfterTalk-\(suffix)"
     }
 }
 

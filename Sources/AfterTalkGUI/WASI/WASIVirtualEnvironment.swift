@@ -500,10 +500,10 @@ final class WASIVirtualEnvironment {
         WASIWebSerialBridge.configureDefaults(appState: appState)
 
         // Initialize or migrate uncustomized P2P display names synchronously before the first
-        // frame renders so Settings -> Peers and the public Nostr Peers Directory immediately
-        // show a unique deterministic retro handle (e.g., "Cobalt Quadra A7F2") instead of
-        // "localhost" or the legacy shared "AfterTalk Browser" default, while preserving any
-        // custom user-edited display name.
+        // frame renders so the Network Map Hub, Chooser, Settings -> Peers, and the public
+        // Nostr Peers Directory immediately show a clean deterministic handle (e.g.,
+        // "AfterTalk-A7F2") instead of "localhost" or the legacy shared "AfterTalk Browser"
+        // default, while preserving any custom user-edited display name.
         let p2p = appState.p2pService
         let hadPersistedP2P = UserDefaults.standard.data(forKey: "AfterTalkGUI.P2PPreferences.v1") != nil
         let resolvedFingerprint: String = {

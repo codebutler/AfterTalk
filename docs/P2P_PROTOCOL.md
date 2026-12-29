@@ -56,17 +56,18 @@ Derivations from `seed` (32 bytes):
 | **Short Fingerprint** | `H = SHA256(signingPublicKey)`; `UPPER_HEX(H[0..1]) + "-" + UPPER_HEX(H[2..3])` | `XXXX-XXXX` (e.g., `FE81-2C12`) |
 | **Default Virtual Network** | `H = SHA256(UTF8("aftertalk.net.v1:") \|\| signingPublicKey)`; `10000 + (UInt16_BE(H[0..1]) % 55000)` | `UInt16` in `10000...64999` |
 | **Default Virtual Node** | `H = SHA256(UTF8("aftertalk.node.v1:") \|\| signingPublicKey)`; `1 + (H[0] % 253)` | `UInt8` in `1...253` |
-| **Browser Default Display Name** | Strip non-hex from `fingerprint`, uppercase, right-pad to 8 hex chars; `adj = ADJECTIVES[hi16 % 64]`, `noun = NOUNS[lo16 % 64]`, suffix = `hex8[0..4]` → `"<adj> <noun> <4HEX>"` | `<= 27` ASCII bytes (fits 31-byte NBP/AFP limit) |
+| **Browser Default Display Name** | Strip non-hex ASCII chars from `fingerprint`, uppercase, take first 4 hex chars right-padded with `'0'` → `"AfterTalk-<4HEX>"` | `14` ASCII bytes (e.g., `AfterTalk-FE81`; fits 31-byte NBP/AFP limit) |
 
 #### Cross-Language Golden Vector (`seed = 0x07 × 32`)
 
-Verified identically in `Tests/AppleTalkP2PTests/AppleTalkP2PTests.swift` and `scripts/wasm/demo/p2p-nostr.test.mjs`:
+Verified identically in `Tests/AppleTalkP2PTests/AppleTalkP2PTests.swift`, `scripts/wasm/demo/p2p-crypto.test.mjs`, and `scripts/wasm/demo/p2p-nostr.test.mjs`:
 
 - `seedHex`: `0707070707070707070707070707070707070707070707070707070707070707`
 - `peerID`: `ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c`
 - `encryptionPublicKeyHex`: `bc4633967198cd9bc70812b93977bcd444c0a5db1bff5978fa1e78552e995403`
 - `peerCode`: `aft1af9xcclzn3fq40h42pa3xtk9lx25wa4wh6l8hyjzrm4xj9zx6gktc33njece3nvmcuyp9wfew77dg3xq5hd3hl6e0rapu7z496v4gqcfyrukf`
 - `fingerprint`: `FE81-2C12`
+- `defaultBrowserDisplayName`: `AfterTalk-FE81`
 - `defaultVirtualNetwork`: `44644`
 
 ### 2.2 Bech32 Peer Codes (`aft1...`) & Invite URIs
