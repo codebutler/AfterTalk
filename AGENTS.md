@@ -2,6 +2,24 @@
 
 ## Critical Workflow Rules
 
+### Real End-to-End Verification - REQUIRED Before Closing Any Ticket
+**CRITICAL**: Real end-to-end verification is **MANDATORY** before considering any ticket done, merging a feature/fix PR, or closing a GitHub issue. Compiling (`swift build`) and passing mock or in-process loopback unit tests are necessary regression checks, **NEVER** sufficient proof that a ticket is complete.
+
+1. **OS / Emulator / Compatibility / Protocol tickets** (System 6, System 7, Mac OS 8/9, Mac OS X, Apple IIgs/IIe, A/UX 3.1.1, NetBoot, printers, Retro Proxy, ARAP, etc.):
+   - **MUST** be verified live end-to-end against the real guest OS or emulator (QEMU, Snow in headless Linux Docker, GSport/KEGS, or real hardware) with real captured proof (screenshots, logs, packet traces, or test-matrix results).
+   - Spec audits, binary reverse-engineering, and in-process loopback tests alone do **not** complete the ticket.
+2. **Web Demo / WASI tickets**:
+   - **MUST** be tested live in a real headless browser against the built Web Demo (`AfterTalkEmbed.wasm` + booted Classic Mac), verifying the actual rendered UI and behavior end-to-end.
+3. **Desktop GUI / UX tickets**:
+   - **MUST** capture and visually inspect real 2× Retina headless offscreen Metal screenshots (Light & Dark Platinum) of every affected window, dialog, and interactive state.
+4. **Daemon / OS Integration / CLI / MCP tickets** (AirPrint, FUSE, FSKit, backups, serial/TashTalk, etc.):
+   - **MUST** exercise the real end-to-end runtime path (real client, server, daemon, or OS API), not solely mocked unit tests.
+5. **When real end-to-end verification is blocked or pending**:
+   - **NEVER** close the GitHub issue (`Closes #N` / `Fixes #N` is strictly forbidden — use `Part of #N` or `Refs #N` instead).
+   - **NEVER** enable auto-merge or mark the ticket done.
+   - Keep the PR in **Draft** (or explicitly flag the unverified blocker to the user).
+   - **NEVER** advertise the target or feature as verified or supported in `README.md`, `website/`, or the Compatibility Matrix until the live end-to-end run passes.
+
 ### Log File Analysis - ALWAYS Use Subagent
 **IMPORTANT**: When analyzing log files (*.log, debug output, packet captures, etc.):
 1. **NEVER** read large log files directly into the primary context
@@ -42,10 +60,10 @@ Quick reference for which spec to consult:
 1. **NEVER** invent clean-room/placeholder wire protocols, guess undocumented fields, or rely solely on black-box packet sniffing when the original Classic Mac OS binary is available.
 2. **ALWAYS** check `docs/reverse-engineering/` first, and if a protocol or quirk is not yet documented there, decompile and inspect the original Classic Mac OS 68k/PPC/Mach-O binary (system extension, control panel, driver, shared library, or resource `CODE`/`DRVR`/`PDEF`/`dcmp`/PEF fragment extracted from local System 7.x / Mac OS 8.x / Mac OS 9.x / OS X disk images) **before** sniffing or writing protocol code, to confirm exact wire structs, opcodes, auth transforms, padding, and state machines.
 3. **THEN** cross-verify the implementation against live packet captures and real Classic Mac OS VMs in QEMU.
-4. **NEVER** merge or advertise an implementation as interoperable if its wire format has not been verified against authoritative specifications or the original binary; any prototype with unverified framing **MUST** remain a Draft PR with an explicit note.
+4. **NEVER** merge, close the tracking issue, or advertise an implementation as interoperable if its wire format has not been verified against authoritative specifications/the original binary **and** tested live end-to-end against the real target; any unverified prototype **MUST** remain a Draft PR using `Part of #N` / `Refs #N` (never `Closes #N` / `Fixes #N`).
 5. **NEVER treat mock-agent loopback tests as proof of Classic Mac wire compatibility.** Tests written against your own mock client/server prove internal codec round-trip consistency only — they will happily pass on completely invented wire formats (as happened with `"ANA1"`, `'PBLK'`/`'PEND'`, ARAP `0x16 0x10 0x02`, ImageWriter ASCII status, and Mac OS 9's 16-byte inner-SHA1 HMAC bug). Every protocol PR **MUST** include a **Protocol Verification Proof** section in the PR description citing:
-   - Exact authoritative spec sections and/or `docs/reverse-engineering/*.md` binary findings (OS/app version, filename, SHA-256, resource/fragment ID, function symbol/offset), **and/or**
-   - Live packet capture / QEMU interop results against real Classic Mac OS (`Mac7` / `Mac9`).
+   - Exact authoritative spec sections and/or `docs/reverse-engineering/*.md` binary findings (OS/app version, filename, SHA-256, resource/fragment ID, function symbol/offset), **and**
+   - Live end-to-end packet capture / emulator / hardware interop results against the real guest OS (e.g., `Mac7` / `Mac9`, Snow, GSport/KEGS, or real hardware) — required before exiting Draft, enabling auto-merge, or closing the issue (see [Real End-to-End Verification - REQUIRED Before Closing Any Ticket](#real-end-to-end-verification---required-before-closing-any-ticket)).
 6. **Cite binary findings** in your 3-level protocol doc comments (e.g., exact Classic Mac OS version, extension/driver filename, fragment/resource ID, function symbol or offset).
 7. **NEVER commit copyrighted Apple/third-party binaries, ROMs, disk images, or raw Ghidra dumps to git.** Keep all extracted binaries, `.gpr` Ghidra projects, and raw disassembly dumps outside the repo in `~/AfterTalkRE/`. Commit **only** clean-room markdown analysis specs and diff tables under `docs/reverse-engineering/`.
 
@@ -91,11 +109,12 @@ Documentation is mandatory at **all three levels**:
 xcodegen generate
 ```
 
-### Verify Your Work - ALWAYS Test After Changes
-**IMPORTANT**: After implementing or fixing protocol code:
-1. **Build first**: `swift build`
-2. **ALWAYS redirect output to a file** - debug output will destroy context
-3. **Use a subagent to analyze test output** if debugging is needed
+### Verify Your Work - ALWAYS Test End-to-End After Changes
+**IMPORTANT**: Every non-docs change **MUST** pass both build/unit-test checks and the required live end-to-end verification in [Real End-to-End Verification - REQUIRED Before Closing Any Ticket](#real-end-to-end-verification---required-before-closing-any-ticket) before you mark a ticket done, enable auto-merge, or close an issue:
+1. **Build and run unit tests first**: `swift build` and `swift test` (regression checks only — **never** sufficient on their own to close a ticket).
+2. **Run real end-to-end verification** for the target surface (real guest OS/emulator/hardware, live headless browser Web Demo, 2× Retina headless offscreen Metal Light & Dark GUI screenshots, or real daemon/CLI/MCP/OS runtime path) and capture proof (screenshots, logs, packet traces, or test-matrix output). If blocked, keep the PR in **Draft**, use `Part of #N` / `Refs #N` (never `Closes #N` / `Fixes #N`), and do not enable auto-merge.
+3. **ALWAYS redirect verbose command/test output to a file** - debug output will destroy context.
+4. **Use a subagent to analyze test output** if debugging is needed.
 
 ```bash
 # CORRECT - redirect to file, check exit status

@@ -43,7 +43,7 @@ extension ScreenshotCapture {
     }
 
     /// Canonical shared mock dataset used by both live `--mock` iteration and PR/README screenshots.
-    static func seedCanonicalMockTopology(appState: AppState) {
+    static func seedCanonicalMockTopology(appState: AppState, includeRelayedPeer: Bool = false) {
         appState.stopDiscovery()
         appState.stopBonjourDiscovery()
         appState.bonjourBrowser.clearResults()
@@ -104,8 +104,7 @@ extension ScreenshotCapture {
         appState.tashTalkDevicePath = "/dev/cu.usbserial-FT1"
         appState.enableLToUDP = false
 
-        appState.nbpBrowser.seedDemo(
-            entries: [
+        var demoEntries: [DiscoveredServer] = [
                 // EtherTalk (Studio): Macintosh SE/30, Quadra 800, LaserWriter IIg (built-in AAUI Ethernet, 1991)
                 DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "Studio", network: 100, node: 55, socket: 254, interface: "en0"),
                 DiscoveredServer(object: "Macintosh SE/30", type: "Timbuktu Host", zone: "Studio", network: 100, node: 55, socket: 141, interface: "en0"),
@@ -123,12 +122,22 @@ extension ScreenshotCapture {
                 DiscoveredServer(object: "Alice's MacBook Pro", type: "LaserWriter", zone: "Alice Lab", network: 41000, node: 1, socket: 251, interface: "p2p:alice-peer-01"),
                 DiscoveredServer(object: "PowerBook G3", type: "AFPServer", zone: "Alice Lab", network: 41000, node: 12, socket: 254, interface: "p2p:alice-peer-01"),
                 DiscoveredServer(object: "Bondi iMac", type: "AFPServer", zone: "Alice Lab", network: 41000, node: 14, socket: 254, interface: "p2p:alice-peer-01"),
-            ],
+            ]
+        var demoZones = ["Studio", "LocalTalk", "Alice Lab"]
+        if includeRelayedPeer {
+            demoEntries.append(
+                DiscoveredServer(object: "Power Mac G4", type: "AFPServer", zone: "Bob Studio", network: 41001, node: 15, socket: 254, interface: "p2p:bob-peer-02")
+            )
+            demoZones.append("Bob Studio")
+        }
+
+        appState.nbpBrowser.seedDemo(
+            entries: demoEntries,
             statuses: [
                 InterfaceBrowseStatus(interface: "en0", state: .browsing),
                 InterfaceBrowseStatus(interface: tashTalkIface, state: .browsing),
             ],
-            zones: ["Studio", "LocalTalk", "Alice Lab"],
+            zones: demoZones,
             selectedZone: "Studio"
         )
 
@@ -214,6 +223,33 @@ extension ScreenshotCapture {
             displayName: "Alice's MacBook Pro",
             zoneName: "Alice Lab"
         )
+        var trustedPeers = [aliceRecord]
+        var connectionStates: [String: PeerConnectionState] = [
+            "alice-peer-01": .connectedDirect(latencyMs: 18),
+        ]
+        var activeAliases: [String: [NetworkRangeAlias]] = [
+            "alice-peer-01": [
+                NetworkRangeAlias(
+                    remoteRange: AppleTalkNetworkRange(start: 100, end: 100),
+                    localAliasRange: AppleTalkNetworkRange(start: 41000, end: 41000)
+                ),
+            ],
+        ]
+        if includeRelayedPeer {
+            trustedPeers.append(TrustedPeerRecord(
+                peerID: "bob-peer-02",
+                encryptionPublicKeyHex: String(repeating: "b", count: 64),
+                displayName: "Bob's iMac",
+                zoneName: "Bob Studio"
+            ))
+            connectionStates["bob-peer-02"] = .connectedRelayed(latencyMs: 62)
+            activeAliases["bob-peer-02"] = [
+                NetworkRangeAlias(
+                    remoteRange: AppleTalkNetworkRange(start: 100, end: 100),
+                    localAliasRange: AppleTalkNetworkRange(start: 41001, end: 41001)
+                ),
+            ]
+        }
         appState.p2pService.snapshot = P2PSnapshot(
             isRunning: true,
             peerID: "local-peer-00",
@@ -222,18 +258,9 @@ extension ScreenshotCapture {
             virtualNetwork: 40000,
             visibility: .discoverable,
             connectedRelayCount: 2,
-            trustedPeers: [aliceRecord],
-            connectionStates: [
-                "alice-peer-01": .connectedDirect(latencyMs: 18),
-            ],
-            activeAliases: [
-                "alice-peer-01": [
-                    NetworkRangeAlias(
-                        remoteRange: AppleTalkNetworkRange(start: 100, end: 100),
-                        localAliasRange: AppleTalkNetworkRange(start: 41000, end: 41000)
-                    ),
-                ],
-            ]
+            trustedPeers: trustedPeers,
+            connectionStates: connectionStates,
+            activeAliases: activeAliases
         )
     }
 
@@ -305,6 +332,21 @@ extension ScreenshotCapture {
             appState.setNetworkMapOrientation(.leftToRight, persist: false)
             await waitFrames(350)
             await snap("03-network-map-leftright-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            // 3b/3c. Direct P2P (Dashed) vs Relayed P2P (Dotted) side-by-side comparison
+            seedCanonicalMockTopology(appState: appState, includeRelayedPeer: true)
+            appState.setNetworkMapOrientation(.topDown, persist: false)
+            appState.networkMapState.requestFit()
+            await waitFrames(350)
+            await snap("03b-network-map-relayed-topdown-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            appState.setNetworkMapOrientation(.leftToRight, persist: false)
+            appState.networkMapState.requestFit()
+            await waitFrames(350)
+            await snap("03c-network-map-relayed-leftright-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            seedCanonicalMockTopology(appState: appState)
+            await waitFrames(200)
 
             // 4. #349 Capability-Aware Right-Click Context Menu (on Quadra 800)
             appState.setNetworkMapOrientation(.topDown, persist: false)
