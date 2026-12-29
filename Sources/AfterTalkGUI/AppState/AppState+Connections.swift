@@ -727,7 +727,7 @@ extension AppState {
         #endif
         stopDiscovery()
         fileSharingService.stop(persistStop: false)
-        printSharingService.stop(persistStop: false)
+        printSharingService.stopAllPrintServices(persistStop: false)
         macIPGatewayService.stop(persistStop: false)
         timeServerService.stop(persistStop: false)
         netBootService.stop(persistStop: false)

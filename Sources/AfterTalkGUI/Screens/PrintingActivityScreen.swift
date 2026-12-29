@@ -2,16 +2,17 @@
 // AfterTalkGUI
 //
 // Dedicated Classic Mac OS 9 Desktop Printer / PrintMonitor–style Platinum Activity window:
-// - Active virtual printers summary (LaserWriter, ImageWriter II, ImageWriter LQ,
-//   HP DeskWriter, Color StyleWriter, and RFC 1179 LPR) with Settings... and Start/Stop
+// - Active virtual printers (LaserWriter, ImageWriter II, ImageWriter LQ, HP DeskWriter,
+//   Color StyleWriter, RFC 1179 LPR) and AirPrint / IPP 2.0 Bridge status with Settings... and Start/Stop
 // - Full AppleShare IP–style multi-column Geneva table of Recent Print Jobs
-//   (Job Name, Printer Type, Transport PAP/LPR, Source/User, Format/Output, Time)
+//   (Job Name, Printer Type, Transport PAP/LPR/AirPrint, Source/User, Format/Output, Time)
 //   with selection, Reveal/Open Output, Open Folder, and Clear History controls.
 
 import Foundation
 import CImGui
 import SwiftImGui
 import PAPProtocol
+import AirPrintBridge
 
 @MainActor
 struct PrintingActivityScreen: Screen {
@@ -33,9 +34,9 @@ struct PrintingActivityScreen: Screen {
     @UIBuilder var body: Void {
         Window("Printing Activity\(AfterTalkWindowID.printers)",
                open: appState.$showPrinters,
-               size: ImVec2(760, 440),
+               size: ImVec2(760, 460),
                sizeCondition: .firstUseEver,
-               minSize: ImVec2(640, 340),
+               minSize: ImVec2(640, 360),
                maxSize: ImVec2(1400, 1000),
                flags: windowFlags) { [self] in
             OnWindowFocused { [self] in appState._focusedWindow = .printers }
@@ -58,36 +59,55 @@ struct PrintingActivityScreen: Screen {
                 let headerSubtitle: String
                 let headerControl: ServiceHeaderControl
 
-                if printing.isRunning {
-                    let activeCount = printing.enabledPrinterTypes.count + (printing.enableLPR ? 1 : 0)
-                    headerTitle = activeCount > 1 ? "Virtual Printers are on." : "Virtual Printer is on."
-                    let ifaceDetail: String = {
-                        if !printing.boundInterface.isEmpty {
-                            let label = NetworkInterfaceDisplay.shortLabel(for: printing.boundInterface)
-                            return printing.boundAddress.isEmpty ? label : "\(label) (\(printing.boundAddress))"
-                        }
-                        if !printing.boundLPRAddress.isEmpty {
-                            return "LPR \(printing.boundLPRAddress)"
-                        }
-                        return "AppleTalk PAP"
-                    }()
-                    headerSubtitle = "\(ifaceDetail) · \(destinationSummary(destKind))"
-                    headerControl = .running { [self] in printing.stop() }
-                } else if printing.isStarting {
-                    headerTitle = "Starting Virtual Printers..."
-                    headerSubtitle = "Registering AppleTalk printers via NBP..."
-                    headerControl = .starting { [self] in printing.stop() }
+                if printing.isAnyRunning {
+                    if printing.isRunning && printing.isAirPrintRunning {
+                        headerTitle = "Virtual Printers & AirPrint are on."
+                    } else if printing.isAirPrintRunning {
+                        headerTitle = "AirPrint Bridge is on."
+                    } else {
+                        let activeCount = printing.enabledPrinterTypes.count + (printing.enableLPR ? 1 : 0)
+                        headerTitle = activeCount > 1 ? "Virtual Printers are on." : "Virtual Printer is on."
+                    }
+
+                    var subtitleParts: [String] = []
+                    if printing.isRunning {
+                        let ifaceDetail: String = {
+                            if !printing.boundInterface.isEmpty {
+                                let label = NetworkInterfaceDisplay.shortLabel(for: printing.boundInterface)
+                                return printing.boundAddress.isEmpty ? label : "\(label) (\(printing.boundAddress))"
+                            }
+                            if !printing.boundLPRAddress.isEmpty {
+                                return "LPR \(printing.boundLPRAddress)"
+                            }
+                            return "AppleTalk PAP"
+                        }()
+                        subtitleParts.append("\(ifaceDetail) · \(destinationSummary(destKind))")
+                    }
+                    if printing.isAirPrintRunning {
+                        let addr = printing.airPrintBoundAddress.isEmpty ? ":\(printing.airPrintPort)" : printing.airPrintBoundAddress
+                        subtitleParts.append("AirPrint \(addr) (\(PlatinumForm.plural(printing.sharedAirPrintPrinters.count, "printer")))")
+                    }
+                    headerSubtitle = subtitleParts.joined(separator: " · ")
+                    headerControl = .running { [self] in printing.stopAllPrintServices() }
+                } else if printing.isAnyStarting {
+                    headerTitle = printing.isAirPrintStarting && !printing.isStarting
+                        ? "Starting AirPrint Bridge..."
+                        : "Starting Printing Services..."
+                    headerSubtitle = printing.isAirPrintStarting && !printing.isStarting
+                        ? "Binding IPP 2.0 listener and advertising via Bonjour..."
+                        : "Registering AppleTalk printers via NBP..."
+                    headerControl = .starting { [self] in printing.stopAllPrintServices() }
                 } else {
-                    headerTitle = "Virtual Printers are off."
+                    headerTitle = "Printing Services are off."
                     if !printing.statusMessage.isEmpty && printing.statusMessage != "Virtual printers are off." {
                         headerSubtitle = printing.statusMessage
                     } else {
-                        headerSubtitle = "Start virtual printers here or configure output in Settings → Printing."
+                        headerSubtitle = "Start virtual printers or AirPrint Bridge here, or configure in Settings → Printing."
                     }
-                    let hasAnyPrinter = !printing.enabledPrinterTypes.isEmpty || printing.enableLPR
-                    let canStart = hasAnyPrinter && (!printInterfaces.isEmpty || printing.enableLPR) && printing.currentOutputMode != nil
+                    let canStart = printing.canStartVirtualPrinters(availableInterfaces: printInterfaces)
+                        || printing.canStartAirPrintBridge(availableInterfaces: printInterfaces)
                     headerControl = .stopped(canStart: canStart) { [self] in
-                        printing.start(
+                        printing.startEnabledPrintServices(
                             availableInterfaces: printInterfaces,
                             useXPC: appState.shouldUseHelper(forInterface: effectivePrintInterface)
                         )
@@ -107,14 +127,14 @@ struct PrintingActivityScreen: Screen {
                 )
             }
 
-            // Active virtual printers status summary box (classic 3x2 Geneva grid)
+            // Active virtual printers & AirPrint Bridge status summary box (classic Geneva grid)
             ContentRegion { [self] avail in
                 let boxWidth = max(300, avail.x)
                 let boxInnerWidth = boxWidth - 20
                 let col2X = (boxInnerWidth * 0.34).rounded(.down)
                 let col3X = (boxInnerWidth * 0.68).rounded(.down)
 
-                PlatinumGroupBox("Virtual Printers", width: boxWidth) { [self] in
+                PlatinumGroupBox("Printers & Bridges", width: boxWidth) { [self] in
                     GenevaScope { [self] in
                         let row1Y = UI.cursorPos.y
                         let originX = UI.cursorPos.x
@@ -177,6 +197,24 @@ struct PrintingActivityScreen: Screen {
                             isRunning: printing.isRunning,
                             activeDetail: lprActiveDetail
                         )
+
+                        // Row 3: AirPrint / IPP 2.0 Bridge live status summary
+                        let airPrintSharedCount = printing.sharedAirPrintPrinters.count
+                        let airPrintDetail: String = {
+                            let addr = printing.airPrintBoundAddress.isEmpty ? ":\(printing.airPrintPort)" : printing.airPrintBoundAddress
+                            let names = printing.sharedAirPrintPrinters.map(\.displayName).joined(separator: ", ")
+                            if names.isEmpty {
+                                return addr
+                            }
+                            return "\(addr) · \(PlatinumForm.plural(airPrintSharedCount, "printer")) (\(names))"
+                        }()
+                        renderPrinterStatusCell(
+                            name: "AirPrint Bridge",
+                            printerType: nil,
+                            enabled: printing.enableAirPrintBridge && airPrintSharedCount > 0,
+                            isRunning: printing.isAirPrintRunning,
+                            activeDetail: airPrintDetail
+                        )
                     }
                 }
             }
@@ -200,7 +238,13 @@ struct PrintingActivityScreen: Screen {
 
             Spacing()
 
-            let showError = !printing.errorMessage.isEmpty
+            let combinedError: String = {
+                if !printing.errorMessage.isEmpty && !printing.airPrintErrorMessage.isEmpty {
+                    return "\(printing.errorMessage) · \(printing.airPrintErrorMessage)"
+                }
+                return !printing.errorMessage.isEmpty ? printing.errorMessage : printing.airPrintErrorMessage
+            }()
+            let showError = !combinedError.isEmpty
             // `avail.y` already excludes the 15pt Platinum grow gutter via `DecoOuterSizeY2`.
             let bottomReserve: Float = showError ? 63 : 39
 
@@ -215,7 +259,7 @@ struct PrintingActivityScreen: Screen {
                         childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
                     ) {
                         TextDisabled("No print jobs received yet.")
-                        TextDisabled("Print from a Classic Mac via Chooser (PAP) or Desktop Printer Utility (LPR).")
+                        TextDisabled("Print from a Classic Mac (PAP/LPR) or an iOS/macOS device (AirPrint).")
                     }
                     .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
                 } else {
@@ -297,7 +341,7 @@ struct PrintingActivityScreen: Screen {
                                 Text(job.printerType.displayName)
                                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
-                                // Column 3: Transport (PAP / LPR)
+                                // Column 3: Transport (PAP / LPR / AirPrint)
                                 TableNextColumn()
                                 Text(job.transport.rawValue)
                                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
@@ -305,17 +349,22 @@ struct PrintingActivityScreen: Screen {
                                 // Column 4: Source / User
                                 TableNextColumn()
                                 let sourceText: String = {
-                                    if job.transport == .lpr {
+                                    if job.transport == .lpr || job.transport == .airPrint {
                                         return job.userHost ?? job.fromAddress
                                     }
                                     return job.fromAddress
                                 }()
                                 let sourceTooltip: String = {
-                                    if job.transport == .lpr {
+                                    switch job.transport {
+                                    case .lpr:
                                         let queueName = (job.queue?.isEmpty == false) ? job.queue! : "lp"
                                         return "LPR from \(sourceText) · Queue: \(queueName)"
+                                    case .airPrint:
+                                        let targetName = (job.queue?.isEmpty == false) ? job.queue! : job.printerType.displayName
+                                        return "AirPrint (IPP 2.0) from \(sourceText) → \(targetName)"
+                                    case .pap:
+                                        return "AppleTalk PAP from \(job.fromAddress)"
                                     }
-                                    return "AppleTalk PAP from \(job.fromAddress)"
                                 }()
                                 Text(sourceText)
                                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
@@ -354,7 +403,7 @@ struct PrintingActivityScreen: Screen {
 
             if showError {
                 Spacing()
-                Text(printing.errorMessage)
+                Text(combinedError)
                     .wrapped()
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }

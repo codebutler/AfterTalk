@@ -65,6 +65,8 @@ enum ScreenshotCapture {
         Task { @MainActor in
             if ProcessInfo.processInfo.environment["AFTERTALK_NETWORK_MAP_CAPTURE"] == "1" {
                 await runNetworkMapCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_AIRPRINT_CAPTURE"] == "1" {
+                await runAirPrintCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_WEBSITE_DOCS_CAPTURE"] == "1" {
                 await runWebsiteDocsCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_TOOLBAR_CAPTURE"] == "1" {

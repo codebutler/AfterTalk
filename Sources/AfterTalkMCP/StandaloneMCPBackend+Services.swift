@@ -14,6 +14,7 @@ import AppleTalkRouter
 import ClassicMacArchives
 import MacIPGateway
 import PAPProtocol
+import AirPrintBridge
 import TimeServer
 import ARAPServer
 import NetBootServer
@@ -235,6 +236,31 @@ extension StandaloneMCPBackend {
                 handle: .printServer(multiServer: multiServer, lprServer: lprServer, io: openedIO, jobs: recorder, configSummary: summary)
             )
 
+        case "airprint_bridge", "airprint":
+            let parsed = try MCPServiceConfigParser.parseAirPrintBridge(cfg)
+            var openedIO: (any AppleTalkDatagramIO)? = nil
+            var ifaceName: String? = nil
+            if parsed.attachAppleTalk {
+                let tx = try resolveAppleTalkTransport(parsed.transportSpec)
+                let opened = try await openDatagramIO(transport: tx, replySocket: 0x24, isServerNode: false)
+                openedIO = opened.io
+                ifaceName = opened.interface
+            }
+            let bridge = AirPrintBridge(
+                configuration: parsed.config,
+                io: openedIO,
+                interface: ifaceName,
+                ownsIO: false,
+                replySocket: 0x24
+            )
+            _ = try await bridge.start()
+            services[sid] = ManagedServiceEntry(
+                id: sid,
+                kind: "airprint_bridge",
+                startedAt: Date(),
+                handle: .airPrintBridge(bridge: bridge, io: openedIO)
+            )
+
         case "router":
             let rCfg = try MCPServiceConfigParser.parseRouter(cfg)
             let router = AppleTalkRouter(config: rCfg)
@@ -371,6 +397,9 @@ extension StandaloneMCPBackend {
             if let multi { await multi.stop() }
             if let lpr { await lpr.stop() }
             if let io { await io.close() }
+        case .airPrintBridge(let bridge, let io):
+            await bridge.stop()
+            if let io { await io.close() }
         case .router(let router):
             await router.stop()
         case .macip(let gw, let io):
@@ -425,6 +454,43 @@ extension StandaloneMCPBackend {
                 "kind": .string("print_server"),
                 "config": summary,
                 "recent_jobs": MCPValueCodec.encodeValue(jobs.list()),
+            ])
+        case .airPrintBridge(let bridge, _):
+            let snap = await bridge.snapshot()
+            return .object([
+                "service_id": .string(serviceID),
+                "kind": .string("airprint_bridge"),
+                "is_running": .bool(snap.isRunning),
+                "bind_host": .string(snap.bindHost),
+                "port": .int(Int(snap.boundPort)),
+                "advertised_host": .string(snap.advertisedHost),
+                "bonjour_enabled": .bool(snap.bonjourEnabled),
+                "printers": .array(snap.printers.map { p in
+                    .object([
+                        "id": .string(p.id),
+                        "display_name": .string(p.displayName),
+                        "appletalk_target": .string(p.appleTalkTarget),
+                        "printer_type": .string(p.printerType.rawValue),
+                        "zone": .string(p.zone),
+                        "address": .string(p.address),
+                        "color_supported": .bool(p.colorSupported),
+                        "ipp_uri": .string("ipp://\(snap.advertisedHost):\(snap.boundPort)/\(p.resourcePath)"),
+                        "uuid": .string(p.deterministicUUID),
+                    ])
+                }),
+                "recent_jobs": .array(snap.recentJobs.map { j in
+                    .object([
+                        "job_id": .int(Int(j.jobID)),
+                        "printer": .string(j.printerName),
+                        "job_name": .string(j.jobName),
+                        "user": .string(j.requestingUser),
+                        "format": .string(j.documentFormat),
+                        "incoming_bytes": .int(j.incomingBytes),
+                        "forwarded_bytes": .int(j.forwardedBytes),
+                        "state": .int(Int(j.state.rawValue)),
+                        "detail": .string(j.detail),
+                    ])
+                }),
             ])
         case .router(let router):
             return encodeRouterSnapshot(await router.snapshot(), serviceID: serviceID)
@@ -712,6 +778,41 @@ extension StandaloneMCPBackend {
 
         case (.printServer(_, _, _, let jobs, _), "list_jobs"):
             return .object(["service_id": .string(serviceID), "jobs": MCPValueCodec.encodeValue(jobs.list())])
+
+        case (.airPrintBridge(let bridge, _), "list_printers"):
+            let snap = await bridge.snapshot()
+            return .object([
+                "service_id": .string(serviceID),
+                "count": .int(snap.printers.count),
+                "printers": .array(snap.printers.map { p in
+                    .object([
+                        "id": .string(p.id),
+                        "display_name": .string(p.displayName),
+                        "appletalk_target": .string(p.appleTalkTarget),
+                        "printer_type": .string(p.printerType.rawValue),
+                        "ipp_uri": .string("ipp://\(snap.advertisedHost):\(snap.boundPort)/\(p.resourcePath)"),
+                        "color_supported": .bool(p.colorSupported),
+                    ])
+                }),
+            ])
+
+        case (.airPrintBridge(let bridge, _), "list_jobs"):
+            let snap = await bridge.snapshot()
+            return .object([
+                "service_id": .string(serviceID),
+                "count": .int(snap.recentJobs.count),
+                "jobs": .array(snap.recentJobs.map { j in
+                    .object([
+                        "job_id": .int(Int(j.jobID)),
+                        "printer": .string(j.printerName),
+                        "job_name": .string(j.jobName),
+                        "user": .string(j.requestingUser),
+                        "format": .string(j.documentFormat),
+                        "state": .int(Int(j.state.rawValue)),
+                        "detail": .string(j.detail),
+                    ])
+                }),
+            ])
 
         case (.retroProxy(_, _, let logBuffer), "clear_log"):
             logBuffer.clear()

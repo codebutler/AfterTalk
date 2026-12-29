@@ -22,6 +22,7 @@ extension PlatformBridge {
     nonisolated static var skipsSetupWizardByDefault: Bool { true }
     nonisolated static var supportsDesktopServices: Bool { false }
     nonisolated static var supportsSNTP: Bool { true }
+    nonisolated static var supportsAirPrintBridge: Bool { false }
     nonisolated static var supportsPrivilegedHelper: Bool { false }
     nonisolated static let supportsSoftwareUpdates: Bool = false
 

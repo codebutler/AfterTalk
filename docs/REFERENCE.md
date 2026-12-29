@@ -578,6 +578,12 @@ aft print serve --ltoudp --name "Virtual LaserWriter" --cups-printer My_Printer
 # List local CUPS printer queues available for --cups-printer forwarding
 aft print cups
 
+# AirPrint / IPP 2.0 bridge — share discovered or targeted AppleTalk printers to iOS, iPadOS & macOS
+aft print airprint --interface vmenet0 --all --port 8631
+aft print airprint --ltoudp --printer "LaserWriter IIg" --port 8631
+aft print airprint --ltoudp --printer "Studio ImageWriter:ImageWriter" --color --port 8631
+aft print airprint list --ltoudp --port 8631
+
 # LaserWriter Utility over PAP (PostScript printer diagnostics, config, fonts & console)
 aft print utility info --interface vmenet0 --printer "LaserWriter 16/600 PS"
 aft print utility fonts --interface vmenet0 --printer "LaserWriter 16/600 PS"
@@ -590,7 +596,7 @@ aft print utility exec --interface vmenet0 --printer "LaserWriter 16/600 PS"   #
 
 > **Color StyleWriter / GrayShare scope:** Virtual Color StyleWriter / GrayShare runs over **ADSP** (`Printer Share` v1.1.3 12-opcode RPC `0x00..0x17`), advertises authentic spaceless NBP types (`ColorStyleWriter2400`, `StyleWriter1200`, `ColorStyleWriterPro`), receives dual-fork QuickDraw `strm` spool files (`Indx`/`Shpe`/`Text`/`BitM`/`PixM`/etc. + resources) preserved losslessly as `.swraw`, and renders diagnostic plain-text or PCL3 streams to PDF/PNG.
 
-In AfterTalk, discovered AppleTalk printers appear in **Chooser → Printers** with live status, file printing, and **LaserWriter Utility…** (diagnostics, startup page toggle, NBP printer rename, `.pfa`/`.pfb`/Classic Mac `LWFN` font downloader, and interactive PostScript Console). Simultaneous virtual printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, **Color StyleWriter**, and **LPR**) plus the ImageWriter green-bar paper option are configured in **Settings → Printing**, and live virtual printer status & recent print jobs are monitored in the dedicated **Printing Activity** window (accessible from the floating toolbar or **Settings → Printing → Activity…**).
+In AfterTalk, discovered AppleTalk printers appear in **Chooser → Printers** with live status, file printing, and **LaserWriter Utility…** (diagnostics, startup page toggle, NBP printer rename, `.pfa`/`.pfb`/Classic Mac `LWFN` font downloader, and interactive PostScript Console). Simultaneous virtual printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, **Color StyleWriter**, and **LPR**) plus the ImageWriter green-bar paper option are configured in **Settings → Printing → Virtual Printers**, per-printer **Share via AirPrint** toggles (IPP 2.0 + Bonjour `_ipp._tcp` / `_universal._sub._ipp._tcp` with pure-Swift Apple URF & PWG-Raster decoding and zero CUPS dependency) are configured in **Settings → Printing → AirPrint Bridge**, and live virtual printer, AirPrint Bridge, & recent print job status are monitored in the dedicated **Printing Activity** window (accessible from the floating toolbar or **Settings → Printing → Activity…**). In MCP, the AirPrint bridge is managed via `service_start` (`kind: "airprint_bridge"`), `service_status`, `service_action` (`list_printers`, `list_jobs`), and `service_stop`.
 
 ### Program Linking / Remote Apple Events (`aft ppc`)
 
@@ -1023,6 +1029,7 @@ AfterTalk/
 │   ├── MacIPGateway/          # MacIP IP-over-AppleTalk gateway (DDP type 22 + userspace NAT)
 │   ├── NetBootServer/         # Classic Mac NetBoot (TFTP + BSDP ProxyDHCP + NetBoot 1.0 BOOTP + AFP shadows)
 │   ├── PAPProtocol/           # AppleTalk PAP (LaserWriter, ImageWriter II/LQ, DeskWriter PCL3, StyleWriter) & LPR
+│   ├── AirPrintBridge/        # AirPrint / IPP 2.0-to-AppleTalk bridge (RFC 8010/8011, PWG 5100.14, Apple URF, PWG-Raster)
 │   ├── PPCToolbox/            # Program Linking / PPC Toolbox client (ADSP & eppc://), AEDesc & 'aete' codecs
 │   ├── AppleScriptEngine/     # Pure-Swift, WASI-safe AppleScript lexer, parser, syntax highlighter & evaluator
 │   ├── RetroProxy/            # Retro HTTP proxy (passthrough/retro/wayback) & TLS 1.3 / STARTTLS bridge

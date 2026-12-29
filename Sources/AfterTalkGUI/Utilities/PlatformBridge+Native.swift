@@ -35,6 +35,7 @@ extension PlatformBridge {
     nonisolated static var skipsSetupWizardByDefault: Bool { false }
     nonisolated static var supportsDesktopServices: Bool { true }
     nonisolated static var supportsSNTP: Bool { true }
+    nonisolated static var supportsAirPrintBridge: Bool { true }
     #if os(macOS)
     nonisolated static var supportsPrivilegedHelper: Bool { true }
     #else
