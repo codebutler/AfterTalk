@@ -1295,6 +1295,15 @@ export async function startAfterTalkHost({
       });
       wakeRenderer();
     },
+    observePeerEthernet(frame) {
+      if (!exports?.aftertalk_eth_rx || !frame || frame.byteLength < 14) return;
+      withWasmBytes(frame, (ptr, len) => {
+        exports.aftertalk_eth_rx(ptr, len);
+      });
+      if (exports?.wasi_gui_needs_animation_frame?.()) {
+        wakeRenderer();
+      }
+    },
     receiveSerial(bytes) {
       if (!exports?.aftertalk_serial_rx || !bytes || bytes.byteLength === 0) return;
       const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
