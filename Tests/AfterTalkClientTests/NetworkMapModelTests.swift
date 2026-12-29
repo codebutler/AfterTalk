@@ -507,6 +507,11 @@ final class NetworkMapModelTests: XCTestCase {
         XCTAssertLessThanOrEqual(abs(ltGw.rect.midX), NetworkMapLayoutEngine.topDownSnapThreshold)
         XCTAssertEqual(hubDropEdge.points[0].x, ltGw.rect.midX, accuracy: 0.5, "Hub drop must snap to nearby gateway center with ZERO micro-jog!")
         XCTAssertEqual(tdHub.rect.midX, hubDropEdge.points[0].x, accuracy: 0.5, "Hub card must shift to match hubDropX so the trunk exits dead-center!")
+        // Exactly 1 schematic junction dot at the center hub split (outer 90° corners stay clean)
+        let tdTrunkDots = td.tapDots.filter(\.isTrunk)
+        XCTAssertEqual(tdTrunkDots.count, 1)
+        XCTAssertEqual(tdTrunkDots[0].x, hubDropEdge.points[1].x, accuracy: 0.5)
+        XCTAssertEqual(tdTrunkDots[0].y, hubDropEdge.points[1].y, accuracy: 0.5)
 
         // Verify Left-to-Right vertical center snap-align too
         let lr = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: .leftToRight)
@@ -519,8 +524,12 @@ final class NetworkMapModelTests: XCTestCase {
             XCTAssertEqual(lrHubExit.points[0].y, near.rect.midY, accuracy: 0.5)
             XCTAssertEqual(lrHub.rect.midY, lrHubExit.points[0].y, accuracy: 0.5, "Hub card must shift to match hubDropY so the trunk exits dead-center!")
         }
+        let lrTrunkDots = lr.tapDots.filter(\.isTrunk)
+        XCTAssertEqual(lrTrunkDots.count, 1)
+        XCTAssertEqual(lrTrunkDots[0].x, lrHubExit.points[1].x, accuracy: 0.5)
+        XCTAssertEqual(lrTrunkDots[0].y, lrHubExit.points[1].y, accuracy: 0.5)
 
-        // Verify strict Level-3 column/row alignment across mixed 1-device and multi-device gateways!
+        // Verify 2-gateway T-split gets exactly 1 center trunk dot in both orientations
         let mixedInput = NetworkMapInput(
             hubName: "AfterTalk",
             localPorts: [
@@ -535,12 +544,14 @@ final class NetworkMapModelTests: XCTestCase {
         )
         let mixedSnap = NetworkMapSnapshot.build(from: mixedInput)
         let mixedTD = NetworkMapLayoutEngine.layout(snapshot: mixedSnap, orientation: .topDown)
+        XCTAssertEqual(mixedTD.tapDots.filter(\.isTrunk).count, 1, "2-gateway T-junction must emit 1 center trunk split dot")
         let tdFirstDevYs = Dictionary(grouping: mixedTD.nodes.filter { $0.node.kind.isDevice }, by: { $0.node.parentID ?? "" })
             .values
             .compactMap { group in group.map(\.rect.minY).min() }
         XCTAssertEqual(Set(tdFirstDevYs.map { Int($0.rounded()) }).count, 1, "Top-Down first Level-3 device cards must share exact same Y across single and stacked branches")
 
         let mixedLR = NetworkMapLayoutEngine.layout(snapshot: mixedSnap, orientation: .leftToRight)
+        XCTAssertEqual(mixedLR.tapDots.filter(\.isTrunk).count, 1, "2-gateway L-R T-junction must emit 1 center trunk split dot")
         let lrDevXs = mixedLR.nodes.filter { $0.node.kind.isDevice }.map { Int($0.rect.minX.rounded()) }
         XCTAssertEqual(Set(lrDevXs).count, 1, "Left-to-Right ALL Level-3 device cards must share exact same X across single and multi-device branches")
 
