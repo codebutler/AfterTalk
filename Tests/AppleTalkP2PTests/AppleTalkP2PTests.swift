@@ -844,6 +844,71 @@ struct P2PRouterIntegrationTests {
         #expect(afterDetach.ports.count == 2)
         await router.stop()
     }
+
+    @Test("P2PPacketPolicyFilter blocks all Classic Mac printer NBP types when allowPrinting is false")
+    func packetPolicyFilterBlocksAllClassicPrinterNBPTypes() {
+        let noPrintingPolicy = PortForwardingPolicy.trustedPeer(
+            allowAppleShare: true,
+            allowPrinting: false,
+            allowLocalLANBridge: false
+        )
+        let allowPrintingPolicy = PortForwardingPolicy.trustedPeer(
+            allowAppleShare: true,
+            allowPrinting: true,
+            allowLocalLANBridge: false
+        )
+        let noAppleSharePolicy = PortForwardingPolicy.trustedPeer(
+            allowAppleShare: false,
+            allowPrinting: true,
+            allowLocalLANBridge: false
+        )
+
+        func makeNBPLookup(entityType: String) -> DDPDatagram {
+            let payload = NBPBuilder.broadcastRequestPacket(
+                object: "=",
+                type: entityType,
+                zone: "*",
+                id: 1,
+                address: AppleTalkAddress(network: 200, node: 10, socket: 0x40)
+            )
+            return DDPDatagram(
+                source: AppleTalkAddress(network: 200, node: 10, socket: 0x40),
+                destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+                protocolType: DDPConstants.protocolNBP,
+                payload: payload
+            )
+        }
+
+        let printerTypes = [
+            "LaserWriter",
+            "ImageWriter",
+            "LQ",
+            "DeskWriter",
+            "StyleWriter",
+            "StyleWriter1200",
+            "ColorStyleWriter2400",
+            "ColorStyleWriterPro",
+            "GrayShare",
+            "Printer Share",
+        ]
+
+        for printerType in printerTypes {
+            let datagram = makeNBPLookup(entityType: printerType)
+            #expect(
+                !P2PPacketPolicyFilter.shouldAcceptInbound(datagram, policy: noPrintingPolicy),
+                "NBP lookup for '\(printerType)' must be blocked when allowPrinting == false"
+            )
+            #expect(
+                P2PPacketPolicyFilter.shouldAcceptInbound(datagram, policy: allowPrintingPolicy),
+                "NBP lookup for '\(printerType)' must be allowed when allowPrinting == true"
+            )
+        }
+
+        // AFPServer remains governed independently by allowAppleShare
+        let afpLookup = makeNBPLookup(entityType: "AFPServer")
+        #expect(P2PPacketPolicyFilter.shouldAcceptInbound(afpLookup, policy: noPrintingPolicy))
+        #expect(!P2PPacketPolicyFilter.shouldAcceptInbound(afpLookup, policy: noAppleSharePolicy))
+    }
 }
 
 // MARK: - 6. Full End-to-End P2P Trust, Offline Inbox, AFP ACLs & Live Revocation
