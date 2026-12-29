@@ -820,6 +820,18 @@ public final class DaemonProtocolTunnelHandler: Sendable {
             return BinaryTunnelOpenAck(ok: false, error: "AFP tunnel requires 'host'.")
         }
         let port = UInt16(clamping: request.params["port"]?.intValue ?? 548)
+        let mode = (request.params["mode"]?.stringValue ?? "rpc").lowercased()
+        if mode == "raw_dsi" {
+            // Raw DSI-over-TCP passthrough for native macOS Finder FSKit / Linux FUSE 3 mount forwarding.
+            Task {
+                do {
+                    try await Self.bridgeRawTCPStream(host: host, port: port, channel: channel)
+                } catch {
+                    await channel.sendError(error.localizedDescription)
+                }
+            }
+            return BinaryTunnelOpenAck(ok: true, metadata: ["mode": .string("raw_dsi")])
+        }
         let txType = (request.params["transport_type"]?.stringValue ?? "tcp").lowercased()
         let isReadOnly = (role != .admin)
 

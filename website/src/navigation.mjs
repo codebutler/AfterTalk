@@ -20,6 +20,7 @@ export const sidebar = [
       'docs/linking',
       'docs/retro-proxy',
       'docs/peers',
+      'docs/remote-daemon',
       'docs/routing',
       'docs/dial-in',
       'docs/time',

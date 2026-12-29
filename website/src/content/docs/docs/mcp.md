@@ -207,6 +207,28 @@ AI assistants can inspect active Classic Mac multiplayer game lobbies, AEP laten
 
 Standalone mode communicates over standard input and output (or `--transport http`) outside the desktop app’s **Clients** list. With the `services` or `all` profile, assistants can start, stop, inspect, and control background services — including AppleShare, **Scheduled Incremental Backups** (`kind: "backup"`, with `list_jobs`, `add_job`, `remove_job`, `run_now`, `cancel`, `list_snapshots`, and `refresh` via `service_action`), virtual printers, the **AirPrint / IPP 2.0 Bridge** (`kind: "airprint_bridge"`, with `list_printers` and `list_jobs` actions via `service_action`), Retro Proxy, MacIP, Time, NetBoot, Router, and Dial-In. See [`aft mcp`](/AfterTalk/docs/cli/#aft-mcp--model-context-protocol-server) for every profile, pacing, and HTTP flag.
 
+## Control a remote headless daemon (`aft mcp --remote`)
+
+Connect local AI clients (Claude Desktop, Claude Code, Codex, Cursor, VS Code) to a remote headless AfterTalk host over its encrypted remote tunnel — with zero port forwarding or SSH tunnels:
+
+```json title="claude_desktop_config.json"
+{
+  "mcpServers": {
+    "aftertalk-pi": {
+      "command": "aft",
+      "args": [
+        "mcp",
+        "--remote", "aft1...",
+        "--remote-endpoint", "192.168.1.50:8749",
+        "--identity-path", "~/.config/aftertalk/client-id.json"
+      ]
+    }
+  }
+}
+```
+
+For first-time pairing, pass `--pair aftadmin1...` once to register the client’s Ed25519 identity on the daemon. The daemon enforces `allow_mcp_tunneling` from `daemon.json` and automatically restricts `read_only` keys to read-only MCP tools. See [Headless Daemon & Remote Control](/AfterTalk/docs/remote-daemon/).
+
 ## Real-hardware service & transport options
 
 When managing services and transports through MCP tools (`talk_list_interfaces`, `service_start`, `service_action`, `service_status`):

@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# install-pi-daemon.sh — Turnkey headless Raspberry Pi OS installer for AfterTalk Daemon
+#
+# Sets up:
+#   1. `aft` CLI binary via the official AfterTalk APT repository (or local binary)
+#   2. Dedicated `aftertalk` system user and `/etc/aftertalk/daemon.json` + 0600 vault
+#   3. `aftertalk-daemon.service` systemd unit enabled at boot
+#   4. Prints a single-use `aftadmin1...` pairing key for native AfterTalk or /admin/
+#
+# Usage:
+#   sudo ./deploy/raspberry-pi/install-pi-daemon.sh [--host-name "Studio Pi"] [--interface eth0] [--lan-port 8749]
+
+set -euo pipefail
+
+HOST_NAME="$(hostname -s 2>/dev/null || echo 'AfterTalk Pi')"
+IFACE="eth0"
+LAN_PORT=""
+AFT_BIN=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --host-name) HOST_NAME="$2"; shift 2 ;;
+    --interface) IFACE="$2"; shift 2 ;;
+    --lan-port)  LAN_PORT="$2"; shift 2 ;;
+    --aft-bin)   AFT_BIN="$2"; shift 2 ;;
+    -h|--help)
+      sed -n '2,12p' "$0"
+      exit 0
+      ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+
+if [[ "$(id -u)" -ne 0 ]]; then
+  echo "Please run as root (sudo $0 ...)." >&2
+  exit 1
+fi
+
+if [[ -n "$AFT_BIN" ]]; then
+  install -m 0755 "$AFT_BIN" /usr/local/bin/aft
+elif ! command -v aft >/dev/null 2>&1; then
+  echo "Installing AfterTalk CLI from official repository..."
+  curl -fsSL https://codebutler.github.io/AfterTalk/install.sh | sh -s -- --cli
+fi
+
+AFT_PATH="$(command -v aft)"
+echo "Using aft binary: $AFT_PATH"
+
+if ! id -u aftertalk >/dev/null 2>&1; then
+  useradd --system --home-dir /var/lib/aftertalk --create-home --shell /usr/sbin/nologin aftertalk
+fi
+
+mkdir -p /etc/aftertalk /var/lib/aftertalk/shares /run/aftertalk
+chown -R aftertalk:aftertalk /etc/aftertalk /var/lib/aftertalk /run/aftertalk
+chmod 0750 /etc/aftertalk
+
+if [[ ! -f /etc/aftertalk/daemon.json ]]; then
+  su -s /bin/sh aftertalk -c \
+    "'$AFT_PATH' daemon init --config /etc/aftertalk/daemon.json --host-name '$HOST_NAME' --interface '$IFACE'"
+fi
+
+EXTRA_FLAGS=""
+if [[ -n "$LAN_PORT" ]]; then
+  EXTRA_FLAGS="--listen 0.0.0.0:${LAN_PORT} --tls-mode auto"
+fi
+
+cat > /etc/systemd/system/aftertalk-daemon.service <<EOF
+[Unit]
+Description=AfterTalk Headless Classic Mac & AppleTalk Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aftertalk
+Group=aftertalk
+StateDirectory=aftertalk
+RuntimeDirectory=aftertalk
+ConfigurationDirectory=aftertalk
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+ExecStart=${AFT_PATH} daemon run --config /etc/aftertalk/daemon.json --status-file /run/aftertalk/daemon-status.json ${EXTRA_FLAGS}
+ExecReload=/bin/kill -HUP \$MAINPID
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now aftertalk-daemon.service
+
+echo ""
+echo "================================================================"
+echo "AfterTalk headless daemon is running on '${HOST_NAME}'."
+echo "Generating a single-use admin pairing key..."
+echo "================================================================"
+su -s /bin/sh aftertalk -c \
+  "'$AFT_PATH' daemon invite --config /etc/aftertalk/daemon.json --role admin --label 'Initial Admin'"
+echo ""
+echo "Paste the aftadmin1... key into AfterTalk (Switch Host -> Pair New Host)"
+echo "or the Browser Admin GUI at https://codebutler.github.io/AfterTalk/admin/."

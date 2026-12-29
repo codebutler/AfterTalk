@@ -212,7 +212,56 @@ extension AppState {
             }
         }
         let lanAddr = "\(host):\(port)"
-        let existingPin = pinnedFingerprint ?? savedRemoteHosts.first(where: { $0.lanAddress == lanAddr })?.pinnedTLSFingerprint
+        let savedPin = savedRemoteHosts.first(where: { $0.lanAddress == lanAddr })?.pinnedTLSFingerprint
+        #if !os(WASI)
+        // Native Trust-On-First-Use (TOFU) for `wss://`: probe the server's leaf certificate
+        // SHA-256 fingerprint before attaching whenever the user hasn't just confirmed this cert.
+        if scheme == "wss" && pinnedFingerprint == nil {
+            hostSwitcherError = ""
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+                    let observedFP = try await LANWebSocketClientConnector.probeServerCertificateFingerprint(
+                        webSocketURL: trimmedURL
+                    )
+                    if let savedPin, !savedPin.isEmpty {
+                        if SelfSignedTLSIdentity.normalizeFingerprint(savedPin) == SelfSignedTLSIdentity.normalizeFingerprint(observedFP) {
+                            _ = self.connectViaDirectLAN(
+                                urlString: trimmedURL,
+                                adminKey: cleanedKey,
+                                pinnedFingerprint: observedFP,
+                                onConnected: onConnected
+                            )
+                        } else {
+                            self.presentTLSTrustPrompt(
+                                host: host,
+                                port: port,
+                                webSocketURL: trimmedURL,
+                                adminKey: cleanedKey,
+                                observedFingerprint: observedFP,
+                                previousPinnedFingerprint: savedPin,
+                                onConnected: onConnected
+                            )
+                        }
+                    } else {
+                        self.presentTLSTrustPrompt(
+                            host: host,
+                            port: port,
+                            webSocketURL: trimmedURL,
+                            adminKey: cleanedKey,
+                            observedFingerprint: observedFP,
+                            previousPinnedFingerprint: nil,
+                            onConnected: onConnected
+                        )
+                    }
+                } catch {
+                    self.hostSwitcherError = "Could not verify certificate for \(host):\(port): \(error.localizedDescription)"
+                }
+            }
+            return false
+        }
+        #endif
+        let existingPin = pinnedFingerprint ?? savedPin
         #if os(WASI)
         // Delegate live ws:// / wss:// CBOR pairing & mutual Ed25519 RPC to the
         // browser admin host shim (`admin-boot.js`), which calls back

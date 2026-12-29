@@ -7,9 +7,8 @@
 //   form/table elements (100% real Swift/ImGui WebGL2 canvas rendering!).
 // - Verifies persistent Ed25519 identity created and retained across page reload in IndexedDB.
 // - Captures paired Light & Dark 2x Retina WebGL2 screenshots of:
-//     1. Default collapsed single-box 3-line `Connect to Remote Host` (`browser-admin-pair-{light,dark}.png`)
-//     2. Expanded `Direct LAN Connection (Advanced)` (`browser-admin-pair-advanced-{light,dark}.png`)
-//     3. Connected `AfterTalk — <Host>` (`browser-admin-connected-{light,dark}.png`)
+//     1. Default pure-P2P single-box 3-line `Connect to Remote Host` (`browser-admin-pair-{light,dark}.png`)
+//     2. Connected `AfterTalk — <Host>` (`browser-admin-connected-{light,dark}.png`)
 // - When `LIVE_WS_URL` + `LIVE_ADMIN_KEY` are supplied (real compiled `aft daemon --listen`),
 //   connects LIVE over real TLS `wss://` with CBOR pairing + `getStatus`, verifies single-use
 //   burn replay rejection, AND verifies subsequent Ed25519 mutual-auth reconnect without an invite key!
