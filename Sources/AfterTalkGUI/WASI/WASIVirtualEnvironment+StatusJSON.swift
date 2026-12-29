@@ -14,6 +14,7 @@ import AFPServer
 import AppleNetworkAssistant
 import AppleTalkCore
 import AppleTalkP2P
+import AppleTalkRouter
 import PAPProtocol
 import Shared
 import TimbuktuProtocol

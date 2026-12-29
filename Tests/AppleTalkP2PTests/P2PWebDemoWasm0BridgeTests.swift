@@ -294,8 +294,14 @@ struct P2PWebDemoWasm0BridgeTests {
             probeTimeout: .milliseconds(500),
             queryTimeout: .milliseconds(1200)
         )
-        #expect(zoneDiscovery.zones.contains(where: { AppleTalkNameCodec.equalsCaseInsensitive($0, zoneA) }))
-        #expect(zoneDiscovery.zones.contains(where: { AppleTalkNameCodec.equalsCaseInsensitive($0, zoneB) }))
+        let hasZoneA = zoneDiscovery.zones.contains { zone in
+            AppleTalkNameCodec.equalsCaseInsensitive(zone, zoneA)
+        }
+        let hasZoneB = zoneDiscovery.zones.contains { zone in
+            AppleTalkNameCodec.equalsCaseInsensitive(zone, zoneB)
+        }
+        #expect(hasZoneA)
+        #expect(hasZoneB)
 
         // 5. Verify NBP `BrRq -> FwdReq -> LkUp -> LkUp-Reply` from Mac A discovers Browser B's "Quadra 650"!
         let nbpHits = try await macA.lookup(
@@ -306,8 +312,11 @@ struct P2PWebDemoWasm0BridgeTests {
             interval: .milliseconds(300),
             limit: 16
         )
+        let matchedQuadra: NBPTuple? = nbpHits.first { tuple in
+            tuple.object == "Quadra 650" && tuple.type == "AFPServer"
+        }
         let remoteQuadra = try #require(
-            nbpHits.first(where: { $0.object == "Quadra 650" && $0.type == "AFPServer" }),
+            matchedQuadra,
             "Mac A must discover Browser B's Quadra 650 in zone '\(zoneB)', got: \(nbpHits)"
         )
         #expect(aliasA.localAliasRange.contains(remoteQuadra.network))
@@ -361,11 +370,13 @@ struct P2PWebDemoWasm0BridgeTests {
         try await client.loginGuest()
 
         let vols = try await client.getVolumes()
-        #expect(vols.contains(where: { $0.name == "Macintosh HD" }))
+        let hasMacHD = vols.contains { $0.name == "Macintosh HD" }
+        #expect(hasMacHD)
 
         let volID = try await client.openVolume(name: "Macintosh HD")
         let items = try await client.enumerate(volumeID: volID, directoryID: 2)
-        #expect(items.contains(where: { $0.name == "WelcomeFromB.txt" }))
+        let hasWelcomeFile = items.contains { $0.name == "WelcomeFromB.txt" }
+        #expect(hasWelcomeFile)
 
         let readFork = try await client.openFork(
             volumeID: volID,
@@ -517,9 +528,12 @@ struct P2PWebDemoWasm0BridgeTests {
         let snapC = await routerC.snapshot()
 
         // Hub A sees all 3 zones (A, B, C), but B MUST NEVER see ZoneC and C MUST NEVER see ZoneB!
-        #expect(snapA.zones.map(\.zoneName).sorted() == ["ZoneA", "ZoneB", "ZoneC"])
-        #expect(snapB.zones.map(\.zoneName).sorted() == ["ZoneA", "ZoneB"])
-        #expect(snapC.zones.map(\.zoneName).sorted() == ["ZoneA", "ZoneC"])
+        let zonesA = snapA.zones.map(\.zoneName).sorted()
+        let zonesB = snapB.zones.map(\.zoneName).sorted()
+        let zonesC = snapC.zones.map(\.zoneName).sorted()
+        #expect(zonesA == ["ZoneA", "ZoneB", "ZoneC"])
+        #expect(zonesB == ["ZoneA", "ZoneB"])
+        #expect(zonesC == ["ZoneA", "ZoneC"])
 
         // Verify `P2PPacketPolicyFilter` rejects printing NBP queries when `allowPrinting == false`!
         let printerLookup = NBPBuilder.lookupPacket(

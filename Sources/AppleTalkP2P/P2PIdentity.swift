@@ -1077,6 +1077,15 @@ public struct NodeIdentity: Sendable, Equatable {
     public let fingerprint: String
     public let defaultVirtualNetwork: UInt16
 
+    /// Deterministic virtual AppleTalk node ID (`1...253`) derived from `SHA-256("aftertalk.node.v1:" + pubkey)`
+    /// (`docs/P2P_PROTOCOL.md` §2.1, matching native `NodeIdentity` and `p2p-crypto.mjs` byte-for-byte).
+    public var defaultVirtualNode: UInt8 {
+        if let pub = Data(p2pHexString: peerID), pub.count == 32 {
+            return Self.defaultVirtualNode(for: pub)
+        }
+        return 1
+    }
+
     public init(
         seedHex: String = "",
         peerID: String = "a7f291c4e1b08843f1c2d3e4a5b6c7d8e9f00112233445566778899aabbccdde",
@@ -1285,6 +1294,14 @@ public struct NodeIdentity: Sendable, Equatable {
         let hash = wasiSHA256(input)
         let raw = (UInt16(hash[0]) << 8) | UInt16(hash[1])
         return 10000 + (raw % 55000)
+    }
+
+    /// Deterministic virtual AppleTalk node ID (`1...253`) derived from `SHA-256("aftertalk.node.v1:" + pubkey)`.
+    public static func defaultVirtualNode(for signingPublicKey: Data) -> UInt8 {
+        var input = Data("aftertalk.node.v1:".utf8)
+        input.append(signingPublicKey)
+        let hash = wasiSHA256(input)
+        return 1 + (hash[0] % 253)
     }
 }
 
