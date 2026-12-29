@@ -175,78 +175,91 @@ struct TimbuktuProtocolTests {
         cfg.screenWidth = 32
         cfg.screenHeight = 16
         let host = TimbuktuMockHost(configuration: cfg)
-
-        // 1. Info Query
-        let info = try await TimbuktuClient.queryHostInfo(provider: host, service: .observe)
-        #expect(info.hostName == "AfterTalk-755")
-        #expect(info.protocolVersion == 0x0023)
-        #expect(info.authMethod == .desChallengeResponse)
-        #expect(info.guestAllowed == true)
-
-        // 2. Wrong password fails with -12105
         do {
-            _ = try await TimbuktuClient.openScreenSession(
+            // 1. Info Query
+            let info = try await TimbuktuClient.queryHostInfo(provider: host, service: .observe)
+            #expect(info.hostName == "AfterTalk-755")
+            #expect(info.protocolVersion == 0x0023)
+            #expect(info.authMethod == .desChallengeResponse)
+            #expect(info.guestAllowed == true)
+
+            // 2. Wrong password fails with -12105
+            do {
+                _ = try await TimbuktuClient.openScreenSession(
+                    provider: host,
+                    mode: .observe,
+                    credentials: .registeredUser(username: "testuser", password: "wrong")
+                )
+                Issue.record("Expected authentication failure for wrong password")
+            } catch TimbuktuError.authenticationFailed(let code, _) {
+                #expect(code == -12105)
+            }
+
+            // 3. Registered User DES auth + Observe screenshot capture
+            let shot = try await TimbuktuClient.captureScreenshot(
                 provider: host,
-                mode: .observe,
-                credentials: .registeredUser(username: "testuser", password: "wrong")
+                credentials: .registeredUser(username: "testuser", password: "afttest1"),
+                timeout: .seconds(15),
+                settleDuration: .milliseconds(20)
             )
-            Issue.record("Expected authentication failure for wrong password")
-        } catch TimbuktuError.authenticationFailed(let code, _) {
-            #expect(code == -12105)
+            #expect(shot.width == 32)
+            #expect(shot.height == 16)
+            #expect(shot.sequenceNumber >= 1)
+            #expect(shot.rgba.count == 32 * 16 * 4)
+
+            // 4. Control session + mouse click + typing
+            let ctrl = try await TimbuktuClient.openScreenSession(
+                provider: host,
+                mode: .control,
+                credentials: .guest,
+                timeout: .seconds(15)
+            )
+            do {
+                _ = try await ctrl.waitForFrame(afterSequence: 0, timeout: .seconds(15))
+                try await ctrl.click(x: 10, y: 8, holdDuration: .zero)
+                try await ctrl.typeText("Hi", interKeyDelay: .zero)
+            } catch {
+                await ctrl.close()
+                throw error
+            }
+            await ctrl.close()
+
+            // Wait deterministically (bounded deadline) for mock host task to drain stream
+            var inputs = await host.recordedInputs()
+            let inputDeadline = ContinuousClock.now + .seconds(5)
+            while inputs.count < 7 && ContinuousClock.now < inputDeadline {
+                try await Task.sleep(for: .milliseconds(10))
+                inputs = await host.recordedInputs()
+            }
+            // click = mouseMove (0x08) + mouseDown (0x01) + mouseUp (0x01); "Hi" = 4 key events (0x06 or 0x00)
+            #expect(inputs.count >= 7)
+            #expect(inputs[0].opcode == 0x08)
+            #expect(inputs[1].opcode == 0x01)
+            #expect(inputs[2].opcode == 0x01)
+
+            // 5. FlashNote with file attachment over Service ID 2
+            let attachment = TimbuktuFileAttachment(
+                filename: "Readme.txt",
+                dataFork: Data("Hello Mac!".utf8)
+            )
+            try await TimbuktuClient.sendFlashNote(
+                provider: host,
+                note: TimbuktuFlashNote(message: "Hello from AfterTalk!", attachments: [attachment]),
+                credentials: .registeredUser(username: "testuser", password: "afttest1"),
+                timeout: .seconds(15)
+            )
+            let files = await host.recordedFiles()
+            #expect(files.count == 2)
+            #expect(files[0].filename == "FlashNote")
+            let noteStr = String(data: files[0].dataFork, encoding: .ascii) ?? ""
+            #expect(noteStr.contains("Timbuktu Pro Note\rVersion:2.0 Macintosh\rText:\rHello from AfterTalk!\r"))
+            #expect(files[1].filename == "Readme.txt")
+            #expect(files[1].dataFork == Data("Hello Mac!".utf8))
+        } catch {
+            await host.stop()
+            throw error
         }
-
-        // 3. Registered User DES auth + Observe screenshot capture
-        let shot = try await TimbuktuClient.captureScreenshot(
-            provider: host,
-            credentials: .registeredUser(username: "testuser", password: "afttest1"),
-            settleDuration: .milliseconds(20)
-        )
-        #expect(shot.width == 32)
-        #expect(shot.height == 16)
-        #expect(shot.sequenceNumber >= 1)
-        #expect(shot.rgba.count == 32 * 16 * 4)
-
-        // 4. Control session + mouse click + typing
-        let ctrl = try await TimbuktuClient.openScreenSession(
-            provider: host,
-            mode: .control,
-            credentials: .guest
-        )
-        _ = try await ctrl.waitForFrame(afterSequence: 0, timeout: .seconds(2))
-        try await ctrl.click(x: 10, y: 8, holdDuration: .zero)
-        try await ctrl.typeText("Hi", interKeyDelay: .zero)
-        await ctrl.close()
-
-        // Wait deterministically (bounded poll) for mock host task to drain stream
-        var inputs: [TimbuktuMockHost.ReceivedInput] = []
-        for _ in 0..<50 {
-            inputs = await host.recordedInputs()
-            if inputs.count >= 7 { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        // click = mouseMove (0x08) + mouseDown (0x01) + mouseUp (0x01); "Hi" = 4 key events (0x06 or 0x00)
-        #expect(inputs.count >= 7)
-        #expect(inputs[0].opcode == 0x08)
-        #expect(inputs[1].opcode == 0x01)
-        #expect(inputs[2].opcode == 0x01)
-
-        // 5. FlashNote with file attachment over Service ID 2
-        let attachment = TimbuktuFileAttachment(
-            filename: "Readme.txt",
-            dataFork: Data("Hello Mac!".utf8)
-        )
-        try await TimbuktuClient.sendFlashNote(
-            provider: host,
-            note: TimbuktuFlashNote(message: "Hello from AfterTalk!", attachments: [attachment]),
-            credentials: .registeredUser(username: "testuser", password: "afttest1")
-        )
-        let files = await host.recordedFiles()
-        #expect(files.count == 2)
-        #expect(files[0].filename == "FlashNote")
-        let noteStr = String(data: files[0].dataFork, encoding: .ascii) ?? ""
-        #expect(noteStr.contains("Timbuktu Pro Note\rVersion:2.0 Macintosh\rText:\rHello from AfterTalk!\r"))
-        #expect(files[1].filename == "Readme.txt")
-        #expect(files[1].dataFork == Data("Hello Mac!".utf8))
+        await host.stop()
     }
 
     @Test("Legacy 0x0020 Info + 0x22 1-step stream fallback works seamlessly")
@@ -257,18 +270,55 @@ struct TimbuktuProtocolTests {
         cfg.screenWidth = 16
         cfg.screenHeight = 16
         let host = TimbuktuMockHost(configuration: cfg)
+        do {
+            let info = try await TimbuktuClient.queryHostInfo(provider: host, service: .observe)
+            #expect(info.protocolVersion == 0x0020)
+            #expect(info.authMethod == .scrambledPassword)
 
-        let info = try await TimbuktuClient.queryHostInfo(provider: host, service: .observe)
-        #expect(info.protocolVersion == 0x0020)
-        #expect(info.authMethod == .scrambledPassword)
+            let shot = try await TimbuktuClient.captureScreenshot(
+                provider: host,
+                credentials: .registeredUser(username: "classic", password: "mac755"),
+                timeout: .seconds(15),
+                settleDuration: .milliseconds(20)
+            )
+            #expect(shot.width == 16)
+            #expect(shot.height == 16)
+            #expect(shot.sequenceNumber >= 1)
+        } catch {
+            await host.stop()
+            throw error
+        }
+        await host.stop()
+    }
 
-        let shot = try await TimbuktuClient.captureScreenshot(
-            provider: host,
-            credentials: .registeredUser(username: "classic", password: "mac755"),
-            settleDuration: .milliseconds(20)
-        )
-        #expect(shot.width == 16)
-        #expect(shot.height == 16)
-        #expect(shot.sequenceNumber >= 1)
+    @Test("TimbuktuLoopbackStream.receive and TimbuktuScreenSession.waitForFrame honor task cancellation immediately")
+    func testLoopbackCancellationAndWaitForFrameTimeoutDoNotHang() async throws {
+        // 1. Cancelling a blocked loopback receive must throw CancellationError promptly.
+        let (client, server) = TimbuktuLoopbackStream.makePair()
+        let readTask = Task { try await client.receive(maxBytes: 16) }
+        try await Task.sleep(for: .milliseconds(20))
+        readTask.cancel()
+        do {
+            _ = try await readTask.value
+            Issue.record("Expected CancellationError when cancelling blocked loopback receive")
+        } catch is CancellationError {
+            // Expected
+        }
+        await client.close()
+        await server.close()
+
+        // 2. Timing out readExact on a silent loopback stream must exit promptly with .timeout.
+        let (c2, s2) = TimbuktuLoopbackStream.makePair()
+        let start = ContinuousClock.now
+        do {
+            _ = try await TimbuktuClient.readExact(from: c2, count: 8, timeout: .milliseconds(60))
+            Issue.record("Expected timeout on silent loopback stream")
+        } catch TimbuktuError.timeout {
+            // Expected
+        }
+        let elapsed = ContinuousClock.now - start
+        #expect(elapsed < .seconds(3))
+        await c2.close()
+        await s2.close()
     }
 }

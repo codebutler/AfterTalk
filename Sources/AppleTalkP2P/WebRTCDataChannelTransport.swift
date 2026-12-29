@@ -241,7 +241,9 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
 
     private var pendingOutgoingDDP: [Data] = []
     private var pendingOutgoingCtrl: [Data] = []
-    private var gatherWaiters: [CheckedContinuation<Void, Never>] = []
+    private var gatherWaiters: [(id: UUID, cont: CheckedContinuation<Void, Never>)] = []
+    private var pendingGatherWaiterIDs: Set<UUID> = []
+    private var cancelledGatherWaiterIDs: Set<UUID> = []
     private var localDescWaiters: [CheckedContinuation<String?, Never>] = []
 
     public nonisolated let incomingDDP: AsyncStream<Data>
@@ -512,7 +514,9 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
 
         let waiters = gatherWaiters
         gatherWaiters.removeAll()
-        for w in waiters { w.resume() }
+        pendingGatherWaiterIDs.removeAll()
+        cancelledGatherWaiterIDs.removeAll()
+        for w in waiters { w.cont.resume() }
 
         let descWaiters = localDescWaiters
         localDescWaiters.removeAll()
@@ -588,7 +592,9 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
             gatheringComplete = true
             let waiters = gatherWaiters
             gatherWaiters.removeAll()
-            for w in waiters { w.resume() }
+            pendingGatherWaiterIDs.removeAll()
+            cancelledGatherWaiterIDs.removeAll()
+            for w in waiters { w.cont.resume() }
         }
     }
 
@@ -738,27 +744,47 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
     }
 
     private func waitForGatheringComplete(timeoutMs: Int) async {
-        if gatheringComplete || isClosed { return }
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask {
-                await self.waitForGatheringSignal()
+        if gatheringComplete || isClosed || Task.isCancelled { return }
+        let waiterID = UUID()
+        pendingGatherWaiterIDs.insert(waiterID)
+        let timeoutTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(max(100, timeoutMs)))
+            } catch {
+                return
             }
-            group.addTask {
-                try? await Task.sleep(for: .milliseconds(max(100, timeoutMs)))
+            guard !Task.isCancelled else { return }
+            await self?.resumeGatherWaiter(id: waiterID)
+        }
+        defer {
+            timeoutTask.cancel()
+            pendingGatherWaiterIDs.remove(waiterID)
+            cancelledGatherWaiterIDs.remove(waiterID)
+        }
+
+        // Wait directly on this actor with cooperative cancellation so `timeoutMs`
+        // is strictly honored instead of hanging a task group on an uncancellable continuation.
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                pendingGatherWaiterIDs.remove(waiterID)
+                if gatheringComplete || isClosed || cancelledGatherWaiterIDs.remove(waiterID) != nil {
+                    cont.resume()
+                } else {
+                    gatherWaiters.append((id: waiterID, cont: cont))
+                }
             }
-            await group.next()
-            group.cancelAll()
+        } onCancel: {
+            timeoutTask.cancel()
+            Task { await self.resumeGatherWaiter(id: waiterID) }
         }
     }
 
-    private func waitForGatheringSignal() async {
-        if gatheringComplete || isClosed { return }
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            if gatheringComplete || isClosed {
-                cont.resume()
-            } else {
-                gatherWaiters.append(cont)
-            }
+    private func resumeGatherWaiter(id: UUID) {
+        if let idx = gatherWaiters.firstIndex(where: { $0.id == id }) {
+            let entry = gatherWaiters.remove(at: idx)
+            entry.cont.resume()
+        } else if pendingGatherWaiterIDs.contains(id) && !gatheringComplete && !isClosed {
+            cancelledGatherWaiterIDs.insert(id)
         }
     }
 

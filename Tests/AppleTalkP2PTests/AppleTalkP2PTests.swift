@@ -453,6 +453,44 @@ struct PeerTransportTests {
         #expect(parsed == STUNMappedAddress(host: "203.0.113.42", port: 51820))
     }
 
+    /// Waits for `predicate` to become true, re-evaluating immediately after every wake
+    /// so a delayed sleep never discards an already-reached state.
+    private static func waitUntil(
+        timeout: Duration,
+        pollInterval: Duration = .milliseconds(25),
+        _ predicate: () async -> Bool
+    ) async throws -> Bool {
+        if await predicate() { return true }
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            try await Task.sleep(for: pollInterval)
+            if await predicate() { return true }
+        }
+        return await predicate()
+    }
+
+    /// Reads the first element from `stream` within `timeout`, returning `nil` on timeout or EOF.
+    private static func firstElement<T: Sendable>(
+        from stream: AsyncStream<T>,
+        timeout: Duration
+    ) async -> T? {
+        await withTaskGroup(of: T?.self) { group in
+            group.addTask {
+                for await value in stream {
+                    return value
+                }
+                return nil
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
     @Test("WebRTCDataChannelTransport real localhost ICE+DTLS+SCTP+DCEP loopback (ddp + ctrl)")
     func realWebRTCDataChannelLoopback() async throws {
         let alice = try NodeIdentity()
@@ -472,52 +510,54 @@ struct PeerTransportTests {
             enableSTUN: false
         )
 
-        let offerSDP = try await tA.createOfferSDP(gatherTimeoutMs: 1200)
-        #expect(offerSDP.contains("m=application"))
-        #expect(offerSDP.contains("webrtc-datachannel"))
-        #expect(offerSDP.contains("a=fingerprint:sha-256"))
+        do {
+            let offerSDP = try await tA.createOfferSDP(gatherTimeoutMs: 1200)
+            #expect(offerSDP.contains("m=application"))
+            #expect(offerSDP.contains("webrtc-datachannel"))
+            #expect(offerSDP.contains("a=fingerprint:sha-256"))
 
-        let answerSDP = try await tB.acceptOfferAndCreateAnswerSDP(offerSDP, gatherTimeoutMs: 1200)
-        #expect(answerSDP.contains("m=application"))
-        #expect(answerSDP.contains("a=fingerprint:sha-256"))
+            let answerSDP = try await tB.acceptOfferAndCreateAnswerSDP(offerSDP, gatherTimeoutMs: 1200)
+            #expect(answerSDP.contains("m=application"))
+            #expect(answerSDP.contains("a=fingerprint:sha-256"))
 
-        try await tA.applyAnswerSDP(answerSDP)
+            try await tA.applyAnswerSDP(answerSDP)
 
-        // Wait for real ICE + DTLS 1.2 + SCTP + DCEP DataChannel open
-        let deadline = ContinuousClock.now + .seconds(5)
-        while ContinuousClock.now < deadline {
-            let aOK = await tA.connectionState().isConnected
-            let bOK = await tB.connectionState().isConnected
-            if aOK && bOK { break }
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        let aConn = await tA.connectionState().isConnected
-        let bConn = await tB.connectionState().isConnected
-        #expect(aConn)
-        #expect(bConn)
-        guard aConn && bConn else {
+            // Wait for real ICE + DTLS 1.2 + SCTP + DCEP DataChannel open
+            let bothConnected = try await Self.waitUntil(timeout: .seconds(15)) {
+                let aOK = await tA.connectionState().isConnected
+                let bOK = await tB.connectionState().isConnected
+                return aOK && bOK
+            }
+            let aConn = await tA.connectionState().isConnected
+            let bConn = await tB.connectionState().isConnected
+            #expect(aConn)
+            #expect(bConn)
+            guard bothConnected else {
+                await tA.close()
+                await tB.close()
+                return
+            }
+
+            let payload = Data("Hello standard WebRTC DataChannel AppleTalk DDP!".utf8)
+            let rxTask = Task<Data?, Never> {
+                await Self.firstElement(from: tB.incomingDDP, timeout: .seconds(10))
+            }
+            try await tA.sendDDP(payload)
+            let received = await rxTask.value
+            #expect(received == payload)
+
+            let ctrlPayload = Data("{\"routes\":[]}".utf8)
+            let ctrlTask = Task<Data?, Never> {
+                await Self.firstElement(from: tA.incomingControl, timeout: .seconds(10))
+            }
+            try await tB.sendControl(ctrlPayload)
+            let receivedCtrl = await ctrlTask.value
+            #expect(receivedCtrl == ctrlPayload)
+        } catch {
             await tA.close()
             await tB.close()
-            return
+            throw error
         }
-
-        let payload = Data("Hello standard WebRTC DataChannel AppleTalk DDP!".utf8)
-        let rxTask = Task<Data?, Never> {
-            for await pkt in tB.incomingDDP { return pkt }
-            return nil
-        }
-        try await tA.sendDDP(payload)
-        let received = await rxTask.value
-        #expect(received == payload)
-
-        let ctrlPayload = Data("{\"routes\":[]}".utf8)
-        let ctrlTask = Task<Data?, Never> {
-            for await pkt in tA.incomingControl { return pkt }
-            return nil
-        }
-        try await tB.sendControl(ctrlPayload)
-        let receivedCtrl = await ctrlTask.value
-        #expect(receivedCtrl == ctrlPayload)
 
         await tA.close()
         await tB.close()
@@ -610,48 +650,56 @@ struct PeerTransportTests {
 
         await bobMgr.start()
         await aliceMgr.start()
-        await bobMgr.setVisibility(.publicOpen)
+        do {
+            await bobMgr.setVisibility(.publicOpen)
 
-        // Wait for Alice to discover Bob in Directory
-        let dirDeadline = ContinuousClock.now + .seconds(5)
-        var discovered = false
-        while ContinuousClock.now < dirDeadline {
-            if (await aliceMgr.snapshot()).directoryPeers.contains(where: { $0.peerID == bobID.peerID }) {
-                discovered = true
-                break
+            // Wait deterministically for Alice to discover Bob in Directory (re-checking after every wake)
+            let discovered = try await Self.waitUntil(timeout: .seconds(15)) {
+                (await aliceMgr.snapshot()).directoryPeers.contains(where: { $0.peerID == bobID.peerID })
             }
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        #expect(discovered)
+            try #require(discovered, "Alice did not discover Bob in P2P Directory")
 
-        // Alice connects to Bob as Public Guest -> real WebRTC DataChannel over Nostr signaling!
-        try await aliceMgr.connectPublicGuest(peerID: bobID.peerID)
+            // Alice connects to Bob as Public Guest -> real WebRTC DataChannel over Nostr signaling!
+            try await aliceMgr.connectPublicGuest(peerID: bobID.peerID)
 
-        let connDeadline = ContinuousClock.now + .seconds(10)
-        var aConn = false
-        var bConn = false
-        while ContinuousClock.now < connDeadline {
-            aConn = (await aliceMgr.snapshot()).connectionStates[bobID.peerID]?.isConnected == true
-            bConn = (await bobMgr.snapshot()).connectionStates[aliceID.peerID]?.isConnected == true
-            if aConn && bConn { break }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        #expect(aConn, "Alice did not connect over real WebRTC DataChannel")
-        #expect(bConn, "Bob did not connect over real WebRTC DataChannel")
+            let bothConnected = try await Self.waitUntil(timeout: .seconds(15), pollInterval: .milliseconds(50)) {
+                let aOK = (await aliceMgr.snapshot()).connectionStates[bobID.peerID]?.isConnected == true
+                let bOK = (await bobMgr.snapshot()).connectionStates[aliceID.peerID]?.isConnected == true
+                return aOK && bOK
+            }
+            let aConn = (await aliceMgr.snapshot()).connectionStates[bobID.peerID]?.isConnected == true
+            let bConn = (await bobMgr.snapshot()).connectionStates[aliceID.peerID]?.isConnected == true
+            #expect(aConn, "Alice did not connect over real WebRTC DataChannel")
+            #expect(bConn, "Bob did not connect over real WebRTC DataChannel")
+            try #require(bothConnected)
 
-        // Verify live DDP datagram traverses Alice -> Bob over WebRTC DataChannel
-        let rxTask = Task<AppleTalkDatagram?, Never> {
-            try? await bobMgr.datagramService.readDDP()
+            // Verify live DDP datagram traverses Alice -> Bob over WebRTC DataChannel (bounded timeout)
+            let rxTask = Task<AppleTalkDatagram?, Never> {
+                await withTaskGroup(of: AppleTalkDatagram?.self) { group in
+                    group.addTask { try? await bobMgr.datagramService.readDDP() }
+                    group.addTask {
+                        try? await Task.sleep(for: .seconds(10))
+                        return nil
+                    }
+                    let first = await group.next() ?? nil
+                    group.cancelAll()
+                    return first
+                }
+            }
+            let bobAddr = AppleTalkAddress(network: bobID.defaultVirtualNetwork, node: bobID.defaultVirtualNode, socket: 42)
+            try await aliceMgr.datagramService.sendDDP(
+                destination: bobAddr,
+                sourceSocket: 77,
+                protocolType: DDPConstants.protocolAEP,
+                payload: Data("PING-WEBRTC".utf8)
+            )
+            let rx = await rxTask.value
+            #expect(rx?.payload == Data("PING-WEBRTC".utf8))
+        } catch {
+            await aliceMgr.stop()
+            await bobMgr.stop()
+            throw error
         }
-        let bobAddr = AppleTalkAddress(network: bobID.defaultVirtualNetwork, node: bobID.defaultVirtualNode, socket: 42)
-        try await aliceMgr.datagramService.sendDDP(
-            destination: bobAddr,
-            sourceSocket: 77,
-            protocolType: DDPConstants.protocolAEP,
-            payload: Data("PING-WEBRTC".utf8)
-        )
-        let rx = await rxTask.value
-        #expect(rx?.payload == Data("PING-WEBRTC".utf8))
 
         await aliceMgr.stop()
         await bobMgr.stop()

@@ -46,6 +46,8 @@ public actor TimbuktuScreenSession {
     private var pendingFontClears: [(fontID: Int16, clearMask0: UInt16, clearMask1: UInt16, clearMask2: UInt16)] = []
     private var eventWhenTicks: UInt32 = 1
     private var frameWaiters: [(id: UUID, afterSeq: UInt64, cont: CheckedContinuation<TimbuktuFrame, any Error>)] = []
+    private var pendingFrameWaiterIDs: Set<UUID> = []
+    private var cancelledFrameWaiters: [UUID: any Error] = [:]
     private var streamContinuations: [UUID: AsyncStream<TimbuktuFrame>.Continuation] = [:]
     private var terminalError: (any Error)?
 
@@ -120,47 +122,63 @@ public actor TimbuktuScreenSession {
         if isClosed {
             throw terminalError ?? TimbuktuError.sessionClosed
         }
+        try Task.checkCancellation()
+
         let waiterID = UUID()
-        return try await withThrowingTaskGroup(of: TimbuktuFrame.self) { group in
-            group.addTask {
-                try await withCheckedThrowingContinuation { cont in
-                    Task { await self.registerFrameWaiter(id: waiterID, afterSeq: afterSequence, cont: cont) }
-                }
-            }
-            group.addTask {
+        pendingFrameWaiterIDs.insert(waiterID)
+        let timeoutTask = Task { [weak self] in
+            do {
                 try await Task.sleep(for: timeout)
-                await self.cancelFrameWaiter(id: waiterID)
-                throw TimbuktuError.timeout("Waiting for QDP framebuffer update")
+            } catch {
+                return
             }
-            defer { group.cancelAll() }
-            guard let frame = try await group.next() else {
-                throw TimbuktuError.sessionClosed
+            guard !Task.isCancelled else { return }
+            await self?.failFrameWaiter(
+                id: waiterID,
+                error: TimbuktuError.timeout("Waiting for QDP framebuffer update")
+            )
+        }
+        defer {
+            timeoutTask.cancel()
+            pendingFrameWaiterIDs.remove(waiterID)
+            cancelledFrameWaiters.removeValue(forKey: waiterID)
+        }
+
+        // Register the continuation directly on this actor so there is zero
+        // unstructured Task scheduling hop before waiting, and record early
+        // timeouts/cancellations in `cancelledFrameWaiters` to prevent hangs.
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                pendingFrameWaiterIDs.remove(waiterID)
+                let latest = decoder.snapshot()
+                if latest.sequenceNumber > afterSequence {
+                    cancelledFrameWaiters.removeValue(forKey: waiterID)
+                    cont.resume(returning: latest)
+                    return
+                }
+                if isClosed {
+                    cancelledFrameWaiters.removeValue(forKey: waiterID)
+                    cont.resume(throwing: terminalError ?? TimbuktuError.sessionClosed)
+                    return
+                }
+                if let earlyError = cancelledFrameWaiters.removeValue(forKey: waiterID) {
+                    cont.resume(throwing: earlyError)
+                    return
+                }
+                frameWaiters.append((id: waiterID, afterSeq: afterSequence, cont: cont))
             }
-            return frame
+        } onCancel: {
+            timeoutTask.cancel()
+            Task { await self.failFrameWaiter(id: waiterID, error: CancellationError()) }
         }
     }
 
-    private func registerFrameWaiter(
-        id: UUID,
-        afterSeq: UInt64,
-        cont: CheckedContinuation<TimbuktuFrame, any Error>
-    ) {
-        let current = decoder.snapshot()
-        if current.sequenceNumber > afterSeq {
-            cont.resume(returning: current)
-            return
-        }
-        if isClosed {
-            cont.resume(throwing: terminalError ?? TimbuktuError.sessionClosed)
-            return
-        }
-        frameWaiters.append((id: id, afterSeq: afterSeq, cont: cont))
-    }
-
-    private func cancelFrameWaiter(id: UUID) {
+    private func failFrameWaiter(id: UUID, error: any Error) {
         if let idx = frameWaiters.firstIndex(where: { $0.id == id }) {
             let entry = frameWaiters.remove(at: idx)
-            entry.cont.resume(throwing: TimbuktuError.timeout("Waiting for QDP framebuffer update"))
+            entry.cont.resume(throwing: error)
+        } else if pendingFrameWaiterIDs.contains(id) && !isClosed {
+            cancelledFrameWaiters[id] = error
         }
     }
 
@@ -355,6 +373,8 @@ public actor TimbuktuScreenSession {
     private func finishWaiters(error: any Error) {
         let pending = frameWaiters
         frameWaiters.removeAll()
+        pendingFrameWaiterIDs.removeAll()
+        cancelledFrameWaiters.removeAll()
         for waiter in pending {
             waiter.cont.resume(throwing: error)
         }

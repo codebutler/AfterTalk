@@ -397,7 +397,9 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     private var localAddress: AppleTalkAddress
     private var peers: [String: AttachedPeer] = [:]
     private var pendingDatagrams: [AppleTalkDatagram] = []
-    private var readWaiters: [CheckedContinuation<AppleTalkDatagram?, Never>] = []
+    private var readWaiters: [(id: UUID, cont: CheckedContinuation<AppleTalkDatagram?, any Error>)] = []
+    private var pendingReadWaiterIDs: Set<UUID> = []
+    private var cancelledReadWaiterIDs: Set<UUID> = []
     private var isOpen = true
     private var onLearnedPeerNetwork: (@Sendable (String, UInt16) -> Void)?
 
@@ -427,7 +429,9 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         peers.removeAll()
         let waiters = readWaiters
         readWaiters.removeAll()
-        for w in waiters { w.resume(returning: nil) }
+        pendingReadWaiterIDs.removeAll()
+        cancelledReadWaiterIDs.removeAll()
+        for w in waiters { w.cont.resume(returning: nil) }
     }
 
     public func setLocalAddress(network: UInt16, node: UInt8) async throws {
@@ -567,14 +571,39 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
             return pendingDatagrams.removeFirst()
         }
         guard isOpen else { throw AppleTalkIOError.deviceClosed }
-        return await withCheckedContinuation { cont in
-            if !pendingDatagrams.isEmpty {
-                cont.resume(returning: pendingDatagrams.removeFirst())
-            } else if !isOpen {
-                cont.resume(returning: nil)
-            } else {
-                readWaiters.append(cont)
+        try Task.checkCancellation()
+
+        let waiterID = UUID()
+        pendingReadWaiterIDs.insert(waiterID)
+        defer {
+            pendingReadWaiterIDs.remove(waiterID)
+            cancelledReadWaiterIDs.remove(waiterID)
+        }
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                pendingReadWaiterIDs.remove(waiterID)
+                if cancelledReadWaiterIDs.remove(waiterID) != nil {
+                    cont.resume(throwing: CancellationError())
+                } else if !pendingDatagrams.isEmpty {
+                    cont.resume(returning: pendingDatagrams.removeFirst())
+                } else if !isOpen {
+                    cont.resume(returning: nil)
+                } else {
+                    readWaiters.append((id: waiterID, cont: cont))
+                }
             }
+        } onCancel: {
+            Task { await self.cancelReadWaiter(id: waiterID) }
+        }
+    }
+
+    private func cancelReadWaiter(id: UUID) {
+        if let idx = readWaiters.firstIndex(where: { $0.id == id }) {
+            let entry = readWaiters.remove(at: idx)
+            entry.cont.resume(throwing: CancellationError())
+        } else if pendingReadWaiterIDs.contains(id) && isOpen {
+            cancelledReadWaiterIDs.insert(id)
         }
     }
 
@@ -602,7 +631,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         )
         if !readWaiters.isEmpty {
             let w = readWaiters.removeFirst()
-            w.resume(returning: dgram)
+            w.cont.resume(returning: dgram)
         } else {
             pendingDatagrams.append(dgram)
         }

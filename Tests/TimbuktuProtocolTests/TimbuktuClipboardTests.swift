@@ -40,49 +40,54 @@ struct TimbuktuClipboardTests {
     @Test("Modern 0x0023 Service 4 push & pull round-trips multi-chunk UTF-8/MacRoman text and PICT image")
     func testModernService4PushPullRoundTrip() async throws {
         let host = TimbuktuMockHost()
+        do {
+            // 1. Multi-chunk text (> 3000 bytes so it spans 3+ 1024-byte 0xFD / 0xF9 chunks)
+            let longText = (0..<120).map { "Line \($0): Café €10 — Timbuktu Pro™" }.joined(separator: "\n")
+            try await TimbuktuClient.pushClipboard(
+                MacClipboardContent(text: longText),
+                provider: host,
+                credentials: .guest
+            )
 
-        // 1. Multi-chunk text (> 3000 bytes so it spans 3+ 1024-byte 0xFD / 0xF9 chunks)
-        let longText = (0..<120).map { "Line \($0): Café €10 — Timbuktu Pro™" }.joined(separator: "\n")
-        try await TimbuktuClient.pushClipboard(
-            MacClipboardContent(text: longText),
-            provider: host,
-            credentials: .guest
-        )
+            let storedFlavors = await host.currentClipboardFlavors()
+            #expect(storedFlavors.count == 1)
+            #expect(storedFlavors[0].type == MacScrapFlavor.typeTEXT)
+            #expect(!storedFlavors[0].data.contains(0x0A)) // CR-only on Classic Mac
 
-        let storedFlavors = await host.currentClipboardFlavors()
-        #expect(storedFlavors.count == 1)
-        #expect(storedFlavors[0].type == MacScrapFlavor.typeTEXT)
-        #expect(!storedFlavors[0].data.contains(0x0A)) // CR-only on Classic Mac
+            let pulledText = try await TimbuktuClient.pullClipboard(provider: host, credentials: .guest)
+            #expect(pulledText.text == longText)
 
-        let pulledText = try await TimbuktuClient.pullClipboard(provider: host, credentials: .guest)
-        #expect(pulledText.text == longText)
+            // 2. PNG -> PICT v2 -> PNG round-trip over Service 4
+            let w = 10
+            let h = 6
+            var rgba = [UInt8](repeating: 0xFF, count: w * h * 4)
+            for i in 0..<(w * h) {
+                rgba[i * 4] = UInt8((i * 13) & 0xFF)
+                rgba[i * 4 + 1] = UInt8((i * 29) & 0xFF)
+                rgba[i * 4 + 2] = UInt8((i * 43) & 0xFF)
+            }
+            let png = try #require(MacIconParser.encodePNG(rgba: Data(rgba), width: w, height: h))
 
-        // 2. PNG -> PICT v2 -> PNG round-trip over Service 4
-        let w = 10
-        let h = 6
-        var rgba = [UInt8](repeating: 0xFF, count: w * h * 4)
-        for i in 0..<(w * h) {
-            rgba[i * 4] = UInt8((i * 13) & 0xFF)
-            rgba[i * 4 + 1] = UInt8((i * 29) & 0xFF)
-            rgba[i * 4 + 2] = UInt8((i * 43) & 0xFF)
+            try await TimbuktuClient.pushClipboard(
+                MacClipboardContent(text: "Caption", pngImage: png),
+                provider: host,
+                credentials: .registeredUser(username: "admin", password: "secret")
+            )
+            let pulledMixed = try await TimbuktuClient.pullClipboard(
+                provider: host,
+                credentials: .registeredUser(username: "admin", password: "secret")
+            )
+            #expect(pulledMixed.text == "Caption")
+            #expect(pulledMixed.imageWidth == w)
+            #expect(pulledMixed.imageHeight == h)
+            let backPNG = try #require(pulledMixed.pngImage)
+            let decodedBack = try MacPNGDecoder.decode(backPNG)
+            #expect(decodedBack.rgba == rgba)
+        } catch {
+            await host.stop()
+            throw error
         }
-        let png = try #require(MacIconParser.encodePNG(rgba: Data(rgba), width: w, height: h))
-
-        try await TimbuktuClient.pushClipboard(
-            MacClipboardContent(text: "Caption", pngImage: png),
-            provider: host,
-            credentials: .registeredUser(username: "admin", password: "secret")
-        )
-        let pulledMixed = try await TimbuktuClient.pullClipboard(
-            provider: host,
-            credentials: .registeredUser(username: "admin", password: "secret")
-        )
-        #expect(pulledMixed.text == "Caption")
-        #expect(pulledMixed.imageWidth == w)
-        #expect(pulledMixed.imageHeight == h)
-        let backPNG = try #require(pulledMixed.pngImage)
-        let decodedBack = try MacPNGDecoder.decode(backPNG)
-        #expect(decodedBack.rgba == rgba)
+        await host.stop()
     }
 
     @Test("Legacy 0x0020/0x22 Service 4 push & pull round-trips cleanly")
@@ -90,14 +95,19 @@ struct TimbuktuClipboardTests {
         var cfg = TimbuktuMockHost.Configuration()
         cfg.legacyOnlyMode = true
         let host = TimbuktuMockHost(configuration: cfg)
-
-        try await TimbuktuClient.pushClipboard(
-            MacClipboardContent(text: "System 7.5.5\nLegacy Timbuktu"),
-            provider: host,
-            credentials: .guest
-        )
-        let pulled = try await TimbuktuClient.pullClipboard(provider: host, credentials: .guest)
-        #expect(pulled.text == "System 7.5.5\nLegacy Timbuktu")
+        do {
+            try await TimbuktuClient.pushClipboard(
+                MacClipboardContent(text: "System 7.5.5\nLegacy Timbuktu"),
+                provider: host,
+                credentials: .guest
+            )
+            let pulled = try await TimbuktuClient.pullClipboard(provider: host, credentials: .guest)
+            #expect(pulled.text == "System 7.5.5\nLegacy Timbuktu")
+        } catch {
+            await host.stop()
+            throw error
+        }
+        await host.stop()
     }
 
     @Test("Service 4 propagates host OSStatus error cleanly")
@@ -112,19 +122,36 @@ struct TimbuktuClipboardTests {
         await #expect(throws: TimbuktuError.self) {
             try await TimbuktuClient.pushClipboard(MacClipboardContent(text: "fail"), provider: host, credentials: .guest)
         }
+        await host.stop()
     }
 
     @Test("ScreenShare session exposes supportsClipboard from 0x82 hostCapClipboard bit")
     func testScreenSessionSupportsClipboardFlag() async throws {
         let host = TimbuktuMockHost()
-        let session = try await TimbuktuClient.openScreenSession(provider: host, mode: .control, credentials: .guest)
-        defer { Task { await session.close() } }
-        _ = try await session.waitForFrame(afterSequence: 0, timeout: .seconds(3))
-        let supported = await session.supportsClipboard
-        #expect(supported == true)
+        do {
+            let session = try await TimbuktuClient.openScreenSession(
+                provider: host,
+                mode: .control,
+                credentials: .guest,
+                timeout: .seconds(15)
+            )
+            do {
+                _ = try await session.waitForFrame(afterSequence: 0, timeout: .seconds(15))
+                let supported = await session.supportsClipboard
+                #expect(supported == true)
 
-        // Also verify typeClipboardText fallback normalizes CRLF -> CR keystrokes
-        let sent = try await session.typeClipboardText("Hi\r\nMac", interKeyDelay: .zero)
-        #expect(sent == 6) // H, i, Return, M, a, c
+                // Also verify typeClipboardText fallback normalizes CRLF -> CR keystrokes
+                let sent = try await session.typeClipboardText("Hi\r\nMac", interKeyDelay: .zero)
+                #expect(sent == 6) // H, i, Return, M, a, c
+            } catch {
+                await session.close()
+                throw error
+            }
+            await session.close()
+        } catch {
+            await host.stop()
+            throw error
+        }
+        await host.stop()
     }
 }

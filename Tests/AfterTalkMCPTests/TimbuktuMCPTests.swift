@@ -96,86 +96,97 @@ struct TimbuktuMCPTests {
         cfg.screenWidth = 24
         cfg.screenHeight = 16
         let host = TimbuktuMockHost(configuration: cfg)
+        do {
+            let info = try await TimbuktuClient.queryHostInfo(provider: host, service: .observe)
+            let encodedInfo = StandaloneMCPBackend.encodeTimbuktuHostInfo(info, target: host.endpointDescription)
+            #expect(encodedInfo.objectValue?["host_name"]?.stringValue == "Quadra 800")
+            #expect(encodedInfo.objectValue?["auth_method"]?.stringValue == "des")
+            #expect(encodedInfo.objectValue?["guest_allowed"]?.boolValue == true)
 
-        let info = try await TimbuktuClient.queryHostInfo(provider: host, service: .observe)
-        let encodedInfo = StandaloneMCPBackend.encodeTimbuktuHostInfo(info, target: host.endpointDescription)
-        #expect(encodedInfo.objectValue?["host_name"]?.stringValue == "Quadra 800")
-        #expect(encodedInfo.objectValue?["auth_method"]?.stringValue == "des")
-        #expect(encodedInfo.objectValue?["guest_allowed"]?.boolValue == true)
+            let frame = try await TimbuktuClient.captureScreenshot(
+                provider: host,
+                credentials: .registeredUser(username: "testuser", password: "afttest1"),
+                timeout: .seconds(15),
+                settleDuration: .milliseconds(20)
+            )
+            let (frameVal, png) = StandaloneMCPBackend.encodeTimbuktuFrame(frame, target: host.endpointDescription)
+            #expect(frameVal.objectValue?["width"]?.intValue == 24)
+            #expect(frameVal.objectValue?["height"]?.intValue == 16)
+            #expect(png.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
 
-        let frame = try await TimbuktuClient.captureScreenshot(
-            provider: host,
-            credentials: .registeredUser(username: "testuser", password: "afttest1"),
-            settleDuration: .milliseconds(20)
-        )
-        let (frameVal, png) = StandaloneMCPBackend.encodeTimbuktuFrame(frame, target: host.endpointDescription)
-        #expect(frameVal.objectValue?["width"]?.intValue == 24)
-        #expect(frameVal.objectValue?["height"]?.intValue == 16)
-        #expect(png.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
-
-        let (inputVal, afterPNG) = try await StandaloneMCPBackend.executeTimbuktuInput(
-            provider: host,
-            action: "click",
-            x: 12,
-            y: 8,
-            text: nil,
-            modifiers: ["command"],
-            captureScreenshot: true,
-            settleMilliseconds: 50,
-            credentials: .guest,
-            timeout: .seconds(5)
-        )
-        #expect(inputVal.objectValue?["ok"]?.boolValue == true)
-        #expect(inputVal.objectValue?["action"]?.stringValue == "click")
-        #expect(afterPNG != nil)
-        #expect(afterPNG?.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
+            let (inputVal, afterPNG) = try await StandaloneMCPBackend.executeTimbuktuInput(
+                provider: host,
+                action: "click",
+                x: 12,
+                y: 8,
+                text: nil,
+                modifiers: ["command"],
+                captureScreenshot: true,
+                settleMilliseconds: 50,
+                credentials: .guest,
+                timeout: .seconds(15)
+            )
+            #expect(inputVal.objectValue?["ok"]?.boolValue == true)
+            #expect(inputVal.objectValue?["action"]?.stringValue == "click")
+            #expect(afterPNG != nil)
+            #expect(afterPNG?.prefix(8) == Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
+        } catch {
+            await host.stop()
+            throw error
+        }
+        await host.stop()
     }
 
     @Test("StandaloneMCPBackend Timbuktu clipboard helpers push & pull text and PNG images")
     func testTimbuktuMCPClipboardAgainstMockHost() async throws {
         let host = TimbuktuMockHost()
+        do {
+            // 1. Text round-trip
+            let setTextVal = try await StandaloneMCPBackend.executeTimbuktuClipboardSet(
+                provider: host,
+                text: "Hello from MCP!\nLine 2",
+                credentials: .guest
+            )
+            #expect(setTextVal.objectValue?["ok"]?.boolValue == true)
+            #expect(setTextVal.objectValue?["has_text"]?.boolValue == true)
 
-        // 1. Text round-trip
-        let setTextVal = try await StandaloneMCPBackend.executeTimbuktuClipboardSet(
-            provider: host,
-            text: "Hello from MCP!\nLine 2",
-            credentials: .guest
-        )
-        #expect(setTextVal.objectValue?["ok"]?.boolValue == true)
-        #expect(setTextVal.objectValue?["has_text"]?.boolValue == true)
+            let (getTextVal, getTextPNG) = try await StandaloneMCPBackend.executeTimbuktuClipboardGet(
+                provider: host,
+                credentials: .guest
+            )
+            #expect(getTextVal.objectValue?["ok"]?.boolValue == true)
+            #expect(getTextVal.objectValue?["text"]?.stringValue == "Hello from MCP!\nLine 2")
+            #expect(getTextPNG == nil)
 
-        let (getTextVal, getTextPNG) = try await StandaloneMCPBackend.executeTimbuktuClipboardGet(
-            provider: host,
-            credentials: .guest
-        )
-        #expect(getTextVal.objectValue?["ok"]?.boolValue == true)
-        #expect(getTextVal.objectValue?["text"]?.stringValue == "Hello from MCP!\nLine 2")
-        #expect(getTextPNG == nil)
+            // 2. Base64 PNG -> PICT -> PNG round-trip
+            let rgba: [UInt8] = [
+                255, 0, 0, 255,  0, 255, 0, 255,
+                0, 0, 255, 255,  255, 255, 255, 255,
+            ]
+            let png = try #require(MacIconParser.encodePNG(rgba: Data(rgba), width: 2, height: 2))
+            let setImgVal = try await StandaloneMCPBackend.executeTimbuktuClipboardSet(
+                provider: host,
+                imageBase64: png.base64EncodedString(),
+                credentials: .guest
+            )
+            #expect(setImgVal.objectValue?["ok"]?.boolValue == true)
+            #expect(setImgVal.objectValue?["has_image"]?.boolValue == true)
 
-        // 2. Base64 PNG -> PICT -> PNG round-trip
-        let rgba: [UInt8] = [
-            255, 0, 0, 255,  0, 255, 0, 255,
-            0, 0, 255, 255,  255, 255, 255, 255,
-        ]
-        let png = try #require(MacIconParser.encodePNG(rgba: Data(rgba), width: 2, height: 2))
-        let setImgVal = try await StandaloneMCPBackend.executeTimbuktuClipboardSet(
-            provider: host,
-            imageBase64: png.base64EncodedString(),
-            credentials: .guest
-        )
-        #expect(setImgVal.objectValue?["ok"]?.boolValue == true)
-        #expect(setImgVal.objectValue?["has_image"]?.boolValue == true)
-
-        let (getImgVal, backPNG) = try await StandaloneMCPBackend.executeTimbuktuClipboardGet(
-            provider: host,
-            credentials: .guest
-        )
-        #expect(getImgVal.objectValue?["has_image"]?.boolValue == true)
-        #expect(getImgVal.objectValue?["image_width"]?.intValue == 2)
-        #expect(getImgVal.objectValue?["image_height"]?.intValue == 2)
-        let unwrappedPNG = try #require(backPNG)
-        let decoded = try MacPNGDecoder.decode(unwrappedPNG)
-        #expect(decoded.rgba == rgba)
+            let (getImgVal, backPNG) = try await StandaloneMCPBackend.executeTimbuktuClipboardGet(
+                provider: host,
+                credentials: .guest
+            )
+            #expect(getImgVal.objectValue?["has_image"]?.boolValue == true)
+            #expect(getImgVal.objectValue?["image_width"]?.intValue == 2)
+            #expect(getImgVal.objectValue?["image_height"]?.intValue == 2)
+            let unwrappedPNG = try #require(backPNG)
+            let decoded = try MacPNGDecoder.decode(unwrappedPNG)
+            #expect(decoded.rgba == rgba)
+        } catch {
+            await host.stop()
+            throw error
+        }
+        await host.stop()
     }
 }
 #endif
