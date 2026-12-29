@@ -41,6 +41,19 @@ extension GUIMCPBackend {
                             "open_volumes": .array(sess.openVolumes.map { .string($0) }),
                         ])
                     }
+                    let proxyVolumes: [Value] = s.volumes.compactMap { v in
+                        guard v.isRemoteAFP, let cfg = v.remoteAFPConfig else { return nil }
+                        return .object([
+                            "display_name": .string(v.name),
+                            "host": .string(cfg.host),
+                            "port": .int(Int(cfg.port)),
+                            "volume": .string(cfg.remoteVolume),
+                            "is_guest": .bool(cfg.isGuest),
+                            "username": cfg.isGuest ? .null : .string(cfg.username),
+                            "read_only": .bool(s.effectiveReadOnly(for: v)),
+                            "url": .string(cfg.formattedURL(includeCredentials: false)),
+                        ])
+                    }
                     return .object([
                         "service_id": .string(serviceID),
                         "gui_service_id": .string(guiID),
@@ -56,6 +69,7 @@ extension GUIMCPBackend {
                         "allow_change_password": .bool(s.allowChangePassword && !s.authUsername.isEmpty),
                         "login_message": .string(s.loginMessage),
                         "volumes": .array(s.volumes.map { .string($0.name) }),
+                        "proxy_volumes": .array(proxyVolumes),
                         "active_sessions": .array(sessions),
                     ])
                 case "gui:print_sharing":
@@ -332,28 +346,78 @@ extension GUIMCPBackend {
                 ])
 
             case ("gui:file_sharing", "list_volumes"):
-                let vols = await appState.fileSharingService.activeVolumeSnapshots().map { v in
-                    Value.object([
+                let vols = await appState.fileSharingService.activeVolumeSnapshots().map { v -> Value in
+                    let kindRaw: String
+                    if v.isRemoteAFP {
+                        kindRaw = AFPSharedVolumeKind.remoteAFP.rawValue
+                    } else if v.isDiskImage {
+                        kindRaw = AFPSharedVolumeKind.diskImage.rawValue
+                    } else {
+                        kindRaw = AFPSharedVolumeKind.folder.rawValue
+                    }
+                    var dict: [String: Value] = [
                         "volume_id": .int(Int(v.volumeID)),
                         "name": .string(v.name),
-                        "kind": .string(v.isDiskImage ? AFPSharedVolumeKind.diskImage.rawValue : AFPSharedVolumeKind.folder.rawValue),
+                        "kind": .string(kindRaw),
                         "is_disk_image": .bool(v.isDiskImage),
+                        "is_remote_afp": .bool(v.isRemoteAFP),
                         "is_read_only": .bool(v.isReadOnly),
                         "time_machine": .bool(v.isTimeMachineTarget),
                         "quota_mb": v.quotaMegabytes.map { .int(Int(clamping: $0)) } ?? .null,
                         "p2p_audience": .string(v.access.p2pAudience.rawValue),
-                    ])
+                    ]
+                    if v.isRemoteAFP, let cfg = v.remoteAFPConfig {
+                        dict["remote_afp"] = .object([
+                            "host": .string(cfg.host),
+                            "port": .int(Int(cfg.port)),
+                            "volume": .string(cfg.remoteVolume),
+                            "is_guest": .bool(cfg.isGuest),
+                            "username": cfg.isGuest ? .null : .string(cfg.username),
+                            "url": .string(cfg.formattedURL(includeCredentials: false)),
+                        ])
+                    }
+                    return .object(dict)
                 }
                 return .object(["service_id": .string(serviceID), "count": .int(vols.count), "volumes": .array(vols)])
 
             case ("gui:file_sharing", "add_volume"):
+                let explicitKind = p["kind"]?.stringValue?.lowercased()
+                let audience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:)) ?? .localLANOnly
+                if explicitKind == "remote_afp" || explicitKind == "proxy" || p["host"] != nil || p["url"] != nil {
+                    let parsedProxy = try MCPServiceConfigParser.parseProxyVolumeValue(.object(p))
+                    guard let proxyCfg = parsedProxy.remoteAFPConfig else {
+                        throw AfterTalkMCPError.invalidArgument("Invalid remote_afp proxy volume parameters.")
+                    }
+                    let added = await appState.fileSharingService.addProxyVolumeLive(
+                        config: proxyCfg,
+                        password: proxyCfg.password,
+                        p2pAudience: audience
+                    )
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "volume_id": added.volumeID.map { .int(Int($0)) } ?? .null,
+                        "name": .string(added.volume.name),
+                        "kind": .string(AFPSharedVolumeKind.remoteAFP.rawValue),
+                        "is_remote_afp": .bool(true),
+                        "is_read_only": .bool(added.volume.isReadOnly),
+                        "p2p_audience": .string(added.volume.p2pAudience.rawValue),
+                        "remote_afp": .object([
+                            "host": .string(proxyCfg.host),
+                            "port": .int(Int(proxyCfg.port)),
+                            "volume": .string(proxyCfg.remoteVolume),
+                            "is_guest": .bool(proxyCfg.isGuest),
+                            "username": proxyCfg.isGuest ? .null : .string(proxyCfg.username),
+                            "url": .string(proxyCfg.formattedURL(includeCredentials: false)),
+                        ]),
+                        "ok": .bool(true),
+                    ])
+                }
                 let explicitImagePath = p["image_path"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let rawPath = (explicitImagePath ?? p["local_path"]?.stringValue ?? p["path"]?.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
                       !rawPath.isEmpty else {
-                    throw AfterTalkMCPError.invalidArgument("'local_path' (or 'image_path' / 'path') is required for add_volume.")
+                    throw AfterTalkMCPError.invalidArgument("'local_path', 'image_path', or remote AFP 'host'+'volume'/'url' is required for add_volume.")
                 }
                 let localPath = MCPPathNormalizer.expandLocalPath(rawPath)
-                let explicitKind = p["kind"]?.stringValue?.lowercased()
                 let isDiskImage = (explicitImagePath != nil && !explicitImagePath!.isEmpty)
                     || explicitKind == "disk_image"
                     || explicitKind == "image"
@@ -364,7 +428,6 @@ extension GUIMCPBackend {
                 let readOnly = isDiskImage ? true : (p["read_only"]?.boolValue ?? false)
                 let timeMachine = isDiskImage ? false : ((p["time_machine"]?.boolValue ?? false) && !readOnly)
                 let quotaMB: UInt64? = isDiskImage ? nil : p["quota_mb"]?.intValue.flatMap { $0 > 0 ? UInt64($0) : nil }
-                let audience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:)) ?? .localLANOnly
                 guard let added = await appState.fileSharingService.addVolumeLive(
                     name: name,
                     path: localPath,

@@ -66,7 +66,7 @@ public enum AFPBinaryDecoder {
 
     /// Parse FPGetSrvrParms response
     /// Per Inside AppleTalk Ch. 13: volume flags bit 7 (0x80) = HasPassword, bit 0 (0x01) = HasConfigInfo
-    public static func parseServerParams(_ data: Data) throws -> ServerParamsResult {
+    public static func parseServerParams(_ data: Data, useUTF8: Bool = false) throws -> ServerParamsResult {
         try data.withParserSpan { input in
             let serverTime = try Date(parsingAFPTimestamp: &input)
             let volumeCount = try UInt8(parsing: &input)
@@ -77,7 +77,14 @@ public enum AFPBinaryDecoder {
                 // Inside AppleTalk 2nd Ed., Ch. 13 (FPGetSrvrParms, p. 13-99):
                 // bit 7 (0x80) is HasPassword; bit 0 (0x01) is HasConfigInfo.
                 let hasPassword = (flags & 0x80) != 0
-                let name = try String(parsingMacRomanPascal: &input)
+                let name: String
+                if useUTF8 {
+                    let len = Int(try UInt8(parsing: &input))
+                    let raw = try Data(parsing: &input, byteCount: len)
+                    name = UnicodeCanonicalNormalizer.toNFC(String(decoding: raw, as: UTF8.self))
+                } else {
+                    name = try String(parsingMacRomanPascal: &input)
+                }
                 volumes.append((name: name, hasPassword: hasPassword))
             }
 
@@ -88,7 +95,7 @@ public enum AFPBinaryDecoder {
     // MARK: - Open Volume Response
 
     /// Parse FPOpenVol / FPGetVolParms response in strict AFP bitmap bit order (bits 0..11)
-    public static func parseOpenVolume(_ data: Data, bitmap: VolumeBitmap) throws -> AFPVolumeInfo {
+    public static func parseOpenVolume(_ data: Data, bitmap: VolumeBitmap, useUTF8: Bool = false) throws -> AFPVolumeInfo {
         try data.withParserSpan { input in
             var info = AFPVolumeInfo()
 
@@ -153,7 +160,13 @@ public enum AFPBinaryDecoder {
                 if nameOffset > 0 && nameOffset != 0xFFFF {
                     input = try input.seeking(toAbsoluteOffset: paramsStart + Int(nameOffset))
                 }
-                info.name = try String(parsingMacRomanPascal: &input)
+                if useUTF8 {
+                    let len = Int(try UInt8(parsing: &input))
+                    let raw = try Data(parsing: &input, byteCount: len)
+                    info.name = UnicodeCanonicalNormalizer.toNFC(String(decoding: raw, as: UTF8.self))
+                } else {
+                    info.name = try String(parsingMacRomanPascal: &input)
+                }
             }
 
             return info
@@ -201,8 +214,57 @@ public enum AFPBinaryDecoder {
             if bitmap.contains(.extDataForkLength) && input.count >= 8 {
                 forkLength = Int64(bitPattern: try UInt64(parsingBigEndian: &input))
             }
+            if bitmap.contains(.launchLimit) && input.count >= 2 {
+                _ = try UInt16(parsingBigEndian: &input)
+            }
+            if bitmap.contains(.utf8Name) && input.count >= 6 {
+                _ = try Data(parsing: &input, byteCount: 6)
+            }
+            if bitmap.contains(.extResourceForkLength) && input.count >= 8 {
+                forkLength = Int64(bitPattern: try UInt64(parsingBigEndian: &input))
+            }
 
             return OpenForkResult(forkRefNum: forkRefNum, forkLength: forkLength)
+        }
+    }
+
+    /// Parse `FPGetForkParms` (`0x0E`) reply extracting the requested fork length in strict AFP
+    /// bitmap order (*Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-89; *Apple Filing Protocol Reference* AFP 3.0+).
+    public static func parseGetForkLength(_ data: Data) throws -> Int64 {
+        try data.withParserSpan { input in
+            let rawBitmap = try UInt16(parsingBigEndian: &input)
+            let bitmap = FileBitmap(rawValue: rawBitmap)
+
+            if bitmap.contains(.attributes) { _ = try UInt16(parsingBigEndian: &input) }
+            if bitmap.contains(.parentDirID) { _ = try UInt32(parsingBigEndian: &input) }
+            if bitmap.contains(.creationDate) { _ = try UInt32(parsingBigEndian: &input) }
+            if bitmap.contains(.modificationDate) { _ = try UInt32(parsingBigEndian: &input) }
+            if bitmap.contains(.backupDate) { _ = try UInt32(parsingBigEndian: &input) }
+            if bitmap.contains(.finderInfo) { _ = try Data(parsing: &input, byteCount: 32) }
+            if bitmap.contains(.longName) { _ = try UInt16(parsingBigEndian: &input) }
+            if bitmap.contains(.shortName) { _ = try UInt16(parsingBigEndian: &input) }
+            if bitmap.contains(.nodeID) { _ = try UInt32(parsingBigEndian: &input) }
+
+            var forkLength: Int64 = 0
+            if bitmap.contains(.dataForkLength) && input.count >= 4 {
+                forkLength = Int64(try UInt32(parsingBigEndian: &input))
+            }
+            if bitmap.contains(.resourceForkLength) && input.count >= 4 {
+                forkLength = Int64(try UInt32(parsingBigEndian: &input))
+            }
+            if bitmap.contains(.extDataForkLength) && input.count >= 8 {
+                forkLength = Int64(bitPattern: try UInt64(parsingBigEndian: &input))
+            }
+            if bitmap.contains(.launchLimit) && input.count >= 2 {
+                _ = try UInt16(parsingBigEndian: &input)
+            }
+            if bitmap.contains(.utf8Name) && input.count >= 6 {
+                _ = try Data(parsing: &input, byteCount: 6)
+            }
+            if bitmap.contains(.extResourceForkLength) && input.count >= 8 {
+                forkLength = Int64(bitPattern: try UInt64(parsingBigEndian: &input))
+            }
+            return forkLength
         }
     }
 

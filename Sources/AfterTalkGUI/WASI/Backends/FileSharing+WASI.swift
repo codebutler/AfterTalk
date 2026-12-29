@@ -66,6 +66,10 @@ extension FileSharingService {
             errorMessage = "Serving disk images over AppleShare is available in the desktop app."
             return vid
         }
+        if vol.isRemoteAFP {
+            errorMessage = "Bridging remote AFP-over-TCP volumes is available in the desktop app."
+            return vid
+        }
         if vol.path.hasPrefix("fsa://") {
             let fsaVol = WASIFSAccessVolume(
                 name: vol.name,
@@ -117,6 +121,10 @@ extension FileSharingService {
             let effectiveRO = effectiveReadOnly(for: vol)
             if vol.isDiskImage {
                 errorMessage = "Serving disk images over AppleShare is available in the desktop app."
+                return
+            }
+            if vol.isRemoteAFP {
+                errorMessage = "Bridging remote AFP-over-TCP volumes is available in the desktop app."
                 return
             }
             guard validateSharedFolderPath(vol.path) else {
