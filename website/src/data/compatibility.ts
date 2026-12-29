@@ -55,7 +55,7 @@ export const vintageColumns: VintageColumn[] = [
   { key: 'macip', label: 'MacIP', href: 'docs/dial-in/#macip', description: 'TCP/IP over AppleTalk (MacIP)' },
   { key: 'dialIn', label: 'Dial-In', href: 'docs/dial-in/', description: 'ARAP & PPP Dial-In' },
   { key: 'time', label: 'Time', href: 'docs/time/', description: 'TimeLord & SNTP clock sync' },
-  { key: 'netboot', label: 'NetBoot', href: 'docs/netboot/', description: 'NetBoot 1.0 (8.6) & 2.0 BSDP (9.x)' },
+  { key: 'netboot', label: 'NetBoot', href: 'docs/netboot/', description: 'PowerPC NetBoot 1.0/2.0 BSDP & Apple IIgs/IIe a2boot' },
 ];
 
 export const hostColumns: HostColumn[] = [
@@ -78,11 +78,12 @@ export const vintageRows: VintageRow[] = [
   },
   {
     name: 'Apple IIgs',
-    arch: 'GS/OS 6.0.1 · 65C816',
+    arch: 'ROM 01/03 · ProDOS 8 & GS/OS · 65C816',
     support: {
-      files: 'AFP 1.1 / 2.0 + ProDOS Info',
+      files: 'AFP 1.1 / 2.0 + ProDOS Info & HasConfigInfo (verified live over LToUDP in headless GSport)',
       print: 'ImageWriter II & LaserWriter',
       time: 'TimeLord over AppleTalk',
+      netboot: 'Diskless a2boot Stage 0–2 + AFP 2.0 ProDOS startup (verified live in headless GSport ROM 03)',
     },
   },
   {

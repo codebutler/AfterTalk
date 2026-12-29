@@ -216,15 +216,25 @@ public enum LToUDPError: Error, LocalizedError, Sendable {
 
 /// Low-level POSIX UDP multicast socket wrapper using `DispatchSourceRead` for
 /// zero-polling, sub-millisecond packet delivery on both macOS and Linux.
+///
+/// Joins `IP_ADD_MEMBERSHIP` on both `INADDR_ANY` (active LAN interface) and `127.0.0.1`
+/// (`lo0`) and maintains a loopback multicast fallback sender so same-host LToUDP peers
+/// (Mini vMac, Snow, GSport, TashRouter) continue to interoperate even when macOS Local
+/// Network Privacy / Application Firewall drops `en0` multicast loopback or no LAN is up.
 public final class LToUDPMulticastSocket: @unchecked Sendable {
     private let lock = NSLock()
     private var fd: Int32 = -1
+    private var loopbackSendFD: Int32 = -1
+    private var ownSenderIDPrefix: UInt32?
+    private var defaultInterfaceLoopbackVerified = false
     private var readSource: (any DispatchSourceRead)?
     private let readQueue = DispatchQueue(label: "com.codebutler.aftertalk.ltoudp.rx", qos: .userInitiated)
     private var groupAddr = sockaddr_in()
 
     public init() {}
 
+    /// Bind the LToUDP multicast socket on `group:port`, joining both the default LAN
+    /// interface and `127.0.0.1` loopback, and start dispatching received datagrams.
     public func open(group: String, port: UInt16, onPacket: @escaping @Sendable (Data) -> Void) throws {
         #if canImport(Darwin)
         let sockFD = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
@@ -235,6 +245,7 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
             throw LToUDPError.socketFailed(operation: "socket", errno: errno)
         }
 
+        var loFD: Int32 = -1
         do {
             var reuse: Int32 = 1
             guard unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
@@ -272,18 +283,34 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
                 throw LToUDPError.invalidAddress("Invalid LToUDP multicast group: \(group)")
             }
 
-            var mreq = ip_mreq()
-            mreq.imr_multiaddr = mcastAddr
-            mreq.imr_interface = in_addr(s_addr: in_addr_t(INADDR_ANY).bigEndian)
-            let joinRes = unsafe setsockopt(
+            // Join multicast on the default LAN interface (for remote LAN peers) AND on
+            // 127.0.0.1 loopback (for same-host emulators when macOS Application Firewall /
+            // Local Network Privacy drops `en0` multicast or when the host is offline).
+            var mreqAny = ip_mreq()
+            mreqAny.imr_multiaddr = mcastAddr
+            mreqAny.imr_interface = in_addr(s_addr: in_addr_t(INADDR_ANY).bigEndian)
+            let joinAnyRes = unsafe setsockopt(
                 sockFD,
                 Int32(IPPROTO_IP),
                 IP_ADD_MEMBERSHIP,
-                &mreq,
+                &mreqAny,
                 socklen_t(MemoryLayout<ip_mreq>.size)
             )
-            guard joinRes == 0 else {
-                throw LToUDPError.socketFailed(operation: "IP_ADD_MEMBERSHIP", errno: errno)
+            let joinAnyErrno = errno
+
+            var loopbackAddr = in_addr(s_addr: in_addr_t(INADDR_LOOPBACK).bigEndian)
+            var mreqLo = ip_mreq()
+            mreqLo.imr_multiaddr = mcastAddr
+            mreqLo.imr_interface = loopbackAddr
+            let joinLoRes = unsafe setsockopt(
+                sockFD,
+                Int32(IPPROTO_IP),
+                IP_ADD_MEMBERSHIP,
+                &mreqLo,
+                socklen_t(MemoryLayout<ip_mreq>.size)
+            )
+            guard joinAnyRes == 0 || joinLoRes == 0 else {
+                throw LToUDPError.socketFailed(operation: "IP_ADD_MEMBERSHIP", errno: joinAnyErrno)
             }
 
             // Enable multicast loopback so local emulators / processes on the same machine can communicate.
@@ -299,6 +326,50 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
             _ = unsafe setsockopt(sockFD, Int32(IPPROTO_IP), IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<Int32>.size))
             #endif
 
+            // Dedicated non-blocking loopback multicast sender (IP_MULTICAST_IF = 127.0.0.1).
+            // Used automatically until/unless the default LAN interface is observed looping back
+            // our own multicast frames, guaranteeing zero-config same-host delivery on macOS.
+            if joinLoRes == 0 {
+                #if canImport(Darwin)
+                let candidateLo = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+                #elseif canImport(Glibc)
+                let candidateLo = Glibc.socket(AF_INET, Int32(SOCK_DGRAM.rawValue), Int32(IPPROTO_UDP))
+                #endif
+                if candidateLo >= 0 {
+                    let setIfRes = unsafe setsockopt(
+                        candidateLo,
+                        Int32(IPPROTO_IP),
+                        IP_MULTICAST_IF,
+                        &loopbackAddr,
+                        socklen_t(MemoryLayout<in_addr>.size)
+                    )
+                    if setIfRes == 0 {
+                        #if canImport(Darwin)
+                        var loLoop: UInt8 = 1
+                        var loTTL: UInt8 = 1
+                        _ = unsafe setsockopt(candidateLo, Int32(IPPROTO_IP), IP_MULTICAST_LOOP, &loLoop, socklen_t(MemoryLayout<UInt8>.size))
+                        _ = unsafe setsockopt(candidateLo, Int32(IPPROTO_IP), IP_MULTICAST_TTL, &loTTL, socklen_t(MemoryLayout<UInt8>.size))
+                        #elseif canImport(Glibc)
+                        var loLoop: Int32 = 1
+                        var loTTL: Int32 = 1
+                        _ = unsafe setsockopt(candidateLo, Int32(IPPROTO_IP), IP_MULTICAST_LOOP, &loLoop, socklen_t(MemoryLayout<Int32>.size))
+                        _ = unsafe setsockopt(candidateLo, Int32(IPPROTO_IP), IP_MULTICAST_TTL, &loTTL, socklen_t(MemoryLayout<Int32>.size))
+                        #endif
+                        let loFlags = fcntl(candidateLo, F_GETFL, 0)
+                        if loFlags >= 0 {
+                            _ = fcntl(candidateLo, F_SETFL, loFlags | O_NONBLOCK)
+                        }
+                        loFD = candidateLo
+                    } else {
+                        #if canImport(Darwin)
+                        Darwin.close(candidateLo)
+                        #elseif canImport(Glibc)
+                        Glibc.close(candidateLo)
+                        #endif
+                    }
+                }
+            }
+
             // Set non-blocking mode for DispatchSourceRead
             let currentFlags = fcntl(sockFD, F_GETFL, 0)
             if currentFlags >= 0 {
@@ -313,35 +384,60 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
             dest.sin_port = port.bigEndian
             dest.sin_addr = mcastAddr
 
+            let loopbackIPBigEndian = in_addr_t(INADDR_LOOPBACK).bigEndian
             let source = DispatchSource.makeReadSource(fileDescriptor: sockFD, queue: readQueue)
-            source.setEventHandler {
+            source.setEventHandler { [weak self] in
                 var buf = [UInt8](repeating: 0, count: 2048)
                 while true {
+                    var peer = sockaddr_in()
+                    var peerLen = socklen_t(MemoryLayout<sockaddr_in>.size)
                     let received = unsafe withMutableByteBuffer(&buf) { raw -> Int in
                         guard let base = raw.baseAddress else { return -1 }
-                        #if canImport(Darwin)
-                        return unsafe Darwin.recvfrom(sockFD, base, raw.count, 0, nil, nil)
-                        #elseif canImport(Glibc)
-                        return unsafe Glibc.recvfrom(sockFD, base, raw.count, 0, nil, nil)
-                        #endif
+                        return unsafe withMutableSockAddr(&peer) { sa in
+                            #if canImport(Darwin)
+                            return unsafe Darwin.recvfrom(sockFD, base, raw.count, 0, sa, &peerLen)
+                            #elseif canImport(Glibc)
+                            return unsafe Glibc.recvfrom(sockFD, base, raw.count, 0, sa, &peerLen)
+                            #endif
+                        }
                     }
                     if received > 0 {
+                        // If our own multicast packet bounced back from a non-loopback interface,
+                        // the host's default LAN interface loops multicast natively — disable the
+                        // redundant loopback sender so local peers never see duplicate frames.
+                        if received >= 4, peer.sin_addr.s_addr != loopbackIPBigEndian, let self {
+                            let rxPrefix = (UInt32(buf[0]) << 24)
+                                | (UInt32(buf[1]) << 16)
+                                | (UInt32(buf[2]) << 8)
+                                | UInt32(buf[3])
+                            self.lock.withLock {
+                                if self.ownSenderIDPrefix == rxPrefix {
+                                    self.defaultInterfaceLoopbackVerified = true
+                                }
+                            }
+                        }
                         onPacket(Data(buf.prefix(received)))
                     } else {
                         break
                     }
                 }
             }
+            let capturedLoFD = loFD
             source.setCancelHandler {
                 #if canImport(Darwin)
                 Darwin.close(sockFD)
+                if capturedLoFD >= 0 { Darwin.close(capturedLoFD) }
                 #elseif canImport(Glibc)
                 Glibc.close(sockFD)
+                if capturedLoFD >= 0 { Glibc.close(capturedLoFD) }
                 #endif
             }
 
             lock.withLock {
                 self.fd = sockFD
+                self.loopbackSendFD = loFD
+                self.ownSenderIDPrefix = nil
+                self.defaultInterfaceLoopbackVerified = false
                 self.groupAddr = dest
                 self.readSource = source
             }
@@ -356,32 +452,55 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
         }
     }
 
+    /// Transmit an LToUDP datagram to the configured multicast group, using the `lo0` fallback
+    /// sender when the default LAN interface has not been observed looping back multicast.
     public func send(_ data: Data) throws {
-        let (sockFD, dest) = lock.withLock { (fd, groupAddr) }
+        let (sockFD, loFD, sendOnLoopback, dest) = lock.withLock { () -> (Int32, Int32, Bool, sockaddr_in) in
+            if ownSenderIDPrefix == nil, data.count >= 4 {
+                let b = data.startIndex
+                ownSenderIDPrefix = (UInt32(data[b]) << 24)
+                    | (UInt32(data[b + 1]) << 16)
+                    | (UInt32(data[b + 2]) << 8)
+                    | UInt32(data[b + 3])
+            }
+            return (fd, loopbackSendFD, !defaultInterfaceLoopbackVerified, groupAddr)
+        }
         guard sockFD >= 0 else {
             throw AppleTalkIOError.deviceNotOpen
         }
-        var target = dest
-        let sent = unsafe data.withUnsafeBytes { raw -> Int in
-            guard let base = raw.baseAddress else { return 0 }
-            return unsafe withSockAddr(&target) { sa in
-                #if canImport(Darwin)
-                return unsafe Darwin.sendto(sockFD, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                #elseif canImport(Glibc)
-                return unsafe Glibc.sendto(sockFD, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-                #endif
+
+        func sendOn(_ descriptor: Int32) -> (Int, Int32) {
+            var target = dest
+            let n = unsafe data.withUnsafeBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return 0 }
+                return unsafe withSockAddr(&target) { sa in
+                    #if canImport(Darwin)
+                    return unsafe Darwin.sendto(descriptor, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #elseif canImport(Glibc)
+                    return unsafe Glibc.sendto(descriptor, base, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    #endif
+                }
             }
+            return (n, errno)
         }
-        if sent < 0 {
-            throw LToUDPError.socketFailed(operation: "sendto", errno: errno)
+
+        let (sentMain, errMain) = sendOn(sockFD)
+        var sentLo = -1
+        if sendOnLoopback, loFD >= 0 {
+            (sentLo, _) = sendOn(loFD)
+        }
+        if sentMain < 0 && sentLo < 0 {
+            throw LToUDPError.socketFailed(operation: "sendto", errno: errMain)
         }
     }
 
+    /// Close the multicast socket and cancel its read dispatch source.
     public func close() {
         let sourceToCancel = lock.withLock { () -> (any DispatchSourceRead)? in
             let src = readSource
             readSource = nil
             fd = -1
+            loopbackSendFD = -1
             return src
         }
         sourceToCancel?.cancel()
