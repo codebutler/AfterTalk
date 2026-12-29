@@ -321,5 +321,9 @@ enum AfterTalkWindowID {
     static let setupWizard = "###setup_wizard"
     static let about = "###about_aftertalk"
     static let updateDialog = "###software_update"
+    static let hostSwitcher = "###host_switcher"
+    static let remoteFolderBrowser = "###remote_folder_browser"
+    static let addAdminKey = "###add_admin_key"
+    static let trustCertificate = "###trust_certificate"
 }
 

@@ -83,6 +83,7 @@ final class SystemIconTextures {
     private(set) var router32: ImTextureID = ImTextureID_Invalid
     private(set) var modem32: ImTextureID = ImTextureID_Invalid
     private(set) var remoteControl32: ImTextureID = ImTextureID_Invalid
+    private(set) var remoteManagement32: ImTextureID = ImTextureID_Invalid
     private(set) var connect32: ImTextureID = ImTextureID_Invalid
     private(set) var utilities32: ImTextureID = ImTextureID_Invalid
     private(set) var networkMap32: ImTextureID = ImTextureID_Invalid
@@ -129,6 +130,7 @@ final class SystemIconTextures {
     private(set) var router16: ImTextureID = ImTextureID_Invalid
     private(set) var modem16: ImTextureID = ImTextureID_Invalid
     private(set) var remoteControl16: ImTextureID = ImTextureID_Invalid
+    private(set) var remoteManagement16: ImTextureID = ImTextureID_Invalid
     private(set) var gameLobby16: ImTextureID = ImTextureID_Invalid
     private(set) var mapTopDown16: ImTextureID = ImTextureID_Invalid
     private(set) var mapTopDown16Dark: ImTextureID = ImTextureID_Invalid
@@ -244,6 +246,7 @@ final class SystemIconTextures {
         router32 = loadIcon("router_32")
         modem32 = loadIcon("modem_32")
         remoteControl32 = loadIcon("remoteControl_32")
+        remoteManagement32 = loadIcon("remoteManagement_32")
         connect32 = loadIcon("connect_32")
         utilities32 = loadIcon("utilities_32")
         networkMap32 = loadIcon("networkMap_32")
@@ -296,6 +299,7 @@ final class SystemIconTextures {
         router16 = loadIcon("router_16")
         modem16 = loadIcon("modem_16")
         remoteControl16 = loadIcon("remoteControl_16")
+        remoteManagement16 = loadIcon("remoteManagement_16")
         gameLobby16 = loadIcon("gameLobby_16")
         mapTopDown16 = loadIcon("mapTopDown_16")
         mapTopDown16Dark = loadIcon("mapTopDown_16_dark")

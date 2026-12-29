@@ -53,13 +53,51 @@ extension ScreenshotCapture {
         await waitFrames(300)
         await snap("03b-wizard-router-on.png", in: outputDir, focusedOnly: true)
 
-        // Also capture Welcome and AI Assistants (MCP) in Dark Platinum mode to verify dark theme parity
+        // Also capture the Remote Host setup choice & 3-line key pairing step (Light & Dark)
+        appState.setupWizard.setupMode = .remote
+        appState.setupWizard.currentStep = .welcome
+        SetWindowFocus.now(AfterTalkWindowID.setupWizard)
+        await waitFrames(300)
+        await snap("01b-wizard-welcome-remote.png", in: outputDir, focusedOnly: true)
+
+        appState.setupWizard.currentStep = .remoteHost
+        appState.hostSwitcherKeyDraft = "aftadmin1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgp8v4k9m"
+        appState.hostSwitcherShowAdvancedLAN = false
+        SetWindowFocus.now(AfterTalkWindowID.setupWizard)
+        await waitFrames(300)
+        await snap("12-wizard-remote-host-light.png", in: outputDir, focusedOnly: true)
+
+        // Expanded Direct LAN Connection (Advanced) in Setup Wizard (Light)
+        appState.hostSwitcherShowAdvancedLAN = true
+        appState.hostSwitcherLANURLDraft = "wss://192.168.1.50:8749/ws"
+        SetWindowFocus.now(AfterTalkWindowID.setupWizard)
+        await waitFrames(300)
+        await snap("12b-wizard-remote-host-advanced-light.png", in: outputDir, focusedOnly: true)
+        appState.hostSwitcherShowAdvancedLAN = false
+
+        // Also capture Welcome and Remote Host in Dark Platinum mode to verify dark theme parity
         appState.appearanceOverride = .dark
         appState.applyCurrentAppearance()
+        appState.setupWizard.setupMode = .local
         appState.setupWizard.currentStep = .welcome
         await waitFrames(300)
         await snap("11-wizard-welcome-dark.png", in: outputDir, focusedOnly: true)
 
+        appState.setupWizard.setupMode = .remote
+        appState.setupWizard.currentStep = .remoteHost
+        appState.hostSwitcherShowAdvancedLAN = false
+        SetWindowFocus.now(AfterTalkWindowID.setupWizard)
+        await waitFrames(300)
+        await snap("12-wizard-remote-host-dark.png", in: outputDir, focusedOnly: true)
+
+        // Expanded Direct LAN Connection (Advanced) in Setup Wizard (Dark)
+        appState.hostSwitcherShowAdvancedLAN = true
+        SetWindowFocus.now(AfterTalkWindowID.setupWizard)
+        await waitFrames(300)
+        await snap("12b-wizard-remote-host-advanced-dark.png", in: outputDir, focusedOnly: true)
+        appState.hostSwitcherShowAdvancedLAN = false
+
+        appState.setupWizard.setupMode = .local
         appState.setupWizard.currentStep = .mcp
         SetWindowFocus.now(AfterTalkWindowID.setupWizard)
         await waitFrames(300)

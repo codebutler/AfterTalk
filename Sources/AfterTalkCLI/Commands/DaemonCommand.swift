@@ -12,6 +12,7 @@ import AfterTalkClient
 import AfterTalkDaemon
 import AFPSession
 import AppleTalkCore
+import AppleTalkP2P
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -26,6 +27,9 @@ struct DaemonCommand: AsyncParsableCommand {
             Init.self,
             Run.self,
             Status.self,
+            Invite.self,
+            Keys.self,
+            Remote.self,
             Config.self,
         ],
         defaultSubcommand: Status.self
@@ -92,6 +96,18 @@ struct DaemonCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Override default Ethernet interface for AppleTalk services")
         var interface: String?
 
+        @Option(name: .long, help: "Optional local TCP port for direct admin control listener (0 = ephemeral)")
+        var adminPort: Int?
+
+        @Option(name: .long, help: "Bind host for --admin-port (default: 127.0.0.1)")
+        var adminBind: String = "127.0.0.1"
+
+        @Option(name: .long, help: "Optional custom path for the daemon's Ed25519 identity JSON file")
+        var identityPath: String?
+
+        @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P remote management")
+        var relays: String?
+
         @Flag(name: .long, help: "Auto-initialize a default daemon.json if the file does not exist")
         var autoInit: Bool = false
 
@@ -139,8 +155,66 @@ struct DaemonCommand: AsyncParsableCommand {
                 credentialStore: credentialStore
             )
 
+            // Load or create the daemon's persistent Ed25519 NodeIdentity (co-located with daemon.json when custom)
+            let idURL = resolveIdentityURL(explicit: identityPath, configURL: configURL)
+            let daemonIdentity = try NodeIdentity.loadOrCreate(at: idURL)
+
+            let dispatcher = RemoteAdminDispatcher(
+                supervisor: supervisor,
+                daemonIdentity: daemonIdentity,
+                config: daemonConfig,
+                configURL: configURL,
+                pid: pid
+            )
+
+            var adminServer: LocalAdminControlServer? = nil
+            var boundAdminPort: UInt16? = nil
+            if let requestedAdminPort = adminPort {
+                guard requestedAdminPort >= 0 && requestedAdminPort <= Int(UInt16.max) else {
+                    throw ValidationError("--admin-port must be between 0 and 65535.")
+                }
+                let srv = LocalAdminControlServer(
+                    dispatcher: dispatcher,
+                    daemonIdentity: daemonIdentity,
+                    bindHost: adminBind,
+                    port: UInt16(requestedAdminPort)
+                )
+                boundAdminPort = try await srv.start()
+                adminServer = srv
+            }
+
+            // Start P2P WebRTC + Nostr admin signaling when remote management over P2P is enabled
+            // or explicit `--relays` / `AFTERTALK_NOSTR_RELAYS` are provided.
+            var p2pAdminServer: P2PAdminSignalingServer? = nil
+            let explicitRelays = (relays?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                || (ProcessInfo.processInfo.environment["AFTERTALK_NOSTR_RELAYS"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            if explicitRelays || (daemonConfig.remoteManagement.enabled && daemonConfig.remoteManagement.allowP2P) {
+                let relayList = P2PAdminSignalingConfig.resolveRelays(explicit: relays)
+                let p2pSrv = P2PAdminSignalingServer(
+                    dispatcher: dispatcher,
+                    daemonIdentity: daemonIdentity,
+                    relayURLs: relayList
+                )
+                await p2pSrv.start()
+                p2pAdminServer = p2pSrv
+            }
+
+            let capturedAdminPort = boundAdminPort
             let writeStatusSnapshot: @Sendable () async -> Void = {
-                let status = await supervisor.runtimeStatus(pid: pid, configPath: configURL.path)
+                var status = await supervisor.runtimeStatus(pid: pid, configPath: configURL.path)
+                status.p2pPeerCode = status.p2pPeerCode ?? daemonIdentity.peerCode
+                status.p2pFingerprint = status.p2pFingerprint ?? daemonIdentity.fingerprint
+                if let ap = capturedAdminPort {
+                    var meta = status.services
+                    meta.append(DaemonServiceSummary(
+                        id: "_remote_admin",
+                        kind: .p2p,
+                        state: .running,
+                        startedAt: status.startedAt,
+                        details: ["admin_port": .int(Int(ap)), "admin_bind": .string(adminBind)]
+                    ))
+                    status.services = meta
+                }
                 try? DaemonConfigStore.writeStatus(status, to: statusURL)
             }
 
@@ -152,6 +226,10 @@ struct DaemonCommand: AsyncParsableCommand {
             await writeStatusSnapshot()
 
             writeStderr("AfterTalk daemon '\(daemonConfig.hostName)' started (PID \(pid), config: \(configURL.path))\n")
+            if p2pAdminServer != nil {
+                let relayList = P2PAdminSignalingConfig.resolveRelays(explicit: relays)
+                writeStderr("  [P2P]  Admin peer: \(daemonIdentity.peerCode) (relays: \(relayList.joined(separator: ", ")))\n")
+            }
             if results.isEmpty {
                 writeStderr("  No enabled services configured in daemon.json.\n")
             } else {
@@ -211,6 +289,12 @@ struct DaemonCommand: AsyncParsableCommand {
             sighupSource.cancel()
             refreshTask.cancel()
             writeStderr("Shutting down AfterTalk daemon...\n")
+            if let p2pAdminServer {
+                await p2pAdminServer.stop()
+            }
+            if let adminServer {
+                await adminServer.stop()
+            }
             await supervisor.shutdown()
             DaemonConfigStore.removeStatus(at: statusURL)
             writeStderr("AfterTalk daemon stopped.\n")
@@ -302,6 +386,274 @@ struct DaemonCommand: AsyncParsableCommand {
                     line += " (\(err))"
                 }
                 print(line)
+            }
+        }
+    }
+
+    // MARK: - `aft daemon invite`
+
+    struct Invite: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "invite",
+            abstract: "Generate a single-use aftadmin1... pairing key for remote management"
+        )
+
+        @OptionGroup var root: AFTCommand
+
+        @Option(name: [.short, .long], help: "Path to daemon.json")
+        var config: String?
+
+        @Option(name: .long, help: "Role granted to the paired client: admin (default) or read-only")
+        var role: String = "admin"
+
+        @Option(name: .long, help: "Optional friendly label for the paired client")
+        var label: String = ""
+
+        @Option(name: .long, help: "Invite validity in seconds (default: 600)")
+        var ttl: Int = AdminPairingAuthority.defaultInviteTTLSeconds
+
+        @Option(name: .long, help: "Optional custom path for the daemon's Ed25519 identity JSON file")
+        var identityPath: String?
+
+        @Flag(name: .long, help: "Emit machine-readable JSON")
+        var json: Bool = false
+
+        func run() async throws {
+            root.globalOptions.configureLogging()
+            let parsedRole: AdminRole
+            switch role.lowercased() {
+            case "admin": parsedRole = .admin
+            case "read-only", "read_only", "readonly": parsedRole = .readOnly
+            default:
+                throw ValidationError("Invalid --role '\(role)'. Expected 'admin' or 'read-only'.")
+            }
+
+            let configURL = resolveConfigURL(config)
+            var daemonCfg = try DaemonConfigStore.load(from: configURL)
+            let idURL = resolveIdentityURL(explicit: identityPath, configURL: configURL)
+            let identity = try NodeIdentity.loadOrCreate(at: idURL)
+
+            let (_, pending, created) = try AdminPairingAuthority.generateInvite(
+                daemonIdentity: identity,
+                hostName: daemonCfg.hostName,
+                role: parsedRole,
+                label: label,
+                ttlSeconds: ttl
+            )
+            daemonCfg.remoteManagement.enabled = true
+            daemonCfg.remoteManagement.pendingInvites.append(pending)
+            try DaemonConfigStore.save(daemonCfg, to: configURL)
+
+            if json {
+                let enc = JSONEncoder()
+                enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+                enc.dateEncodingStrategy = .iso8601
+                let data = try enc.encode(created)
+                if let text = String(data: data, encoding: .utf8) { print(text) }
+            } else {
+                print("Single-use AfterTalk Admin Pairing Key (expires in \(ttl)s, role: \(parsedRole.displayName)):")
+                print("  Key: \(created.adminKey)")
+                print("  URI: \(created.adminURI)")
+            }
+        }
+    }
+
+    // MARK: - `aft daemon keys`
+
+    struct Keys: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "keys",
+            abstract: "List or revoke authorized remote admin keys",
+            subcommands: [List.self, Revoke.self],
+            defaultSubcommand: List.self
+        )
+
+        struct List: AsyncParsableCommand {
+            static let configuration = CommandConfiguration(commandName: "list", abstract: "List authorized remote admin keys")
+            @OptionGroup var root: AFTCommand
+            @Option(name: [.short, .long], help: "Path to daemon.json") var config: String?
+            @Flag(name: .long, help: "Emit machine-readable JSON") var json: Bool = false
+
+            func run() async throws {
+                root.globalOptions.configureLogging()
+                let url = resolveConfigURL(config)
+                let cfg = try DaemonConfigStore.load(from: url)
+                let admins = cfg.remoteManagement.authorizedAdmins
+                if json {
+                    let enc = JSONEncoder()
+                    enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+                    enc.dateEncodingStrategy = .iso8601
+                    let data = try enc.encode(admins)
+                    if let s = String(data: data, encoding: .utf8) { print(s) }
+                    return
+                }
+                if admins.isEmpty {
+                    print("No authorized remote admin keys.")
+                    return
+                }
+                for a in admins {
+                    print("  \(a.label) [\(a.role.displayName)]  \(a.fingerprint)  \(a.peerID)")
+                }
+            }
+        }
+
+        struct Revoke: AsyncParsableCommand {
+            static let configuration = CommandConfiguration(commandName: "revoke", abstract: "Revoke an authorized remote admin key by peer ID or fingerprint")
+            @OptionGroup var root: AFTCommand
+            @Argument(help: "Peer ID (aft1...) or fingerprint to revoke") var peerOrFingerprint: String
+            @Option(name: [.short, .long], help: "Path to daemon.json") var config: String?
+
+            func run() async throws {
+                root.globalOptions.configureLogging()
+                let url = resolveConfigURL(config)
+                var cfg = try DaemonConfigStore.load(from: url)
+                let before = cfg.remoteManagement.authorizedAdmins.count
+                cfg.remoteManagement.authorizedAdmins.removeAll {
+                    $0.peerID.caseInsensitiveCompare(peerOrFingerprint) == .orderedSame
+                        || $0.fingerprint.caseInsensitiveCompare(peerOrFingerprint) == .orderedSame
+                }
+                guard cfg.remoteManagement.authorizedAdmins.count != before else {
+                    throw ValidationError("No authorized admin key matching '\(peerOrFingerprint)'.")
+                }
+                try DaemonConfigStore.save(cfg, to: url)
+                print("Revoked authorized admin key '\(peerOrFingerprint)'.")
+            }
+        }
+    }
+
+    // MARK: - `aft daemon remote` (Live CBOR Client CLI)
+
+    struct Remote: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "remote",
+            abstract: "Pair with and control a remote AfterTalk host",
+            subcommands: [Pair.self, RemoteStatus.self, Browse.self]
+        )
+
+        struct Pair: AsyncParsableCommand {
+            static let configuration = CommandConfiguration(commandName: "pair", abstract: "Pair using a single-use aftadmin1... key")
+            @OptionGroup var root: AFTCommand
+            @Argument(help: "Single-use aftadmin1... key or aftertalk://admin/... URI") var adminKey: String
+            @Option(name: .long, help: "Optional direct host:port endpoint (omit to connect over P2P WebRTC)") var endpoint: String?
+            @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling") var relays: String?
+            @Option(name: .long, help: "Client label shown in Authorized Admin Keys") var label: String = "CLI Client"
+            @Option(name: .long, help: "Path to client Ed25519 identity JSON file") var identityPath: String
+
+            func run() async throws {
+                root.globalOptions.configureLogging()
+                let parsedKey = try AdminPairingKey.parse(adminKey)
+                let clientIdentity = try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(identityPath)))
+                let (client, ack): (RemoteAdminClient, AdminDirectHandshakeAck)
+                if let endpoint, !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let (host, port) = try parseHostPort(endpoint)
+                    (client, ack) = try await LocalAdminControlClientConnector.connectAndPair(
+                        host: host,
+                        port: port,
+                        clientIdentity: clientIdentity,
+                        clientLabel: label,
+                        pairingKey: parsedKey
+                    )
+                } else {
+                    (client, ack) = try await P2PAdminSignalingClient.connectWithPairingKey(
+                        adminKey: adminKey,
+                        clientIdentity: clientIdentity,
+                        clientLabel: label,
+                        relayURLs: P2PAdminSignalingConfig.resolveRelays(explicit: relays)
+                    )
+                }
+                let statusResp = try await client.call(.getStatus)
+                await client.close()
+                if case .accepted(let hostName, _, let daemonPeerID, let role, _) = ack {
+                    print("Paired with '\(hostName)' (\(daemonPeerID)) as \(role.displayName).")
+                }
+                if case .status(let st) = statusResp {
+                    print("Remote services: \(st.services.count), platform: \(st.platform)")
+                }
+            }
+        }
+
+        struct RemoteStatus: AsyncParsableCommand {
+            static let configuration = CommandConfiguration(commandName: "status", abstract: "Show status of a paired remote AfterTalk host")
+            @OptionGroup var root: AFTCommand
+            @Option(name: .long, help: "Daemon peer ID (aft1...)") var peer: String
+            @Option(name: .long, help: "Optional direct host:port endpoint (omit to connect over P2P WebRTC)") var endpoint: String?
+            @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling") var relays: String?
+            @Option(name: .long, help: "Path to paired client Ed25519 identity JSON file") var identityPath: String
+
+            func run() async throws {
+                root.globalOptions.configureLogging()
+                let clientIdentity = try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(identityPath)))
+                let client: RemoteAdminClient
+                if let endpoint, !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let (host, port) = try parseHostPort(endpoint)
+                    (client, _) = try await LocalAdminControlClientConnector.connectAuthenticated(
+                        host: host,
+                        port: port,
+                        clientIdentity: clientIdentity,
+                        daemonPeerID: peer
+                    )
+                } else {
+                    (client, _) = try await P2PAdminSignalingClient.connectAuthenticated(
+                        daemonPeerID: peer,
+                        clientIdentity: clientIdentity,
+                        relayURLs: P2PAdminSignalingConfig.resolveRelays(explicit: relays)
+                    )
+                }
+                let resp = try await client.call(.getStatus)
+                await client.close()
+                if case .status(let st) = resp {
+                    let enc = JSONEncoder()
+                    enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+                    enc.dateEncodingStrategy = .iso8601
+                    let data = try enc.encode(st)
+                    if let s = String(data: data, encoding: .utf8) { print(s) }
+                } else {
+                    throw ValidationError("Unexpected remote status response: \(resp)")
+                }
+            }
+        }
+
+        struct Browse: AsyncParsableCommand {
+            static let configuration = CommandConfiguration(commandName: "browse", abstract: "List a directory on a paired remote daemon host")
+            @OptionGroup var root: AFTCommand
+            @Option(name: .long, help: "Daemon peer ID (aft1...)") var peer: String
+            @Option(name: .long, help: "Optional direct host:port endpoint (omit to connect over P2P WebRTC)") var endpoint: String?
+            @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling") var relays: String?
+            @Option(name: .long, help: "Path to paired client Ed25519 identity JSON file") var identityPath: String
+            @Option(name: .long, help: "Remote folder path to list (defaults to first allowed root)") var path: String?
+
+            func run() async throws {
+                root.globalOptions.configureLogging()
+                let clientIdentity = try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(identityPath)))
+                let client: RemoteAdminClient
+                if let endpoint, !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let (host, port) = try parseHostPort(endpoint)
+                    (client, _) = try await LocalAdminControlClientConnector.connectAuthenticated(
+                        host: host,
+                        port: port,
+                        clientIdentity: clientIdentity,
+                        daemonPeerID: peer
+                    )
+                } else {
+                    (client, _) = try await P2PAdminSignalingClient.connectAuthenticated(
+                        daemonPeerID: peer,
+                        clientIdentity: clientIdentity,
+                        relayURLs: P2PAdminSignalingConfig.resolveRelays(explicit: relays)
+                    )
+                }
+                let resp = try await client.call(.browseHostPath(path: path))
+                await client.close()
+                switch resp {
+                case .hostDirectory(let listing):
+                    print("Path: \(listing.path)")
+                    for e in listing.entries {
+                        print("  \(e.isDirectory ? "[DIR] " : "[FILE]") \(e.name)")
+                    }
+                case .error(_, let msg):
+                    throw ValidationError(msg)
+                default:
+                    throw ValidationError("Unexpected response: \(resp)")
+                }
             }
         }
     }
@@ -556,6 +908,21 @@ private func resolveConfigURL(_ explicit: String?) -> URL {
         return URL(fileURLWithPath: DaemonConfigStore.expandPath(explicit))
     }
     return DaemonConfigStore.defaultConfigURL()
+}
+
+private func resolveIdentityURL(explicit: String?, configURL: URL) -> URL {
+    if let explicit, !explicit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        return URL(fileURLWithPath: DaemonConfigStore.expandPath(explicit))
+    }
+    return configURL.deletingLastPathComponent().appendingPathComponent("daemon-identity.json")
+}
+
+private func parseHostPort(_ spec: String) throws -> (String, UInt16) {
+    let parts = spec.split(separator: ":")
+    guard parts.count == 2, let port = UInt16(parts[1]) else {
+        throw ValidationError("Expected host:port endpoint, got '\(spec)'.")
+    }
+    return (String(parts[0]), port)
 }
 
 private func writeStderr(_ message: String) {

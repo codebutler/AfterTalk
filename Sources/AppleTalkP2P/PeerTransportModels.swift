@@ -56,8 +56,21 @@ public protocol PeerChannelLink: Sendable {
     func connectionState() async -> PeerConnectionState
     func sendDDP(_ payload: Data) async throws
     func sendControl(_ payload: Data) async throws
+    func sendAdmin(_ payload: Data) async throws
     var incomingDDP: AsyncStream<Data> { get }
     var incomingControl: AsyncStream<Data> { get }
+    var incomingAdmin: AsyncStream<Data> { get }
     func restartICE() async
     func close() async
+}
+
+public extension PeerChannelLink {
+    func sendAdmin(_ payload: Data) async throws {
+        _ = payload
+        throw PeerTransportError.closed
+    }
+
+    var incomingAdmin: AsyncStream<Data> {
+        AsyncStream { $0.finish() }
+    }
 }

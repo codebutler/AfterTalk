@@ -202,6 +202,8 @@ struct SetupWizardScreen: Screen {
                 renderExtrasStep(width: innerW)
             case .summary:
                 renderSummaryStep(width: innerW)
+            case .remoteHost:
+                renderRemoteHostStep(width: innerW)
             }
         }
 
@@ -212,29 +214,61 @@ struct SetupWizardScreen: Screen {
 
     @UIBuilder
     private func renderWelcomeStep(width: Float) -> Void {
-        Text("Welcome to AfterTalk. This assistant sets up AfterTalk for your Classic Macs.")
+        Spacing()
+        Text("Welcome to AfterTalk. How would you like to get started?")
             .wrapped()
 
         Spacing()
+        Spacing()
 
-        let overviewSteps: [SetupWizardStep] = [
-            .systemNetwork, .router, .fileSharing, .printing, .retroProxy, .p2p, .mcp, .extras
-        ]
+        let localBinding = Binding<Bool>(
+            get: { wizard.setupMode == .local },
+            set: { if $0 { wizard.setupMode = .local } }
+        )
+        let remoteBinding = Binding<Bool>(
+            get: { wizard.setupMode == .remote },
+            set: { if $0 { wizard.setupMode = .remote } }
+        )
 
-        ForEachIndex(overviewSteps.indices) { i in
-            let s = overviewSteps[i]
-            let rowStart = UI.cursorPos
-            SetCursorPosX(rowStart.x + 18)
-            WithFont(AppFonts.serifItalic ?? AppFonts.charcoal) {
-                Text("\(i + 1).")
-            }
-            SameLine(offsetFromStartX: rowStart.x + 48)
-            Text(s.overviewLabel)
+        RadioButton("Set up on this computer", active: localBinding.value) { [self] in
+            wizard.setupMode = .local
+        }
+        SetCursorPosX(UI.cursorPos.x + 22)
+        Caption("Share files, virtual printers, web proxy, and AppleTalk services from this machine.", wrapped: true)
+
+        Spacing()
+        Spacing()
+
+        RadioButton("Connect to a remote host", active: remoteBinding.value) { [self] in
+            wizard.setupMode = .remote
+        }
+        SetCursorPosX(UI.cursorPos.x + 22)
+        Caption("Control AfterTalk running on a Raspberry Pi, Linux server, or another Mac.", wrapped: true)
+    }
+
+    // MARK: - Remote Host Pairing Step
+
+    @UIBuilder
+    private func renderRemoteHostStep(width: Float) -> Void {
+        Text("Connect to a remote AfterTalk host over P2P.")
+            .wrapped()
+        Spacing()
+
+        PlatinumGroupBox("Pair with Remote Host", width: width) { [self] in
+            RemoteAdminKeyInputPanel(
+                appState: appState,
+                width: width - 20,
+                idPrefix: "wiz_remote",
+                showConnectButton: false
+            )
         }
 
-        Spacing()
-        Text("Click Continue to begin.")
-            .wrapped()
+        if !appState.hostSwitcherError.isEmpty {
+            Spacing()
+            Text(appState.hostSwitcherError)
+                .wrapped()
+                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+        }
     }
 
     // MARK: - Step 2: System Integration
@@ -868,7 +902,10 @@ struct SetupWizardScreen: Screen {
         SetCursorPos(ImVec2(startLocal.x + padX, startLocal.y + 4))
 
         let isFirst = (step == .welcome)
-        let isLast = (step == .summary)
+        let isLast = (step == .summary || step == .remoteHost)
+        let isRemoteStep = (step == .remoteHost)
+        let canConnectRemote = !appState.hostSwitcherKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || (appState.hostSwitcherShowAdvancedLAN && !appState.hostSwitcherLANURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
         let leading: [DialogButton] = isFirst
             ? [
@@ -879,21 +916,28 @@ struct SetupWizardScreen: Screen {
             : []
 
         if !isFirst {
+            let stepNum = isRemoteStep ? 2 : (step.rawValue + 1)
+            let totalSteps = isRemoteStep ? 2 : SetupWizardStep.localSteps.count
             GenevaScope {
-                Text("Step \(step.rawValue + 1) of \(SetupWizardStep.allCases.count)")
+                Text("Step \(stepNum) of \(totalSteps)")
                     .alignTextToFramePadding()
             }
             SameLine(offsetFromStartX: startLocal.x + padX)
         }
 
+        let primaryTitle = isRemoteStep ? "Connect" : (isLast ? "Finish" : "Continue")
+        let primaryEnabled = isRemoteStep ? canConnectRemote : true
+
         let trailing: [DialogButton] = [
             DialogButton("Go Back", minWidth: 92, enabled: !isFirst) { [self] in
-                if let prev = step.previous {
+                if let prev = step.previous(mode: wizard.setupMode) {
                     wizard.currentStep = prev
                 }
             },
-            DialogButton(isLast ? "Finish" : "Continue", minWidth: 92, isDefault: true) { [self] in
-                if let next = step.next {
+            DialogButton(primaryTitle, minWidth: 92, enabled: primaryEnabled, isDefault: true) { [self] in
+                if isRemoteStep {
+                    wizard.connectRemoteHostAndFinish(appState: appState)
+                } else if let next = step.next(mode: wizard.setupMode) {
                     wizard.currentStep = next
                 } else {
                     wizard.applyAndFinish(appState: appState)

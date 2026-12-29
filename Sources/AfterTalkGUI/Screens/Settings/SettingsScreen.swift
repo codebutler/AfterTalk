@@ -37,6 +37,7 @@ enum SettingsPane: Int32 {
     case p2p = 11
     case router = 12
     case backups = 13
+    case remoteManagement = 14
 }
 
 /// Status indicator shown as a right-aligned dot in the left nav list.
@@ -106,6 +107,7 @@ struct SettingsScreen: Screen {
         .p2p,
         .printing,
         .proxy,
+        .remoteManagement,
         .router,
         .time,
     ]
@@ -126,7 +128,7 @@ struct SettingsScreen: Screen {
     }
 
     @UIBuilder var body: Void {
-        Window("Settings\(AfterTalkWindowID.settings)",
+        Window(appState.windowTitle("Settings", windowID: AfterTalkWindowID.settings),
                open: appState.$showSettings,
                size: ImVec2(panelWidth, panelHeight),
                sizeCondition: .always,
@@ -311,6 +313,7 @@ struct SettingsScreen: Screen {
         case .router: return "Router"
         case .mcp: return "MCP"
         case .backups: return "Backups"
+        case .remoteManagement: return "Remote"
         }
     }
 
@@ -331,6 +334,7 @@ struct SettingsScreen: Screen {
         case .router: return icons.router16
         case .mcp: return icons.mcp16
         case .backups: return icons.volume16
+        case .remoteManagement: return icons.remoteManagement16
         }
     }
 
@@ -411,6 +415,10 @@ struct SettingsScreen: Screen {
             if bk.overdueCount > 0 { return .error }
             if bk.isSchedulerRunning { return .running }
             return .stopped
+        case .remoteManagement:
+            let rm = appState.remoteManagementService
+            if !rm.errorMessage.isEmpty { return .error }
+            return rm.isRunning ? .running : .stopped
         }
     }
 
@@ -499,6 +507,8 @@ struct SettingsScreen: Screen {
                     renderMCPBody(width: paneWidth)
                 case .backups:
                     renderBackupsBody(width: paneWidth)
+                case .remoteManagement:
+                    renderRemoteManagementBody(width: paneWidth)
                 }
             }
         }
@@ -539,6 +549,8 @@ struct SettingsScreen: Screen {
             renderMCPHeader(width: width)
         case .backups:
             renderBackupsHeader(width: width)
+        case .remoteManagement:
+            renderRemoteManagementHeader(width: width)
         }
     }
 

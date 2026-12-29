@@ -1044,6 +1044,21 @@ void PlatinumRenderDisclosureTriangle(
         is_open, PlatinumIsWindowActive(), depressed);
 }
 
+void PlatinumRenderMultilineEditFrame(ImGuiWindow* window, const ImRect& frame_bb, ImGuiID id)
+{
+    ImGuiContext& g = *GImGui;
+    const bool is_disabled = (g.CurrentItemFlags & ImGuiItemFlags_Disabled) != 0;
+    const bool is_focused = !is_disabled &&
+                            ((g.ActiveId == id) ||
+                             (g.NavId == id && g.NavCursorVisible));
+    platinum_draw_edit_text_frame(
+        window->DrawList,
+        (int)frame_bb.Min.x, (int)frame_bb.Min.y,
+        (int)frame_bb.Max.x, (int)frame_bb.Max.y,
+        PlatinumIsWindowActive() && !is_disabled,
+        is_focused);
+}
+
 void PlatinumRenderSelectableText(
     ImGuiWindow* window,
     const ImVec2& pos,
@@ -1124,9 +1139,10 @@ extern "C" bool CImGui_GetLastInputTextMultilineOverlayInfo(
     const float scrollX = (state && g.ActiveId == id) ? state->Scroll.x : 0.0f;
     const float scrollY = child->Scroll.y;
 
+    const float bezelInset = (g.Style.FrameBorderSize > 0.0f) ? 2.0f : 0.0f;
     outInfo->drawList = child->DrawList;
-    outInfo->originX = child->Pos.x + g.Style.FramePadding.x - scrollX;
-    outInfo->originY = child->Pos.y + g.Style.FramePadding.y - scrollY;
+    outInfo->originX = child->Pos.x + ImMax(0.0f, g.Style.FramePadding.x - bezelInset) - scrollX;
+    outInfo->originY = child->Pos.y + ImMax(0.0f, g.Style.FramePadding.y - bezelInset) - scrollY;
     outInfo->clipMinX = child->InnerClipRect.Min.x;
     outInfo->clipMinY = child->InnerClipRect.Min.y;
     outInfo->clipMaxX = child->InnerClipRect.Max.x;

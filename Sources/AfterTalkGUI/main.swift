@@ -132,6 +132,15 @@ MainActor.assumeIsolated {
         }
     }
 
+    // Handle `aftertalk://admin/...` deep-link invite URLs from macOS LaunchServices
+    Application.onOpenURLs = { urls in
+        for url in urls {
+            if appState.handleIncomingURL(url) {
+                break
+            }
+        }
+    }
+
     #if os(macOS)
     // Confirm quit when File Sharing or Virtual LaserWriter is actively running
     Application.onShouldTerminate = {
@@ -290,6 +299,10 @@ MainActor.assumeIsolated {
         }
     ) {
         NativeMenu("File") {
+            NativeMenuItem("Switch Host...") {
+                appState.openHostSwitcherDialog()
+            }
+            NativeMenuSeparator()
             NativeMenuItem("Connect to Server...", shortcut: "k") {
                 appState.openServerAddressModal()
             }
@@ -741,6 +754,9 @@ MainActor.assumeIsolated {
             }
             NativeMenuItem("Peers Activity...") {
                 appState.openP2PActivityWindow()
+            }
+            NativeMenuItem("Remote Management Settings...") {
+                appState.openRemoteManagementSettingsWindow()
             }
             NativeMenuItem("Router Settings...") {
                 appState.openRouterSettingsWindow()
