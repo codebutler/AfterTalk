@@ -195,6 +195,7 @@ var packageTargets: [Target] = [
     .target(
         name: "NetBootServer",
         dependencies: [
+            "AppleTalkCore",
             "AFPServer",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
@@ -491,7 +492,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "NetBootServerTests",
         dependencies: [
-            "NetBootServer", "AFPServer", "Utilities",
+            "NetBootServer", "AppleTalkCore", "AFPServer", "Utilities",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ]

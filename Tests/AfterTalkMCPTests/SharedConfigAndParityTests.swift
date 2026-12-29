@@ -242,6 +242,26 @@ struct SharedConfigAndParityTests {
         let shadows = NetBootClientShadowInfo.scan(clientsDirectory: tmpDir.appendingPathComponent("NetBootClients"))
         #expect(shadows.count == 1)
         #expect(shadows[0].sizeBytes == 128)
+
+        // Apple IIgs / IIe (a2boot) standalone MCP config parsing
+        let a2Parsed = try MCPServiceConfigParser.parseNetBoot([
+            "server_name": .string("Apple2Lab"),
+            "apple2": .object([
+                "enabled": .bool(true),
+                "boot_dir": .string(tmpDir.path),
+                "interface": .string("ltoudp:239.192.76.84:1954"),
+                "zone": .string("*"),
+                "socket": .int(3),
+                "enable_afp": .bool(true),
+                "volume_name": .string("GSOS Boot"),
+                "allow_guest": .bool(true),
+            ]),
+        ])
+        #expect(a2Parsed.enablePowerPCNetBoot == false)
+        #expect(a2Parsed.apple2.isEnabled == true)
+        #expect(a2Parsed.apple2.appleTalkInterface == "ltoudp:239.192.76.84:1954")
+        #expect(a2Parsed.apple2.socket == 3)
+        #expect(a2Parsed.apple2.afpVolumeName == "GSOS Boot")
     }
 
     // MARK: - 2. MCPServiceConfigParser Parity (No Standalone vs GUI vs CLI Drift)

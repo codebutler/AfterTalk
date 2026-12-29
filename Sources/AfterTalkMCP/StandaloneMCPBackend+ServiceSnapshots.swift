@@ -139,6 +139,19 @@ extension StandaloneMCPBackend {
         return .object(dict)
     }
 
+    func encodeA2BootFile(_ f: A2BootFileInfo) -> Value {
+        .object([
+            "kind": .int(Int(f.kind.rawValue)),
+            "stage": .string(f.kind.stageLabel),
+            "display_name": .string(f.kind.displayName),
+            "nbp_type": .string(f.nbpType),
+            "file_name": .string(f.fileName),
+            "relative_path": .string(f.relativePath),
+            "size_bytes": .int(Int(f.sizeBytes)),
+            "block_count": .int(Int(f.blockCount)),
+        ])
+    }
+
     func encodeNetBootSnapshot(
         _ s: NetBootServerSnapshot,
         config: NetBootServerConfiguration,
@@ -151,6 +164,7 @@ extension StandaloneMCPBackend {
         dict["service_id"] = .string(serviceID)
         dict["kind"] = .string("netboot")
         dict["is_running"] = .bool(s.isRunning)
+        dict["ppc_enabled"] = .bool(config.enablePowerPCNetBoot)
         dict["server_ip"] = .string(s.serverIP.description)
         dict["images_count"] = .int(s.images.count)
         dict["images"] = .array(s.images.map(encodeNetBootImage))
@@ -163,6 +177,26 @@ extension StandaloneMCPBackend {
         dict["afp_port"] = s.afpPort.map { .int(Int($0)) } ?? .null
         dict["afp_connected_clients"] = .int(s.afpConnectedClients)
         dict["netboot1_enabled"] = .bool(config.netBoot1.isEnabled)
+        if let a2 = s.apple2 {
+            dict["apple2"] = .object([
+                "enabled": .bool(true),
+                "is_running": .bool(a2.isRunning),
+                "server_name": .string(a2.serverName),
+                "zone": .string(a2.zone),
+                "interface": .string(a2.interface),
+                "bound_address": a2.boundAddress.map { .string($0) } ?? .null,
+                "registered_nbp_types": .array(a2.registeredNBPTypes.map { .string($0) }),
+                "boot_files": .array(a2.bootFiles.map(encodeA2BootFile)),
+                "blocks_served": .int(Int(a2.blocksServed)),
+                "bytes_served": .int(Int(a2.bytesServed)),
+                "completed_boots": .int(Int(a2.completedBoots)),
+                "invalid_requests": .int(Int(a2.invalidRequests)),
+                "afp_running": .bool(a2.afpRunning),
+                "afp_connected_clients": .int(a2.afpConnectedClients),
+            ])
+        } else {
+            dict["apple2"] = .object(["enabled": .bool(config.apple2.isEnabled), "is_running": .bool(false)])
+        }
         return .object(dict)
     }
 

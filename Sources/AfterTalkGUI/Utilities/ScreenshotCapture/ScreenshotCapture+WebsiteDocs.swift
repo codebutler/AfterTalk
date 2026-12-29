@@ -244,7 +244,7 @@ extension ScreenshotCapture {
             await waitFrames(150)
 
             // 5. NetBoot Activity (re-seed after startup rescan so discoveredImages stays populated)
-            appState.netBootService.seedDemo(withNetBoot1: true)
+            appState.netBootService.seedDemo(withNetBoot1: true, withApple2: true)
             appState.netBootService.activityFilterIndex = 0
             appState.showNetBootActivity = true
             SetWindowFocus.now(AfterTalkWindowID.netBootActivity)

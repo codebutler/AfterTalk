@@ -164,7 +164,7 @@ Linking and Remote Control setup), install the official [Agent Skill](skills/aft
 | AppleTalk discovery, live Network Map, zones, AEP ping & Packet Monitor | [AppleTalk Operations (`aft talk`)](docs/REFERENCE.md#appletalk-operations-aft-talk) |
 | AppleTalk Phase 1 ↔ Phase 2 Router (EtherTalk, LToUDP, TashTalk, AURP) | [AppleTalk Router (`aft router`)](docs/REFERENCE.md#built-in-appletalk-router-aft-router) |
 | Dial-In Server (ARAP 1.0/2.0 & PPP with auto-detection) | [ARAP & PPP Dial-In (`aft talk arap`)](docs/REFERENCE.md#appletalk-operations-aft-talk) |
-| Classic Mac NetBoot Server (BSDP + TFTP + AFP) | [Classic Mac NetBoot (`aft netboot`)](docs/REFERENCE.md#classic-mac-netboot-server-aft-netboot) |
+| Classic Mac & Apple II NetBoot Server (PowerPC BSDP/TFTP/AFP + Apple IIgs/IIe `a2boot` ATP & AFP 1.1/2.0) | [Classic Mac & Apple II NetBoot (`aft netboot`)](docs/REFERENCE.md#classic-mac-netboot-server-aft-netboot) |
 | Network Time Server (TimeLord & SNTP/NTP) | [Network Time Server (`aft time`)](docs/REFERENCE.md#network-time-server-aft-time) |
 | Classic Mac Archives, HFS Disk Images, Resources & Media Previews (`.bin`, `.hqx`, `.sit`, `.zip`, `.dsk`/`.img`, `PICT`, `PNTG` MacPaint, `STAK` HyperCard, `snd `, `styl`) | [Classic Mac Archives & Resources (`aft mac`)](docs/REFERENCE.md#classic-mac-archives-disk-images--resources-aft-mac) |
 | AI Agents / MCP Server (`aft mcp`) | [Model Context Protocol Server (`aft mcp`)](docs/REFERENCE.md#model-context-protocol-server-aft-mcp) |

@@ -141,6 +141,7 @@ extension GUIMCPBackend {
                         "kind": .string("netboot"),
                         "managed_by": .string("gui"),
                         "is_running": .bool(s.isRunning),
+                        "ppc_enabled": .bool(s.enablePowerPCNetBoot),
                         "images_count": .int(s.discoveredImages.count),
                         "images": .array(s.discoveredImages.map(Self.encodeNetBootImage)),
                         "tftp_port": s.boundTFTPPort.map { .int(Int($0)) } ?? .null,
@@ -150,6 +151,18 @@ extension GUIMCPBackend {
                         "bsdp_list_count": .int(Int(s.bsdpListCount)),
                         "bsdp_select_count": .int(Int(s.bsdpSelectCount)),
                         "netboot1_enabled": .bool(s.enableNetBoot1),
+                        "apple2": .object([
+                            "enabled": .bool(s.enableApple2),
+                            "is_running": .bool(s.apple2Running),
+                            "bound_address": s.apple2BoundAddress.isEmpty ? .null : .string(s.apple2BoundAddress),
+                            "registered_nbp_types": .array(s.apple2RegisteredNBPTypes.map { .string($0) }),
+                            "boot_files": .array(s.apple2BootFiles.map(Self.encodeA2BootFile)),
+                            "blocks_served": .int(Int(s.apple2BlocksServed)),
+                            "bytes_served": .int(Int(s.apple2BytesServed)),
+                            "completed_boots": .int(Int(s.apple2CompletedBoots)),
+                            "afp_running": .bool(s.apple2AFPRunning),
+                            "afp_connected_clients": .int(s.apple2AFPConnectedClients),
+                        ]),
                     ])
                 case "gui:retro_proxy":
                     let s = appState.retroProxyService
@@ -480,7 +493,7 @@ extension GUIMCPBackend {
                 ])
 
             case ("gui:netboot", "list_images"):
-                let (images, imagesURL, clientsURL) = await MainActor.run { () -> ([NetBootImageSet], URL, URL) in
+                let (images, imagesURL, clientsURL, a2BootURL) = await MainActor.run { () -> ([NetBootImageSet], URL, URL, URL) in
                     let nb = appState.netBootService
                     let dir = p["images_dir"]?.stringValue.map {
                         URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath($0), isDirectory: true)
@@ -488,7 +501,10 @@ extension GUIMCPBackend {
                     let cDir = p["clients_dir"]?.stringValue.map {
                         URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath($0), isDirectory: true)
                     } ?? nb.resolvedClientsDirectoryURL
-                    return (nb.discoveredImages, dir, cDir)
+                    let bDir = p["boot_dir"]?.stringValue.map {
+                        URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath($0), isDirectory: true)
+                    } ?? nb.resolvedApple2BootDirectoryURL
+                    return (nb.discoveredImages, dir, cDir, bDir)
                 }
                 let resolvedImages: [NetBootImageSet]
                 if p["images_dir"] != nil || images.isEmpty {
@@ -498,20 +514,24 @@ extension GUIMCPBackend {
                     resolvedImages = images
                 }
                 let shadows = NetBootClientShadowInfo.scan(clientsDirectory: clientsURL)
+                let a2Files = A2BootBlockStore.load(fromDirectory: a2BootURL).metadata
                 return .object([
                     "service_id": .string(serviceID),
                     "images_dir": .string(imagesURL.path),
                     "images_count": .int(resolvedImages.count),
                     "images": .array(resolvedImages.map(Self.encodeNetBootImage)),
                     "client_shadows": MCPValueCodec.encodeValue(shadows),
+                    "apple2_boot_files": .array(a2Files.map(Self.encodeA2BootFile)),
                 ])
 
             case ("gui:netboot", "reload_images"):
                 let images = await appState.netBootService.reloadImages()
+                let a2Files = await MainActor.run { appState.netBootService.apple2BootFiles }
                 return .object([
                     "service_id": .string(serviceID),
                     "images_count": .int(images.count),
                     "images": .array(images.map(Self.encodeNetBootImage)),
+                    "apple2_boot_files": .array(a2Files.map(Self.encodeA2BootFile)),
                 ])
 
             case ("gui:arap", "disconnect_client"):
@@ -583,6 +603,19 @@ extension GUIMCPBackend {
         pm.filterASP = parsed.contains(.asp) || parsed.contains(.atp)
         pm.filterPAP = parsed.contains(.pap)
         pm.filterAEP = parsed.contains(.aep)
+    }
+
+    private static func encodeA2BootFile(_ f: A2BootFileInfo) -> Value {
+        .object([
+            "kind": .int(Int(f.kind.rawValue)),
+            "stage": .string(f.kind.stageLabel),
+            "display_name": .string(f.kind.displayName),
+            "nbp_type": .string(f.nbpType),
+            "file_name": .string(f.fileName),
+            "relative_path": .string(f.relativePath),
+            "size_bytes": .int(Int(f.sizeBytes)),
+            "block_count": .int(Int(f.blockCount)),
+        ])
     }
 
     private static func encodeNetBootImage(_ img: NetBootImageSet) -> Value {

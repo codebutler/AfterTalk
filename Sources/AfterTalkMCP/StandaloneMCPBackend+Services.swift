@@ -458,11 +458,14 @@ extension StandaloneMCPBackend {
             let clientsDir = p["clients_dir"]?.stringValue.map { URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath($0), isDirectory: true) }
                 ?? url.appendingPathComponent("NetBootClients", isDirectory: true)
             let shadows = NetBootClientShadowInfo.scan(clientsDirectory: clientsDir)
+            let a2Dir = p["boot_dir"]?.stringValue.map { URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath($0), isDirectory: true) } ?? url
+            let a2Files = A2BootBlockStore.load(fromDirectory: a2Dir).metadata
             return .object([
                 "images_dir": .string(url.path),
                 "images_count": .int(images.count),
                 "images": .array(images.map(encodeNetBootImage)),
                 "client_shadows": MCPValueCodec.encodeValue(shadows),
+                "apple2_boot_files": .array(a2Files.map(encodeA2BootFile)),
             ])
         }
         if serviceID.lowercased() == "arap" && lowerAction == "list_serial_ports" {
@@ -746,10 +749,12 @@ extension StandaloneMCPBackend {
 
         case (.netboot(let nb), "reload_images"):
             let images = await nb.reloadImages()
+            let snap = await nb.snapshot()
             return .object([
                 "service_id": .string(serviceID),
                 "images_count": .int(images.count),
                 "images": .array(images.map(encodeNetBootImage)),
+                "apple2_boot_files": .array((snap.apple2?.bootFiles ?? []).map(encodeA2BootFile)),
             ])
 
         case (.netboot(let nb), "list_images"):
@@ -758,11 +763,14 @@ extension StandaloneMCPBackend {
             let clientsURL = nbConfig.clientsDirectory
                 ?? nbConfig.imagesDirectory.appendingPathComponent("NetBootClients", isDirectory: true)
             let shadows = NetBootClientShadowInfo.scan(clientsDirectory: clientsURL)
+            let a2Files = snap.apple2?.bootFiles
+                ?? A2BootBlockStore.load(fromDirectory: nbConfig.apple2.bootDirectory ?? nbConfig.imagesDirectory).metadata
             return .object([
                 "service_id": .string(serviceID),
                 "images_count": .int(snap.images.count),
                 "images": .array(snap.images.map(encodeNetBootImage)),
                 "client_shadows": MCPValueCodec.encodeValue(shadows),
+                "apple2_boot_files": .array(a2Files.map(encodeA2BootFile)),
             ])
 
         case (.arap(let arap), "disconnect_client"):
