@@ -479,6 +479,39 @@ Connect to any classic Mac, AppleShare IP, Netatalk, or Mac OS X AFP server from
 - **Previewing files & resources in place:** Double-click files or choose **View Resources** — see [File and resource viewers](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/docs/file-sharing/#file-and-resource-viewers).
 - **Headless CLI:** For interactive or scripted transfers, use [`aft afp connect`](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/docs/cli/#aft-afp-connect).
 
+## Scheduled incremental backups
+
+Aging vintage Mac SCSI drives fail regularly. AfterTalk can automatically pull incremental backups from your classic Macs over AFP (AppleTalk or TCP/IP) into timestamped local snapshot folders while preserving 100% of data forks, resource forks, 32-byte FinderInfo, Type/Creator codes, and creation/modification dates.
+
+1. Open **Settings → Backups**, click **Add Target…** (to create a custom target or import a saved server with its Keychain credentials), and choose the volume, local snapshot folder, schedule (**Manual Only**, **Hourly**, **Daily**, or **Weekly**), and optional retention count.
+2. Click **Start** to enable the background backup scheduler.
+3. Click **Activity…** (or **Network → Backup Activity…**) to inspect overdue warnings, watch live incremental transfers, trigger **Back Up Now**, and click **Reveal Snapshot** on any historical snapshot.
+
+Each snapshot compares AFP modification dates, data/resource fork lengths, and 32-byte FinderInfo against the previous snapshot’s `manifest.json`. Unchanged files are hard-linked from the previous snapshot (along with companion `._*` AppleDouble sidecars on Linux), so every timestamped snapshot folder is completely browseable while staying fast and space-efficient.
+
+![Backups settings in AfterTalk showing three configured vintage Mac targets and target schedule configuration](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/gui/light/settings-backups.png)
+![Backups settings in AfterTalk showing three configured vintage Mac targets and target schedule configuration](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/gui/dark/settings-backups.png)
+
+*Scheduled Backups configuration in AfterTalk Settings*
+
+![Backup Activity window in AfterTalk showing healthy, live-running, and overdue vintage Mac backup targets with inline transfer progress and snapshot history](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/gui/light/backup-activity.png)
+![Backup Activity window in AfterTalk showing healthy, live-running, and overdue vintage Mac backup targets with inline transfer progress and snapshot history](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/gui/dark/backup-activity.png)
+
+*Backup Activity monitoring vintage Mac backup health, live progress, and snapshot history*
+
+### Run from Terminal or cron
+
+```bash
+# One-shot incremental backup (great for cron or a headless Raspberry Pi)
+aft afp backup --host 192.168.1.54 --user alex --password-stdin \
+  --volume "Macintosh HD" --dest "$HOME/Vintage Backups/PowerMacG4" --keep 14
+
+# Inspect existing snapshots and overdue health
+aft afp backup --dest "$HOME/Vintage Backups/PowerMacG4" --list-snapshots
+```
+
+See [`aft afp backup`](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/docs/cli/#aft-afp-backup) for `--schedule`, `--dry-run`, `--overdue-hours`, `--json`, and AppleTalk transport flags.
+
 ## Mounting shared disks
 
 Mount a vintage Mac’s shared volume directly in the host OS so any application can read and write its files while preserving resource forks and Finder metadata.
@@ -566,24 +599,35 @@ Sampled `'snd '` resources (Sound Manager Format 1 and HyperCard Format 2; `stdS
 
 *Playable `'snd '` sound resource with waveform and WAV export*
 
-### 3-pane Resource Fork Viewer
+### 3-pane Resource Fork Viewer & 68K Disassembler
 
-Modeled on [ResEdit](https://macintoshgarden.org/apps/resedit), the Resource Viewer transparently decompresses System `dcmp 0–3` resources across three panes (types, IDs/names, and inspector with a **Show Hex** toggle):
+Modeled on [ResEdit](https://macintoshgarden.org/apps/resedit), the Resource Viewer works on both live AppleShare files and files inside Classic HFS disk images (`.dsk`/`.img`), transparently decompressing System `dcmp 0–3` resources across three panes (types, IDs/names, and a Platinum tabbed inspector with **Preview** / **68K Disassembly** and **Hex Dump** tabs plus 1-click **Copy** and **Export…** buttons):
 
-| Resource types                                         | Preview                                                                                                                                      |
-| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ICN#`, `icl8`, `icl4`, `ics#`, `ics8`, `ics4`         | 2× and 1× classic pixel-art icons with companion masks                                                                                       |
-| `PICT`                                                 | Rendered QuickDraw picture with **Fit** toggle and **Export PNG…**                                                                           |
-| `snd `                                                 | Sampled waveform, **Play / Stop**, and **Export WAV…**                                                                                       |
-| `styl`, `TEXT`                                         | Rendered [SimpleText](https://macintoshgarden.org/apps/simpletext) preview plus **Style Table** (offset, font, size, style bits, RGB swatch) |
-| `STR `, `STR#`                                         | Decoded MacRoman Pascal string and numbered string lists                                                                                     |
-| `vers`                                                 | Parsed major/minor/bugfix version, release stage, short version, and Get Info string                                                         |
-| All other types (`CODE`, `MENU`, `DLOG`, `BNDL`, etc.) | Formatted hex and ASCII inspector                                                                                                            |
+| Resource types                                                 | Preview & Export                                                                                                                                                                                                                                 |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DLOG`, `DITL`, `ALRT`, `WIND`                                 | Interactive miniature Classic Mac dialog/alert/window wireframe (click DITL rows to highlight bounds), stage/procID/positioning metadata, **Copy Text**, **Export .txt…**                                                                        |
+| `MENU`, `MBAR`                                                 | Classic Mac menu bar strip preview and decoded item table (⌘-keys, marks, submenus, QuickDraw styles)                                                                                                                                            |
+| `CURS`, `crsr`                                                 | Pixel-crisp 8× and 1× cursor preview with toggleable hotspot crosshair, 1-bit mask preview, and **Export PNG…**                                                                                                                                  |
+| `PAT `, `ppat`                                                 | Zoomed single tile + live tiled pattern swatch preview and **Export PNG…**                                                                                                                                                                       |
+| `cicn`, `ICN#`, `icl8`, `icl4`, `ics#`, `ics8`, `ics4`         | Zoomed and 1× pixel-art icons alongside their 1-bit transparency masks, plus **Export PNG…**                                                                                                                                                     |
+| `NFNT`, `FONT`                                                 | Font metrics (`ascent`/`descent`/`leading`/`widMax`), live editable sample text renderer in the actual bitmap font, and **Export PNG…**                                                                                                          |
+| `clut`, `pltt`                                                 | Interactive color swatch grid displaying index, `#RRGGBB`, 8-bit & 16-bit QuickDraw RGB values, and Palette Manager usage/tolerance                                                                                                              |
+| `CODE`, `DRVR`, `WDEF`, `CDEF`, `MDEF`, `LDEF`, `INIT`, `cdev` | Pure-Swift Motorola 68000 disassembler (`CODE 0` Jump Tables, `CODE` Near/Far segment headers, `DRVR` entry points, MacsBug symbols, and 839 Classic Mac A-line OS/Toolbox trap annotations) with live filter, **Copy Text**, and **Export .s…** |
+| `PICT`                                                         | Rendered QuickDraw picture with **Fit** toggle and **Export PNG…**                                                                                                                                                                               |
+| `snd `                                                         | Sampled waveform, **Play / Stop**, and **Export WAV…**                                                                                                                                                                                           |
+| `styl`, `TEXT`                                                 | Rendered [SimpleText](https://macintoshgarden.org/apps/simpletext) preview plus **Style Table** (offset, font, size, style bits, RGB swatch)                                                                                                     |
+| `vers`, `STR `, `STR#`, `BNDL`, `FREF`, `SIZE`, `cfrg`         | Structured metadata tables (BCD versions, Script Manager regions, Finder bundle mappings, MultiFinder memory flags, PowerPC/CFM-68K code fragments)                                                                                              |
+| All other resource types                                       | Formatted hex and ASCII inspector with **Copy Hex**, **Export Hex…**, and **Export Raw…**                                                                                                                                                        |
 
-![AfterTalk Resource Viewer inspecting the resource fork of StuffIt Expander with decoded color icon preview and hex dump](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/gui/light/resource-viewer.png)
-![AfterTalk Resource Viewer inspecting the resource fork of StuffIt Expander with decoded color icon preview and hex dump](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/gui/dark/resource-viewer.png)
+![AfterTalk Resource Viewer showing an interactive miniature DLOG and DITL dialog wireframe with item bounds table and Copy and Export controls](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/gui/light/resource-viewer.png)
+![AfterTalk Resource Viewer showing an interactive miniature DLOG and DITL dialog wireframe with item bounds table and Copy and Export controls](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/gui/dark/resource-viewer.png)
 
-*3-pane Resource Fork Viewer displaying a decoded `icl8` color icon and hex dump*
+*ResEdit-style Resource Viewer rendering an interactive `'DLOG'`/`'DITL'` dialog wireframe*
+
+![AfterTalk Resource Viewer disassembling a Classic Mac 68K CODE segment with Motorola 68000 instructions, A-line Mac Toolbox trap annotations, search filter, and Export .s button](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/gui/light/resource-viewer-68k.png)
+![AfterTalk Resource Viewer disassembling a Classic Mac 68K CODE segment with Motorola 68000 instructions, A-line Mac Toolbox trap annotations, search filter, and Export .s button](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/gui/dark/resource-viewer-68k.png)
+
+*Pure-Swift Motorola 68000 disassembler with Classic Mac A-line OS and Toolbox trap comments*
 
 ### Get Info metadata inspector
 
@@ -643,11 +687,12 @@ AFTERTALK_PASSWORD="secret" aft afp unpack Marathon.img.sit.hqx "/Games" \
 aft mac inspect Fonts.sit
 aft mac decode Fonts.sit.hqx --recursive --output-dir ./Unpacked
 aft mac diskimage list Utilities.dsk
-aft mac resources SimpleText.bin
+aft mac resources SimpleText.bin --type DLOG --id 128
+aft mac disasm SimpleText.bin --type CODE --id 1 --output main.s
 aft mac icon SimpleText.bin --size 32 --output simpletext.png
 ```
 
-See [`aft afp unpack`](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/docs/cli/#aft-afp-unpack) and [`aft mac`](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/docs/cli/#aft-mac--classic-mac-archives-disk-images--resources) for every recursive unpack, encode, decode, disk image, resource, and icon flag.
+See [`aft afp unpack`](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/docs/cli/#aft-afp-unpack) and [`aft mac`](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/docs/cli/#aft-mac--classic-mac-archives-disk-images--resources) for every recursive unpack, encode, decode, disk image, resource, 68K disassembly, and icon flag.
 
 # Printing
 
@@ -749,7 +794,7 @@ AfterTalk shows a vintage Mac’s screen in a window and sends it your clicks an
 1. On the vintage Mac, enable remote access in Apple Network Assistant 3.6–4.0, Apple Remote Desktop 1.0–1.2, or Timbuktu Pro 3–5 and allow the privileges you need.
 2. In AfterTalk, open **Chooser → Remote Control**. Click **Refresh** to scan again, or **Add IP…** to add a host by IP address (`ANA / ARD`, `Timbuktu`, or `Program Linking`).
 3. Select the Mac and click **Observe…** (view-only) or **Control…** (keyboard and mouse), then authenticate.
-4. Inside a live ANA/ARD screen window, use the top strip to switch between **Observe** and **Control** (**⌘⇧O** drops back to Observe), toggle **Lock…** / **Unlock**, open **Copy…**, or open **Actions…**. Inside a live Timbuktu screen window, use **FlashNote…** or **Disconnect**.
+4. Inside a live **ANA/ARD** or **Timbuktu Pro** screen window, use the single-row icon-only Classic Mac Platinum toolbar across the top to toggle between **Observe** and **Control**, capture crisp 1× screenshots or animated GIF recordings, send Classic Mac special key combinations, manage the clipboard, or run protocol-specific tools. Close the window to disconnect cleanly.
 
 If only **Program Linking…** is available for a Mac, you can [send AppleScript commands](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/docs/linking/) rather than viewing its screen.
 
@@ -758,10 +803,23 @@ If only **Program Linking…** is available for a Mac, you can [send AppleScript
 
 *Remote Control in AfterTalk’s Chooser*
 
-![Live Remote Control window in AfterTalk displaying a Mac OS 9.2.2 desktop with Observe, Control, Lock, Copy, and Actions toolbar buttons](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/gui/light/remote-screen.png)
-![Live Remote Control window in AfterTalk displaying a Mac OS 9.2.2 desktop with Observe, Control, Lock, Copy, and Actions toolbar buttons](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/gui/dark/remote-screen.png)
+![Live Remote Control window in AfterTalk displaying a Mac OS 9.2.2 desktop with the single-row icon-only Platinum toolbar for Observe/Control, 1× Screenshot, GIF Recording, Send Keys, Clipboard, Lock Screen, and Actions](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/gui/light/remote-screen.png)
+![Live Remote Control window in AfterTalk displaying a Mac OS 9.2.2 desktop with the single-row icon-only Platinum toolbar for Observe/Control, 1× Screenshot, GIF Recording, Send Keys, Clipboard, Lock Screen, and Actions](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/gui/dark/remote-screen.png)
 
 *Controlling a Mac OS 9.2.2 desktop in AfterTalk’s Remote Control window*
+
+## Remote Control toolbar
+
+Both **ANA/ARD** and **Timbuktu Pro** remote screen windows share a compact single-row icon-only Platinum toolbar above the live Mac display:
+
+- **Observe | Control toggle** — Two-segment icon toggle (Eye | Arrow Cursor) available on both **ANA/ARD** and **Timbuktu Pro**. Switch freely between view-only **Observe** and interactive **Control** (**⌘⇧O** returns to Observe) without reconnecting; on Observe-only Timbuktu sessions, Control remains disabled.
+- **1× PNG Screenshot (`⌘⇧S`)** — Saves the live remote framebuffer at exact native 1× pixel resolution as a lossless PNG (no bilinear scaling blur).
+- **Animated GIF Recording (`⌘⇧R`)** — Records the live remote screen off-thread to a compact animated GIF89a using a Classic Mac 256-color palette and delta sub-frames. While recording, the button switches to a pressed Stop control with a live elapsed timer (`■ 0:12`); click it (or press **⌘⇧R**) to stop and save the `.gif`.
+- **Send Keys (`Keys ▾`)** — Sends authentic Classic Mac ADB virtual keycodes and modifier sequences for shortcuts normally intercepted by modern macOS, Linux, or browsers:
+  - **System shortcuts:** `Cmd+Shift+3` (Classic Mac screenshot), `Cmd+Shift+4` (selection screenshot), `Cmd+Opt+Esc` (Force Quit), `Cmd+Power` (MacsBug / MicroBug interrupt), and `Cmd+Tab` (Application Switcher).
+  - **Extended keys:** `Help`, `Clear`, `Forward Delete (Del)`, and function keys `F1`–`F15`.
+- **Clipboard (`Clipboard ▾`)** — **Pull Clipboard from Mac**, **Push Clipboard to Mac**, **Type Clipboard as Keystrokes**, and checkable **Auto-Sync Clipboard**.
+- **Protocol tools** — **Send FlashNote…** in Timbuktu Pro windows, or **Lock Screen / Unlock Screen** and **Actions ▾** (`Copy Items…`, `Send Message…`, `Text Chat…`, `Audio…`, `Share Screen…`, `Refresh`) in ANA/ARD windows.
 
 ## Remote actions (`Actions…`)
 
@@ -817,7 +875,7 @@ Choose **Quit Applications…** to send a Quit Apple Event to every running appl
 - **Info… & Message… (ANA & ARD 1.x)** — Inspect remote hardware, network, running apps, and mounted volumes (**Computer Info**), or pop up an administrator alert dialog (**Send Message**).
 - **Lock Screen… / Unlock Screen (ANA & ARD 1.x)** — Engage or release the Screen Curtain with an optional custom message.
 - **Workstation management (ANA & ARD 1.x):** **Open Application…**, **Empty Trash**, **Log Out User**, **Sleep Computer…**, **Restart Computer…**, and **Shut Down Computer…**.
-- **Send FlashNote… (Timbuktu Pro 3–5)** — Send an instant FlashNote message to a Timbuktu host (from **Chooser → Actions…**, right-click, or **FlashNote…** in the live Timbuktu remote screen strip).
+- **Send FlashNote… (Timbuktu Pro 3–5)** — Send an instant FlashNote message to a Timbuktu host (from **Chooser → Actions…**, right-click, or the **FlashNote** button in the live Timbuktu remote screen toolbar).
 
 *(Hosts that also advertise `PPCToolBox` include **Program Linking…** in the same menu.)*
 
@@ -1039,6 +1097,10 @@ Connections are end-to-end encrypted and isolated per peer. Friends who connect 
 3. To change permissions later, double-click your friend in **Trusted**. Adjust what’s shared, or click **Remove** to revoke trust.
 
 If a peer appears offline, click **Activity…** in Peers settings to check direct UDP connectivity and relay status.
+
+### Automatic Low-Latency Game Traffic Prioritization
+
+Classic AppleTalk lockstep games like **Marathon** and **Bolo** rely on unbatched real-time DDP datagrams that can stutter behind noisy NBP, RTMP, ZIP, or print-spooling traffic over the internet. AfterTalk’s P2P transport automatically prioritizes real-time game DDP datagrams and AEP latency probes ahead of interactive file sharing and background chatter — with built-in anti-starvation scheduling so RTMP, NBP, and ZIP keepalives always stay healthy even during saturated transfers, with no manual toggle required.
 
 ![Peers Activity window in AfterTalk showing connected direct and relayed peers, AppleTalk network aliases, and Open in Chooser](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/gui/light/peers-activity.png)
 ![Peers Activity window in AfterTalk showing connected direct and relayed peers, AppleTalk network aliases, and Open in Chooser](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/gui/dark/peers-activity.png)
@@ -1349,6 +1411,21 @@ The remaining tabs inspect lower-level state:
 - **Resolve:** Look up an NBP name or AppleTalk address (`net.node.socket`) and resolve its Ethernet MAC address via AARP.
 - **Ping:** Send AEP echo requests to an NBP name or AppleTalk address and measure packet loss and round-trip time.
 
+## Remote Computer Get Info (`⌘I`)
+
+Select any Classic Mac, file server, or printer in the **Network Map** or **Chooser** (AppleShare, Printers, or Remote Control) and press **`⌘I`** — or right-click and choose **Get Info** — to open AfterTalk’s unified Platinum Computer Get Info window.
+
+Get Info progressively enriches each host concurrently across every protocol it speaks:
+
+- **Identity & Network:** Host name, zone, AppleTalk `net.node`, transport fabric, AARP Ethernet MAC address with IEEE OUI vendor hint (Apple, Asante, Farallon, Dayna, QEMU, and more), active MacIP IPv4 lease, advertised TCP/IP addresses, and live AEP Echo ping RTT.
+- **Services & Capabilities:** Multi-column Geneva list summarizing AFP `FPGetSrvrInfo` / `DSIGetStatus` (versions, UAMs, capabilities, and custom 32×32 `ICN#` server icon), Apple Network Assistant / ARD status, Timbuktu Pro `GetHostInfo`, Program Linking `IPCListPorts` running apps, and PAP printer status (including ImageWriter II/LQ 2-byte binary bitmask decoding and a quick link into LaserWriter Utility).
+- **System & Software:** OS version, hardware model, CPU, RAM, display resolution and color depth, current user, frontmost application, screen lock state, startup disk, mounted volumes, and running processes — populated automatically from unauthenticated beacons (`0x01` / `0x23`) and optionally expanded via **Deep Probe…** (authenticated ANA `0x16` inventory or Classic Mac OS `Finder` Apple Events on stock System 7–9 Macs).
+
+![Remote Computer Get Info window in AfterTalk showing Identity and Network, Services and Capabilities, and System and Software for a Classic Mac](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/gui/light/remote-get-info.png)
+![Remote Computer Get Info window in AfterTalk showing Identity and Network, Services and Capabilities, and System and Software for a Classic Mac](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/gui/dark/remote-get-info.png)
+
+*Unified Remote Computer Get Info (`⌘I`) aggregating multi-protocol host telemetry*
+
 ## Packet Monitor
 
 Open the **Packet Monitor** tab (or choose **Packet Monitor…** directly) to capture and decode live AppleTalk frames on EtherTalk, LocalTalk over UDP, TashTalk, or AURP.
@@ -1373,6 +1450,19 @@ On macOS, **Helper Monitor** connects over XPC to the background `AfterTalkHelpe
 
 *Helper Monitor displaying active sessions in AfterTalk Helper*
 
+## Active LAN Game Lobbies & AEP Latency
+
+When a Classic Mac on your local network or behind a connected P2P peer advertises an active AppleTalk LAN game lobby (**Marathon**, **Marathon 2**, **Marathon Infinity**, **Bolo**, **Spectre Supreme**, **NetTrek**, **MazeWars+**, **Warcraft II**, **Myth**, **Strategic Conquest**, etc.), AfterTalk surfaces a crisp Platinum joystick icon in that Mac’s service icon row on the **Network Map** and runs a low-overhead background AppleTalk Echo Protocol (AEP) latency monitor (returning to 0% idle CPU whenever no game lobbies are active):
+
+- **Hover or Tab** over the joystick icon for a one-line Platinum tooltip showing the game title and zone (for example, `Marathon 2 (Alice Lab)`).
+- **Double-click** any game host or P2P peer for **Get Info** to inspect the **Active Game Lobbies** list and live AEP RTT/jitter measurements, including a lockstep stall caution whenever RTT exceeds 60 ms, jitter exceeds 15 ms, or packet loss risks stalls (such as Marathon’s DDP token ring).
+- **Right-click** any game host to **Ping Host (AEP)…**, **Filter in Packet Monitor**, or **Invite Peer…**.
+
+![Network Map in AfterTalk showing active AppleTalk LAN game lobbies with a Platinum joystick icon](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/gui/light/network-map-games.png)
+![Network Map in AfterTalk showing active AppleTalk LAN game lobbies with a Platinum joystick icon](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/gui/dark/network-map-games.png)
+
+*Network Map showing active LAN game lobbies (`Bolo` on Quadra 800 and `Marathon 2` on PowerBook G3)*
+
 ## Diagnostics from Terminal
 
 Every diagnostic view has a matching `aft talk` command. Replace `en0` with your Ethernet interface, or swap `--interface en0` for `--ltoudp`, `--serial-device /dev/cu.usbserial-...`, or `--aurp host`:
@@ -1384,11 +1474,17 @@ aft talk zones --interface en0
 # Discover all NBP entities across all zones (add --watch for live updates)
 aft talk discover --interface en0 --all
 
+# Discover active AppleTalk LAN game lobbies and measure live AEP RTT/jitter
+aft talk discover --interface en0 --games --ping
+
 # Resolve an NBP name or AppleTalk address to its AARP MAC address
 aft talk resolve --interface en0 Mac9
 
 # Send AppleTalk Echo Protocol (AEP) pings
 aft talk ping --interface en0 Mac9 --count 4 --size 32
+
+# Run unified multi-protocol Remote Computer Get Info (add --deep or --json)
+aft talk info --interface en0 "Quadra 800"
 
 # Live AppleTalk packet dissector with protocol filter and hex/ASCII dump
 aft talk sniff --interface en0 --filter nbp,asp,zip --hex
@@ -1481,12 +1577,13 @@ Every `aft` command accepts these global options:
 
 Avoid passing passwords directly on the command line (where they appear in process listings). Prefer `--password-stdin` or these environment variables:
 
-| Environment variable        | Used by                                                                                                                         |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `AFTERTALK_PASSWORD`        | `aft afp connect`, `aft afp unpack`, `aft afp mount`, `aft afp passwd` (current password), `aft ana`, `aft timbuktu`, `aft ppc` |
-| `AFTERTALK_NEW_PASSWORD`    | `aft afp passwd` (new password)                                                                                                 |
-| `AFTERTALK_SERVER_PASSWORD` | `aft afp serve --auth-user`                                                                                                     |
-| `AFTERTALK_ARAP_PASSWORD`   | `aft talk arap` and `aft talk dialin`                                                                                           |
+| Environment variable        | Used by                                                                                                                                           |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AFTERTALK_PASSWORD`        | `aft afp connect`, `aft afp unpack`, `aft afp backup`, `aft afp mount`, `aft afp passwd` (current password), `aft ana`, `aft timbuktu`, `aft ppc` |
+| `AFTERTALK_VOLUME_PASSWORD` | `aft afp backup` (password-protected AFP volumes)                                                                                                 |
+| `AFTERTALK_NEW_PASSWORD`    | `aft afp passwd` (new password)                                                                                                                   |
+| `AFTERTALK_SERVER_PASSWORD` | `aft afp serve --auth-user`                                                                                                                       |
+| `AFTERTALK_ARAP_PASSWORD`   | `aft talk arap` and `aft talk dialin`                                                                                                             |
 
 ## Common AppleTalk transport options
 
@@ -1508,26 +1605,31 @@ Most AppleTalk commands (`talk`, `afp`, `print`, `ppc`, `ana`, `timbuktu`) share
 
 Discover zones and services, resolve addresses, send AEP echo pings, inspect live frames, or answer serial/modem dial-in calls.
 
-| Subcommand                          | Description                                                             | Key flags                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| ----------------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `aft talk discover`                 | Discover NBP entities (`AFPServer` by default), SLP, or Bonjour servers | `--zone <zone>`, `--name <pattern>`, `--type <type>`, `--all`, `--slp`, `--include-slp`, `--slp-scope <scope>`, `--bonjour`, `--include-bonjour`, `--timeout <sec>`, `--watch`                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `aft talk zones`                    | Query AppleTalk routers and list zones via RTMP/ZIP                     | `--local-only`, `--timeout <sec>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `aft talk resolve <target>`         | Resolve an NBP name or `net.node` address to its MAC address via AARP   | `--local-node <1-254>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `aft talk ping <target>`            | Send AppleTalk Echo Protocol (AEP) echo requests                        | `-c, --count <n>` (`0` = unlimited), `--interval <sec>`, `-s, --size <0-585>`, `-t, --timeout <sec>`, `--local-node <1-254>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `aft talk sniff`                    | Live AppleTalk packet dissector                                         | `--filter <aarp,rtmp,zip,nbp,atp,asp,pap,aep,adsp,ddp>`, `-c, --count <n>`, `--hex`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `aft talk tashtalk`                 | Probe attached USB serial ports via TashTalk v2 Self-ID (`0x04`)        | `--device <path>`, `--timeout-ms <400>`, `--json`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `aft talk dialin` *(alias: `arap`)* | Run unified ARAP 1.0/2.0 & PPP dial-in server over serial or TCP        | `--protocol <auto\|arap\|ppp>`, `--ppp`, `--serial <dev>`, `--list-serial-ports`, `--baud <rate>`, `--no-flow-control`, `--tcp-port <port>`, `--tcp-host <ip>`, `--modem-answer`, `--modem-init <AT>`, `--guest`, `--user <name>`, `--password-stdin`, `--zone <zone>`, `--network <net>`, `--server-name <name>`, `--banner <text>`, `--max-connect-time <sec>`, `--ppp-subnet <cidr>`, `--ppp-gateway <ip>`, `--ppp-pool-start <ip>`, `--ppp-pool-end <ip>`, `--ppp-dns <ip>`, `--ppp-secondary-dns <ip\|none>`, `--ppp-auth <auto\|pap\|chap\|none>`, `--ppp-mru <bytes>`, `--no-icmp-proxy`, `--bridge-port <spec>` |
+| Subcommand                          | Description                                                                                                                    | Key flags                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aft talk discover`                 | Discover NBP entities (`AFPServer` by default), LAN game lobbies, SLP, or Bonjour servers                                      | `--zone <zone>`, `--name <pattern>`, `--type <type>`, `--all`, `--games`, `--ping`, `--slp`, `--include-slp`, `--slp-scope <scope>`, `--bonjour`, `--include-bonjour`, `--timeout <sec>`, `--watch`                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `aft talk zones`                    | Query AppleTalk routers and list zones via RTMP/ZIP                                                                            | `--local-only`, `--timeout <sec>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `aft talk resolve <target>`         | Resolve an NBP name or `net.node` address to its MAC address via AARP                                                          | `--local-node <1-254>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `aft talk ping <target>`            | Send AppleTalk Echo Protocol (AEP) echo requests                                                                               | `-c, --count <n>` (`0` = unlimited), `--interval <sec>`, `-s, --size <0-585>`, `-t, --timeout <sec>`, `--local-node <1-254>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `aft talk info <target>`            | Multi-protocol Remote Computer / Printer Get Info probe (NBP, AARP/OUI, AEP, AFP, ANA, Timbuktu, PPC, PAP, optional Finder AE) | `--zone <zone>`, `--tcp`, `--port <port>`, `--ping-count <n>`, `--timeout <sec>`, `--deep`, `-u, --user <name>`, `--password-stdin`, `--json`                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `aft talk sniff`                    | Live AppleTalk packet dissector                                                                                                | `--filter <aarp,rtmp,zip,nbp,atp,asp,pap,aep,adsp,ddp>`, `-c, --count <n>`, `--hex`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `aft talk tashtalk`                 | Probe attached USB serial ports via TashTalk v2 Self-ID (`0x04`)                                                               | `--device <path>`, `--timeout-ms <400>`, `--json`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `aft talk dialin` *(alias: `arap`)* | Run unified ARAP 1.0/2.0 & PPP dial-in server over serial or TCP                                                               | `--protocol <auto\|arap\|ppp>`, `--ppp`, `--serial <dev>`, `--list-serial-ports`, `--baud <rate>`, `--no-flow-control`, `--tcp-port <port>`, `--tcp-host <ip>`, `--modem-answer`, `--modem-init <AT>`, `--guest`, `--user <name>`, `--password-stdin`, `--zone <zone>`, `--network <net>`, `--server-name <name>`, `--banner <text>`, `--max-connect-time <sec>`, `--ppp-subnet <cidr>`, `--ppp-gateway <ip>`, `--ppp-pool-start <ip>`, `--ppp-pool-end <ip>`, `--ppp-dns <ip>`, `--ppp-secondary-dns <ip\|none>`, `--ppp-auth <auto\|pap\|chap\|none>`, `--ppp-mru <bytes>`, `--no-icmp-proxy`, `--bridge-port <spec>` |
 
 ```bash
 # Discover every AppleTalk entity across all zones on en0
 aft talk discover --interface en0 --all
 
+# List active LAN game lobbies with live AEP RTT/jitter and lockstep stall checks
+aft talk discover --interface en0 --games --ping
+
 # Discover AFP-over-TCP servers via SLP (Mac OS 8.5–9) or Bonjour (Mac OS X)
 aft talk discover --slp
 aft talk discover --bonjour
 
-# Ping a Mac over EtherTalk and sniff NBP/ASP traffic with hex output
+# Ping a Mac over EtherTalk, inspect all its protocols, and sniff NBP/ASP traffic
 aft talk ping --interface en0 "Power Mac G4" --count 4 --size 32
+aft talk info --interface en0 "Power Mac G4" --json
 aft talk sniff --interface en0 --filter nbp,asp,zip --hex
 
 # List serial adapters, then start an Auto ARAP/PPP dial-in server on TCP 2323
@@ -1636,6 +1738,31 @@ aft afp mount "$HOME/MacShare" --host 192.168.1.50 \
   --user alex --password-stdin --volume "Macintosh HD"
 ```
 
+### `aft afp backup`
+
+Run one-shot or continuously scheduled incremental AFP pull-backups from a vintage Mac into timestamped local snapshot directories (`<dest>/<YYYY-MM-DD_HHMMSS>/<VolumeName>/` plus `manifest.json`). Preserves data forks, resource forks, 32-byte FinderInfo, Type/Creator codes, and creation/modification dates while hard-linking unchanged files from the previous snapshot.
+
+- **Required:** `-d, --dest <dir>` (plus `-H, --host <host|net.node.socket>` unless `--list-snapshots` is set)
+- **Connection & auth:** same transport/auth flags as `aft afp connect` (`-p/--port`, `--transport`, `-i/--interface`, `--ltoudp`, `--ltoudp-group`, `--ltoudp-port`, `--serial-device`, `--aurp`, `--aurp-local-port`, `--local-node`, `-u/--user`, `-P/--pass`, `--password-stdin`, `-g/--guest`, `--uam`, `-v/--volume`, `--volume-password`, `--path <subpath>`)
+- **Backup & scheduling:** `--dry-run`, `--list-snapshots`, `--schedule <hourly|daily|weekly>`, `--keep <n>`, `--overdue-hours <hours>`, `--include-system-folders`, `--name <label>`, `--json`
+
+```bash
+# One-shot incremental backup over TCP/IP (for cron)
+aft afp backup --host 192.168.1.54 --user alex --password-stdin \
+  --volume "Macintosh HD" --dest "$HOME/Vintage Backups/G4" --keep 14
+
+# Dry-run incremental diff over EtherTalk without touching disk
+aft afp backup --transport ethertalk --interface en0 --host 65280.88.250 \
+  --guest --volume "Macintosh HD" --dest "$HOME/Vintage Backups/Quadra800" --dry-run
+
+# Continuous daily backup daemon on a headless Raspberry Pi
+AFTERTALK_PASSWORD="secret" aft afp backup --host 192.168.1.54 --user alex \
+  --volume "Macintosh HD" --dest /srv/backups/g4 --schedule daily --keep 30
+
+# List snapshots and check overdue health
+aft afp backup --dest /srv/backups/g4 --list-snapshots --overdue-hours 36 --json
+```
+
 ***
 
 ## `aft print` — AppleTalk PAP, LPR & AirPrint
@@ -1701,13 +1828,13 @@ aft ana copy --interface en0 "Power Mac G4" ./ReadMe.txt --dest desktop --open
 Shared transport flags: `--transport <ethertalk|tcp>`, `-i/--interface`, `--ltoudp`, `--serial-device`, `--aurp`, `--zone`, `--port <407>`, `--timeout <5.0>`.
 Shared auth flags: `-u/--user`, `--password-stdin` (or `AFTERTALK_PASSWORD`), `--old-guest`, `--client-name`.
 
-| Subcommand                                | Description                                             | Key flags                                                                                                                                                |
-| ----------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `aft timbuktu list`                       | Discover Timbuktu hosts via NBP                         | *(transport options)*                                                                                                                                    |
-| `aft timbuktu info <host>`                | Inspect identity, auth method, and capabilities         | `--service <control\|observe\|send\|exchange>`                                                                                                           |
-| `aft timbuktu observe <host>`             | Capture live remote screen to PNG                       | `-o, --out <png>` (required), `--settle-ms <600>`                                                                                                        |
-| `aft timbuktu input <host>`               | Send remote mouse/keyboard events                       | `--click <x,y>`, `--double-click <x,y>`, `--move <x,y>`, `--type <text>`, `--press-return`, `--before-out <png>`, `--after-out <png>`, `--wait-ms <600>` |
-| `aft timbuktu flashnote <host> <message>` | Send a FlashNote message with optional file attachments | `--attach <path>` (repeatable)                                                                                                                           |
+| Subcommand                                | Description                                                          | Key flags                                                                                                                                                                                                                                                                                                                                      |
+| ----------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aft timbuktu list`                       | Discover Timbuktu hosts via NBP                                      | *(transport options)*                                                                                                                                                                                                                                                                                                                          |
+| `aft timbuktu info <host>`                | Inspect identity, auth method, and capabilities                      | `--service <control\|observe\|send\|exchange>`                                                                                                                                                                                                                                                                                                 |
+| `aft timbuktu observe <host>`             | Capture live remote screen to PNG                                    | `-o, --out <png>` (required), `--settle-ms <600>`                                                                                                                                                                                                                                                                                              |
+| `aft timbuktu input <host>`               | Send remote mouse/keyboard events and Classic Mac special key combos | `--click <x,y>`, `--double-click <x,y>`, `--move <x,y>`, `--key <name\|combo>` (`cmd+shift+3`, `cmd+opt+esc`, `cmd+power`, `cmd+tab`, `f1`–`f15`, `help`, `clear`, `del`, `return`, …), `--modifiers <command,shift,option,control,capslock>`, `--type <text>`, `--press-return`, `--before-out <png>`, `--after-out <png>`, `--wait-ms <600>` |
+| `aft timbuktu flashnote <host> <message>` | Send a FlashNote message with optional file attachments              | `--attach <path>` (repeatable)                                                                                                                                                                                                                                                                                                                 |
 
 ***
 
@@ -1783,20 +1910,20 @@ aft router start \
 
 Manage your encrypted peer identity, invites, trust requests, folder ACLs, and run the headless Internet Peering daemon.
 
-| Subcommand                                                  | Description                                                      | Key flags / arguments                                                                                                                       |
-| ----------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `aft p2p id`                                                | Print your Peer Code (`aft1…`), invite URI, and fingerprint      | —                                                                                                                                           |
-| `aft p2p invite`                                            | Generate a single-use auto-approve invite link                   | `--apple-share` / `--no-apple-share`, `--printing`, `--bridge`, `--name <name>`, `--expires-hours <168>`                                    |
-| `aft p2p trust <ref>`                                       | Send a signed Trust Request to a Peer Code or Invite URI         | `--note <text>`, `--name <name>`, `--zone <AfterTalk>`                                                                                      |
-| `aft p2p approve <peer>`                                    | Approve a pending incoming request                               | `--printing`, `--bridge`                                                                                                                    |
-| `aft p2p ignore <peer>` / `cancel <peer>`                   | Dismiss an incoming or cancel an outgoing request                | `<peer>` (ID prefix or fingerprint)                                                                                                         |
-| `aft p2p permissions <peer>`                                | Update per-peer sharing flags                                    | `--apple-share` / `--no-apple-share`, `--printing` / `--no-printing`, `--bridge` / `--no-bridge`                                            |
-| `aft p2p share-acl <peer> <share> <level>`                  | Override folder access for one peer                              | `<level>`: `default`, `hidden`, `read_only`, `read_write`                                                                                   |
-| `aft p2p revoke <peer>` / `block <peer>` / `unblock <peer>` | Revoke trust or manage blocked peers                             | `<peer>`                                                                                                                                    |
-| `aft p2p directory`                                         | Browse peers advertising on the public directory                 | `--wait <4>`                                                                                                                                |
-| `aft p2p status`                                            | Show local identity, trusted peers, pending requests, and blocks | —                                                                                                                                           |
-| `aft p2p export` / `import <file>`                          | Back up or restore your encrypted peer identity                  | `export`: `--out <file> --passphrase <pw>`; `import`: `--passphrase <pw>`                                                                   |
-| `aft p2p run`                                               | Run the headless Internet Peering daemon                         | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable) |
+| Subcommand                                                  | Description                                                      | Key flags / arguments                                                                                                                                                                                                    |
+| ----------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `aft p2p id`                                                | Print your Peer Code (`aft1…`), invite URI, and fingerprint      | —                                                                                                                                                                                                                        |
+| `aft p2p invite`                                            | Generate a single-use auto-approve invite link                   | `--apple-share` / `--no-apple-share`, `--printing`, `--bridge`, `--name <name>`, `--expires-hours <168>`                                                                                                                 |
+| `aft p2p trust <ref>`                                       | Send a signed Trust Request to a Peer Code or Invite URI         | `--note <text>`, `--name <name>`, `--zone <AfterTalk>`                                                                                                                                                                   |
+| `aft p2p approve <peer>`                                    | Approve a pending incoming request                               | `--printing`, `--bridge`                                                                                                                                                                                                 |
+| `aft p2p ignore <peer>` / `cancel <peer>`                   | Dismiss an incoming or cancel an outgoing request                | `<peer>` (ID prefix or fingerprint)                                                                                                                                                                                      |
+| `aft p2p permissions <peer>`                                | Update per-peer sharing flags                                    | `--apple-share` / `--no-apple-share`, `--printing` / `--no-printing`, `--bridge` / `--no-bridge`                                                                                                                         |
+| `aft p2p share-acl <peer> <share> <level>`                  | Override folder access for one peer                              | `<level>`: `default`, `hidden`, `read_only`, `read_write`                                                                                                                                                                |
+| `aft p2p revoke <peer>` / `block <peer>` / `unblock <peer>` | Revoke trust or manage blocked peers                             | `<peer>`                                                                                                                                                                                                                 |
+| `aft p2p directory`                                         | Browse peers advertising on the public directory                 | `--wait <4>`                                                                                                                                                                                                             |
+| `aft p2p status`                                            | Show local identity, trusted peers, pending requests, and blocks | —                                                                                                                                                                                                                        |
+| `aft p2p export` / `import <file>`                          | Back up or restore your encrypted peer identity                  | `export`: `--out <file> --passphrase <pw>`; `import`: `--passphrase <pw>`                                                                                                                                                |
+| `aft p2p run`                                               | Run the headless Internet Peering daemon                         | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--share <path\|Name=path>` (repeatable), `--auto-approve`, `--status-json` |
 
 ***
 
@@ -1828,15 +1955,18 @@ aft time query --sntp 127.0.0.1 --port 123
 
 Inspect, encode, decode, and extract Classic Mac files locally without a network connection.
 
-| Subcommand                  | Usage                                                                                                                             | Description                                                                                                                                                      |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `aft mac inspect`           | `aft mac inspect <file>`                                                                                                          | Identify and summarize `.bin`, `.hqx`, `.sit`, `.zip`, HFS disk images (`.dsk`/`.img`/`.smi`/DC42/NDIF/APM), AppleDouble (`._*`), resource forks, or local files |
-| `aft mac encode`            | `aft mac encode <input> -o <out> -f <macbinary\|binhex\|maczip> [--macbinary-version <1\|2\|3>] [--type <4CC>] [--creator <4CC>]` | Encode a local file (with its resource fork and FinderInfo) to MacBinary, BinHex 4.0, or lossless Mac `.zip` (`__MACOSX`)                                        |
-| `aft mac decode`            | `aft mac decode <input> [-o <output-dir>] [-r, --recursive] [--max-depth <4>]`                                                    | Decode `.bin`, `.hqx`, `.sit`, or `.zip` preserving forks and FinderInfo (pass `-r`/`--recursive` to peel all nested archive & disk-image layers)                |
-| `aft mac diskimage list`    | `aft mac diskimage list <image> [-p <path>]`                                                                                      | List files and folders inside a Classic HFS disk image                                                                                                           |
-| `aft mac diskimage extract` | `aft mac diskimage extract <image> <innerPath> [-o <output>]`                                                                     | Extract a file from an HFS disk image preserving forks and FinderInfo                                                                                            |
-| `aft mac resources`         | `aft mac resources <file> [-t <4CC>] [--id <int16>]`                                                                              | List or decode resources (`STR `, `STR#`, `vers`, `TEXT`, `PICT`, `snd `, `styl`, etc.)                                                                          |
-| `aft mac icon`              | `aft mac icon <file> [-s <16\|32>] [-o <png>]`                                                                                    | Render a file’s Classic Mac icon (`icl8`/`icl4`/`ICN#`/`ics8`/`ics4`/`ics#`) to PNG                                                                              |
+| Subcommand                  | Usage                                                                                                                             | Description                                                                                                                                                                                                                                                            |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aft mac inspect`           | `aft mac inspect <file>`                                                                                                          | Identify and summarize `.bin`, `.hqx`, `.sit`, `.zip`, HFS disk images (`.dsk`/`.img`/`.smi`/DC42/NDIF/APM), AppleDouble (`._*`), resource forks, or local files                                                                                                       |
+| `aft mac encode`            | `aft mac encode <input> -o <out> -f <macbinary\|binhex\|maczip> [--macbinary-version <1\|2\|3>] [--type <4CC>] [--creator <4CC>]` | Encode a local file (with its resource fork and FinderInfo) to MacBinary, BinHex 4.0, or lossless Mac `.zip` (`__MACOSX`)                                                                                                                                              |
+| `aft mac decode`            | `aft mac decode <input> [-o <output-dir>] [-r, --recursive] [--max-depth <4>]`                                                    | Decode `.bin`, `.hqx`, `.sit`, or `.zip` preserving forks and FinderInfo (pass `-r`/`--recursive` to peel all nested archive & disk-image layers)                                                                                                                      |
+| `aft mac diskimage list`    | `aft mac diskimage list <image> [-p <path>]`                                                                                      | List files and folders inside a Classic HFS disk image                                                                                                                                                                                                                 |
+| `aft mac diskimage extract` | `aft mac diskimage extract <image> <innerPath> [-o <output>]`                                                                     | Extract a file from an HFS disk image preserving forks and FinderInfo                                                                                                                                                                                                  |
+| `aft mac resources`         | `aft mac resources <file> [-t <4CC>] [--id <int16>] [--disasm] [--hex] [-e <path>]`                                               | List, decode, disassemble, or export resources (`DLOG`/`DITL`, `ALRT`, `WIND`, `MENU`/`MBAR`, `CURS`/`crsr`, `PAT `/`ppat`, `cicn`, `NFNT`/`FONT`, `clut`/`pltt`, `vers`, `STR `/`STR#`, `BNDL`/`FREF`, `SIZE`, `cfrg`, `CODE`/`DRVR`, `PICT`, `snd `, `styl`, `TEXT`) |
+| `aft mac disasm`            | `aft mac disasm <file> [-t <4CC>] [--id <int16>] [--max-instructions <n>] [-o <file.s>]`                                          | Disassemble Motorola 68000 code resources (`CODE` 0/segments, `DRVR`, `WDEF`, `CDEF`, `MDEF`, `LDEF`, `INIT`, `cdev`) with Classic Mac A-line OS/Toolbox trap annotations                                                                                              |
+| `aft mac icon`              | `aft mac icon <file> [-s <16\|32>] [-o <png>]`                                                                                    | Render a file’s Classic Mac icon (`icl8`/`icl4`/`ICN#`/`ics8`/`ics4`/`ics#`) to PNG                                                                                                                                                                                    |
+| `aft mac macpaint`          | `aft mac macpaint <file> [-o <png>]`                                                                                              | Inspect a Classic MacPaint (`PNTG`) bitmap and optionally export to PNG                                                                                                                                                                                                |
+| `aft mac hypercard`         | `aft mac hypercard <file> [-c <n>] [--scripts] [--export-png <png>] [--export-scripts <txt>]`                                     | Inspect a HyperCard 1.x/2.x (`STAK`) stack, render card PNGs, and dump HyperTalk scripts                                                                                                                                                                               |
 
 ***
 
@@ -1929,7 +2059,7 @@ Load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.codebu
 
 https://codebutler.github.io/AfterTalk/pr-preview/pr-392/docs/mcp/
 
-AfterTalk exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server so AI assistants can discover vintage Macs, browse and transfer files, inspect resource forks, recursively unpack nested Classic Mac archives (`.hqx`, `.bin`, `.sit`, `.zip`, `.dsk`/`.img`/`.smi`) via `mac_unpack_archive`, manage services, print, and run AppleScript — with per-client approval and optional Read-Only Mode.
+AfterTalk exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server so AI assistants can discover vintage Macs, run unified multi-protocol host probes (`talk_probe` across NBP, AARP/OUI, AEP, AFP, ANA, Timbuktu, Program Linking, PAP, and optional deep Finder Apple Events), browse and transfer files, inspect resource forks, recursively unpack nested Classic Mac archives (`.hqx`, `.bin`, `.sit`, `.zip`, `.dsk`/`.img`/`.smi`) via `mac_unpack_archive`, manage services, print, and run AppleScript — with per-client approval and optional Read-Only Mode.
 
 > **Archive unpacking over MCP:** In the `core` profile, `mac_unpack_archive` supports read-only dry-run inspection (omit `destination` or pass `"dry_run": true`) to report the unwrapped layer chain, fork sizes, and HFS Type/Creator codes even in **Read-Only Mode**, or writes the unpacked dual-fork Classic Mac tree directly to an `afp` or `local` `FileTarget` destination when mutating tools are permitted.
 
@@ -2061,6 +2191,14 @@ For clients that connect over Streamable HTTP, turn on **Local HTTP Endpoint** i
 http://127.0.0.1:8748/mcp
 ```
 
+## Classic Mac resource inspection & 68K disassembly
+
+Through `mac_list_resources` and `mac_read_resource` (working uniformly across live AFP files, local files, HFS disk images, and `.bin`/`.hqx`/`.sit` archives), AI assistants can inspect Classic Mac resource forks in structured form:
+
+- **Structured ResEdit decoding (`format: "auto"`):** Decodes `DLOG`/`DITL`, `ALRT`, `WIND`, `MENU`/`MBAR`, `clut`/`pltt`, `vers`, `STR `/`STR#`, `BNDL`/`FREF`, `SIZE`, `cfrg`, `styl`, and `TEXT` directly into JSON alongside formatted text summaries.
+- **Inline media (`format: "auto"` or `"media"`):** Returns PNG `ImageContent` for `PICT`, `cicn`, `CURS`/`crsr`, `PAT `/`ppat`, `NFNT`/`FONT`, and classic icon families (`ICN#`/`icl8`/`icl4`/`ics8`/`ics4`/`ics#`), plus WAV `AudioContent` for `'snd '` sound resources.
+- **Motorola 68000 disassembly (`format: "auto"` or `"disasm"`):** Disassembles `CODE` (Jump Tables and segments), `DRVR`, `WDEF`, `CDEF`, `MDEF`, `LDEF`, `INIT`, and `cdev` resources with Classic Mac A-line OS/Toolbox trap names and MacsBug symbols.
+
 ## Agent Skill
 
 Install AfterTalk’s official [Agent Skill](https://github.com/codebutler/AfterTalk/tree/main/skills/aftertalk) so your assistant knows Classic Mac workflows out of the box — including network discovery, preserving resource forks and Type/Creator codes, recommending [Program Linking](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/docs/linking/) and [Remote Control](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/docs/remote/) (Apple Network Assistant or Timbuktu Pro) for full automation, and falling back cleanly to the `aft` CLI:
@@ -2070,6 +2208,13 @@ npx skills add codebutler/AfterTalk
 ```
 
 Works with Claude Code, Codex, Cursor, Gemini CLI, and any other [Agent Skills](https://agentskills.io/)-compatible client.
+
+## Remote Control & GUI tools
+
+Under the `remote` and `gui` profiles, assistants can also drive live remote sessions and capture screens:
+
+- **`timbuktu_input` & `ana_input`** — Inject clicks, typed text, or Classic Mac ADB special keys and combinations (`action: "key"` with `key` such as `cmd+shift+3`, `cmd+shift+4`, `cmd+opt+esc`, `cmd+power`, `cmd+tab`, `f1`–`f15`, `help`, `clear`, or `del`, plus optional `modifiers`).
+- **`gui_dispatch`** — Trigger Remote Control toolbar actions in an open desktop Remote Control window (`remote_send_key`, `remote_screenshot`, `remote_record_start`, `remote_record_stop`) and inspect active recording state via `gui_get_state`.
 
 ## Run without the desktop app
 
@@ -2086,7 +2231,15 @@ On a headless computer or Raspberry Pi, launch `aft mcp --standalone` directly w
 }
 ```
 
-Standalone mode communicates over standard input and output (or `--transport http`) outside the desktop app’s **Clients** list. With the `services` or `all` profile, assistants can start, stop, inspect, and control background services — including AppleShare, virtual printers, the **AirPrint / IPP 2.0 Bridge** (`kind: "airprint_bridge"`, with `list_printers` and `list_jobs` actions via `service_action`), Retro Proxy, MacIP, Time, NetBoot, Router, and Dial-In. See [`aft mcp`](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/docs/cli/#aft-mcp--model-context-protocol-server) for every profile, pacing, and HTTP flag.
+## Discovering LAN games & inspecting P2P latency
+
+AI assistants can inspect active Classic Mac multiplayer game lobbies, AEP latency, and P2P priority queue telemetry using existing tools:
+
+- `talk_discover` with `games_only: true` filters NBP discovery to active LAN game lobbies (`game_lobbies`).
+- `talk_probe` includes `jitter_ms` and `lockstep_stall_risk` inside its `ping` AEP Echo report.
+- `p2p_status` reports read-only `ddp_priority_queue` counters (`always_on`, `realtime_dispatched`, `interactive_dispatched`, `background_dispatched`, `background_anti_starvation_dispatched`, and `dropped_background`).
+
+Standalone mode communicates over standard input and output (or `--transport http`) outside the desktop app’s **Clients** list. With the `services` or `all` profile, assistants can start, stop, inspect, and control background services — including AppleShare, **Scheduled Incremental Backups** (`kind: "backup"`, with `list_jobs`, `add_job`, `remove_job`, `run_now`, `cancel`, `list_snapshots`, and `refresh` via `service_action`), virtual printers, the **AirPrint / IPP 2.0 Bridge** (`kind: "airprint_bridge"`, with `list_printers` and `list_jobs` actions via `service_action`), Retro Proxy, MacIP, Time, NetBoot, Router, and Dial-In. See [`aft mcp`](https://codebutler.github.io/AfterTalk/pr-preview/pr-392/docs/cli/#aft-mcp--model-context-protocol-server) for every profile, pacing, and HTTP flag.
 
 ## Real-hardware service & transport options
 
