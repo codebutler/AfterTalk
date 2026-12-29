@@ -175,13 +175,15 @@ struct DialInCLIOptions: ParsableArguments {
 
         let allowGuest = guest || accounts.isEmpty
 
-        // Parse optional bridge ports so ARAP dial-in Macs can reach local EtherTalk / LToUDP / TashTalk networks.
+        // Parse optional bridge ports so ARAP dial-in Macs can reach local EtherTalk / UDP Ethernet / LToUDP / TashTalk networks.
         var extraPorts: [any RouterPort] = []
         for spec in bridgePort {
             let portCfg = try RouterPortConfig.parseCLISpec(spec)
             switch portCfg.kind {
             case .etherTalk:
                 extraPorts.append(EtherTalkRouterPort(config: portCfg))
+            case .udpEthernet:
+                extraPorts.append(UDPEthernetRouterPort(config: portCfg))
             case .ltoUDP:
                 extraPorts.append(LToUDPRouterPort(config: portCfg))
             case .tashTalk:
@@ -189,7 +191,7 @@ struct DialInCLIOptions: ParsableArguments {
             case .aurp:
                 extraPorts.append(AURPRouterPort(config: portCfg, passiveOnly: portCfg.passiveOnly))
             case .p2p, .arap:
-                throw ValidationError("Bridge port '\(spec)' must be an EtherTalk, LToUDP, TashTalk, or AURP port.")
+                throw ValidationError("Bridge port '\(spec)' must be an EtherTalk, UDP Ethernet, LToUDP, TashTalk, or AURP port.")
             }
         }
 
@@ -205,13 +207,23 @@ struct DialInCLIOptions: ParsableArguments {
                 )
                 extraPorts.append(LToUDPRouterPort(config: cfg))
             } else if let iface = parent.interface, !iface.isEmpty {
-                let cfg = RouterPortConfig(
-                    id: iface,
-                    kind: .etherTalk,
-                    interface: iface,
-                    seedMode: .nonSeed
-                )
-                extraPorts.append(EtherTalkRouterPort(config: cfg))
+                if UDPEthernetSpec.isUDPEthernetInterface(iface) {
+                    let cfg = RouterPortConfig(
+                        id: iface,
+                        kind: .udpEthernet,
+                        interface: iface,
+                        seedMode: .nonSeed
+                    )
+                    extraPorts.append(UDPEthernetRouterPort(config: cfg))
+                } else {
+                    let cfg = RouterPortConfig(
+                        id: iface,
+                        kind: .etherTalk,
+                        interface: iface,
+                        seedMode: .nonSeed
+                    )
+                    extraPorts.append(EtherTalkRouterPort(config: cfg))
+                }
             }
         }
 

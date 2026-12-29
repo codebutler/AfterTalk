@@ -205,23 +205,53 @@ struct SharedConfigAndParityTests {
         #expect(arap.authPolicy.users.count == 1)
 
         let router = try AppleTalkRouterConfig.build(
-            portSpecs: ["en0:100-105:Eng", "ltoudp:200:Local"],
+            portSpecs: ["en0:100-105:Eng", "udp://127.0.0.1:15000:110-115:QEMU", "ltoudp:200:Local"],
             aurpPeers: ["router.example.com:387"],
             aurpPassiveOnly: true,
             phase1TransitionRouting: true
         )
-        #expect(router.ports.count == 3)
+        #expect(router.ports.count == 4)
         #expect(router.phase1TransitionRouting == true)
         #expect(router.ports[0].phase1TransitionEnabled == true)
-        #expect(router.ports[1].isExtended == false)
-        #expect(router.ports[2].passiveOnly == true)
+        #expect(router.ports[1].kind == .udpEthernet)
+        #expect(router.ports[1].isExtended == true)
+        #expect(router.ports[1].phase1TransitionEnabled == true)
+        #expect(router.ports[2].isExtended == false)
+        #expect(router.ports[3].passiveOnly == true)
 
         let mcpRouter = try MCPServiceConfigParser.parseRouter([
-            "ports": .array([.string("en0:100-105:Eng"), .string("ltoudp:200:Local")]),
+            "ports": .array([
+                .string("en0:100-105:Eng"),
+                .string("udp-eth://127.0.0.1:15000:110-115:QEMU Lab"),
+                .object([
+                    "kind": .string("udp-eth"),
+                    "interface": .string("127.0.0.1:15001"),
+                    "seed_mode": .string("seed"),
+                    "network_range": .string("120-125"),
+                    "zones": .array([.string("QEMU Direct")]),
+                ]),
+                .string("ltoudp:200:Local"),
+            ]),
             "phase1_transition_routing": .bool(true),
         ])
         #expect(mcpRouter.phase1TransitionRouting == true)
-        #expect(mcpRouter.ports[0].phase1TransitionEnabled == true)
+        #expect(mcpRouter.ports.count == 4)
+        // Structured ports come first (additionalPorts), followed by string portSpecs:
+        let structuredUDP = try #require(mcpRouter.ports.first(where: { $0.interface == "udp://127.0.0.1:15001" }))
+        #expect(structuredUDP.kind == .udpEthernet)
+        #expect(structuredUDP.networkRange == AppleTalkNetworkRange(start: 120, end: 125))
+        #expect(structuredUDP.zones == ["QEMU Direct"])
+        #expect(structuredUDP.phase1TransitionEnabled == true)
+
+        let stringUDP = try #require(mcpRouter.ports.first(where: { $0.interface == "udp-eth://127.0.0.1:15000" }))
+        #expect(stringUDP.kind == .udpEthernet)
+        #expect(stringUDP.networkRange == AppleTalkNetworkRange(start: 110, end: 115))
+        #expect(stringUDP.zones == ["QEMU Lab"])
+        #expect(stringUDP.phase1TransitionEnabled == true)
+
+        let stringEth = try #require(mcpRouter.ports.first(where: { $0.interface == "en0" }))
+        #expect(stringEth.kind == .etherTalk)
+        #expect(stringEth.phase1TransitionEnabled == true)
 
         let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-nb-test-\(UUID().uuidString)")
         let clientsDir = tmpDir.appendingPathComponent("NetBootClients/NetBoot001", isDirectory: true)
@@ -861,6 +891,37 @@ struct SharedConfigAndParityTests {
         #expect(volParams.attributes.contains(.readOnly))
         try await client.closeVolume(volID)
         await client.disconnect()
+    }
+
+    @Test("StandaloneMCPBackend starts, inspects, and stops a live udp-eth router port")
+    func testMCPRouterUDPEthernetLifecycle() async throws {
+        let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
+        defer { Task { await backend.shutdown() } }
+
+        let started = try await backend.startService(
+            kind: "router",
+            config: [
+                "ports": .array([
+                    .string("udp-eth://127.0.0.1:15991:110-115:QEMU Lab"),
+                ]),
+            ],
+            serviceID: "router_udpeth_mcp"
+        )
+        defer {
+            Task { _ = try? await backend.stopService(serviceID: "router_udpeth_mcp", graceSeconds: nil, message: nil) }
+        }
+
+        #expect(started.objectValue?["kind"]?.stringValue == "router")
+        let ports = try #require(started.objectValue?["ports"]?.arrayValue)
+        #expect(ports.count == 1)
+        #expect(ports[0].objectValue?["kind"]?.stringValue == "UDP Ethernet (QEMU)")
+        #expect(ports[0].objectValue?["is_active"]?.boolValue == true)
+        #expect(ports[0].objectValue?["is_seeded"]?.boolValue == true)
+        #expect(ports[0].objectValue?["is_extended"]?.boolValue == true)
+        #expect(started.objectValue?["zones"]?.arrayValue?.compactMap(\.stringValue) == ["QEMU Lab"])
+
+        let stopped = try await backend.stopService(serviceID: "router_udpeth_mcp", graceSeconds: nil, message: nil)
+        #expect(stopped.objectValue?["stopped"]?.boolValue == true)
     }
 
     /// Minimal valid Classic HFS image with empty Catalog B-Tree for MCP service tests.

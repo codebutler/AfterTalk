@@ -117,6 +117,22 @@ public struct UDPEthernetSpec: Equatable, Hashable, Sendable {
         return lower.hasPrefix(interfacePrefix) || lower.hasPrefix(aliasPrefix)
     }
 
+    /// Parses a `udp://` or `udp-eth://` interface string, or a bare `<host>:<port>` /
+    /// `<localHost>:<localPort>@<remoteHost>:<remotePort>` endpoint (when the transport
+    /// kind is already known to be `.udpEthernet`, e.g., in GUI Settings or structured MCP
+    /// router port configs).
+    ///
+    /// - Parameter raw: Full URI or bare endpoint specification string.
+    /// - Returns: A parsed ``UDPEthernetSpec``, or `nil` if malformed.
+    public static func resolve(_ raw: String) -> UDPEthernetSpec? {
+        let trimmed = trimWhitespace(raw)
+        guard !trimmed.isEmpty else { return nil }
+        if isUDPEthernetInterface(trimmed) {
+            return parse(trimmed)
+        }
+        return parse("\(interfacePrefix)\(trimmed)")
+    }
+
     /// Parses a `udp://` or `udp-eth://` interface string into a ``UDPEthernetSpec``.
     ///
     /// Uses pure substring tokenization (no regular expressions) so parsing is
@@ -530,9 +546,13 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
         }
 
         do {
-            // Allow rapid re-binding when tests or CLI invocations reuse a fixed local port.
-            var reuse: Int32 = 1
-            _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+            // Allow rapid re-binding only when reusing an explicit fixed local port;
+            // leave SO_REUSEADDR off for OS-assigned ephemeral ports (localPort == 0)
+            // so concurrent processes/tests never collide on ephemeral UDP bindings.
+            if spec.localPort != 0 {
+                var reuse: Int32 = 1
+                _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+            }
 
             // Best-effort larger socket buffers so AFP/ATP bursts never drop in kernel queues.
             var bufSize: Int32 = 262_144
