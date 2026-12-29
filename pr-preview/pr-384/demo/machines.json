@@ -9,7 +9,7 @@
       "emulator": "snow",
       "icon": "./system6-32.png",
       "pixelatedIcon": true,
-      "autoStart": false,
+      "autoStart": true,
       "etherSeed": 19660868,
       "gestaltId": 9,
       "ethernetScsiId": 3,
