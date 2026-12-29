@@ -447,7 +447,8 @@ struct RemoteToolbarRecordButton: Screen {
         let elapsed = capture.formattedElapsedTime()
         let timerFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
         let timerW = UI.calcTextSize(elapsed, font: timerFont).x
-        return max(62, (8 + RemoteToolbarMetrics.iconSize + 5 + timerW + 8).rounded(.up))
+        // 8pt visual side padding + 12pt visible stop square + 5pt gap + timer digits + 8pt visual side padding
+        return max(58, (8 + 12 + 5 + timerW + 8).rounded(.up))
     }
 
     @UIBuilder var body: Void {
@@ -459,42 +460,56 @@ struct RemoteToolbarRecordButton: Screen {
         if capture.isRecording {
             let elapsed = capture.formattedElapsedTime()
             let timerFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
-            let timerFontSize: Float = AppFonts.charcoalSmall != nil ? 13 : UI.fontSize
-            let timerW = UI.calcTextSize(elapsed, font: timerFont).x
             let btnW = Self.width(capture: capture)
 
-            TapArea(id, size: ImVec2(btnW, h)) {
-                Canvas(width: btnW, height: h) { dl, rect in
-                    let l = Int32(rect.minX.rounded())
-                    let t = Int32(rect.minY.rounded())
-                    let r = Int32(rect.maxX.rounded())
-                    let b = Int32(rect.maxY.rounded())
-                    // Pressed Platinum bevel while recording
-                    platinum_draw_bevel_button(dl, l, t, r, b, winActive, true, true, 0)
+            WithFont(timerFont) {
+                let textSz = UI.calcTextSize(elapsed)
+                let timerFontSize = UI.fontSize
+                // `remoteStop_16.png` draws a centered 12×12 beveled red square inside its 16×16
+                // canvas (2pt transparent inset on every edge). Lay out against the visible 12×12
+                // stop glyph so the left margin, 5pt icon-to-digits gap, and right margin inside
+                // the pressed bevel are optically balanced.
+                let visualStopSize: Float = 12
+                let visualStopInset: Float = (iconSz - visualStopSize) * 0.5
+                let visualGap: Float = 5
 
-                    let contentW = iconSz + 5 + timerW
-                    let startX = (rect.minX + (btnW - contentW) * 0.5).rounded() + 1
-                    let iy = (rect.minY + (h - iconSz) * 0.5).rounded() + 1
-                    if icons.remoteStop16 != ImTextureID_Invalid {
-                        CImGui_DrawListAddImage(dl, icons.remoteStop16, startX, iy, startX + iconSz, iy + iconSz, 0xFFFFFFFF)
-                    }
+                TapArea(id, size: ImVec2(btnW, h)) {
+                    Canvas(width: btnW, height: h) { dl, rect in
+                        let l = Int32(rect.minX.rounded())
+                        let t = Int32(rect.minY.rounded())
+                        let r = Int32(rect.maxX.rounded())
+                        let b = Int32(rect.maxY.rounded())
+                        // Pressed Platinum bevel while recording
+                        platinum_draw_bevel_button(dl, l, t, r, b, winActive, true, true, 0)
 
-                    let textSz = UI.calcTextSize(elapsed, font: timerFont)
-                    let tx = (startX + iconSz + 5).rounded()
-                    let ty = (rect.minY + (h - textSz.y) * 0.5).rounded() + 1
-                    // Pressed CDEF 2 bevel uses dark pressed fill, so crisp white text on both Light & Dark pressed bevels
-                    let textCol: ImU32 = IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
-                    if let font = timerFont {
-                        elapsed.withCString { cstr in
-                            CImGui_DrawListAddText(dl, font, timerFontSize, tx, ty, textCol, cstr)
+                        let visualContentW = visualStopSize + visualGap + textSz.x
+                        // Compensate for Charcoal's ~1.5pt trailing right side-bearing on digits so the
+                        // visual left and right margins inside the pressed bevel match to the pixel.
+                        let visualStartX = (rect.minX + (btnW - visualContentW) * 0.5 + 0.75).rounded()
+                        let ix = visualStartX - visualStopInset
+                        let iy = (rect.minY + (h - iconSz) * 0.5).rounded()
+                        if icons.remoteStop16 != ImTextureID_Invalid {
+                            CImGui_DrawListAddImage(dl, icons.remoteStop16, ix, iy, ix + iconSz, iy + iconSz, 0xFFFFFFFF)
+                        }
+
+                        // Optically center Charcoal digits (no descenders) against the 12×12 stop square
+                        // by applying the standard -0.5pt cap-height adjustment used by PlatinumBevelButton.
+                        let tx = (visualStartX + visualStopSize + visualGap).rounded()
+                        let ty = (rect.minY + (h - textSz.y) * 0.5 - 0.5).rounded()
+                        // Pressed CDEF 2 bevel uses dark pressed fill, so crisp white text on both Light & Dark pressed bevels
+                        let textCol: ImU32 = IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
+                        if let font = timerFont {
+                            elapsed.withCString { cstr in
+                                CImGui_DrawListAddText(dl, font, timerFontSize, tx, ty, textCol, cstr)
+                            }
                         }
                     }
                 }
+                .onTap { [self] in
+                    capture.toggleRecording(computerName: computerName)
+                }
+                .tooltip("Stop Recording & Save Animated GIF (⌘⇧R)")
             }
-            .onTap { [self] in
-                capture.toggleRecording(computerName: computerName)
-            }
-            .tooltip("Stop Recording & Save Animated GIF (⌘⇧R)")
         } else {
             let canRecord = capture.hasFramebuffer && !capture.isFinalizingRecording
             RemoteToolbarIconButton(

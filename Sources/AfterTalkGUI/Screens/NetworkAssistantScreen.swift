@@ -32,7 +32,7 @@ struct ANAInventoryReportBody: Screen {
         SameLine(spacing: 12)
         Group {
             Text(report.computerName)
-            Caption("\(report.osVersion) · \(report.networkAssistantVersion)")
+            Caption("\(report.osVersion), \(report.networkAssistantVersion)")
         }
 
         Spacing()
