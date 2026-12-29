@@ -168,7 +168,7 @@ Linking and Remote Control setup), install the official [Agent Skill](skills/aft
 | Retro Web Proxy & TLS Bridge (HTTPS, HTML/CSS rewriting, Wayback, IRC/mail) | [Retro HTTP Proxy & TLS Bridge (`aft proxy`)](docs/REFERENCE.md#retro-http-proxy--tls-bridge-aft-proxy) |
 | MacIP Gateway (IPv4 NAT over AppleTalk for MacTCP & Open Transport) | [MacIP Gateway (`aft macip`)](docs/REFERENCE.md#macip-gateway-aft-macip) |
 | Internet Peering / Trusted Peers (serverless encrypted P2P AppleTalk with automatic low-latency game DDP priority) | [Serverless P2P Trusted Peers (`aft p2p`)](docs/REFERENCE.md#serverless-p2p-trusted-peers-aft-p2p) |
-| AppleTalk discovery, live Network Map (drag-and-drop upload/print/share, active LAN game lobbies & Remote Computer Get Info `⌘I`), zones, AEP ping & Packet Monitor | [AppleTalk Operations (`aft talk`)](docs/REFERENCE.md#appletalk-operations-aft-talk) |
+| AppleTalk discovery, live Network Map (vintage Mac & printer icons, drag-and-drop upload/print/share, active LAN game lobbies & Remote Computer Get Info `⌘I`), zones, AEP ping & Packet Monitor | [AppleTalk Operations (`aft talk`)](docs/REFERENCE.md#appletalk-operations-aft-talk) |
 | AppleTalk Phase 1 ↔ Phase 2 Router (EtherTalk, LToUDP, TashTalk, AURP) | [AppleTalk Router (`aft router`)](docs/REFERENCE.md#built-in-appletalk-router-aft-router) |
 | Dial-In Server (ARAP 1.0/2.0 & PPP with auto-detection) | [ARAP & PPP Dial-In (`aft talk arap`)](docs/REFERENCE.md#appletalk-operations-aft-talk) |
 | Classic Mac & Apple II NetBoot Server (PowerPC BSDP/TFTP/AFP + Apple IIgs/IIe `a2boot` ATP & AFP 1.1/2.0) | [Classic Mac & Apple II NetBoot (`aft netboot`)](docs/REFERENCE.md#classic-mac-netboot-server-aft-netboot) |

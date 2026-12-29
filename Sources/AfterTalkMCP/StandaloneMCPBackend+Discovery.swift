@@ -433,6 +433,14 @@ extension StandaloneMCPBackend {
         if let afp = hostInfo.afp {
             out["afp"] = MCPValueCodec.encodeValue(afp)
         }
+        if let detectedIcon = VintageHardwareIconCatalog.detectAutomaticHardwareIcon(
+            isDedicatedPrinter: false,
+            machineType: hostInfo.bestMachineType,
+            displayName: hostInfo.title,
+            nbpTypes: hostInfo.nbpEntities.map(\.type)
+        ) {
+            out["hardware_icon"] = .string(detectedIcon.rawValue)
+        }
         if let ana = hostInfo.ana {
             out["ana"] = MCPValueCodec.encodeValue(ana)
         }

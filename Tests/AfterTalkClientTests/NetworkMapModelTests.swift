@@ -293,7 +293,7 @@ final class NetworkMapModelTests: XCTestCase {
         )
         XCTAssertEqual(
             NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .etherTalk, rawServiceNames: ["DeskWriter"]),
-            .printer
+            .styleWriter
         )
     }
 
@@ -405,7 +405,7 @@ final class NetworkMapModelTests: XCTestCase {
         // Mac sharing printer keeps mini printer icon alongside AFP and ANA + picks Mac OS 9 icon
         let q800 = snap.nodes.first { $0.title == "Quadra 800" }
         XCTAssertNotNil(q800)
-        XCTAssertEqual(q800?.icon, .macOS9)
+        XCTAssertEqual(q800?.icon, .macBeigeTower)
         XCTAssertFalse(q800?.isDedicatedPrinter ?? true)
         XCTAssertTrue(q800?.visibleCardServices.contains(.afp) ?? false)
         XCTAssertTrue(q800?.visibleCardServices.contains(.pap) ?? false)

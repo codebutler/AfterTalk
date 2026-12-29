@@ -11,6 +11,7 @@
 #if !os(WASI)
 import Foundation
 public import MCP
+import AfterTalkClient
 import AppleTalkCore
 import AppleNetworkAssistant
 import Shared
@@ -207,6 +208,11 @@ extension StandaloneMCPBackend {
 
                 case "inventory":
                     let inv = try await managed.session.fetchInventory()
+                    let hwIcon = VintageHardwareIconCatalog.detectAutomaticHardwareIcon(
+                        isDedicatedPrinter: false,
+                        machineType: inv.machineModel,
+                        displayName: inv.computerName
+                    )
                     return .object([
                         "action": .string("inventory"),
                         "target": .string(managed.target),
@@ -215,6 +221,7 @@ extension StandaloneMCPBackend {
                         "frontmost_application": .string(inv.frontmostApplication),
                         "os_version": .string(inv.osVersion),
                         "machine_model": .string(inv.machineModel),
+                        "hardware_icon": hwIcon.map { .string($0.rawValue) } ?? .null,
                         "cpu_description": .string(inv.cpuDescription),
                         "ram_mb": .int(Int(inv.ramMegabytes)),
                         "screen_width": .int(Int(inv.screenWidth)),

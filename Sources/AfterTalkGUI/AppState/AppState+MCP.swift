@@ -219,6 +219,16 @@ extension AppState {
                 "inspector_node_id": networkMapState.inspectorNodeID.map { .string($0) } ?? .null,
                 "inspector_stage": networkMapState.remoteHostInspector.info.map { .string($0.stage.rawValue) } ?? .null,
                 "inspector_title": networkMapState.remoteHostInspector.info.map { .string($0.title) } ?? .null,
+                "custom_icon_override_count": .int(networkMapState.hardwareIconOverrides.count),
+                "nodes": .array(mapSnapshot.nodes.map { n in
+                    .object([
+                        "id": .string(n.id),
+                        "title": .string(n.title),
+                        "kind": .string(n.kind.rawValue),
+                        "icon": .string(n.icon.rawValue),
+                        "is_manual_icon_override": .bool(n.isManualIconOverride),
+                    ])
+                }),
             ]),
             "chooser": .object([
                 "service": .string({
@@ -575,6 +585,44 @@ extension AppState {
             refreshRemoteHostInspector()
             return .object(["action": .string(action), "ok": .bool(true)])
 
+        case "network_map.set_host_icon":
+            let nodeID = (params["node_id"] ?? params["id"] ?? params["title"])?.stringValue ?? networkMapState.inspectorNodeID ?? networkMapState.selectedNodeID
+            let snap = buildNetworkMapSnapshot()
+            guard let nodeID,
+                  let matched = snap.nodes.first(where: { $0.id == nodeID || $0.title.caseInsensitiveCompare(nodeID) == .orderedSame }) else {
+                throw AfterTalkMCPError.invalidArgument("Network Map node '\(nodeID ?? "")' not found for set_host_icon.")
+            }
+            let rawIcon = (params["icon"] ?? params["hardware_icon"])?.stringValue
+            let parsedIcon: VintageHardwareIcon?
+            if let rawIcon, !rawIcon.isEmpty, rawIcon.lowercased() != "automatic", rawIcon.lowercased() != "auto" {
+                guard let resolved = VintageHardwareIcon.parse(rawIcon) else {
+                    throw AfterTalkMCPError.invalidArgument("Unknown vintage hardware icon '\(rawIcon)'.")
+                }
+                parsedIcon = resolved
+            } else {
+                parsedIcon = nil
+            }
+            setHardwareIconOverride(parsedIcon, for: matched)
+            let updatedSnap = buildNetworkMapSnapshot()
+            let updatedNode = updatedSnap.node(withID: matched.id)
+            return .object([
+                "action": .string(action),
+                "node_id": .string(matched.id),
+                "icon": .string(updatedNode?.icon.rawValue ?? matched.icon.rawValue),
+                "is_manual_icon_override": .bool(updatedNode?.isManualIconOverride ?? (parsedIcon != nil)),
+                "ok": .bool(true),
+            ])
+
+        case "network_map.open_icon_picker":
+            let nodeID = (params["node_id"] ?? params["id"] ?? params["title"])?.stringValue ?? networkMapState.inspectorNodeID ?? networkMapState.selectedNodeID
+            let snap = buildNetworkMapSnapshot()
+            guard let nodeID,
+                  let matched = snap.nodes.first(where: { $0.id == nodeID || $0.title.caseInsensitiveCompare(nodeID) == .orderedSame }) else {
+                throw AfterTalkMCPError.invalidArgument("No Network Map node found for open_icon_picker.")
+            }
+            openNetworkMapInspector(for: matched)
+            networkMapState.pendingOpenIconPicker = true
+            return .object(["action": .string(action), "node_id": .string(matched.id), "ok": .bool(true)])
         case "patch_settings", "settings.set":
             if let compact = params["compact_mode"]?.boolValue {
                 setMainWindowCompact(compact)
