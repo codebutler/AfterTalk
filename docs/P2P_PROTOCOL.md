@@ -1,0 +1,832 @@
+# AfterTalk P2P AppleTalk Protocol Specification
+
+This document is the implementer-grade wire and architecture specification for **AfterTalk P2P** (`aftertalk.v1`): serverless, end-to-end encrypted AppleTalk peering across the public Internet with full byte-for-byte interoperability between native Swift nodes (`AfterTalkCLI`, `AfterTalkGUI`, `AfterTalkMCP` on macOS/Linux) and browser WebAssembly nodes (`/demo/`).
+
+Every cryptographic derivation, Nostr event envelope, JSON schema, WebRTC DataChannel parameter, DDP framing offset, scheduler rule, and router isolation invariant in this specification is grounded directly in the reference implementations:
+
+| Layer | Native Swift (`Sources/`) | Browser / WASI (`scripts/wasm/demo/`, `Sources/AfterTalkGUI/WASI/`) |
+| --- | --- | --- |
+| **Identity, Bech32, PoW, BIP-340** | `Sources/AppleTalkP2P/P2PIdentity.swift` | `scripts/wasm/demo/p2p-crypto.mjs` |
+| **Trust Store & AFP Share ACLs** | `Sources/AppleTalkP2P/TrustStore.swift`, `Sources/AFPServer/AFPServerConfig.swift`, `Sources/AFPServer/AFPServerTransport.swift` | `Sources/AppleTalkP2P/TrustStore.swift` (compiled into WASI) |
+| **Nostr / Trystero Signaling** | `Sources/AppleTalkP2P/SignalingModels.swift`, `Sources/AppleTalkP2P/TrysteroSignaling.swift` | `scripts/wasm/demo/p2p-nostr.mjs`, `scripts/wasm/demo/p2p-crypto.mjs` |
+| **WebRTC DataChannel Transport** | `Sources/AppleTalkP2P/WebRTCDataChannelTransport.swift`, `Sources/AppleTalkP2P/PeerTransportModels.swift`, `Sources/AppleTalkP2P/PeerTransport.swift` | `scripts/wasm/demo/p2p-bridge.mjs` |
+| **Bridge, Control Channel & Filter** | `Sources/AppleTalkP2P/P2PAppleTalkBridge.swift` | `scripts/wasm/demo/p2p-bridge.mjs` |
+| **Low-Latency DDP Priority Queue** | `Sources/AppleTalkP2P/P2PGameModeScheduler.swift` | — (native egress scheduler) |
+| **Network Number Remapping** | `Sources/AppleTalkP2P/NetworkNumberRemapper.swift` | — (native router & standalone bridge) |
+| **Orchestration & WASI Bridge** | `Sources/AppleTalkP2P/P2PManager.swift` | `Sources/AppleTalkP2P/P2PManager.swift` (`#if os(WASI)`), `Sources/AfterTalkGUI/WASI/WASIVNetBridge.swift`, `scripts/wasm/demo/aftertalk-host.mjs` |
+| **Router Exterior Port & Isolation** | `Sources/AppleTalkRouter/AppleTalkRouter.swift`, `Sources/AppleTalkRouter/RouterConfiguration.swift` | — |
+| **Golden Vectors & Interop Tests** | `Tests/AppleTalkP2PTests/AppleTalkP2PTests.swift`, `Tests/AppleTalkP2PTests/LiveP2PIntegrationTests.swift` | `scripts/wasm/demo/p2p-crypto.test.mjs`, `scripts/wasm/demo/p2p-nostr.test.mjs`, `scripts/wasm/demo/p2p-bridge.test.mjs`, `scripts/wasm/demo/verify-p2p-interop.mjs` |
+
+---
+
+## 1. Overview & Design Goals
+
+AfterTalk P2P lets Classic Macs and modern AfterTalk nodes share AppleShare volumes, Classic printers (PAP), Chooser discovery (NBP), Echo probes (AEP), and AppleTalk LAN games (e.g., Marathon, Bolo, Spectre) across NATs and the Internet without central servers, port forwarding, or manual network-number coordination.
+
+Core design goals:
+
+1. **Zero Central Infrastructure (Serverless Signaling):** Rendezvous uses standard public NIP-01 Nostr WebSocket relays (`wss://`), matching Trystero's topic-isolation pattern. Relays see only ephemeral secp256k1 pubkeys, hashed topic tags, and AEAD ciphertexts; they never see IP addresses in public presence cards and cannot read Trust Inbox or SDP payloads.
+2. **Pairwise Cryptographic Trust Model:** Every node holds a single persistent 32-byte Ed25519 master seed from which its signing identity, X25519 encryption key, Bech32 peer code (`aft1...`), short fingerprint, and default virtual AppleTalk address are deterministically derived. Relationships are strictly pairwise (`Trusted Peer` or opt-in `Public Guest`), with per-peer service permissions, per-share AFP ACLs, and instant session revocation.
+3. **DDP-Only Layer-3 Tunneling:** The P2P data plane carries raw AppleTalk Long-Header DDP datagrams (`13..599` bytes per datagram) over an unreliable, unordered WebRTC DataChannel (`"ddp"`), paired with a reliable, ordered JSON control channel (`"ctrl"`). Raw Ethernet broadcast noise (ARP, IPv4, IPv6, mDNS) and TCP/IP traffic are never tunneled over P2P.
+4. **Native ↔ Browser Wire Compatibility:** Native Swift nodes use vendored `libdatachannel` (`libjuice` ICE/STUN/TURN + `CNIOBoringSSL` DTLS 1.2 + `usrsctp` SCTP/DCEP), while browser `/demo/` nodes use standard `WebSocket` + `RTCPeerConnection` (with zero Wisp proxy dependency). Both sides execute byte-identical crypto, Nostr framing, SDP glare resolution, and `"ddp"`/`"ctrl"` DataChannel framing.
+5. **Strict Router & GlobalTalk Isolation:** When bridged into `AppleTalkRouter`, `.p2p` exterior ports enforce unconditional exterior-to-exterior isolation (no `.p2p ↔ .p2p`, `.p2p ↔ .aurp`, or `.aurp ↔ .aurp` transit) and restrict LAN bridging strictly to directly connected local segments (`distance == 0 && nextIR == nil`), preventing accidental route leakage or forwarding across external Apple Internet Router / GlobalTalk networks.
+
+---
+
+## 2. Cryptographic Identities, Peer Codes & Trust Model
+
+### 2.1 Persistent Node Identity & Key Derivation (`NodeIdentity`)
+
+A node's entire cryptographic identity is derived deterministically from a single **32-byte Ed25519 private seed** (`seed`), so identity backup and restore require safeguarding only 32 bytes.
+
+- **Native persistence:** `~/.config/aftertalk/p2p_identity.json` (`0o600` permissions):
+  ```json
+  { "version": 1, "seedHex": "<64-lowercase-hex-chars>" }
+  ```
+- **Browser / WASI persistence:** Stored in browser IndexedDB (`DemoPersistenceStore` key `p2pIdentitySeedHex`), derived by `p2p-crypto.mjs`, and injected into WASI before `wasi_gui_init` (mirrored to `~/.config/aftertalk/p2p_identity_wasi.json`, `version: 2`).
+
+Derivations from `seed` (32 bytes):
+
+| Derived Artifact | Algorithm / Specification | Format / Range |
+| --- | --- | --- |
+| **Ed25519 Signing Keypair** | RFC 8032 §5.1 (`Curve25519.Signing.PrivateKey(rawRepresentation: seed)`) | 32-byte `signingPublicKey` |
+| **Canonical `peerID`** | `lowercase_hex(signingPublicKey)` | 64 lowercase ASCII hex chars |
+| **X25519 Encryption Seed** | `HKDF-SHA256(IKM = seed, salt = UTF8("aftertalk.x25519.v1"), info = UTF8("encryption-key"), L = 32)` (RFC 5869) | 32 bytes |
+| **X25519 Encryption Keypair** | RFC 7748 (`Curve25519.KeyAgreement.PrivateKey(rawRepresentation: x25519Seed)`) | 32-byte `encryptionPublicKey` (`encryptionPublicKeyHex` = 64 lowercase hex chars) |
+| **Short Fingerprint** | `H = SHA256(signingPublicKey)`; `UPPER_HEX(H[0..1]) + "-" + UPPER_HEX(H[2..3])` | `XXXX-XXXX` (e.g., `FE81-2C12`) |
+| **Default Virtual Network** | `H = SHA256(UTF8("aftertalk.net.v1:") \|\| signingPublicKey)`; `10000 + (UInt16_BE(H[0..1]) % 55000)` | `UInt16` in `10000...64999` |
+| **Default Virtual Node** | `H = SHA256(UTF8("aftertalk.node.v1:") \|\| signingPublicKey)`; `1 + (H[0] % 253)` | `UInt8` in `1...253` |
+| **Browser Default Display Name** | Strip non-hex from `fingerprint`, uppercase, right-pad to 8 hex chars; `adj = ADJECTIVES[hi16 % 64]`, `noun = NOUNS[lo16 % 64]`, suffix = `hex8[0..4]` → `"<adj> <noun> <4HEX>"` | `<= 27` ASCII bytes (fits 31-byte NBP/AFP limit) |
+
+#### Cross-Language Golden Vector (`seed = 0x07 × 32`)
+
+Verified identically in `Tests/AppleTalkP2PTests/AppleTalkP2PTests.swift` and `scripts/wasm/demo/p2p-nostr.test.mjs`:
+
+- `seedHex`: `0707070707070707070707070707070707070707070707070707070707070707`
+- `peerID`: `ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c`
+- `encryptionPublicKeyHex`: `bc4633967198cd9bc70812b93977bcd444c0a5db1bff5978fa1e78552e995403`
+- `peerCode`: `aft1af9xcclzn3fq40h42pa3xtk9lx25wa4wh6l8hyjzrm4xj9zx6gktc33njece3nvmcuyp9wfew77dg3xq5hd3hl6e0rapu7z496v4gqcfyrukf`
+- `fingerprint`: `FE81-2C12`
+- `defaultVirtualNetwork`: `44644`
+
+### 2.2 Bech32 Peer Codes (`aft1...`) & Invite URIs
+
+- **Encoding:** Standard BIP-173 Bech32 (NOT Bech32m; constant `1`), HRP `"aft"`, alphabet `qpzry9x8gf2tvdw0s3jn54khce6mua7l`, generator polynomial `[0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]`, 8-to-5 bit grouping with zero padding, 6-character checksum.
+- **Canonical Payload (64 bytes):** `signingPublicKey (32 bytes) || encryptionPublicKey (32 bytes)`.
+- **Accepted Inputs in `parsePeerReference`:**
+  1. Full 64-byte Bech32 peer code (`aft1...`) — carries both Ed25519 signing and X25519 encryption public keys.
+  2. Signing-only 32-byte Bech32 peer code (`aft1...`) or raw 64-char hex `peerID` — requires resolving `encryptionPublicKeyHex` from a cached `DirectoryPeerCard` before sending a sealed Trust Request.
+  3. Shareable Peer URI: `aftertalk://peer/aft1...`
+  4. Single-Use Invite URI: `aftertalk://peer/aft1...?invite=<token>[&name=<displayName>]`
+     - `token`: 16 cryptographically random bytes encoded as 32 lowercase hex chars (`OneTimeInviteToken`).
+     - Default expiration: `7 days` (`604,800 s`; configurable via `aft p2p invite --expires-hours`).
+     - Single-use: consumed and deleted from `TrustStore` immediately upon matching an incoming `trust_request`.
+
+### 2.3 Passphrase-Protected Identity Backup (`.aftkey`)
+
+Exported via `NodeIdentity.exportEncryptedBackup(passphrase:)` (GUI default filename `AfterTalk-Identity.aftkey`; CLI `aft p2p export --out <file> --passphrase <pw>` / `aft p2p import <file> --passphrase <pw>`):
+
+```json
+{
+  "ciphertextHex": "<120-hex-chars: 12B nonce || 32B ciphertext || 16B GCM tag>",
+  "fingerprint": "FE81-2C12",
+  "iterations": 100000,
+  "kdf": "pbkdf2-hmac-sha256",
+  "saltHex": "<32-hex-chars: 16 random salt bytes>",
+  "version": 1
+}
+```
+
+- **KDF:** RFC 2898 §5.2 PBKDF2-HMAC-SHA256 (`100,000` iterations on export; import clamps `iterations` to `1...1_000_000`), 16-byte random salt, 32-byte derived AES key.
+- **Cipher:** AES-256-GCM (`AES.GCM.seal(seed, using: key)` with empty AAD), storing `sealed.combined` (`12B random nonce || 32B encrypted seed || 16B auth tag`) as lowercase hex.
+- **Import validation:** Requires `version == 1`; wrong passphrase or tampered tag throws `P2PIdentityError.wrongBackupPassphrase`.
+
+### 2.4 Trust Store, Roles, Permissions & AFP Share ACLs (`TrustStore`)
+
+Persisted atomically at `~/.config/aftertalk/p2p_trust.json` (`version: 1`) containing `trustedPeers`, `pendingRequests`, `blockedPeers`, `inviteTokens`, and `ignoredCooldownUntil`.
+
+#### Visibility & Request Privacy
+
+| Enum | Raw Value | Semantics |
+| --- | --- | --- |
+| `PeerVisibility.unlisted` | `"unlisted"` | Never publishes to the public Directory. Fully active for Peer Codes, Invite URIs, and existing Trusted Peers. |
+| `PeerVisibility.discoverable` | `"discoverable"` | Publishes signed Directory card with `accessMode = "approval"`. Strangers must request approval. |
+| `PeerVisibility.publicOpen` | `"public"` | Publishes signed Directory card with `accessMode = "public"`. Strangers may connect immediately as restricted Public Guests. |
+| `RequestPrivacyPolicy.directoryAndCodes` | `"directory_and_codes"` | Accepts incoming Trust Requests from Directory and Peer Codes. |
+| `RequestPrivacyPolicy.codesAndInvitesOnly` | `"codes_only"` | Restricts discovery intent to direct Peer Codes and Invite Links. |
+| `RequestPrivacyPolicy.paused` | `"paused"` | Silently ignores new non-invite, non-mutual incoming Trust Requests. |
+
+#### Roles & Permissions (`PeerPermissions` → `PortForwardingPolicy`)
+
+AfterTalk defines two distinct P2P peer roles:
+
+1. **Trusted Peer (`TrustedPeerRecord` / `AFPSessionOrigin.p2pTrusted`):**
+   - Explicitly approved (manually, via valid single-use `inviteToken`, or via mutual outgoing+incoming request shortcut).
+   - `PeerPermissions` fields:
+     - `allowAppleShare: Bool` (default `true`)
+     - `allowPrinting: Bool` (default `false`)
+     - `allowRouterBridge: Bool` (default `false`) — attaches a `P2PRouterPort` to `AppleTalkRouter` (`allowLocalLANBridge = true`).
+   - Optional router-layer zone allowlist: `PortForwardingPolicy.allowedZones: [String]?` (case-insensitive via `AppleTalkNameCodec.equalsCaseInsensitive`, passed to `PeerPermissions.toRouterPolicy(allowedZones:isPublicGuest:)`).
+   - Per-share overrides: `shareOverrides: [String: AFPShareAccessLevel]` (`"hidden"`, `"read_only"`, `"read_write"`).
+2. **Public Guest (`AFPSessionOrigin.p2pPublicGuest`):**
+   - Ephemeral session permitted only while the host's `visibility == .publicOpen` and the peer is not blocked.
+   - Fixed permissions (`PeerPermissions.publicGuest`): `allowAppleShare = true`, `allowPrinting = false`, `allowRouterBridge = false` (`PortForwardingPolicy.publicGuest` always forces `allowLocalLANBridge = false` and `isPublicGuest = true`).
+
+#### Incoming Trust Request Disposition Order (`TrustStore.recordIncomingRequest`)
+
+1. **Blocked (`blockedPeers`):** return `.ignored` immediately.
+2. **Already Trusted (`trustedPeers`):** return `.alreadyTrusted` (host re-sends `trust_accepted` to heal out-of-sync state).
+3. **24-Hour Ignore Cooldown (`ignoredCooldownUntil[peerID] > now`):** return `.ignored` (default cooldown `86,400 s` set by `ignoreIncoming`).
+4. **Valid One-Time Invite Token:** purge expired tokens; if `inviteToken` matches an active `OneTimeInviteToken`, consume token, promote peer to `trustedPeers` with `presetPermissions` & `presetShareOverrides`, and return `.autoApprovedByInvite`.
+5. **Mutual Request Shortcut:** if an `.outgoing` request already exists for `peerID`, remove it, promote peer with `outgoing.draftPermissions`, and return `.autoApprovedByInvite`.
+6. **Paused Policy (`privacyPolicy == .paused`):** return `.ignored`.
+7. **Deduplicated Queue:** at most one `.incoming` request per `peerID` (refreshes metadata if already queued); return `.queued`.
+
+#### Effective AFP Share Access Resolution (`TrustStore.effectiveShareAccess`)
+
+Verified P2P peers (`AFPSessionOrigin.isVerifiedP2PPeer == true`) are authenticated cryptographically via Ed25519 + DTLS 1.2, so `AFPServerCore` always permits password-free Guest (`"No User Authent"`) UAM login for them in `ASPGetStatus` / `FPGetSrvrInfo` and `FPLogin` even when local LAN `allowGuest == false`. Per-volume visibility and write enforcement are resolved dynamically:
+
+| Origin | `AFPP2PAudience` (`defaultAudience`) | Per-Peer `shareOverrides[name]` | Underlying `volumeReadOnly == true` | Effective `AFPShareAccessLevel` |
+| --- | --- | --- | --- | --- |
+| `.localLAN` | Any | N/A | `false` / `true` | `read_write` / `read_only` |
+| `.p2pTrusted` (`allowAppleShare == false`) | Any | Any | Any | `hidden` |
+| `.p2pTrusted` (`allowAppleShare == true`) | Any | Set (`hidden` / `read_only` / `read_write`) | Clamps `read_write` → `read_only` | Override (clamped) |
+| `.p2pTrusted` (`allowAppleShare == true`) | `local_only` | `nil` | Any | `hidden` |
+| `.p2pTrusted` (`allowAppleShare == true`) | `trusted_ro` or `public_ro` | `nil` | Any | `read_only` |
+| `.p2pTrusted` (`allowAppleShare == true`) | `trusted_rw` | `nil` | `false` / `true` | `read_write` / `read_only` |
+| `.p2pPublicGuest` (blocked) | Any | N/A | Any | `hidden` |
+| `.p2pPublicGuest` (not blocked) | `public_ro` | N/A | Any | `read_only` |
+| `.p2pPublicGuest` (not blocked) | `local_only` / `trusted_ro` / `trusted_rw` | N/A | Any | `hidden` |
+
+**Instant Revocation:** Calling `revokePeer`, `blockPeer`, turning off `allowAppleShare`, or downgrading a share override to `.hidden` invokes `AFPServerCore.disconnectPeer(peerID:)` immediately so no open AFP sessions or fork handles linger.
+
+---
+
+## 3. Signaling Layer (Trystero / Nostr Relays)
+
+### 3.1 Relay Pool & Outer NIP-01 Event Envelope
+
+- **Default Relays (`TrysteroTopics.defaultRelays`):**
+  - `wss://relay.damus.io`
+  - `wss://nos.lol`
+  - `wss://relay.primal.net`
+- **Transport:**
+  - Native (`NostrRelayPool` in `TrysteroSignaling.swift`): SwiftNIO + NIOSSL (`wss://` TLS with ALPN `["http/1.1"]`, 6-second connect timeout, 1 MiB max WebSocket frame, 15-second reconnect sweep).
+  - Browser (`NostrRelayPool` in `p2p-nostr.mjs`): standard browser `WebSocket`, exponential reconnect backoff (`2 s` base, `×2` up to `15 s` max).
+- **Deduplication:** Multi-relay fan-in deduplicates by NIP-01 event `id` using a bounded FIFO ring of **4,096** event IDs (`seenEventIDs` / `_seenIds`). Locally published event IDs are pre-recorded to suppress self-echo.
+- **Outer Nostr Identity (Metadata Unlinkability):** Each `NostrRelayPool` generates a fresh **ephemeral 32-byte secp256k1 secret key** in memory at startup. Outer NIP-01 events are signed with **BIP-340 secp256k1 Schnorr** (`Secp256k1Schnorr` in Swift / `bip340Sign` in JS) so relays accept the events without ever seeing the node's persistent Ed25519 identity.
+
+#### NIP-01 Event Kinds & Subscription Frames
+
+| Kind | NIP Classification | Tags | Used For |
+| --- | --- | --- | --- |
+| **`20000`** | Ephemeral (relays forward live only, do not store) | `[["t","<topicTag>"]]` | Public Directory presence cards, `public_hello`, all pairwise WebRTC SDP/ICE/bye signals |
+| **`30078`** | NIP-33 Parameterized Replaceable (retained by relays for offline delivery) | `[["t","<topicTag>"],["d","<16-hex-random>"]]` | Sealed Trust Inbox `trust_request`, `trust_accepted`, `trust_revoked` |
+
+- **NIP-01 Canonical ID Commitment:**
+  `id = lowercase_hex(SHA256(UTF8([0, "<pubkeyHex>", <created_at>, <kind>, <tags>, "<content>"])))`
+- **Publish Frame:** `["EVENT", {"id":"...","pubkey":"...","created_at":...,"kind":...,"tags":[...],"content":"...","sig":"..."}]`
+- **Subscribe Frame:**
+  `["REQ", "aft-<topicTag[0..12]>", {"kinds":[20000,30078],"#t":["<topicTag>"][,"since":<unixSec>]}]`
+- **Unsubscribe Frame:** `["CLOSE", "aft-<topicTag[0..12]>"]`
+
+#### Topic Tag Derivation (`TrysteroTopics`)
+
+All `#t` topic tags are lowercase 64-char SHA-256 hex digests:
+
+| Channel | Topic Seed | Default Subscription `since` |
+| --- | --- | --- |
+| **App Identifier** | `"aftertalk.v1"` | — |
+| **Public Directory** | `SHA256("aftertalk.directory.v1")` | `now - 180` (3 minutes) |
+| **Personal Trust Inbox** | `SHA256("aftertalk.inbox.v1:" + peerID.lowercased())` | `now - 604800` (7 days, for offline delivery) |
+| **Pairwise Signaling** | `SHA256("aftertalk.pair.v1:" + min(a, b) + ":" + max(a, b))` (lowercase hex `peerID`s) | omitted (live ephemeral signals) |
+
+### 3.2 Anti-Spam Proof-of-Work (`NIP13PoW`)
+
+To deter spam on public topics without central rate limiters, AfterTalk applies a lightweight SHA-256 hashcash check over the canonical signing preimage:
+
+- **Condition:** `leadingZeroBits(SHA256(canonicalBytes || UTF8(":" + decimal(powNonce)))) >= difficulty`
+- **Default mining difficulty:** `12` leading zero bits (~4,096 hashes, `< 5 ms` on desktop CPUs; configurable via `P2PNodeConfig.powDifficulty` / `--pow`).
+- **Verification threshold:** Receivers enforce `min(config.powDifficulty, 8)` leading zero bits on `SignedDirectoryCard` and non-invite `trust_request` inbox messages.
+- **Exemptions:** `powNonce = 0` (no PoW required) for `trust_request` carrying a non-empty `inviteToken`, and for `trust_accepted`, `trust_revoked`, and `public_hello`.
+
+### 3.3 Public Directory Presence (`SignedDirectoryCard`)
+
+Published as raw UTF-8 JSON inside NIP-01 **kind `20000`** on `directoryTopicHash`. **NEVER contains IP addresses, ports, or SDP.** **NEVER published when `visibility == .unlisted`.**
+
+```json
+{
+  "version": 1,
+  "peerID": "<64-hex Ed25519 pubkey>",
+  "encryptionPublicKeyHex": "<64-hex X25519 pubkey>",
+  "displayName": "Alice's Quadra",
+  "zoneName": "AfterTalk",
+  "note": "Retro games & System 7 files",
+  "accessMode": "approval",
+  "services": ["AppleShare"],
+  "timestamp": 1735387200,
+  "powNonce": 2914,
+  "signatureHex": "<128-hex Ed25519 signature>"
+}
+```
+
+- **Field bounds:** `displayName` truncated to `48` chars, `zoneName` to `32` chars, `note` to `96` chars; `accessMode` is `"approval"` (`discoverable`) or `"public"` (`publicOpen`).
+- **Canonical signing preimage:**
+  ```text
+  canonical = UTF8("dir|1|" + peerID.lower + "|" + encryptionPublicKeyHex.lower + "|"
+                   + displayName + "|" + zoneName + "|" + note + "|"
+                   + accessMode + "|" + services.sorted().joined(",") + "|" + timestamp)
+  signedData = canonical || UTF8(":" + powNonce)
+  signatureHex = hex(Ed25519.sign(signedData, seed))
+  ```
+- **Receiver validation:**
+  1. `version == 1`, valid 32B `peerID`, 32B `encryptionPublicKeyHex`, 64B `signatureHex`, not self, not blocked.
+  2. Replay/freshness window: `|now - timestamp| <= 300` seconds.
+  3. PoW valid for `min(config.powDifficulty, 8)` bits.
+  4. Valid Ed25519 signature over `signedData` under `peerID`.
+- **Presence cadence & cache:**
+  - Published immediately on start and every **60 seconds** (`periodicMaintenance` every 12×5s ticks natively; `DIRECTORY_PUBLISH_INTERVAL_MS = 60_000` in JS).
+  - Cached cards expire after **180 seconds** (`directoryTTLSeconds`) and are capped at **500 entries** (oldest `seenAt` evicted).
+  - **Late-joiner instant discovery:** Because kind `20000` is ephemeral, when a visible node sees a previously unseen peer appear on the Directory topic, it immediately re-publishes its own presence card (rate-limited to at most once per `500 ms`, deferring one reply if within cooldown).
+
+### 3.4 Sealed Trust Inbox (`SignedInboxMessage` + X25519 Sealed Box)
+
+Published on `inboxTag(recipientPeerID)` as a Base64-encoded X25519 ephemeral sealed box. Uses NIP-01 **kind `30078`** (retained for offline delivery) for `trust_request`, `trust_accepted`, and `trust_revoked`, and **kind `20000`** (ephemeral) for `public_hello`.
+
+#### Inner Plaintext JSON (`SignedInboxMessage`)
+
+```json
+{
+  "kind": "trust_request",
+  "fromPeerID": "<64-hex sender Ed25519 pubkey>",
+  "fromEncryptionPublicKeyHex": "<64-hex sender X25519 pubkey>",
+  "displayName": "Bob's PowerBook",
+  "zoneName": "Studio",
+  "note": "Hey, met you on MacChat!",
+  "inviteToken": null,
+  "timestamp": 1735387200,
+  "powNonce": 1482,
+  "signatureHex": "<128-hex Ed25519 signature>"
+}
+```
+
+- **`kind` values (`TrustInboxKind`):**
+  - `"trust_request"` — request mutual trust (optionally carrying a single-use `inviteToken` for auto-approval).
+  - `"trust_accepted"` — recipient approved the request; triggers pairwise topic subscription and WebRTC connection.
+  - `"trust_revoked"` — sender revoked or blocked the peer; triggers immediate session teardown.
+  - `"public_hello"` — announces a Public Guest intent to a host advertising `visibility == .publicOpen`.
+- **Field bounds:** `displayName` max `48` chars, `zoneName` max `32` chars, `note` max `140` chars.
+- **Canonical signing preimage:**
+  ```text
+  canonical = UTF8("inbox|" + kind + "|" + fromPeerID.lower + "|" + fromEncryptionPublicKeyHex.lower + "|"
+                   + displayName + "|" + zoneName + "|" + note + "|"
+                   + (inviteToken ?? "") + "|" + timestamp)
+  signedData = canonical || UTF8(":" + powNonce)
+  signatureHex = hex(Ed25519.sign(signedData, seed))
+  ```
+
+#### Outer X25519 Ephemeral Sealed Box (`NodeIdentity.seal` / `sealInboxBox`)
+
+Because the sender generates a fresh ephemeral X25519 keypair per message, relays cannot link the sender even across multiple inbox messages:
+
+```text
+1. Generate ephemeral X25519 keypair (ephPriv, ephPub)            [32B, 32B]
+2. shared = X25519(ephPriv, recipientEncPub)                       [32B]
+3. sym    = HKDF-SHA256(
+              IKM  = shared,
+              salt = ephPub || recipientEncPub,                    [64B]
+              info = UTF8("aftertalk.inbox.v1"),
+              L    = 32
+            )
+4. nonce  = CSPRNG(12 bytes)
+5. ct_tag = AES-256-GCM-Encrypt(key = sym, nonce = nonce, AAD = empty, plaintext = UTF8(JSON))
+6. wire   = ephPub (32B) || nonce (12B) || ciphertext (N B) || tag (16B)
+7. content = Base64(wire)                                          (wire length > 60 bytes)
+```
+
+Decryption reverses steps 2–5 using `(myEncPriv, ephPub)` and `salt = ephPub || myEncPub`, parses JSON, rejects `fromPeerID == myPeerID`, and verifies PoW (for non-invite `trust_request`) and the inner Ed25519 signature.
+
+### 3.5 Pairwise WebRTC Matchmaking Signaling (`PairwiseSignalMessage`)
+
+Published on `pairwiseTopicHash(peerA, peerB)` as NIP-01 **kind `20000`** (ephemeral), encrypted under the symmetric pairwise ECDH key `K_AB`:
+
+```text
+1. shared = X25519(myEncPriv, peerEncPub)                          [32B]
+2. K_AB   = HKDF-SHA256(
+              IKM  = shared,
+              salt = UTF8("aftertalk.p2p.salt.v1"),
+              info = UTF8("aftertalk.pair.v1"),
+              L    = 32
+            )
+3. nonce  = CSPRNG(12 bytes)
+4. combined = nonce (12B) || AES-256-GCM-Encrypt(key = K_AB, nonce = nonce, AAD = empty, plaintext = UTF8(JSON))
+5. content = Base64(combined)
+```
+
+#### Inner Plaintext JSON (`PairwiseSignalMessage`)
+
+```json
+{
+  "kind": "offer",
+  "fromPeerID": "<64-hex sender Ed25519 pubkey>",
+  "sessionNonce": "<16-hex random per-attempt nonce>",
+  "sdp": "v=0\r\no=- ... a=fingerprint:sha-256 ...",
+  "candidate": null,
+  "mid": null,
+  "ephemeralPublicKeyHex": null,
+  "candidates": [],
+  "timestamp": 1735387200
+}
+```
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `kind` | `String` | `"offer"`, `"answer"`, `"candidate"`, `"ice_restart"`, or `"bye"` |
+| `fromPeerID` | `String` | Sender's canonical lowercase 64-char hex `peerID` (verified equal to expected peer after decryption) |
+| `sessionNonce` | `String` | 16-char lowercase hex identifier binding offers, answers, and trickle candidates to one negotiation attempt |
+| `sdp` | `String?` | RFC 8866 / RFC 8841 WebRTC SDP offer or answer (present for `"offer"`, `"answer"`, `"ice_restart"`) |
+| `candidate` | `String?` | Optional trickle ICE candidate line (`a=candidate:...`, present for `"candidate"`) |
+| `mid` | `String?` | Optional SDP media ID for trickle ICE (`"0"` default in browser) |
+| `ephemeralPublicKeyHex` | `String?` | Optional legacy field (unused by WebRTC DTLS-SCTP; omitted or `null`) |
+| `candidates` | `[EndpointCandidate]` | Optional legacy `{host, port, kind}` list (defaults to `[]` for WebRTC SDP signaling) |
+| `timestamp` | `Int64` | Unix epoch seconds |
+
+#### Glare Resolution (Simultaneous Offer Tie-Breaker)
+
+When both peers send an `"offer"` simultaneously, both native Swift (`P2PManager.swift`) and browser JS (`p2p-bridge.mjs`) apply the deterministic **Perfect Negotiation polite/impolite** rule (`TrysteroTopics.isInitiator`):
+
+```text
+isInitiator(localPeerID, remotePeerID) := localPeerID.lowercased() > remotePeerID.lowercased()
+```
+
+- **Impolite peer (`isInitiator == true`, lexicographically higher `peerID`):** Keeps its pending offer/PeerConnection, ignores the polite peer's offer, and re-publishes its own `localOfferSDP` if ICE gathering has already completed.
+- **Polite peer (`isInitiator == false`, lexicographically lower `peerID`):** Closes its superseded pending `PeerConnection`, removes any stale session, accepts the initiator's SDP offer, gathers ICE, and publishes `"answer"` with the initiator's `sessionNonce`.
+
+---
+
+## 4. Transport Layer (WebRTC DataChannels, ICE / STUN / TURN & Native ↔ Browser Interop)
+
+Live Internet P2P tunnels do **not** use a custom UDP crypto framing protocol. Both native and browser peers run **standard RFC-compliant WebRTC DataChannels**:
+
+- **RFC 8866 / RFC 8841:** SDP Offer/Answer for SCTP-over-DTLS DataChannels
+- **RFC 8445 / RFC 5389 / RFC 5766:** ICE connectivity checks, STUN reflexive discovery, and TURN relay fallback
+- **RFC 6347 / RFC 8827:** DTLS 1.2 authenticated by SDP `a=fingerprint:sha-256` (ECDSA certificate)
+- **RFC 4960 / RFC 8831 / RFC 8832:** SCTP over DTLS + DataChannel Establishment Protocol (DCEP)
+
+Because SDP certificates and fingerprints are transported exclusively inside the `K_AB`-encrypted pairwise Nostr signaling channel (Section 3.5), DTLS 1.2 provides forward-secret ephemeral ECDHE key agreement, per-record AEAD confidentiality/integrity, replay protection, and peer authentication with zero extra encapsulation overhead and full native ↔ browser wire parity.
+
+### 4.1 Native Transport (`WebRTCDataChannelTransport`)
+
+Backed by vendored `libdatachannel` (`CLibDataChannel`, wrapping `libjuice` + `CNIOBoringSSL` + `usrsctp`):
+
+- **`rtcConfiguration`:**
+  - `certificateType = RTC_CERTIFICATE_ECDSA`
+  - `iceTransportPolicy = RTC_TRANSPORT_POLICY_RELAY` when `TURNServerConfig.relayOnly == true`, otherwise `RTC_TRANSPORT_POLICY_ALL`
+  - `enableIceTcp = false`, `enableIceUdpMux = false`
+  - `disableAutoNegotiation = true` (explicit offer/answer control)
+  - `maxMessageSize = 262_144` (256 KiB SCTP max message size; DDP frames are at most 599 bytes and never require SCTP fragmentation)
+- **Default ICE Servers:**
+  - STUN (when `enableSTUN == true && !turnConfig.relayOnly`): `stun:stun.l.google.com:19302`, `stun:stun.cloudflare.com:3478`
+  - Optional TURN (`TURNServerConfig`): `turn:<username>:<password>@<host>:<port>` (or `turn:<host>:<port>`, default port `3478`). Setting `relayOnly = true` suppresses all host and STUN reflexive candidates so peer IP addresses are never exposed.
+- **Vanilla ICE Gathering Window:** Waits until `RTC_GATHERING_COMPLETE` or `gatherTimeoutMs` (`2500 ms` with STUN enabled; `800 ms` when `--no-stun` / localhost testing), then fetches the gathered SDP via `rtcGetLocalDescription`. Additional trickle candidates are supported via `onTrickleCandidate` and `addRemoteCandidate(candidate:mid:)`.
+- **Stand-alone RFC 5389 STUN Codec (`STUNClient` in `PeerTransport.swift`):** Provides a pure-Swift 20-byte Binding Request (`0x0001`, magic cookie `0x2112A442`, 12-byte random `txID`) and Binding Success Response (`0x0101`) parser supporting `XOR-MAPPED-ADDRESS` (`0x0020`, IPv4) with fallback to `MAPPED-ADDRESS` (`0x0001`).
+- **Connection State & Relay Detection:**
+  - Reports `.connectedDirect(latencyMs:)` or `.connectedRelayed(latencyMs:)` once `"ddp"` opens, inspecting `rtcGetSelectedCandidatePair` for `"typ relay"` (or `turnConfig.relayOnly`).
+  - Transitions to `.natBlockedTurnNeeded` on `RTC_FAILED` / `RTC_ICE_FAILED` if no TURN server is configured.
+  - On Darwin, `P2PManager` runs an `NWPathMonitor` and calls `restartAllTransports()` when the active interface signature changes (e.g., Wi-Fi roam or sleep/wake).
+- **Concurrency Safety:** All C callbacks resolve the owning actor via an integer-handle registry (`WebRTCCallbackRegistry`, never dereferencing raw `void*`), and all synchronous `rtc*` setup/teardown calls execute on a dedicated serial `DispatchQueue` (`com.codebutler.aftertalk.p2p.webrtc.ops`) off Swift's cooperative thread pool.
+
+### 4.2 WebRTC DataChannel Parameters (`"ddp"` and `"ctrl"`)
+
+The offerer opens two DCEP-negotiated DataChannels:
+
+| Channel Label | Ordered | Reliability | Binary / Payload | Pre-Open Queue (Native) | Purpose |
+| --- | --- | --- | --- | --- | --- |
+| **`"ddp"`** *(incoming also accepts legacy `"aftertalk-l2"`)* | `false` (`unordered = true`) | Unreliable, `maxRetransmits = 0` (PR-SCTP) | Binary (`arraybuffer` in JS) | Up to `32` frames | Raw Long-Header AppleTalk DDP datagrams (`13..599` bytes) |
+| **`"ctrl"`** | `true` (`unordered = false`) | Reliable (`unreliable = false`) | Binary UTF-8 JSON (`arraybuffer` in JS) | Up to `64` messages | `P2PControlMessage` handshake, route sync, capabilities, teardown |
+
+> **Why unordered + zero retransmits for `"ddp"`?** AppleTalk DDP is a best-effort datagram layer; higher layers (ATP, ASP, PAP, ADSP) implement their own retransmission and sequencing, while real-time LAN games (Marathon, Bolo, Spectre) require immediate delivery without SCTP head-of-line blocking.
+
+### 4.3 Browser WebRTC Bridge & Native ↔ Browser Interop (`scripts/wasm/demo/p2p-bridge.mjs`)
+
+In the browser `/demo/`, `BrowserP2PBridge` connects the in-browser `L2EthernetSwitch` (which hosts `AfterTalkGUI.wasm` on `wasm0` plus any booted browser Classic Mac emulators) directly to native or remote browser peers:
+
+- **Default Browser ICE Servers (`DEFAULT_ICE_SERVERS`):**
+  - `stun:stun.l.google.com:19302`, `stun:stun1.l.google.com:19302`
+  - Public Metered OpenRelay TURN (`turn:openrelay.metered.ca:80`, `:80?transport=tcp`, `:443?transport=tcp`)
+- **Virtual Switch Port & Split-Horizon Loop Prevention:**
+  - Each connected peer attaches to `L2EthernetSwitch` as port `p2p:<peerId>` with a deterministic locally-administered virtual MAC `02:AF:<peerID[0..3]>` (or FNV-1a fallback).
+  - `_injectingFromPeer` prevents frames injected from a remote peer from reflecting back out to peers.
+- **EtherTalk Phase 2 ↔ Raw DDP Adaptation (on `"ddp"` DataChannel):**
+  - **Outbound (Browser Switch → WebRTC `"ddp"`):**
+    1. **Proxy AARP:** Intercepts IEEE 802.3 LLC/SNAP AARP Requests (`AA AA 03 00 00 00 80 F3`, `hwType = 0x0001`, `protoType = 0x809B`, `opcode = 1`). If `targetNet.targetNode` is in `peer.remoteKnownAddrs` (seeded with `defaultVirtualNetwork.defaultVirtualNode`, updated by `"ctrl"` `hello` and observed inbound DDP source addresses), synthesizes a 60-byte AARP Response (`opcode = 2`) claiming the peer's virtual MAC and injects it directly back into `L2EthernetSwitch`.
+    2. **EtherTalk Strip:** Recognizes IEEE 802.3 LLC/SNAP EtherTalk Phase 2 DDP frames (`length <= 1500`, SNAP header `AA AA 03 08 00 07 80 9B`), extracts the raw Long-Header DDP payload (clamped to the DDP header's 10-bit length field), records `(srcNet, srcNode) → srcMac` in `_localAppleTalkMacs`, and sends the raw DDP `Uint8Array` over `"ddp"`.
+  - **Inbound (WebRTC `"ddp"` → Browser Switch):**
+    1. Validates length `>= 13` bytes.
+    2. Learns remote `(srcNet, srcNode)` from DDP bytes `6..7` and `9` into `peer.remoteKnownAddrs`.
+    3. Looks up destination MAC in `_localAppleTalkMacs["dstNet.dstNode"]`; uses EtherTalk multicast `09:00:07:FF:FF:FF` when `dstNode == 0xFF` or unknown.
+    4. Wraps raw DDP into an IEEE 802.3 + LLC/SNAP EtherTalk Phase 2 frame (padded to minimum 60 bytes) with source MAC = peer's virtual MAC and injects it into `L2EthernetSwitch`.
+- **Optional Same-Browser Multi-Tab Shortcut & Legacy Copy/Paste:**
+  - Same-origin tabs also discover each other offline via `BroadcastChannel("aftertalk-demo-p2p-v1:<roomName>")` (`hello` / `hello-ack` / `eth` / `bye`, 3-second heartbeat, 12-second stale pruning) exchanging full L2 frames.
+  - Manual copy/paste SDP peering (`aftertalk-offer:<base64url>` / `aftertalk-answer:<base64url>`) over a single `"aftertalk-l2"` DataChannel remains supported for air-gapped or relay-less testing.
+- **WASI C-ABI Bridge (`WASIVNetBridge.swift` ↔ `aftertalk-host.mjs`):**
+  - WASI → JS imports: `aftertalk_p2p_start`, `aftertalk_p2p_update_config`, `aftertalk_p2p_stop`, `aftertalk_p2p_action` (`send_trust_request`, `connect_public_guest`, `accept_public_guest`, `approve_request`, `connect_trusted`, `revoke_peer`, `disconnect_peer`), `aftertalk_p2p_accept_signal`.
+  - JS → WASI exports: `handleIdentityJSON`, `handleStateJSON` (peers, verified directory cards, per-relay statuses), `handleInboxJSON` (unsealed & signature-verified `SignedInboxMessage` delivery into WASI `P2PManager`).
+
+---
+
+## 5. Control Channel (`"ctrl"`) Wire Protocol
+
+Messages on the ordered, reliable `"ctrl"` WebRTC DataChannel are UTF-8 JSON encodings of Swift's `P2PControlMessage` enum (Swift's standard externally-tagged synthesized `Codable` representation), sent as binary WebRTC DataChannel messages.
+
+### 5.1 Complete `P2PControlMessage` Schema
+
+#### `hello`
+
+Sent immediately by both peers when `"ctrl"` opens. Announces the sender's identity, friendly name, AppleTalk zone, and virtual AppleTalk address.
+
+```json
+{
+  "hello": {
+    "peerID": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+    "displayName": "Alice's Quadra",
+    "zoneName": "AfterTalk",
+    "virtualNetwork": 44644,
+    "localNode": 1
+  }
+}
+```
+
+| Field | Type | Semantics |
+| --- | --- | --- |
+| `peerID` | `String` | Lowercase 64-char hex Ed25519 peer ID |
+| `displayName` | `String` | Human-readable node name |
+| `zoneName` | `String` | Node's default AppleTalk zone name (empty string falls back to `"*"`) |
+| `virtualNetwork` | `UInt16` | Sender's virtual AppleTalk network (`10000...64999`) |
+| `localNode` | `UInt8` | Sender's local AppleTalk node ID (`1` on `P2PRouterPort`; `defaultVirtualNode` in browser) |
+
+#### `routesSync`
+
+Full authoritative replacement of the sender's exported AppleTalk network ranges and zone names (`[P2PRouteAdvertisement]`).
+
+```json
+{
+  "routesSync": {
+    "routes": [
+      {
+        "networkStart": 100,
+        "networkEnd": 105,
+        "distance": 1,
+        "zones": ["Engineering", "Lab"]
+      }
+    ]
+  }
+}
+```
+
+| Field (`P2PRouteAdvertisement`) | Type | Semantics |
+| --- | --- | --- |
+| `networkStart` | `UInt16` | Inclusive start of AppleTalk network range (`1...65279`) |
+| `networkEnd` | `UInt16` | Inclusive end of AppleTalk network range (`networkStart == networkEnd` for single-net/virtual net) |
+| `distance` | `UInt8` | Exterior hop count (`>= 1`; directly connected local segments export as `distance = 1`) |
+| `zones` | `[String]` | AppleTalk zone names mapped to this range |
+
+#### `routesDelta`
+
+Incremental route additions/updates and withdrawals keyed by `networkStart`.
+
+```json
+{
+  "routesDelta": {
+    "added": [
+      {
+        "networkStart": 200,
+        "networkEnd": 200,
+        "distance": 1,
+        "zones": ["LocalTalk"]
+      }
+    ],
+    "removedStarts": [100]
+  }
+}
+```
+
+| Field | Type | Semantics |
+| --- | --- | --- |
+| `added` | `[P2PRouteAdvertisement]` | Ranges to upsert (replacing any existing advertisement with matching `networkStart`) |
+| `removedStarts` | `[UInt16]` | `networkStart` values of routes to remove before applying `added` |
+
+#### `serviceCapabilities`
+
+Advertises live service permissions granted to the peer.
+
+```json
+{
+  "serviceCapabilities": {
+    "allowAppleShare": true,
+    "allowPrinting": false
+  }
+}
+```
+
+#### `keepalive`
+
+Liveness no-op heartbeat frame.
+
+```json
+{
+  "keepalive": {}
+}
+```
+
+#### `goodbye`
+
+Graceful teardown notification sent before closing `"ctrl"` and the WebRTC `PeerConnection`.
+
+```json
+{
+  "goodbye": {}
+}
+```
+
+### 5.2 Startup, Sync & Teardown Semantics
+
+1. **Startup (`P2PRouterPort.open`):**
+   - Starts concurrent readers on `link.incomingDDP` and `link.incomingControl`.
+   - Sends `hello` immediately, followed by `routesSync`:
+     - If `policy.allowLocalLANBridge == true` and `AppleTalkRouter` exports one or more eligible directly-connected local routes, `routesSync` advertises those ranges and their filtered zones.
+     - Otherwise (standalone or empty local table), `routesSync` advertises a single-network route `[localVirtualNetwork, localVirtualNetwork]` at `distance = 1` with `[localZoneName.isEmpty ? "*" : localZoneName]`.
+2. **Fallback on `hello`:** When a `P2PRouterPort` receives `hello` from a peer that has not yet sent `routesSync` (such as a browser `/demo/` peer, which sends only `hello`), it immediately synthesizes a 1-hop fallback route for `[virtualNetwork, virtualNetwork]` in `zoneName` (or `"*"`) and feeds it through `NetworkNumberRemapper` into `AppleTalkRouter`.
+3. **Runtime Updates:** When local routes change, `AppleTalkRouter` calls `pushExteriorUpdate(_:)` on eligible `.p2p` ports, which triggers `syncLocalRoutesToPeer()` to emit a fresh `routesSync`.
+4. **Teardown:** Receiving `goodbye` (or EOF on `incomingDDP`) closes the port and emits `ExteriorPortRoutingEvent.peerDisconnected(portID:)` so `AppleTalkRouter` withdraws all remote routes and zones immediately.
+
+---
+
+## 6. Data Channel (`"ddp"`) Framing & Priority Scheduling
+
+### 6.1 Raw Long-Header DDP Wire Layout (`DDPHelper.buildLongHeader`)
+
+Every binary message on the `"ddp"` DataChannel carries exactly **one** standard AppleTalk Long-Header DDP datagram (*Inside AppleTalk, Second Edition*, Chapter 4, Fig. 4-5, p. 4-14). Short 5-byte DDP headers are never transmitted on `"ddp"`, and receivers parse exclusively with `lapType: 2` (Long DDP).
+
+```text
+ 0                   1                   2                   3
+ 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+|0 0| Hop Cnt |     Datagram Length (10 bits, 13..599)          |  Bytes 0..1
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+|                         DDP Checksum                          |  Bytes 2..3
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+|                     Destination Network                       |  Bytes 4..5
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+|                        Source Network                         |  Bytes 6..7
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+|   Dest Node   |  Source Node  |  Dest Socket  | Source Socket |  Bytes 8..11
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+| Protocol Type |                DDP Payload ...                |  Byte 12 + Payload
++-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+```
+
+| Byte Offset | Field | Size | Details |
+| --- | --- | --- | --- |
+| `0..1` | `hopAndLength` | 2 bytes (BE) | `((hopCount & 0x0F) << 10) \| (totalLength & 0x03FF)`. Bits 15–14 are always `00`. `totalLength = 13 + payload.count`. |
+| `2..3` | `checksum` | 2 bytes (BE) | `0x0000` (no checksum) or 16-bit rotate-left-1 additive checksum over bytes `4..<totalLength` (`0x0000` encoded as `0xFFFF`). |
+| `4..5` | `destination.network` | 2 bytes (BE) | `0x0000` = local/unnumbered, `1...65279` = routable, `0xFF00...0xFFFE` = link-local startup range. |
+| `6..7` | `source.network` | 2 bytes (BE) | Sender's AppleTalk network number. |
+| `8` | `destination.node` | 1 byte | `1...254` unicast, `0xFF` broadcast, `0x00` any router directly connected to target network (e.g., NBP `FwdReq`). |
+| `9` | `source.node` | 1 byte | Sender's AppleTalk node ID (`1...254`; `0` and `255` rejected by `DDPWireDoctor`). |
+| `10` | `destination.socket` | 1 byte | SAS (`1` RTMP, `2` NIS/NBP, `4` AEP, `6` ZIP) or DAS (`128...254`). |
+| `11` | `source.socket` | 1 byte | Sender's DDP socket number. |
+| `12` | `protocolType` | 1 byte | `1` RTMP Data, `2` NBP, `3` ATP (ASP/AFP/PAP), `4` AEP, `5` RTMP Req, `6` ZIP, `7` ADSP, `22` (`0x16`) MacIP, `>= 8 && != 22` custom/application. |
+| `13..<totalLength` | `payload` | `0...586` bytes | `DDPConstants.maxPayloadSize = 586` bytes → max total DDP wire message is **`599` bytes**, fitting comfortably within a single UDP/DTLS/SCTP packet without fragmentation. |
+
+### 6.2 Always-On Three-Tier Low-Latency DDP Priority Scheduler (`P2PGameModeScheduler`)
+
+Both `P2PRouterPort` and `P2PAppleTalkService` route all outbound DDP datagrams through an always-on bounded three-tier priority queue (`P2PGameModePriorityQueue`, `maxDepth = 256`) so real-time Classic Mac LAN games and AEP latency probes never stall behind bursty NBP/RTMP/ZIP/printer chatter over WAN WebRTC links.
+
+#### Classification Precedence (`P2PGameModeClassifier.classify`)
+
+Evaluated strictly in order:
+
+| Step | Condition | Assigned `P2PDDPPriority` | Rationale |
+| --- | --- | --- | --- |
+| **1** | `protocolType` in `{1 (RTMP Data), 5 (RTMP Req), 2 (NBP), 6 (ZIP)}` | `.background` (`2`) | Periodic control-plane & discovery broadcasts |
+| **2** | `protocolType == 4` (AEP Echo) | `.realtimeGame` (`0`) | Keeps live round-trip latency/jitter measurements accurate |
+| **3** | `source.socket` or `destination.socket` in registered `gameLobbySockets` | `.realtimeGame` (`0`) | Active LAN game lobbies discovered via NBP |
+| **4** | `protocolType == 3` (ATP) and `source.socket` or `destination.socket` in `printerSockets` | `.background` (`2`) | Deprioritizes bulk PAP print spooling |
+| **5** | `protocolType >= 8 && protocolType != 22` (not MacIP) | `.realtimeGame` (`0`) | Application/custom DDP protocols (Marathon token-ring, Bolo, Spectre, NetTrek, MazeWars+) |
+| **6** | All other types (ATP `3` for ASP/AFP, ADSP `7`, MacIP `22`) | `.interactive` (`1`) | Interactive file sharing & session protocols |
+
+#### Dispatch Order, Anti-Starvation & Congestion Shedding
+
+- **Tier Ordering:** `.realtimeGame` (`0`) dequeues before `.interactive` (`1`), which dequeues before `.background` (`2`), with strict FIFO ordering within each tier.
+- **Bounded Anti-Starvation (`maxConsecutiveHighPriorityBeforeBackground = 8`):**
+  - A counter `consecutiveHigherPriorityDispatches` increments whenever a `.realtimeGame` or `.interactive` packet is dequeued *while `.background` is non-empty* (reset to `0` when `.background` is empty).
+  - Once `consecutiveHigherPriorityDispatches >= 8` and `.background` is non-empty, the next dequeue **must** yield 1 `.background` packet, resets the counter to `0`, and increments `stats.backgroundAntiStarvationDispatched`.
+  - Guarantees RTMP, NBP, and ZIP keepalives never starve under a saturated AFP transfer or continuous game stream.
+- **Congestion Shedding (`count >= maxDepth`, default `256`):**
+  - Enqueuing `.realtimeGame`: evicts oldest `.background` (`droppedBackground += 1`), else oldest `.interactive`, else oldest `.realtimeGame`.
+  - Enqueuing `.interactive`: evicts oldest `.background` (`droppedBackground += 1`), else drops the new packet (returns `false`).
+  - Enqueuing `.background`: immediately drops the new packet (`droppedBackground += 1`, returns `false`).
+
+---
+
+## 7. Network Number Remapping & Routing / Isolation Invariants
+
+### 7.1 Automatic Network Number Remapping (`NetworkNumberRemapper`)
+
+Two friends running independent AppleTalk LANs frequently pick identical cable ranges (e.g., both use `100-105` or `1-10`). `NetworkNumberRemapper` implements RFC 1504-style transparent address translation per peer so Chooser, Zones, AFP, and PAP interoperate with zero manual renumbering.
+
+#### Alias Allocation Algorithm (`updateMappings(remoteRanges:occupiedRanges:)`)
+
+- **Alias pool:** `40000...64999` (`aliasPoolStart = 40000`, `aliasPoolEnd = 64999`), intentionally avoiding common low LAN numbers (`1...9999`) and the link-local Phase 2 startup range (`65280...65534` / `0xFF00...0xFFFE`).
+- For each advertised `remoteRange` (with `claimed` initialized to `occupiedRanges` from all other router ports or attached peers):
+  1. **Sticky preservation:** If an existing alias for `remoteRange` does not overlap `claimed`, keep it.
+  2. **Identity preference:** If `remoteRange` itself does not overlap `claimed`, create a 1:1 identity mapping (`localAliasRange == remoteRange`).
+  3. **Collision allocation:** Otherwise scan `40000...64999` for the lowest contiguous range of identical width `width = remoteRange.end - remoteRange.start` that does not overlap any range in `claimed` (jumping past overlapping blockers via `start = max(start + 1, blocker.end + 1)`).
+  4. Append the chosen `localAliasRange` to `claimed` so subsequent ranges never collide with it.
+
+#### Directional Packet Rewriting Rules
+
+When a peer has any non-identity alias (`!alias.isIdentity`):
+
+- **Ingress (`rewriteIngress`, Remote → Local):**
+  - Rewrites **DDP `source.network`** (`remoteRange → localAliasRange`).
+  - Leaves **DDP `destination.network`** untouched (it already names a host on our local LAN, translated by the remote peer's egress remapper).
+  - If `protocolType == 2` (NBP), rewrites the 2-byte network field inside **every** NBP tuple (`BrRq`, `LkUp`, `LkUp-Reply`, `FwdReq`) using `remoteRange → localAliasRange`.
+- **Egress (`rewriteEgress`, Local → Remote):**
+  - Rewrites **DDP `destination.network`** (`localAliasRange → remoteRange`).
+  - Leaves **DDP `source.network`** untouched (it names our local LAN and will be translated into the remote peer's alias space by its ingress remapper).
+  - If `protocolType == 2` (NBP), rewrites the 2-byte network field inside **every** NBP tuple using `localAliasRange → remoteRange`.
+- **NBP Tuple Walk:** Parses byte 0 (`tupleCount = payload[0] & 0x0F`), skips 2-byte NBP header, and for each tuple rewrites bytes `+0..+1` (`netHi, netLo`), skips `node(1) + socket(1) + enumerator(1)`, then skips the three Pascal length-prefixed strings (`object`, `type`, `zone`).
+- **DDP Checksum Recalculation:** If the original datagram had `checksum != 0`, `rebuildDatagram` recomputes the 16-bit Inside AppleTalk Ch. 4 checksum over the rewritten packet; if `checksum == 0`, it remains `0`.
+
+### 7.2 Standalone vs. Router-Bridged Modes & `.softSeed` Safety
+
+| Aspect | Standalone Mode (`P2PAppleTalkService`) | Router-Bridged Mode (`P2PRouterPort` + `AppleTalkRouter`) |
+| --- | --- | --- |
+| **Activation** | Always active whenever `P2PManager` is running | Hot-plugged dynamically via `router.attachPort(_:)` when a Trusted Peer has `allowRouterBridge == true` (never for Public Guests) |
+| **Interface / Role** | Implements `AppleTalkDatagramIO` + `AppleTalkSelfAddressingIO` on `(defaultVirtualNetwork, defaultVirtualNode)` | Implements `RouterPort` with `kind = .p2p`, `isExterior = true`, `isExtended = true`, `supportsMulticast = false`, `seedMode = .nonSeed`, `id = "p2p-<peerID[0..12]>"` |
+| **Who can communicate** | Local AfterTalk app's `AFPServerCore`, `AFPClient`, `PAPClient`, `PAPServer`, `NBPBrowseService` ↔ remote P2P peers | Local Classic Macs on EtherTalk / UDP Ethernet / LToUDP / TashTalk / ARAP ports ↔ remote P2P peers (and remote bridged LANs) |
+| **Multiplexing / Learning** | Broadcasts (`dest.net == 0 \|\| dest.node == 0xFF`) fan out to all peers; unicasts route by `knownNetworks` + remapper aliases; dynamically learns remote source networks (e.g., browser `0xFF00..0xFFFE`) | Full Phase 2 RTMP + ZIP + NBP `BrRq`↔`LkUp`↔`FwdReq` routing across local ports and each attached `P2PRouterPort` |
+
+#### Safe `.softSeed` Probing & Link-Local Startup Range (`0xFF00...0xFFFE`)
+
+When bridging a local LAN to P2P peers, local ports should use `RouterSeedMode.softSeed` so AfterTalk never conflicts with an existing router on the cable:
+
+1. On startup, a `.softSeed` port sends an **RTMP Route Data Request (`0x02`, split-horizon)** and (on extended Ethernet ports) a **ZIP `GetNetInfo` Request with NIL (empty) zone name** across `softSeedProbeTimeout` (default `1200 ms`, re-probing every `min(timeout / 3, 300 ms)`).
+2. If an existing seed router answers, the `.softSeed` port adopts its cable range and zones and cancels its fallback timer.
+3. If no router answers before the timeout expires, the port asserts its configured seed range/zones and broadcasts RTMP Data.
+4. **Startup range (`0xFF00...0xFFFE`, `65280...65534`):** Strictly link-local per *Inside AppleTalk, 2nd Ed.*, Ch. 2/3/4. `AppleTalkRouter` explicitly drops any routed DDP packet whose `destination.network` falls in `0xFF00...0xFFFE` so unseeded startup-range stations are never routed across ports (while direct local replies on the station's own port, such as ZIP `GetNetInfoReply`, are still delivered).
+
+### 7.3 Security & GlobalTalk Isolation Invariants
+
+AfterTalk enforces four defense-in-depth invariants across `AppleTalkRouter`, `P2PRouterPort`, `P2PAppleTalkService`, and `AFPServerCore`:
+
+#### Invariant 1 — Unconditional Exterior-to-Exterior Isolation
+
+All exterior port kinds (`RouterPortKind.isExterior`: `.p2p` and `.aurp`) are **unconditionally isolated from each other**. Neither data packets nor routing/zone advertisements may ever transit:
+
+- `.p2p ↔ .p2p` (Peer A can never reach Peer B through you)
+- `.p2p ↔ .aurp` (P2P peers can never reach or leak into an AURP / GlobalTalk tunnel)
+- `.aurp ↔ .aurp` (AURP peers never transit through AfterTalk to another AURP peer)
+
+Enforced in both planes:
+- **Control plane:** `AppleTalkRouter.exportRoutesAndZones` skips every route where `destIsExterior && srcIsExterior`; `pushExteriorDeletion` returns immediately when `sourcePortIsExterior == true`.
+- **Data plane:** `AppleTalkRouter.isCrossPortFlowAllowed` returns `false` unconditionally whenever `inExt && outExt` (called on DDP forwarding, node `0x00` delivery, NBP `BrRq`, and NBP `FwdReq`).
+
+#### Invariant 2 — Strict Directly-Connected-Local-Segments-Only Bridging (`distance == 0 && nextIR == nil`)
+
+Even when `allowLocalLANBridge == true` for a Trusted Peer, P2P LAN bridging is strictly restricted to **directly connected local segments** (*Inside AppleTalk, 2nd Ed.*, Ch. 5 pp. 5-8–5-9, Fig. 5-3). If an external router on your local Ethernet (such as Apple Internet Router 3.0 or `jrouter` connected to GlobalTalk) advertises remote multi-hop networks via RTMP, those indirect routes are **never** exported or bridged over P2P:
+
+- **Control Plane Export (`exportRoutesAndZones`):** For `destKind == .p2p`, requires `isDirectlyConnectedLocalRoute(entry)`:
+  ```swift
+  !srcPort.config.kind.isExterior && entry.distance == 0 && entry.nextIR == nil
+  ```
+- **Control Plane Withdrawals (`pushExteriorDeletion`):** Filters `deletedEntries` for `.p2p` ports strictly to `entry.distance == 0 && entry.nextIR == nil`.
+- **Data Plane P2P → Local LAN (`isCrossPortFlowAllowed`):** Requires `ingress.policy.allowLocalLANBridge == true` **AND** `destinationRoute.distance == 0 && destinationRoute.nextIR == nil`. Drops any DDP packet or NBP `BrRq`/`FwdReq` targeting an indirect route through an external `nextIR`.
+- **Data Plane Local LAN → P2P (`isCrossPortFlowAllowed`):** Requires `egress.policy.allowLocalLANBridge == true` **AND** `isSourceDirectlyConnected(sourceNetwork:onIngress:)` (`sourceNetwork == 0` for unnumbered local startup nodes, or `route.portID == ingress.id && route.distance == 0 && route.nextIR == nil`) checked against **BOTH**:
+  1. The outer DDP `source.network`, **and**
+  2. For single-tuple NBP requests (`BrRq`, `LkUp`, `FwdReq`), the inner NBP tuple's requestor network (`nbpRequestorNetwork`). This prevents an external LAN router from proxying a remote GlobalTalk host's NBP `FwdReq` into a P2P tunnel by rewriting the outer DDP source to its own local address.
+
+*(Note: `.aurp` exterior ports preserve RFC 1504 multi-hop export/forwarding across local non-exterior ports while still unconditionally obeying Invariant 1.)*
+
+#### Invariant 3 — Wire-Level Inbound Policy Filter (`P2PPacketPolicyFilter`)
+
+Executed on every inbound DDP datagram in both `P2PRouterPort` and `P2PAppleTalkService` **before** handoff to `AppleTalkRouter` or local services:
+
+| DDP Protocol Type | Policy Check |
+| --- | --- |
+| `1` (RTMP Data), `4` (AEP Echo), `5` (RTMP Req), `6` (ZIP) | Always accepted |
+| `2` (NBP) | If both `allowAppleShare` and `allowPrinting` are `true`, accepted. Otherwise extracts the first NBP tuple's entity type Pascal string (case-insensitive): rejects `"afpserver"` substring when `!allowAppleShare`; rejects Classic Mac printer types (`"lq"`, `"laserwriter"`, `"imagewriter"`, `"deskwriter"`, `"stylewriter"`, `"grayshare"`, `"printer share"`, `"printershare"`) when `!allowPrinting`. |
+| All other types (ATP/ASP/PAP `3`, ADSP `7`, MacIP `22`, games) | Accepted iff `allowAppleShare \|\| allowPrinting \|\| allowLocalLANBridge` |
+
+#### Invariant 4 — Fail-Closed Exterior Export & Synchronous AFP Origin Attribution
+
+- During `P2PRouterPort.open()` (before `activePorts[port.id]` is registered), `AppleTalkRouter.attachPort` passes `fallbackKind` and `fallbackPolicy` into `exportRoutesAndZones` so initial `routesSync` enforces identical isolation rules (and unknown ports fail closed with `([], [:])`).
+- `P2PManager.PeerOriginTable` maintains a lock-protected synchronous map from each active peer's virtual network, remapped alias ranges, and dynamically learned source networks to `AFPSessionOrigin`, powering both `AFPServerConfig.sessionOriginResolver` and `dynamicAccessResolver`.
+
+---
+
+## 8. Sequence Diagrams & Wire Examples
+
+### 8.1 Peer Pairing & Nostr Signaling
+
+```mermaid
+sequenceDiagram
+    participant Alice as Alice (Native / Browser)
+    participant Relay as Nostr Relay Pool (wss://)
+    participant Bob as Bob (Native / Browser)
+
+    Note over Alice,Bob: Both use ephemeral secp256k1 keys for outer NIP-01 envelopes
+    Alice->>Relay: REQ Directory (kind 20000/30078, #t=SHA256("aftertalk.directory.v1"))
+    Alice->>Relay: REQ Inbox (kind 20000/30078, #t=SHA256("aftertalk.inbox.v1:"+aliceID), since=now-7d)
+    Bob->>Relay: EVENT kind 20000 #t=Directory: SignedDirectoryCard (Ed25519 + NIP-13 PoW, no IP/SDP)
+    Relay-->>Alice: EVENT Directory card for Bob
+
+    Note over Alice: Alice sends Trust Request (works even if Bob is offline)
+    Alice->>Relay: REQ Pairwise (#t=SHA256("aftertalk.pair.v1:"+lo+":"+hi))
+    Alice->>Relay: EVENT kind 30078 #t=Inbox(Bob), d=rand16: Base64(X25519_Seal(SignedInboxMessage: trust_request))
+    Relay-->>Bob: EVENT Inbox(Bob) (live or on reconnect within 7 days)
+    Bob->>Bob: X25519 unseal + verify PoW + verify Ed25519 sig
+
+    Note over Bob: Bob approves (or auto-approves via one-time inviteToken)
+    Bob->>Relay: REQ Pairwise (#t=SHA256("aftertalk.pair.v1:"+lo+":"+hi))
+    Bob->>Relay: EVENT kind 30078 #t=Inbox(Alice), d=rand16: Base64(X25519_Seal(SignedInboxMessage: trust_accepted))
+    Relay-->>Alice: EVENT Inbox(Alice)
+
+    Note over Alice,Bob: Pairwise ECDH K_AB = HKDF-SHA256(X25519, salt="aftertalk.p2p.salt.v1", info="aftertalk.pair.v1")
+    Alice->>Relay: EVENT kind 20000 #t=Pairwise: Base64(AES-GCM(K_AB, {kind:"offer", sessionNonce, sdp}))
+    Relay-->>Bob: EVENT Pairwise offer
+    Bob->>Relay: EVENT kind 20000 #t=Pairwise: Base64(AES-GCM(K_AB, {kind:"answer", sessionNonce, sdp}))
+    Relay-->>Alice: EVENT Pairwise answer
+```
+
+### 8.2 WebRTC DataChannel Session & `"ctrl"` Route Sync
+
+```mermaid
+sequenceDiagram
+    participant Alice as Alice (P2PRouterPort)
+    participant WebRTC as ICE / STUN / TURN + DTLS 1.2 + SCTP
+    participant Bob as Bob (P2PRouterPort)
+
+    Alice->>WebRTC: ICE connectivity checks (STUN srflx / TURN relay if needed)
+    Bob->>WebRTC: ICE connectivity checks
+    Alice->>Bob: DTLS 1.2 ClientHello / ServerHello (ECDSA cert matched to SDP SHA-256 fingerprint)
+    Bob-->>Alice: DTLS 1.2 Finished (SCTP association established)
+    Alice->>Bob: DCEP OPEN "ddp" (unordered, maxRetransmits=0, binary)
+    Alice->>Bob: DCEP OPEN "ctrl" (ordered, reliable, binary UTF-8 JSON)
+
+    Alice->>Bob: ["ctrl"] {"hello":{"peerID":"...","displayName":"Alice","zoneName":"Studio","virtualNetwork":44644,"localNode":1}}
+    Bob->>Alice: ["ctrl"] {"hello":{"peerID":"...","displayName":"Bob","zoneName":"Lab","virtualNetwork":21903,"localNode":1}}
+    Alice->>Bob: ["ctrl"] {"routesSync":{"routes":[{"networkStart":100,"networkEnd":105,"distance":1,"zones":["Studio"]}]}}
+    Bob->>Alice: ["ctrl"] {"routesSync":{"routes":[{"networkStart":100,"networkEnd":105,"distance":1,"zones":["Lab"]}]}}
+
+    Note over Alice: Collision on 100-105 -> NetworkNumberRemapper allocates alias 40000-40005 for Bob
+    Note over Bob: Collision on 100-105 -> NetworkNumberRemapper allocates alias 40000-40005 for Alice
+
+    Alice->>Bob: ["ddp"] Raw 13..599B Long-Header DDP datagrams (priority scheduled)
+    Bob-->>Alice: ["ddp"] Raw 13..599B Long-Header DDP datagrams (priority scheduled)
+
+    Alice->>Bob: ["ctrl"] {"goodbye":{}}
+    Note over Alice,Bob: Both routers withdraw remote routes/zones and close PeerConnection
+```
+
+### 8.3 Colliding-LAN DDP & NBP Flow with Network Number Remapping
+
+Both Alice's local Ethernet and Bob's local Ethernet use cable range `100-105`. Alice's Classic Mac (`100.42`) opens Chooser in zone `"Lab"` and discovers Bob's Classic Mac (`100.77`):
+
+```mermaid
+flowchart LR
+    MacA["Alice's Mac SE/30 (100.42)"] -->|"1. NBP BrRq: src=100.42, tuple=100.42:200, zone=Lab"| RouterA["Alice's AfterTalk Router (Alias 40000-40005 -> Bob 100-105)"]
+    RouterA -->|"2. Egress Remap: dst=100.0 (from 40000.0), src=100.1, NBP FwdReq tuple=100.42:200"| Tunnel["WebRTC 'ddp' DataChannel (DTLS 1.2 + SCTP)"]
+    Tunnel -->|"3. Ingress Remap: src=40000.1 (from 100.1), NBP tuple=40000.42:200"| RouterB["Bob's AfterTalk Router (Alias 40000-40005 -> Alice 100-105)"]
+    RouterB -->|"4. Local NBP LkUp in zone Lab: requestor=40000.42:200"| MacB["Bob's Quadra 800 (100.77)"]
+    MacB -->|"5. NBP LkUp-Reply: src=100.77 -> dst=40000.42, tuple=100.77:250 AFPServer"| RouterB
+    RouterB -->|"6. Egress Remap: dst=100.42 (from 40000.42), src=100.77, tuple=100.77:250"| Tunnel
+    Tunnel -->|"7. Ingress Remap: src=40000.77 (from 100.77), dst=100.42, tuple=40000.77:250"| RouterA
+    RouterA -->|"8. Deliver to Alice's Mac: Bob's AFPServer appears at 40000.77:250"| MacA
+```
+
+#### Concrete Wire Example (Step 5 → Step 7 NBP `LkUp-Reply` Rewrite)
+
+1. **Before Bob's egress remap (on Bob's LAN):**
+   - Long DDP header: `dst = 40000.42.200` (`0x9C40 0x2A 0xC8`), `src = 100.77.2` (`0x0064 0x4D 0x02`), `type = 0x02` (NBP)
+   - NBP payload: `[0x31, nbpID, 0x00, 0x64, 0x4D, 0xFA, 0x00, ...]` (`func=3 LkUp-Reply`, `count=1`, tuple addr `100.77.250`)
+2. **On the WebRTC `"ddp"` wire (after Bob's `rewriteEgress`):**
+   - Long DDP header: `dst = 100.42.200` (`0x0064 0x2A 0xC8` — remapped `40000 → 100`), `src = 100.77.2` (`0x0064 0x4D 0x02` — untouched)
+   - NBP tuple addr: `100.77.250` (not in Bob's alias range `40000-40005`, untouched)
+3. **Delivered on Alice's LAN (after Alice's `rewriteIngress`):**
+   - Long DDP header: `dst = 100.42.200` (untouched), `src = 40000.77.2` (`0x9C40 0x4D 0x02` — remapped `100 → 40000`)
+   - NBP tuple addr: `40000.77.250` (`0x9C40 0x4D 0xFA` — remapped `100 → 40000`), DDP checksum recomputed if non-zero.
+
+Alice's Mac SE/30 now opens an ASP/AFP session directly to `40000.77:250`, and every subsequent ATP/ASP datagram translates symmetrically in both directions.
+
+---
+
+## 9. Known Limitations & Future Extensions
+
+- **DDP-Only Tunneling (Non-Goal: Raw TCP/IP):** AfterTalk P2P tunnels AppleTalk Layer-3 DDP datagrams only. AFP-over-TCP (DSI port 548), HTTP, and general IPv4/IPv6 traffic are intentionally out of scope.
+- **No Transitive Multi-Hop P2P Mesh:** Exterior-to-exterior transit (`.p2p ↔ .p2p`, `.p2p ↔ .aurp`) is unconditionally disabled to preserve pairwise trust boundaries and prevent GlobalTalk routing loops.
+- **Browser WASI Identity Backup Export/Import:** `.aftkey` PBKDF2 + AES-GCM export/import is currently supported only in native Swift builds (`P2PIdentityError.unavailableOnWASI` on WASI).
+- **Web Demo `wasm0` Bridging Enhancements:** Tighter integration between browser `/demo/` P2P peers and the WASI `wasm0` router/virtual-network stack is tracked in GitHub issue **#397**.
+- **Automatic Local LAN Bridge Provisioning:** Automatic `.softSeed` local LAN router startup when enabling `allowRouterBridge` for a Trusted Peer is tracked in GitHub issue **#399**.
