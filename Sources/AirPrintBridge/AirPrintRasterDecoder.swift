@@ -36,8 +36,14 @@
 
 #if os(WASI)
 public import FoundationEssentials
+import WASILibc
 #else
 public import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 #endif
 public import PAPProtocol
 
@@ -121,7 +127,8 @@ public enum AppleURFCodec {
             throw AirPrintRasterError.invalidMagic(expected: "UNIRAST\\0")
         }
 
-        let declaredPages = Int(readUInt32BE(bytes, at: 8))
+        let rawDeclaredPages = readUInt32BE(bytes, at: 8)
+        let declaredPages = Int(exactly: rawDeclaredPages) ?? Int.max
         var cursor = fileHeaderLength
         var pages: [RasterPage] = []
 
@@ -133,19 +140,25 @@ public enum AppleURFCodec {
                 throw AirPrintRasterError.truncatedHeader
             }
 
-            // Parse 32-byte big-endian Apple URF page header.
+            // Parse 32-byte big-endian Apple URF page header (32-bit `wasm32`-safe UInt32 bounds).
             let bpp = Int(bytes[cursor + 0])
             let rawColorSpace = bytes[cursor + 1]
-            let width = Int(readUInt32BE(bytes, at: cursor + 12))
-            let height = Int(readUInt32BE(bytes, at: cursor + 16))
-            let dpi = max(72, Int(readUInt32BE(bytes, at: cursor + 20)))
+            let rawWidth = readUInt32BE(bytes, at: cursor + 12)
+            let rawHeight = readUInt32BE(bytes, at: cursor + 16)
+            let rawDPI = readUInt32BE(bytes, at: cursor + 20)
             cursor += pageHeaderLength
 
-            guard width > 0, height > 0,
-                  width <= maxDimension, height <= maxDimension,
-                  width * height <= maxPixelsPerPage else {
-                throw AirPrintRasterError.invalidDimensions(width: width, height: height)
+            guard rawWidth > 0, rawHeight > 0,
+                  rawWidth <= UInt32(maxDimension), rawHeight <= UInt32(maxDimension),
+                  let width = Int(exactly: rawWidth),
+                  let height = Int(exactly: rawHeight),
+                  UInt64(rawWidth) * UInt64(rawHeight) <= UInt64(maxPixelsPerPage) else {
+                throw AirPrintRasterError.invalidDimensions(
+                    width: Int(exactly: rawWidth) ?? Int.max,
+                    height: Int(exactly: rawHeight) ?? Int.max
+                )
             }
+            let dpi = max(72, Int(min(rawDPI, 9600)))
 
             guard let colorSpace = URFColorSpace(rawValue: rawColorSpace) else {
                 throw AirPrintRasterError.unsupportedColorFormat(colorSpace: UInt32(rawColorSpace), bitsPerPixel: bpp)
@@ -449,23 +462,35 @@ public enum PWGRasterCodec {
                 throw AirPrintRasterError.truncatedHeader
             }
 
-            // PWG 5102.4 §4.3 Table 1 (`cups_page_header2_t`) fixed byte offsets:
-            let dpiX = max(72, Int(readUInt32(bytes, at: cursor + 276, littleEndian: littleEndian)))
-            let dpiY = max(72, Int(readUInt32(bytes, at: cursor + 280, littleEndian: littleEndian)))
-            let width = Int(readUInt32(bytes, at: cursor + 372, littleEndian: littleEndian))
-            let height = Int(readUInt32(bytes, at: cursor + 376, littleEndian: littleEndian))
-            let bitsPerColor = Int(readUInt32(bytes, at: cursor + 384, littleEndian: littleEndian))
-            let bitsPerPixel = Int(readUInt32(bytes, at: cursor + 388, littleEndian: littleEndian))
-            let bytesPerLine = Int(readUInt32(bytes, at: cursor + 392, littleEndian: littleEndian))
+            // PWG 5102.4 §4.3 Table 1 (`cups_page_header2_t`) fixed byte offsets (32-bit `wasm32`-safe).
+            let rawDpiX = readUInt32(bytes, at: cursor + 276, littleEndian: littleEndian)
+            let rawDpiY = readUInt32(bytes, at: cursor + 280, littleEndian: littleEndian)
+            let rawWidth = readUInt32(bytes, at: cursor + 372, littleEndian: littleEndian)
+            let rawHeight = readUInt32(bytes, at: cursor + 376, littleEndian: littleEndian)
+            let rawBitsPerColor = readUInt32(bytes, at: cursor + 384, littleEndian: littleEndian)
+            let rawBitsPerPixel = readUInt32(bytes, at: cursor + 388, littleEndian: littleEndian)
+            let rawBytesPerLine = readUInt32(bytes, at: cursor + 392, littleEndian: littleEndian)
             let rawColorSpace = readUInt32(bytes, at: cursor + 400, littleEndian: littleEndian)
             cursor += pageHeaderLength
 
-            guard width > 0, height > 0,
-                  width <= AppleURFCodec.maxDimension, height <= AppleURFCodec.maxDimension,
-                  width * height <= AppleURFCodec.maxPixelsPerPage,
-                  bytesPerLine > 0 else {
-                throw AirPrintRasterError.invalidDimensions(width: width, height: height)
+            guard rawWidth > 0, rawHeight > 0,
+                  rawWidth <= UInt32(AppleURFCodec.maxDimension),
+                  rawHeight <= UInt32(AppleURFCodec.maxDimension),
+                  let width = Int(exactly: rawWidth),
+                  let height = Int(exactly: rawHeight),
+                  UInt64(rawWidth) * UInt64(rawHeight) <= UInt64(AppleURFCodec.maxPixelsPerPage),
+                  rawBytesPerLine > 0,
+                  let bytesPerLine = Int(exactly: rawBytesPerLine),
+                  bytesPerLine <= AppleURFCodec.maxDimension * 8 else {
+                throw AirPrintRasterError.invalidDimensions(
+                    width: Int(exactly: rawWidth) ?? Int.max,
+                    height: Int(exactly: rawHeight) ?? Int.max
+                )
             }
+            let dpiX = max(72, Int(min(rawDpiX, 9600)))
+            let dpiY = max(72, Int(min(rawDpiY, 9600)))
+            let bitsPerColor = Int(min(rawBitsPerColor, 64))
+            let bitsPerPixel = Int(min(rawBitsPerPixel, 256))
 
             guard let colorSpace = PWGRasterColorSpace(rawValue: rawColorSpace) else {
                 throw AirPrintRasterError.unsupportedColorFormat(colorSpace: rawColorSpace, bitsPerPixel: bitsPerPixel)
@@ -854,13 +879,25 @@ private func cieLabToRGB(lByte: UInt8, aByte: UInt8, bByte: UInt8) -> (UInt8, UI
         let clamped = max(0.0, min(1.0, linear))
         let gamma = clamped <= 0.0031308
             ? 12.92 * clamped
-            : 1.055 * pow(clamped, 1.0 / 2.4) - 0.055
+            : 1.055 * doublePow(clamped, 1.0 / 2.4) - 0.055
         return UInt8(max(0, min(255, Int((gamma * 255.0).rounded()))))
     }
     let r = toSRGB(3.2406 * X - 1.5372 * Y - 0.4986 * Z)
     let g = toSRGB(-0.9689 * X + 1.8758 * Y + 0.0415 * Z)
     let bl = toSRGB(0.0557 * X - 0.2040 * Y + 1.0570 * Z)
     return (r, g, bl)
+}
+
+private func doublePow(_ base: Double, _ exponent: Double) -> Double {
+    #if os(WASI)
+    return WASILibc.pow(base, exponent)
+    #elseif canImport(Darwin)
+    return Darwin.pow(base, exponent)
+    #elseif canImport(Glibc)
+    return Glibc.pow(base, exponent)
+    #else
+    return pow(base, exponent)
+    #endif
 }
 
 private func readUInt32BE(_ bytes: [UInt8], at offset: Int) -> UInt32 {

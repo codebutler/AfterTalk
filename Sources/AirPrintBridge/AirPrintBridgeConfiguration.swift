@@ -223,11 +223,11 @@ public struct AirPrintBridgeConfiguration: Codable, Equatable, Sendable {
         maxRequestBodyBytes: Int = Defaults.maxRequestBodyBytes,
         printers: [AirPrintBridgedPrinterConfig] = []
     ) {
-        let trimmedHost = bindHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedHost = airPrintTrimWhitespace(bindHost)
         self.bindHost = trimmedHost.isEmpty ? Defaults.bindHost : trimmedHost
         self.port = port
         self.enableBonjour = enableBonjour
-        let trimmedZone = zone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedZone = airPrintTrimWhitespace(zone)
         self.zone = trimmedZone.isEmpty ? Defaults.zone : trimmedZone
         self.maxRequestBodyBytes = max(65_536, maxRequestBodyBytes)
         self.printers = Self.deduplicateSlugs(printers)
@@ -377,4 +377,25 @@ public struct AirPrintJobEvent: Equatable, Sendable {
         self.detail = detail
         self.timestamp = timestamp
     }
+}
+
+// MARK: - Pure-Swift Whitespace Trimming (FoundationEssentials / WASI Safe)
+
+/// Trim leading and trailing whitespace and newline characters without relying on
+/// `Foundation.CharacterSet` (unavailable under WASI `FoundationEssentials`).
+internal func airPrintTrimWhitespace(_ string: String) -> String {
+    var start = string.startIndex
+    var end = string.endIndex
+    while start < end, string[start].isWhitespace || string[start].isNewline {
+        start = string.index(after: start)
+    }
+    while end > start {
+        let prev = string.index(before: end)
+        if string[prev].isWhitespace || string[prev].isNewline {
+            end = prev
+        } else {
+            break
+        }
+    }
+    return String(string[start..<end])
 }

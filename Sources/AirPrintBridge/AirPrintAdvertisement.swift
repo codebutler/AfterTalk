@@ -21,13 +21,13 @@ public import FoundationEssentials
 #else
 public import Foundation
 import Dispatch
+import Logging
 #if canImport(dnssd)
 import dnssd
 #elseif os(macOS)
 import Darwin
 #endif
 #endif
-import Logging
 import PAPProtocol
 
 // MARK: - Pure-Swift AirPrint DNS-SD TXT Record Builder

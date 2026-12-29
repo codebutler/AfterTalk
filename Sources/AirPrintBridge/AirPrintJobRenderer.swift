@@ -56,7 +56,7 @@ public enum AirPrintDocumentFormat: String, Equatable, Sendable {
         let declared = declaredMimeType?
             .split(separator: ";")
             .first
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .map { airPrintTrimWhitespace(String($0)).lowercased() }
 
         if let declared, !declared.isEmpty, declared != "application/octet-stream" {
             switch declared {
@@ -408,7 +408,7 @@ public enum AirPrintJobRenderer {
             } catch let err as AirPrintRenderError {
                 throw err
             } catch {
-                throw AirPrintRenderError.rasterDecodeFailed(error.localizedDescription)
+                throw AirPrintRenderError.rasterDecodeFailed(String(describing: error))
             }
 
         case .pwgRaster:
@@ -419,7 +419,7 @@ public enum AirPrintJobRenderer {
             } catch let err as AirPrintRenderError {
                 throw err
             } catch {
-                throw AirPrintRenderError.rasterDecodeFailed(error.localizedDescription)
+                throw AirPrintRenderError.rasterDecodeFailed(String(describing: error))
             }
 
         case .png:
