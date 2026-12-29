@@ -62,6 +62,7 @@ Discover zones and services, resolve addresses, send AEP echo pings, inspect liv
 | `aft talk zones` | Query AppleTalk routers and list zones via RTMP/ZIP | `--local-only`, `--timeout <sec>` |
 | `aft talk resolve <target>` | Resolve an NBP name or `net.node` address to its MAC address via AARP | `--local-node <1-254>` |
 | `aft talk ping <target>` | Send AppleTalk Echo Protocol (AEP) echo requests | `-c, --count <n>` (`0` = unlimited), `--interval <sec>`, `-s, --size <0-585>`, `-t, --timeout <sec>`, `--local-node <1-254>` |
+| `aft talk info <target>` | Multi-protocol Remote Computer / Printer Get Info probe (NBP, AARP/OUI, AEP, AFP, ANA, Timbuktu, PPC, PAP, optional Finder AE) | `--zone <zone>`, `--tcp`, `--port <port>`, `--ping-count <n>`, `--timeout <sec>`, `--deep`, `-u, --user <name>`, `--password-stdin`, `--json` |
 | `aft talk sniff` | Live AppleTalk packet dissector | `--filter <aarp,rtmp,zip,nbp,atp,asp,pap,aep,adsp,ddp>`, `-c, --count <n>`, `--hex` |
 | `aft talk dialin` *(alias: `arap`)* | Run unified ARAP 1.0/2.0 & PPP dial-in server over serial or TCP | `--protocol <auto\|arap\|ppp>`, `--ppp`, `--serial <dev>`, `--list-serial-ports`, `--baud <rate>`, `--no-flow-control`, `--tcp-port <port>`, `--tcp-host <ip>`, `--modem-answer`, `--modem-init <AT>`, `--guest`, `--user <name>`, `--password-stdin`, `--zone <zone>`, `--network <net>`, `--server-name <name>`, `--banner <text>`, `--max-connect-time <sec>`, `--ppp-subnet <cidr>`, `--ppp-gateway <ip>`, `--ppp-pool-start <ip>`, `--ppp-pool-end <ip>`, `--ppp-dns <ip>`, `--ppp-secondary-dns <ip\|none>`, `--ppp-auth <auto\|pap\|chap\|none>`, `--ppp-mru <bytes>`, `--no-icmp-proxy`, `--bridge-port <spec>` |
 
@@ -73,8 +74,9 @@ aft talk discover --interface en0 --all
 aft talk discover --slp
 aft talk discover --bonjour
 
-# Ping a Mac over EtherTalk and sniff NBP/ASP traffic with hex output
+# Ping a Mac over EtherTalk, inspect all its protocols, and sniff NBP/ASP traffic
 aft talk ping --interface en0 "Power Mac G4" --count 4 --size 32
+aft talk info --interface en0 "Power Mac G4" --json
 aft talk sniff --interface en0 --filter nbp,asp,zip --hex
 
 # List serial adapters, then start an Auto ARAP/PPP dial-in server on TCP 2323

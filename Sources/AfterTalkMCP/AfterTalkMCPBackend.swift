@@ -149,7 +149,10 @@ public protocol AfterTalkMCPBackend: Sendable {
         transport: TransportSpec?,
         checks: [String]?,
         pingCount: Int,
-        payloadSize: Int
+        payloadSize: Int,
+        deep: Bool,
+        username: String?,
+        password: String?
     ) async throws -> Value
     func networkTopologySnapshot() async -> Value
 

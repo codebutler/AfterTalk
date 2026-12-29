@@ -29,6 +29,21 @@ The remaining tabs inspect lower-level state:
 - **Resolve:** Look up an NBP name or AppleTalk address (`net.node.socket`) and resolve its Ethernet MAC address via AARP.
 - **Ping:** Send AEP echo requests to an NBP name or AppleTalk address and measure packet loss and round-trip time.
 
+## Remote Computer Get Info (`⌘I`)
+
+Select any Classic Mac, file server, or printer in the **Network Map** or **Chooser** (AppleShare, Printers, or Remote Control) and press **`⌘I`** — or right-click and choose **Get Info** — to open AfterTalk’s unified Platinum Computer Get Info window.
+
+Get Info progressively enriches each host concurrently across every protocol it speaks:
+
+- **Identity & Network:** Host name, zone, AppleTalk `net.node`, transport fabric, AARP Ethernet MAC address with IEEE OUI vendor hint (Apple, Asante, Farallon, Dayna, QEMU, and more), active MacIP IPv4 lease, advertised TCP/IP addresses, and live AEP Echo ping RTT.
+- **Services & Capabilities:** Multi-column Geneva list summarizing AFP `FPGetSrvrInfo` / `DSIGetStatus` (versions, UAMs, capabilities, and custom 32×32 `ICN#` server icon), Apple Network Assistant / ARD status, Timbuktu Pro `GetHostInfo`, Program Linking `IPCListPorts` running apps, and PAP printer status (including ImageWriter II/LQ 2-byte binary bitmask decoding and a quick link into LaserWriter Utility).
+- **System & Software:** OS version, hardware model, CPU, RAM, display resolution and color depth, current user, frontmost application, screen lock state, startup disk, mounted volumes, and running processes — populated automatically from unauthenticated beacons (`0x01` / `0x23`) and optionally expanded via **Deep Probe…** (authenticated ANA `0x16` inventory or Classic Mac OS `Finder` Apple Events on stock System 7–9 Macs).
+
+![Remote Computer Get Info window in AfterTalk showing Identity and Network, Services and Capabilities, and System and Software for a Classic Mac](/AfterTalk/gui/light/remote-get-info.png)
+![Remote Computer Get Info window in AfterTalk showing Identity and Network, Services and Capabilities, and System and Software for a Classic Mac](/AfterTalk/gui/dark/remote-get-info.png)
+
+*Unified Remote Computer Get Info (`⌘I`) aggregating multi-protocol host telemetry*
+
 ## Packet Monitor
 
 Open the **Packet Monitor** tab (or choose **Packet Monitor…** directly) to capture and decode live AppleTalk frames on EtherTalk, LocalTalk over UDP, TashTalk, or AURP.
@@ -69,6 +84,9 @@ aft talk resolve --interface en0 Mac9
 
 # Send AppleTalk Echo Protocol (AEP) pings
 aft talk ping --interface en0 Mac9 --count 4 --size 32
+
+# Run unified multi-protocol Remote Computer Get Info (add --deep or --json)
+aft talk info --interface en0 "Quadra 800"
 
 # Live AppleTalk packet dissector with protocol filter and hex/ASCII dump
 aft talk sniff --interface en0 --filter nbp,asp,zip --hex

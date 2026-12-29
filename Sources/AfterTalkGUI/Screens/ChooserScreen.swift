@@ -61,6 +61,11 @@ struct ChooserBodyView: Screen {
         let rows = state.chooserRows
         let service = state.selectedChooserService
 
+        KeyboardShortcut(ImGuiKey(ImGuiKey_I.rawValue), modifiers: .command) { [self] in
+            if !isAnyANAModalOpen {
+                state.openGetInfoForSelectedChooserItem()
+            }
+        }
         KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
             handlePrimaryEnterAction(service: service, rows: rows)
         }
@@ -383,6 +388,9 @@ struct ChooserBodyView: Screen {
                             MenuItem("Connect...") {
                                 state.connectSavedServer(saved)
                             }
+                            MenuItem("Get Info", shortcut: "Cmd+I") {
+                                state.openGetInfoForChooserServerRow(.saved(saved))
+                            }
                             Separator()
                             MenuItem("Forget Server") {
                                 forgetSavedServer(saved)
@@ -393,13 +401,24 @@ struct ChooserBodyView: Screen {
                                 state.syncChooserSelectionIDFromIndex()
                                 handleConnectServer(rows: rows)
                             }
+                            MenuItem("Get Info", shortcut: "Cmd+I") {
+                                state.selectedChooserIndex = Int32(i)
+                                state.syncChooserSelectionIDFromIndex()
+                                state.openGetInfoForChooserServerRow(.discovered(srv))
+                            }
                         case .bonjour(let srv) where srv.hasCompatibleUAM:
                             MenuItem("Connect...") {
                                 state.connectBonjourServer(srv)
                             }
+                            MenuItem("Get Info", shortcut: "Cmd+I") {
+                                state.openGetInfoForChooserServerRow(.bonjour(srv))
+                            }
                         case .slp(let srv) where srv.hasCompatibleUAM:
                             MenuItem("Connect...") {
                                 state.connectSLPServer(srv)
+                            }
+                            MenuItem("Get Info", shortcut: "Cmd+I") {
+                                state.openGetInfoForChooserServerRow(.slp(srv))
                             }
                         default:
                             Dummy(size: ImVec2(0, 0))
@@ -584,6 +603,10 @@ struct ChooserBodyView: Screen {
                                 state.selectPrinter(at: Int32(i))
                                 state.openLaserWriterUtilityWindow(for: p)
                             }
+                        }
+                        MenuItem("Get Info", shortcut: "Cmd+I") {
+                            state.selectPrinter(at: Int32(i))
+                            state.openGetInfoForChooserPrinter(p)
                         }
                         MenuItem("Refresh Status") {
                             state.selectPrinter(at: Int32(i))
@@ -800,6 +823,9 @@ struct ChooserBodyView: Screen {
             renderANAAdminMenuItems(for: machine)
         }
         Separator()
+        MenuItem("Get Info", shortcut: "Cmd+I") { [self] in
+            state.openGetInfoForChooserRemoteControlHost(host)
+        }
         MenuItem("Add IP...") { [self] in
             ana.connectIPProtocol = 0
             ana.connectIPHostDraft = ""

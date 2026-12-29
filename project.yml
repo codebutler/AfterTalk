@@ -381,6 +381,10 @@ targets:
     dependencies:
       - target: AFPProtocol
       - target: AppleTalkCore
+      - target: AppleNetworkAssistant
+      - target: TimbuktuProtocol
+      - target: PAPProtocol
+      - target: PPCToolbox
       - target: Utilities
       - target: Shared
       - package: swift-log

@@ -179,6 +179,20 @@ public enum ANAClient {
         return try await pollStatus(over: transport, priority: priority, timeout: timeout)
     }
 
+    /// Perform an unauthenticated `0x23 sub=9` (`542` B) display geometry & color-depth query
+    /// over UDP port 3283 (`ARD Agent` `Handler_0x23 @ 0x000124cc`, registered with unauth-capable
+    /// handler flags `f=3`, `docs/reverse-engineering/01-ana-ard.md` §3 & §5.1).
+    public static func queryDisplayInfoUDP(
+        host: String,
+        port: UInt16 = ANAConstants.udpPort,
+        timeout: Duration = .seconds(3)
+    ) async throws -> ANAScreenShareControl {
+        let remoteIP = try await ANAUDPSocket.resolveIPv4Async(host)
+        let transport = try ANAUDPTransport(remoteIPv4: remoteIP, remotePort: port)
+        defer { Task { await transport.close() } }
+        return try await queryDisplayInfo(over: transport, timeout: timeout)
+    }
+
     /// Send an authentic `0x1388` (`5000`) Wake-on-LAN Magic Packet (`106` bytes) over UDP port 3283
     /// (`Remote Desktop` `FUN_000145f4`).
     public static func sendWakeOnLAN(
@@ -220,6 +234,45 @@ public enum ANAClient {
         return try await pollStatus(over: transport, priority: priority, timeout: timeout)
     }
 
+    /// Perform an unauthenticated `0x14` → `0x01` (226 B) workstation status poll over an arbitrary
+    /// `AppleTalkDatagramIO` (EtherTalk, LToUDP, TashTalk, AURP, XPC Helper, or WASI virtual node).
+    public static func pollStatus(
+        to remoteAddress: AppleTalkAddress,
+        over io: any AppleTalkDatagramIO,
+        localAddress: AppleTalkAddress,
+        priority: UInt8 = 3,
+        timeout: Duration = .seconds(3),
+        closeIOOnTeardown: Bool = false
+    ) async throws -> ANAWorkstationStatus {
+        let transport = ANADDPTransport(
+            io: io,
+            localAddress: localAddress,
+            remoteAddress: remoteAddress,
+            closeIOOnTeardown: closeIOOnTeardown
+        )
+        defer { Task { await transport.close() } }
+        return try await pollStatus(over: transport, priority: priority, timeout: timeout)
+    }
+
+    /// Perform an unauthenticated `0x23 sub=9` (`542` B) display status & geometry query over an
+    /// arbitrary `AppleTalkDatagramIO` (`ARD Agent` `Handler_0x23 @ 0x000124cc`, flags `f=3`).
+    public static func queryDisplayInfo(
+        to remoteAddress: AppleTalkAddress,
+        over io: any AppleTalkDatagramIO,
+        localAddress: AppleTalkAddress,
+        timeout: Duration = .seconds(3),
+        closeIOOnTeardown: Bool = false
+    ) async throws -> ANAScreenShareControl {
+        let transport = ANADDPTransport(
+            io: io,
+            localAddress: localAddress,
+            remoteAddress: remoteAddress,
+            closeIOOnTeardown: closeIOOnTeardown
+        )
+        defer { Task { await transport.close() } }
+        return try await queryDisplayInfo(over: transport, timeout: timeout)
+    }
+
     /// Perform an unauthenticated `0x14` → `0x01` status poll over any `ANADatagramTransport`.
     public static func pollStatus(
         over transport: any ANADatagramTransport,
@@ -245,6 +298,52 @@ public enum ANAClient {
             }
         }
         throw ANAClientError.timeout("0x01 workstation status")
+    }
+
+    /// Perform an unauthenticated `0x23 sub=9` (`542` B) display status & geometry query over
+    /// any `ANADatagramTransport` (`ARD Agent` `Handler_0x23 @ 0x000124cc`, flags `f=3`;
+    /// `docs/reverse-engineering/01-ana-ard.md` §3 & §5.1).
+    ///
+    /// Agents that require authentication for `0x23` reply with a 2-byte error status (`-6409`
+    /// or `0x0012`) on `0x0000`, in which case this method throws `ANAClientError.remoteError`.
+    public static func queryDisplayInfo(
+        over transport: any ANADatagramTransport,
+        timeout: Duration = .seconds(3)
+    ) async throws -> ANAScreenShareControl {
+        let req = ANADatagram(
+            handlerID: ANAOpcodes.screenControl,
+            payload: ANAWireCodec.encodeScreenControl(.queryDisplay())
+        )
+        try await transport.send(req)
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        while ContinuousClock.now < deadline {
+            let remaining = deadline - ContinuousClock.now
+            let received = try await receiveWithTimeout(from: transport, timeout: remaining, operation: "0x23 display info")
+            guard let dgram = received else { throw ANAClientError.sessionClosed }
+            let body: Data?
+            if dgram.handlerID == ANAOpcodes.rpcReply,
+               let rpc = try? ANAWireCodec.decodeRPCReply(dgram.payload),
+               rpc.echoedOpcode == ANAOpcodes.screenControl {
+                body = rpc.body
+            } else if dgram.handlerID == ANAOpcodes.screenControl {
+                body = dgram.payload
+            } else {
+                body = nil
+            }
+            guard let body else { continue }
+            // Short 2-byte reply indicates an error status code (e.g. unauthenticated -6409 / 0x0012).
+            if body.count == 2 {
+                let raw = Int16(bitPattern: ANAWireCodec.readBE16(body, at: 0))
+                let code = ANAStatusCode(rawValue: raw)
+                throw ANAClientError.remoteError(code, "0x23 display info rejected")
+            }
+            do {
+                return try ANAWireCodec.decodeScreenControl(body)
+            } catch let wire as ANAWireError {
+                throw ANAClientError.wireError(wire)
+            }
+        }
+        throw ANAClientError.timeout("0x23 display info")
     }
 
     // MARK: - Authenticated Session Establishment (DDP & UDP)
