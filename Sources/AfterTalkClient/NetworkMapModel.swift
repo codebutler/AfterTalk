@@ -1339,12 +1339,12 @@ extension NetworkMapSnapshot {
         let hubSubtitle: String
         if let addr = input.hubAddress, !addr.isEmpty {
             if !input.activeHubServices.isEmpty {
-                hubSubtitle = "\(addr) · \(input.activeHubServices.joined(separator: ", "))"
+                hubSubtitle = "\(addr), \(input.activeHubServices.joined(separator: ", "))"
             } else {
-                hubSubtitle = "This Computer · \(addr)"
+                hubSubtitle = "This Computer, \(addr)"
             }
         } else if !input.activeHubServices.isEmpty {
-            hubSubtitle = input.activeHubServices.joined(separator: " · ")
+            hubSubtitle = input.activeHubServices.joined(separator: ", ")
         } else {
             hubSubtitle = "This Computer"
         }
@@ -1906,7 +1906,7 @@ extension NetworkMapSnapshot {
                 fabric: .tcpIP,
                 icon: icon,
                 title: srv.name,
-                subtitle: "\(hostDisplay) · AFP",
+                subtitle: "\(hostDisplay), AFP",
                 zone: "*",
                 interfaceName: "tcp",
                 tcpHost: srv.host,
@@ -1960,7 +1960,7 @@ extension NetworkMapSnapshot {
                 fabric: .tcpIP,
                 icon: icon,
                 title: host.name,
-                subtitle: capText.isEmpty ? hostStr : "\(hostStr) · \(capText)",
+                subtitle: capText.isEmpty ? hostStr : "\(hostStr), \(capText)",
                 zone: host.zone,
                 interfaceName: "tcp",
                 tcpHost: host.ipAddress,
@@ -1991,7 +1991,7 @@ extension NetworkMapSnapshot {
             }()
             let capsLabel = displayCaps.map(\.shortLabel).joined(separator: ", ")
             let addrStr = "\(dev.network).\(dev.node)"
-            let subtitle = capsLabel.isEmpty ? addrStr : "\(addrStr) · \(capsLabel)"
+            let subtitle = capsLabel.isEmpty ? addrStr : "\(addrStr), \(capsLabel)"
             let nodeID = "dev:\(dev.parentID):\(dev.network).\(dev.node)"
             let identity = VintageHardwareHostIdentity(
                 macAddress: dev.macAddress,
@@ -2108,7 +2108,7 @@ extension NetworkMapSnapshot {
             // Clean gateway labels per spec:
             // - `EtherTalk` (only append `(en0)` / interface name when 2+ active EtherTalk interfaces exist!)
             // - `LocalTalk` (clean unless 2+ active LocalTalk ports exist)
-            // - `TCP/IP` (no `· Bonjour` suffix)
+            // - `TCP/IP` (no `, Bonjour` suffix)
             let cleanTitle: String
             switch port.fabric {
             case .etherTalk:
@@ -2132,9 +2132,9 @@ extension NetworkMapSnapshot {
             let countWord = childDevices.count == 1 ? "1 device" : "\(childDevices.count) devices"
             let portSub: String
             if let summary = port.networkSummary, !summary.isEmpty {
-                portSub = port.interfaceName.isEmpty ? "\(summary) · \(countWord)" : "\(port.interfaceName) · \(summary)"
+                portSub = port.interfaceName.isEmpty ? "\(summary), \(countWord)" : "\(port.interfaceName), \(summary)"
             } else if !port.interfaceName.isEmpty && port.fabric != .tcpIP {
-                portSub = "\(port.interfaceName) · \(countWord)"
+                portSub = "\(port.interfaceName), \(countWord)"
             } else {
                 portSub = countWord
             }
@@ -2200,7 +2200,7 @@ extension NetworkMapSnapshot {
                 }
                 let mode = peer.isRelayed ? "Relayed" : "Direct"
                 if let ms = peer.latencyMs {
-                    return "\(mode) · \(ms) ms"
+                    return "\(mode), \(ms) ms"
                 }
                 return mode
             }()
@@ -2270,7 +2270,7 @@ extension NetworkMapSnapshot {
                         fabric: .p2p,
                         icon: .macSystem7,
                         title: rz,
-                        subtitle: "Remote Zone · P2P",
+                        subtitle: "Remote Zone, P2P",
                         zone: rz,
                         parentID: peerNodeID,
                         isOnline: true,
@@ -2306,9 +2306,9 @@ extension NetworkMapSnapshot {
             }()
             let gwSub: String
             if router.isAURP {
-                gwSub = rangeText.isEmpty ? "AURP · \(hopText)" : "AURP · \(hopText) · \(rangeText)"
+                gwSub = rangeText.isEmpty ? "AURP, \(hopText)" : "AURP, \(hopText), \(rangeText)"
             } else {
-                gwSub = rangeText.isEmpty ? "RTMP · \(hopText)" : "\(hopText) · \(rangeText)"
+                gwSub = rangeText.isEmpty ? "RTMP, \(hopText)" : "\(hopText), \(rangeText)"
             }
 
             let gwNode = NetworkMapNode(
@@ -2363,7 +2363,7 @@ extension NetworkMapSnapshot {
                         fabric: .router,
                         icon: .macSystem7,
                         title: rz,
-                        subtitle: rangeText.isEmpty ? "\(hopText) · Zone" : "\(rangeText) · \(hopText)",
+                        subtitle: rangeText.isEmpty ? "\(hopText), Zone" : "\(rangeText), \(hopText)",
                         zone: rz,
                         hopCount: router.hopCount,
                         parentID: gwNodeID,
@@ -2445,7 +2445,7 @@ extension NetworkMapSnapshot {
                     fabric: .arap,
                     icon: clientIcon,
                     title: client.label,
-                    subtitle: subParts.isEmpty ? "Dial-In Client" : subParts.joined(separator: " · "),
+                    subtitle: subParts.isEmpty ? "Dial-In Client" : subParts.joined(separator: ", "),
                     zone: client.zone,
                     appleTalkAddress: clientATAddr,
                     appleTalkNetwork: client.network,

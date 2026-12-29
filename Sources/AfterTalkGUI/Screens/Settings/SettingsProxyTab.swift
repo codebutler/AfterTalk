@@ -31,7 +31,7 @@ extension SettingsScreen {
             }
             let totalBytes = Int64(min(proxy.httpTotalBytes &+ proxy.tlsTotalBytes, UInt64(Int64.max)))
             parts.append(Formatters.formatSize(totalBytes))
-            subtitle = parts.joined(separator: " · ")
+            subtitle = parts.joined(separator: ", ")
             control = .running { [self] in proxy.stopAll() }
         } else if proxy.isAnyStarting {
             title = "Starting Retro Proxy..."
@@ -152,7 +152,7 @@ extension SettingsScreen {
             if proxy.isHTTPRunning {
                 let totalBytes = Int64(min(proxy.httpTotalBytes, UInt64(Int64.max)))
                 Caption(
-                    "Listening on :\(proxy.httpBoundPort) · \(proxy.currentTransformMode.shortLabel) · \(PlatinumForm.plural(Int(proxy.httpTotalRequests), "request")) · \(Formatters.formatSize(totalBytes))"
+                    "Listening on :\(proxy.httpBoundPort), \(proxy.currentTransformMode.shortLabel), \(PlatinumForm.plural(Int(proxy.httpTotalRequests), "request")), \(Formatters.formatSize(totalBytes))"
                 )
             }
             renderPaneError(proxy.httpErrorMessage)
@@ -299,7 +299,7 @@ extension SettingsScreen {
             if proxy.isTLSRunning {
                 let totalBytes = Int64(min(proxy.tlsTotalBytes, UInt64(Int64.max)))
                 Caption(
-                    "Forwarding \(PlatinumForm.plural(proxy.tlsActiveListeners, "port")) · \(PlatinumForm.plural(proxy.tlsActiveSessions, "active session")) · \(Formatters.formatSize(totalBytes))"
+                    "Forwarding \(PlatinumForm.plural(proxy.tlsActiveListeners, "port")), \(PlatinumForm.plural(proxy.tlsActiveSessions, "active session")), \(Formatters.formatSize(totalBytes))"
                 )
             }
             renderPaneError(proxy.tlsErrorMessage)

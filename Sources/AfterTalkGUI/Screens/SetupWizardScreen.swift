@@ -842,7 +842,7 @@ struct SetupWizardScreen: Screen {
                     var parts = ["Ready for Claude / Cursor"]
                     if d.mcpEnableLocalHTTP { parts.append("HTTP :\(d.mcpHTTPPort)") }
                     if d.mcpReadOnly { parts.append("Read-Only") }
-                    return "On — " + parts.joined(separator: " · ")
+                    return "On — " + parts.joined(separator: ", ")
                 }()
                 PlatinumKeyValueRow(label: "AI Assistants (MCP):", value: mcpSummary, labelRightX: labelRightX)
 

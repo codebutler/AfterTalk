@@ -2563,9 +2563,9 @@ struct NetworkMapView: Screen {
 
         case .ana:
             if let os = node.osVersion, !os.isEmpty {
-                return ("Remote Control (ANA)", "Apple Network Assistant · \(os)")
+                return ("Remote Control (ANA)", "Apple Network Assistant, \(os)")
             }
-            return ("Remote Control (ANA)", "Apple Network Assistant · Observe & Control")
+            return ("Remote Control (ANA)", "Apple Network Assistant, Observe & Control")
 
         case .timbuktu:
             return ("Timbuktu Remote Control", "Observe & Control via Timbuktu")
@@ -2574,7 +2574,7 @@ struct NetworkMapView: Screen {
             if node.kind == .hub {
                 return ("PAP Print Server", "Virtual LaserWriter & CUPS Bridge Active")
             }
-            return ("PAP Printing", "AppleTalk Printer · Ready via PAP")
+            return ("PAP Printing", "AppleTalk Printer, Ready via PAP")
 
         case .ppc:
             return ("Program Linking (PPC)", "Remote Apple Events & Program Linking")
@@ -2602,7 +2602,7 @@ struct NetworkMapView: Screen {
                 return ("MacIP IPv4 Gateway", "Serving IPv4 over AppleTalk DDP")
             }
             if let ip = node.macIPAddress, !ip.isEmpty {
-                return ("MacIP IPv4 Lease", "Active IPv4 Lease · \(ip)")
+                return ("MacIP IPv4 Lease", "Active IPv4 Lease, \(ip)")
             }
             return ("MacIP IPv4 Lease", "IPv4 over AppleTalk DDP")
 
@@ -2616,9 +2616,9 @@ struct NetworkMapView: Screen {
             let peerCount = snapshot?.nodes.filter { $0.kind == .p2pPeer }.count ?? 0
             if peerCount > 0 {
                 let word = peerCount == 1 ? "1 peer connected" : "\(peerCount) peers connected"
-                return ("P2P Peering", "Active · \(word)")
+                return ("P2P Peering", "Active, \(word)")
             }
-            return ("P2P Peering", "Active · Ready for WebRTC peers")
+            return ("P2P Peering", "Active, Ready for WebRTC peers")
 
         case .workstation, .other:
             return (capability.displayName, node.fabric.displayName)

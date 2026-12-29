@@ -21,7 +21,7 @@ extension SettingsScreen {
             id: "finder",
             icon: SystemIconTextures.shared.finder32,
             title: "Finder Integration",
-            subtitle: "\(mountedText) · Extension: \(extensionStatusCopy) · Helper: \(helperStatusCopy)",
+            subtitle: "\(mountedText), Extension: \(extensionStatusCopy), Helper: \(helperStatusCopy)",
             width: width,
             monitor: SettingsMonitorAction("Mounted Volumes...", tooltip: "Open Mounted Volumes") { [self] in
                 appState.openMountedVolumesWindow()
@@ -121,7 +121,7 @@ extension SettingsScreen {
             id: "fuse",
             icon: SystemIconTextures.shared.volume32,
             title: "FUSE Mounts",
-            subtitle: "\(mountedText) · \(fskit.linuxFuseStatus.overallStatusText)",
+            subtitle: "\(mountedText), \(fskit.linuxFuseStatus.overallStatusText)",
             width: width,
             monitor: SettingsMonitorAction("Mounted Volumes...", tooltip: "Open Mounted Volumes") { [self] in
                 appState.openMountedVolumesWindow()

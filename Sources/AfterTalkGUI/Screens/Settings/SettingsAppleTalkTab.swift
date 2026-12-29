@@ -175,9 +175,9 @@ extension SettingsScreen {
                                                 : "Browsing"
                                             if let router = appState.nbpBrowser.routerInfo(for: st.interface) {
                                                 if let zone = router.defaultZone, !zone.isEmpty {
-                                                    return "\(base) · Zone: \(zone)"
+                                                    return "\(base), Zone: \(zone)"
                                                 }
-                                                return "\(base) · Net \(router.networkRange.start)–\(router.networkRange.end)"
+                                                return "\(base), Net \(router.networkRange.start)–\(router.networkRange.end)"
                                             }
                                             return base
                                         case .starting:
@@ -257,7 +257,7 @@ extension SettingsScreen {
                 set: { appState.setEnableTashTalk($0) }
             )
             Checkbox("Enable TashTalk USB LocalTalk", value: tashTalkBinding)
-            Caption("1,000,000 baud · 8N1 · RTS/CTS hardware flow control (direct USB serial, no Helper required).", wrapped: true)
+            Caption("1,000,000 baud, 8N1, RTS/CTS hardware flow control (direct USB serial, no Helper required).", wrapped: true)
 
             Spacing()
 

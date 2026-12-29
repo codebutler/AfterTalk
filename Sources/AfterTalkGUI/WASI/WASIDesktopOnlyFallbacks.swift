@@ -240,7 +240,7 @@ struct MCPActivityScreen: Screen {
                 let headerTitle = mcp.statusMessage
                 let headerSubtitle: String
                 let headerControl: ServiceHeaderControl
-                let roPrefix = mcp.readOnly ? "Read-Only · " : ""
+                let roPrefix = mcp.readOnly ? "Read-Only, " : ""
 
                 if !mcp.isListening {
                     headerSubtitle = "Start WebMCP here or in Settings → MCP to accept browser AI agent tool calls."
@@ -251,11 +251,11 @@ struct MCPActivityScreen: Screen {
                     let apiLabel = mcp.webMCPAPIVariant.isEmpty
                         ? "navigator.modelContext"
                         : "navigator.modelContext.\(mcp.webMCPAPIVariant)"
-                    headerSubtitle = "\(roPrefix)\(apiLabel) · Live EtherTalk Phase 2 & AFP 2.2 bridge"
+                    headerSubtitle = "\(roPrefix)\(apiLabel), Live EtherTalk Phase 2 & AFP 2.2 bridge"
                     headerControl = .running { [self] in mcp.stop() }
                 } else {
                     let toolCount = max(mcp.registeredToolCount, WASIMCPBridge.shared.toolDescriptors.count)
-                    headerSubtitle = "\(roPrefix)Requires browser navigator.modelContext · \(toolCount) tools ready via window.aftertalkMCP"
+                    headerSubtitle = "\(roPrefix)Requires browser navigator.modelContext, \(toolCount) tools ready via window.aftertalkMCP"
                     headerControl = .running { [self] in mcp.stop() }
                 }
 
@@ -357,10 +357,10 @@ extension SettingsScreen {
             subtitle = "Turn on WebMCP to expose AfterTalk's live AppleTalk & AFP tools via navigator.modelContext."
             control = .stopped(canStart: true) { [self] in mcp.start(appState: appState) }
         } else if mcp.webMCPBrowserSupported {
-            subtitle = "Browser navigator.modelContext connected · Live Classic Mac LAN tools active."
+            subtitle = "Browser navigator.modelContext connected, Live Classic Mac LAN tools active."
             control = .running { mcp.stop() }
         } else {
-            subtitle = "Awaiting browser navigator.modelContext support · Tools ready via window.aftertalkMCP."
+            subtitle = "Awaiting browser navigator.modelContext support, Tools ready via window.aftertalkMCP."
             control = .running { mcp.stop() }
         }
 

@@ -633,7 +633,7 @@ final class NetBootSharingService {
                     id: "bsdp-\(rec.id)",
                     protocolLabel: rec.kindLabel,
                     clientLabel: rec.clientMAC,
-                    hardwareOrIPLabel: "\(rec.hardwareLabel) · \(rec.clientIP)",
+                    hardwareOrIPLabel: "\(rec.hardwareLabel), \(rec.clientIP)",
                     detailLabel: rec.detail,
                     timestamp: rec.timestamp
                 ))
@@ -679,7 +679,7 @@ final class NetBootSharingService {
         if apple2Running {
             parts.append(apple2BoundAddress.isEmpty ? "a2boot" : "a2boot \(apple2BoundAddress)")
         }
-        statusMessage = parts.isEmpty ? "NetBoot Server is on." : parts.joined(separator: " · ")
+        statusMessage = parts.isEmpty ? "NetBoot Server is on." : parts.joined(separator: ", ")
     }
 
     /// Clear currently displayed activity rows in the NetBoot Activity monitor window.
@@ -727,7 +727,6 @@ final class NetBootSharingService {
         tftpTransfersCompleted = 2
         tftpBytesSent = 3_932_160
         errorMessage = ""
-
         apple2Running = withApple2
         apple2BoundAddress = withApple2 ? "65280.42.3" : ""
         apple2RegisteredNBPTypes = withApple2
@@ -760,8 +759,8 @@ final class NetBootSharingService {
         ]
 
         statusMessage = withApple2
-            ? "BSDP :67 · TFTP :69 · AFP :548 · a2boot 65280.42.3"
-            : "BSDP :67 · TFTP :69 · AFP :548"
+            ? "BSDP :67, TFTP :69, AFP :548, a2boot 65280.42.3"
+            : "BSDP :67, TFTP :69, AFP :548"
 
         discoveredImages = [
             NetBootImageSet(
@@ -822,7 +821,7 @@ final class NetBootSharingService {
                 id: "demo-nb-1",
                 protocolLabel: "TFTP",
                 clientLabel: "192.168.1.118:49210",
-                hardwareOrIPLabel: "blksize 1468 · 1.9 MB",
+                hardwareOrIPLabel: "blksize 1468, 1.9 MB",
                 detailLabel: "MacOS922.nbi/Mac OS ROM",
                 timestamp: now.addingTimeInterval(-12)
             ),
@@ -830,7 +829,7 @@ final class NetBootSharingService {
                 id: "demo-nb-2",
                 protocolLabel: "BSDP SELECT",
                 clientLabel: "00:0a:95:42:18:f0",
-                hardwareOrIPLabel: "PowerMac3,1 · 192.168.1.118",
+                hardwareOrIPLabel: "PowerMac3,1, 192.168.1.118",
                 detailLabel: "Mac OS 9.2.2 Universal (ProxyDHCP)",
                 timestamp: now.addingTimeInterval(-15)
             ),
@@ -838,7 +837,7 @@ final class NetBootSharingService {
                 id: "demo-nb-3",
                 protocolLabel: "BSDP LIST",
                 clientLabel: "00:0a:95:42:18:f0",
-                hardwareOrIPLabel: "PowerMac3,1 · 192.168.1.118",
+                hardwareOrIPLabel: "PowerMac3,1, 192.168.1.118",
                 detailLabel: "Advertised 2 NetBoot images",
                 timestamp: now.addingTimeInterval(-18)
             ),
@@ -846,7 +845,7 @@ final class NetBootSharingService {
                 id: "demo-nb-4",
                 protocolLabel: withNetBoot1 ? "NetBoot 1.0" : "BSDP SELECT",
                 clientLabel: "00:05:02:8a:14:c2",
-                hardwareOrIPLabel: withNetBoot1 ? "macnc · 192.168.1.241" : "PowerMac1,1 · 192.168.1.104",
+                hardwareOrIPLabel: withNetBoot1 ? "macnc, 192.168.1.241" : "PowerMac1,1, 192.168.1.104",
                 detailLabel: withNetBoot1 ? "Mac OS 8.6 B&W G3 (reserved IP)" : "Mac OS 8.6 B&W G3 (ProxyDHCP)",
                 timestamp: now.addingTimeInterval(-95)
             ),

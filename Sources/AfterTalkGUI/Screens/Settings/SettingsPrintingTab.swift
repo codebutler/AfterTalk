@@ -56,19 +56,19 @@ extension SettingsScreen {
                 let virtualCount = max(printing.enabledPrinterTypes.count, printing.enableLPR ? 1 : 0)
                 let airPrintCount = printing.sharedAirPrintPrinters.count
                 let addr = printing.airPrintBoundAddress.isEmpty ? ":\(printing.airPrintPort)" : printing.airPrintBoundAddress
-                subtitle = "Virtual: \(PlatinumForm.plural(virtualCount, "printer")) · AirPrint \(addr) (\(PlatinumForm.plural(airPrintCount, "printer"))) · \(jobSuffix)"
+                subtitle = "Virtual: \(PlatinumForm.plural(virtualCount, "printer")), AirPrint \(addr) (\(PlatinumForm.plural(airPrintCount, "printer"))), \(jobSuffix)"
             } else if printing.isAirPrintRunning {
                 title = "AirPrint Bridge is on."
                 let count = printing.sharedAirPrintPrinters.count
                 let addr = printing.airPrintBoundAddress.isEmpty ? ":\(printing.airPrintPort)" : printing.airPrintBoundAddress
-                subtitle = "Listening on \(addr) · \(PlatinumForm.plural(count, "printer")) · \(jobSuffix)"
+                subtitle = "Listening on \(addr), \(PlatinumForm.plural(count, "printer")), \(jobSuffix)"
             } else {
                 let activeCount = printing.enabledPrinterTypes.count
                 title = activeCount > 1 ? "Virtual Printers are on." : "Virtual Printer is on."
                 let summary = printing.activePrinterSummary.isEmpty
                     ? printing.enabledPrinterTypes.map(\.displayName).joined(separator: ", ")
                     : printing.activePrinterSummary
-                subtitle = "Advertising \(summary.isEmpty ? "LPR" : summary) · \(jobSuffix)"
+                subtitle = "Advertising \(summary.isEmpty ? "LPR" : summary), \(jobSuffix)"
             }
             control = .running { [self] in printing.stopAllPrintServices() }
         } else if printing.isAnyStarting {
@@ -88,7 +88,7 @@ extension SettingsScreen {
             } else if printing.selectedSettingsTab == 1 {
                 subtitle = "Shares discovered Classic AppleTalk printers to iOS, iPadOS, and macOS over AirPrint/IPP 2.0."
             } else if !printing.receivedJobs.isEmpty {
-                subtitle = "\(PlatinumForm.plural(printing.receivedJobs.count, "recent print job")) · PAP, LPR & AirPrint ready."
+                subtitle = "\(PlatinumForm.plural(printing.receivedJobs.count, "recent print job")), PAP, LPR & AirPrint ready."
             } else {
                 subtitle = "Accepts Classic Mac print jobs over PAP/LPR or shares AppleTalk printers via AirPrint."
             }
@@ -540,7 +540,7 @@ extension SettingsScreen {
                                 Text(targetLabel)
                                     .alignTextToFramePadding()
                                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-                                    .tooltip("\(item.appleTalkTarget) · IPP: /\(item.resourcePath)")
+                                    .tooltip("\(item.appleTalkTarget), IPP: /\(item.resourcePath)")
 
                                 // Col 4: Color support checkbox
                                 TableNextColumn()

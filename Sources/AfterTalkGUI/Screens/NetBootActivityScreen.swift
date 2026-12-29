@@ -74,7 +74,7 @@ struct NetBootActivityScreen: Screen {
                     }
                     let totalAFP = netBoot.afpConnectedClients + netBoot.apple2AFPConnectedClients
                     metrics.append("AFP \(PlatinumForm.plural(totalAFP, "session"))")
-                    headerSubtitle = metrics.joined(separator: " · ")
+                    headerSubtitle = metrics.joined(separator: ", ")
                     headerControl = .running { [self] in netBoot.stop() }
                 } else if netBoot.isStarting {
                     headerTitle = "Starting NetBoot Server..."
@@ -175,7 +175,7 @@ struct NetBootActivityScreen: Screen {
                     if netBoot.apple2Running {
                         parts.append("\(PlatinumForm.plural(netBoot.apple2BootFiles.count, "Apple II file")) on \(netBoot.apple2BoundAddress)")
                     }
-                    return parts.joined(separator: " · ")
+                    return parts.joined(separator: ", ")
                 }()
                 Caption(footerSummary).alignTextToFramePadding()
 

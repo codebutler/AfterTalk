@@ -29,19 +29,19 @@ extension SettingsScreen {
             title = "Peer Sharing is on."
             let vis = snap.visibility.displayLabel
             subtitle = p2p.statusFeedback.isEmpty
-                ? "ID \(snap.fingerprint) · \(vis) · \(PlatinumForm.plural(snap.onlinePeerCount, "peer")) online · \(PlatinumForm.plural(snap.connectedRelayCount, "relay")) connected"
+                ? "ID \(snap.fingerprint), \(vis), \(PlatinumForm.plural(snap.onlinePeerCount, "peer")) online, \(PlatinumForm.plural(snap.connectedRelayCount, "relay")) connected"
                 : p2p.statusFeedback
             control = .running { [self] in p2p.stop() }
         } else if p2p.isStarting {
             title = "Starting Peer Sharing..."
             subtitle = p2p.statusFeedback.isEmpty
-                ? "ID \(snap.fingerprint) · Connecting to signaling relays..."
+                ? "ID \(snap.fingerprint), Connecting to signaling relays..."
                 : p2p.statusFeedback
             control = .starting { [self] in p2p.stop() }
         } else {
             title = "Peer Sharing is off."
             subtitle = p2p.statusFeedback.isEmpty
-                ? "ID \(snap.fingerprint) · Connect with Trusted Peers over the Internet."
+                ? "ID \(snap.fingerprint), Connect with Trusted Peers over the Internet."
                 : p2p.statusFeedback
             control = .stopped(canStart: true) { [self] in p2p.start() }
         }
@@ -528,7 +528,7 @@ extension SettingsScreen {
                 SameLine(spacing: 8)
                 Group {
                     Text(peer.displayName)
-                    Caption("\(connState.displayLabel)  ·  Zone: \(peer.zoneName.isEmpty ? "—" : peer.zoneName)")
+                    Caption("\(connState.displayLabel), Zone: \(peer.zoneName.isEmpty ? "—" : peer.zoneName)")
                 }
 
                 Spacing()
@@ -629,7 +629,7 @@ extension SettingsScreen {
                 Group {
                     Text(req.displayName)
                     let dirCopy = req.direction == .incoming ? "Incoming Trust Request" : "Outgoing Trust Request"
-                    Caption("\(dirCopy)  ·  Zone: \(req.zoneName.isEmpty ? "—" : req.zoneName)")
+                    Caption("\(dirCopy), Zone: \(req.zoneName.isEmpty ? "—" : req.zoneName)")
                 }
 
                 if !req.note.isEmpty {
@@ -759,7 +759,7 @@ extension SettingsScreen {
                 Group {
                     Text(card.displayName)
                     let modeStr = card.isPublicOpen ? "Public Access" : "Requires Approval"
-                    Caption("\(modeStr)  ·  Zone: \(card.zoneName.isEmpty ? "—" : card.zoneName)")
+                    Caption("\(modeStr), Zone: \(card.zoneName.isEmpty ? "—" : card.zoneName)")
                 }
 
                 if !card.note.isEmpty {

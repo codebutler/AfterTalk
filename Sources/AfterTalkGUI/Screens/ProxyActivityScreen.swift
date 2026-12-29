@@ -66,7 +66,7 @@ struct ProxyActivityScreen: Screen {
                     }
                     let totalBytes = Int64(min(proxy.httpTotalBytes &+ proxy.tlsTotalBytes, UInt64(Int64.max)))
                     parts.append(Formatters.formatSize(totalBytes))
-                    headerSubtitle = parts.joined(separator: " · ")
+                    headerSubtitle = parts.joined(separator: ", ")
                     headerControl = .running { [self] in proxy.stopAll() }
                 } else if proxy.isAnyStarting {
                     headerTitle = "Starting Retro Proxy..."

@@ -39,8 +39,8 @@ extension SettingsScreen {
 
         if mcp.isListening {
             title = "MCP Server is on."
-            let pendingPart = pendingCount > 0 ? " · \(PlatinumForm.plural(pendingCount, "pending approval"))" : ""
-            subtitle = "\(mcp.statusMessage) · \(PlatinumForm.plural(approvedCount, "approved client"))\(pendingPart)"
+            let pendingPart = pendingCount > 0 ? ", \(PlatinumForm.plural(pendingCount, "pending approval"))" : ""
+            subtitle = "\(mcp.statusMessage), \(PlatinumForm.plural(approvedCount, "approved client"))\(pendingPart)"
             control = .running { mcp.stop() }
         } else {
             title = "MCP Server is off."

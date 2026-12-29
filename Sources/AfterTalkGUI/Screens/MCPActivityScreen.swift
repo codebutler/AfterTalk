@@ -47,8 +47,8 @@ struct MCPActivityScreen: Screen {
                     headerTitle = "MCP Server is on."
                     let pendingPart = mcp.pendingApprovals.isEmpty
                         ? ""
-                        : " · \(PlatinumForm.plural(mcp.pendingApprovals.count, "pending approval"))"
-                    headerSubtitle = "\(mcp.statusMessage) · \(PlatinumForm.plural(mcp.approvedClients.count, "approved client"))\(pendingPart)"
+                        : ", \(PlatinumForm.plural(mcp.pendingApprovals.count, "pending approval"))"
+                    headerSubtitle = "\(mcp.statusMessage), \(PlatinumForm.plural(mcp.approvedClients.count, "approved client"))\(pendingPart)"
                     headerControl = .running { [self] in mcp.stop() }
                 } else {
                     headerTitle = "MCP Server is off."

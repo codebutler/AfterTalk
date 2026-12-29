@@ -78,7 +78,7 @@ final class ANAAudioController {
         rxLevel = 0.38
         packetsSent = 42
         packetsReceived = 39
-        statusLine = "Ready — Talk (MACE 3:1 · 22,050 Hz) · TX 42 pkts · RX 39 pkts"
+        statusLine = "Ready — Talk (MACE 3:1, 22,050 Hz), TX 42 pkts, RX 39 pkts"
         isOpen = true
     }
 

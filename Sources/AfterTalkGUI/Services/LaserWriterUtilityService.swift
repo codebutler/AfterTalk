@@ -40,7 +40,7 @@ struct LaserWriterTargetPrinter: Equatable, Identifiable {
 
     var pickerLabel: String {
         if zone != "*" && !zone.isEmpty {
-            return "\(name) (\(addressString) · \(zone))"
+            return "\(name) (\(addressString), \(zone))"
         }
         return "\(name) (\(addressString))"
     }

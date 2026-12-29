@@ -44,7 +44,7 @@ struct AppleShareActivityScreen: Screen {
                 headerTitle = "AppleShare is on."
                 let displayName = sharing.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
                 let namePart = displayName.isEmpty ? "AppleShare" : "\"\(displayName)\""
-                headerSubtitle = "Sharing \(namePart) · \(PlatinumForm.plural(sharing.connectedSessions.count, "connected user"))."
+                headerSubtitle = "Sharing \(namePart), \(PlatinumForm.plural(sharing.connectedSessions.count, "connected user"))."
                 headerControl = .running { [self] in sharing.stop() }
             } else if sharing.isStarting {
                 headerTitle = "Starting AppleShare..."

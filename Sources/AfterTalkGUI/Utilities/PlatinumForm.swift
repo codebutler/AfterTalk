@@ -87,8 +87,8 @@ struct ClassicSoftwareLinks: Screen {
             Text(prefix)
             ForEachIndex(links.indices) { i in
                 if i > 0 {
-                    SameLine(spacing: 4)
-                    Text("·")
+                    SameLine(spacing: 0)
+                    Text(",")
                     SameLine(spacing: 4)
                 } else {
                     SameLine(spacing: 4)

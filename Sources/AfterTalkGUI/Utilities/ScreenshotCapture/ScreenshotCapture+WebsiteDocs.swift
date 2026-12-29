@@ -166,7 +166,7 @@ extension ScreenshotCapture {
         ppc.customEventID = "getd"
         ppc.customDirectText = ""
         ppc.errorMessage = ""
-        ppc.statusMessage = "Connected to Power Mac G4 (65280.142.249) · 4 linkable applications."
+        ppc.statusMessage = "Connected to Power Mac G4 (65280.142.249), 4 linkable applications."
         ppc.eventLog = [
             PPCEventLogEntry(timestamp: "14:22:08", target: "Finder @ Power Mac G4", summary: "getd ('core'/'getd')", reply: "OK — \"Mac OS 9.2.2\""),
             PPCEventLogEntry(timestamp: "14:21:35", target: "Finder @ Power Mac G4", summary: "empty-trash ('fndr'/'empt')", reply: "OK ('aevt'/'ansr')"),

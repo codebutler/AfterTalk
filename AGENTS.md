@@ -212,6 +212,8 @@ chore: prune stale screenshot fixtures
 6. **Settings vs. Monitor/Activity Window Separation**:
    - **Settings tabs are for configuration only** (plus a compact 1-line status summary and a `Show <Monitor/Activity>…` button).
    - **Live runtime lists, queues, leases, and logs always belong in their own dedicated Classic Mac OS 9 Monitor/Activity window** (accessible from the Toolbar and via the `Show …` button in Settings — e.g. `Mounted Volumes`, `AppleShare Activity`, `Printers`, `AppleTalk Tools`, `Retro Proxy Log`, `NetBoot Activity`, `ARAP Activity`, `MCP Activity`).
+7. **Inline UI Text Delimiters**:
+   - Always use commas (`", "`) as inline UI text delimiters in labels, status bars, subtitles, tooltips, inspector details, and table cells — **never** middots (`" · "`) or bullets (`" • "`) as inline separators (no mixing commas and middots).
 
 ### Linux GUI & Headless Wayland Testing (Sway)
 To build `AfterTalkGUI` on Linux and verify native Wayland multi-window (`SDL_VIDEODRIVER=wayland`, `xdg_shell`, zero-config Sway auto-floating for fixed-size windows, overflowing `xdg_popup` menus, and a live `grim` compositor screenshot):

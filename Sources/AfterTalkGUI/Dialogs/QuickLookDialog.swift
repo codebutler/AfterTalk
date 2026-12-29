@@ -421,7 +421,7 @@ struct QuickLookDialog: Screen {
             parts.append("Loading...")
         case .image(let img):
             if img.formatLabel.hasPrefix("MacPaint") {
-                parts.append("MacPaint · \(img.width) x \(img.height)")
+                parts.append("MacPaint, \(img.width) x \(img.height)")
             } else {
                 parts.append("\(img.width) x \(img.height)")
             }
@@ -438,13 +438,13 @@ struct QuickLookDialog: Screen {
                 .replacingOccurrences(of: "HFS Disk Image (", with: "")
                 .replacingOccurrences(of: ")", with: "")
             if arc.summary.itemCount > 0 {
-                parts.append("\(shortFormat) · \(arc.summary.itemCount) \(arc.summary.itemCount == 1 ? "item" : "items")")
+                parts.append("\(shortFormat), \(arc.summary.itemCount) \(arc.summary.itemCount == 1 ? "item" : "items")")
             } else {
                 parts.append(shortFormat)
             }
         case .hyperCard(let hc):
             let total = max(1, hc.stack.cards.count)
-            parts.append("HyperCard · Card \(hc.cardIndex + 1)/\(total)")
+            parts.append("HyperCard, Card \(hc.cardIndex + 1)/\(total)")
         case .fallbackInfo(let info):
             parts.append(Formatters.kindString(for: info.item))
         case .custom(let custom):
@@ -452,7 +452,7 @@ struct QuickLookDialog: Screen {
                 parts.append(custom.headerSubtitle)
             }
         }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
     @UIBuilder private func renderCompactHeaderStrip(
@@ -950,7 +950,7 @@ struct QuickLookDialog: Screen {
                     let rateLabel = "\(Formatters.formatNumber(Int64(sound.sampleRate.rounded()))) Hz"
                     let durationLabel = String(format: "%.2f s", sound.duration)
                     GenevaScope {
-                        Caption("\(sound.encoding) · \(rateLabel) · \(channelLabel) · \(durationLabel)")
+                        Caption("\(sound.encoding), \(rateLabel), \(channelLabel), \(durationLabel)")
                     }
                 }
 
@@ -992,7 +992,7 @@ struct QuickLookDialog: Screen {
                     }
                 } else {
                     GenevaScope {
-                        Caption("Format \(sound.format) (\(sound.headerKind.rawValue)) · \(Formatters.formatNumber(Int64(sound.frameCount))) frames")
+                        Caption("Format \(sound.format) (\(sound.headerKind.rawValue)), \(Formatters.formatNumber(Int64(sound.frameCount))) frames")
                     }
                 }
             } else {
@@ -1113,7 +1113,7 @@ struct QuickLookDialog: Screen {
                 let totalBytes = item.dataForkLength + item.resourceForkLength
                 infoRow("Size:", "\(Formatters.formatSize(totalBytes)) (\(Formatters.formatNumber(totalBytes)) bytes)",
                         labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
-                infoRow("Forks:", "Data \(Formatters.formatSize(item.dataForkLength)) · Resource \(Formatters.formatSize(item.resourceForkLength))",
+                infoRow("Forks:", "Data \(Formatters.formatSize(item.dataForkLength)), Resource \(Formatters.formatSize(item.resourceForkLength))",
                         labelRightX: labelRightX, valueX: valueX, labelFont: labelFont, valueFont: valueFont)
 
                 let tcStr: String = {

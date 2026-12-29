@@ -36,7 +36,7 @@ extension SettingsScreen {
         if netBoot.isRunning {
             title = "NetBoot Server is on."
             let totalBoots = Int(min(netBoot.tftpTransfersCompleted &+ netBoot.apple2CompletedBoots, UInt64(Int.max)))
-            subtitle = "\(netBoot.statusMessage) · \(PlatinumForm.plural(totalBoots, "boot"))"
+            subtitle = "\(netBoot.statusMessage), \(PlatinumForm.plural(totalBoots, "boot"))"
             control = .running { [self] in netBoot.stop() }
         } else if netBoot.isStarting {
             title = "Starting NetBoot Server..."
@@ -246,7 +246,7 @@ extension SettingsScreen {
 
                         TableNextColumn()
                         let sysSize = Formatters.formatSize(Int64(min(img.systemImageSizeBytes, UInt64(Int64.max))))
-                        Text("\(img.folderName) · \(sysSize)")
+                        Text("\(img.folderName), \(sysSize)")
 
                         TableNextColumn()
                         Text(img.isDefault ? "Default" : (img.isEnabled ? "Ready" : "Off"))
@@ -326,7 +326,7 @@ extension SettingsScreen {
         let summaryText: String = {
             if netBoot.isRunning && netBoot.enablePowerPCNetBoot {
                 let sentText = Formatters.formatSize(Int64(min(netBoot.tftpBytesSent, UInt64(Int64.max))))
-                return "BSDP: \(netBoot.bsdpListCount) LIST, \(netBoot.bsdpSelectCount) SELECT · TFTP: \(PlatinumForm.plural(Int(min(netBoot.tftpTransfersCompleted, UInt64(Int.max))), "transfer")) (\(sentText)) · AFP: \(PlatinumForm.plural(netBoot.afpConnectedClients, "session"))"
+                return "BSDP: \(netBoot.bsdpListCount) LIST, \(netBoot.bsdpSelectCount) SELECT, TFTP: \(PlatinumForm.plural(Int(min(netBoot.tftpTransfersCompleted, UInt64(Int.max))), "transfer")) (\(sentText)), AFP: \(PlatinumForm.plural(netBoot.afpConnectedClients, "session"))"
             }
             return "Hold 'N' at startup on a New World PowerPC Mac to NetBoot."
         }()
@@ -520,7 +520,7 @@ extension SettingsScreen {
                         TableNextColumn()
                         if let found {
                             let sz = Formatters.formatSize(Int64(min(found.sizeBytes, UInt64(Int64.max))))
-                            Text("\(found.blockCount) blk · \(sz)")
+                            Text("\(found.blockCount) blk, \(sz)")
                         } else {
                             TextDisabled("Missing")
                         }
@@ -545,7 +545,7 @@ extension SettingsScreen {
                     ? "no NBP names"
                     : netBoot.apple2RegisteredNBPTypes.joined(separator: ", ")
                 let sentText = Formatters.formatSize(Int64(min(netBoot.apple2BytesServed, UInt64(Int64.max))))
-                return "a2boot \(netBoot.apple2BoundAddress) (\(nbpText)) · \(netBoot.apple2BlocksServed) blocks (\(sentText)) · AFP: \(PlatinumForm.plural(netBoot.apple2AFPConnectedClients, "session"))"
+                return "a2boot \(netBoot.apple2BoundAddress) (\(nbpText)), \(netBoot.apple2BlocksServed) blocks (\(sentText)), AFP: \(PlatinumForm.plural(netBoot.apple2AFPConnectedClients, "session"))"
             }
             return "Set Startup Slot to AppleTalk on an Apple IIgs or Apple IIe Workstation Card to NetBoot."
         }()

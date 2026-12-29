@@ -60,7 +60,7 @@ struct ANAAudioDialog: Screen {
                 Caption(
                     audio.targetAddress.isEmpty
                         ? "Network Assistant 4.0 Audio (Opcodes 0x32 / 0x33)"
-                        : "\(audio.targetAddress) · Network Assistant 4.0 Audio"
+                        : "\(audio.targetAddress), Network Assistant 4.0 Audio"
                 )
             }
 

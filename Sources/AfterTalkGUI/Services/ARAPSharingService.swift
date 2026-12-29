@@ -311,13 +311,13 @@ final class ARAPSharingService {
         let listeners = parts.isEmpty ? "Ready" : parts.joined(separator: " + ")
         switch snap.protocolMode {
         case .auto:
-            let pppPart = snap.pppSubnet.map { " · PPP \($0)" } ?? ""
-            statusMessage = "\(listeners) · Auto · Net \(snap.network)\(pppPart)"
+            let pppPart = snap.pppSubnet.map { ", PPP \($0)" } ?? ""
+            statusMessage = "\(listeners), Auto, Net \(snap.network)\(pppPart)"
         case .arap:
-            statusMessage = "\(listeners) · ARAP · Net \(snap.network) · Zone \"\(snap.zone)\""
+            statusMessage = "\(listeners), ARAP, Net \(snap.network), Zone \"\(snap.zone)\""
         case .ppp:
             let pppPart = snap.pppSubnet.map { "\($0)" } ?? ARAPServerConfiguration.Defaults.pppSubnetCIDR
-            statusMessage = "\(listeners) · PPP · \(pppPart)"
+            statusMessage = "\(listeners), PPP, \(pppPart)"
         }
         if Int(selectedClientIndex) >= snap.clients.count {
             selectedClientIndex = snap.clients.isEmpty ? -1 : 0
@@ -335,20 +335,20 @@ final class ARAPSharingService {
                 switch client.phase {
                 case .active:
                     let authSuffix = client.authMethod.map { " (\($0))" } ?? ""
-                    detail = "\(proto)\(authSuffix) connected · assigned \(client.addressDisplay)"
+                    detail = "\(proto)\(authSuffix) connected, assigned \(client.addressDisplay)"
                 case .mnpNegotiation:
                     let speed = client.connectSpeed.map { "\($0) bps" } ?? "carrier up"
-                    detail = "Carrier established (\(speed)) · AR2/MNP4 LR handshake"
+                    detail = "Carrier established (\(speed)), AR2/MNP4 LR handshake"
                 case .lcpNegotiation:
                     let speed = client.connectSpeed.map { "\($0) bps" } ?? "carrier up"
-                    detail = "Carrier established (\(speed)) · PPP LCP negotiation"
+                    detail = "Carrier established (\(speed)), PPP LCP negotiation"
                 case .ipcpNegotiation:
                     detail = "PPP IPCP negotiating IPv4 & DNS"
                 case .detectingProtocol:
                     let speed = client.connectSpeed.map { "\($0) bps" } ?? "carrier up"
-                    detail = "Carrier established (\(speed)) · auto-detecting ARAP vs PPP"
+                    detail = "Carrier established (\(speed)), auto-detecting ARAP vs PPP"
                 default:
-                    detail = "\(proto) · \(client.phase.rawValue)"
+                    detail = "\(proto), \(client.phase.rawValue)"
                 }
                 appendLog(
                     event: client.phase.rawValue,
@@ -447,38 +447,38 @@ final class ARAPSharingService {
                 clients: clients,
                 totalSessionsServed: 2
             )
-            statusMessage = "cu.usbserial-FT232R + TCP :2323 · Auto · Net 500 · PPP 192.168.200.0/24"
+            statusMessage = "cu.usbserial-FT232R + TCP :2323, Auto, Net 500, PPP 192.168.200.0/24"
             selectedClientIndex = 0
             logEntries = [
                 ARAPActivityLogEntry(
                     timestamp: now.addingTimeInterval(-95),
                     event: "Connected",
                     clientLabel: "tcp://192.168.1.94:51422",
-                    detail: "Guest: PPP (Guest) connected · assigned 192.168.200.10 (DNS 1.1.1.1)"
+                    detail: "Guest: PPP (Guest) connected, assigned 192.168.200.10 (DNS 1.1.1.1)"
                 ),
                 ARAPActivityLogEntry(
                     timestamp: now.addingTimeInterval(-96),
                     event: "LCP Handshake",
                     clientLabel: "tcp://192.168.1.94:51422",
-                    detail: "Auto-detected PPP (0x7E) after ATDT (57,600 bps) · LCP & IPCP open"
+                    detail: "Auto-detected PPP (0x7E) after ATDT (57,600 bps), LCP & IPCP open"
                 ),
                 ARAPActivityLogEntry(
                     timestamp: now.addingTimeInterval(-420),
                     event: "Connected",
                     clientLabel: "/dev/cu.usbserial-FT232R",
-                    detail: "eric: ARAP 2.0 (DES) connected · assigned 500.2 (Zone \"Dial-In\")"
+                    detail: "eric: ARAP 2.0 (DES) connected, assigned 500.2 (Zone \"Dial-In\")"
                 ),
                 ARAPActivityLogEntry(
                     timestamp: now.addingTimeInterval(-421),
                     event: "MNP4 Handshake",
                     clientLabel: "/dev/cu.usbserial-FT232R",
-                    detail: "Auto-detected ARAP AR2 (57,600 bps) · MNP4 LR k=8 N401=256"
+                    detail: "Auto-detected ARAP AR2 (57,600 bps), MNP4 LR k=8 N401=256"
                 ),
                 ARAPActivityLogEntry(
                     timestamp: now.addingTimeInterval(-600),
                     event: "Started",
                     clientLabel: "Server",
-                    detail: "cu.usbserial-FT232R + TCP :2323 · Auto · Net 500 · PPP 192.168.200.0/24"
+                    detail: "cu.usbserial-FT232R + TCP :2323, Auto, Net 500, PPP 192.168.200.0/24"
                 ),
             ]
         } else {

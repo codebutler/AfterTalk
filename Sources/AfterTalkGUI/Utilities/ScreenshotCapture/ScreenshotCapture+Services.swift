@@ -97,7 +97,7 @@ extension ScreenshotCapture {
         printing.isAirPrintRunning = true
         printing.airPrintBoundPort = 8631
         printing.airPrintBoundAddress = "192.168.1.42:8631"
-        printing.airPrintStatusMessage = "Listening on 192.168.1.42:8631 · 3 printers · Bonjour _ipp._tcp"
+        printing.airPrintStatusMessage = "Listening on 192.168.1.42:8631, 3 printers, Bonjour _ipp._tcp"
 
         printing.receivedJobs = [
             ReceivedPrintJobRecord(

@@ -38,9 +38,9 @@ extension SettingsScreen {
             title = "MacIP Gateway is on."
             let totalBytes = Int64(min(macip.totalBytesRx &+ macip.totalBytesTx, UInt64(Int64.max)))
             let proxySegment = proxy.isHTTPRunning
-                ? " · Proxy \(macip.gatewayIPDisplay):\(proxy.effectiveHTTPPort)"
+                ? ", Proxy \(macip.gatewayIPDisplay):\(proxy.effectiveHTTPPort)"
                 : ""
-            subtitle = "Gateway \(macip.gatewayIPDisplay)\(proxySegment) · \(PlatinumForm.plural(macip.leases.count, "lease")) · \(PlatinumForm.plural(macip.activeConnections, "connection")) · \(Formatters.formatSize(totalBytes))"
+            subtitle = "Gateway \(macip.gatewayIPDisplay)\(proxySegment), \(PlatinumForm.plural(macip.leases.count, "lease")), \(PlatinumForm.plural(macip.activeConnections, "connection")), \(Formatters.formatSize(totalBytes))"
             control = .running { [self] in macip.stop() }
         } else if macip.isStarting {
             title = "Starting MacIP Gateway..."
@@ -148,7 +148,7 @@ extension SettingsScreen {
             let gwIP = macip.gatewayIPDisplay
             let proxyPort = proxy.effectiveHTTPPort
             let hostServicesCaption = proxy.isHTTPRunning
-                ? "Gateway \(gwIP) routes to this host · Retro Proxy active at \(gwIP):\(proxyPort) (AFP :548, LPR :515)."
+                ? "Gateway \(gwIP) routes to this host, Retro Proxy active at \(gwIP):\(proxyPort) (AFP :548, LPR :515)."
                 : "Gateway \(gwIP) routes to this host (Retro Proxy \(gwIP):\(proxyPort), AFP :548, LPR :515)."
             Caption(hostServicesCaption)
 
@@ -156,7 +156,7 @@ extension SettingsScreen {
                 Spacing()
                 let totalBytes = Int64(min(macip.totalBytesRx &+ macip.totalBytesTx, UInt64(Int64.max)))
                 Caption(
-                    "Active NAT: \(macip.activeTCPConnections) TCP, \(macip.activeUDPFlows) UDP · Traffic: \(Formatters.formatSize(totalBytes))"
+                    "Active NAT: \(macip.activeTCPConnections) TCP, \(macip.activeUDPFlows) UDP, Traffic: \(Formatters.formatSize(totalBytes))"
                 )
             }
         }
