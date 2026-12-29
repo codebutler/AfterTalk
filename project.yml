@@ -170,6 +170,7 @@ targetTemplates:
           - "-lAFPSession"
           - "-lAFPFuse"
           - "-lAfterTalkClient"
+          - "-lAfterTalkDaemon"
           - "-lAfterTalkMCP"
           - "-lAppleTalkCore"
           - "-lAppleTalkRouter"
@@ -201,6 +202,7 @@ targetTemplates:
       - target: AFPSession
       - target: AFPFuse
       - target: AfterTalkClient
+      - target: AfterTalkDaemon
       - target: AfterTalkMCP
       - target: AppleTalkCore
       - target: AppleTalkRouter
@@ -442,6 +444,54 @@ targets:
       - package: swift-log
         product: Logging
 
+  AfterTalkDaemon:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/AfterTalkDaemon
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: AfterTalkDaemon
+        DEFINES_MODULE: YES
+    dependencies:
+      - target: AFPProtocol
+      - target: AFPServer
+      - target: AFPSession
+      - target: AfterTalkClient
+      - target: AppleNetworkAssistant
+      - target: TimbuktuProtocol
+      - target: AppleTalkCore
+      - target: AppleTalkP2P
+      - target: AppleTalkRouter
+      - target: ARAPServer
+      - target: ClassicMacArchives
+      - target: MacIPGateway
+      - target: NetBootServer
+      - target: PAPProtocol
+      - target: AirPrintBridge
+      - target: PPCToolbox
+      - target: AppleScriptEngine
+      - target: RetroProxy
+      - target: Shared
+      - target: TimeServer
+      - target: Utilities
+      - package: swift-log
+        product: Logging
+      - package: swift-crypto
+        product: Crypto
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio
+        product: NIOPosix
+      - package: swift-nio
+        product: NIOHTTP1
+      - package: swift-nio
+        product: NIOWebSocket
+      - package: swift-nio-ssl
+        product: NIOSSL
+
   AfterTalkMCP:
     type: library.static
     platform: macOS
@@ -459,6 +509,7 @@ targets:
       - target: AFPSession
       - target: AFPFuse
       - target: AfterTalkClient
+      - target: AfterTalkDaemon
       - target: AppleNetworkAssistant
       - target: TimbuktuProtocol
       - target: AppleTalkCore
@@ -1035,6 +1086,7 @@ schemes:
         AFPProtocol: all
         AFPSession: all
         AFPFuse: all
+        AfterTalkDaemon: all
         AfterTalkMCP: all
         AppleNetworkAssistant: all
         TimbuktuProtocol: all
@@ -1073,6 +1125,7 @@ schemes:
         AFPProtocol: all
         AFPSession: all
         AFPFuse: all
+        AfterTalkDaemon: all
         AfterTalkMCP: all
         AppleNetworkAssistant: all
         TimbuktuProtocol: all

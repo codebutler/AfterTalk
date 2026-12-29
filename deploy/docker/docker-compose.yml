@@ -1,0 +1,21 @@
+services:
+  aftertalk-daemon:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: aftertalk-daemon:latest
+    container_name: aftertalk-daemon
+    restart: unless-stopped
+    # Host networking enables EtherTalk (AF_PACKET), LToUDP, Bonjour, SLP, and NetBoot.
+    network_mode: host
+    cap_add:
+      - NET_RAW
+      - NET_BIND_SERVICE
+    environment:
+      AFTERTALK_DAEMON_CONFIG: /etc/aftertalk/daemon.json
+    volumes:
+      - aftertalk_config:/etc/aftertalk
+      - ./shares:/srv/shares
+
+volumes:
+  aftertalk_config:

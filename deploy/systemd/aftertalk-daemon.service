@@ -1,0 +1,37 @@
+[Unit]
+Description=AfterTalk Headless Multi-Service AppleTalk & AFP Daemon
+Documentation=https://codebutler.github.io/AfterTalk/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aftertalk
+Group=aftertalk
+ConfigurationDirectory=aftertalk
+ConfigurationDirectoryMode=0700
+StateDirectory=aftertalk
+StateDirectoryMode=0700
+RuntimeDirectory=aftertalk
+RuntimeDirectoryMode=0755
+
+Environment=AFTERTALK_DAEMON_CONFIG=/etc/aftertalk/daemon.json
+ExecStart=/usr/local/bin/aft daemon run --config /etc/aftertalk/daemon.json --status-file /run/aftertalk/daemon-status.json --auto-init
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=15s
+
+# Raw Ethernet frames (EtherTalk AF_PACKET) and privileged ports (AFP 548, LPR 515, SNTP 123, TFTP 69).
+AmbientCapabilities=CAP_NET_RAW CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_BIND_SERVICE
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/etc/aftertalk /var/lib/aftertalk /run/aftertalk
+
+[Install]
+WantedBy=multi-user.target
