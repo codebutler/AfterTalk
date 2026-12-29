@@ -674,5 +674,123 @@ struct SharedConfigAndParityTests {
         let afterRemove = try await backend.serviceAction(serviceID: "afp_live_vol", action: "list_volumes", params: nil)
         #expect(afterRemove.objectValue?["count"]?.intValue == 1)
     }
+
+    @Test("MCP afp_server config parser & StandaloneMCPBackend serve read-only classic disk image volumes")
+    func testMCPAFPServerDiskImageVolumes() async throws {
+        // 1. Parser test: volumes[{image_path}] and images[] always normalize to read-only diskImage
+        let parsed = try MCPServiceConfigParser.parseAFPServer([
+            "server_name": .string("Classic CD Host"),
+            "enable_tcp": .bool(true),
+            "volumes": .array([
+                .object([
+                    "image_path": .string("/tmp/MacOS9.iso"),
+                    "read_only": .bool(false),     // clamped to true
+                    "time_machine": .bool(true),   // clamped to false
+                    "quota_mb": .int(1024),        // clamped to nil
+                ]),
+            ]),
+            "images": .array([
+                .string("/tmp/Utilities.dsk"),
+                .object(["path": .string("/tmp/BlueSCSI.hda"), "name": .string("Games HD")]),
+            ]),
+        ])
+        #expect(parsed.volumes.count == 3)
+        #expect(parsed.volumes[0].isDiskImage == true)
+        #expect(parsed.volumes[0].readOnly == true)
+        #expect(parsed.volumes[0].isTimeMachineTarget == false)
+        #expect(parsed.volumes[0].quotaMegabytes == nil)
+        #expect(parsed.volumes[1].isDiskImage == true)
+        #expect(parsed.volumes[2].isDiskImage == true)
+        #expect(parsed.volumes[2].name == "Games HD")
+
+        // 2. Live loopback MCP startService + add_volume + list_volumes with real synthesized HFS .dsk
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-mcp-diskimg-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let dsk1 = tmpDir.appendingPathComponent("BootDisk.dsk")
+        let dsk2 = tmpDir.appendingPathComponent("Tools.img")
+        try Self.makeMinimalHFSImage(volumeName: "System 7.5").write(to: dsk1)
+        try Self.makeMinimalHFSImage(volumeName: "Disk Tools").write(to: dsk2)
+
+        let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
+        defer { Task { await backend.shutdown() } }
+
+        let started = try await backend.startService(
+            kind: "afp_server",
+            config: [
+                "server_name": .string("MCP Disk Server"),
+                "enable_appletalk": .bool(false),
+                "enable_tcp": .bool(true),
+                "tcp_host": .string("127.0.0.1"),
+                "tcp_port": .int(0),
+                "enable_bonjour": .bool(false),
+                "enable_slp": .bool(false),
+                "images": .array([.string(dsk1.path)]),
+            ],
+            serviceID: "afp_disk_img"
+        )
+        defer {
+            Task { _ = try? await backend.stopService(serviceID: "afp_disk_img", graceSeconds: nil, message: nil) }
+        }
+
+        let tcpPort = try #require(started.objectValue?["config"]?.objectValue?["tcp_port"]?.intValue)
+        #expect(tcpPort > 0)
+
+        let listed1 = try await backend.serviceAction(serviceID: "afp_disk_img", action: "list_volumes", params: nil)
+        let vols1 = listed1.objectValue?["volumes"]?.arrayValue ?? []
+        #expect(vols1.count == 1)
+        #expect(vols1[0].objectValue?["name"]?.stringValue == "System 7.5")
+        #expect(vols1[0].objectValue?["kind"]?.stringValue == "disk_image")
+        #expect(vols1[0].objectValue?["is_disk_image"]?.boolValue == true)
+        #expect(vols1[0].objectValue?["is_read_only"]?.boolValue == true)
+
+        // Live-add a second disk image via service_action("add_volume")
+        let added = try await backend.serviceAction(
+            serviceID: "afp_disk_img",
+            action: "add_volume",
+            params: ["image_path": .string(dsk2.path)]
+        )
+        #expect(added.objectValue?["ok"]?.boolValue == true)
+        #expect(added.objectValue?["name"]?.stringValue == "Disk Tools")
+        #expect(added.objectValue?["kind"]?.stringValue == "disk_image")
+        #expect(added.objectValue?["is_read_only"]?.boolValue == true)
+
+        // Connect over loopback DSI/TCP and verify both disk image volumes appear and are read-only
+        let client = AFPClient(transport: DSITransport(host: "127.0.0.1", port: UInt16(tcpPort)))
+        try await client.connect()
+        try await client.loginGuest()
+        let afpVols = try await client.getVolumes()
+        #expect(Set(afpVols.map(\.name)) == Set(["System 7.5", "Disk Tools"]))
+        let volID = try await client.openVolume(name: "Disk Tools")
+        let volParams = try await client.getVolumeParams(volID)
+        #expect(volParams.attributes.contains(.readOnly))
+        try await client.closeVolume(volID)
+        await client.disconnect()
+    }
+
+    /// Minimal valid Classic HFS image with empty Catalog B-Tree for MCP service tests.
+    private static func makeMinimalHFSImage(volumeName: String) -> Data {
+        let blk = 512
+        var img = Data(count: (4 + 16) * blk)
+        let mdb = 1024
+        img[mdb] = 0x42; img[mdb + 1] = 0x44 // 'BD'
+        img[mdb + 18] = 0; img[mdb + 19] = 16 // drNmAlBlks
+        img[mdb + 20] = 0; img[mdb + 21] = 0; img[mdb + 22] = 2; img[mdb + 23] = 0 // drAlBlkSiz = 512
+        img[mdb + 28] = 0; img[mdb + 29] = 4 // drAlBlSt = 4
+        let vn = Array(MacRomanCodec.encodeWithReplacement(volumeName).prefix(27))
+        img[mdb + 36] = UInt8(vn.count)
+        for (i, b) in vn.enumerated() { img[mdb + 37 + i] = b }
+        // Empty Extents & Catalog B-Trees (512B header node each, firstLeaf = 0)
+        img[mdb + 132] = 2; img[mdb + 136] = 0; img[mdb + 137] = 1
+        img[mdb + 148] = 2; img[mdb + 150] = 0; img[mdb + 151] = 1; img[mdb + 152] = 0; img[mdb + 153] = 1
+        for allocBlk in 0..<2 {
+            let off = (4 + allocBlk) * blk
+            img[off + 8] = 0x01 // header node
+            img[off + 14 + 18] = 0x02 // node size 512
+        }
+        return img
+    }
 }
 #endif

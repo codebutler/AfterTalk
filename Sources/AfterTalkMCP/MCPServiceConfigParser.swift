@@ -33,9 +33,36 @@ public enum MCPServiceConfigParser {
 
     // MARK: 1. AFP Server
 
+    public struct ParsedAFPVolumeSpec: Sendable, Equatable {
+        public let localPath: String
+        public let name: String
+        public let kind: AFPSharedVolumeKind
+        public let readOnly: Bool
+        public let isTimeMachineTarget: Bool
+        public let quotaMegabytes: UInt64?
+
+        public var isDiskImage: Bool { kind == .diskImage }
+
+        public init(
+            localPath: String,
+            name: String,
+            kind: AFPSharedVolumeKind = .folder,
+            readOnly: Bool = false,
+            isTimeMachineTarget: Bool = false,
+            quotaMegabytes: UInt64? = nil
+        ) {
+            self.localPath = localPath
+            self.name = name
+            self.kind = kind
+            self.readOnly = (kind == .diskImage) ? true : readOnly
+            self.isTimeMachineTarget = (kind == .diskImage) ? false : (isTimeMachineTarget && !readOnly)
+            self.quotaMegabytes = (kind == .diskImage) ? nil : quotaMegabytes
+        }
+    }
+
     public struct ParsedAFPServerConfig: Sendable {
         public let config: AFPServerConfig
-        public let volumes: [(localPath: String, name: String, readOnly: Bool, isTimeMachineTarget: Bool, quotaMegabytes: UInt64?)]
+        public let volumes: [ParsedAFPVolumeSpec]
         public let primaryAuthUser: String?
         public let primaryAuthPassword: String
         public let allowChangePassword: Bool
@@ -43,6 +70,10 @@ public enum MCPServiceConfigParser {
     }
 
     /// Parse MCP `afp_server` config into ``AFPServerConfig`` via ``AFPServerConfig/build``.
+    ///
+    /// Supports both directory shares (`volumes: [{local_path, name, read_only?, time_machine?, quota_mb?}]`)
+    /// and live read-only classic disk image shares via either `volumes: [{image_path, name?}]`
+    /// (`kind: "disk_image"` / `image: true`) or `images: ["/path/to/MacOS9.iso", {path, name?}]`.
     public static func parseAFPServer(
         _ cfg: [String: Value],
         defaultInterface: String? = nil,
@@ -55,33 +86,87 @@ public enum MCPServiceConfigParser {
         let defaultTimeMachine = cfg["time_machine"]?.boolValue ?? false
         let defaultQuotaMB: UInt64? = cfg["quota_mb"]?.intValue.flatMap { $0 > 0 ? UInt64($0) : nil }
 
-        var parsedVolumes: [(localPath: String, name: String, readOnly: Bool, isTimeMachineTarget: Bool, quotaMegabytes: UInt64?)] = []
+        var parsedVolumes: [ParsedAFPVolumeSpec] = []
         if let volArray = cfg["volumes"]?.arrayValue {
             for v in volArray {
-                guard let obj = v.objectValue,
-                      let localPath = obj["local_path"]?.stringValue,
-                      let volName = obj["name"]?.stringValue else {
-                    throw AfterTalkMCPError.invalidArgument("Each volume entry requires 'local_path' and 'name'.")
+                guard let obj = v.objectValue else {
+                    throw AfterTalkMCPError.invalidArgument("Each volume entry must be an object with 'local_path' (or 'image_path') and 'name'.")
                 }
-                let volReadOnly = obj["read_only"]?.boolValue ?? defaultReadOnly
-                let volTimeMachine = (obj["time_machine"]?.boolValue ?? defaultTimeMachine) && !volReadOnly
+                let explicitImagePath = obj["image_path"]?.stringValue
+                let rawPath = explicitImagePath ?? obj["local_path"]?.stringValue ?? obj["path"]?.stringValue
+                guard let rawPath, !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw AfterTalkMCPError.invalidArgument("Each volume entry requires 'local_path' or 'image_path'.")
+                }
+                let expandedPath = MCPPathNormalizer.expandLocalPath(rawPath)
+                let explicitKind = obj["kind"]?.stringValue?.lowercased()
+                let isDiskImage = explicitImagePath != nil
+                    || explicitKind == "disk_image"
+                    || explicitKind == "image"
+                    || obj["image"]?.boolValue == true
+                    || obj["is_disk_image"]?.boolValue == true
+                    || AFPVolumeFactory.isDiskImageFile(at: expandedPath)
+                let kind: AFPSharedVolumeKind = isDiskImage ? .diskImage : .folder
+
+                let volName: String
+                if let explicitName = obj["name"]?.stringValue, !explicitName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    volName = explicitName
+                } else if isDiskImage {
+                    // For disk images, an empty name instructs DiskImageVolume to adopt the HFS MDB volume name.
+                    volName = ""
+                } else {
+                    throw AfterTalkMCPError.invalidArgument("Each folder volume entry requires 'local_path' and 'name'.")
+                }
+
+                let volReadOnly = isDiskImage ? true : (obj["read_only"]?.boolValue ?? defaultReadOnly)
+                let volTimeMachine = isDiskImage ? false : ((obj["time_machine"]?.boolValue ?? defaultTimeMachine) && !volReadOnly)
                 let volQuotaMB: UInt64?
-                if let qVal = obj["quota_mb"]?.intValue {
+                if isDiskImage {
+                    volQuotaMB = nil
+                } else if let qVal = obj["quota_mb"]?.intValue {
                     volQuotaMB = qVal > 0 ? UInt64(qVal) : nil
                 } else {
                     volQuotaMB = defaultQuotaMB
                 }
-                parsedVolumes.append((
-                    localPath: MCPPathNormalizer.expandLocalPath(localPath),
+                parsedVolumes.append(ParsedAFPVolumeSpec(
+                    localPath: expandedPath,
                     name: volName,
+                    kind: kind,
                     readOnly: volReadOnly,
                     isTimeMachineTarget: volTimeMachine,
                     quotaMegabytes: volQuotaMB
                 ))
             }
         }
+
+        // Also accept top-level `images: ["/path/to/disk.img", {path/image_path, name?}]`
+        if let imageArray = cfg["images"]?.arrayValue {
+            for entry in imageArray {
+                if let str = entry.stringValue, !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let (imgPath, explicitName) = AFPVolumeFactory.parseImageSpec(str)
+                    parsedVolumes.append(ParsedAFPVolumeSpec(
+                        localPath: MCPPathNormalizer.expandLocalPath(imgPath),
+                        name: explicitName ?? "",
+                        kind: .diskImage,
+                        readOnly: true
+                    ))
+                } else if let obj = entry.objectValue,
+                          let rawPath = obj["image_path"]?.stringValue ?? obj["local_path"]?.stringValue ?? obj["path"]?.stringValue,
+                          !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let volName = obj["name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    parsedVolumes.append(ParsedAFPVolumeSpec(
+                        localPath: MCPPathNormalizer.expandLocalPath(rawPath),
+                        name: volName,
+                        kind: .diskImage,
+                        readOnly: true
+                    ))
+                } else {
+                    throw AfterTalkMCPError.invalidArgument("Each entry in config.images must be a file path string or {image_path|path, name?}.")
+                }
+            }
+        }
+
         if requireVolumes && parsedVolumes.isEmpty {
-            throw AfterTalkMCPError.invalidArgument("afp_server requires config.volumes: [{local_path, name, read_only?, time_machine?, quota_mb?}].")
+            throw AfterTalkMCPError.invalidArgument("afp_server requires config.volumes: [{local_path|image_path, name?, read_only?, time_machine?, quota_mb?}] or config.images: [path].")
         }
 
         let transportSpec = decodeTransport(cfg["transport"])

@@ -36,7 +36,7 @@ extension SettingsScreen {
             if !sharing.statusMessage.isEmpty && sharing.statusMessage != "AppleShare is off." {
                 subtitle = sharing.statusMessage
             } else {
-                subtitle = "Shares local folders over AppleTalk and TCP/IP."
+                subtitle = "Shares local folders and classic disk images over AppleTalk and TCP/IP."
             }
             let canStart = !sharing.volumes.isEmpty && (!appState.availableInterfaces.isEmpty || sharing.enableTCP)
             control = .stopped(canStart: canStart) { [self] in
@@ -162,7 +162,7 @@ extension SettingsScreen {
         // + Spacing (8) + Access box (~86) + software links (~24)
         let foldersTableH = max(72, (UI.contentRegionAvail.y - 224 - shareErrorReserve).rounded(.down))
 
-        PlatinumGroupBox("Shared Folders", width: width) { [self] in
+        PlatinumGroupBox("Shared Folders & Disk Images", width: width) { [self] in
             ListFontScope { [self] in
                 Table(
                     "##shared_folders_table",
@@ -170,9 +170,9 @@ extension SettingsScreen {
                     flags: PlatinumForm.tableFlags,
                     outerSize: ImVec2(boxInnerWidth, foldersTableH)
                 ) { [self] in
-                    TableSetupColumn("Folder", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.26)
-                    TableSetupColumn("Path", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                    TableSetupColumn("Time Machine", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.20)
+                    TableSetupColumn("Volume", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.27)
+                    TableSetupColumn("Path", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.33)
+                    TableSetupColumn("Status / Backup", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.20)
                     TableSetupColumn("Peer Access", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.20)
                     TableSetupScrollFreeze(cols: 0, rows: 1)
                     TableHeadersRow()
@@ -180,7 +180,7 @@ extension SettingsScreen {
                     if sharing.volumes.isEmpty {
                         TableNextRow()
                         TableNextColumn()
-                        TextDisabled("No folders added. Click Add... to share a folder.")
+                        TextDisabled("No folders or disk images added. Click Add Folder... or Add Image..., or drop here.")
                         TableNextColumn()
                         TableNextColumn()
                         TableNextColumn()
@@ -191,28 +191,37 @@ extension SettingsScreen {
                             let textCol = UI.platinumRowTextColor(selected: isSel)
                             let overrideCount = appState.p2pService.snapshot.trustedPeers.filter { $0.shareOverrides[v.name] != nil }.count
                             let isGlobalRO = sharing.readOnly
-                            let isFolderRO = v.isReadOnly
+                            let isDiskImg = v.isDiskImage
+                            let isFolderRO = v.isReadOnly || isDiskImg
                             let effectiveRO = isGlobalRO || isFolderRO
                             let tmDisplay: (label: String, tooltip: String?) = {
+                                if isDiskImg {
+                                    return (
+                                        "Read-Only",
+                                        "Classic Mac disk image served read-only (CNIDs, data/resource forks, and FinderInfo preserved)."
+                                    )
+                                }
                                 if v.isTimeMachineTarget {
                                     if effectiveRO {
                                         return ("Off (RO)", "Time Machine targets require read-write access.")
                                     }
                                     if let cap = v.quotaDisplayLabel {
-                                        return ("On (\(cap))", "Advertised via Bonjour _adisk._tcp with a \(cap) size cap.")
+                                        return ("TM (\(cap))", "Advertised via Bonjour _adisk._tcp with a \(cap) size cap.")
                                     }
-                                    return ("On", "Advertised via Bonjour _adisk._tcp for Mac OS X 10.5–10.7 Time Machine.")
+                                    return ("Time Machine", "Advertised via Bonjour _adisk._tcp for Mac OS X 10.5–10.7 Time Machine.")
                                 }
                                 if let cap = v.quotaDisplayLabel {
                                     return ("Cap: \(cap)", "Maximum volume size cap of \(cap) enforced on writes.")
                                 }
-                                return ("Off", nil)
+                                return (isFolderRO ? "Read-Only" : "Read & Write", nil)
                             }()
                             let audienceDisplay: (label: String, tooltip: String?) = {
                                 switch v.p2pAudience {
                                 case .localLANOnly:
-                                    if isGlobalRO {
-                                        return ("LAN Only (RO)", "Global Read-only access is enabled for all shared folders.")
+                                    if isDiskImg {
+                                        return ("LAN Only (RO)", "Disk image volumes are always served read-only.")
+                                    } else if isGlobalRO {
+                                        return ("LAN Only (RO)", "Global Read-only access is enabled for all shared volumes.")
                                     } else if isFolderRO {
                                         return ("LAN Only (RO)", "This shared folder is set to read-only.")
                                     }
@@ -220,13 +229,18 @@ extension SettingsScreen {
                                 case .trustedReadOnly:
                                     return (
                                         "Read-Only",
-                                        isGlobalRO ? "Global Read-only access is enabled for all shared folders." : nil
+                                        isGlobalRO ? "Global Read-only access is enabled for all shared volumes." : nil
                                     )
                                 case .trustedReadWrite:
-                                    if isGlobalRO {
+                                    if isDiskImg {
+                                        return (
+                                            "Read-Only (image)",
+                                            "Disk image volumes are always read-only."
+                                        )
+                                    } else if isGlobalRO {
                                         return (
                                             "Read-Only (global)",
-                                            "Peer Access is set to Read & Write, but global Read-only access clamps all shared folders to read-only."
+                                            "Peer Access is set to Read & Write, but global Read-only access clamps all shared volumes to read-only."
                                         )
                                     } else if isFolderRO {
                                         return (
@@ -238,7 +252,7 @@ extension SettingsScreen {
                                 case .publicReadOnly:
                                     return (
                                         "Public",
-                                        isGlobalRO ? "Global Read-only access is enabled for all shared folders." : nil
+                                        isGlobalRO ? "Global Read-only access is enabled for all shared volumes." : nil
                                     )
                                 }
                             }()
@@ -254,7 +268,8 @@ extension SettingsScreen {
                                 )
                             }
                             TableNextColumn()
-                            Image(textureID: SystemIconTextures.shared.folder16, size: ImVec2(14, 14))
+                            let rowIcon = isDiskImg ? SystemIconTextures.shared.volume16 : SystemIconTextures.shared.folder16
+                            Image(textureID: rowIcon, size: ImVec2(14, 14))
                             SameLine(spacing: 5)
                             Selectable(
                                 "\(v.name)##share_vol_\(i)",
@@ -309,16 +324,17 @@ extension SettingsScreen {
 
             let canRemoveSelected = hasSelectedVolume && (!sharing.isRunning || sharing.volumes.count > 1)
             let canAddFolder = PlatformBridge.supportsSharedFolderPicker
+            let canAddImage = PlatformBridge.supportsDiskImagePicker
             BeginDisabled(sharing.isStarting) { [self] in
                 BeginDisabled(!canAddFolder) { [self] in
                     if !canAddFolder {
-                        Button("Add...", size: ImVec2(76, 0)) {}
+                        Button("Add Folder...", size: ImVec2(92, 0)) {}
                             .tooltip(
                                 "Sharing local folders requires a Chromium browser with the File System Access API. Drag and drop files onto the window to share them in AfterTalk Shared.",
                                 allowWhenDisabled: true
                             )
                     } else {
-                        Button("Add...", size: ImVec2(76, 0)) { [self] in
+                        Button("Add Folder...", size: ImVec2(92, 0)) { [self] in
                             PlatformBridge.pickSharedFolders(readOnly: sharing.readOnly) { picked in
                                 for folder in picked {
                                     sharing.addVolume(
@@ -332,21 +348,37 @@ extension SettingsScreen {
                     }
                 }
                 SameLine(spacing: 8)
+                BeginDisabled(!canAddImage) { [self] in
+                    Button("Add Image...", size: ImVec2(90, 0)) { [self] in
+                        PlatformBridge.pickDiskImages { urls in
+                            for url in urls {
+                                _ = sharing.addDiskImage(url: url)
+                            }
+                        }
+                    }
+                    .tooltip(
+                        canAddImage
+                            ? "Share a classic Mac disk image (.dsk, .img, .iso, .toast, .hda, .smi) as a live read-only AFP volume, or drag and drop images here."
+                            : "Disk image file picking is available in the desktop app.",
+                        allowWhenDisabled: true
+                    )
+                }
+                SameLine(spacing: 8)
                 BeginDisabled(!canRemoveSelected) { [self] in
                     if sharing.isRunning && hasSelectedVolume && sharing.volumes.count <= 1 {
-                        Button("Remove", size: ImVec2(76, 0)) { [self] in
+                        Button("Remove", size: ImVec2(72, 0)) { [self] in
                             sharing.removeSelectedVolume()
                         }
-                        .tooltip("AppleShare requires at least one shared folder while running.", allowWhenDisabled: true)
+                        .tooltip("AppleShare requires at least one shared volume while running.", allowWhenDisabled: true)
                     } else {
-                        Button("Remove", size: ImVec2(76, 0)) { [self] in
+                        Button("Remove", size: ImVec2(72, 0)) { [self] in
                             sharing.removeSelectedVolume()
                         }
                     }
                 }
                 SameLine(spacing: 8)
                 BeginDisabled(!hasSelectedVolume) { [self] in
-                    Button("Edit...", size: ImVec2(76, 0)) { [self] in
+                    Button("Edit...", size: ImVec2(68, 0)) { [self] in
                         appState.p2pService.showFolderEditModal = true
                     }
                 }
@@ -354,9 +386,10 @@ extension SettingsScreen {
 
             Spacing()
 
-            // Selected-folder Time Machine target & optional Max Size (GB) quota controls
+            // Selected-volume Time Machine target & optional Max Size (GB) quota controls
             let selectedVol: SharedVolumeConfig? = hasSelectedVolume ? sharing.volumes[Int(sharing.selectedVolumeIndex)] : nil
-            let effectiveSelectedRO = sharing.readOnly || (selectedVol?.isReadOnly ?? false)
+            let selectedIsImage = selectedVol?.isDiskImage ?? false
+            let effectiveSelectedRO = sharing.readOnly || (selectedVol?.isReadOnly ?? false) || selectedIsImage
             let selectedTMBinding = Binding<Bool>(
                 get: {
                     guard let v = selectedVol, !effectiveSelectedRO else { return false }
@@ -368,9 +401,9 @@ extension SettingsScreen {
                 }
             )
             let selectedQuotaGBBinding = Binding<String>(
-                get: { selectedVol?.quotaGigabytesText ?? "" },
+                get: { selectedIsImage ? "" : (selectedVol?.quotaGigabytesText ?? "") },
                 set: { raw in
-                    guard hasSelectedVolume else { return }
+                    guard hasSelectedVolume, !selectedIsImage else { return }
                     let filtered = String(raw.filter(\.isNumber).prefix(6))
                     let mb = SharedVolumeConfig.quotaMegabytes(fromGigabytesText: filtered)
                     if mb != sharing.volumes[Int(sharing.selectedVolumeIndex)].quotaMegabytes {
@@ -381,19 +414,26 @@ extension SettingsScreen {
             BeginDisabled(!hasSelectedVolume || sharing.isStarting || effectiveSelectedRO) {
                 Checkbox("Time Machine Target", value: selectedTMBinding)
                     .tooltip(
-                        effectiveSelectedRO
-                            ? "Time Machine targets require read-write access."
-                            : "Advertise the selected folder via Bonjour (_adisk._tcp) for Mac OS X 10.5–10.7 Time Machine backups.",
+                        selectedIsImage
+                            ? "Disk image volumes are read-only and cannot be Time Machine targets."
+                            : (effectiveSelectedRO
+                                ? "Time Machine targets require read-write access."
+                                : "Advertise the selected folder via Bonjour (_adisk._tcp) for Mac OS X 10.5–10.7 Time Machine backups."),
                         allowWhenDisabled: true
                     )
             }
             SameLine(spacing: 18)
-            BeginDisabled(!hasSelectedVolume || sharing.isStarting) {
+            BeginDisabled(!hasSelectedVolume || sharing.isStarting || selectedIsImage) {
                 Text("Max Size (GB):").alignTextToFramePadding()
                 SameLine(spacing: 6)
                 SetNextItemWidth(76)
-                InputTextWithHint("##fs_vol_quota_gb", hint: "Unlimited", text: selectedQuotaGBBinding)
-                    .tooltip("Optional maximum volume size cap in GB reported in FPGetVolParms and enforced on writes (blank = unlimited).", allowWhenDisabled: true)
+                InputTextWithHint("##fs_vol_quota_gb", hint: selectedIsImage ? "Fixed" : "Unlimited", text: selectedQuotaGBBinding)
+                    .tooltip(
+                        selectedIsImage
+                            ? "Disk image volumes report their exact HFS image size."
+                            : "Optional maximum volume size cap in GB reported in FPGetVolParms and enforced on writes (blank = unlimited).",
+                        allowWhenDisabled: true
+                    )
             }
 
             renderFolderEditModal()
@@ -464,6 +504,7 @@ extension SettingsScreen {
             if hasSelectedVolume {
                 let idx = Int(sharing.selectedVolumeIndex)
                 let vol = sharing.volumes[idx]
+                let isDiskImg = vol.isDiskImage
                 let modalW: Float = 420
                 let lblX = PlatinumForm.labelColumnX(
                     labels: ["Volume Name:", "Path:", "Time Machine:", "Max Size (GB):", "Peer Access:"],
@@ -480,23 +521,24 @@ extension SettingsScreen {
                     }
                 )
                 let folderROBinding = Binding<Bool>(
-                    get: { sharing.volumes[idx].isReadOnly },
+                    get: { isDiskImg || sharing.volumes[idx].isReadOnly },
                     set: { val in
-                        guard val != sharing.volumes[idx].isReadOnly else { return }
+                        guard !isDiskImg, val != sharing.volumes[idx].isReadOnly else { return }
                         sharing.updateVolume(at: idx, isReadOnly: val)
                     }
                 )
-                let modalEffectiveRO = sharing.readOnly || vol.isReadOnly
+                let modalEffectiveRO = sharing.readOnly || vol.isReadOnly || isDiskImg
                 let folderTMBinding = Binding<Bool>(
                     get: { !modalEffectiveRO && sharing.volumes[idx].isTimeMachineTarget },
                     set: { val in
-                        guard val != sharing.volumes[idx].isTimeMachineTarget else { return }
+                        guard !isDiskImg, val != sharing.volumes[idx].isTimeMachineTarget else { return }
                         sharing.updateVolume(at: idx, isTimeMachineTarget: val)
                     }
                 )
                 let folderQuotaGBBinding = Binding<String>(
-                    get: { sharing.volumes[idx].quotaGigabytesText },
+                    get: { isDiskImg ? "" : sharing.volumes[idx].quotaGigabytesText },
                     set: { raw in
+                        guard !isDiskImg else { return }
                         let filtered = String(raw.filter(\.isNumber).prefix(6))
                         let mb = SharedVolumeConfig.quotaMegabytes(fromGigabytesText: filtered)
                         if mb != sharing.volumes[idx].quotaMegabytes {
@@ -527,7 +569,11 @@ extension SettingsScreen {
 
                 Text("Access:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: lblX)
-                if sharing.readOnly {
+                if isDiskImg {
+                    BeginDisabled(true) {
+                        Checkbox("Read-only (classic disk image volume)", value: .constant(true))
+                    }
+                } else if sharing.readOnly {
                     BeginDisabled(true) {
                         Checkbox("Read-only (global Read-only access is on)", value: .constant(true))
                     }
@@ -542,33 +588,35 @@ extension SettingsScreen {
                 BeginDisabled(sharing.isStarting || modalEffectiveRO) {
                     Checkbox("Time Machine Target (_adisk._tcp)", value: folderTMBinding)
                         .tooltip(
-                            modalEffectiveRO
-                                ? "Time Machine targets require read-write access."
-                                : "Advertise this volume via Bonjour _adisk._tcp for Mac OS X 10.5–10.7 Time Machine.",
+                            isDiskImg
+                                ? "Disk image volumes are read-only and cannot be Time Machine targets."
+                                : (modalEffectiveRO
+                                    ? "Time Machine targets require read-write access."
+                                    : "Advertise this volume via Bonjour _adisk._tcp for Mac OS X 10.5–10.7 Time Machine."),
                             allowWhenDisabled: true
                         )
                 }
 
-                BeginDisabled(sharing.isStarting) {
+                BeginDisabled(sharing.isStarting || isDiskImg) {
                     Text("Max Size (GB):").alignTextToFramePadding()
                     SameLine(offsetFromStartX: lblX)
                     SetNextItemWidth(96)
-                    InputTextWithHint("##fs_modal_quota_gb", hint: "Unlimited", text: folderQuotaGBBinding)
+                    InputTextWithHint("##fs_modal_quota_gb", hint: isDiskImg ? "Fixed" : "Unlimited", text: folderQuotaGBBinding)
                     SameLine(spacing: 8)
-                    TextDisabled("(blank = unlimited)").alignTextToFramePadding()
+                    TextDisabled(isDiskImg ? "(fixed image size)" : "(blank = unlimited)").alignTextToFramePadding()
                 }
 
                 BeginDisabled(sharing.isStarting) {
                     Text("Peer Access:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: lblX)
-                    if (sharing.readOnly || vol.isReadOnly) && vol.p2pAudience == .trustedReadWrite {
+                    if modalEffectiveRO && vol.p2pAudience == .trustedReadWrite {
                         Combo(
                             "##fs_modal_p2p_audience",
                             currentItem: audienceBinding,
                             items: AFPP2PAudience.allCases.map(\.displayLabel)
                         )
                         .itemWidth(fldW)
-                        .tooltip("Effective peer access is clamped to Read-Only while read-only access is enabled.")
+                        .tooltip(isDiskImg ? "Disk image volumes are always served read-only." : "Effective peer access is clamped to Read-Only while read-only access is enabled.")
                     } else {
                         Combo(
                             "##fs_modal_p2p_audience",

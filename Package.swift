@@ -239,6 +239,7 @@ var packageTargets: [Target] = [
         dependencies: [
             "AFPProtocol",
             "AppleTalkCore",
+            .target(name: "ClassicMacArchives", condition: .when(platforms: nonWASI)),
             "Utilities",
             "Shared",
             .product(name: "BinaryParsing", package: "swift-binary-parsing"),
@@ -425,7 +426,7 @@ var packageTargets: [Target] = [
     ),
     .testTarget(
         name: "AFPServerTests",
-        dependencies: ["AFPServer", "AFPProtocol", "AppleTalkCore", "Utilities"]
+        dependencies: ["AFPServer", "AFPProtocol", "AppleTalkCore", "ClassicMacArchives", "Utilities"]
     ),
     .testTarget(
         name: "AFPSessionTests",

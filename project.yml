@@ -493,6 +493,7 @@ targets:
     dependencies:
       - target: AFPProtocol
       - target: AppleTalkCore
+      - target: ClassicMacArchives
       - target: Utilities
       - target: Shared
       - package: swift-binary-parsing

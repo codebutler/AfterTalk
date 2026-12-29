@@ -274,6 +274,8 @@ extension GUIMCPBackend {
                     Value.object([
                         "volume_id": .int(Int(v.volumeID)),
                         "name": .string(v.name),
+                        "kind": .string(v.isDiskImage ? AFPSharedVolumeKind.diskImage.rawValue : AFPSharedVolumeKind.folder.rawValue),
+                        "is_disk_image": .bool(v.isDiskImage),
                         "is_read_only": .bool(v.isReadOnly),
                         "time_machine": .bool(v.isTimeMachineTarget),
                         "quota_mb": v.quotaMegabytes.map { .int(Int(clamping: $0)) } ?? .null,
@@ -283,29 +285,41 @@ extension GUIMCPBackend {
                 return .object(["service_id": .string(serviceID), "count": .int(vols.count), "volumes": .array(vols)])
 
             case ("gui:file_sharing", "add_volume"):
-                guard let localPath = (p["local_path"]?.stringValue ?? p["path"]?.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !localPath.isEmpty else {
-                    throw AfterTalkMCPError.invalidArgument("'local_path' (or 'path') is required for add_volume.")
+                let explicitImagePath = p["image_path"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let rawPath = (explicitImagePath ?? p["local_path"]?.stringValue ?? p["path"]?.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !rawPath.isEmpty else {
+                    throw AfterTalkMCPError.invalidArgument("'local_path' (or 'image_path' / 'path') is required for add_volume.")
                 }
+                let localPath = MCPPathNormalizer.expandLocalPath(rawPath)
+                let explicitKind = p["kind"]?.stringValue?.lowercased()
+                let isDiskImage = (explicitImagePath != nil && !explicitImagePath!.isEmpty)
+                    || explicitKind == "disk_image"
+                    || explicitKind == "image"
+                    || p["image"]?.boolValue == true
+                    || p["is_disk_image"]?.boolValue == true
+                    || AFPVolumeFactory.isDiskImageFile(at: localPath)
                 let name = p["name"]?.stringValue ?? ""
-                let readOnly = p["read_only"]?.boolValue ?? false
-                let timeMachine = (p["time_machine"]?.boolValue ?? false) && !readOnly
-                let quotaMB: UInt64? = p["quota_mb"]?.intValue.flatMap { $0 > 0 ? UInt64($0) : nil }
+                let readOnly = isDiskImage ? true : (p["read_only"]?.boolValue ?? false)
+                let timeMachine = isDiskImage ? false : ((p["time_machine"]?.boolValue ?? false) && !readOnly)
+                let quotaMB: UInt64? = isDiskImage ? nil : p["quota_mb"]?.intValue.flatMap { $0 > 0 ? UInt64($0) : nil }
                 let audience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:)) ?? .localLANOnly
                 guard let added = await appState.fileSharingService.addVolumeLive(
                     name: name,
                     path: localPath,
+                    kind: isDiskImage ? .diskImage : .folder,
                     isReadOnly: readOnly,
                     p2pAudience: audience,
                     isTimeMachineTarget: timeMachine,
                     quotaMegabytes: quotaMB
                 ) else {
-                    throw AfterTalkMCPError.invalidArgument("Could not add folder (missing directory or duplicate path): \(localPath)")
+                    throw AfterTalkMCPError.invalidArgument("Could not add volume (missing/invalid path or duplicate): \(localPath)")
                 }
                 return .object([
                     "service_id": .string(serviceID),
                     "volume_id": added.volumeID.map { .int(Int($0)) } ?? .null,
                     "name": .string(added.volume.name),
+                    "kind": .string(added.volume.kind.rawValue),
+                    "is_disk_image": .bool(added.volume.isDiskImage),
                     "is_read_only": .bool(added.volume.isReadOnly),
                     "time_machine": .bool(added.volume.isTimeMachineTarget),
                     "quota_mb": added.volume.quotaMegabytes.map { .int(Int(clamping: $0)) } ?? .null,

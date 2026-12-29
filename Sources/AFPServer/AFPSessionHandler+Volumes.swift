@@ -288,7 +288,7 @@ extension AFPSessionHandler {
             response.append(contentsOf: info.modificationDate.bigEndianBytes)
         }
         if bitmap & 0x0010 != 0 {  // Bit 4: Backup date (4B; 0x80000000 = never backed up)
-            response.append(contentsOf: UInt32(0x80000000).bigEndianBytes)
+            response.append(contentsOf: info.backupDate.bigEndianBytes)
         }
         if bitmap & 0x0020 != 0 {  // Bit 5: Volume ID (2B)
             response.append(contentsOf: entry.volumeID.bigEndianBytes)

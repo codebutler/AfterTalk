@@ -282,6 +282,14 @@ extension PlatformBridge {
         WASIFSAccessBridge.shared.isSupported
     }
 
+    static var supportsDiskImagePicker: Bool { false }
+
+    static func pickDiskImages(
+        completion: @escaping @MainActor ([URL]) -> Void
+    ) {
+        completion([])
+    }
+
     static func pickSharedFolders(
         readOnly: Bool,
         completion: @escaping @MainActor ([(name: String, path: String, readOnly: Bool)]) -> Void

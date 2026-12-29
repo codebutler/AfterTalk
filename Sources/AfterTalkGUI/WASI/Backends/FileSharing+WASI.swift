@@ -12,6 +12,7 @@ import Foundation
 import AFPProtocol
 import AFPServer
 import AppleTalkCore
+import ClassicMacArchives
 
 // MARK: - FileSharingService WASI Backend
 
@@ -30,6 +31,25 @@ extension FileSharingService {
         return false
     }
 
+    func isDiskImageFilePath(_ path: String) -> Bool {
+        guard path.hasPrefix("/") else { return false }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue else {
+            return false
+        }
+        return HFSVolume.isDiskImageFilename(path)
+    }
+
+    func probeDiskImageVolumeName(at path: String) -> Result<String, any Error> {
+        do {
+            let data = try Data(contentsOf: URL(fileURLWithPath: path))
+            let parsed = try HFSVolume.parse(data)
+            return .success(parsed.volumeName)
+        } catch {
+            return .failure(error)
+        }
+    }
+
     func attachLocalFilesystemVolume(
         core: AFPServerCore,
         vol: SharedVolumeConfig,
@@ -39,9 +59,13 @@ extension FileSharingService {
     ) async -> UInt16 {
         let access = AFPVolumeAccess(
             guestAllowed: guestAllowed,
-            guestReadOnly: effectiveReadOnly,
+            guestReadOnly: effectiveReadOnly || vol.isDiskImage,
             p2pAudience: vol.p2pAudience
         )
+        if vol.isDiskImage {
+            errorMessage = "Serving disk images over AppleShare is available in the desktop app."
+            return vid
+        }
         if vol.path.hasPrefix("fsa://") {
             let fsaVol = WASIFSAccessVolume(
                 name: vol.name,
@@ -90,11 +114,15 @@ extension FileSharingService {
         var nextVolID: UInt16 = 2
 
         for vol in volumes {
+            let effectiveRO = effectiveReadOnly(for: vol)
+            if vol.isDiskImage {
+                errorMessage = "Serving disk images over AppleShare is available in the desktop app."
+                return
+            }
             guard validateSharedFolderPath(vol.path) else {
                 errorMessage = "Folder is no longer accessible: \(vol.path)"
                 return
             }
-            let effectiveRO = effectiveReadOnly(for: vol)
             if (vol.path == WASIVirtualEnvironment.sharedVolumePath || vol.path.hasPrefix("memory://")),
                let primaryVol = WASIVirtualEnvironment.shared.primaryVolume {
                 let vid = primaryVol.volumeID
