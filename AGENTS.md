@@ -3,22 +3,31 @@
 ## Critical Workflow Rules
 
 ### Real End-to-End Verification - REQUIRED Before Closing Any Ticket
-**CRITICAL**: Real end-to-end verification is **MANDATORY** before considering any ticket done, merging a feature/fix PR, or closing a GitHub issue. Compiling (`swift build`) and passing mock or in-process loopback unit tests are necessary regression checks, **NEVER** sufficient proof that a ticket is complete.
+**CRITICAL**: **REAL LIVE END-TO-END TESTING** is **MANDATORY** before **ANY** feature, bridge, router, protocol, emulator, Web Demo, or UI ticket is considered done, before a feature/fix PR is merged, or before a GitHub issue is closed.
 
-1. **OS / Emulator / Compatibility / Protocol tickets** (System 6, System 7, Mac OS 8/9, Mac OS X, Apple IIgs/IIe, A/UX 3.1.1, NetBoot, printers, Retro Proxy, ARAP, etc.):
-   - **MUST** be verified live end-to-end against the real guest OS or emulator (QEMU, Snow in headless Linux Docker, GSport/KEGS, or real hardware) with real captured proof (screenshots, logs, packet traces, or test-matrix results).
-   - Spec audits, binary reverse-engineering, and in-process loopback tests alone do **not** complete the ticket.
+#### What DOES NOT Count as Real Testing (NEVER Sufficient)
+- **In-process Swift tests (`swift test`)** — unit/regression checks ONLY, **NEVER** real end-to-end verification.
+- **Mock clients/servers, simulated Classic Macs, simulated Apple Internet Routers, virtual in-memory wire/frame taps, or loopback `RawFrameDevice` actors** — unit/regression tests ONLY, **NEVER** real end-to-end verification, **even if they speak real IEEE 802.3 / EtherTalk / LLAP / AARP / DDP / AFP / PAP / NBP / ZIP / RTMP bytes!**
+- **Compiling (`swift build`), spec audits, or binary reverse-engineering alone** — necessary prerequisites, **NEVER** proof that a ticket is complete.
+- Never claim an in-process simulation or `swift test` suite is "real end-to-end verification" or "live tested".
+
+#### What IS Required (REAL LIVE TESTING)
+1. **Classic Mac / AppleTalk / Router / P2P / AFP / PAP / NetBoot / Proxy / Compatibility tickets** (System 6, System 7, Mac OS 8/9, Mac OS X, Apple IIgs/IIe, A/UX 3.1.1, bridges, routers, printers, Retro Proxy, ARAP, etc.):
+   - **MUST** actually boot a **real headless Classic Mac VM** (QEMU via `scripts/vm-lab/`, headless Snow in Linux Docker via `scripts/vm-lab/snow-docker/`, GSport/KEGS, or real hardware) talking over **real sockets / UDP / LToUDP / EtherTalk** to **real compiled `aft` process(es)**.
+   - **MUST** exercise the actual end-user workflow (Chooser, Finder mount, read/write, print, ping, P2P, etc.) and capture real proof (VM screenshots + logs, packet traces, or test-matrix results).
+   - Spec audits, binary reverse-engineering, and in-process Swift wire/loopback tests alone do **not** complete the ticket.
 2. **Web Demo / WASI tickets**:
-   - **MUST** be tested live in a real headless browser against the built Web Demo (`AfterTalkEmbed.wasm` + booted Classic Mac), verifying the actual rendered UI and behavior end-to-end.
+   - **MUST** actually serve the built Web Demo (`AfterTalkEmbed.wasm`) and verify live in a **real headless browser** (Playwright/Chromium) against the booted browser Classic Mac(s), verifying the actual rendered UI and behavior end-to-end and capturing real browser screenshots and console proof.
 3. **Desktop GUI / UX tickets**:
-   - **MUST** capture and visually inspect real 2× Retina headless offscreen Metal screenshots (Light & Dark Platinum) of every affected window, dialog, and interactive state.
-4. **Daemon / OS Integration / CLI / MCP tickets** (AirPrint, FUSE, FSKit, backups, serial/TashTalk, etc.):
-   - **MUST** exercise the real end-to-end runtime path (real client, server, daemon, or OS API), not solely mocked unit tests.
-5. **When real end-to-end verification is blocked or pending**:
-   - **NEVER** close the GitHub issue (`Closes #N` / `Fixes #N` is strictly forbidden — use `Part of #N` or `Refs #N` instead).
-   - **NEVER** enable auto-merge or mark the ticket done.
-   - Keep the PR in **Draft** (or explicitly flag the unverified blocker to the user).
-   - **NEVER** advertise the target or feature as verified or supported in `README.md`, `website/`, or the Compatibility Matrix until the live end-to-end run passes.
+   - **MUST** render and visually inspect real 2× Retina headless offscreen Metal screenshots (Light & Dark Platinum) of every affected screen, window, dialog, and interactive state.
+4. **OS / Daemon / Service / CLI / MCP tickets** (AirPrint, FUSE, FSKit, Backups, serial/TashTalk, CLI, MCP, etc.):
+   - **MUST** run **real compiled binaries/daemons** end-to-end against real filesystems, real OS APIs, and real sockets — never solely mocked or in-process unit tests.
+
+#### Hard Rule When Real Live Testing Was NOT Executed (Blocked or Pending)
+- **NEVER** close the GitHub issue (`Closes #N` / `Fixes #N` is strictly forbidden — use `Part of #N` or `Refs #N` instead).
+- **NEVER** enable auto-merge or mark the ticket done.
+- Keep the PR in **Draft** and **explicitly report `"Not live-tested yet"`** (along with the blocker) to the user.
+- **NEVER** advertise the target or feature as verified or supported in `README.md`, `website/`, or the Compatibility Matrix until the live end-to-end run passes.
 
 ### Log File Analysis - ALWAYS Use Subagent
 **IMPORTANT**: When analyzing log files (*.log, debug output, packet captures, etc.):
@@ -110,9 +119,9 @@ xcodegen generate
 ```
 
 ### Verify Your Work - ALWAYS Test End-to-End After Changes
-**IMPORTANT**: Every non-docs change **MUST** pass both build/unit-test checks and the required live end-to-end verification in [Real End-to-End Verification - REQUIRED Before Closing Any Ticket](#real-end-to-end-verification---required-before-closing-any-ticket) before you mark a ticket done, enable auto-merge, or close an issue:
-1. **Build and run unit tests first**: `swift build` and `swift test` (regression checks only — **never** sufficient on their own to close a ticket).
-2. **Run real end-to-end verification** for the target surface (real guest OS/emulator/hardware, live headless browser Web Demo, 2× Retina headless offscreen Metal Light & Dark GUI screenshots, or real daemon/CLI/MCP/OS runtime path) and capture proof (screenshots, logs, packet traces, or test-matrix output). If blocked, keep the PR in **Draft**, use `Part of #N` / `Refs #N` (never `Closes #N` / `Fixes #N`), and do not enable auto-merge.
+**IMPORTANT**: Every non-docs change **MUST** pass both build/unit-test checks and the required **REAL LIVE** end-to-end verification in [Real End-to-End Verification - REQUIRED Before Closing Any Ticket](#real-end-to-end-verification---required-before-closing-any-ticket) before you mark a ticket done, enable auto-merge, or close an issue:
+1. **Build and run unit tests first**: `swift build` and `swift test` (unit/regression checks ONLY — in-process Swift tests, mocks, and virtual wire/frame simulations **NEVER** count as real live verification).
+2. **Run real live end-to-end verification** for the target surface (real headless Classic Mac VM talking over real sockets to compiled `aft`, live headless Playwright/Chromium browser against the served Web Demo, 2× Retina headless offscreen Metal Light & Dark GUI screenshots, or real compiled daemon/CLI/MCP binaries against real filesystems/OS APIs/sockets) and capture real proof (screenshots, logs, packet traces, or test-matrix output). If real live testing was not executed, keep the PR in **Draft**, use `Part of #N` / `Refs #N` (never `Closes #N` / `Fixes #N`), do not enable auto-merge, and explicitly report **"Not live-tested yet"** to the user.
 3. **ALWAYS redirect verbose command/test output to a file** - debug output will destroy context.
 4. **Use a subagent to analyze test output** if debugging is needed.
 
