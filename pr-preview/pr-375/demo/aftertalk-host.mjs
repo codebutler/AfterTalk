@@ -8,6 +8,9 @@ import { FileSystemAccessBridge, createVirtualDirectoryHandle } from './fs-acces
 import { WebAudioANABridge } from './webaudio-ana.mjs';
 import { installWebMCPBridge } from './webmcp-bridge.mjs';
 import { isWebSerialSupported } from './webserial-bridge.mjs';
+import { buildInitialAfterTalkDefaultsPlist, DESKTOP_LAYOUT_CONSTANTS } from './ui/desktop-layout.mjs';
+
+const WASI_USER_DEFAULTS_PLIST_PATH = '/home/aftertalk/.config/aftertalk/user_defaults_wasi.plist';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -852,6 +855,7 @@ export async function startAfterTalkHost({
   isFocused = () => true,
   onFocusRequest,
   enableWebMCP = true,
+  initialAfterTalkSize = null,
 }) {
   const renderer = new WebGL2ImGuiRenderer(canvas, { transparent });
   const audioPlayer = new BrowserAudioPlayer();
@@ -863,6 +867,28 @@ export async function startAfterTalkHost({
   if (persistence) {
     onStatus?.('Restoring saved AfterTalk data...');
     await persistence.hydrateVfs(wasi);
+  }
+
+  // On a fresh profile with no persisted UserDefaults plist yet, seed a responsive
+  // initial AfterTalk window size so the 3-window auto-boot layout fits cleanly
+  // without overlapping System 7.5.5 or System 6.0.8 on shorter/narrower screens.
+  if (
+    initialAfterTalkSize
+    && !wasi.readFile(WASI_USER_DEFAULTS_PLIST_PATH)
+    && (
+      initialAfterTalkSize.w !== DESKTOP_LAYOUT_CONSTANTS.AFTERTALK_DEFAULT_W
+      || initialAfterTalkSize.h !== DESKTOP_LAYOUT_CONSTANTS.AFTERTALK_DEFAULT_H
+    )
+  ) {
+    try {
+      const plistXml = buildInitialAfterTalkDefaultsPlist(initialAfterTalkSize);
+      wasi.writeFile(WASI_USER_DEFAULTS_PLIST_PATH, encoder.encode(plistXml));
+    } catch {
+      // Non-fatal: live window-rect layout will still avoid overlap.
+    }
+  }
+
+  if (persistence) {
     wasi.setMutationObserver((ev) => persistence.recordVfsMutation(ev));
   }
 
