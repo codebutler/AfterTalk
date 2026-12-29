@@ -43,7 +43,7 @@ extension ScreenshotCapture {
     }
 
     /// Canonical shared mock dataset used by both live `--mock` iteration and PR/README screenshots.
-    static func seedCanonicalMockTopology(appState: AppState) {
+    static func seedCanonicalMockTopology(appState: AppState, includeRelayedPeer: Bool = false) {
         appState.stopDiscovery()
         appState.stopBonjourDiscovery()
         appState.bonjourBrowser.clearResults()
@@ -93,6 +93,113 @@ extension ScreenshotCapture {
             "powerbook g3": (osVersion: "Mac OS 8.6", machineType: "PowerBook G3", afpVersions: ["AFP2.2"]),
         ]
 
+        // Rich deterministic Remote Computer Get Info snapshots for screenshot & --mock mode
+        appState.networkMapState.remoteHostInspector.demoInfoByTitle = [
+            "quadra 800": RemoteHostInfo(
+                id: "dev:en0:100.42",
+                title: "Quadra 800",
+                zone: "Studio",
+                fabricLabel: "EtherTalk",
+                interfaceName: "en0",
+                appleTalkNetwork: 100,
+                appleTalkNode: 42,
+                macAddress: "08:00:07:1A:2B:3C",
+                ping: RemoteHostPingInfo(
+                    transmitted: 3,
+                    received: 3,
+                    lossPercent: 0.0,
+                    minMs: 1.1,
+                    avgMs: 1.4,
+                    maxMs: 1.8
+                ),
+                nbpEntities: [
+                    RemoteHostNBPEntity(object: "Quadra 800", type: "AFPServer", zone: "Studio", network: 100, node: 42, socket: 250),
+                    RemoteHostNBPEntity(object: "Quadra 800", type: "MLS 2.0", zone: "Studio", network: 100, node: 42, socket: 39),
+                    RemoteHostNBPEntity(object: "Quadra 800", type: "PPCToolBox", zone: "Studio", network: 100, node: 42, socket: 251),
+                    RemoteHostNBPEntity(object: "Quadra 800", type: "Workstation", zone: "Studio", network: 100, node: 42, socket: 4),
+                ],
+                afp: AFPServerProbeResult(
+                    serverName: "Quadra 800",
+                    machineType: "Macintosh Quadra 800",
+                    afpVersions: ["AFPVersion 2.1", "AFP2.2"],
+                    supportedUAMs: ["No User Authent", "Randnum exchange", "DHCAST128"],
+                    flags: 0x001F,
+                    supportsCopyFile: true,
+                    supportsChangePassword: true,
+                    supportsServerMessages: true,
+                    supportsTCP: true,
+                    supportsReconnect: true
+                ),
+                ppcPorts: [
+                    RemoteHostPPCPort(name: "Finder", creator: "MACS", portType: "ep01", authRequired: true),
+                    RemoteHostPPCPort(name: "SimpleText", creator: "ttxt", portType: "ep01", authRequired: false),
+                    RemoteHostPPCPort(name: "Script Editor", creator: "ToyS", portType: "ep01", authRequired: false),
+                ],
+                ana: RemoteHostANAStatusInfo(
+                    computerName: "Quadra 800",
+                    osVersion: "System 7.5.5",
+                    clientVersion: "4.0.3",
+                    currentUser: "Alex",
+                    frontmostApp: "SimpleText",
+                    frontmostCreator: "ttxt",
+                    activityLabel: "Active",
+                    idleSeconds: 2,
+                    isScreenLocked: false,
+                    macAddress: "08:00:07:1A:2B:3C",
+                    screenWidth: 1024,
+                    screenHeight: 768,
+                    colorDepthBits: 16,
+                    isColorDisplay: true,
+                    machineModel: "Macintosh Quadra 800",
+                    cpuDescription: "Motorola 68040 @ 33 MHz",
+                    ramMegabytes: 64,
+                    uptimeSeconds: 18_420,
+                    mountedVolumes: ["Macintosh HD", "Classic Apps"],
+                    runningApplications: ["Finder", "SimpleText", "Script Editor", "ClarisWorks"],
+                    isDeepInventory: true
+                ),
+                finder: RemoteHostFinderSystemInfo(
+                    finderVersion: "System 7.5.5",
+                    startupDisk: "Macintosh HD",
+                    mountedVolumes: [
+                        RemoteHostVolumeInfo(name: "Macintosh HD", capacityBytes: 1_073_741_824, freeBytes: 536_870_912, isStartupDisk: true, isLocal: true),
+                        RemoteHostVolumeInfo(name: "Classic Apps", capacityBytes: 524_288_000, freeBytes: 188_743_680, isStartupDisk: false, isLocal: true),
+                    ],
+                    runningProcesses: ["Finder", "SimpleText", "Script Editor", "ClarisWorks"]
+                ),
+                stage: .complete
+            ),
+            "laserwriter iig": RemoteHostInfo(
+                id: "dev:en0:100.71",
+                title: "LaserWriter IIg",
+                zone: "Studio",
+                fabricLabel: "EtherTalk",
+                interfaceName: "en0",
+                appleTalkNetwork: 100,
+                appleTalkNode: 71,
+                macAddress: "08:00:07:88:99:AA",
+                isDedicatedPrinter: true,
+                ping: RemoteHostPingInfo(
+                    transmitted: 3,
+                    received: 3,
+                    lossPercent: 0.0,
+                    minMs: 1.5,
+                    avgMs: 1.8,
+                    maxMs: 2.1
+                ),
+                nbpEntities: [
+                    RemoteHostNBPEntity(object: "LaserWriter IIg", type: "LaserWriter", zone: "Studio", network: 100, node: 71, socket: 129),
+                ],
+                pap: RemoteHostPAPInfo(
+                    printerType: "LaserWriter",
+                    statusText: "status: idle",
+                    isLaserWriter: true,
+                    isBusy: false
+                ),
+                stage: .complete
+            ),
+        ]
+
         let tashTalkIface = TashTalkConstants.interfaceString(device: "/dev/cu.usbserial-FT1")
         appState.appleTalkBrowsingMode = 1
         appState.browseScope = .automatic
@@ -102,8 +209,7 @@ extension ScreenshotCapture {
         appState.tashTalkDevicePath = "/dev/cu.usbserial-FT1"
         appState.enableLToUDP = false
 
-        appState.nbpBrowser.seedDemo(
-            entries: [
+        var demoEntries: [DiscoveredServer] = [
                 // EtherTalk (Studio): Macintosh SE/30, Quadra 800, LaserWriter IIg (built-in AAUI Ethernet, 1991)
                 DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "Studio", network: 100, node: 55, socket: 254, interface: "en0"),
                 DiscoveredServer(object: "Macintosh SE/30", type: "Timbuktu Host", zone: "Studio", network: 100, node: 55, socket: 141, interface: "en0"),
@@ -119,12 +225,22 @@ extension ScreenshotCapture {
                 DiscoveredServer(object: "Alice's MacBook Pro", type: "AFPServer", zone: "Alice Lab", network: 41000, node: 1, socket: 250, interface: "p2p:alice-peer-01"),
                 DiscoveredServer(object: "Alice's MacBook Pro", type: "LaserWriter", zone: "Alice Lab", network: 41000, node: 1, socket: 251, interface: "p2p:alice-peer-01"),
                 DiscoveredServer(object: "PowerBook G3", type: "AFPServer", zone: "Alice Lab", network: 41000, node: 12, socket: 254, interface: "p2p:alice-peer-01"),
-            ],
+            ]
+        var demoZones = ["Studio", "LocalTalk", "Alice Lab"]
+        if includeRelayedPeer {
+            demoEntries.append(
+                DiscoveredServer(object: "Power Mac G4", type: "AFPServer", zone: "Bob Studio", network: 41001, node: 15, socket: 254, interface: "p2p:bob-peer-02")
+            )
+            demoZones.append("Bob Studio")
+        }
+
+        appState.nbpBrowser.seedDemo(
+            entries: demoEntries,
             statuses: [
                 InterfaceBrowseStatus(interface: "en0", state: .browsing),
                 InterfaceBrowseStatus(interface: tashTalkIface, state: .browsing),
             ],
-            zones: ["Studio", "LocalTalk", "Alice Lab"],
+            zones: demoZones,
             selectedZone: "Studio"
         )
 
@@ -210,6 +326,33 @@ extension ScreenshotCapture {
             displayName: "Alice's MacBook Pro",
             zoneName: "Alice Lab"
         )
+        var trustedPeers = [aliceRecord]
+        var connectionStates: [String: PeerConnectionState] = [
+            "alice-peer-01": .connectedDirect(latencyMs: 18),
+        ]
+        var activeAliases: [String: [NetworkRangeAlias]] = [
+            "alice-peer-01": [
+                NetworkRangeAlias(
+                    remoteRange: AppleTalkNetworkRange(start: 100, end: 100),
+                    localAliasRange: AppleTalkNetworkRange(start: 41000, end: 41000)
+                ),
+            ],
+        ]
+        if includeRelayedPeer {
+            trustedPeers.append(TrustedPeerRecord(
+                peerID: "bob-peer-02",
+                encryptionPublicKeyHex: String(repeating: "b", count: 64),
+                displayName: "Bob's iMac",
+                zoneName: "Bob Studio"
+            ))
+            connectionStates["bob-peer-02"] = .connectedRelayed(latencyMs: 62)
+            activeAliases["bob-peer-02"] = [
+                NetworkRangeAlias(
+                    remoteRange: AppleTalkNetworkRange(start: 100, end: 100),
+                    localAliasRange: AppleTalkNetworkRange(start: 41001, end: 41001)
+                ),
+            ]
+        }
         appState.p2pService.snapshot = P2PSnapshot(
             isRunning: true,
             peerID: "local-peer-00",
@@ -218,18 +361,9 @@ extension ScreenshotCapture {
             virtualNetwork: 40000,
             visibility: .discoverable,
             connectedRelayCount: 2,
-            trustedPeers: [aliceRecord],
-            connectionStates: [
-                "alice-peer-01": .connectedDirect(latencyMs: 18),
-            ],
-            activeAliases: [
-                "alice-peer-01": [
-                    NetworkRangeAlias(
-                        remoteRange: AppleTalkNetworkRange(start: 100, end: 100),
-                        localAliasRange: AppleTalkNetworkRange(start: 41000, end: 41000)
-                    ),
-                ],
-            ]
+            trustedPeers: trustedPeers,
+            connectionStates: connectionStates,
+            activeAliases: activeAliases
         )
     }
 
@@ -302,6 +436,21 @@ extension ScreenshotCapture {
             await waitFrames(350)
             await snap("03-network-map-leftright-\(suffix).png", in: outputDir, focusedOnly: true)
 
+            // 3b/3c. Direct P2P (Dashed) vs Relayed P2P (Dotted) side-by-side comparison
+            seedCanonicalMockTopology(appState: appState, includeRelayedPeer: true)
+            appState.setNetworkMapOrientation(.topDown, persist: false)
+            appState.networkMapState.requestFit()
+            await waitFrames(350)
+            await snap("03b-network-map-relayed-topdown-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            appState.setNetworkMapOrientation(.leftToRight, persist: false)
+            appState.networkMapState.requestFit()
+            await waitFrames(350)
+            await snap("03c-network-map-relayed-leftright-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            seedCanonicalMockTopology(appState: appState)
+            await waitFrames(200)
+
             // 4. #349 Capability-Aware Right-Click Context Menu (on Quadra 800)
             appState.setNetworkMapOrientation(.topDown, persist: false)
             await waitFrames(200)
@@ -359,6 +508,7 @@ extension ScreenshotCapture {
         appState.ppcService.isDemoMode = false
         appState.ppcService.hosts = []
         appState.networkMapState.demoDeviceHints = [:]
+        appState.networkMapState.remoteHostInspector.demoInfoByTitle = [:]
         appState.showMainWindow = false
         await waitFrames(150)
         Application.quit()
