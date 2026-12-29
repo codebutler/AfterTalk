@@ -114,7 +114,6 @@ public actor P2PRouterPort: RouterPort {
     private var remoteRoutes: [P2PRouteAdvertisement] = []
 
     private var isOpen = false
-    private var gameModeEnabled = false
     private var gameLobbySockets: Set<UInt8> = []
     private var egressQueue = P2PGameModePriorityQueue<Data>(maxDepth: 256)
     private var isDrainingEgress = false
@@ -165,14 +164,13 @@ public actor P2PRouterPort: RouterPort {
         self.policy = newPolicy
     }
 
-    /// Enables or disables P2P Game Mode (unbatched low-latency DDP priority scheduling)
-    /// for egress traffic over this exterior P2P router port.
-    public func setGameMode(enabled: Bool, gameLobbySockets: Set<UInt8> = []) {
-        self.gameModeEnabled = enabled
-        self.gameLobbySockets = gameLobbySockets
+    /// Updates the set of active LAN game lobby DDP sockets promoted to `.realtimeGame`
+    /// priority by the always-on low-latency egress scheduler.
+    public func updateGameLobbySockets(_ sockets: Set<UInt8>) {
+        self.gameLobbySockets = sockets
     }
 
-    /// Snapshot of egress priority queue telemetry for diagnostics & tests.
+    /// Snapshot of always-on egress priority queue telemetry for diagnostics & tests.
     public func gameModeQueueStats() -> P2PGameModeQueueStats {
         egressQueue.stats
     }
@@ -253,10 +251,6 @@ public actor P2PRouterPort: RouterPort {
             hopCount: rewritten.hopCount,
             checksum: rewritten.checksum
         )
-        guard gameModeEnabled else {
-            try await link.sendDDP(wire)
-            return
-        }
         let priority = P2PGameModeClassifier.classify(datagram, gameLobbySockets: gameLobbySockets)
         egressQueue.enqueue(wire, priority: priority)
         try await drainEgressQueue()
@@ -433,7 +427,6 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     private var pendingReadWaiterIDs: Set<UUID> = []
     private var cancelledReadWaiterIDs: Set<UUID> = []
     private var isOpen = true
-    private var gameModeEnabled = false
     private var gameLobbySockets: Set<UInt8> = []
     private var egressQueue = P2PGameModePriorityQueue<(link: any PeerChannelLink, wire: Data)>(maxDepth: 256)
     private var isDrainingEgress = false
@@ -443,16 +436,15 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         self.localAddress = AppleTalkAddress(network: virtualNetwork, node: localNode, socket: 0)
     }
 
-    /// Enables or disables P2P Game Mode (low-latency unbatched DDP priority scheduling)
-    /// across all attached P2P peer links.
-    public func setGameMode(enabled: Bool, gameLobbySockets: Set<UInt8> = []) {
-        self.gameModeEnabled = enabled
-        self.gameLobbySockets = gameLobbySockets
+    /// Updates the active LAN game lobby DDP sockets promoted to `.realtimeGame` priority
+    /// by the always-on low-latency egress scheduler across all attached P2P peer links.
+    public func updateGameLobbySockets(_ sockets: Set<UInt8>) {
+        self.gameLobbySockets = sockets
     }
 
-    /// Returns whether P2P Game Mode is currently active on this datagram service.
-    public func isGameModeEnabled() -> Bool {
-        gameModeEnabled
+    /// Returns the currently registered active game lobby sockets.
+    public func activeGameLobbySockets() -> Set<UInt8> {
+        gameLobbySockets
     }
 
     /// Returns cumulative egress priority queue statistics for diagnostics & tests.
@@ -617,10 +609,6 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         to link: any PeerChannelLink,
         priority: P2PDDPPriority
     ) async throws {
-        guard gameModeEnabled else {
-            try await link.sendDDP(wire)
-            return
-        }
         egressQueue.enqueue((link: link, wire: wire), priority: priority)
         guard !isDrainingEgress else { return }
         isDrainingEgress = true

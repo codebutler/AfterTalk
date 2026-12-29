@@ -1110,8 +1110,45 @@ struct P2PEndToEndTests {
         #expect(bounded.dequeue()?.element == "marathon-urgent")
     }
 
-    @Test("P2PManager manual Game Mode toggle and auto-engage on active game lobbies")
-    func managerGameModeToggleAndAutoEngage() async throws {
+    @Test("P2PGameModePriorityQueue prevents background RTMP/NBP/ZIP starvation during saturated AFP/game bursts")
+    func gameModePriorityQueueAntiStarvation() {
+        var queue = P2PGameModePriorityQueue<String>(
+            maxDepth: 64,
+            maxConsecutiveHighPriorityBeforeBackground: 8
+        )
+        // Queue 2 background RTMP/NBP keepalives alongside a saturated burst of 20 higher-priority frames
+        // (mixed real-time game and interactive AFP transfer frames).
+        queue.enqueue("rtmp-keepalive-1", priority: .background)
+        queue.enqueue("nbp-keepalive-2", priority: .background)
+        for i in 1...4 {
+            queue.enqueue("marathon-\(i)", priority: .realtimeGame)
+        }
+        for i in 1...16 {
+            queue.enqueue("afp-\(i)", priority: .interactive)
+        }
+
+        let drained = queue.drainAll()
+        let elements = drained.map(\.element)
+
+        // First 4 must be real-time game packets (strictly ahead of AFP and background).
+        #expect(Array(elements.prefix(4)) == ["marathon-1", "marathon-2", "marathon-3", "marathon-4"])
+        // Next 4 are interactive AFP packets (8 total non-background dispatched).
+        #expect(Array(elements[4..<8]) == ["afp-1", "afp-2", "afp-3", "afp-4"])
+        // Packet #9 MUST be the first background keepalive via anti-starvation!
+        #expect(elements[8] == "rtmp-keepalive-1")
+        // After 8 more interactive AFP packets (afp-5..afp-12), packet #18 MUST be the second keepalive!
+        #expect(elements[17] == "nbp-keepalive-2")
+        // Remaining AFP packets finish cleanly after.
+        #expect(Array(elements[18..<22]) == ["afp-13", "afp-14", "afp-15", "afp-16"])
+
+        #expect(queue.stats.realtimeDispatched == 4)
+        #expect(queue.stats.interactiveDispatched == 16)
+        #expect(queue.stats.backgroundDispatched == 2)
+        #expect(queue.stats.backgroundAntiStarvationDispatched == 2)
+    }
+
+    @Test("P2PManager always enables low-latency DDP prioritization and tracks game lobby sockets")
+    func managerAlwaysOnGamePriorityAndSocketSync() async throws {
         let id = try NodeIdentity()
         let hub = InMemorySignalingHub()
         let store = TrustStore(storageURL: nil)
@@ -1123,33 +1160,17 @@ struct P2PEndToEndTests {
             inMemoryPeerNetwork: InMemoryPeerNetwork()
         )
 
-        // Off by default when no game lobbies are present
+        // Initially zero sockets registered, and queue stats are exposed in snapshot
         let initial = await mgr.snapshot()
-        #expect(!initial.gameModeEnabled)
-        #expect(!initial.gameModeAutoEngaged)
-        #expect(!initial.isGameModeActive)
-        #expect(!(await mgr.datagramService.isGameModeEnabled()))
+        #expect(initial.ddpPriorityStats == P2PGameModeQueueStats())
+        #expect(await mgr.datagramService.activeGameLobbySockets().isEmpty)
 
-        // Auto-engages when an active game lobby appears
-        await mgr.setActiveGameLobbies(count: 1, sockets: [150])
-        let autoOn = await mgr.snapshot()
-        #expect(!autoOn.gameModeEnabled)
-        #expect(autoOn.gameModeAutoEngaged)
-        #expect(autoOn.isGameModeActive)
-        #expect(await mgr.datagramService.isGameModeEnabled())
+        // Registering active game lobby sockets propagates to the datagram service
+        await mgr.setActiveGameLobbies(count: 2, sockets: [144, 150])
+        #expect(await mgr.datagramService.activeGameLobbySockets() == Set([144, 150]))
 
-        // Disengages automatically when lobbies clear
+        // Clearing lobbies removes registered game sockets cleanly
         await mgr.setActiveGameLobbies(count: 0, sockets: [])
-        let autoOff = await mgr.snapshot()
-        #expect(!autoOff.gameModeAutoEngaged)
-        #expect(!autoOff.isGameModeActive)
-        #expect(!(await mgr.datagramService.isGameModeEnabled()))
-
-        // Manual Game Mode stays active even with 0 game lobbies
-        await mgr.setGameMode(enabled: true)
-        let manualOn = await mgr.snapshot()
-        #expect(manualOn.gameModeEnabled)
-        #expect(manualOn.isGameModeActive)
-        #expect(await mgr.datagramService.isGameModeEnabled())
+        #expect(await mgr.datagramService.activeGameLobbySockets().isEmpty)
     }
 }

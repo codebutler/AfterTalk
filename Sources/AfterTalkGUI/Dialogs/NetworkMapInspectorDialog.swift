@@ -10,7 +10,6 @@ import Foundation
 import SwiftImGui
 import CImGui
 import AfterTalkClient
-import AppleTalkP2P
 
 @MainActor
 struct NetworkMapInspectorDialog: Screen {
@@ -373,12 +372,6 @@ struct NetworkMapInspectorDialog: Screen {
                 let risk = gl.isLockstepStallRisk ? " · Caution: Lockstep stall risk" : ""
                 rows.append(("AEP Game RTT:", "\(gl.compactSummary)\(risk)"))
             }
-            let gmLabel: String = {
-                if state.p2pService.gameModeEnabled { return "On (Low-Latency DDP Priority)" }
-                if state.p2pService.snapshot.gameModeAutoEngaged { return "Auto-Active (Game Lobby Detected)" }
-                return "Off"
-            }()
-            rows.append(("Game Mode:", gmLabel))
             if !node.zone.isEmpty {
                 rows.append(("Remote Zone:", node.zone))
             }
@@ -493,9 +486,6 @@ struct NetworkMapInspectorDialog: Screen {
             ]
 
         case .p2pPeer:
-            let gmActionLabel = state.p2pService.gameModeEnabled
-                ? "Disable P2P Game Mode"
-                : "Enable P2P Game Mode"
             return [
                 ActionItem(label: "Rescan Remote Zones") {
                     state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
@@ -509,9 +499,6 @@ struct NetworkMapInspectorDialog: Screen {
                 ActionItem(label: "Invite Peer...") {
                     state.closeNetworkMapInspector()
                     state.invitePeerFromNetworkMap()
-                },
-                ActionItem(label: gmActionLabel) {
-                    state.toggleP2PGameModeFromNetworkMap()
                 },
                 ActionItem(label: "Peer Settings...") {
                     state.closeNetworkMapInspector()
@@ -626,12 +613,6 @@ struct NetworkMapInspectorDialog: Screen {
                     items.append(ActionItem(label: "Invite Peer...", startsGroup: true) {
                         state.closeNetworkMapInspector()
                         state.invitePeerFromNetworkMap()
-                    })
-                    let gmActionLabel = state.p2pService.gameModeEnabled
-                        ? "Disable P2P Game Mode"
-                        : "Enable P2P Game Mode"
-                    items.append(ActionItem(label: gmActionLabel) {
-                        state.toggleP2PGameModeFromNetworkMap()
                     })
                 }
             }

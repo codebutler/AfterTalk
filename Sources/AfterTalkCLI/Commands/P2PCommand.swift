@@ -559,9 +559,6 @@ struct P2PCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "Auto-approve incoming Trust Requests (useful for automated interop harnesses)")
         var autoApprove: Bool = false
 
-        @Flag(name: .long, help: "Enable P2P Game Mode (low-latency unbatched DDP priority ahead of background NBP/RTMP/printer traffic)")
-        var gameMode: Bool = false
-
         @Flag(name: .long, help: "Emit newline-delimited JSON status events on stdout")
         var statusJson: Bool = false
 
@@ -583,8 +580,7 @@ struct P2PCommand: AsyncParsableCommand {
                 note: note,
                 visibility: vis,
                 relays: relay.isEmpty ? TrysteroTopics.defaultRelays : relay,
-                powDifficulty: pow,
-                gameModeEnabled: gameMode
+                powDifficulty: pow
             )
             let manager = P2PManager(
                 identity: identity,
@@ -679,11 +675,9 @@ struct P2PCommand: AsyncParsableCommand {
                     "displayName": name,
                     "zoneName": zone,
                     "visibility": vis.rawValue,
-                    "gameMode": gameMode,
                 ])
             } else {
-                let gmSuffix = gameMode ? " · Game Mode: ON" : ""
-                print("AfterTalk P2P running as \"\(name)\" [\(identity.fingerprint)] · Visibility: \(vis.displayLabel)\(gmSuffix)")
+                print("AfterTalk P2P running as \"\(name)\" [\(identity.fingerprint)] · Visibility: \(vis.displayLabel)")
                 print("Peer Code: \(identity.peerCode)")
                 print("Press Ctrl+C to stop.")
             }

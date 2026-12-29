@@ -3,7 +3,23 @@ title: AppleTalk Tools
 description: Inspect AppleTalk zones, NBP entities, routing tables, AEP pings, live packets, and the macOS AfterTalk Helper daemon.
 ---
 
-AfterTalk includes built-in AppleTalk diagnostic tools modeled on classic Mac utilities like [InterPoll](https://macintoshgarden.org/apps/apple-inter-poll). Use them to verify cables and routers, see every service advertised on your network, test round-trip latency, and decode live AppleTalk packets.
+AfterTalk includes built-in AppleTalk diagnostic tools modeled on classic Mac utilities like [InterPoll](https://macintoshgarden.org/apps/apple-inter-poll), alongside a live interactive **Network Map** in the main AfterTalk window. Use them to verify cables and routers, see every service advertised on your network, drop files straight onto vintage Macs and printers, test round-trip latency, and decode live AppleTalk packets.
+
+## Live Network Map & Drag-and-Drop
+
+Switch between **Map** (`⌘1`) and **Chooser** (`⌘2`) in the main AfterTalk window to view a live 3-level orthogonal topology across EtherTalk, LocalTalk, TCP/IP, MacIP, P2P WebRTC peers, RTMP/AURP routers, and ARAP Dial-In clients.
+
+You can drag files and folders from your OS (macOS Finder, Linux file manager, or browser) — or drag items directly out of an open AFP File Browser or Disk Image Browser window — onto any capable Network Map node:
+
+- **Mac / File Server nodes (`AFP` / `ANA` / `Timbuktu`):** Uploads dropped files and folders (preserving Classic Mac resource forks and Finder metadata) into an open AFP volume, prompts to select a destination volume if multiple are open or when connecting, or opens **Copy Items** when only Apple Network Assistant is available.
+- **Printer nodes (`LaserWriter`, `ImageWriter`, `DeskWriter`, `Color StyleWriter`):** Dropping a PDF, PostScript, image, or text file opens the Print dialog pre-targeted to that printer.
+- **Center AfterTalk Hub node:** Dropping a Classic Mac disk image (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.image`) opens it in the Disk Image Browser (or offers read-only AppleShare sharing when File Sharing is running); dropping a classic archive (`.sit`, `.hqx`, `.bin`) opens the Archive Inspector; dropping regular files or folders copies them into your local shared AppleShare folder when File Sharing is active.
+- **Non-droppable nodes:** Pure routers, local transport ports, and gateways never highlight as drop targets.
+
+![Network Map in AfterTalk highlighting Quadra 800 with a Platinum focus halo and Upload to Quadra 800 placard during drag-and-drop](/AfterTalk/gui/light/network-map-drop.png)
+![Network Map in AfterTalk highlighting Quadra 800 with a Platinum focus halo and Upload to Quadra 800 placard during drag-and-drop](/AfterTalk/gui/dark/network-map-drop.png)
+
+*Dragging files directly onto a Classic Mac node on the live Network Map*
 
 ## Open AppleTalk Tools
 
@@ -59,7 +75,7 @@ When a Classic Mac on your local network or behind a connected P2P peer advertis
 
 - **Hover or Tab** over the joystick icon for a one-line Platinum tooltip showing the game title, zone, and live AEP RTT and jitter (for example, `Marathon 2 (Alice Lab) — 18 ms (±2 ms)`).
 - **P2P and routed links** carrying an active game lobby display a compact Platinum latency readout (`18 ms ±2`), adding a Classic Mac caution triangle whenever RTT exceeds 60 ms, jitter exceeds 15 ms, or packet loss risks lockstep stalls (such as Marathon’s DDP token ring).
-- **Right-click** any game host (or double-click for **Get Info**) to **Ping Host (AEP)…**, **Filter in Packet Monitor**, **Invite Peer…**, inspect the **Active Game Lobbies** list, or toggle **P2P Game Mode**.
+- **Right-click** any game host (or double-click for **Get Info**) to **Ping Host (AEP)…**, **Filter in Packet Monitor**, **Invite Peer…**, or inspect the **Active Game Lobbies** list.
 
 ![Network Map in AfterTalk showing active AppleTalk LAN game lobbies with a Platinum joystick icon and live AEP latency on a P2P link](/AfterTalk/gui/light/network-map-games.png)
 ![Network Map in AfterTalk showing active AppleTalk LAN game lobbies with a Platinum joystick icon and live AEP latency on a P2P link](/AfterTalk/gui/dark/network-map-games.png)

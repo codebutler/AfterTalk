@@ -19,7 +19,6 @@ import Foundation
 import SwiftImGui
 import CImGui
 import AfterTalkClient
-import AppleTalkP2P
 
 // MARK: - Live Interactive Network Map v2 Screen Body
 
@@ -84,6 +83,17 @@ struct NetworkMapView: Screen {
 
         // #349 + #348 Capability-aware Platinum right-click & Shift+F10 context menu popup
         renderNodeContextMenu(snapshot: snapshot, layout: layout)
+
+        // #359 ANA Copy Items modal triggered when dropping onto an ANA-only Mac node
+        let dropANATarget = mapState.dropANACopyTargetMachineID.flatMap { tid in
+            state.anaService.machines.first(where: { $0.id == tid })
+        }
+        ANACopyItemsModal(
+            appState: state,
+            popupID: "Copy Items###network_map_drop_ana_copy",
+            trigger: mapState.$showDropANACopyModal,
+            targetMachine: dropANATarget
+        )
     }
 
     // MARK: - Keyboard Accessibility (Spatial Arrows, Tab + Service Icons, Toolbar Handoff, Smooth-Scroll)
@@ -484,6 +494,27 @@ struct NetworkMapView: Screen {
             viewport: viewportRect
         )
 
+        // Record live transform & layout for OS-level and in-app drop hit-testing (#359)
+        let currentTransform = NetworkMapViewportTransform(
+            viewportRect: NetworkMapRect(
+                x: Double(viewportRect.minX),
+                y: Double(viewportRect.minY),
+                width: Double(viewportRect.width),
+                height: Double(viewportRect.height)
+            ),
+            panX: Double(mapState.panX),
+            panY: Double(mapState.panY),
+            zoom: Double(mapState.zoom)
+        )
+        mapState.lastViewportTransform = currentTransform
+        mapState.lastRenderedSnapshot = snapshot
+        mapState.lastRenderedLayout = layout
+
+        let activeDropAction = resolveLiveDropHoverAction(
+            layout: layout,
+            transform: currentTransform
+        )
+        mapState.hoveredDropAction = activeDropAction
         // Anchor keyboard (Shift+F10 / Menu) & programmatic context menus cleanly beside the target node card
         if mapState.pendingOpenContextMenu,
            mapState.contextMenuAnchor == nil,
@@ -517,6 +548,7 @@ struct NetworkMapView: Screen {
                         screenNodes: screenNodes,
                         linkLatencyTags: linkLatencyTags,
                         selectedNodeID: selectedNodeID,
+                        activeDropAction: activeDropAction,
                         orientButtons: orientButtons,
                         zoomButtons: zoomButtons,
                         scrollbars: scrollbars,
@@ -695,14 +727,6 @@ struct NetworkMapView: Screen {
                     MenuItem("Invite Peer...") {
                         state.invitePeerFromNetworkMap()
                     }
-                    let peerGameModeBinding = Binding<Bool>(
-                        get: { state.p2pService.isGameModeActive },
-                        set: { _ in state.toggleP2PGameModeFromNetworkMap() }
-                    )
-                    let peerGameModeLabel = (!state.p2pService.gameModeEnabled && state.p2pService.snapshot.gameModeAutoEngaged)
-                        ? "P2P Game Mode (Auto)"
-                        : "P2P Game Mode"
-                    MenuItem(peerGameModeLabel, selected: peerGameModeBinding)
                     MenuItem("Peer Settings...") {
                         state.openSettingsForNetworkMapGateway(node)
                     }
@@ -752,14 +776,6 @@ struct NetworkMapView: Screen {
                             MenuItem("Invite Peer...") {
                                 state.invitePeerFromNetworkMap()
                             }
-                            let hostGameModeBinding = Binding<Bool>(
-                                get: { state.p2pService.isGameModeActive },
-                                set: { _ in state.toggleP2PGameModeFromNetworkMap() }
-                            )
-                            let hostGameModeLabel = (!state.p2pService.gameModeEnabled && state.p2pService.snapshot.gameModeAutoEngaged)
-                                ? "P2P Game Mode (Auto)"
-                                : "P2P Game Mode"
-                            MenuItem(hostGameModeLabel, selected: hostGameModeBinding)
                         }
                         Separator()
                         MenuItem("Get Info", shortcut: "Cmd+I") {
@@ -823,14 +839,6 @@ struct NetworkMapView: Screen {
                             MenuItem("Invite Peer...") {
                                 state.invitePeerFromNetworkMap()
                             }
-                            let hostGameModeBinding = Binding<Bool>(
-                                get: { state.p2pService.isGameModeActive },
-                                set: { _ in state.toggleP2PGameModeFromNetworkMap() }
-                            )
-                            let hostGameModeLabel = (!state.p2pService.gameModeEnabled && state.p2pService.snapshot.gameModeAutoEngaged)
-                                ? "P2P Game Mode (Auto)"
-                                : "P2P Game Mode"
-                            MenuItem(hostGameModeLabel, selected: hostGameModeBinding)
                         }
                         Separator()
                         MenuItem("Get Info", shortcut: "Cmd+I") {
@@ -1607,6 +1615,65 @@ struct NetworkMapView: Screen {
         }
     }
 
+    /// Resolves the active droppable node action under the live OS file drag cursor or
+    /// in-app drag cursor (from File Browser / Disk Image Browser), or the demo preview override.
+    private func resolveLiveDropHoverAction(
+        layout: NetworkMapLayout,
+        transform: NetworkMapViewportTransform
+    ) -> NetworkMapDropAction? {
+        if let demo = mapState.demoHoveredDropAction {
+            return demo
+        }
+
+        // 1. OS-level external file drag hovering over the Network Map canvas
+        if let dragPos = UI.externalFileDragPositionInCurrentWindow() {
+            let hitPt = NetworkMapPoint(x: Double(dragPos.x), y: Double(dragPos.y))
+            guard let hit = NetworkMapDropHitTester.hitTestNode(
+                atScreenPoint: hitPt,
+                in: layout,
+                transform: transform
+            ) else {
+                return nil
+            }
+            let dragState = UI.externalFileDragState
+            let payload = NetworkMapDropPayloadSummary(
+                source: .externalOSFiles,
+                filenames: dragState.filenames,
+                hasDirectory: dragState.hasDirectory
+            )
+            let context = state.networkMapDropContext(for: hit.node)
+            return NetworkMapDropResolver.resolveAction(
+                for: hit.node,
+                payload: payload,
+                context: context
+            )
+        }
+
+        // 2. In-app drag from an open AFP File Browser or Disk Image Browser
+        if let inAppDrag = state.activeDrag,
+           let ptr = UI.pointerPositionInCurrentWindow() {
+            let hitPt = NetworkMapPoint(x: Double(ptr.x), y: Double(ptr.y))
+            guard let hit = NetworkMapDropHitTester.hitTestNode(
+                atScreenPoint: hitPt,
+                in: layout,
+                transform: transform
+            ) else {
+                return nil
+            }
+            let context = state.networkMapDropContext(
+                for: hit.node,
+                sourceAFPSession: inAppDrag.sourceSession
+            )
+            return NetworkMapDropResolver.resolveAction(
+                for: hit.node,
+                payload: inAppDrag.networkMapPayloadSummary,
+                context: context
+            )
+        }
+
+        return nil
+    }
+
     private func drawMap(
         dl: UnsafeMutablePointer<ImDrawList>,
         rect: ScreenRect,
@@ -1615,6 +1682,7 @@ struct NetworkMapView: Screen {
         screenNodes: [RenderedNodeInfo],
         linkLatencyTags: [RenderedLinkLatencyTag],
         selectedNodeID: String?,
+        activeDropAction: NetworkMapDropAction?,
         orientButtons: OrientationButtonRects,
         zoomButtons: ZoomButtonRects,
         scrollbars: ScrollbarLayout,
@@ -1644,12 +1712,12 @@ struct NetworkMapView: Screen {
             )
         }
 
-        // 3. Crisp 5x5 pixel square tap dots at EVERY device tap point along fabric spines (1.0x world space)
+        // 3. Crisp 5x5 pixel square tap dots at fabric device taps and interior hub trunk splits (1.0x world space)
         let dotHalf: Float = 2.5
         for dot in layout.tapDots {
             let sx = Float(dot.x)
             let sy = Float(dot.y)
-            let col = fabricColor(dot.fabric, dark: isDark)
+            let col = dot.isTrunk ? trunkColor(dark: isDark) : fabricColor(dot.fabric, dark: isDark)
             CImGui_DrawListAddRectFilled(
                 dl,
                 sx - dotHalf,
@@ -1674,21 +1742,24 @@ struct NetworkMapView: Screen {
         // 5. Ultra-clean Platinum node cards in 1.0x world space
         for entry in screenNodes {
             let node = entry.layout.node
-            let isSelected = (node.id == selectedNodeID)
+            let isDropTarget = (activeDropAction?.targetNodeID == node.id)
+            let isSelected = (node.id == selectedNodeID) || isDropTarget
             let focusedSvc: NetworkMapServiceCapability? =
-                (isSelected && mapState.isKeyboardFocusVisible && isActiveWindow)
+                (isSelected && !isDropTarget && mapState.isKeyboardFocusVisible && isActiveWindow)
                 ? mapState.focusedServiceCapability
                 : nil
-            let showCardFocus = isSelected && mapState.isKeyboardFocusVisible && isActiveWindow && focusedSvc == nil
+            let showCardFocus = (isSelected && mapState.isKeyboardFocusVisible && isActiveWindow && focusedSvc == nil)
+                || isDropTarget
             drawNodeCardWorld(
                 dl: dl,
                 layoutNode: entry.layout,
                 isSelected: isSelected,
                 showKeyboardFocus: showCardFocus,
+                isDropTarget: isDropTarget,
                 focusedServiceCapability: focusedSvc,
                 ledMode: mapState.nodeLEDs[node.id]?.mode,
                 isDark: isDark,
-                isActiveWindow: isActiveWindow
+                isActiveWindow: isActiveWindow || isDropTarget
             )
         }
 
@@ -1726,17 +1797,31 @@ struct NetworkMapView: Screen {
             )
         }
 
-        // 8. Instant Classic Mac Platinum tooltip for service icons, link latency tags, orientation, and zoom buttons
-        drawHoverTooltipIfNeeded(
-            dl: dl,
-            canvasRect: rect,
-            snapshot: snapshot,
-            screenNodes: screenNodes,
-            linkLatencyTags: linkLatencyTags,
-            orientButtons: orientButtons,
-            zoomButtons: zoomButtons,
-            isDark: isDark
-        )
+        // 8. Classic Mac Platinum drag-target placard (takes precedence during active drag),
+        //    or instant Platinum tooltip for service icons, link latency tags, orientation, and zoom buttons
+        if let dropAction = activeDropAction,
+           let targetEntry = screenNodes.first(where: { $0.layout.id == dropAction.targetNodeID }) {
+            drawPlatinumTooltip(
+                dl: dl,
+                anchor: targetEntry.rect,
+                bounds: rect,
+                icon: ImTextureID_Invalid,
+                title: dropAction.placardTitle,
+                subtitle: "",
+                isDark: isDark
+            )
+        } else {
+            drawHoverTooltipIfNeeded(
+                dl: dl,
+                canvasRect: rect,
+                snapshot: snapshot,
+                screenNodes: screenNodes,
+                linkLatencyTags: linkLatencyTags,
+                orientButtons: orientButtons,
+                zoomButtons: zoomButtons,
+                isDark: isDark
+            )
+        }
 
         CImGui_DrawListPopClipRect(dl)
     }
@@ -1888,6 +1973,7 @@ struct NetworkMapView: Screen {
         layoutNode: NetworkMapNodeLayout,
         isSelected: Bool,
         showKeyboardFocus: Bool,
+        isDropTarget: Bool = false,
         focusedServiceCapability: NetworkMapServiceCapability?,
         ledMode: NetworkMapLEDMode?,
         isDark: Bool,
@@ -2033,13 +2119,21 @@ struct NetworkMapView: Screen {
         CImGui_DrawListAddRectFilled(dl, x0, y0 + 1, x0 + 1, y1 - 1, borderCol)
         CImGui_DrawListAddRectFilled(dl, x1 - 1, y0 + 1, x1, y1 - 1, borderCol)
 
-        // Keyboard-only `focus-visible` 2px Platinum focus ring (NEVER shown on mouse clicks!)
+        // Keyboard-only `focus-visible` or active drag-drop target 2px Platinum Appearance Manager focus ring
         if showKeyboardFocus {
             let ringCol = UI.colorU32(UI.platinumFocusRingColor)
             CImGui_DrawListAddRectFilled(dl, x0 - 1, y0 - 2, x1 + 1, y0, ringCol)
             CImGui_DrawListAddRectFilled(dl, x0 - 1, y1, x1 + 1, y1 + 2, ringCol)
             CImGui_DrawListAddRectFilled(dl, x0 - 2, y0 - 1, x0, y1 + 1, ringCol)
             CImGui_DrawListAddRectFilled(dl, x1, y0 - 1, x1 + 2, y1 + 1, ringCol)
+            if isDropTarget {
+                // Authentic Mac OS 8/9 Appearance Manager 1px outer accent halo pixel-stepped cleanly outside the ring
+                let outerHaloCol = UI.platinumHighlightU32(alpha: isDark ? 170 : 125)
+                CImGui_DrawListAddRectFilled(dl, x0 - 2, y0 - 3, x1 + 2, y0 - 2, outerHaloCol)
+                CImGui_DrawListAddRectFilled(dl, x0 - 2, y1 + 2, x1 + 2, y1 + 3, outerHaloCol)
+                CImGui_DrawListAddRectFilled(dl, x0 - 3, y0 - 2, x0 - 2, y1 + 2, outerHaloCol)
+                CImGui_DrawListAddRectFilled(dl, x1 + 2, y0 - 2, x1 + 3, y1 + 2, outerHaloCol)
+            }
         }
 
         // 7x7 pixelated circle Classic Mac LED jewel in exact 1.0x world space (transformed with card!)

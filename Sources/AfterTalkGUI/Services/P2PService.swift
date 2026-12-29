@@ -29,7 +29,6 @@ private struct PersistedP2PPreferences: Codable {
     var turnUsername: String
     var turnPassword: String
     var turnRelayOnly: Bool
-    var gameModeEnabled: Bool
 
     init(
         enabled: Bool,
@@ -43,8 +42,7 @@ private struct PersistedP2PPreferences: Codable {
         turnPort: String,
         turnUsername: String,
         turnPassword: String,
-        turnRelayOnly: Bool,
-        gameModeEnabled: Bool = false
+        turnRelayOnly: Bool
     ) {
         self.enabled = enabled
         self.displayName = displayName
@@ -58,7 +56,6 @@ private struct PersistedP2PPreferences: Codable {
         self.turnUsername = turnUsername
         self.turnPassword = turnPassword
         self.turnRelayOnly = turnRelayOnly
-        self.gameModeEnabled = gameModeEnabled
     }
 
     init(from decoder: any Decoder) throws {
@@ -75,7 +72,6 @@ private struct PersistedP2PPreferences: Codable {
         self.turnUsername = try c.decode(String.self, forKey: .turnUsername)
         self.turnPassword = try c.decode(String.self, forKey: .turnPassword)
         self.turnRelayOnly = try c.decode(Bool.self, forKey: .turnRelayOnly)
-        self.gameModeEnabled = try c.decodeIfPresent(Bool.self, forKey: .gameModeEnabled) ?? false
     }
 }
 
@@ -119,7 +115,6 @@ final class P2PService {
     @State var turnUsername: String = ""
     @State var turnPassword: String = ""
     @State var turnRelayOnly: Bool = false
-    @State var gameModeEnabled: Bool = false
 
     // Live UI state
     @State var isStarting: Bool = false
@@ -178,11 +173,6 @@ final class P2PService {
     private var demoMode = false
     private var lastSyncedGameLobbyCount: Int = 0
     private var lastSyncedGameLobbySockets: Set<UInt8> = []
-
-    /// True whenever P2P Game Mode is active (manually toggled or auto-engaged by a game lobby).
-    var isGameModeActive: Bool {
-        snapshot.isGameModeActive || gameModeEnabled
-    }
 
     var onOpenPeerInChooser: ((String, String) -> Void)?
 
@@ -245,8 +235,7 @@ final class P2PService {
             visibility: visibility,
             privacyPolicy: privacyPolicy,
             relays: relays.isEmpty ? TrysteroTopics.defaultRelays : relays,
-            turnServer: turn,
-            gameModeEnabled: gameModeEnabled
+            turnServer: turn
         )
     }
 
@@ -263,8 +252,7 @@ final class P2PService {
             turnPort: turnPort,
             turnUsername: turnUsername,
             turnPassword: turnPassword,
-            turnRelayOnly: turnRelayOnly,
-            gameModeEnabled: gameModeEnabled
+            turnRelayOnly: turnRelayOnly
         )
         if let data = try? JSONEncoder().encode(prefs) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
@@ -292,7 +280,6 @@ final class P2PService {
         turnUsername = prefs.turnUsername
         turnPassword = prefs.turnPassword
         turnRelayOnly = prefs.turnRelayOnly
-        gameModeEnabled = prefs.gameModeEnabled
     }
 
     // MARK: - Lifecycle
@@ -456,43 +443,8 @@ final class P2PService {
         }
     }
 
-    /// Manually toggles P2P Game Mode (low-latency unbatched DDP priority scheduling).
-    func setGameMode(_ enabled: Bool) {
-        guard gameModeEnabled != enabled || snapshot.gameModeEnabled != enabled else { return }
-        gameModeEnabled = enabled
-        persistPreferences()
-        if demoMode || (snapshot.isRunning && !isEnabled) {
-            snapshot = P2PSnapshot(
-                isRunning: snapshot.isRunning,
-                peerID: snapshot.peerID,
-                peerCode: snapshot.peerCode,
-                fingerprint: snapshot.fingerprint,
-                virtualNetwork: snapshot.virtualNetwork,
-                visibility: snapshot.visibility,
-                connectedRelayCount: snapshot.connectedRelayCount,
-                relayStatuses: snapshot.relayStatuses,
-                trustedPeers: snapshot.trustedPeers,
-                incomingRequests: snapshot.incomingRequests,
-                outgoingRequests: snapshot.outgoingRequests,
-                blockedPeers: snapshot.blockedPeers,
-                directoryPeers: snapshot.directoryPeers,
-                connectionStates: snapshot.connectionStates,
-                activeAliases: snapshot.activeAliases,
-                activeGuestPeerIDs: snapshot.activeGuestPeerIDs,
-                gameModeEnabled: enabled,
-                gameModeAutoEngaged: snapshot.gameModeAutoEngaged
-            )
-            return
-        }
-        guard let mgr = manager else { return }
-        Task { @MainActor [weak self] in
-            await mgr.setGameMode(enabled: enabled)
-            if let self { self.snapshot = await mgr.snapshot() }
-        }
-    }
-
-    /// Syncs active LAN game lobby count & sockets to `P2PManager` so Game Mode auto-engages
-    /// only when at least one game lobby is present (no-op when unchanged -> 0% idle work).
+    /// Syncs discovered LAN game lobby sockets to `P2PManager` so the always-on low-latency
+    /// DDP priority scheduler promotes traffic on those sockets (no-op when unchanged -> 0% idle work).
     func updateActiveGameLobbies(count: Int, sockets: Set<UInt8>) {
         let normalized = max(0, count)
         guard normalized != lastSyncedGameLobbyCount || sockets != lastSyncedGameLobbySockets else {
@@ -500,33 +452,7 @@ final class P2PService {
         }
         lastSyncedGameLobbyCount = normalized
         lastSyncedGameLobbySockets = sockets
-        if demoMode || (snapshot.isRunning && !isEnabled) {
-            let autoEngaged = normalized > 0
-            if snapshot.gameModeAutoEngaged != autoEngaged {
-                snapshot = P2PSnapshot(
-                    isRunning: snapshot.isRunning,
-                    peerID: snapshot.peerID,
-                    peerCode: snapshot.peerCode,
-                    fingerprint: snapshot.fingerprint,
-                    virtualNetwork: snapshot.virtualNetwork,
-                    visibility: snapshot.visibility,
-                    connectedRelayCount: snapshot.connectedRelayCount,
-                    relayStatuses: snapshot.relayStatuses,
-                    trustedPeers: snapshot.trustedPeers,
-                    incomingRequests: snapshot.incomingRequests,
-                    outgoingRequests: snapshot.outgoingRequests,
-                    blockedPeers: snapshot.blockedPeers,
-                    directoryPeers: snapshot.directoryPeers,
-                    connectionStates: snapshot.connectionStates,
-                    activeAliases: snapshot.activeAliases,
-                    activeGuestPeerIDs: snapshot.activeGuestPeerIDs,
-                    gameModeEnabled: gameModeEnabled,
-                    gameModeAutoEngaged: autoEngaged
-                )
-            }
-            return
-        }
-        guard let mgr = manager else { return }
+        guard !demoMode, let mgr = manager else { return }
         Task { @MainActor [weak self] in
             await mgr.setActiveGameLobbies(count: normalized, sockets: sockets)
             if let self, self.isEnabled { self.snapshot = await mgr.snapshot() }

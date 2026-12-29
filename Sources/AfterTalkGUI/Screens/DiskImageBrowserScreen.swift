@@ -28,6 +28,7 @@ struct DiskImageBrowserScreen: Screen {
             let _ = {
                 session.quickLook.didToggleThisFrame = false
                 session.syncQuickLookSelection()
+                updateDiskImageDragState()
             }()
             OnWindowFocused { [self] in
                 appState?._focusedWindow = .diskImage(session)
@@ -117,6 +118,10 @@ struct DiskImageBrowserScreen: Screen {
                     labelColorIndex: item.finderInfo?.finderFlags.labelColor ?? 0
                 )
             }
+        }
+        .onMouseDown { [self] in
+            session.dragCandidateNodeID = item.nodeID
+            session.dragStartGlobalPos = UI.globalMousePos
         }
         .onTap { [self] in
             handleSelection(item: item)
@@ -251,6 +256,7 @@ struct DiskImageBrowserScreen: Screen {
                 let _ = { if !session.selectedNodeIDs.contains(item.nodeID) { session.selectedNodeIDs = [item.nodeID] } }()
                 itemContextMenuItems(item: item)
             }
+            let _ = trackDiskImageRowDragStart(item: item)
         } else {
             Selectable("\(item.name)##dimg_row_\(item.nodeID)_\(index)", selected: selectedBinding, flags: selectableFlags) { [self] in
                 handleSelection(item: item)
@@ -260,6 +266,7 @@ struct DiskImageBrowserScreen: Screen {
                 let _ = { if !session.selectedNodeIDs.contains(item.nodeID) { session.selectedNodeIDs = [item.nodeID] } }()
                 itemContextMenuItems(item: item)
             }
+            let _ = trackDiskImageRowDragStart(item: item)
         }
 
         // Size column
@@ -318,6 +325,51 @@ struct DiskImageBrowserScreen: Screen {
         // Support programmatic QA context menu popup by nodeID
         Popup("##dimg_ctx_\(item.nodeID)") { [self] in
             itemContextMenuItems(item: item)
+        }
+    }
+
+    // MARK: - Drag-Out to Network Map & Open AFP Windows
+
+    private func trackDiskImageRowDragStart(item: AFPFileInfo) {
+        if UI.isItemActive && UI.isMouseClicked(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue)) {
+            session.dragCandidateNodeID = item.nodeID
+            session.dragStartGlobalPos = UI.globalMousePos
+        }
+    }
+
+    private func updateDiskImageDragState() {
+        let mouseDown = UI.isMouseDown(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue))
+        if !session.isDraggingItems,
+           let candidateID = session.dragCandidateNodeID,
+           mouseDown {
+            let cur = UI.globalMousePos
+            let dx = cur.x - session.dragStartGlobalPos.x
+            let dy = cur.y - session.dragStartGlobalPos.y
+            if dx * dx + dy * dy > 16 {
+                if !session.selectedNodeIDs.contains(candidateID) {
+                    session.selectedNodeIDs = [candidateID]
+                }
+                let items = session.selectedItems
+                if !items.isEmpty {
+                    session.isDraggingItems = true
+                    appState?.activeDrag = ActiveDragPayload(
+                        source: .diskImage(session: session),
+                        items: items
+                    )
+                }
+            }
+        }
+        if !mouseDown {
+            if session.isDraggingItems {
+                if let payload = appState?.activeDrag {
+                    appState?.completeInAppDragDrop(payload: payload)
+                }
+                session.isDraggingItems = false
+                if appState?.activeDrag?.sourceDiskImageSession === session {
+                    appState?.activeDrag = nil
+                }
+            }
+            session.dragCandidateNodeID = nil
         }
     }
 

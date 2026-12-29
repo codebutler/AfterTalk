@@ -42,7 +42,10 @@ struct FileBrowserScreen: Screen {
                     appState?._focusedSession = session
                     appState?._focusedWindow = .browser(session)
                 }
-                OnWindowGeometry { [self] pos, size in session.updateWindowRect(pos: pos, size: size) }
+                OnWindowGeometry { [self] pos, size in
+                    session.updateWindowRect(pos: pos, size: size)
+                    session.lastScreenRect = UI.currentWindowScreenRect()
+                }
 
                 renderStatusBar()
 
@@ -55,6 +58,9 @@ struct FileBrowserScreen: Screen {
                     if notices.hasVisibleBanner {
                         ServerNoticeBanner(session: session, noticeState: notices)
                     }
+                }
+                if session.unpackSummary != nil {
+                    UnpackSummaryBanner(session: session)
                 }
 
                 switch session.viewMode {
@@ -81,6 +87,15 @@ struct FileBrowserScreen: Screen {
                     Popup("##browser_demo_ctx_\(demoItem.nodeID)") { [self] in
                         fileContextMenuItems(item: demoItem)
                     }
+                }
+                if session.demoOpenEmptyContextMenu {
+                    let _ = {
+                        session.demoOpenEmptyContextMenu = false
+                        OpenPopup.now("##browser_demo_empty_ctx")
+                    }()
+                }
+                Popup("##browser_demo_empty_ctx") { [self] in
+                    emptySpaceContextMenuItems()
                 }
             }
             .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(0, 0))
@@ -265,6 +280,7 @@ struct FileBrowserScreen: Screen {
             .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         } else {
             let availHeight = max(1, UI.contentRegionAvail.y)
+            let _ = updateListDragState()
             let tableFlags = ImGuiTableFlags(
                 ImGuiTableFlags_BordersInnerV.rawValue |
                 ImGuiTableFlags_PadOuterX.rawValue |
@@ -312,6 +328,17 @@ struct FileBrowserScreen: Screen {
                     }
                     Popup("##list_empty_ctx") { [self] in
                         emptySpaceContextMenuItems()
+                    }
+                    if let appState, appState.isSessionHoveredByCrossWindowDrag(session) {
+                        let winPos = UI.windowPos
+                        let winSize = UI.windowSize
+                        DrawList(.window) { dl in
+                            dl.pointee.AddRect(
+                                ImVec2(winPos.x + 1, winPos.y + 1),
+                                ImVec2(winPos.x + winSize.x - 1, winPos.y + winSize.y - 1),
+                                UI.platinumHighlightU32(alpha: 220), 0.0, Float(2.0), ImDrawFlags(0)
+                            )
+                        }
                     }
                 }
                 .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
@@ -383,6 +410,7 @@ struct FileBrowserScreen: Screen {
                 let _ = { if !session.selectedNodeIDs.contains(item.nodeID) { session.selectedNodeIDs = [item.nodeID] } }()
                 fileContextMenuItems(item: item)
             }
+            let _ = trackListRowDragStart(item: item)
         } else {
             Selectable(displayName + "##row_\(item.nodeID)_\(rowIndex)", selected: selectedBinding, flags: selectableFlags) { [self] in
                 handleRowSelection(item: item)
@@ -392,6 +420,7 @@ struct FileBrowserScreen: Screen {
                 let _ = { if !session.selectedNodeIDs.contains(item.nodeID) { session.selectedNodeIDs = [item.nodeID] } }()
                 fileContextMenuItems(item: item)
             }
+            let _ = trackListRowDragStart(item: item)
         }
 
         TableNextColumn()
@@ -427,6 +456,50 @@ struct FileBrowserScreen: Screen {
                 .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), highlightTextColor)
         } else {
             Text(Formatters.formatDateShort(item.modificationDate))
+        }
+    }
+
+    private func trackListRowDragStart(item: AFPFileInfo) {
+        if UI.isItemActive && UI.isMouseClicked(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue)) {
+            session.listDragCandidateNodeID = item.nodeID
+            session.listDragStartGlobalPos = UI.globalMousePos
+        }
+    }
+
+    private func updateListDragState() {
+        let mouseDown = UI.isMouseDown(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue))
+        if !session.isDraggingFromListView,
+           let candidateID = session.listDragCandidateNodeID,
+           mouseDown {
+            let cur = UI.globalMousePos
+            let dx = cur.x - session.listDragStartGlobalPos.x
+            let dy = cur.y - session.listDragStartGlobalPos.y
+            if dx * dx + dy * dy > 16 {
+                if !session.selectedNodeIDs.contains(candidateID) {
+                    session.selectedNodeIDs = [candidateID]
+                }
+                let items = session.selectedItems
+                if !items.isEmpty {
+                    let srcDirID = session.directoryID(for: items[0])
+                    session.isDraggingFromListView = true
+                    appState?.activeDrag = ActiveDragPayload(
+                        source: .afpBrowser(session: session, sourceDirectoryID: srcDirID),
+                        items: items
+                    )
+                }
+            }
+        }
+        if !mouseDown {
+            if session.isDraggingFromListView {
+                if let payload = appState?.activeDrag {
+                    appState?.completeInAppDragDrop(payload: payload)
+                }
+                session.isDraggingFromListView = false
+                if appState?.activeDrag?.sourceSession === session {
+                    appState?.activeDrag = nil
+                }
+            }
+            session.listDragCandidateNodeID = nil
         }
     }
 
@@ -615,6 +688,26 @@ struct FileBrowserScreen: Screen {
                         }
                     }
                 }
+                if archiveFormat != nil {
+                    MenuItem(
+                        session.isReadOnly ? "Unpack All Layers to Folder..." : "Unpack All Layers Here",
+                        enabled: !session.isTransferring
+                    ) { [self] in
+                        let session = self.session
+                        if session.isReadOnly {
+                            PlatformBridge.chooseExportDirectoryAsync(
+                                title: "Unpack All Archive Layers",
+                                prompt: "Unpack Here"
+                            ) { dirURL in
+                                if let dirURL {
+                                    session.unpackAllLayersRemoteItem(item, toLocalDirectory: dirURL)
+                                }
+                            }
+                        } else {
+                            session.unpackAllLayersRemoteItem(item)
+                        }
+                    }
+                }
             }
         }
         Separator()
@@ -684,6 +777,20 @@ struct FileBrowserScreen: Screen {
             ) { urls in
                 if !urls.isEmpty {
                     session.uploadURLs(urls, autoDecodeArchives: autoDecode)
+                }
+            }
+        }
+        MenuItem("Unpack Local Archive Here...", enabled: !session.isReadOnly && !session.isTransferring) { [self] in
+            let session = self.session
+            PlatformBridge.chooseOpenURLsAsync(
+                title: "Unpack Local Classic Mac Archive",
+                prompt: "Unpack Here",
+                canChooseFiles: true,
+                canChooseDirectories: false,
+                allowsMultipleSelection: false
+            ) { urls in
+                if let url = urls.first {
+                    session.unpackLocalArchive(at: url)
                 }
             }
         }

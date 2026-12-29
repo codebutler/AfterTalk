@@ -27,6 +27,9 @@ struct ProgressDialog: Screen {
                 }
 
                 Text(session.transferFileName)
+                if !session.transferDetailText.isEmpty {
+                    Caption(session.transferDetailText, wrapped: true)
+                }
                 Spacing()
                 ProgressBar(fraction: session.transferProgress, size: ImVec2(-1, 16), overlay: "")
                 Spacing()

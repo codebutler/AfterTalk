@@ -31,7 +31,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "p2p_configure",
-            description: "Enable/disable host P2P Trusted Peers and update visibility ('unlisted'|'discoverable'|'public'), privacy_policy, display name, AppleTalk zone, Nostr relay settings, or P2P Game Mode (low-latency unbatched DDP priority).",
+            description: "Enable/disable host P2P Trusted Peers and update visibility ('unlisted'|'discoverable'|'public'), privacy_policy, display name, AppleTalk zone, or Nostr relay settings.",
             inputSchema: objSchema(properties: [
                 "enabled": ["type": "boolean"],
                 "visibility": ["type": "string", "enum": ["unlisted", "discoverable", "public"]],
@@ -41,8 +41,6 @@ extension MCPToolRegistrar {
                 "note": ["type": "string"],
                 "relays": ["type": "array", "items": ["type": "string"]],
                 "relay_only": ["type": "boolean"],
-                "game_mode": ["type": "boolean", "description": "Enable/disable P2P Game Mode (prioritize unbatched game DDP datagrams ahead of background NBP/RTMP/printer chatter)."],
-                "auto_engage_game_mode": ["type": "boolean", "description": "Automatically engage P2P Game Mode while any AppleTalk LAN game lobby is active (default true)."],
             ]),
             annotations: [.nonDestructive, .openWorld]
         ), mutating: true) { args, _ in

@@ -1,0 +1,395 @@
+// AirPrintBridge.swift
+// AirPrintBridge
+//
+// High-level AirPrint / IPP 2.0-to-AppleTalk printer bridge coordinator combining:
+// - ``AirPrintIPPServer`` (SwiftNIO HTTP/1.1 IPP 2.0 listener)
+// - ``AirPrintBonjourAdvertiser`` (`_ipp._tcp` + `_universal._sub._ipp._tcp` Bonjour/Avahi)
+// - ``AirPrintJobRenderer`` (PDF / Apple URF / PWG-Raster / PostScript / text -> vintage wire streams)
+// - ``PAPClient`` / ``PAPPrinterResolver`` (AppleTalk PAP job delivery & authentic status decoding,
+//   including 2-byte binary ``ImageWriterStatusBitmask`` decoding for real ImageWriter II/LQ printers).
+//
+// Authoritative specifications:
+// - Inside AppleTalk, Second Edition (1990), Ch. 7 (NBP), Ch. 10 (PAP)
+// - docs/reverse-engineering/05-printers.md (ImageWriter II/LQ binary PAP status bitmask,
+//   DeskWriter CR-terminated `"status:idle\r"`, LaserWriter `"status: idle"`)
+// - RFC 8010 / RFC 8011 / PWG 5100.14 / Apple AirPrint 1.4+
+
+#if !os(WASI)
+
+public import Foundation
+public import AppleTalkCore
+import Logging
+public import PAPProtocol
+
+// MARK: - Live Bridge Status Snapshot
+
+/// Immutable runtime status snapshot of a running ``AirPrintBridge`` instance,
+/// consumed by `AfterTalkGUI`, `AfterTalkCLI`, and `AfterTalkMCP`.
+public struct AirPrintBridgeSnapshot: Equatable, Sendable {
+    /// Whether the IPP 2.0 listener is currently accepting requests.
+    public let isRunning: Bool
+    /// Bind host configured on the listener.
+    public let bindHost: String
+    /// Actual bound TCP port (`0` when stopped).
+    public let boundPort: UInt16
+    /// Reachable host IPv4 string used in Bonjour `adminurl=` and display URLs.
+    public let advertisedHost: String
+    /// Whether Bonjour (`_ipp._tcp` + `_universal._sub._ipp._tcp`) advertisement is enabled.
+    public let bonjourEnabled: Bool
+    /// Bridged AppleTalk printers currently shared via AirPrint.
+    public let printers: [AirPrintBridgedPrinterConfig]
+    /// Recent IPP job events (newest first).
+    public let recentJobs: [AirPrintJobEvent]
+
+    public init(
+        isRunning: Bool,
+        bindHost: String,
+        boundPort: UInt16,
+        advertisedHost: String,
+        bonjourEnabled: Bool,
+        printers: [AirPrintBridgedPrinterConfig],
+        recentJobs: [AirPrintJobEvent]
+    ) {
+        self.isRunning = isRunning
+        self.bindHost = bindHost
+        self.boundPort = boundPort
+        self.advertisedHost = advertisedHost
+        self.bonjourEnabled = bonjourEnabled
+        self.printers = printers
+        self.recentJobs = recentJobs
+    }
+}
+
+// MARK: - AirPrint Bridge Actor
+
+/// End-to-end AirPrint / IPP 2.0-to-AppleTalk printer bridge actor.
+///
+/// Advertises selected Classic AppleTalk printers over Bonjour (`_ipp._tcp` +
+/// `_universal._sub._ipp._tcp`), accepts incoming AirPrint/IPP jobs over HTTP/1.1,
+/// renders PDF / Apple URF / PWG-Raster / PostScript / plain text into each target
+/// printer's native wire language, and transmits jobs over AppleTalk PAP (or a custom
+/// delivery closure in loopback tests).
+public actor AirPrintBridge {
+    private let logger = Logger(label: "com.codebutler.aftertalk.airprint.bridge")
+    private let configuration: AirPrintBridgeConfiguration
+    private let appleTalkIO: (any AppleTalkDatagramIO)?
+    private let appleTalkInterface: String?
+    private let ownsIO: Bool
+    private let customDeliverer: AirPrintJobDeliverer?
+    private let customStatusProber: AirPrintStatusProber?
+    private let onJobEvent: (@Sendable (AirPrintJobEvent) async -> Void)?
+
+    private var ippServer: AirPrintIPPServer?
+    private var bonjourAdvertiser: AirPrintBonjourAdvertiser?
+    private var localAppleTalkAddress: AppleTalkAddress?
+    private var routerInfo: AppleTalkRouterInfo?
+    private var replySocket: UInt8 = 0x24
+    private var _boundPort: UInt16 = 0
+    private var _advertisedHost: String = "127.0.0.1"
+
+    /// Create an ``AirPrintBridge`` backed by a live `AppleTalkDatagramIO` transport.
+    public init(
+        configuration: AirPrintBridgeConfiguration,
+        io: (any AppleTalkDatagramIO)?,
+        interface: String? = nil,
+        ownsIO: Bool = false,
+        replySocket: UInt8 = 0x24,
+        onJobEvent: (@Sendable (AirPrintJobEvent) async -> Void)? = nil
+    ) {
+        self.configuration = configuration
+        self.appleTalkIO = io
+        self.appleTalkInterface = interface
+        self.ownsIO = ownsIO
+        self.replySocket = replySocket
+        self.customDeliverer = nil
+        self.customStatusProber = nil
+        self.onJobEvent = onJobEvent
+    }
+
+    /// Create an ``AirPrintBridge`` with injected delivery and status callbacks (for loopback tests
+    /// or custom forwarding pipelines).
+    public init(
+        configuration: AirPrintBridgeConfiguration,
+        deliverJob: @escaping AirPrintJobDeliverer,
+        probeStatus: AirPrintStatusProber? = nil,
+        onJobEvent: (@Sendable (AirPrintJobEvent) async -> Void)? = nil
+    ) {
+        self.configuration = configuration
+        self.appleTalkIO = nil
+        self.appleTalkInterface = nil
+        self.ownsIO = false
+        self.customDeliverer = deliverJob
+        self.customStatusProber = probeStatus
+        self.onJobEvent = onJobEvent
+    }
+
+    /// Bound HTTP/IPP TCP port (`0` when stopped).
+    public var boundPort: UInt16 { _boundPort }
+
+    /// Advertised host IPv4 address used in display URLs and Bonjour `adminurl=`.
+    public var advertisedHost: String { _advertisedHost }
+
+    /// Start the HTTP/1.1 IPP 2.0 listener, acquire an AppleTalk client address (when an
+    /// `AppleTalkDatagramIO` transport is attached), and publish Bonjour AirPrint records.
+    public func start() async throws -> UInt16 {
+        if ippServer != nil {
+            return _boundPort
+        }
+        guard !configuration.activePrinters.isEmpty else {
+            throw AirPrintConfigError.noPrintersConfigured
+        }
+
+        // Acquire a local AppleTalk address when connected to a real AppleTalk datagram transport.
+        if let io = appleTalkIO {
+            let ifaceName = appleTalkInterface ?? "eth0"
+            let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                interface: ifaceName,
+                io: io,
+                replySocket: replySocket,
+                fetchZoneList: false,
+                probeTimeout: .milliseconds(350)
+            )
+            self.localAppleTalkAddress = addr
+            self.routerInfo = discovery.router
+            logger.info("AirPrint bridge acquired AppleTalk address \(addr.network).\(addr.node).\(replySocket) on \(ifaceName)")
+        }
+
+        let deliverer: AirPrintJobDeliverer
+        if let custom = customDeliverer {
+            deliverer = custom
+        } else {
+            deliverer = { [weak self] job in
+                guard let self else {
+                    throw AirPrintServerError.notStarted
+                }
+                return try await self.renderAndForwardViaAppleTalk(job)
+            }
+        }
+
+        let statusProber: AirPrintStatusProber?
+        if let custom = customStatusProber {
+            statusProber = custom
+        } else if appleTalkIO != nil {
+            statusProber = { [weak self] printer in
+                guard let self else { return .idle }
+                return await self.probeAppleTalkPrinterStatus(printer)
+            }
+        } else {
+            statusProber = nil
+        }
+
+        let server = AirPrintIPPServer(
+            configuration: configuration,
+            deliverJob: deliverer,
+            probeStatus: statusProber,
+            onJobEvent: onJobEvent
+        )
+        let port = try await server.start()
+        self.ippServer = server
+        self._boundPort = port
+        self._advertisedHost = (configuration.bindHost != "0.0.0.0" && configuration.bindHost != "::")
+            ? configuration.bindHost
+            : (LPRNetworkHelper.localIPv4Addresses().first ?? "127.0.0.1")
+
+        if configuration.enableBonjour {
+            let advertiser = AirPrintBonjourAdvertiser()
+            advertiser.start(
+                printers: configuration.activePrinters,
+                host: _advertisedHost,
+                port: port
+            )
+            self.bonjourAdvertiser = advertiser
+        }
+
+        return port
+    }
+
+    /// Gracefully stop Bonjour advertisement, the IPP 2.0 listener, and owned AppleTalk I/O.
+    public func stop() async {
+        if let advertiser = bonjourAdvertiser {
+            bonjourAdvertiser = nil
+            advertiser.stop()
+        }
+        if let server = ippServer {
+            ippServer = nil
+            await server.stop()
+        }
+        if ownsIO, let io = appleTalkIO {
+            await io.close()
+        }
+        _boundPort = 0
+    }
+
+    /// Capture a live runtime snapshot of the bridge and its tracked IPP jobs.
+    public func snapshot() async -> AirPrintBridgeSnapshot {
+        let jobs = await ippServer?.listTrackedJobs() ?? []
+        return AirPrintBridgeSnapshot(
+            isRunning: ippServer != nil,
+            bindHost: configuration.bindHost,
+            boundPort: _boundPort,
+            advertisedHost: _advertisedHost,
+            bonjourEnabled: configuration.enableBonjour,
+            printers: configuration.activePrinters,
+            recentJobs: jobs
+        )
+    }
+
+    // MARK: - Live AppleTalk PAP Rendering & Delivery
+
+    private func renderAndForwardViaAppleTalk(_ job: AirPrintSubmittedJob) async throws -> (forwardedBytes: Int, detail: String) {
+        guard let io = appleTalkIO, let localAddr = localAppleTalkAddress else {
+            throw AirPrintServerError.notStarted
+        }
+
+        let rendered = try await AirPrintJobRenderer.renderAsync(
+            documentData: job.documentData,
+            declaredMimeType: job.documentFormat,
+            title: job.jobName,
+            targetPrinterType: job.printer.printerType,
+            colorMode: job.colorRequested && job.printer.colorSupported
+        )
+
+        // Prefer cached `net.node.socket` when valid, otherwise resolve via NBP lookup.
+        let targetSpec = !job.printer.address.isEmpty ? job.printer.address : job.printer.appleTalkTarget
+        let resolved = try await PAPPrinterResolver.resolve(
+            target: targetSpec,
+            zone: job.printer.zone,
+            nbpTypes: job.printer.printerType.allNBPTypes,
+            io: io,
+            localAddress: localAddr,
+            replySocket: replySocket,
+            router: routerInfo
+        )
+
+        let client = PAPClient(io: io, localSocket: replySocket)
+        let copyCount = max(1, job.copies)
+        for copyIdx in 0..<copyCount {
+            try Task.checkCancellation()
+            try await client.sendJob(rendered.wireData, to: resolved.address)
+            logger.info("Forwarded AirPrint job #\(job.jobID) copy \(copyIdx + 1)/\(copyCount) (\(rendered.wireData.count) B) -> \(resolved.name) (\(resolved.address.network).\(resolved.address.node).\(resolved.address.socket))")
+        }
+
+        let copySuffix = copyCount > 1 ? " ×\(copyCount)" : ""
+        let detail = "\(rendered.summary) -> \(resolved.name)\(copySuffix)"
+        return (rendered.wireData.count * copyCount, detail)
+    }
+
+    /// Query live PAP status of an AppleTalk printer and map it to RFC 8011 `printer-state` /
+    /// `printer-state-reasons`, decoding binary ``ImageWriterStatusBitmask`` for ImageWriter II/LQ
+    /// and ASCII `"status: ..."` for LaserWriter/DeskWriter (`docs/reverse-engineering/05-printers.md`).
+    private func probeAppleTalkPrinterStatus(_ printer: AirPrintBridgedPrinterConfig) async -> AirPrintLivePrinterStatus {
+        guard let io = appleTalkIO, let localAddr = localAppleTalkAddress else {
+            return .idle
+        }
+        let targetSpec = !printer.address.isEmpty ? printer.address : printer.appleTalkTarget
+        guard let resolved = try? await PAPPrinterResolver.resolve(
+            target: targetSpec,
+            zone: printer.zone,
+            nbpTypes: printer.printerType.allNBPTypes,
+            io: io,
+            localAddress: localAddr,
+            replySocket: replySocket,
+            router: routerInfo
+        ) else {
+            return AirPrintLivePrinterStatus(state: 5, reasons: ["offline-report"], message: "Printer not found on AppleTalk")
+        }
+
+        let client = PAPClient(io: io, localSocket: replySocket)
+        guard let reply = try? await client.getStatusReply(at: resolved.address) else {
+            return .idle
+        }
+        return Self.mapPAPStatusToIPP(rawStatus: reply.rawStatus, textStatus: reply.status, printerType: printer.printerType)
+    }
+
+    /// Translate raw PAP status bytes into RFC 8011 `printer-state` & `printer-state-reasons`.
+    ///
+    /// Verified against `docs/reverse-engineering/05-printers.md`:
+    /// - ImageWriter II & LQ return a 2-byte binary bitmask (`ImageWriterStatusBitmask`).
+    /// - LaserWriter (`"status: idle"`) & DeskWriter (`"status:idle\r"`) return ASCII status strings.
+    public static func mapPAPStatusToIPP(
+        rawStatus: Data,
+        textStatus: String,
+        printerType: ClassicPrinterType
+    ) -> AirPrintLivePrinterStatus {
+        if printerType.usesBinaryPAPStatus && rawStatus.count >= 2 {
+            let b0 = rawStatus[rawStatus.startIndex]
+            let b1 = rawStatus[rawStatus.startIndex + 1]
+            var reasons: [String] = []
+            if (b0 & ImageWriterStatusBitmask.outOfPaperBit) != 0 { reasons.append("media-empty-error") }
+            if (b0 & ImageWriterStatusBitmask.coverOpenBit) != 0 { reasons.append("cover-open-error") }
+            if (b0 & ImageWriterStatusBitmask.paperJamBit) != 0 { reasons.append("media-jam-error") }
+            if (b0 & ImageWriterStatusBitmask.offlineBit) != 0 { reasons.append("offline-report") }
+            if !reasons.isEmpty {
+                return AirPrintLivePrinterStatus(state: 5, reasons: reasons, message: "Printer attention required")
+            }
+            if (b1 & ImageWriterStatusBitmask.busyBit) != 0 {
+                return AirPrintLivePrinterStatus(state: 4, reasons: ["none"], message: "Busy")
+            }
+            return .idle
+        }
+
+        let lower = textStatus.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.contains("paper out") || lower.contains("out of paper") {
+            return AirPrintLivePrinterStatus(state: 5, reasons: ["media-empty-error"], message: textStatus)
+        }
+        if lower.contains("cover open") {
+            return AirPrintLivePrinterStatus(state: 5, reasons: ["cover-open-error"], message: textStatus)
+        }
+        if lower.contains("jam") {
+            return AirPrintLivePrinterStatus(state: 5, reasons: ["media-jam-error"], message: textStatus)
+        }
+        if lower.contains("busy") || lower.contains("printing") || lower.contains("waiting") {
+            return AirPrintLivePrinterStatus(state: 4, reasons: ["none"], message: textStatus)
+        }
+        return AirPrintLivePrinterStatus(state: 3, reasons: ["none"], message: textStatus.isEmpty ? "Ready" : textStatus)
+    }
+
+    // MARK: - NBP Discovery Helper
+
+    /// Discover all Classic AppleTalk printers on `io` via NBP and convert them into ready-to-share
+    /// ``AirPrintBridgedPrinterConfig`` descriptors.
+    public static func discoverAppleTalkPrinters(
+        io: any AppleTalkDatagramIO,
+        interface: String,
+        zone: String = "*",
+        replySocket: UInt8 = 0x24,
+        timeout: Duration = .seconds(3),
+        typeFilter: Set<ClassicPrinterType>? = nil
+    ) async throws -> [AirPrintBridgedPrinterConfig] {
+        let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+            interface: interface,
+            io: io,
+            replySocket: replySocket,
+            fetchZoneList: false,
+            probeTimeout: .milliseconds(350)
+        )
+        let tuples = try await AppleTalkZoneDiscovery.nbpLookup(
+            io: io,
+            localAddress: localAddr,
+            replySocket: replySocket,
+            router: discovery.router,
+            object: "=",
+            type: "=",
+            zone: zone,
+            timeout: timeout,
+            retryInterval: .seconds(1)
+        )
+
+        var discovered: [AirPrintBridgedPrinterConfig] = []
+        for tuple in tuples {
+            guard let kind = ClassicPrinterType.from(nbpType: tuple.type) else { continue }
+            if let filter = typeFilter, !filter.contains(kind) { continue }
+            let addr = "\(tuple.network).\(tuple.node).\(tuple.socket)"
+            discovered.append(AirPrintBridgedPrinterConfig(
+                displayName: tuple.object,
+                appleTalkTarget: "\(tuple.object):\(tuple.type)",
+                printerType: kind,
+                zone: tuple.zone,
+                address: addr,
+                enabled: true
+            ))
+        }
+        return AirPrintBridgeConfiguration.deduplicateSlugs(discovered)
+    }
+}
+#endif

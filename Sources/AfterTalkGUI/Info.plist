@@ -23,6 +23,8 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_afpovertcp._tcp</string>
+		<string>_ipp._tcp</string>
+		<string>_universal._sub._ipp._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>AfterTalk needs network access to discover and connect to AFP file servers on your local network.</string>

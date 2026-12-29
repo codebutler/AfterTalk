@@ -52,10 +52,14 @@ extension StandaloneMCPBackend {
             "zone_name": .string(cfg.zoneName),
             "visibility": .string(snap.visibility.rawValue),
             "privacy_policy": .string(cfg.privacyPolicy.rawValue),
-            "game_mode_enabled": .bool(snap.gameModeEnabled),
-            "game_mode_auto_engaged": .bool(snap.gameModeAutoEngaged),
-            "game_mode_active": .bool(snap.isGameModeActive),
-            "auto_engage_game_mode": .bool(cfg.autoEngageGameMode),
+            "ddp_priority_queue": .object([
+                "always_on": .bool(true),
+                "realtime_dispatched": .int(Int(snap.ddpPriorityStats.realtimeDispatched)),
+                "interactive_dispatched": .int(Int(snap.ddpPriorityStats.interactiveDispatched)),
+                "background_dispatched": .int(Int(snap.ddpPriorityStats.backgroundDispatched)),
+                "background_anti_starvation_dispatched": .int(Int(snap.ddpPriorityStats.backgroundAntiStarvationDispatched)),
+                "dropped_background": .int(Int(snap.ddpPriorityStats.droppedBackground)),
+            ]),
             "connected_relays": .int(snap.connectedRelayCount),
             "relays": .array(snap.relayStatuses.map { r in
                 var relayObj: [String: Value] = [
@@ -147,8 +151,6 @@ extension StandaloneMCPBackend {
             if let note = params["note"]?.stringValue { cfg.note = note }
             if let relays = params["relays"]?.arrayValue?.compactMap(\.stringValue), !relays.isEmpty { cfg.relays = relays }
             if let relayOnly = params["relay_only"]?.boolValue { cfg.turnServer.relayOnly = relayOnly }
-            if let gameMode = params["game_mode"]?.boolValue { cfg.gameModeEnabled = gameMode }
-            if let autoEngage = params["auto_engage_game_mode"]?.boolValue { cfg.autoEngageGameMode = autoEngage }
             if let privStr = params["privacy_policy"]?.stringValue,
                let policy = RequestPrivacyPolicy(rawValue: privStr.lowercased()) {
                 cfg.privacyPolicy = policy

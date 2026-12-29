@@ -136,6 +136,7 @@ extension AppState {
         pendingVolumePassword = ""
         connectionError = ""
         preferFinderDestinationOnNextConnect = false
+        networkMapState.pendingAFPDropAfterConnect = nil
         if isChooserBodyVisible {
             startBonjourDiscovery()
             if appleTalkBrowsingMode == 1 && !isDiscovering {
@@ -513,6 +514,7 @@ extension AppState {
                 && $0.volumeName == volName && $0.currentDirectoryID == 2
         }) {
             SetWindowFocus.now("###browser_\(existing.id)")
+            consumePendingNetworkMapAFPDropIfMatching(session: existing)
             if !keepDialogOpen {
                 volumeSelectState = nil
             }
@@ -546,6 +548,7 @@ extension AppState {
                 }
                 try await session.loadDirectory()
                 self.browserSessions.append(session)
+                self.consumePendingNetworkMapAFPDropIfMatching(session: session)
 
                 // Save server to history using the authenticated session's own credentials
                 self.saveServer(
@@ -591,6 +594,7 @@ extension AppState {
         }
         password = ""
         pendingVolumePassword = ""
+        networkMapState.pendingAFPDropAfterConnect = nil
     }
 
     func handleClosedSessions(_ closed: [BrowserSession]) {
@@ -727,7 +731,7 @@ extension AppState {
         #endif
         stopDiscovery()
         fileSharingService.stop(persistStop: false)
-        printSharingService.stop(persistStop: false)
+        printSharingService.stopAllPrintServices(persistStop: false)
         macIPGatewayService.stop(persistStop: false)
         timeServerService.stop(persistStop: false)
         netBootService.stop(persistStop: false)

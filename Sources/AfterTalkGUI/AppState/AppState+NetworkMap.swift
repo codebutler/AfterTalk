@@ -86,6 +86,28 @@ final class NetworkMapViewState {
     var lastMonitoredGameTargetsKey: String = ""
     var lastSyncedP2PGameKey: String = ""
 
+    // Drag-and-drop state (#359): last rendered canvas transform/snapshot for drop hit-testing,
+    // live hovered drop target action, and optional Platinum drop confirmation dialogs.
+    var lastViewportTransform: NetworkMapViewportTransform?
+    var lastRenderedSnapshot: NetworkMapSnapshot?
+    var lastRenderedLayout: NetworkMapLayout?
+    var hoveredDropAction: NetworkMapDropAction?
+    /// Optional demo/QA override for deterministic Retina Light & Dark drag-hover screenshots.
+    var demoHoveredDropAction: NetworkMapDropAction?
+    /// Pre-targeted Print dialog state when dropping a printable file onto a printer node.
+    var pendingPrintDrop: NetworkMapPendingPrintDrop?
+    /// Volume picker state when dropping onto an AFP host with multiple open writable volumes.
+    var pendingVolumePicker: NetworkMapPendingVolumePicker?
+    /// Deferred AFP upload/copy queued while the user logs into or picks a volume on an AFP Mac node.
+    var pendingAFPDropAfterConnect: NetworkMapPendingAFPDrop?
+    /// Hub disk image drop prompt when File Sharing is active (Open in Browser vs Share via AppleShare).
+    var pendingDiskImageDrop: NetworkMapPendingDiskImageDrop?
+    /// Hub classic archive inspector modal (`.sit`, `.hqx`, `.bin`).
+    var pendingArchiveDrop: NetworkMapPendingArchiveDrop?
+    /// Trigger for opening the authentic ANA Copy Items modal directly from a Network Map drop.
+    @State var showDropANACopyModal: Bool = false
+    var dropANACopyTargetMachineID: String?
+
     // Camera (world coordinate at viewport center + zoom scale)
     var zoom: Float = 1.0
     var panX: Float = 0.0
@@ -952,7 +974,7 @@ extension AppState {
         return snapshot
     }
 
-    /// Syncs discovered LAN game lobbies to `P2PService` (for P2P Game Mode auto-engage)
+    /// Syncs discovered LAN game lobby sockets to `P2PService` (for always-on low-latency DDP priority)
     /// and to the non-blocking `NetworkMapGameLatencyMonitor` (0% idle CPU when no games exist).
     private func syncGameLobbyMonitoring(for snapshot: NetworkMapSnapshot) {
         let lobbies = snapshot.activeGameLobbies
@@ -1498,12 +1520,6 @@ extension AppState {
     func invitePeerFromNetworkMap() {
         openP2PSettingsWindow()
         p2pService.openCreateInviteModal()
-    }
-
-    /// Toggles manual P2P Game Mode (low-latency unbatched DDP priority scheduling)
-    /// from the Network Map context menu or Get Info dialog.
-    func toggleP2PGameModeFromNetworkMap() {
-        p2pService.setGameMode(!p2pService.gameModeEnabled)
     }
 
     /// Copies a structured plain-text summary of a Network Map node to the system clipboard.

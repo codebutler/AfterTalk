@@ -1,8 +1,8 @@
 // P2PGameModeScheduler.swift
 // AppleTalkP2P
 //
-// Low-latency DDP priority classification and bounded priority queue for
-// AfterTalk P2P "Game Mode" (GitHub Issue #350).
+// Always-on low-latency DDP priority classification and anti-starvation bounded
+// priority queue for AfterTalk P2P egress (GitHub Issue #350).
 //
 // Protocol references (*Inside AppleTalk, Second Edition*, 1990):
 // - Chapter 4 (Datagram Delivery Protocol, pp. 4-5–4-17) & Appendix C
@@ -14,6 +14,14 @@
 //     application DDP types / DAS sockets 128...254, Bolo, Spectre, NetTrek, MazeWars+,
 //     Warcraft II, Myth) transmit unbatched real-time DDP datagrams that stall visibly
 //     if queued behind bursty NBP/RTMP/ZIP/printer background traffic over WAN WebRTC.
+//
+// Scheduling invariant:
+// - Real-time game datagrams and AEP Echo probes always jump ahead of interactive
+//   (ATP/ASP/AFP, ADSP, MacIP) and background (RTMP, NBP, ZIP, printer) datagrams.
+// - Anti-starvation: after dispatching `maxConsecutiveHighPriorityBeforeBackground`
+//   (default 8) consecutive non-background packets while `.background` is non-empty,
+//   the scheduler yields 1 `.background` packet so RTMP/NBP/ZIP keepalives can never
+//   starve even under a saturated AFP transfer or continuous game stream.
 
 #if os(WASI)
 import FoundationEssentials
@@ -22,10 +30,10 @@ import Foundation
 #endif
 public import AppleTalkCore
 
-/// Priority class assigned to an egress AppleTalk DDP datagram when P2P Game Mode is active.
+/// Priority class assigned to an egress AppleTalk DDP datagram on P2P links.
 ///
-/// Lower raw values are dispatched strictly ahead of higher raw values while preserving
-/// strict FIFO ordering within each tier.
+/// Lower raw values are dispatched ahead of higher raw values while preserving
+/// strict FIFO ordering within each tier and bounded anti-starvation for `.background`.
 public enum P2PDDPPriority: Int, Comparable, CaseIterable, Codable, Sendable {
     /// Unbatched real-time LAN game DDP datagrams (custom/app DDP types, active game lobby
     /// sockets) and AEP Echo probes (DDP type 4) used for live game latency tracking.
@@ -43,7 +51,7 @@ public enum P2PDDPPriority: Int, Comparable, CaseIterable, Codable, Sendable {
 /// Stateless classifier mapping an AppleTalk DDP datagram to its ``P2PDDPPriority`` tier
 /// per *Inside AppleTalk, Second Edition* (1990), Appendix C Figs. C-3 & C-4.
 public enum P2PGameModeClassifier {
-    /// Classifies `datagram` for egress scheduling under P2P Game Mode.
+    /// Classifies `datagram` for always-on low-latency P2P egress scheduling.
     ///
     /// Classification rules:
     /// 1. Background routing/discovery chatter (`RTMP` types 1/5, `NBP` type 2, `ZIP` type 6)
@@ -117,38 +125,63 @@ public struct P2PGameModeQueueStats: Equatable, Sendable {
     public var realtimeDispatched: UInt64 = 0
     public var interactiveDispatched: UInt64 = 0
     public var backgroundDispatched: UInt64 = 0
+    public var backgroundAntiStarvationDispatched: UInt64 = 0
     public var droppedBackground: UInt64 = 0
 
     public init(
         realtimeDispatched: UInt64 = 0,
         interactiveDispatched: UInt64 = 0,
         backgroundDispatched: UInt64 = 0,
+        backgroundAntiStarvationDispatched: UInt64 = 0,
         droppedBackground: UInt64 = 0
     ) {
         self.realtimeDispatched = realtimeDispatched
         self.interactiveDispatched = interactiveDispatched
         self.backgroundDispatched = backgroundDispatched
+        self.backgroundAntiStarvationDispatched = backgroundAntiStarvationDispatched
         self.droppedBackground = droppedBackground
+    }
+
+    /// Combines two telemetry snapshots (e.g., datagram service + attached router ports).
+    public static func + (lhs: P2PGameModeQueueStats, rhs: P2PGameModeQueueStats) -> P2PGameModeQueueStats {
+        P2PGameModeQueueStats(
+            realtimeDispatched: lhs.realtimeDispatched &+ rhs.realtimeDispatched,
+            interactiveDispatched: lhs.interactiveDispatched &+ rhs.interactiveDispatched,
+            backgroundDispatched: lhs.backgroundDispatched &+ rhs.backgroundDispatched,
+            backgroundAntiStarvationDispatched: lhs.backgroundAntiStarvationDispatched &+ rhs.backgroundAntiStarvationDispatched,
+            droppedBackground: lhs.droppedBackground &+ rhs.droppedBackground
+        )
     }
 }
 
-/// Bounded three-tier strict-priority queue for unbatched low-latency P2P Game Mode egress.
+/// Bounded three-tier priority queue with anti-starvation for always-on P2P DDP egress.
 ///
 /// Guarantees:
-/// - `.realtimeGame` frames always dequeue before `.interactive`, which always dequeue before
-///   `.background`.
+/// - `.realtimeGame` frames dequeue ahead of `.interactive`, which dequeue ahead of `.background`.
 /// - Strict FIFO order is preserved within each priority tier.
+/// - **Anti-starvation:** after `maxConsecutiveHighPriorityBeforeBackground` (default `8`)
+///   consecutive non-background dispatches while `.background` is non-empty, 1 `.background`
+///   frame is dispatched so RTMP/NBP/ZIP keepalives can never starve under saturated transfers.
 /// - When the queue is saturated (`count >= maxDepth`), `.background` frames are shed first so
 ///   real-time game packets never stall behind NBP/RTMP/printer bursts.
 public struct P2PGameModePriorityQueue<Element: Sendable>: Sendable {
+    /// Default burst cap of consecutive non-background packets before guaranteeing 1 background slot.
+    public static var defaultAntiStarvationBurstLimit: Int { 8 }
+
     public let maxDepth: Int
+    public let maxConsecutiveHighPriorityBeforeBackground: Int
     private var realtime: [Element] = []
     private var interactive: [Element] = []
     private var background: [Element] = []
+    private var consecutiveHigherPriorityDispatches: Int = 0
     public private(set) var stats = P2PGameModeQueueStats()
 
-    public init(maxDepth: Int = 256) {
+    public init(
+        maxDepth: Int = 256,
+        maxConsecutiveHighPriorityBeforeBackground: Int = P2PGameModePriorityQueue.defaultAntiStarvationBurstLimit
+    ) {
         self.maxDepth = max(8, maxDepth)
+        self.maxConsecutiveHighPriorityBeforeBackground = max(1, maxConsecutiveHighPriorityBeforeBackground)
     }
 
     /// Total number of queued elements across all three tiers.
@@ -202,24 +235,38 @@ public struct P2PGameModePriorityQueue<Element: Sendable>: Sendable {
         return true
     }
 
-    /// Dequeues the highest-priority pending element (FIFO within tier), or `nil` if empty.
+    /// Dequeues the next pending element respecting priority tiers, FIFO within each tier,
+    /// and bounded anti-starvation for `.background` packets.
     public mutating func dequeue() -> (element: Element, priority: P2PDDPPriority)? {
+        // Anti-starvation: after dispatching a bounded burst of higher-priority packets while
+        // background control traffic is waiting, guarantee 1 background dispatch for RTMP/NBP/ZIP.
+        if !background.isEmpty,
+           consecutiveHigherPriorityDispatches >= maxConsecutiveHighPriorityBeforeBackground {
+            consecutiveHigherPriorityDispatches = 0
+            stats.backgroundDispatched &+= 1
+            stats.backgroundAntiStarvationDispatched &+= 1
+            return (background.removeFirst(), .background)
+        }
+
         if !realtime.isEmpty {
             stats.realtimeDispatched &+= 1
+            consecutiveHigherPriorityDispatches = background.isEmpty ? 0 : (consecutiveHigherPriorityDispatches + 1)
             return (realtime.removeFirst(), .realtimeGame)
         }
         if !interactive.isEmpty {
             stats.interactiveDispatched &+= 1
+            consecutiveHigherPriorityDispatches = background.isEmpty ? 0 : (consecutiveHigherPriorityDispatches + 1)
             return (interactive.removeFirst(), .interactive)
         }
         if !background.isEmpty {
+            consecutiveHigherPriorityDispatches = 0
             stats.backgroundDispatched &+= 1
             return (background.removeFirst(), .background)
         }
         return nil
     }
 
-    /// Drains every queued element in strict priority order (`.realtimeGame` -> `.interactive` -> `.background`).
+    /// Drains every queued element in priority + anti-starvation dispatch order.
     public mutating func drainAll() -> [(element: Element, priority: P2PDDPPriority)] {
         var out: [(element: Element, priority: P2PDDPPriority)] = []
         out.reserveCapacity(count)
@@ -234,5 +281,6 @@ public struct P2PGameModePriorityQueue<Element: Sendable>: Sendable {
         realtime.removeAll(keepingCapacity: false)
         interactive.removeAll(keepingCapacity: false)
         background.removeAll(keepingCapacity: false)
+        consecutiveHigherPriorityDispatches = 0
     }
 }

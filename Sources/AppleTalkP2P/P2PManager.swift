@@ -40,10 +40,6 @@ public struct P2PNodeConfig: Codable, Equatable, Sendable {
     public var turnServer: TURNServerConfig
     public var advertisedServices: [String]
     public var powDifficulty: Int
-    /// Manually enables P2P Game Mode (low-latency unbatched DDP priority scheduling).
-    public var gameModeEnabled: Bool
-    /// Automatically engages P2P Game Mode whenever an active AppleTalk LAN game lobby is detected.
-    public var autoEngageGameMode: Bool
 
     /// Non-blocking local host name suitable for calling from any Swift cooperative context
     /// without invoking deprecated `Host.current()` Mach/DNS lookups.
@@ -64,9 +60,7 @@ public struct P2PNodeConfig: Codable, Equatable, Sendable {
         relays: [String] = TrysteroTopics.defaultRelays,
         turnServer: TURNServerConfig = TURNServerConfig(),
         advertisedServices: [String] = ["AppleShare"],
-        powDifficulty: Int = 12,
-        gameModeEnabled: Bool = false,
-        autoEngageGameMode: Bool = true
+        powDifficulty: Int = 12
     ) {
         self.displayName = displayName
         self.zoneName = zoneName
@@ -77,24 +71,6 @@ public struct P2PNodeConfig: Codable, Equatable, Sendable {
         self.turnServer = turnServer
         self.advertisedServices = advertisedServices
         self.powDifficulty = powDifficulty
-        self.gameModeEnabled = gameModeEnabled
-        self.autoEngageGameMode = autoEngageGameMode
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? P2PNodeConfig.defaultLocalHostName
-        self.zoneName = try c.decodeIfPresent(String.self, forKey: .zoneName) ?? "AfterTalk"
-        self.note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
-        self.visibility = try c.decodeIfPresent(PeerVisibility.self, forKey: .visibility) ?? .unlisted
-        self.privacyPolicy = try c.decodeIfPresent(RequestPrivacyPolicy.self, forKey: .privacyPolicy) ?? .directoryAndCodes
-        let decodedRelays = try c.decodeIfPresent([String].self, forKey: .relays) ?? TrysteroTopics.defaultRelays
-        self.relays = decodedRelays.isEmpty ? TrysteroTopics.defaultRelays : decodedRelays
-        self.turnServer = try c.decodeIfPresent(TURNServerConfig.self, forKey: .turnServer) ?? TURNServerConfig()
-        self.advertisedServices = try c.decodeIfPresent([String].self, forKey: .advertisedServices) ?? ["AppleShare"]
-        self.powDifficulty = try c.decodeIfPresent(Int.self, forKey: .powDifficulty) ?? 12
-        self.gameModeEnabled = try c.decodeIfPresent(Bool.self, forKey: .gameModeEnabled) ?? false
-        self.autoEngageGameMode = try c.decodeIfPresent(Bool.self, forKey: .autoEngageGameMode) ?? true
     }
 }
 
@@ -125,15 +101,8 @@ public struct P2PSnapshot: Equatable, Sendable {
     public let connectionStates: [String: PeerConnectionState]
     public let activeAliases: [String: [NetworkRangeAlias]]
     public let activeGuestPeerIDs: [String]
-    /// True when the user explicitly enabled P2P Game Mode (low-latency DDP priority).
-    public let gameModeEnabled: Bool
-    /// True when P2P Game Mode was automatically engaged due to an active LAN game lobby.
-    public let gameModeAutoEngaged: Bool
-
-    /// True whenever P2P Game Mode is actively prioritizing game DDP traffic (manual or auto-engaged).
-    public var isGameModeActive: Bool {
-        gameModeEnabled || gameModeAutoEngaged
-    }
+    /// Cumulative always-on low-latency DDP priority queue telemetry across P2P links.
+    public let ddpPriorityStats: P2PGameModeQueueStats
 
     public var pendingRequestCount: Int { incomingRequests.count }
     public var directoryCount: Int { directoryPeers.count }
@@ -170,8 +139,7 @@ public struct P2PSnapshot: Equatable, Sendable {
         connectionStates: [String: PeerConnectionState] = [:],
         activeAliases: [String: [NetworkRangeAlias]] = [:],
         activeGuestPeerIDs: [String] = [],
-        gameModeEnabled: Bool = false,
-        gameModeAutoEngaged: Bool = false
+        ddpPriorityStats: P2PGameModeQueueStats = P2PGameModeQueueStats()
     ) {
         self.isRunning = isRunning
         self.peerID = peerID
@@ -189,8 +157,7 @@ public struct P2PSnapshot: Equatable, Sendable {
         self.connectionStates = connectionStates
         self.activeAliases = activeAliases
         self.activeGuestPeerIDs = activeGuestPeerIDs
-        self.gameModeEnabled = gameModeEnabled
-        self.gameModeAutoEngaged = gameModeAutoEngaged
+        self.ddpPriorityStats = ddpPriorityStats
     }
 }
 
@@ -276,7 +243,6 @@ public actor P2PManager {
     }
 
     private var isRunning = false
-    private var activeGameLobbyCount = 0
     private var activeGameLobbySockets: Set<UInt8> = []
     private var lastPresencePublishAt: Date = .distantPast
     private var pendingPresenceReplyTask: Task<Void, Never>?
@@ -395,7 +361,7 @@ public actor P2PManager {
         await datagramService.setLearnedNetworkCallback { peerID, net in
             table.addNetwork(peerID: peerID, network: net)
         }
-        await propagateGameModeState()
+        await propagateGameLobbySockets()
         await signaling.start()
 
         // Always subscribe to our personal sealed Trust Inbox (last 7 days for offline request delivery!)
@@ -473,49 +439,27 @@ public actor P2PManager {
     public func updateConfig(_ mutate: @Sendable (inout P2PNodeConfig) -> Void) async {
         let oldVis = config.visibility
         mutate(&config)
-        await propagateGameModeState()
         if isRunning && config.visibility != oldVis {
             await publishPresenceIfVisible()
         }
         notifCont.yield(.snapshotChanged)
     }
 
-    /// Manually toggles P2P Game Mode (low-latency unbatched DDP priority scheduling)
-    /// and immediately propagates the setting to `datagramService` and all active router ports.
-    public func setGameMode(enabled: Bool) async {
-        guard config.gameModeEnabled != enabled else { return }
-        config.gameModeEnabled = enabled
-        await propagateGameModeState()
-        notifCont.yield(.snapshotChanged)
-    }
-
-    /// Updates the live count and DDP sockets of active LAN game lobbies so P2P Game Mode
-    /// auto-engages whenever a game lobby is active and disengages when all lobbies close.
+    /// Registers the active LAN game lobby DDP sockets so the always-on low-latency
+    /// egress priority scheduler promotes traffic on those sockets ahead of background chatter.
     public func setActiveGameLobbies(count: Int, sockets: Set<UInt8> = []) async {
-        let normalizedCount = max(0, count)
-        let changed = (activeGameLobbyCount != normalizedCount) || (activeGameLobbySockets != sockets)
-        guard changed else { return }
-        activeGameLobbyCount = normalizedCount
+        _ = count
+        guard activeGameLobbySockets != sockets else { return }
         activeGameLobbySockets = sockets
-        await propagateGameModeState()
-        notifCont.yield(.snapshotChanged)
+        await propagateGameLobbySockets()
     }
 
-    private var isGameModeAutoEngaged: Bool {
-        config.autoEngageGameMode && activeGameLobbyCount > 0
-    }
-
-    private var isGameModeEffective: Bool {
-        config.gameModeEnabled || isGameModeAutoEngaged
-    }
-
-    private func propagateGameModeState() async {
-        let enabled = isGameModeEffective
+    private func propagateGameLobbySockets() async {
         let sockets = activeGameLobbySockets
-        await datagramService.setGameMode(enabled: enabled, gameLobbySockets: sockets)
+        await datagramService.updateGameLobbySockets(sockets)
         for session in activeSessions.values {
             if let port = session.routerPort {
-                await port.setGameMode(enabled: enabled, gameLobbySockets: sockets)
+                await port.updateGameLobbySockets(sockets)
             }
         }
     }
@@ -765,7 +709,7 @@ public actor P2PManager {
                 }
             } else if updated.permissions.allowRouterBridge, let router = attachedRouter {
                 let port = makeRouterPort(for: session, policy: newPolicy)
-                await port.setGameMode(enabled: isGameModeEffective, gameLobbySockets: activeGameLobbySockets)
+                await port.updateGameLobbySockets(activeGameLobbySockets)
                 if (try? await router.attachPort(port)) != nil {
                     session.routerPort = port
                     activeSessions[key] = session
@@ -799,6 +743,7 @@ public actor P2PManager {
         var states: [String: PeerConnectionState] = [:]
         var aliases: [String: [NetworkRangeAlias]] = [:]
         var guests: [String] = []
+        var priorityStats = await datagramService.gameModeQueueStats()
 
         for (pid, session) in activeSessions {
             states[pid] = await session.link.connectionState()
@@ -807,6 +752,7 @@ public actor P2PManager {
                 let portAliases = await port.activeAliases()
                 aliases[pid] = portAliases
                 aliasRanges = portAliases.map(\.localAliasRange)
+                priorityStats = priorityStats + (await port.gameModeQueueStats())
             }
             let origin: AFPSessionOrigin = session.isPublicGuest
                 ? .p2pPublicGuest(peerID: session.peerID, displayName: session.displayName)
@@ -844,8 +790,7 @@ public actor P2PManager {
             connectionStates: states,
             activeAliases: aliases,
             activeGuestPeerIDs: guests,
-            gameModeEnabled: config.gameModeEnabled,
-            gameModeAutoEngaged: isGameModeAutoEngaged
+            ddpPriorityStats: priorityStats
         )
     }
 
@@ -1369,7 +1314,7 @@ public actor P2PManager {
         // Dynamically hot-plug into AppleTalkRouter if Bridge Local Macs is enabled!
         if !isPublicGuest, perms.allowRouterBridge, let router = attachedRouter {
             let port = makeRouterPort(for: session, policy: policy)
-            await port.setGameMode(enabled: isGameModeEffective, gameLobbySockets: activeGameLobbySockets)
+            await port.updateGameLobbySockets(activeGameLobbySockets)
             if (try? await router.attachPort(port)) != nil {
                 session.routerPort = port
             }
@@ -1640,7 +1585,6 @@ public actor P2PManager {
     private let trustStore: TrustStore
     private var config: P2PNodeConfig
     private var isRunning = false
-    private var activeGameLobbyCount = 0
     private var browserPeers: [String: WASIBrowserPeerInfo] = [:]
     private var nostrDirectoryCards: [String: DirectoryPeerCard] = [:]
     private var nostrRelayStatuses: [SignalingRelayStatus] = []
@@ -1689,18 +1633,9 @@ public actor P2PManager {
         notifContinuation.yield(.snapshotChanged)
     }
 
-    public func setGameMode(enabled: Bool) {
-        guard config.gameModeEnabled != enabled else { return }
-        config.gameModeEnabled = enabled
-        notifContinuation.yield(.snapshotChanged)
-    }
-
     public func setActiveGameLobbies(count: Int, sockets: Set<UInt8> = []) {
+        _ = count
         _ = sockets
-        let normalized = max(0, count)
-        guard activeGameLobbyCount != normalized else { return }
-        activeGameLobbyCount = normalized
-        notifContinuation.yield(.snapshotChanged)
     }
 
     public func start() {
@@ -2110,9 +2045,7 @@ public actor P2PManager {
             directoryPeers: sortedDir,
             connectionStates: connStates,
             activeAliases: [:],
-            activeGuestPeerIDs: guestPeerIDs,
-            gameModeEnabled: config.gameModeEnabled,
-            gameModeAutoEngaged: config.autoEngageGameMode && activeGameLobbyCount > 0
+            activeGuestPeerIDs: guestPeerIDs
         )
     }
 }
