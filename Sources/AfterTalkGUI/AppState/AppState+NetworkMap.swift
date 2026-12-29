@@ -805,9 +805,9 @@ extension AppState {
                 let (isRelayed, latencyMs, label): (Bool, Int?, String) = {
                     switch connState {
                     case .connectedDirect(let ms):
-                        return (false, ms, ms.map { "Direct · \($0) ms" } ?? "Direct")
+                        return (false, ms, "Direct")
                     case .connectedRelayed(let ms):
-                        return (true, ms, ms.map { "Relayed · \($0) ms" } ?? "Relayed")
+                        return (true, ms, "Relayed")
                     default:
                         return (false, nil, connState.displayLabel)
                     }
@@ -854,9 +854,9 @@ extension AppState {
                 let (isRelayed, latencyMs, label): (Bool, Int?, String) = {
                     switch connState {
                     case .connectedDirect(let ms):
-                        return (false, ms, ms.map { "Direct · \($0) ms" } ?? "Direct")
+                        return (false, ms, "Direct")
                     case .connectedRelayed(let ms):
-                        return (true, ms, ms.map { "Relayed · \($0) ms" } ?? "Relayed")
+                        return (true, ms, "Relayed")
                     default:
                         return (false, nil, connState.displayLabel)
                     }

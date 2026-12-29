@@ -369,7 +369,7 @@ struct NetworkMapInspectorDialog: Screen {
                 rows.append(("Latency:", "\(ms) ms"))
             }
             if let gl = snapshot.activeGameLobbyLatency(forGatewayID: node.id) {
-                let risk = gl.isLockstepStallRisk ? " · Caution: Lockstep stall risk" : ""
+                let risk = gl.isLockstepStallRisk ? ", Caution: Lockstep stall risk" : ""
                 rows.append(("AEP Game RTT:", "\(gl.compactSummary)\(risk)"))
             }
             if !node.zone.isEmpty {
@@ -414,7 +414,7 @@ struct NetworkMapInspectorDialog: Screen {
                 rows.append(("MacIP Lease:", "\(ip) (Active)"))
             }
             if let gl = node.gameLatency {
-                let risk = gl.isLockstepStallRisk ? " · Caution: Lockstep stall risk" : ""
+                let risk = gl.isLockstepStallRisk ? ", Caution: Lockstep stall risk" : ""
                 rows.append(("AEP Latency:", "\(gl.compactSummary)\(risk)"))
             }
             if let hops = node.hopCount {

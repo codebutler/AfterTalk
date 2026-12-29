@@ -376,33 +376,17 @@ extension ScreenshotCapture {
             await snap("05-network-map-inspector-\(suffix).png", in: outputDir, focusedOnly: true)
             appState.closeNetworkMapInspector()
 
-            // 5b. High-Jitter Lockstep Caution state on a Relayed P2P link + focused Game Lobby tooltip
-            appState.networkMapState.gameLatencyByNodeKey["41000.12"] = NetworkMapGameLatencyMetrics(
-                rttMs: 78.0,
-                jitterMs: 22.0,
-                minRttMs: 54.0,
-                maxRttMs: 106.0,
-                packetLossPercent: 0.0,
-                sampleCount: 6
-            )
+            // 5b. Focused Game Lobby joystick tooltip on PowerBook G3 (no latency overlaid on map canvas)
             if let pb = snapNow.nodes.first(where: { $0.title == "PowerBook G3" }) {
                 appState.networkMapState.selectedNodeID = pb.id
                 appState.networkMapState.focusedServiceCapability = .game
                 appState.networkMapState.isKeyboardFocusVisible = true
             }
             await waitFrames(300)
-            await snap("08-network-map-game-caution-\(suffix).png", in: outputDir, focusedOnly: true)
+            await snap("08-network-map-game-tooltip-\(suffix).png", in: outputDir, focusedOnly: true)
             appState.networkMapState.focusedServiceCapability = nil
             appState.networkMapState.isKeyboardFocusVisible = false
             appState.networkMapState.selectedNodeID = nil
-            appState.networkMapState.gameLatencyByNodeKey["41000.12"] = NetworkMapGameLatencyMetrics(
-                rttMs: 18.0,
-                jitterMs: 2.0,
-                minRttMs: 16.0,
-                maxRttMs: 21.0,
-                packetLossPercent: 0.0,
-                sampleCount: 6
-            )
 
             // 6. Toggled to Classic Chooser via top-right icon-only `Map | Chooser` toggle
             appState.setNetworkMapOrientation(.topDown, persist: false)

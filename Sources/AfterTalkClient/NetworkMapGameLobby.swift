@@ -275,7 +275,7 @@ public struct NetworkMapGameLobby: Identifiable, Equatable, Hashable, Sendable, 
     public var tooltipLine: String {
         let zoneSuffix = (!zone.isEmpty && zone != "*") ? " (\(zone))" : ""
         if let latency {
-            let riskSuffix = latency.isLockstepStallRisk ? " · Lockstep risk" : ""
+            let riskSuffix = latency.isLockstepStallRisk ? ", Lockstep risk" : ""
             return "\(gameTitle)\(zoneSuffix) — \(latency.compactSummary)\(riskSuffix)"
         }
         return "\(gameTitle)\(zoneSuffix)"
