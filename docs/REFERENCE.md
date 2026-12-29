@@ -255,6 +255,14 @@ aft talk ping --interface vmenet0 Mac9 --count 4 --size 32
 aft talk ping --interface vmenet0 65280.226.254
 ```
 
+**Unified Remote Computer / Printer Get Info** (progressive multi-protocol probing across NBP, AARP + IEEE OUI vendor, AEP Echo ping, AFP `FPGetSrvrInfo`/`DSIGetStatus`, ANA `0x01`/`0x23`/`0x16`, Timbuktu Pro `GetHostInfo`, Program Linking `IPCListPorts`, PAP status with ImageWriter 2-byte bitmask decoding, and optional authenticated Finder Apple Events — also available via `⌘I` in AfterTalk's Network Map and Chooser):
+```bash
+aft talk info --interface en0 "Quadra 800"
+aft talk info --interface en0 "Quadra 800" --deep --user alex --password-stdin
+aft talk info --tcp 192.168.1.50 --json
+```
+Flags: `--zone <zone>`, `--tcp`, `--port <port>` (default `548`), `--ping-count <n>` (default `3`, `0` to skip), `--timeout <sec>` (default `2.5`), `--deep`, `-u, --user <name>`, `--password-stdin`, and `--json`.
+
 **Inspect live AppleTalk traffic** (real-time packet sniffer & dissector):
 ```bash
 aft talk sniff --interface vmenet0
