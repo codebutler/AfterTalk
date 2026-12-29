@@ -1,12 +1,11 @@
 // NetBootCommand.swift
 // AfterTalkCLI
 //
-// Classic Mac NetBoot Server CLI (`aft netboot serve` & `aft netboot list`):
-// - Read-only TFTP server (RFC 1350 + RFC 2347/2348/2349, default UDP 69) for `Mac OS ROM`
-// - Safe ProxyDHCP BSDP responder (`AAPLBSDPC`, default UDP 67, `yiaddr == 0.0.0.0`)
-// - Optional strictly-filtered Classic NetBoot 1.0 BOOTP responder (`macnc`, disabled by default)
-// - Integrated AFP-over-TCP (DSI, default port 548) serving read-only shared `.img` &
-//   per-client writable shadow `.img` files via AfterTalk's `AFPServer`.
+// Classic Mac & Apple II NetBoot Server CLI (`aft netboot serve`, `aft netboot list`, `aft netboot shadows`):
+// - PowerPC New World Macs: Read-only TFTP (`Mac OS ROM`), safe ProxyDHCP BSDP (`AAPLBSDPC`),
+//   optional filtered NetBoot 1.0 BOOTP (`macnc`), and integrated AFP-over-TCP (DSI 548)
+// - Apple IIgs & Apple IIe: `a2boot` AppleTalk NBP/ATP Stage 0–2 boot-block responder
+//   (`Apple //gs`, `Apple //e Boot`, `ProDOS16 Image`) paired with AppleTalk AFP 1.1/2.0 + ProDOS metadata.
 
 import ArgumentParser
 import Dispatch
@@ -22,7 +21,7 @@ import Glibc
 struct NetBootCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "netboot",
-        abstract: "Classic Mac NetBoot server (BOOTP/BSDP + TFTP backed by AFPServer)",
+        abstract: "Classic Mac (BOOTP/BSDP + TFTP) and Apple IIgs/IIe (a2boot ATP + AFP) NetBoot server",
         subcommands: [Serve.self, List.self, Shadows.self]
     )
 
@@ -33,12 +32,12 @@ struct NetBootCommand: AsyncParsableCommand {
     struct List: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "list",
-            abstract: "Scan a NetBoot images directory and list discovered .nbi / Classic Mac boot sets"
+            abstract: "Scan a NetBoot directory for PowerPC .nbi bundles and Apple IIgs/IIe a2boot files"
         )
 
         @OptionGroup var parent: NetBootCommand
 
-        @Option(name: .long, help: "Directory containing .nbi bundles or Mac OS ROM + .img sets")
+        @Option(name: .long, help: "Directory containing .nbi bundles, Mac OS ROM + .img sets, and/or Apple II a2boot files")
         var imagesDir: String
 
         func run() async throws {
@@ -46,23 +45,34 @@ struct NetBootCommand: AsyncParsableCommand {
             let url = URL(fileURLWithPath: expandNetBootUserPath(imagesDir), isDirectory: true)
             let manager = NetBootImageManager(imagesDirectory: url)
             let images = await manager.discoverImages()
+            let a2Store = A2BootBlockStore.load(fromDirectory: url)
 
-            if images.isEmpty {
-                print("No NetBoot images found in \(url.path).")
-                print("Place a .nbi bundle (with NBImageInfo.plist, Mac OS ROM, and system .img) or a folder with 'Mac OS ROM' + '*.img'.")
+            if images.isEmpty && a2Store.metadata.isEmpty {
+                print("No PowerPC NetBoot images or Apple II a2boot files found in \(url.path).")
+                print("Place a .nbi bundle (Mac OS ROM + system .img) or Apple II boot files ('ProDOS16 Boot Blocks', 'Apple //e Boot Blocks', 'ProDOS16 Image').")
                 return
             }
 
-            print("Discovered \(images.count) NetBoot image(s) in \(url.path):")
-            for img in images {
-                let defTag = img.isDefault ? " [default]" : ""
-                let enTag = img.isEnabled ? "" : " [disabled]"
-                print("  • \(img.name)\(defTag)\(enTag)")
-                print("      ID:     \(img.id) (0x\(String(img.id.rawValue, radix: 16, uppercase: true)))  Arch: \(img.architecture)")
-                print("      Booter: \(img.booterRelativePath) (\(img.booterSizeBytes) bytes)")
-                print("      System: \(img.systemImageRelativePath) (\(img.systemImageSizeBytes) bytes)")
-                if let tmpl = img.shadowTemplateRelativePath {
-                    print("      Shadow: template \(tmpl)")
+            if !images.isEmpty {
+                print("Discovered \(images.count) PowerPC NetBoot image(s) in \(url.path):")
+                for img in images {
+                    let defTag = img.isDefault ? " [default]" : ""
+                    let enTag = img.isEnabled ? "" : " [disabled]"
+                    print("  • \(img.name)\(defTag)\(enTag)")
+                    print("      ID:     \(img.id) (0x\(String(img.id.rawValue, radix: 16, uppercase: true)))  Arch: \(img.architecture)")
+                    print("      Booter: \(img.booterRelativePath) (\(img.booterSizeBytes) bytes)")
+                    print("      System: \(img.systemImageRelativePath) (\(img.systemImageSizeBytes) bytes)")
+                    if let tmpl = img.shadowTemplateRelativePath {
+                        print("      Shadow: template \(tmpl)")
+                    }
+                }
+            }
+
+            if !a2Store.metadata.isEmpty {
+                print("Discovered \(a2Store.metadata.count) Apple II a2boot file(s) in \(url.path):")
+                for file in a2Store.metadata {
+                    print("  • \(file.kind.displayName) [NBP: \(file.nbpType)]")
+                    print("      File:   \(file.relativePath) (\(file.sizeBytes) bytes, \(file.blockCount) blocks)")
                 }
             }
         }
@@ -110,13 +120,13 @@ struct NetBootCommand: AsyncParsableCommand {
     struct Serve: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "serve",
-            abstract: "Start Classic Mac NetBoot server (TFTP + BSDP ProxyDHCP + optional NetBoot 1.0 + AFPServer)"
+            abstract: "Start Classic Mac (TFTP + BSDP + AFP-TCP) and/or Apple IIgs/IIe (a2boot ATP + AFP 1.1/2.0) NetBoot server"
         )
 
         @OptionGroup var parent: NetBootCommand
 
-        @Option(name: .long, help: "Directory containing .nbi bundles or Mac OS ROM + system .img sets")
-        var imagesDir: String
+        @Option(name: .long, help: "Directory containing .nbi bundles or Mac OS ROM + system .img sets (required unless --apple2 is used standalone)")
+        var imagesDir: String?
 
         @Option(name: .long, help: "Directory for per-client writable shadow .img files (default: <images-dir>/NetBootClients)")
         var clientsDir: String?
@@ -139,7 +149,7 @@ struct NetBootCommand: AsyncParsableCommand {
         @Option(name: .long, help: "TCP/DSI port for integrated AFPServer (default: 548)")
         var afpPort: UInt16 = NetBootServerConfiguration.Defaults.afpPort
 
-        @Option(name: .long, help: "Server name advertised in BOOTP sname and AFP (default: 'AfterTalk NetBoot')")
+        @Option(name: .long, help: "Server name advertised in BOOTP sname, NBP, and AFP (default: 'AfterTalk NetBoot')")
         var name: String = NetBootServerConfiguration.Defaults.serverName
 
         @Option(name: .long, help: "AFP username for NetBoot volumes (default: 'netboot'; required by Classic Mac OS 9 .LANDisk Cleartxt Passwrd)")
@@ -166,14 +176,74 @@ struct NetBootCommand: AsyncParsableCommand {
         @Option(name: .long, help: "Optional DNS server IPv4 for NetBoot 1.0 BOOTP clients")
         var netboot1Dns: String?
 
+        // MARK: Apple IIgs / Apple IIe (a2boot) Options
+
+        @Flag(name: .long, help: "Enable Apple IIgs & Apple IIe diskless NetBoot (a2boot NBP/ATP Stage 0–2 responder + AFP 1.1/2.0 over AppleTalk)")
+        var apple2: Bool = false
+
+        @Option(name: .long, help: "Directory containing Apple II boot files ('ProDOS16 Boot Blocks', 'Apple //e Boot Blocks', 'ProDOS16 Image')")
+        var bootDir: String?
+
+        @Option(name: .long, help: "AppleTalk interface for Apple II a2boot & AFP (e.g. en0, vmenet0, ltoudp, tashtalk:/dev/cu.usbserial-...)")
+        var interface: String?
+
+        @Option(name: .long, help: "AppleTalk NBP zone for Apple II a2boot (default: '*')")
+        var zone: String = "*"
+
+        @Option(name: .long, help: "Explicit DDP socket number for a2boot ATP responder (default: 3)")
+        var a2Socket: UInt8?
+
+        @Option(name: .long, help: "Explicit file path override for 'ProDOS16 Boot Blocks' (Apple IIgs Stage 0/1)")
+        var prodos16BootBlocks: String?
+
+        @Option(name: .long, help: "Explicit file path override for 'Apple //e Boot Blocks' (Apple IIe Workstation Card)")
+        var apple2eBootBlocks: String?
+
+        @Option(name: .long, help: "Explicit file path override for 'ProDOS16 Image' (Apple IIgs Stage 2 'Fizzy')")
+        var prodos16Image: String?
+
+        @Flag(inversion: .prefixedNo, help: "Pair integrated AppleTalk AFP 1.1/2.0 server with ProDOS metadata & HasConfigInfo for --apple2 (default: enabled)")
+        var a2Afp: Bool = true
+
+        @Option(name: .long, help: "ProDOS / GS/OS root folder exported via AppleTalk AFP 1.1/2.0 (default: <boot-dir>/A2FILES or <boot-dir>)")
+        var a2VolumeDir: String?
+
+        @Option(name: .long, help: "AppleTalk AFP volume name for Apple II startup files (default: 'Apple II Boot', max 27 chars)")
+        var a2VolumeName: String = A2BootConstants.defaultAFPVolumeName
+
+        @Flag(inversion: .prefixedNo, help: "Allow AFP 'No User Authent' guest login for Apple II NetBoot clients (default: enabled)")
+        var a2Guest: Bool = true
+
+        private var wantsPowerPC: Bool {
+            // Standalone `--apple2` without `--images-dir` runs Apple II a2boot only (no UDP 67/69 bind).
+            !apple2 || imagesDir != nil
+        }
+
         func validate() throws {
-            let expandedImages = expandNetBootUserPath(imagesDir)
-            var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: expandedImages, isDirectory: &isDir), isDir.boolValue else {
-                throw ValidationError("--images-dir does not exist or is not a directory: \(expandedImages)")
+            if wantsPowerPC {
+                guard let imagesDir, !imagesDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw ValidationError("--images-dir is required for PowerPC NetBoot (or pass --apple2 --boot-dir <path> for standalone Apple IIgs/IIe NetBoot).")
+                }
+                let expandedImages = expandNetBootUserPath(imagesDir)
+                var isDir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: expandedImages, isDirectory: &isDir), isDir.boolValue else {
+                    throw ValidationError("--images-dir does not exist or is not a directory: \(expandedImages)")
+                }
+                if enableNetboot1 && netboot1Range == nil && reservation.isEmpty {
+                    throw ValidationError("--enable-netboot1 requires --netboot1-range and/or at least one --reservation <mac=ip> so addresses are strictly isolated from your LAN DHCP server.")
+                }
             }
-            if enableNetboot1 && netboot1Range == nil && reservation.isEmpty {
-                throw ValidationError("--enable-netboot1 requires --netboot1-range and/or at least one --reservation <mac=ip> so addresses are strictly isolated from your LAN DHCP server.")
+            if apple2 {
+                let effectiveBootDir = bootDir ?? imagesDir
+                if let effectiveBootDir {
+                    let expandedBoot = expandNetBootUserPath(effectiveBootDir)
+                    var isDir: ObjCBool = false
+                    guard FileManager.default.fileExists(atPath: expandedBoot, isDirectory: &isDir), isDir.boolValue else {
+                        throw ValidationError("--boot-dir does not exist or is not a directory: \(expandedBoot)")
+                    }
+                } else if prodos16BootBlocks == nil && apple2eBootBlocks == nil && prodos16Image == nil {
+                    throw ValidationError("--apple2 requires --boot-dir <path> (or --images-dir, or explicit boot block file paths).")
+                }
             }
             do {
                 _ = try buildConfiguration()
@@ -183,8 +253,10 @@ struct NetBootCommand: AsyncParsableCommand {
         }
 
         private func buildConfiguration() throws -> NetBootServerConfiguration {
-            try NetBootServerConfiguration.build(
-                imagesDirectoryPath: imagesDir,
+            let effectiveImages = imagesDir ?? bootDir ?? FileManager.default.currentDirectoryPath
+            return try NetBootServerConfiguration.build(
+                enablePowerPCNetBoot: wantsPowerPC,
+                imagesDirectoryPath: effectiveImages,
                 clientsDirectoryPath: clientsDir,
                 serverIP: serverIP,
                 bindHost: bindHost,
@@ -200,7 +272,20 @@ struct NetBootCommand: AsyncParsableCommand {
                 netBoot1Reservations: reservation,
                 netBoot1SubnetMask: netboot1Mask,
                 netBoot1Router: netboot1Router,
-                netBoot1DNS: netboot1Dns
+                netBoot1DNS: netboot1Dns,
+                enableApple2: apple2,
+                apple2BootDirectoryPath: bootDir ?? imagesDir,
+                apple2Interface: interface,
+                apple2ServerName: name,
+                apple2Zone: zone,
+                apple2Socket: a2Socket,
+                apple2ProDOS16BootBlocksPath: prodos16BootBlocks,
+                apple2IIeBootBlocksPath: apple2eBootBlocks,
+                apple2ProDOS16ImagePath: prodos16Image,
+                apple2EnableAFP: a2Afp,
+                apple2AFPVolumeDirectoryPath: a2VolumeDir,
+                apple2AFPVolumeName: a2VolumeName,
+                apple2AFPAllowGuest: a2Guest
             )
         }
 
@@ -237,26 +322,61 @@ struct NetBootCommand: AsyncParsableCommand {
                     case .ignoredNonApplePacket, .started, .stopped:
                         break
                     }
+                },
+                onA2BootEvent: { event in
+                    switch event {
+                    case .stageActivity(let rec):
+                        print("[a2boot] \(rec.clientAddress) [\(rec.stageLabel)] — \(rec.detail)")
+                        fflush(nil)
+                    case .invalidRequest(let rawKind, let client):
+                        print("[a2boot] Rejected unknown boot type 0x\(String(rawKind, radix: 16, uppercase: true)) from \(client)")
+                        fflush(nil)
+                    case .started, .stopped:
+                        break
+                    }
                 }
             )
 
             let snap = try await coordinator.start()
-            print("Classic Mac NetBoot Server started")
-            print("  Server IP:   \(snap.serverIP)")
-            print("  BSDP/BOOTP:  udp://\(bindHost):\(snap.bsdp?.boundPort ?? bsdpPort) (ProxyDHCP yiaddr=0.0.0.0\(enableNetboot1 ? " + filtered NetBoot 1.0 BOOTP" : ""))")
-            print("  TFTP (RO):   udp://\(bindHost):\(snap.tftp?.boundPort ?? tftpPort) -> \(imagesURL.path)")
-            if snap.afpRunning {
-                print("  AFP (DSI):   tcp://\(bindHost):\(snap.afpPort ?? afpPort) (NetBootImages RO, NetBootClients RW)")
+            print("AfterTalk NetBoot Server started")
+            if config.enablePowerPCNetBoot {
+                print("  [PowerPC NetBoot]")
+                print("    Server IP:   \(snap.serverIP)")
+                print("    BSDP/BOOTP:  udp://\(bindHost):\(snap.bsdp?.boundPort ?? bsdpPort) (ProxyDHCP yiaddr=0.0.0.0\(enableNetboot1 ? " + filtered NetBoot 1.0 BOOTP" : ""))")
+                print("    TFTP (RO):   udp://\(bindHost):\(snap.tftp?.boundPort ?? tftpPort) -> \(imagesURL.path)")
+                if snap.afpRunning {
+                    print("    AFP (DSI):   tcp://\(bindHost):\(snap.afpPort ?? afpPort) (NetBootImages RO, NetBootClients RW)")
+                }
+                print("    Images:      \(snap.images.count) discovered")
+                for img in snap.images {
+                    let defTag = img.isDefault ? " [default]" : ""
+                    print("      • \(img.name)\(defTag) — booter: \(img.booterRelativePath)")
+                }
+                if snap.images.isEmpty {
+                    print("    Note: No .nbi or Mac OS ROM + .img sets found yet in \(imagesURL.path).")
+                }
             }
-            print("  Images:      \(snap.images.count) discovered")
-            for img in snap.images {
-                let defTag = img.isDefault ? " [default]" : ""
-                print("    • \(img.name)\(defTag) — booter: \(img.booterRelativePath)")
+            if let a2 = snap.apple2 {
+                print("  [Apple IIgs / IIe NetBoot (a2boot)]")
+                print("    AppleTalk:   \(a2.boundAddress ?? "—") on \(a2.interface) (zone \(a2.zone))")
+                let nbpList = a2.registeredNBPTypes.isEmpty
+                    ? "none (add boot block files)"
+                    : a2.registeredNBPTypes.map { "\(a2.serverName):\($0)@\(a2.zone)" }.joined(separator: ", ")
+                print("    NBP Names:   \(nbpList)")
+                for file in a2.bootFiles {
+                    print("      • \(file.kind.displayName): \(file.relativePath) (\(file.sizeBytes) B, \(file.blockCount) blocks)")
+                }
+                if a2.afpRunning {
+                    print("    AFP (AT):    \(a2.serverName):AFPServer@\(a2.zone) — volume '\(config.apple2.afpVolumeName)' (AFP 1.1/2.0, ProDOS Info, HasConfigInfo)")
+                }
             }
-            if snap.images.isEmpty {
-                print("  Note: No .nbi or Mac OS ROM + .img sets found yet in \(imagesURL.path).")
+            if config.enablePowerPCNetBoot && snap.apple2 != nil {
+                print("Hold 'N' on a New World PowerPC Mac or boot AppleTalk on an Apple IIgs/IIe. Press Ctrl+C to stop.")
+            } else if snap.apple2 != nil {
+                print("Set Startup Slot to AppleTalk on an Apple IIgs or Apple IIe Workstation Card to NetBoot. Press Ctrl+C to stop.")
+            } else {
+                print("Hold 'N' at startup on a New World PowerPC Mac to NetBoot. Press Ctrl+C to stop.")
             }
-            print("Hold 'N' at startup on a New World PowerPC Mac to NetBoot. Press Ctrl+C to stop.")
             fflush(nil)
 
             await CLIServerTelemetry.withHeartbeat {

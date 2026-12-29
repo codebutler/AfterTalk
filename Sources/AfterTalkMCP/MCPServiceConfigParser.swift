@@ -788,7 +788,7 @@ public enum MCPServiceConfigParser {
         return config
     }
 
-    // MARK: 8. NetBoot 2.0 / 1.0 Server
+    // MARK: 8. NetBoot 2.0 / 1.0 & Apple II (a2boot) Server
 
     /// Parse MCP `netboot` config using ``NetBootServerConfiguration/build``.
     public static func parseNetBoot(_ cfg: [String: Value]) throws -> NetBootServerConfiguration {
@@ -815,10 +815,36 @@ public enum MCPServiceConfigParser {
             }
         }
 
+        let a2Obj = cfg["apple2"]?.objectValue
+        let enableA2 = a2Obj?["enabled"]?.boolValue ?? cfg["enable_apple2"]?.boolValue ?? false
+        let a2BootDir = a2Obj?["boot_dir"]?.stringValue ?? cfg["apple2_boot_dir"]?.stringValue
+        let a2Tx = decodeTransport(a2Obj?["transport"] ?? cfg["apple2_transport"])
+        let a2ExplicitIface = a2Obj?["interface"]?.stringValue ?? cfg["apple2_interface"]?.stringValue
+        let a2Iface = (a2ExplicitIface != nil || a2Tx != nil)
+            ? resolveAppleTalkInterfaceString(explicitInterface: a2ExplicitIface, transport: a2Tx, defaultInterface: nil)
+            : nil
+        let a2Name = a2Obj?["server_name"]?.stringValue ?? cfg["apple2_server_name"]?.stringValue
+        let a2Zone = a2Obj?["zone"]?.stringValue ?? cfg["apple2_zone"]?.stringValue
+        let a2Socket = (a2Obj?["socket"]?.intValue ?? cfg["apple2_socket"]?.intValue).flatMap { v -> UInt8? in
+            (1...254).contains(v) ? UInt8(v) : nil
+        }
+        let a2P16Blocks = a2Obj?["prodos16_boot_blocks"]?.stringValue ?? cfg["apple2_prodos16_boot_blocks"]?.stringValue
+        let a2IIeBlocks = a2Obj?["apple2e_boot_blocks"]?.stringValue ?? cfg["apple2_apple2e_boot_blocks"]?.stringValue
+        let a2P16Img = a2Obj?["prodos16_image"]?.stringValue ?? cfg["apple2_prodos16_image"]?.stringValue
+        let a2EnableAFP = a2Obj?["enable_afp"]?.boolValue ?? cfg["apple2_enable_afp"]?.boolValue ?? true
+        let a2VolDir = a2Obj?["volume_dir"]?.stringValue ?? cfg["apple2_volume_dir"]?.stringValue
+        let a2VolName = a2Obj?["volume_name"]?.stringValue ?? cfg["apple2_volume_name"]?.stringValue
+        let a2AllowGuest = a2Obj?["allow_guest"]?.boolValue ?? cfg["apple2_allow_guest"]?.boolValue ?? true
+
+        // Default PowerPC NetBoot on unless the caller enabled Apple II standalone without specifying images_dir.
+        let defaultEnablePPC = !(enableA2 && cfg["images_dir"] == nil)
+        let enablePPC = cfg["enable_ppc"]?.boolValue ?? defaultEnablePPC
+
         let shadowBytes = cfg["default_shadow_size_bytes"]?.intValue.map { UInt64(max(0, $0)) }
             ?? NetBootServerConfiguration.Defaults.defaultShadowSizeBytes
 
         return try NetBootServerConfiguration.build(
+            enablePowerPCNetBoot: enablePPC,
             imagesDirectoryPath: imagesDir,
             clientsDirectoryPath: cfg["clients_dir"]?.stringValue,
             serverIP: cfg["server_ip"]?.stringValue,
@@ -839,7 +865,20 @@ public enum MCPServiceConfigParser {
             netBoot1SubnetMask: nb1Mask,
             netBoot1Router: nb1Router,
             netBoot1DNS: nb1DNS,
-            netBoot1LeaseSeconds: nb1Lease
+            netBoot1LeaseSeconds: nb1Lease,
+            enableApple2: enableA2,
+            apple2BootDirectoryPath: a2BootDir,
+            apple2Interface: a2Iface,
+            apple2ServerName: a2Name,
+            apple2Zone: a2Zone,
+            apple2Socket: a2Socket,
+            apple2ProDOS16BootBlocksPath: a2P16Blocks,
+            apple2IIeBootBlocksPath: a2IIeBlocks,
+            apple2ProDOS16ImagePath: a2P16Img,
+            apple2EnableAFP: a2EnableAFP,
+            apple2AFPVolumeDirectoryPath: a2VolDir,
+            apple2AFPVolumeName: a2VolName,
+            apple2AFPAllowGuest: a2AllowGuest
         )
     }
 

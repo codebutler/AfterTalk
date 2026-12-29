@@ -810,29 +810,37 @@ aft afp backup --dest ~/VintageBackups/Quadra800 --list-snapshots --overdue-hour
 In the AfterTalk desktop app, configure vintage Mac backup targets and schedules under **Settings → Backups** and monitor live progress, snapshot history, and overdue warnings in **Backup Activity**. Over MCP, manage scheduled backups through `service_start(kind: "backup")`, `service_status`, and `service_action` (`list_jobs`, `add_job`, `remove_job`, `run_now`, `cancel`, `list_snapshots`, `refresh`).
 ### Classic Mac NetBoot Server (`aft netboot`)
 
-Boot New World ROM PowerPC Macs (iMac G3, B&W G3, Power Mac G4, iBook, PowerBook G3/G4) diskless over Ethernet (hold `N` at startup) using ProxyDHCP Apple BSDP (`AAPLBSDPC`), read-only TFTP (`Mac OS ROM`), and AfterTalk's integrated `AFPServer` over TCP/DSI:
+Boot New World ROM PowerPC Macs (iMac G3, B&W G3, Power Mac G4, iBook, PowerBook G3/G4) diskless over Ethernet (hold `N` at startup) using ProxyDHCP Apple BSDP (`AAPLBSDPC`), read-only TFTP (`Mac OS ROM`), and AfterTalk's integrated `AFPServer` over TCP/DSI, **and** diskless-boot Apple IIgs (ROM 01/03) and Apple IIe Workstation Card / Mac LC //e Card machines via the `a2boot` AppleTalk NBP/ATP responder (`Apple //gs`, `Apple //e Boot`, `ProDOS16 Image`) paired with AfterTalk's AppleTalk AFP 1.1/2.0 server (`ProDOS Info` + `HasConfigInfo`):
 
 ```bash
-# List discovered .nbi bundles or Mac OS ROM + .img boot sets
+# List discovered PowerPC .nbi / Mac OS ROM sets and Apple II a2boot files
 aft netboot list --images-dir ~/NetBoot
 
-# Inspect per-client writable NetBoot shadow images
+# Inspect per-client writable PowerPC NetBoot shadow images
 aft netboot shadows --clients-dir ~/NetBoot/NetBootClients
 
-# Start ProxyDHCP BSDP (UDP 67, yiaddr=0.0.0.0) + TFTP (UDP 69) + AFP-over-TCP (548)
+# Start PowerPC ProxyDHCP BSDP (UDP 67, yiaddr=0.0.0.0) + TFTP (UDP 69) + AFP-over-TCP (548)
 # (Use sudo on macOS/Linux to bind privileged ports 67 and 69)
 sudo aft netboot serve --images-dir ~/NetBoot
 
-# Optional: enable strictly-filtered Classic NetBoot 1.0 BOOTP (macnc) for 1999 B&W G3 / early iMac G3
-# (disabled by default; strictly ignores non-Apple DHCP/BOOTP traffic)
+# Start standalone Apple IIgs / Apple IIe diskless NetBoot (a2boot ATP socket 3 + AppleTalk AFP 1.1/2.0)
+# Works over TashTalk USB LocalTalk, zero-privilege LToUDP, or EtherTalk without binding UDP 67/69!
+aft netboot serve --apple2 --boot-dir ~/NetBoot/a2boot --interface ltoudp
+aft netboot serve --apple2 --boot-dir ~/NetBoot/a2boot \
+  --interface tashtalk:/dev/cu.usbserial-FT1234 \
+  --a2-volume-dir ~/NetBoot/a2boot/A2FILES \
+  --a2-volume-name "Apple II Boot"
+
+# Optional: run PowerPC NetBoot + NetBoot 1.0 BOOTP (macnc) + Apple II a2boot simultaneously
 sudo aft netboot serve --images-dir ~/NetBoot \
   --enable-netboot1 \
   --reservation 00:05:02:8a:14:c2=192.168.1.241 \
   --netboot1-range 192.168.1.240-192.168.1.249 \
-  --netboot1-mask 255.255.255.0
+  --netboot1-mask 255.255.255.0 \
+  --apple2 --boot-dir ~/NetBoot/a2boot --interface en0
 ```
 
-In AfterTalk, open **Settings → NetBoot** (or **Network → NetBoot Settings...**) to select your NetBoot images folder, inspect discovered `.nbi` / `Mac OS ROM` sets, and configure optional NetBoot 1.0 BOOTP reservations, and open **NetBoot Activity** (**Network → NetBoot Activity...** or **Activity...** in the Settings header) to monitor live BSDP, NetBoot 1.0, TFTP, and AFP boot events.
+In AfterTalk, open **Settings → NetBoot** (or **Network → NetBoot Settings...**) to configure **PowerPC Macs** (`.nbi` / `Mac OS ROM` images and optional NetBoot 1.0 BOOTP reservations) and **Apple IIgs / IIe** (`a2boot` Stage 0–2 boot files, AppleTalk interface, and paired AFP 1.1/2.0 ProDOS/GS/OS startup volume), and open **NetBoot Activity** (**Network → NetBoot Activity...** or **Activity...** in the Settings header) to monitor live BSDP, NetBoot 1.0, TFTP, `a2boot`, and AFP boot events.
 
 ### Classic Mac Archives, Disk Images & Resources (`aft mac`)
 
