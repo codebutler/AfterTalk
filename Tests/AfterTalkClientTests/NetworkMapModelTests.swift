@@ -11,7 +11,8 @@
 //   (multi-fabric or 6+ devices on one fabric, vertical rail at gwX + 10, zero bend)
 // - Left-to-Right vertical splitter bar (`vcol`) with zero detour bends & zero chaining
 // - Active-only filtering (strictly hides disconnected P2P peers & inactive/empty ports)
-// - Wire styling (neutral solid trunk, dotted stub for Relayed P2P, solid LAN vs dashed remote)
+// - Wire styling (solid local LAN/router stubs, dashed Direct P2P/AURP/ARAP stubs,
+//   dotted Relayed P2P stubs, and always-solid colored Level 2 -> Level 3 fabric spines)
 // - Clean single-interface labels (`EtherTalk`, `LocalTalk`, `TCP/IP`, `ARAP Dial-In`),
 //   appending interface suffix only when 2+ active ports share a fabric
 // - OS-era Mac icon selection (ANA Gestalt('sysv') BCD, osVersion text, AFP version/machineType)
@@ -585,7 +586,7 @@ final class NetworkMapModelTests: XCTestCase {
         XCTAssertTrue(sevenLR.tapDots.filter(\.isTrunk).isEmpty, "Single-gateway Left-to-Right straight trunk must remain dot-free")
     }
 
-    // MARK: - Wire Styling (Solid Local, Dashed Remote, Dotted Relayed P2P Trunk Stub)
+    // MARK: - Wire Styling (Solid Local Stubs, Dashed Remote Stubs, Dotted Relayed P2P Stub, Always-Solid Fabric Spines)
 
     func testWireStylingForDirectVsRelayedP2PAndAllFabrics() {
         let input = NetworkMapInput(
@@ -600,6 +601,7 @@ final class NetworkMapModelTests: XCTestCase {
                 NetworkMapNBPEntityInput(id: "p1", object: "Direct Mac", type: "AFPServer", zone: "DirectZone", network: 41001, node: 10, socket: 254, interfaceName: "p2p:direct", isAFP: true),
                 NetworkMapNBPEntityInput(id: "p2", object: "Relayed Mac", type: "AFPServer", zone: "RelayZone", network: 41002, node: 10, socket: 254, interfaceName: "p2p:relayed", isAFP: true),
                 NetworkMapNBPEntityInput(id: "r1", object: "Museum Server", type: "AFPServer", zone: "Museum", network: 301, node: 9, socket: 254, interfaceName: "aurp:gw1", isAFP: true),
+                NetworkMapNBPEntityInput(id: "r2", object: "Lab Annex", type: "AFPServer", zone: "Annex", network: 401, node: 9, socket: 254, interfaceName: "en0", isAFP: true),
             ],
             tcpServers: [
                 NetworkMapTCPServerInput(id: "t1", name: "Mac mini G4", host: "192.168.1.40", port: 548),
@@ -610,6 +612,7 @@ final class NetworkMapModelTests: XCTestCase {
             ],
             routerGateways: [
                 NetworkMapRouterGatewayInput(id: "gw1", label: "AURP Tunnel", isAURP: true, portID: "aurp:gw1", hopCount: 2, networkRanges: [(300, 310)], zones: ["Museum"]),
+                NetworkMapRouterGatewayInput(id: "gw2", label: "Local RTMP Router", isAURP: false, portID: "en0", hopCount: 1, networkRanges: [(400, 410)], zones: ["Annex"]),
             ],
             arapClients: [
                 NetworkMapARAPClientInput(id: "arap-1", label: "PowerBook 1400", protocolLabel: "ARAP 2.0", addressDisplay: "500.2", zone: "Dial-In", network: 500, node: 2),
@@ -620,18 +623,73 @@ final class NetworkMapModelTests: XCTestCase {
         XCTAssertEqual(snap.activeFabrics, NetworkMapFabric.allCases)
         assertBothOrientationsValid(snap)
 
-        let td = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: .topDown)
+        // Verify exact snapshot-level edge styles before layout
+        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "port:etherTalk:en0" }?.style, .solid)
+        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "port:localTalk:tt0" }?.style, .solid)
+        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "port:tcpIP:tcp" }?.style, .solid)
+        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "router:gw2" }?.style, .solid)
+        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "p2p:direct" }?.style, .dashed)
+        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "router:gw1" }?.style, .dashed)
+        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == NetworkMapSnapshot.arapGatewayNodeID }?.style, .dashed)
+        XCTAssertEqual(snap.edges.first { $0.isTrunk && $0.toNodeID == "p2p:relayed" }?.style, .dotted)
+        XCTAssertTrue(
+            snap.edges.filter { !$0.isTrunk }.allSatisfy { $0.style == .solid },
+            "All Level 2 -> Level 3 snapshot edges (including P2P, Router, ARAP) must be solid"
+        )
 
-        // Direct P2P trunk stub is SOLID neutral; Relayed P2P trunk stub is DOTTED!
-        let directStub = td.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "p2p:direct" }
-        let relayedStub = td.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "p2p:relayed" }
-        XCTAssertEqual(directStub?.edge.style, .solid)
-        XCTAssertEqual(relayedStub?.edge.style, .dotted)
+        // Verify routed edge styles in BOTH Top-Down and Left-to-Right orientations
+        for orientation in NetworkMapOrientation.allCases {
+            let layout = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: orientation)
 
-        // Non-trunk fabric edges: LAN solid, P2P/Router/ARAP dashed!
-        let fabricEdges = td.edges.filter { !$0.edge.isTrunk }
-        XCTAssertTrue(fabricEdges.filter { $0.edge.fabric == .etherTalk || $0.edge.fabric == .localTalk || $0.edge.fabric == .tcpIP }.allSatisfy { $0.edge.style == .solid })
-        XCTAssertTrue(fabricEdges.filter { $0.edge.fabric == .p2p || $0.edge.fabric == .router || $0.edge.fabric == .arap }.allSatisfy { $0.edge.style == .dashed })
+            // Hub -> local interfaces & local non-tunneled RTMP router stubs are SOLID
+            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "port:etherTalk:en0" }?.edge.style, .solid, "EtherTalk stub in \(orientation)")
+            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "port:localTalk:tt0" }?.edge.style, .solid, "LocalTalk stub in \(orientation)")
+            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "port:tcpIP:tcp" }?.edge.style, .solid, "TCP/IP stub in \(orientation)")
+            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "router:gw2" }?.edge.style, .solid, "Local RTMP router stub in \(orientation)")
+
+            // Hub -> Direct P2P / AURP Router / ARAP Dial-In stubs are DASHED
+            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "p2p:direct" }?.edge.style, .dashed, "Direct P2P stub in \(orientation)")
+            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "router:gw1" }?.edge.style, .dashed, "AURP router stub in \(orientation)")
+            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == NetworkMapSnapshot.arapGatewayNodeID }?.edge.style, .dashed, "ARAP stub in \(orientation)")
+
+            // Hub -> Relayed P2P stub is DOTTED
+            XCTAssertEqual(layout.edges.first { $0.edge.isTrunk && $0.edge.toNodeID == "p2p:relayed" }?.edge.style, .dotted, "Relayed P2P stub in \(orientation)")
+
+            // ALL Level 2 -> Level 3 Gateway/Peer -> Device edges (including under P2P, Router, ARAP) are SOLID
+            let fabricEdges = layout.edges.filter { !$0.edge.isTrunk }
+            XCTAssertFalse(fabricEdges.isEmpty)
+            for fabric in NetworkMapFabric.allCases {
+                let edgesForFabric = fabricEdges.filter { $0.edge.fabric == fabric }
+                XCTAssertFalse(edgesForFabric.isEmpty, "Expected fabric edges for \(fabric) in \(orientation)")
+                XCTAssertTrue(
+                    edgesForFabric.allSatisfy { $0.edge.style == .solid },
+                    "All Level 2 -> Level 3 edges for \(fabric) must be solid in \(orientation)"
+                )
+            }
+        }
+
+        // Single-gateway remote P2P map (solo Direct P2P and solo Relayed P2P) keeps a single uniform dashed/dotted hub->peer link
+        for isRelayed in [false, true] {
+            let soloSnap = NetworkMapSnapshot.build(from: NetworkMapInput(
+                hubName: "Studio Mac",
+                nbpEntities: [
+                    NetworkMapNBPEntityInput(id: "solo-1", object: "PowerBook G3", type: "AFPServer", zone: "Alice", network: 41001, node: 10, socket: 254, interfaceName: "p2p:solo", isAFP: true),
+                ],
+                p2pPeers: [
+                    NetworkMapP2PPeerInput(peerID: "solo", displayName: "Alice", zoneName: "Alice", isConnected: true, isRelayed: isRelayed, virtualNetworks: [41001]),
+                ]
+            ))
+            let expectedStubStyle: NetworkMapEdgeStyle = isRelayed ? .dotted : .dashed
+            for orientation in NetworkMapOrientation.allCases {
+                let layout = NetworkMapLayoutEngine.layout(snapshot: soloSnap, orientation: orientation)
+                assertStrictlyOrthogonalEdges(layout)
+                assertZeroNodeOverlaps(layout)
+                let trunkEdges = layout.edges.filter { $0.edge.isTrunk }
+                XCTAssertEqual(trunkEdges.count, 1, "Single remote gateway should emit one uniform trunk edge in \(orientation)")
+                XCTAssertEqual(trunkEdges.first?.edge.style, expectedStubStyle)
+                XCTAssertTrue(layout.edges.filter { !$0.edge.isTrunk }.allSatisfy { $0.edge.style == .solid })
+            }
+        }
 
         // ARAP Dial-In has a proper Level-2 gateway (`gw:arap`) with Level-3 `PowerBook 1400` hanging beneath it
         let arapGw = snap.nodes.first { $0.kind == .arapGateway }
