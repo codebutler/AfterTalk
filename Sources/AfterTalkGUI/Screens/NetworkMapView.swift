@@ -6,8 +6,8 @@
 // - Two persisted orientations (`Top-Down` default + `Left-to-Right`) toggled via a
 //   compact Platinum bevel control right beside `- | Fit | +` inside the canvas
 // - Classic Mac 2x2 Dither canvas background (tiled 128x128 RGBA texture, crisp @1x & @2x)
-// - Pixel-crisp 90° orthogonal wires (zero 1px corner notches, dashed/dotted Hub -> remote
-//   gateway/peer trunk stubs, solid colored fabric spines with crisp 5x5 tap dots)
+// - Pixel-crisp 90° orthogonal wires (zero 1px corner notches, tight/wide 2x2pt square-dot
+//   Hub -> remote gateway/peer trunk stubs, solid colored fabric spines with crisp 5x5 tap dots)
 // - Ultra-clean Platinum cards (zero subtext, zero thick left stripe, zero hover flash,
 //   frameless 14x14/16x16 service icons with instant Platinum tooltips, OS-era Mac icons)
 // - Accent-derived Platinum selection + keyboard-only `focus-visible` ring + full spatial
@@ -1778,28 +1778,32 @@ struct NetworkMapView: Screen {
                 }
 
             case .dashed:
-                // 8.5pt period with 3.5pt gap renders 3 crisp 6pt dashes on the 25pt Top-Down stub
-                // and 4 crisp 5.4pt dashes on the 32pt Left-to-Right stub — clearly distinct from .dotted.
-                drawSymmetricPatternSegment(
+                // Direct remote/tunnel/dial-in link (Direct P2P, AURP Router, ARAP Dial-In):
+                // Tight Dots — crisp 2x2pt square dots with ~2pt gap (never stretched into dashes).
+                drawSquareDotSegment(
                     dl: dl,
                     ax: ax, ay: ay, bx: bx, by: by,
-                    targetPeriod: 8.5,
-                    gap: 3.5,
-                    minCount: 2,
-                    minMark: 2.0,
+                    dotSize: 2.0,
+                    targetPeriod: 4.0,
+                    targetGap: 2.0,
+                    minCount: 3,
+                    alignStartToBar: edgeLayout.tapStart,
                     halfLo: half,
                     halfHi: half,
                     color: color
                 )
 
             case .dotted:
-                drawSymmetricPatternSegment(
+                // Indirect Relayed P2P peer (`isRelayed == true`):
+                // Wide Dots — crisp 2x2pt square dots with ~5pt gap.
+                drawSquareDotSegment(
                     dl: dl,
                     ax: ax, ay: ay, bx: bx, by: by,
-                    targetPeriod: 5.0,
-                    gap: 2.5,
-                    minCount: 3,
-                    minMark: 1.4,
+                    dotSize: 2.0,
+                    targetPeriod: 7.0,
+                    targetGap: 5.0,
+                    minCount: 2,
+                    alignStartToBar: edgeLayout.tapStart,
                     halfLo: half,
                     halfHi: half,
                     color: color
@@ -1808,40 +1812,55 @@ struct NetworkMapView: Screen {
         }
     }
 
-    /// Draws an exact integer number of symmetric dashes or dots along a strictly orthogonal segment
-    /// so both endpoints anchor cleanly with zero awkward 1px stubs.
-    private func drawSymmetricPatternSegment(
+    /// Draws an exact integer count of crisp fixed-size square dots (`dotSize x dotSize`, e.g. 2x2pt)
+    /// along a strictly orthogonal segment, adjusting only the open gap between dots so both endpoints
+    /// align cleanly without stretching dots into rectangular dashes.
+    ///
+    /// When `alignStartToBar` is `true` (a stub branching off a perpendicular solid distribution bar),
+    /// dot 0 aligns flush on the 2x2pt bar corner `[start - halfLo, start + halfHi]` so no awkward
+    /// 1pt nub protrudes from the bar.
+    private func drawSquareDotSegment(
         dl: UnsafeMutablePointer<ImDrawList>,
         ax: Float, ay: Float, bx: Float, by: Float,
+        dotSize: Float,
         targetPeriod: Float,
-        gap: Float,
+        targetGap: Float,
         minCount: Int,
-        minMark: Float,
+        alignStartToBar: Bool,
         halfLo: Float,
         halfHi: Float,
         color: ImU32
     ) {
         let isHorizontal = abs(ay - by) <= 0.5
-        let len = isHorizontal ? abs(bx - ax) : abs(by - ay)
-        guard len >= 1.0 else { return }
+        let rawStart = isHorizontal ? min(ax, bx) : min(ay, by)
+        let rawEnd = isHorizontal ? max(ax, bx) : max(ay, by)
+        let sStart = alignStartToBar ? (rawStart - halfLo) : rawStart
+        let sEnd = rawEnd
+        let span = sEnd - sStart
+        guard span >= 1.0 else { return }
 
-        let count = max(minCount, Int(((len + gap) / max(3.0, targetPeriod)).rounded()))
-        let mark = (len - Float(count - 1) * gap) / Float(count)
-        if mark < minMark {
-            // Segment too short for clean dashes -> draw solid flush segment
+        // Ensure at least two dots with a visible >= 1pt gap can fit; otherwise draw a solid flush segment.
+        let maxFittingCount = Int(((span + 1.0) / (dotSize + 1.0)).rounded(.down))
+        guard maxFittingCount >= 2 else {
             if isHorizontal {
-                CImGui_DrawListAddRectFilled(dl, min(ax, bx), ay - halfLo, max(ax, bx), ay + halfHi, color)
+                CImGui_DrawListAddRectFilled(dl, rawStart, ay - halfLo, rawEnd, ay + halfHi, color)
             } else {
-                CImGui_DrawListAddRectFilled(dl, ax - halfLo, min(ay, by), ax + halfHi, max(ay, by), color)
+                CImGui_DrawListAddRectFilled(dl, ax - halfLo, rawStart, ax + halfHi, rawEnd, color)
             }
             return
         }
 
-        let start = isHorizontal ? min(ax, bx) : min(ay, by)
+        let desiredCount = max(minCount, Int(((span + targetGap) / max(3.0, targetPeriod)).rounded()))
+        let count = min(maxFittingCount, max(2, desiredCount))
+        let actualGap = (span - Float(count) * dotSize) / Float(count - 1)
+
         for i in 0..<count {
-            let s0 = start + Float(i) * (mark + gap)
-            let s1 = s0 + mark
-            guard s1 > s0 else { continue }
+            let rawS0: Float = (i == count - 1)
+                ? (sEnd - dotSize)
+                : (sStart + Float(i) * (dotSize + actualGap))
+            // Snap to 0.5pt (exact 1px at 2x Retina) while keeping every dot a crisp dotSize x dotSize square.
+            let s0 = (rawS0 * 2.0).rounded() * 0.5
+            let s1 = s0 + dotSize
             if isHorizontal {
                 CImGui_DrawListAddRectFilled(dl, s0, ay - halfLo, s1, ay + halfHi, color)
             } else {

@@ -132,10 +132,10 @@ public enum NetworkMapFabric: String, CaseIterable, Codable, Sendable, Hashable 
         }
     }
 
-    /// Whether the Level-1 Hub -> Level-2 Gateway trunk stub renders as a dashed stroke
-    /// (remote/internet/tunnel/dial-in links).
-    /// Solid for local LAN interfaces (`EtherTalk`, `LocalTalk`, `TCP/IP`); dashed for
-    /// remote/tunneled/dial-in fabrics (`P2P`, remote/AURP `Router`, `ARAP Dial-In`).
+    /// Whether the Level-1 Hub -> Level-2 Gateway trunk stub renders with a non-solid remote stroke
+    /// (tight 2x2pt square dots for direct remote/tunnel/dial-in links).
+    /// Solid for local LAN interfaces (`EtherTalk`, `LocalTalk`, `TCP/IP`); non-solid (`.dashed`
+    /// -> tight dots) for remote/tunneled/dial-in fabrics (`P2P`, remote/AURP `Router`, `ARAP Dial-In`).
     /// Level-2 Gateway -> Level-3 Device fabric spines are always solid.
     public var isDashed: Bool {
         switch self {
@@ -476,9 +476,9 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
 public enum NetworkMapEdgeStyle: String, Codable, Sendable, Hashable {
     /// Solid 2px stroke (local LAN & non-tunneled router trunk stubs, plus all Level 2 -> Level 3 fabric spines).
     case solid
-    /// Symmetric per-segment dashed stroke (Hub -> remote/tunneled/dial-in gateway trunk stubs: Direct P2P, AURP Router, ARAP Dial-In).
+    /// Tight 2x2pt square dots (~2pt gap) for Hub -> direct remote/tunneled/dial-in gateway stubs (Direct P2P, AURP Router, ARAP Dial-In).
     case dashed
-    /// Fine dotted stroke (Hub -> indirect Relayed TURN P2P peer trunk stub).
+    /// Wide 2x2pt square dots (~5pt gap) for Hub -> indirect Relayed TURN P2P peer trunk stubs.
     case dotted
 }
 
@@ -2549,7 +2549,8 @@ public enum NetworkMapLayoutEngine {
                 points: [
                     NetworkMapPoint(x: gwTopX, y: stubStartY),
                     NetworkMapPoint(x: gwTopX, y: gwY),
-                ]
+                ],
+                tapStart: !isSingleDirectTrunk
             ))
 
             // Base hub -> gateway orthogonal pulse path
@@ -2940,7 +2941,8 @@ public enum NetworkMapLayoutEngine {
                 points: [
                     NetworkMapPoint(x: stubStartX, y: cy),
                     NetworkMapPoint(x: gwX, y: cy),
-                ]
+                ],
+                tapStart: !isSingleDirectTrunk
             ))
 
             let gwPath = simplifyOrthogonal([
