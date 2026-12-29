@@ -106,7 +106,7 @@ struct NetworkMapInspectorDialog: Screen {
                         ForEachIndex(serviceItems.indices) { i in
                             let cap = serviceItems[i]
                             let detail = NetworkMapView.serviceTooltipDetail(for: node, capability: cap, snapshot: snapshot)
-                            let tex = NetworkMapView.serviceIconTexture(for: cap)
+                            let tex = NetworkMapView.serviceIconTexture(for: cap, node: node)
                             if tex != ImTextureID_Invalid {
                                 Image(textureID: tex, size: ImVec2(16, 16))
                                 SameLine(spacing: 8)

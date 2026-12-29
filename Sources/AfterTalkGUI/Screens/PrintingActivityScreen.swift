@@ -121,6 +121,7 @@ struct PrintingActivityScreen: Screen {
 
                         renderPrinterStatusCell(
                             name: "LaserWriter",
+                            printerType: .laserWriter,
                             enabled: printing.enableLaserWriter,
                             isRunning: printing.isRunning,
                             activeDetail: "Active"
@@ -129,6 +130,7 @@ struct PrintingActivityScreen: Screen {
                         SetCursorPos(ImVec2(originX + col2X, row1Y))
                         renderPrinterStatusCell(
                             name: "ImageWriter II",
+                            printerType: .imageWriterII,
                             enabled: printing.enableImageWriterII,
                             isRunning: printing.isRunning,
                             activeDetail: "Active"
@@ -137,6 +139,7 @@ struct PrintingActivityScreen: Screen {
                         SetCursorPos(ImVec2(originX + col3X, row1Y))
                         renderPrinterStatusCell(
                             name: "ImageWriter LQ",
+                            printerType: .imageWriterLQ,
                             enabled: printing.enableImageWriterLQ,
                             isRunning: printing.isRunning,
                             activeDetail: "Active"
@@ -145,6 +148,7 @@ struct PrintingActivityScreen: Screen {
                         let row2Y = UI.cursorPos.y
                         renderPrinterStatusCell(
                             name: "DeskWriter",
+                            printerType: .deskWriter,
                             enabled: printing.enableDeskWriter,
                             isRunning: printing.isRunning,
                             activeDetail: "Active"
@@ -153,6 +157,7 @@ struct PrintingActivityScreen: Screen {
                         SetCursorPos(ImVec2(originX + col2X, row2Y))
                         renderPrinterStatusCell(
                             name: "StyleWriter",
+                            printerType: .styleWriter,
                             enabled: printing.enableStyleWriter,
                             isRunning: printing.isRunning,
                             activeDetail: "Active"
@@ -167,6 +172,7 @@ struct PrintingActivityScreen: Screen {
                         }()
                         renderPrinterStatusCell(
                             name: "LPR",
+                            printerType: nil,
                             enabled: printing.enableLPR,
                             isRunning: printing.isRunning,
                             activeDetail: lprActiveDetail
@@ -221,7 +227,7 @@ struct PrintingActivityScreen: Screen {
                             outerSize: ImVec2(avail.x, tableH)
                         ) { [self] in
                             TableSetupColumn("Job Name", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.27)
-                            TableSetupColumn("Printer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 112)
+                            TableSetupColumn("Printer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 124)
                             TableSetupColumn("Transport", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
                             TableSetupColumn("Source / User", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.21)
                             TableSetupColumn("Format / Output", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.21)
@@ -283,6 +289,11 @@ struct PrintingActivityScreen: Screen {
 
                                 // Column 2: Printer Type
                                 TableNextColumn()
+                                Image(
+                                    textureID: SystemIconTextures.shared.printerIcon(for: job.printerType, large: false),
+                                    size: ImVec2(14, 14)
+                                )
+                                SameLine(spacing: 5)
                                 Text(job.printerType.displayName)
                                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
 
@@ -385,11 +396,14 @@ struct PrintingActivityScreen: Screen {
 
     @UIBuilder private func renderPrinterStatusCell(
         name: String,
+        printerType: ClassicPrinterType?,
         enabled: Bool,
         isRunning: Bool,
         activeDetail: String
     ) -> Void {
-        Image(textureID: SystemIconTextures.shared.laserWriter16, size: ImVec2(14, 14))
+        let iconTex = printerType.map { SystemIconTextures.shared.printerIcon(for: $0, large: false) }
+            ?? SystemIconTextures.shared.laserWriter16
+        Image(textureID: iconTex, size: ImVec2(14, 14))
         SameLine(spacing: 5)
         if !enabled {
             TextDisabled("\(name): Off")

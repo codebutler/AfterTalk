@@ -94,6 +94,7 @@ extension ScreenshotCapture {
                 DiscoveredServer(object: "Quadra 800", type: "Workstation", zone: "Engineering", network: 100, node: 42, socket: 4, interface: "en0"),
                 DiscoveredServer(object: "LaserWriter 16/600 PS", type: "LaserWriter", zone: "Engineering", network: 100, node: 71, socket: 129, interface: "en0"),
                 DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "LocalTalk", network: 200, node: 88, socket: 254, interface: tashTalkIface),
+                DiscoveredServer(object: "ImageWriter II", type: "ImageWriter", zone: "LocalTalk", network: 200, node: 44, socket: 250, interface: tashTalkIface),
                 DiscoveredServer(object: "PowerMac G4", type: "AFPServer", zone: "Alice Lab", network: 41000, node: 12, socket: 254, interface: "p2p:alice-peer-01"),
                 DiscoveredServer(object: "AppleShare IP 6.3", type: "AFPServer", zone: "GlobalTalk", network: 4201, node: 9, socket: 254, interface: "aurp:air.globaltalk.example:387"),
             ],
@@ -332,6 +333,12 @@ extension ScreenshotCapture {
             appState.selectChooserService(.appleShare)
             await waitFrames(300)
             await snap("06-network-map-chooser-toggle-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            // 7. Classic Chooser Printers tab showing ImageWriter II + LaserWriter 16/600 PS icons
+            appState.discoveredPrinters = appState.nbpBrowser.laserWriters
+            appState.selectChooserService(.printers)
+            await waitFrames(300)
+            await snap("07-chooser-printers-\(suffix).png", in: outputDir, focusedOnly: true)
         }
 
         await capturePair("light", mode: .light)

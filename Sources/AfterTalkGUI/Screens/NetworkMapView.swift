@@ -1009,6 +1009,8 @@ struct NetworkMapView: Screen {
             return icons.appleShare32
         case .printer:
             return icons.laserWriter32
+        case .imageWriter:
+            return icons.imageWriter32 != ImTextureID_Invalid ? icons.imageWriter32 : icons.laserWriter32
         case .remoteControl:
             return icons.remoteControl32
         case .workstation:
@@ -1016,12 +1018,21 @@ struct NetworkMapView: Screen {
         }
     }
 
-    static func serviceIconTexture(for capability: NetworkMapServiceCapability) -> ImTextureID {
+    static func serviceIconTexture(
+        for capability: NetworkMapServiceCapability,
+        node: NetworkMapNode? = nil
+    ) -> ImTextureID {
         let icons = SystemIconTextures.shared
         switch capability {
         case .afp: return icons.fileSharing16
         case .ana, .timbuktu: return icons.remoteControl16
-        case .pap: return icons.laserWriter16
+        case .pap:
+            if let node,
+               node.rawServiceNames.contains(where: { NetworkMapSnapshot.isImageWriterNBPType($0) }),
+               icons.imageWriter16 != ImTextureID_Invalid {
+                return icons.imageWriter16
+            }
+            return icons.laserWriter16
         case .ppc: return icons.application16
         case .macIP: return icons.macip16
         case .time: return icons.time16
@@ -1465,7 +1476,7 @@ struct NetworkMapView: Screen {
 
         // Frameless 14x14/16x16 Platinum service icons (5px spacing, ZERO gray border box!)
         for (cap, sRect) in entry.serviceIconRects {
-            let svcTex = Self.serviceIconTexture(for: cap)
+            let svcTex = Self.serviceIconTexture(for: cap, node: node)
             if svcTex != ImTextureID_Invalid {
                 CImGui_DrawListAddImage(
                     dl,
@@ -1768,7 +1779,7 @@ struct NetworkMapView: Screen {
                         dl: dl,
                         anchor: iconRect,
                         bounds: canvasRect,
-                        icon: Self.serviceIconTexture(for: cap),
+                        icon: Self.serviceIconTexture(for: cap, node: entry.layout.node),
                         title: detail.title,
                         subtitle: detail.subtitle,
                         isDark: isDark
