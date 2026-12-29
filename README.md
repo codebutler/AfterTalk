@@ -57,8 +57,10 @@ vintage AppleTalk printers to iOS, iPadOS, and macOS over **AirPrint / IPP 2.0**
 ## Remote control
 
 Open your vintage Mac’s screen in a window and use your modern keyboard and mouse to
-control it. Send files, chat by text or voice, or broadcast an announcement. To walk
-a friend through a task, share your own screen on their Mac. For older Macs, try **Timbuktu Pro**.
+control it — complete with crisp 1× PNG screenshots, live animated GIF screen recording,
+and a **Keys ▾** menu for Classic Mac shortcuts like `Cmd+Shift+3`, Force Quit, and MacsBug.
+Send files, chat by text or voice, or broadcast an announcement. To walk a friend through
+a task, share your own screen on their Mac. For older Macs, try **Timbuktu Pro**.
 
 Want Finder to list every disk on another Mac? Open the **Script Editor**,
 look up the commands Finder understands and run an AppleScript from your modern computer.
@@ -160,8 +162,8 @@ Linking and Remote Control setup), install the official [Agent Skill](skills/aft
 | Scheduled incremental AFP backups (timestamped hard-linked snapshots, dual-fork + FinderInfo preservation, JSON manifests, overdue health alerts) | [Scheduled Backups (`aft afp backup`)](docs/REFERENCE.md#scheduled-incremental-afp-backups-aft-afp-backup) |
 | Native Finder mounts (macOS FSKit & Linux FUSE 3) | [macOS FSKit](docs/REFERENCE.md#fskit-extension-macos-26) · [Linux FUSE 3](docs/REFERENCE.md#mounting-afp-volumes-on-linux-fuse-3) |
 | AppleTalk, LPR & AirPrint printing (virtual & physical printers, AirPrint/IPP 2.0 bridge, LaserWriter Utility) | [AppleTalk Printing (`aft print`)](docs/REFERENCE.md#appletalk-printing-aft-print) |
-| Remote control — ANA 4.0 / ARD 1.x (Observe, Control, Lock, Chat, Copy Items, Quit, Audio Announce/Talk, Share Screen) | [Apple Network Assistant (`aft ana`)](docs/REFERENCE.md#apple-network-assistant-aft-ana) |
-| Remote control — Timbuktu Pro 3.0–5.0 (System 7.5+ Observe, Control, FlashNote, Service 4 Clipboard Sync) | [Timbuktu Pro (`aft timbuktu`)](docs/REFERENCE.md#timbuktu-pro-remote-control-aft-timbuktu) |
+| Remote control — ANA 4.0 / ARD 1.x (Observe, Control, 1× Screenshot, GIF Recording, Special Keys, Lock, Chat, Copy Items, Quit, Audio Announce/Talk, Share Screen) | [Apple Network Assistant (`aft ana`)](docs/REFERENCE.md#apple-network-assistant-aft-ana) |
+| Remote control — Timbuktu Pro 3.0–5.0 (System 7.5+ Observe, Control, 1× Screenshot, GIF Recording, Special Keys, FlashNote, Service 4 Clipboard Sync) | [Timbuktu Pro (`aft timbuktu`)](docs/REFERENCE.md#timbuktu-pro-remote-control-aft-timbuktu) |
 | Program Linking, Bidirectional Clipboard Sync, AppleScript Engine & Platinum Script Editor | [Program Linking (`aft ppc`)](docs/REFERENCE.md#program-linking--remote-apple-events-aft-ppc) |
 | Retro Web Proxy & TLS Bridge (HTTPS, HTML/CSS rewriting, Wayback, IRC/mail) | [Retro HTTP Proxy & TLS Bridge (`aft proxy`)](docs/REFERENCE.md#retro-http-proxy--tls-bridge-aft-proxy) |
 | MacIP Gateway (IPv4 NAT over AppleTalk for MacTCP & Open Transport) | [MacIP Gateway (`aft macip`)](docs/REFERENCE.md#macip-gateway-aft-macip) |

@@ -477,7 +477,7 @@ aft ana announce --interface vmenet0 "Lab PowerMac G3" --mic --duration 15
 aft ana talk --transport udp 192.168.1.50 --codec pcm --duration 30
 ```
 
-In AfterTalk, open **Chooser → Remote Control** to browse unified AppleTalk `"MLS 2.0"` (ANA/ARD), `"Timbuktu Host"` (Timbuktu Pro), & `"PPCToolBox"` (Program Linking) workstations across all Settings-selected interfaces plus IPv4 UDP `3283`, `timbuktu://` UDP `407`, and `eppc://` TCP `3031` (**Add IP…**), open live Observe/Control Remote Screen windows, broadcast a host display, specific host window, PNG/PPM image, or another Classic Mac screen via **Share Screen…** (`ScreenCaptureKit` on macOS, Wayland `grim` PPM / X11 `ffmpeg x11grab` on Linux), broadcast **Audio Announce** or two-way **Voice Talk** (**Announce / Talk…** from Chooser or **Actions…** in the Remote Screen toolbar), launch real-time two-way **Text Chat…** windows, send FlashNotes, jump straight into Program Linking for any host, inspect Hardware & Software Inventory, push dual-fork files/folders (**Copy Items…** with optional **Copy and Open**), quit running applications (**Quit Applications…**), send messages, lock screens, or run remote admin/power actions.
+In AfterTalk, open **Chooser → Remote Control** to browse unified AppleTalk `"MLS 2.0"` (ANA/ARD), `"Timbuktu Host"` (Timbuktu Pro), & `"PPCToolBox"` (Program Linking) workstations across all Settings-selected interfaces plus IPv4 UDP `3283`, `timbuktu://` UDP `407`, and `eppc://` TCP `3031` (**Add IP…**), open live Observe/Control Remote Screen windows (featuring 1-click **1× native PNG screenshots** via `⌘⇧S`, live off-thread **animated GIF89a screen recording** via `⌘⇧R` with a Platinum recording LED/timer indicator, and a **Keys ▾** menu for host-intercepted Classic Mac combos including `Cmd+Shift+3`, `Cmd+Shift+4`, `Cmd+Opt+Esc`, `Cmd+Power`, `Cmd+Tab`, `Help`, `Clear`, `Forward Delete`, and `F1`–`F15`), broadcast a host display, specific host window, PNG/PPM image, or another Classic Mac screen via **Share Screen…** (`ScreenCaptureKit` on macOS, Wayland `grim` PPM / X11 `ffmpeg x11grab` on Linux), broadcast **Audio Announce** or two-way **Voice Talk** (**Announce / Talk…** from Chooser or **Actions…** in the Remote Screen toolbar), launch real-time two-way **Text Chat…** windows, send FlashNotes, jump straight into Program Linking for any host, inspect Hardware & Software Inventory, push dual-fork files/folders (**Copy Items…** with optional **Copy and Open**), quit running applications (**Quit Applications…**), send messages, lock screens, or run remote admin/power actions.
 
 ### Timbuktu Pro Remote Control (`aft timbuktu`)
 
@@ -502,6 +502,10 @@ aft timbuktu input --interface vmenet0 --user testuser --password-stdin \
   --double-click 755,55 --before-out before.png --after-out after.png "Quadra 800"
 aft timbuktu input --interface vmenet0 --user testuser --password-stdin \
   --type "Hello System 7!" --press-return "Quadra 800"
+aft timbuktu input --interface vmenet0 --user testuser --password-stdin \
+  --key cmd+shift+3 "Quadra 800"
+aft timbuktu input --interface vmenet0 --user testuser --password-stdin \
+  --key f15 --modifiers command "Quadra 800"
 
 # Send a FlashNote message with optional file attachments (Service 2)
 aft timbuktu flashnote --interface vmenet0 --user testuser --password-stdin \

@@ -17,7 +17,7 @@
 //   (`0x23` control, `0x03` tile/rect/CLUT stream, `0x05` ARQ) and unified input (`0x20`).
 
 public import Foundation
-import Utilities
+public import Utilities
 
 // MARK: - Classic Mac ADB Virtual Keycode & Modifier Mapper
 
@@ -116,52 +116,22 @@ public enum ANAAdbKeyMapper {
             throw ANAClientError.wireError(.invalidField("Key name cannot be empty."))
         }
 
+        // Check curated Classic Mac special key combos first (e.g. "cmd+shift+3", "cmd+opt+esc",
+        // "cmd+power", "cmd+tab", "help", "clear", "del", "f1".."f15").
+        if let combo = ClassicMacSpecialKeyCombo.parse(trimmed) {
+            return ANAResolvedKey(
+                virtualKeyCode: combo.adbKeyCode,
+                macRomanChar: combo.macRomanChar,
+                impliedModifiers: ANAModifierFlags(rawValue: combo.modifiers.rawValue)
+            )
+        }
+
         // Named special keys (Classic Mac ADB virtual key codes, Inside Macintosh Fig. 2-10)
-        switch trimmed.lowercased() {
-        case "return", "ret":
-            return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.returnKey, macRomanChar: 0x0D)
-        case "enter", "kp_enter":
-            return ANAResolvedKey(virtualKeyCode: 0x4C, macRomanChar: 0x03)
-        case "tab":
-            return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.tab, macRomanChar: 0x09)
-        case "space", "spc":
-            return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.space, macRomanChar: 0x20)
-        case "delete", "backspace", "bs":
-            return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.delete, macRomanChar: 0x08)
-        case "forwarddelete", "forward_delete", "del":
-            return ANAResolvedKey(virtualKeyCode: 0x75, macRomanChar: 0x7F)
-        case "escape", "esc":
-            return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.escape, macRomanChar: 0x1B)
-        case "left", "leftarrow", "left_arrow":
-            return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.leftArrow, macRomanChar: 0x1C)
-        case "right", "rightarrow", "right_arrow":
-            return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.rightArrow, macRomanChar: 0x1D)
-        case "up", "uparrow", "up_arrow":
-            return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.upArrow, macRomanChar: 0x1E)
-        case "down", "downarrow", "down_arrow":
-            return ANAResolvedKey(virtualKeyCode: ANAKeyEvent.ADBKeyCode.downArrow, macRomanChar: 0x1F)
-        case "home":
-            return ANAResolvedKey(virtualKeyCode: 0x73, macRomanChar: 0x01)
-        case "end":
-            return ANAResolvedKey(virtualKeyCode: 0x77, macRomanChar: 0x04)
-        case "pageup", "page_up", "pgup":
-            return ANAResolvedKey(virtualKeyCode: 0x74, macRomanChar: 0x0B)
-        case "pagedown", "page_down", "pgdn":
-            return ANAResolvedKey(virtualKeyCode: 0x79, macRomanChar: 0x0C)
-        case "f1":  return ANAResolvedKey(virtualKeyCode: 0x7A, macRomanChar: 0x10)
-        case "f2":  return ANAResolvedKey(virtualKeyCode: 0x78, macRomanChar: 0x10)
-        case "f3":  return ANAResolvedKey(virtualKeyCode: 0x63, macRomanChar: 0x10)
-        case "f4":  return ANAResolvedKey(virtualKeyCode: 0x76, macRomanChar: 0x10)
-        case "f5":  return ANAResolvedKey(virtualKeyCode: 0x60, macRomanChar: 0x10)
-        case "f6":  return ANAResolvedKey(virtualKeyCode: 0x61, macRomanChar: 0x10)
-        case "f7":  return ANAResolvedKey(virtualKeyCode: 0x62, macRomanChar: 0x10)
-        case "f8":  return ANAResolvedKey(virtualKeyCode: 0x64, macRomanChar: 0x10)
-        case "f9":  return ANAResolvedKey(virtualKeyCode: 0x65, macRomanChar: 0x10)
-        case "f10": return ANAResolvedKey(virtualKeyCode: 0x6D, macRomanChar: 0x10)
-        case "f11": return ANAResolvedKey(virtualKeyCode: 0x67, macRomanChar: 0x10)
-        case "f12": return ANAResolvedKey(virtualKeyCode: 0x6F, macRomanChar: 0x10)
-        default:
-            break
+        if let named = ClassicMacSpecialKeyCombo.resolveNamedKey(trimmed) {
+            return ANAResolvedKey(
+                virtualKeyCode: named.adbKeyCode,
+                macRomanChar: named.macRomanChar
+            )
         }
 
         // Single character lookup (use original character to preserve uppercase/shift distinction)
@@ -515,7 +485,41 @@ extension ANASession {
         try await sendMouseEvent(ANAMouseEvent(x: toX, y: toY, action: .buttonUp, buttonMask: 0, modifiers: modifiers))
     }
 
-    /// Press and release a named key or single ASCII character with optional Classic Mac modifiers.
+    /// Sends an ordered sequence of Classic Mac ADB key transitions (modifier-down →
+    /// key-down → key-up → reverse modifier-up) via opcode `0x20`.
+    public func sendKeySequence(
+        _ steps: [ClassicMacKeyEventStep],
+        stepDelay: Duration = .milliseconds(15),
+        location: ANAQuickDrawPoint = ANAQuickDrawPoint(v: 0, h: 0)
+    ) async throws {
+        for (index, step) in steps.enumerated() {
+            try await sendKeyEvent(
+                ANAKeyEvent(
+                    virtualKeyCode: step.adbKeyCode,
+                    macRomanChar: step.macRomanChar,
+                    action: step.isKeyUp ? .keyUp : .keyDown,
+                    modifiers: ANAModifierFlags(rawValue: step.modifiers.rawValue)
+                ),
+                at: location
+            )
+            if stepDelay > .zero && index + 1 < steps.count {
+                try? await Task.sleep(for: stepDelay)
+            }
+        }
+    }
+
+    /// Sends a curated Classic Mac special key combination (e.g. `Cmd+Shift+3`,
+    /// `Cmd+Opt+Esc`, `Cmd+Power`, `Cmd+Tab`, `F1`–`F15`, `Help`, `Clear`, `Del`)
+    /// with proper modifier down/up ordering via opcode `0x20`.
+    public func sendSpecialKeyCombo(
+        _ combo: ClassicMacSpecialKeyCombo,
+        location: ANAQuickDrawPoint = ANAQuickDrawPoint(v: 0, h: 0)
+    ) async throws {
+        try await sendKeySequence(combo.eventSteps, location: location)
+    }
+
+    /// Press and release a named key, special combo (e.g. `"cmd+shift+3"`), or single
+    /// ASCII character with optional Classic Mac modifiers in strict modifier down/up order.
     public func sendKeyCombo(
         key: String,
         modifiers: ANAModifierFlags = [],
@@ -523,26 +527,17 @@ extension ANASession {
     ) async throws -> ANAResolvedKey {
         let resolved = try ANAAdbKeyMapper.resolveKey(key)
         let effectiveModifiers = modifiers.union(resolved.impliedModifiers)
-        try await sendKeyEvent(
-            ANAKeyEvent(
-                virtualKeyCode: resolved.virtualKeyCode,
-                macRomanChar: resolved.macRomanChar,
-                action: .keyDown,
-                modifiers: effectiveModifiers
-            ),
-            at: location
+        let steps = ClassicMacKeySequence.build(
+            adbKeyCode: resolved.virtualKeyCode,
+            macRomanChar: resolved.macRomanChar,
+            modifiers: ClassicMacModifiers(rawValue: effectiveModifiers.rawValue)
         )
-        try? await Task.sleep(for: .milliseconds(20))
-        try await sendKeyEvent(
-            ANAKeyEvent(
-                virtualKeyCode: resolved.virtualKeyCode,
-                macRomanChar: resolved.macRomanChar,
-                action: .keyUp,
-                modifiers: effectiveModifiers
-            ),
-            at: location
+        try await sendKeySequence(steps, location: location)
+        return ANAResolvedKey(
+            virtualKeyCode: resolved.virtualKeyCode,
+            macRomanChar: resolved.macRomanChar,
+            impliedModifiers: effectiveModifiers
         )
-        return resolved
     }
 
     /// Type an ASCII text string character-by-character via opcode `0x20` keyDown/keyUp pairs.

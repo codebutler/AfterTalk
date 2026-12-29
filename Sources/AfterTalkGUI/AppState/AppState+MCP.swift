@@ -12,6 +12,7 @@ import SwiftImGui
 import AFPProtocol
 import AppleTalkP2P
 import ClassicMacArchives
+import Utilities
 
 private typealias Value = MCP.Value
 
@@ -136,6 +137,35 @@ extension AppState {
             ])
         }
 
+        let remoteControlValues: [Value] =
+            anaService.remoteWindows.filter(\.isOpen).map { w in
+                .object([
+                    "protocol": .string("ana"),
+                    "id": .string(w.id.uuidString),
+                    "computer_name": .string(w.computerName),
+                    "control_mode": .bool(w.isControlMode),
+                    "screen_locked": .bool(w.isScreenLocked),
+                    "width": .int(w.screenWidth),
+                    "height": .int(w.screenHeight),
+                    "frame_count": .int(w.frameCount),
+                    "is_recording": .bool(w.capture.isRecording),
+                    "recorded_frames": .int(w.capture.recordedFrameCount),
+                ])
+            } + timbuktuService.remoteWindows.filter(\.isOpen).map { w in
+                .object([
+                    "protocol": .string("timbuktu"),
+                    "id": .string(w.id.uuidString),
+                    "computer_name": .string(w.computerName),
+                    "control_mode": .bool(w.isControlMode),
+                    "screen_locked": .bool(false),
+                    "width": .int(w.screenWidth),
+                    "height": .int(w.screenHeight),
+                    "frame_count": .int(w.frameCount),
+                    "is_recording": .bool(w.capture.isRecording),
+                    "recorded_frames": .int(w.capture.recordedFrameCount),
+                ])
+            }
+
         let mapSnapshot = buildNetworkMapSnapshot()
 
         return .object([
@@ -173,6 +203,7 @@ extension AppState {
                 "ana_share_screen_target": .string(anaService.shareScreen.activeTargetName),
                 "ana_chat_windows": .int(anaService.chatWindows.filter(\.isOpen).count),
                 "timbuktu_remote_windows": .int(timbuktuService.remoteWindows.filter(\.isOpen).count),
+                "remote_control_sessions": .array(remoteControlValues),
                 "browsers": .array(browserValues),
                 "disk_images": .array(diskImageValues),
             ]),
@@ -585,6 +616,66 @@ extension AppState {
         case "clipboard_type":
             typeFocusedClipboard()
             return .object(["action": .string(action), "ok": .bool(true)])
+
+        case "remote_send_key":
+            guard let rawKey = (params["combo"] ?? params["key"])?.stringValue,
+                  let combo = ClassicMacSpecialKeyCombo.parse(rawKey) else {
+                throw AfterTalkMCPError.invalidArgument("'params.key' must be a valid Classic Mac special key combo (e.g. 'cmd+shift+3', 'cmd+opt+esc', 'cmd+power', 'cmd+tab', 'f1'-'f15', 'help', 'clear', 'del').")
+            }
+            switch _focusedWindow {
+            case .timbuktuRemoteScreen(let win):
+                timbuktuService.sendSpecialKeyCombo(combo, to: win)
+                return .object(["action": .string(action), "protocol": .string("timbuktu"), "combo": .string(combo.rawValue), "ok": .bool(true)])
+            case .anaRemoteScreen(let win):
+                anaService.sendSpecialKeyCombo(combo, to: win)
+                return .object(["action": .string(action), "protocol": .string("ana"), "combo": .string(combo.rawValue), "ok": .bool(true)])
+            default:
+                if let win = timbuktuService.remoteWindows.first(where: \.isOpen) {
+                    timbuktuService.sendSpecialKeyCombo(combo, to: win)
+                    return .object(["action": .string(action), "protocol": .string("timbuktu"), "combo": .string(combo.rawValue), "ok": .bool(true)])
+                }
+                if let win = anaService.remoteWindows.first(where: \.isOpen) {
+                    anaService.sendSpecialKeyCombo(combo, to: win)
+                    return .object(["action": .string(action), "protocol": .string("ana"), "combo": .string(combo.rawValue), "ok": .bool(true)])
+                }
+                throw AfterTalkMCPError.invalidArgument("No open Remote Control window.")
+            }
+
+        case "remote_screenshot":
+            switch _focusedWindow {
+            case .timbuktuRemoteScreen(let win):
+                let saved = win.capture.saveScreenshot(computerName: win.computerName)
+                return .object(["action": .string(action), "protocol": .string("timbuktu"), "saved": .bool(saved), "ok": .bool(true)])
+            case .anaRemoteScreen(let win):
+                let saved = win.capture.saveScreenshot(computerName: win.computerName)
+                return .object(["action": .string(action), "protocol": .string("ana"), "saved": .bool(saved), "ok": .bool(true)])
+            default:
+                throw AfterTalkMCPError.invalidArgument("Focus a Remote Control window before triggering remote_screenshot.")
+            }
+
+        case "remote_record_start":
+            switch _focusedWindow {
+            case .timbuktuRemoteScreen(let win):
+                win.capture.startRecording()
+                return .object(["action": .string(action), "protocol": .string("timbuktu"), "is_recording": .bool(win.capture.isRecording), "ok": .bool(true)])
+            case .anaRemoteScreen(let win):
+                win.capture.startRecording()
+                return .object(["action": .string(action), "protocol": .string("ana"), "is_recording": .bool(win.capture.isRecording), "ok": .bool(true)])
+            default:
+                throw AfterTalkMCPError.invalidArgument("Focus a Remote Control window before starting recording.")
+            }
+
+        case "remote_record_stop":
+            switch _focusedWindow {
+            case .timbuktuRemoteScreen(let win):
+                win.capture.stopRecordingAndExport(computerName: win.computerName)
+                return .object(["action": .string(action), "protocol": .string("timbuktu"), "is_recording": .bool(win.capture.isRecording), "ok": .bool(true)])
+            case .anaRemoteScreen(let win):
+                win.capture.stopRecordingAndExport(computerName: win.computerName)
+                return .object(["action": .string(action), "protocol": .string("ana"), "is_recording": .bool(win.capture.isRecording), "ok": .bool(true)])
+            default:
+                throw AfterTalkMCPError.invalidArgument("Focus a Remote Control window before stopping recording.")
+            }
 
         default:
             throw AfterTalkMCPError.invalidArgument("Unknown gui_dispatch action '\(action)'.")

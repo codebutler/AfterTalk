@@ -282,7 +282,7 @@ Shared auth flags: `-u/--user`, `--password-stdin` (or `AFTERTALK_PASSWORD`), `-
 | `aft timbuktu list` | Discover Timbuktu hosts via NBP | *(transport options)* |
 | `aft timbuktu info <host>` | Inspect identity, auth method, and capabilities | `--service <control\|observe\|send\|exchange>` |
 | `aft timbuktu observe <host>` | Capture live remote screen to PNG | `-o, --out <png>` (required), `--settle-ms <600>` |
-| `aft timbuktu input <host>` | Send remote mouse/keyboard events | `--click <x,y>`, `--double-click <x,y>`, `--move <x,y>`, `--type <text>`, `--press-return`, `--before-out <png>`, `--after-out <png>`, `--wait-ms <600>` |
+| `aft timbuktu input <host>` | Send remote mouse/keyboard events and Classic Mac special key combos | `--click <x,y>`, `--double-click <x,y>`, `--move <x,y>`, `--key <name\|combo>` (`cmd+shift+3`, `cmd+opt+esc`, `cmd+power`, `cmd+tab`, `f1`–`f15`, `help`, `clear`, `del`, `return`, …), `--modifiers <command,shift,option,control,capslock>`, `--type <text>`, `--press-return`, `--before-out <png>`, `--after-out <png>`, `--wait-ms <600>` |
 | `aft timbuktu flashnote <host> <message>` | Send a FlashNote message with optional file attachments | `--attach <path>` (repeatable) |
 
 ---
