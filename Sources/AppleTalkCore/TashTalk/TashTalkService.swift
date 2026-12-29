@@ -378,7 +378,7 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
                 tashTalkLogger.info("TashTalk USB serial link restored on '\(reopened.deviceDescription)' (reconnect #\(self.reconnectCount))")
                 return
             } catch {
-                tashTalkLogger.debug("TashTalk reconnect attempt #\(attempt) failed: \(error.localizedDescription)")
+                tashTalkLogger.debug("TashTalk reconnect attempt #\(attempt) failed: \(error)")
                 attempt += 1
             }
         }

@@ -1884,7 +1884,7 @@ public actor TashTalkRouterPort: RouterPort {
                 portLogger.info("TashTalk router port '\(id)' restored after USB hotplug (reconnect #\(self.reconnectCount))")
                 return
             } catch {
-                portLogger.debug("TashTalk router port '\(id)' reconnect attempt #\(attempt) failed: \(error.localizedDescription)")
+                portLogger.debug("TashTalk router port '\(id)' reconnect attempt #\(attempt) failed: \(error)")
                 attempt += 1
             }
         }
