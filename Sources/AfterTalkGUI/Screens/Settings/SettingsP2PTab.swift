@@ -69,9 +69,9 @@ extension SettingsScreen {
         // 1. Peers management tabs (Trusted / Requests / Directory) stretched to fill available height
         let availY = UI.contentRegionAvail.y
         let errorReserve: Float = p2p.errorMessage.isEmpty ? 0 : 24
-        // Action button bar (~32) + Identity & Network group box (~114) + spacing (10)
-        let bottomReserve: Float = 156 + errorReserve
-        let tabHeight = max(210, (availY - bottomReserve).rounded(.down))
+        // Action button bar (~32) + Identity & Network group box (~156 incl. auto-LAN-bridge checkbox & caption) + spacing (10)
+        let bottomReserve: Float = 198 + errorReserve
+        let tabHeight = max(172, (availY - bottomReserve).rounded(.down))
 
         PlatinumTabView(
             "##settings_p2p_peers_tabs",
@@ -221,6 +221,15 @@ extension SettingsScreen {
             InputTextWithHint("##p2p_turn_host", hint: "Optional TURN server host", text: turnHostBinding)
             SameLine(spacing: 8)
             Checkbox("Relay Only", value: relayOnlyBinding)
+
+            let autoBridgeBinding = Binding<Bool>(
+                get: { p2p.autoLANBridgeEnabled },
+                set: { val in
+                    p2p.setAutoLANBridgeEnabled(val)
+                }
+            )
+            Checkbox("Automatically bridge local AppleTalk LAN for bridged peers", value: autoBridgeBinding)
+            Caption(snap.autoLANBridgeStatus.summaryText)
         }
 
         renderPaneError(p2p.errorMessage)

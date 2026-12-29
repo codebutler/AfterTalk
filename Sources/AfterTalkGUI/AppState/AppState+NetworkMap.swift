@@ -636,7 +636,12 @@ extension AppState {
             activeHubServices.append("Time")
             hubCapabilities.append(.time)
         }
-        if routerService.isRunning {
+        let effectiveRouterSnap: RouterSnapshot = routerService.isRunning
+            ? routerService.snapshot
+            : (p2pService.autoBridgeRouterSnapshot ?? .stopped)
+        let isRouterOrAutoBridgeRunning = routerService.isRunning || (p2pService.autoBridgeRouterSnapshot?.isRunning == true)
+
+        if isRouterOrAutoBridgeRunning {
             activeHubServices.append("Router")
             hubCapabilities.append(.router)
         }
@@ -648,14 +653,14 @@ extension AppState {
         if mcpService.isListening { activeHubServices.append("MCP") }
 
         let hubPacketCounter: UInt64 =
-            routerService.snapshot.stats.totalForwarded
-            &+ routerService.snapshot.stats.totalLocalDelivered
+            effectiveRouterSnap.stats.totalForwarded
+            &+ effectiveRouterSnap.stats.totalLocalDelivered
             &+ macIPGatewayService.totalPacketsRx
             &+ macIPGatewayService.totalPacketsTx
             &+ arapService.snapshot.clients.reduce(0) { $0 &+ $1.rxPackets &+ $1.txPackets }
 
         let hubAddress: String? = {
-            if let portAddr = routerService.snapshot.ports.first(where: { $0.isActive && $0.address != nil })?.address {
+            if let portAddr = effectiveRouterSnap.ports.first(where: { $0.isActive && $0.address != nil })?.address {
                 return "\(portAddr.network).\(portAddr.node)"
             }
             if !macIPGatewayService.boundAddress.isEmpty {
@@ -669,7 +674,7 @@ extension AppState {
 
         // 2. Active local ports (EtherTalk, TashTalk USB, LToUDP)
         let routerPortsByIface = Dictionary(
-            routerService.snapshot.ports.map { ($0.interface.lowercased(), $0) },
+            effectiveRouterSnap.ports.map { ($0.interface.lowercased(), $0) },
             uniquingKeysWith: { first, _ in first }
         )
 
@@ -765,7 +770,7 @@ extension AppState {
         for iface in browseInterfaces {
             appendLocalPort(iface: iface, isActive: appleTalkBrowsingMode == 1)
         }
-        for rp in routerService.snapshot.ports where rp.isActive && (rp.kind == .etherTalk || rp.kind == .udpEthernet || rp.kind == .ltoUDP || rp.kind == .tashTalk) {
+        for rp in effectiveRouterSnap.ports where rp.isActive && (rp.kind == .etherTalk || rp.kind == .udpEthernet || rp.kind == .ltoUDP || rp.kind == .tashTalk) {
             appendLocalPort(iface: rp.interface, isActive: true)
         }
 
@@ -1003,7 +1008,7 @@ extension AppState {
         let p2pSnap = p2pService.snapshot
         if p2pSnap.isRunning {
             let routerPortsByID = Dictionary(
-                routerService.snapshot.ports.map { ($0.id.lowercased(), $0) },
+                effectiveRouterSnap.ports.map { ($0.id.lowercased(), $0) },
                 uniquingKeysWith: { first, _ in first }
             )
             var seenPeerIDs = Set<String>()
@@ -1084,7 +1089,10 @@ extension AppState {
                         }
                     }
                 }
-                let routerPkt = routerPortsByID["p2p:\(peer.peerID.lowercased())"].map { $0.rxPackets &+ $0.txPackets } ?? 0
+                let routerPkt = (
+                    routerPortsByID["p2p-\(peer.peerID.prefix(12).lowercased())"]
+                        ?? routerPortsByID["p2p:\(peer.peerID.lowercased())"]
+                ).map { $0.rxPackets &+ $0.txPackets } ?? 0
                 let bridgePkt = p2pSnap.peerPacketCounts[peer.peerID] ?? p2pSnap.peerPacketCounts[peer.peerID.lowercased()] ?? 0
                 let pktCount = max(routerPkt, bridgePkt)
                 let hosted = extractPeerHostedServices(peerID: peer.peerID, displayName: peer.displayName)

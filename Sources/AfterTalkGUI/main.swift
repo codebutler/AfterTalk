@@ -10,6 +10,7 @@ import SwiftImGui
 import CImGui
 import AFPProtocol
 import AppleTalkCore
+import AppleTalkP2P
 import ClassicMacArchives
 import CrashReporting
 #if os(macOS)
@@ -221,6 +222,24 @@ MainActor.assumeIsolated {
                 statusBar.start()
             }
             if !isCapturing {
+                appState.p2pService.localInterfacesProvider = { [weak appState] in
+                    guard let appState else { return [] }
+                    var candidates: [String] = []
+                    if !appState.browseInterfaces.isEmpty {
+                        candidates.append(contentsOf: appState.browseInterfaces)
+                    }
+                    if !appState.selectedInterfaceName.isEmpty {
+                        candidates.append(appState.selectedInterfaceName)
+                    }
+                    let normalized = P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(candidates)
+                    if !normalized.isEmpty {
+                        return normalized
+                    }
+                    return P2PAutoLANBridgeBuilder.defaultLocalInterfaces()
+                }
+                appState.routerService.onRouterWillStart = { [weak appState] in
+                    await appState?.p2pService.prepareForUserRouterStart()
+                }
                 appState.routerService.onRouterStateChanged = { [weak appState] router in
                     appState?.p2pService.attachRouter(router)
                 }
@@ -1036,6 +1055,24 @@ MainActor.assumeIsolated {
                 statusBar.start()
             }
             if !isCapturing {
+                appState.p2pService.localInterfacesProvider = { [weak appState] in
+                    guard let appState else { return [] }
+                    var candidates: [String] = []
+                    if !appState.browseInterfaces.isEmpty {
+                        candidates.append(contentsOf: appState.browseInterfaces)
+                    }
+                    if !appState.selectedInterfaceName.isEmpty {
+                        candidates.append(appState.selectedInterfaceName)
+                    }
+                    let normalized = P2PAutoLANBridgeBuilder.normalizeLocalInterfaces(candidates)
+                    if !normalized.isEmpty {
+                        return normalized
+                    }
+                    return P2PAutoLANBridgeBuilder.defaultLocalInterfaces()
+                }
+                appState.routerService.onRouterWillStart = { [weak appState] in
+                    await appState?.p2pService.prepareForUserRouterStart()
+                }
                 appState.routerService.onRouterStateChanged = { [weak appState] router in
                     appState?.p2pService.attachRouter(router)
                 }

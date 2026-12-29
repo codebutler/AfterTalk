@@ -126,6 +126,10 @@ public actor P2PRouterPort: RouterPort {
     public nonisolated let isPublicGuest: Bool
 
     private let link: any PeerChannelLink
+    /// Whether `close()` should also close the underlying `PeerChannelLink`.
+    /// Set to `false` when `P2PManager` shares a `PeerChannelLinkFanout` between
+    /// `P2PAppleTalkService` and dynamically attached/detached `P2PRouterPort`s.
+    private let closesLinkOnClose: Bool
     private let localPeerID: String
     private let localDisplayName: String
     private let localZoneName: String
@@ -159,6 +163,7 @@ public actor P2PRouterPort: RouterPort {
         localDisplayName: String,
         localZoneName: String,
         localVirtualNetwork: UInt16,
+        closesLinkOnClose: Bool = true,
         occupiedRangesProvider: @escaping @Sendable () async -> [AppleTalkNetworkRange] = { [] }
     ) {
         let portID = "p2p-\(peerID.prefix(12))"
@@ -168,6 +173,7 @@ public actor P2PRouterPort: RouterPort {
         self.isPublicGuest = isPublicGuest
         self.policy = policy
         self.link = link
+        self.closesLinkOnClose = closesLinkOnClose
         self.localPeerID = localPeerID.lowercased()
         self.localDisplayName = localDisplayName
         self.localZoneName = localZoneName
@@ -300,12 +306,17 @@ public actor P2PRouterPort: RouterPort {
         guard isOpen else { return }
         isOpen = false
         egressQueue.removeAll()
-        try? await sendControl(.goodbye)
+        if closesLinkOnClose {
+            try? await sendControl(.goodbye)
+            await link.close()
+        } else if link is any PeerChannelLinkFanout.SubscriberLinkView {
+            // Unsubscribe this router-port view from the fanout without closing the upstream link.
+            await link.close()
+        }
         ddpRxTask?.cancel()
         ctrlRxTask?.cancel()
         ddpRxTask = nil
         ctrlRxTask = nil
-        await link.close()
     }
 
     // MARK: - Internal Control & DDP Handling
@@ -447,6 +458,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     }
 
     private var localAddress: AppleTalkAddress
+    private var localZone: String
     private var peers: [String: AttachedPeer] = [:]
     private var pendingDatagrams: [AppleTalkDatagram] = []
     private var readWaiters: [(id: UUID, cont: CheckedContinuation<AppleTalkDatagram?, any Error>)] = []
@@ -458,8 +470,21 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
     private var isDrainingEgress = false
     private var onLearnedPeerNetwork: (@Sendable (String, UInt16) -> Void)?
 
-    public init(virtualNetwork: UInt16, localNode: UInt8 = 1) {
+    public init(virtualNetwork: UInt16, localNode: UInt8 = 1, localZone: String = "AfterTalk") {
         self.localAddress = AppleTalkAddress(network: virtualNetwork, node: localNode, socket: 0)
+        self.localZone = localZone
+    }
+
+    /// Updates the local AppleTalk zone name advertised by this standalone P2P node so
+    /// locally hosted services (`AFPServerCore`, `PAPServer`, etc.) match named-zone NBP
+    /// queries routed from bridged remote peers (*Inside AppleTalk, 2nd Ed.*, Ch. 8 p. 8-19).
+    public func setLocalZone(_ zone: String) {
+        self.localZone = zone
+    }
+
+    public func localZoneName() async -> String? {
+        let trimmed = localZone.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// Updates the active LAN game lobby DDP sockets promoted to `.realtimeGame` priority
@@ -700,13 +725,42 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
         guard isOpen, var peer = peers[peerID], let parsed = DDPHelper.parse(raw, lapType: 2) else { return }
         guard P2PPacketPolicyFilter.shouldAcceptInbound(parsed, policy: peer.policy) else { return }
         let rewritten = peer.remapper.rewriteIngress(parsed)
+        var learnedNets: [UInt16] = []
         if rewritten.source.network != 0 {
-            let inserted = peer.knownNetworks.insert(rewritten.source.network).inserted
-            peers[peerID] = peer
-            if inserted {
-                onLearnedPeerNetwork?(peerID, rewritten.source.network)
+            learnedNets.append(rewritten.source.network)
+        }
+
+        // Virtual router boundary for standalone P2P nodes (*Inside AppleTalk, 2nd Ed.*,
+        // Ch. 8 pp. 8-19–8-20): when a bridged remote peer's `AppleTalkRouter` forwards an
+        // NBP `FwdReq` (function 4) or `BrRq` (function 1) addressed to our virtual network
+        // (`(localAddress.network, 0x00, 2)`), convert it into an NBP `LkUp` (function 2)
+        // preserving the NBP ID and requester tuple so locally hosted services (`AFPServerCore`,
+        // `PAPServer`, `TimeServer`) respond directly to the Classic Mac requester!
+        var effectivePayload = rewritten.payload
+        if rewritten.protocolType == DDPConstants.protocolNBP,
+           rewritten.destination.socket == NBPConstants.nisSocket,
+           (rewritten.destination.network == localAddress.network || rewritten.destination.network == 0),
+           let nbpReq = NBPParser.parseSingleTupleRequest(rewritten.payload) {
+            if nbpReq.tuple.network != 0 {
+                learnedNets.append(nbpReq.tuple.network)
+            }
+            if nbpReq.function == NBPConstants.fwdReq || nbpReq.function == NBPConstants.brRq,
+               let lkUpPayload = NBPBuilder.rewriteFunction(rewritten.payload, to: NBPConstants.lookup) {
+                effectivePayload = lkUpPayload
             }
         }
+
+        var newlyLearned: [UInt16] = []
+        for net in learnedNets where peer.knownNetworks.insert(net).inserted {
+            newlyLearned.append(net)
+        }
+        if !newlyLearned.isEmpty {
+            peers[peerID] = peer
+            for net in newlyLearned {
+                onLearnedPeerNetwork?(peerID, net)
+            }
+        }
+
         let dgram = AppleTalkDatagram(
             sourceNet: rewritten.source.network,
             sourceNode: rewritten.source.node,
@@ -715,7 +769,7 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
             destinationNode: rewritten.destination.node,
             destinationSocket: rewritten.destination.socket,
             protocolType: rewritten.protocolType,
-            payload: rewritten.payload,
+            payload: effectivePayload,
             linkSource: nil
         )
         if !readWaiters.isEmpty {
@@ -732,5 +786,192 @@ public actor P2PAppleTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO
             ranges.append(contentsOf: p.remapper.activeAliases.map(\.localAliasRange))
         }
         return ranges
+    }
+}
+
+// MARK: - PeerChannelLinkFanout (Safe Multi-Consumer Link Multiplexer)
+
+/// Single-reader fan-out wrapper around a `PeerChannelLink` so `P2PAppleTalkService` and
+/// dynamically attached/detached `P2PRouterPort` instances can share one underlying WebRTC /
+/// in-memory peer tunnel without competing over single-consumer `AsyncStream`s or closing the
+/// underlying transport when a router port is detached.
+///
+/// Also caches the most recent remote `.hello` and `.routesSync` control messages so a
+/// `P2PRouterPort` attached *after* the peer has already connected (for example, when toggling
+/// `allowRouterBridge` on live or switching between auto-bridge and a user-managed router)
+/// immediately learns the peer's routes and zones without forcing a reconnect.
+public final class PeerChannelLinkFanout: @unchecked Sendable {
+    internal protocol SubscriberLinkView: PeerChannelLink {}
+
+    private final class SubscriberLink: SubscriberLinkView, @unchecked Sendable {
+        let id = UUID()
+        let peerID: String
+        let isRelayed: Bool
+        let incomingDDP: AsyncStream<Data>
+        let incomingControl: AsyncStream<Data>
+        private let ddpCont: AsyncStream<Data>.Continuation
+        private let ctrlCont: AsyncStream<Data>.Continuation
+        private weak var parent: PeerChannelLinkFanout?
+
+        init(parent: PeerChannelLinkFanout, replayControl: [Data]) {
+            self.parent = parent
+            self.peerID = parent.upstream.peerID
+            self.isRelayed = parent.upstream.isRelayed
+            let (dStream, dCont) = AsyncStream.makeStream(of: Data.self)
+            let (cStream, cCont) = AsyncStream.makeStream(of: Data.self)
+            self.incomingDDP = dStream
+            self.ddpCont = dCont
+            self.incomingControl = cStream
+            self.ctrlCont = cCont
+            for payload in replayControl {
+                cCont.yield(payload)
+            }
+        }
+
+        func yieldDDP(_ data: Data) { ddpCont.yield(data) }
+        func yieldControl(_ data: Data) { ctrlCont.yield(data) }
+
+        func finishStreams() {
+            ddpCont.finish()
+            ctrlCont.finish()
+        }
+
+        func connectionState() async -> PeerConnectionState {
+            guard let parent else { return .offline }
+            return await parent.upstream.connectionState()
+        }
+
+        func sendDDP(_ payload: Data) async throws {
+            guard let parent else { throw PeerTransportError.closed }
+            try await parent.upstream.sendDDP(payload)
+        }
+
+        func sendControl(_ payload: Data) async throws {
+            guard let parent else { throw PeerTransportError.closed }
+            try await parent.upstream.sendControl(payload)
+        }
+
+        func restartICE() async {
+            await parent?.upstream.restartICE()
+        }
+
+        func close() async {
+            parent?.removeSubscriber(id: id)
+            finishStreams()
+        }
+    }
+
+    public let upstream: any PeerChannelLink
+    private let lock = NSLock()
+    private var subscribers: [UUID: SubscriberLink] = [:]
+    private var cachedHelloControl: Data?
+    private var cachedRoutesSyncControl: Data?
+    private var isClosed = false
+    private var ddpPumpTask: Task<Void, Never>?
+    private var ctrlPumpTask: Task<Void, Never>?
+
+    public init(upstream: any PeerChannelLink) {
+        self.upstream = upstream
+        let ddpStream = upstream.incomingDDP
+        let ctrlStream = upstream.incomingControl
+        self.ddpPumpTask = Task { [weak self] in
+            for await raw in ddpStream {
+                guard let self else { break }
+                self.broadcastDDP(raw)
+            }
+            self?.finishAllSubscribers()
+        }
+        self.ctrlPumpTask = Task { [weak self] in
+            for await raw in ctrlStream {
+                guard let self else { break }
+                self.broadcastControl(raw)
+            }
+        }
+    }
+
+    /// Creates an independent `PeerChannelLink` view receiving every inbound DDP/control frame.
+    /// Closing the returned view only unsubscribes that view without closing `upstream`.
+    public func makeSubscriber(replayControl: Bool = false) -> any PeerChannelLink {
+        lock.withLock {
+            var replay: [Data] = []
+            if replayControl {
+                if let hello = cachedHelloControl { replay.append(hello) }
+                if let sync = cachedRoutesSyncControl { replay.append(sync) }
+            }
+            let sub = SubscriberLink(parent: self, replayControl: replay)
+            if isClosed {
+                sub.finishStreams()
+            } else {
+                subscribers[sub.id] = sub
+            }
+            return sub
+        }
+    }
+
+    public func connectionState() async -> PeerConnectionState {
+        await upstream.connectionState()
+    }
+
+    public func restartICE() async {
+        await upstream.restartICE()
+    }
+
+    public var isRelayed: Bool {
+        upstream.isRelayed
+    }
+
+    /// Closes the underlying `PeerChannelLink` and terminates all active subscribers.
+    public func close() async {
+        let (ddpTask, ctrlTask, subs) = lock.withLock { () -> (Task<Void, Never>?, Task<Void, Never>?, [SubscriberLink]) in
+            isClosed = true
+            let all = Array(subscribers.values)
+            subscribers.removeAll()
+            let d = ddpPumpTask
+            let c = ctrlPumpTask
+            ddpPumpTask = nil
+            ctrlPumpTask = nil
+            return (d, c, all)
+        }
+        ddpTask?.cancel()
+        ctrlTask?.cancel()
+        for sub in subs { sub.finishStreams() }
+        await upstream.close()
+    }
+
+    private func removeSubscriber(id: UUID) {
+        lock.withLock {
+            _ = subscribers.removeValue(forKey: id)
+        }
+    }
+
+    private func broadcastDDP(_ data: Data) {
+        let targets = lock.withLock { Array(subscribers.values) }
+        for sub in targets { sub.yieldDDP(data) }
+    }
+
+    private func broadcastControl(_ data: Data) {
+        let targets = lock.withLock { () -> [SubscriberLink] in
+            if let decoded = try? JSONDecoder().decode(P2PControlMessage.self, from: data) {
+                switch decoded {
+                case .hello:
+                    cachedHelloControl = data
+                case .routesSync:
+                    cachedRoutesSyncControl = data
+                default:
+                    break
+                }
+            }
+            return Array(subscribers.values)
+        }
+        for sub in targets { sub.yieldControl(data) }
+    }
+
+    private func finishAllSubscribers() {
+        let subs = lock.withLock { () -> [SubscriberLink] in
+            let all = Array(subscribers.values)
+            subscribers.removeAll()
+            return all
+        }
+        for sub in subs { sub.finishStreams() }
     }
 }

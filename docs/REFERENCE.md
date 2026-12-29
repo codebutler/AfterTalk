@@ -329,16 +329,20 @@ aft p2p share-acl A7F2-91C4 "Public" read_only
 # Browse live online peers advertising on the public Directory
 aft p2p directory
 
-# Run the P2P Trusted Peers daemon (optionally sharing local folders; real-time game DDP prioritization is always on)
+# Run the P2P Trusted Peers daemon (optionally sharing local folders; real-time game DDP prioritization
+# and automatic safe soft-seed local AppleTalk LAN bridging for bridged peers are on by default)
 aft p2p run --visibility discoverable --name "Eric's Mac" --zone "Eric's Lab"
 aft p2p run --visibility public --name "Eric's Mac" --share "Public=~/Public"
+aft p2p run --interface en0 --interface ltoudp   # bridge specific local AppleTalk interfaces (soft-seed)
+aft p2p run --no-auto-lan-bridge                 # opt out of automatic soft-seed local LAN bridging
+aft p2p run --trust aft1...                      # send a Trust Request on startup (repeatable)
 
 # Encrypted passphrase-protected identity backup & restore
 aft p2p export --out ~/aftertalk-id.aftkey --passphrase "<passphrase>"
 aft p2p import ~/aftertalk-id.aftkey --passphrase "<passphrase>"
 ```
 
-In AfterTalk, configure Peer Sharing and manage **Trusted** peers, verify full 64-character public key fingerprints on **Requests**, browse **Directory**, and generate invite links in **Settings → Peers**, monitor live connected peers, signaling relays, and events in **Peers Activity**, and configure per-folder Peer Access permissions in **Settings → AppleShare**. A zero-backend static web client is also included in `scripts/wasm/web/`.
+In AfterTalk, configure Peer Sharing, toggle **Automatically bridge local AppleTalk LAN for bridged peers** (enabled by default, using safe `.softSeed` probing so an existing LAN seed router is joined non-seed without conflicting broadcasts and automatically handing off whenever you run your own **AppleTalk Router**), manage **Trusted** peers, verify full 64-character public key fingerprints on **Requests**, browse **Directory**, and generate invite links in **Settings → Peers**, monitor live connected peers, signaling relays, and events in **Peers Activity**, and configure per-folder Peer Access permissions in **Settings → AppleShare**. A zero-backend static web client is also included in `scripts/wasm/web/`.
 
 ### Model Context Protocol Server (`aft mcp`)
 

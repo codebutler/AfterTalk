@@ -288,6 +288,9 @@ final class AppleTalkRouterService {
     private var router: AppleTalkRouter?
     private var pollTask: Task<Void, Never>?
     private var startTask: Task<Void, Never>?
+    /// Invoked before a user-configured router opens local ports so P2P's auto-managed
+    /// `.softSeed` bridge yields any shared interfaces (e.g. TashTalk USB serial) cleanly.
+    var onRouterWillStart: (() async -> Void)?
     var onRouterStateChanged: ((AppleTalkRouter?) -> Void)?
 
     /// Currently running `AppleTalkRouter` instance (for hot-plugging ARAP dial-in ports).
@@ -503,9 +506,14 @@ final class AppleTalkRouterService {
             startTask = Task { @MainActor [weak self] in
                 guard let self else { return }
                 do {
+                    if let willStart = self.onRouterWillStart {
+                        await willStart()
+                    }
+                    guard !Task.isCancelled else { return }
                     try await instance.start()
                     guard !Task.isCancelled else {
                         await instance.stop()
+                        self.onRouterStateChanged?(nil)
                         return
                     }
                     self.isStarting = false
@@ -527,6 +535,7 @@ final class AppleTalkRouterService {
                     let friendly = PlatinumForm.friendlyError(error.localizedDescription)
                     self.errorMessage = friendly
                     self.appendLog(category: "Error", source: "Core", message: friendly)
+                    self.onRouterStateChanged?(nil)
                 }
             }
         } catch {

@@ -1067,6 +1067,10 @@ public actor ASPServer: AFPServerTransport {
         let isNonExtendedTransport = io.isNonExtendedLocalTalk
         if let learnedLocalZone, !learnedLocalZone.isEmpty {
             localZone = learnedLocalZone
+        } else if let selfAddrIO = io as? any AppleTalkSelfAddressingIO,
+                  let transportZone = await selfAddrIO.localZoneName(),
+                  !transportZone.isEmpty {
+            localZone = transportZone
         } else if let localService = io as? LocalAppleTalkService {
             localZone = await localService.activeRouter?.defaultZone
         } else {

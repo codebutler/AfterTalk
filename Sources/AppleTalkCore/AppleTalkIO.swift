@@ -39,10 +39,19 @@ extension AppleTalkDatagramIO {
 
 /// Datagram I/O that acquires its own AppleTalk local address during
 /// `open(interface:promiscuous:)` (for example, an XPC proxy whose helper
-/// daemon performs AARP binding, LToUDP LLAP ENQ/ACK acquisition, or an AURP
-/// exterior router peer).
+/// daemon performs AARP binding, LToUDP LLAP ENQ/ACK acquisition, an AURP
+/// exterior router peer, or `P2PAppleTalkService`).
 public protocol AppleTalkSelfAddressingIO: AppleTalkDatagramIO {
     func acquiredLocalAddress() async -> AppleTalkAddress?
+    /// Local AppleTalk zone name owned by this self-addressing transport, if known
+    /// (for example, `P2PNodeConfig.zoneName` on standalone `P2PAppleTalkService` so
+    /// hosted services such as `AFPServerCore` match named-zone NBP lookups per
+    /// *Inside AppleTalk, 2nd Ed.*, Ch. 7 p. 7-10 & Ch. 8 pp. 8-18–8-20).
+    func localZoneName() async -> String?
+}
+
+public extension AppleTalkSelfAddressingIO {
+    func localZoneName() async -> String? { nil }
 }
 
 /// Datagram I/O that supports configuring a discovered local router (`A-ROUTER`)
