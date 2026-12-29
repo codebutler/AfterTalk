@@ -321,13 +321,14 @@ function createCoreGuiImports({ renderer, audioPlayer, persistence, getMemory, g
   };
 }
 
-function createEtherTalkImports({ onEthTx, getMemory }) {
+function createEtherTalkImports({ onEthTx, getMemory, onWakeRenderer }) {
   return {
     aftertalk_eth_tx(framePtr, frameLen) {
       if (!framePtr || frameLen < 14 || !onEthTx) return;
       // Copy out of WASM linear memory and dispatch asynchronously so the switch
       // never re-enters WASM synchronously inside an import call.
       const copy = new Uint8Array(getMemory().buffer, framePtr, frameLen).slice();
+      onWakeRenderer?.();
       queueMicrotask(() => onEthTx(copy));
     },
   };
@@ -932,6 +933,8 @@ export async function startAfterTalkHost({
     },
   });
 
+  let wakeRendererFn = null;
+
   const importCtx = {
     renderer,
     audioPlayer,
@@ -948,6 +951,7 @@ export async function startAfterTalkHost({
     onYoreFSMount,
     onYoreFSUnmount,
     onYoreFSReveal,
+    onWakeRenderer: () => wakeRendererFn?.(),
     getMemory: () => memory,
     getExports: () => exports,
     readUTF8,
@@ -1245,31 +1249,51 @@ export async function startAfterTalkHost({
   let lastDarkMode = null;
   let stopped = false;
   let rafId = 0;
+  let inTick = false;
+
+  function wakeRenderer() {
+    if (!stopped && !inTick && !rafId) {
+      rafId = requestAnimationFrame(tick);
+    }
+  }
+  wakeRendererFn = wakeRenderer;
 
   function tick(now) {
+    rafId = 0;
     if (stopped) return;
-    const dt = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000.0));
-    lastTime = now;
-    const headerPtr = exports.wasi_gui_frame(dt, logicalWidth, logicalHeight, dpr);
-    const meta = renderer.renderFrame(memory.buffer, headerPtr);
-    if (meta) {
-      if (meta.mouseCursor !== lastCursor) {
-        lastCursor = meta.mouseCursor;
-        canvas.style.cursor = CURSOR_CSS[lastCursor] || 'default';
+    inTick = true;
+    try {
+      const dt = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000.0));
+      lastTime = now;
+      const headerPtr = exports.wasi_gui_frame(dt, logicalWidth, logicalHeight, dpr);
+      const meta = renderer.renderFrame(memory.buffer, headerPtr);
+      if (meta) {
+        if (meta.mouseCursor !== lastCursor) {
+          lastCursor = meta.mouseCursor;
+          canvas.style.cursor = CURSOR_CSS[lastCursor] || 'default';
+        }
+        lastDarkMode = meta.isDarkMode;
       }
-      lastDarkMode = meta.isDarkMode;
+      frameCount++;
+    } finally {
+      inTick = false;
     }
-    frameCount++;
-    rafId = requestAnimationFrame(tick);
+    if (!stopped && !rafId) {
+      rafId = requestAnimationFrame(tick);
+    }
   }
-  rafId = requestAnimationFrame(tick);
+  wakeRenderer();
 
   const host = {
+    needsAnimationFrame() {
+      return Boolean(exports?.wasi_gui_needs_animation_frame?.());
+    },
     receiveEthernet(frame) {
       if (!exports?.aftertalk_eth_rx || !frame || frame.byteLength < 14) return;
       withWasmBytes(frame, (ptr, len) => {
         exports.aftertalk_eth_rx(ptr, len);
       });
+      wakeRenderer();
     },
     receiveSerial(bytes) {
       if (!exports?.aftertalk_serial_rx || !bytes || bytes.byteLength === 0) return;

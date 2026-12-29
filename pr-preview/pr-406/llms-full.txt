@@ -278,6 +278,13 @@ From Terminal, pass `--ltoudp`:
 aft talk discover --ltoudp --all
 ```
 
+## UDP Ethernet (QEMU)
+
+**UDP Ethernet** carries raw IEEE 802.3 EtherTalk Phase 2 frames inside unprivileged IPv4 UDP datagrams — matching QEMU’s `-netdev dgram` backend and `scripts/vm-lab/l2_hub.py` with zero `sudo`, zero `/dev/bpf`, and zero `vmnet`.
+
+- Use `--interface udp://127.0.0.1:<port>` (or `udp-eth://127.0.0.1:<port>`) with any `aft talk`, `aft afp`, `aft print`, `aft ana`, or `aft timbuktu` command.
+- To bridge a QEMU Classic Mac VM directly to **Internet Peering (P2P)**, physical **EtherTalk**, **LToUDP**, **TashTalk**, **ARAP**, or **AURP**, add a **UDP Ethernet (QEMU)** port in **Settings → Router → Ports** or pass `--port udp-eth://127.0.0.1:15000:110-115:QEMU` to `aft router start`.
+
 ## TCP/IP
 
 Macs running **Mac OS 7.5 through 9** (with [Open Transport](https://macintoshgarden.org/apps/open-transport) and [AppleShare Client 3.7](https://macintoshgarden.org/apps/appleshare-client-372) or later) and **Mac OS X 10.0 through 10.6** can also share files over standard TCP/IP on port `548`, without AppleTalk.
@@ -416,7 +423,7 @@ Share one or more local folders as AppleShare volumes for System 6 through Mac O
 
 1. Open **Settings → AppleShare** (click **Stop** first if the server is already running).
 2. Set **Server Name** (for example `AfterTalk`) and choose the transport(s) under **Share on**.
-3. Under **Shared Folders**, add each local folder and set its **Volume Name** and optional per-folder read-only or peer access rules.
+3. Under **Shared Volumes**, click **Add…** to add a local **Folder…**, a read-only classic **Disk Image…**, or a bridged **Remote AFP Server…** (picking an existing compatible TCP saved server or choosing **Add New Server…** for Mac OS X 10.6+, Netatalk, or NAS — with zero host OS mounting, Keychain password storage, and lossless dual-fork and FinderInfo preservation), and configure each volume’s name, read-only setting, and peer access rules.
 4. Under **Access**, configure a **Username** and **Password** (or enable **Allow guests** for open read/write or read-only shares), then click **Start**.
 5. For TCP/IP clients (Mac OS 7.5+ with [AppleShare Client 3.7](https://macintoshgarden.org/apps/appleshare-client-372)+ and Mac OS X), enable **Enable TCP/IP** (port `548`), **Advertise via SLP** (Mac OS 8.5–9 Network Browser), and **Advertise via Bonjour** (Mac OS X).
 
@@ -445,7 +452,13 @@ Click **Activity…** in **Settings → AppleShare** (or choose **Activity…** 
 ```bash
 aft afp serve --interface en0 --tcp --name AfterTalk --read-only \
   --volume "$HOME/Shared Files:Shared Files"
+
+# Bridge an AFP-over-TCP-only server (Mac OS X 10.6+, Netatalk, NAS) to Classic Macs over AppleTalk
+aft afp serve --interface en0 --name "Snow Leopard Bridge" \
+  --proxy-volume "afp://alex:secret@192.168.1.50/Macintosh%20HD?name=Snow+Leopard+HD"
 ```
+
+- **AppleTalk-to-TCP AFP proxy volumes (`--proxy-volume` / **Add… → Remote AFP Server…**):** Bridge AFP-over-TCP-only servers (such as Mac OS X 10.6+ Snow Leopard or Netatalk TCP / NAS boxes) directly to System 6–Mac OS 9, Apple IIgs, and P2P friends with **zero host OS mounting**. Both data and resource forks, 32-byte FinderInfo, timestamps, and node IDs pass through losslessly over AFP with automatic upstream UAM negotiation (`DHX2`, `DHCAST128`, Randnum, Cleartext, or Guest) and transparent upstream TCP reconnect recovery.
 
 For real vintage hardware deployments, `aft afp serve` also includes built-in classic AFP compatibility guards:
 
@@ -1132,7 +1145,7 @@ See [`aft p2p`](https://codebutler.github.io/AfterTalk/pr-preview/pr-406/docs/cl
 
 https://codebutler.github.io/AfterTalk/pr-preview/pr-406/docs/routing/
 
-AfterTalk can route AppleTalk between local networks — such as a LocalTalk cable and an Ethernet network — and tunnel AppleTalk over IP with **AURP**. Macs on each network can use the file servers and printers on the other, and each network appears as a zone in the Chooser.
+AfterTalk can route AppleTalk between local networks — including physical Ethernet, zero-root **UDP Ethernet (QEMU)** virtual switches, LocalTalk cables, and LocalTalk over UDP — and tunnel AppleTalk over IP with **AURP** or **Internet Peering**. Macs on each network can use the file servers and printers on the other, and each network appears as a zone in the Chooser.
 
 ## Network numbers & zone names
 
@@ -1147,7 +1160,7 @@ Before configuring ports, it helps to know the three concepts AppleTalk routers 
 1. Open **Settings → Router → Ports**. If the router is running, click **Stop** before editing.
 2. Select an existing port or click **Add Port**. For the Ethernet side, choose **EtherTalk** under **Type** and select the wired **Interface**.
 3. For a network you’re setting up from scratch, set **Mode** to **Seed**. Give this port a **Network** range, such as `100` to `105`, and a zone name such as `Studio`.
-4. Add a second port. For a USB LocalTalk adapter, choose **TashTalk (LocalTalk)** and select the **USB Device**. For an emulator using **LocalTalk over UDP**, match its multicast address and port. Assign a different network number, such as `200`, and a zone such as `Workshop`.
+4. Add a second port. For a USB LocalTalk adapter, choose **TashTalk (LocalTalk)** and select the **USB Device**. For an emulator using **LocalTalk over UDP**, match its multicast address and port. For a zero-root QEMU Classic Mac VM (`-netdev dgram` / `l2_hub.py`), choose **UDP Ethernet (QEMU)**, enter its **UDP Endpoint** (such as `udp://127.0.0.1:15000`), and assign a Phase 2 network range (such as `110` to `115`) and zone. Assign a different network number to every port, such as `200` for LocalTalk.
 5. Click **Start**, then **Activity…** to check the ports and zones. On the vintage Mac, open the Chooser, select AppleShare, and look for a server in the other zone.
 
 ![Router settings in AfterTalk with an EtherTalk port and a LocalTalk over UDP port](https://codebutler.github.io/AfterTalk/pr-preview/pr-406/gui/light/12a-router-ports.png)
@@ -1185,10 +1198,13 @@ Click **Activity…** in **Settings → Router** (or choose **Activity…** from
 
 ## Start a router from Terminal
 
-This example joins Ethernet to LocalTalk over UDP. Replace `en0` with your Ethernet interface and use network numbers available in your setup:
+This example joins Ethernet, a zero-root QEMU UDP Ethernet switch, and LocalTalk over UDP. Replace `en0` with your Ethernet interface and use network numbers available in your setup:
 
 ```bash
-aft router start --port en0:100-105:Studio --port ltoudp:200:Workshop
+aft router start \
+  --port en0:100-105:Studio \
+  --port udp-eth://127.0.0.1:15000:110-115:QEMU \
+  --port ltoudp:200:Workshop
 ```
 
 You can also query or connect directly over an AURP peer from any `aft talk`, `aft afp`, or `aft print` command using `--aurp`:
@@ -1730,7 +1746,7 @@ Inside `aft afp connect` (or passed to `--command`), the following commands are 
 
 Run a headless AppleShare / AFP 1.1–3.2 server over EtherTalk, LToUDP, TashTalk, and/or TCP/IP (with Bonjour and SLP discovery).
 
-- **Required:** `-v, --volume <local_path:VolumeName>` (repeatable)
+- **Volumes (at least one required):** `-v, --volume <local_path:VolumeName>`, `--image <path[:VolumeName]>` (read-only classic disk images), or `--proxy-volume <afp://[user[:pass]@]host[:port]/VolumeName[?name=DisplayName&ro=1]>` (bridged remote AFP-over-TCP servers with zero host mounting) — all repeatable
 - **Identity & network:** `--name <AfterTalk>`, `--transport <ethertalk|ltoudp|tashtalk|tcp>`, `-i, --interface`, `--ltoudp`, `--serial-device`, `--local-node`, `--network <65280>`, `--tcp`, `--tcp-only`, `--tcp-host <0.0.0.0>`, `--tcp-port <548>` (`--port`), `--no-bonjour`, `--no-slp`
 - **Access & policies:** `--read-only`, `--time-machine`, `--quota-mb <mb>`, `--auth-user <user>`, `--auth-pass <pass>` (or `AFTERTALK_SERVER_PASSWORD`), `--no-guest`, `--allow-change-password` / `--no-allow-change-password`, `--login-message <text>`, `--min-password-length <n>`, `--disallow-same-password`
 - **Real-hardware quirk guards:** `--legacy-volume-cap <none|2gb|4gb>`, `--uam-policy <uniform|strict-tcp|modern-tcp>`, `--appletalk-uams <list>`, `--tcp-uams <list>`, `--mac-encoding <macroman|shift-jis>`, `--unicode-normalization <nfc|nfd|preserve>`, `--fix-a-fork`
@@ -1740,7 +1756,8 @@ AFTERTALK_SERVER_PASSWORD="secret" aft afp serve \
   --interface en0 --tcp --name "Archive Server" \
   --auth-user alex --no-guest \
   --volume "$HOME/VintageApps:Vintage Apps" \
-  --volume "$HOME/DropBox:Drop Box"
+  --volume "$HOME/DropBox:Drop Box" \
+  --proxy-volume "afp://alex:secret@192.168.1.50/Macintosh%20HD?name=Snow+Leopard+HD&ro=1"
 ```
 
 ### `aft afp unpack`
@@ -1928,15 +1945,16 @@ aft macip start --interface en0 --subnet 192.168.199.0/24 --dns 1.1.1.1
 
 ## `aft router` — Phase 2 AppleTalk Internet Router
 
-Route AppleTalk between Ethernet, TashTalk LocalTalk, LocalTalk over UDP, and AURP tunnels.
+Route AppleTalk between Ethernet, zero-root UDP Ethernet (QEMU), TashTalk LocalTalk, LocalTalk over UDP, and AURP tunnels.
 
 - **`aft router start`**:
-  - `-p, --port <spec>` (repeatable): `<iface>:<start-end>:<zone[,zone2]>`, `<iface>:nonseed` (bootstraps via ZIP `GetNetInfo`), `ltoudp:<net>:<zone>`, `tashtalk[@<serial-dev>|auto]:<net>:<zone>`, or `udp://<host>:<port>:<start-end>:<zone>`
+  - `-p, --port <spec>` (repeatable): `<iface>:<start-end>:<zone[,zone2]>`, `<iface>:nonseed` (bootstraps via ZIP `GetNetInfo`), `udp://<host>:<port>:<start-end>:<zone>` / `udp-eth://<host>:<port>:<start-end>:<zone>` / `udp-eth@<host>:<port>:<start-end>:<zone>` (zero-root QEMU UDP Ethernet Phase 2 port; also supports `localHost:localPort@remoteHost:remotePort` and `:nonseed` / `:softseed`), `ltoudp:<net>:<zone>`, or `tashtalk[@<serial-dev>|auto]:<net>:<zone>`
   - `--aurp-peer <host[:port]>` (repeatable), `--aurp-local-port <387>`, `--aurp-passive`, `--phase1-transition`, `--no-tashtalk-hotplug`, `--status-interval <15>` (`0` = topology changes only)
 
 ```bash
 aft router start \
   --port en0:100-105:Studio \
+  --port udp-eth://127.0.0.1:15000:110-115:QEMU \
   --port ltoudp:200:Workshop \
   --aurp-peer globaltalk.example.com:387
 ```
@@ -1947,20 +1965,20 @@ aft router start \
 
 Manage your encrypted peer identity, invites, trust requests, folder ACLs, and run the headless Internet Peering daemon.
 
-| Subcommand                                                  | Description                                                                                                   | Key flags / arguments                                                                                                                                                                                                                                                                                                                          |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `aft p2p id`                                                | Print your Peer Code (`aft1…`), invite URI, and fingerprint                                                   | —                                                                                                                                                                                                                                                                                                                                              |
-| `aft p2p invite`                                            | Generate a single-use auto-approve invite link                                                                | `--apple-share` / `--no-apple-share`, `--printing`, `--bridge`, `--name <name>`, `--expires-hours <168>`                                                                                                                                                                                                                                       |
-| `aft p2p trust <ref>`                                       | Send a signed Trust Request to a Peer Code or Invite URI                                                      | `--note <text>`, `--name <name>`, `--zone <AfterTalk>`                                                                                                                                                                                                                                                                                         |
-| `aft p2p approve <peer>`                                    | Approve a pending incoming request                                                                            | `--printing`, `--bridge`                                                                                                                                                                                                                                                                                                                       |
-| `aft p2p ignore <peer>` / `cancel <peer>`                   | Dismiss an incoming or cancel an outgoing request                                                             | `<peer>` (ID prefix or fingerprint)                                                                                                                                                                                                                                                                                                            |
-| `aft p2p permissions <peer>`                                | Update per-peer sharing flags                                                                                 | `--apple-share` / `--no-apple-share`, `--printing` / `--no-printing`, `--bridge` / `--no-bridge`                                                                                                                                                                                                                                               |
-| `aft p2p share-acl <peer> <share> <level>`                  | Override folder access for one peer                                                                           | `<level>`: `default`, `hidden`, `read_only`, `read_write`                                                                                                                                                                                                                                                                                      |
-| `aft p2p revoke <peer>` / `block <peer>` / `unblock <peer>` | Revoke trust or manage blocked peers                                                                          | `<peer>`                                                                                                                                                                                                                                                                                                                                       |
-| `aft p2p directory`                                         | Browse peers advertising on the public directory                                                              | `--wait <4>`                                                                                                                                                                                                                                                                                                                                   |
-| `aft p2p status`                                            | Show local identity, trusted peers, pending requests, and blocks                                              | —                                                                                                                                                                                                                                                                                                                                              |
-| `aft p2p export` / `import <file>`                          | Back up or restore your encrypted peer identity                                                               | `export`: `--out <file> --passphrase <pw>`; `import`: `--passphrase <pw>`                                                                                                                                                                                                                                                                      |
-| `aft p2p run`                                               | Run the headless Internet Peering daemon (with automatic safe soft-seed local LAN bridging for bridged peers) | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--auto-approve`, `--status-json` |
+| Subcommand                                                  | Description                                                                                                   | Key flags / arguments                                                                                                                                                                                                                                                                                                                                                            |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aft p2p id`                                                | Print your Peer Code (`aft1…`), invite URI, and fingerprint                                                   | —                                                                                                                                                                                                                                                                                                                                                                                |
+| `aft p2p invite`                                            | Generate a single-use auto-approve invite link                                                                | `--apple-share` / `--no-apple-share`, `--printing`, `--bridge`, `--name <name>`, `--expires-hours <168>`                                                                                                                                                                                                                                                                         |
+| `aft p2p trust <ref>`                                       | Send a signed Trust Request to a Peer Code or Invite URI                                                      | `--note <text>`, `--name <name>`, `--zone <AfterTalk>`                                                                                                                                                                                                                                                                                                                           |
+| `aft p2p approve <peer>`                                    | Approve a pending incoming request                                                                            | `--printing`, `--bridge`                                                                                                                                                                                                                                                                                                                                                         |
+| `aft p2p ignore <peer>` / `cancel <peer>`                   | Dismiss an incoming or cancel an outgoing request                                                             | `<peer>` (ID prefix or fingerprint)                                                                                                                                                                                                                                                                                                                                              |
+| `aft p2p permissions <peer>`                                | Update per-peer sharing flags                                                                                 | `--apple-share` / `--no-apple-share`, `--printing` / `--no-printing`, `--bridge` / `--no-bridge`                                                                                                                                                                                                                                                                                 |
+| `aft p2p share-acl <peer> <share> <level>`                  | Override folder access for one peer                                                                           | `<level>`: `default`, `hidden`, `read_only`, `read_write`                                                                                                                                                                                                                                                                                                                        |
+| `aft p2p revoke <peer>` / `block <peer>` / `unblock <peer>` | Revoke trust or manage blocked peers                                                                          | `<peer>`                                                                                                                                                                                                                                                                                                                                                                         |
+| `aft p2p directory`                                         | Browse peers advertising on the public directory                                                              | `--wait <4>`                                                                                                                                                                                                                                                                                                                                                                     |
+| `aft p2p status`                                            | Show local identity, trusted peers, pending requests, and blocks                                              | —                                                                                                                                                                                                                                                                                                                                                                                |
+| `aft p2p export` / `import <file>`                          | Back up or restore your encrypted peer identity                                                               | `export`: `--out <file> --passphrase <pw>`; `import`: `--passphrase <pw>`                                                                                                                                                                                                                                                                                                        |
+| `aft p2p run`                                               | Run the headless Internet Peering daemon (with automatic safe soft-seed local LAN bridging for bridged peers) | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--share <path\|Name=path>` (repeatable), `--auto-lan-bridge` / `--no-auto-lan-bridge`, `--interface <en0\|ltoudp\|tashtalk@...>` (repeatable), `--bridge-lan`, `--auto-approve`, `--trust <aft1...>` (repeatable), `--status-json` |
 
 ***
 
@@ -2283,8 +2301,9 @@ Standalone mode communicates over standard input and output (or `--transport htt
 
 When managing services and transports through MCP tools (`talk_list_interfaces`, `service_start`, `service_action`, `service_status`):
 
+- **Zero-root UDP Ethernet (QEMU) router ports (`router`):** Pass string specs (`"udp-eth://127.0.0.1:15000:110-115:QEMU Lab"` or `"udp://127.0.0.1:15000:nonseed"`) or structured port objects (`{kind: "udp-eth", interface: "127.0.0.1:15000", seed_mode: "seed", network_range: "110-115", zones: ["QEMU Lab"]}`) in `service_start(kind: "router")` to bridge QEMU `-netdev dgram` Classic Mac VMs to P2P, EtherTalk, LToUDP, TashTalk, ARAP, and AURP without elevated privileges.
 - **TashTalk v2 Self-ID & hotplug:** Pass `probe_tashtalk: true` to `talk_list_interfaces` to probe USB serial bridges via Self-ID (`0x04`), omit `serial_device` (or pass `"auto"`) on `type: "tashtalk"` transports, and configure `tashtalk@auto:<net>:<zone>` plus optional `tashtalk_hotplug: false` on `router` services (whose `service_status` counters include `bogus_source_drops`).
-- **Classic AFP server quirk guards (`afp_server`):** Configure `legacy_volume_cap` (`"none"`, `"2gb"`, or `"4gb"`, server-wide or per-volume), `fix_a_fork` / `auto_restore_type_creator` (boolean, server-wide or per-volume), `uam_policy` (`"uniform"`, `"strict-tcp"`, `"modern-tcp"`), `appletalk_uams` / `localtalk_uams` / `ethertalk_uams` / `tcp_uams`, `mac_encoding` (`"macroman"`, `"shift-jis"`), and `unicode_normalization` (`"nfc"`, `"nfd"`, `"preserve"`). Live per-volume `legacy_volume_cap` and `fix_a_fork` updates are also supported via `service_action(action: "update_volume")`.
+- **Classic AFP server quirk guards & bridged TCP proxy volumes (`afp_server` / `file_sharing`):** Configure `legacy_volume_cap` (`"none"`, `"2gb"`, or `"4gb"`, server-wide or per-volume), `fix_a_fork` / `auto_restore_type_creator` (boolean, server-wide or per-volume), `uam_policy` (`"uniform"`, `"strict-tcp"`, `"modern-tcp"`), `appletalk_uams` / `localtalk_uams` / `ethertalk_uams` / `tcp_uams`, `mac_encoding` (`"macroman"`, `"shift-jis"`), and `unicode_normalization` (`"nfc"`, `"nfd"`, `"preserve"`). Bridge upstream AFP-over-TCP servers directly without host mounting by passing `proxy_volumes: [{ host, port?, volume, display_name?, username?, password?, password_env?, guest?, read_only? }]` (or `afp://...` URLs) in `service_start` or live via `service_action(action: "add_volume", params: { kind: "remote_afp", ... })`; `service_status` and `list_volumes` report bridged volume metadata with passwords redacted. Live per-volume `legacy_volume_cap` and `fix_a_fork` updates are also supported via `service_action(action: "update_volume")`.
 
 # WebAssembly
 
