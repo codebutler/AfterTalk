@@ -146,9 +146,6 @@ public actor UDPEthernetRouterPort: RouterPort {
 
         let dev: any RawFrameDevice
         let macBytes: [UInt8]
-        #if !os(WASI)
-        var openedOwnedUDPDevice = false
-        #endif
 
         if let injectedDevice {
             dev = injectedDevice
@@ -184,7 +181,6 @@ public actor UDPEthernetRouterPort: RouterPort {
             dev = udpDev
             macBytes = injectedMac ?? udpDev.hardwareAddress
             self.activeBoundLocalPort = udpDev.boundLocalPort
-            openedOwnedUDPDevice = true
             #endif
         }
 
@@ -229,7 +225,6 @@ public actor UDPEthernetRouterPort: RouterPort {
             // inside `setCancelHandler`) or closes `dev` directly if no `RawFrameSource` was started.
             // Do NOT call `dev.close()` synchronously here, as that races `RawFrameSource`'s async
             // cancel handler and risks closing a reused FD.
-            _ = openedOwnedUDPDevice
             self.innerPort = nil
             self.activeHardwareAddress = nil
             #if !os(WASI)
