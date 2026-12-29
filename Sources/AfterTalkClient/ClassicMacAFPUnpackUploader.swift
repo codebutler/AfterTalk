@@ -7,7 +7,7 @@
 // lives in one single shared library (WASI/Linux/macOS safe).
 
 #if os(WASI)
-public import FoundationEssentials
+import FoundationEssentials
 #else
 public import Foundation
 #endif
