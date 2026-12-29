@@ -45,7 +45,7 @@ Most AppleTalk commands (`talk`, `afp`, `print`, `ppc`, `ana`, `timbuktu`) share
 | `-i, --interface <iface>` | Wired Ethernet interface (such as `en0`, `eth0`, `vmenet0`). |
 | `--ltoudp` | Use zero-privilege LocalTalk over UDP multicast (`239.192.76.84:1954`). |
 | `--ltoudp-group <group[:port]>` | Custom LocalTalk over UDP multicast group and port. |
-| `--serial-device <path>` | TashTalk USB LocalTalk serial device (for example `/dev/cu.usbserial-...` or `/dev/ttyUSB0`). |
+| `--serial-device <path\|auto>` | TashTalk USB LocalTalk serial device (for example `/dev/cu.usbserial-...`, `/dev/ttyUSB0`, or `auto` for v2 Self-ID auto-discovery). |
 | `--aurp <host[:port]>` | Tunnel AppleTalk over AURP (RFC 1504, default UDP port `387`). |
 | `--aurp-local-port <port>` | Local UDP port for AURP peering (default `387`). |
 | `--transport <kind>` | Explicitly pick a transport (`ethertalk`, `ltoudp`, `tashtalk`, `aurp`, or `tcp` / `udp` where supported). |
@@ -63,6 +63,7 @@ Discover zones and services, resolve addresses, send AEP echo pings, inspect liv
 | `aft talk resolve <target>` | Resolve an NBP name or `net.node` address to its MAC address via AARP | `--local-node <1-254>` |
 | `aft talk ping <target>` | Send AppleTalk Echo Protocol (AEP) echo requests | `-c, --count <n>` (`0` = unlimited), `--interval <sec>`, `-s, --size <0-585>`, `-t, --timeout <sec>`, `--local-node <1-254>` |
 | `aft talk sniff` | Live AppleTalk packet dissector | `--filter <aarp,rtmp,zip,nbp,atp,asp,pap,aep,adsp,ddp>`, `-c, --count <n>`, `--hex` |
+| `aft talk tashtalk` | Probe attached USB serial ports via TashTalk v2 Self-ID (`0x04`) | `--device <path>`, `--timeout-ms <400>`, `--json` |
 | `aft talk dialin` *(alias: `arap`)* | Run unified ARAP 1.0/2.0 & PPP dial-in server over serial or TCP | `--protocol <auto\|arap\|ppp>`, `--ppp`, `--serial <dev>`, `--list-serial-ports`, `--baud <rate>`, `--no-flow-control`, `--tcp-port <port>`, `--tcp-host <ip>`, `--modem-answer`, `--modem-init <AT>`, `--guest`, `--user <name>`, `--password-stdin`, `--zone <zone>`, `--network <net>`, `--server-name <name>`, `--banner <text>`, `--max-connect-time <sec>`, `--ppp-subnet <cidr>`, `--ppp-gateway <ip>`, `--ppp-pool-start <ip>`, `--ppp-pool-end <ip>`, `--ppp-dns <ip>`, `--ppp-secondary-dns <ip\|none>`, `--ppp-auth <auto\|pap\|chap\|none>`, `--ppp-mru <bytes>`, `--no-icmp-proxy`, `--bridge-port <spec>` |
 
 ```bash
@@ -140,7 +141,8 @@ Run a headless AppleShare / AFP 1.1–3.2 server over EtherTalk, LToUDP, TashTal
 
 - **Required:** `-v, --volume <local_path:VolumeName>` (repeatable)
 - **Identity & network:** `--name <AfterTalk>`, `--transport <ethertalk|ltoudp|tashtalk|tcp>`, `-i, --interface`, `--ltoudp`, `--serial-device`, `--local-node`, `--network <65280>`, `--tcp`, `--tcp-only`, `--tcp-host <0.0.0.0>`, `--tcp-port <548>` (`--port`), `--no-bonjour`, `--no-slp`
-- **Access & policies:** `--read-only`, `--auth-user <user>`, `--auth-pass <pass>` (or `AFTERTALK_SERVER_PASSWORD`), `--no-guest`, `--allow-change-password` / `--no-allow-change-password`, `--login-message <text>`, `--min-password-length <n>`, `--disallow-same-password`
+- **Access & policies:** `--read-only`, `--time-machine`, `--quota-mb <mb>`, `--auth-user <user>`, `--auth-pass <pass>` (or `AFTERTALK_SERVER_PASSWORD`), `--no-guest`, `--allow-change-password` / `--no-allow-change-password`, `--login-message <text>`, `--min-password-length <n>`, `--disallow-same-password`
+- **Real-hardware quirk guards:** `--legacy-volume-cap <none|2gb|4gb>`, `--uam-policy <uniform|strict-tcp|modern-tcp>`, `--appletalk-uams <list>`, `--tcp-uams <list>`, `--mac-encoding <macroman|shift-jis>`, `--unicode-normalization <nfc|nfd|preserve>`, `--fix-a-fork`
 
 ```bash
 AFTERTALK_SERVER_PASSWORD="secret" aft afp serve \
@@ -283,8 +285,8 @@ aft macip start --interface en0 --subnet 192.168.199.0/24 --dns 1.1.1.1
 Route AppleTalk between Ethernet, TashTalk LocalTalk, LocalTalk over UDP, and AURP tunnels.
 
 - **`aft router start`**:
-  - `-p, --port <spec>` (repeatable): `<iface>:<start-end>:<zone[,zone2]>`, `<iface>:nonseed`, `ltoudp:<net>:<zone>`, `tashtalk@<serial-dev>:<net>:<zone>`, or `udp://<host>:<port>:<start-end>:<zone>`
-  - `--aurp-peer <host[:port]>` (repeatable), `--aurp-local-port <387>`, `--aurp-passive`, `--status-interval <15>` (`0` = topology changes only)
+  - `-p, --port <spec>` (repeatable): `<iface>:<start-end>:<zone[,zone2]>`, `<iface>:nonseed` (bootstraps via ZIP `GetNetInfo`), `ltoudp:<net>:<zone>`, `tashtalk[@<serial-dev>|auto]:<net>:<zone>`, or `udp://<host>:<port>:<start-end>:<zone>`
+  - `--aurp-peer <host[:port]>` (repeatable), `--aurp-local-port <387>`, `--aurp-passive`, `--phase1-transition`, `--no-tashtalk-hotplug`, `--status-interval <15>` (`0` = topology changes only)
 
 ```bash
 aft router start \

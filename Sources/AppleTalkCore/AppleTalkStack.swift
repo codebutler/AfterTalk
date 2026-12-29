@@ -616,24 +616,98 @@ public struct EtherTalkParsedFrame: Equatable, Sendable {
     /// Detected Ethernet framing (Phase 1 Ethernet II vs. Phase 2 802.3 LLC/SNAP).
     public let framing: EtherTalkFraming
     /// Upper-layer payload bytes:
-    /// - Phase 2 AppleTalk: 13-byte Extended DDP header + DDP data.
+    /// - Phase 2 AppleTalk: 13-byte Extended DDP header + DDP data (trimmed to inner DDP
+    ///   length when tolerating BlueSCSI Wi-Fi DaynaPORT 4-byte-padded 802.3 LLC lengths).
     /// - Phase 1 AppleTalk: 3-byte LLAP header `[dstNode, srcNode, lapType]` + DDP packet
     ///   (decode with ``EtherTalkFramer/parsePhase1LLAPPayload(_:)``).
     /// - Phase 1/2 AARP: 28-byte AARP packet body.
     public let payload: Data
+    /// `true` when an IEEE 802.3 LLC/SNAP EtherTalk Phase 2 frame arrived with a 4-byte-padded
+    /// 802.3 length field exceeding `8 + innerDDPLength` by 1–3 bytes (`BlueSCSI-v2 #400`,
+    /// pico-sdk 2.0.0 / cyw43 TX alignment quirk) and was cleanly sliced to the inner DDP length.
+    public let hadPadded8023Length: Bool
 
     public init(
         destination: MacAddress,
         source: MacAddress,
         isAppleTalk: Bool,
         framing: EtherTalkFraming,
-        payload: Data
+        payload: Data,
+        hadPadded8023Length: Bool = false
     ) {
         self.destination = destination
         self.source = source
         self.isAppleTalk = isAppleTalk
         self.framing = framing
         self.payload = payload
+        self.hadPadded8023Length = hadPadded8023Length
+    }
+}
+
+/// Real-hardware L2/DDP Wire Doctor validators shared across `AppleTalkCore` and `AppleTalkRouter`.
+///
+/// Guards against documented vintage hardware & modern OS/bridge quirks while enforcing
+/// *Inside AppleTalk, Second Edition* (1990) invariants:
+/// - **Linux 6.9+ `0.0` source datagrams (`lampmerchant/tashrouter #8`):** Drops bogus DDP
+///   datagrams with `source.node == 0` (reserved exclusively for destination "any router",
+///   Ch. 1 p. 1-5 & Ch. 4 pp. 4-6–4-7) or `source.node == 0xFF` (broadcast).
+/// - **BlueSCSI Wi-Fi DaynaPORT 4-byte-padded 802.3 LLC lengths (`BlueSCSI-v2 #400`):**
+///   Validates `round_up(8 + ddpLen, 4)` 802.3 length fields against the inner DDP 10-bit
+///   length field (`0x03FF`, Ch. 3 p. 3-5 & Ch. 4 pp. 4-13–4-16) and slices cleanly to `ddpLen`.
+public enum DDPWireDoctor {
+    /// Returns `true` when `(network, node)` is a legal AppleTalk DDP source address.
+    ///
+    /// Per *Inside AppleTalk, 2nd Ed.* Ch. 1 (p. 1-5) and Ch. 4 (pp. 4-6–4-8):
+    /// - `node == 0x00` is never a valid sender (reserved as destination "any router");
+    ///   rejects bogus Linux 6.9+ kernel `0.0` datagrams (`lampmerchant/tashrouter #8`).
+    /// - `node == 0xFF` is broadcast and never a valid sender.
+    /// - `network == 0` IS valid with a non-zero `node` (`1...254`) on unrouted LocalTalk links.
+    public static func isValidSource(network: UInt16, node: UInt8) -> Bool {
+        _ = network
+        return node != 0 && node != 0xFF
+    }
+
+    /// Returns `true` when `datagram` carries a legal DDP source node (`1...254`).
+    public static func isValidSource(_ datagram: DDPDatagram) -> Bool {
+        isValidSource(network: datagram.source.network, node: datagram.source.node)
+    }
+
+    /// Compute the 4-byte-rounded IEEE 802.3 LLC/SNAP length emitted by BlueSCSI-v2 Wi-Fi
+    /// DaynaPORT firmware built against pico-sdk 2.0.0 (`round_up(8 + ddpLength, 4)`,
+    /// `BlueSCSI-v2 #400`).
+    public static func blueSCSIPadded8023Length(forDDPLength ddpLength: Int) -> Int {
+        let raw = 8 + ddpLength
+        return (raw + 3) & ~3
+    }
+
+    /// Validate whether an IEEE 802.3 `snapLength` (`8 + declaredPayloadLen`) that exceeds
+    /// `8 + innerDDPLength` represents a tolerable 1–3 byte BlueSCSI DaynaPORT 4-byte pad
+    /// (`BlueSCSI-v2 #400`) rather than a truncated or corrupt frame.
+    ///
+    /// Returns `true` iff:
+    /// - `innerDDPLength >= DDPConstants.longHeaderSize` (`13`) and `<= DDPConstants.longHeaderSize + DDPConstants.maxPayloadSize` (`599`)
+    /// - `innerDDPLength <= availableBytesAfterSNAP` (full DDP datagram is actually present)
+    /// - `snapLength` exceeds `8 + innerDDPLength` by `1...3` bytes AND either equals
+    ///   `round_up(8 + innerDDPLength, 4)` (exact BlueSCSI-v2 #400 formula) or fits inside
+    ///   `availableBytesAfterSNAP + 8` (1–3 trailing pad bytes included in 802.3 length).
+    public static func isTolerablePadded8023Length(
+        snapLength: Int,
+        innerDDPLength: Int,
+        availableBytesAfterSNAP: Int
+    ) -> Bool {
+        let maxDDPLen = DDPConstants.longHeaderSize + DDPConstants.maxPayloadSize
+        guard innerDDPLength >= DDPConstants.longHeaderSize,
+              innerDDPLength <= maxDDPLen,
+              innerDDPLength <= availableBytesAfterSNAP else {
+            return false
+        }
+        let expectedSnapLength = 8 + innerDDPLength
+        let delta = snapLength - expectedSnapLength
+        guard (1...3).contains(delta) else { return false }
+        // Accept exact BlueSCSI-v2 #400 4-byte alignment even if the capture stops right after ddpLen,
+        // or up to 3 trailing pad bytes when present inside the Ethernet frame buffer.
+        let isBlueSCSIAligned = (snapLength == blueSCSIPadded8023Length(forDDPLength: innerDDPLength))
+        return isBlueSCSIAligned || (snapLength <= availableBytesAfterSNAP + 8)
     }
 }
 
@@ -793,7 +867,7 @@ public enum EtherTalkFramer {
         let snapLength = Int(typeOrLength)
         guard typeOrLength >= 8,
               typeOrLength <= EtherTalkConstants.max8023Length,
-              l2PayloadStart + snapLength <= frame.count else {
+              l2PayloadStart + 8 <= frame.count else {
             return nil
         }
 
@@ -812,27 +886,78 @@ public enum EtherTalkFramer {
         ]
         let pid = UInt16(frame[base + l2PayloadStart + 6]) << 8 | UInt16(frame[base + l2PayloadStart + 7])
 
-        // Trim any trailing Ethernet 60-byte minimum frame padding using the 802.3 length field
         let payloadStart = base + l2PayloadStart + 8
-        let payloadEnd = base + l2PayloadStart + snapLength
-        let payload = Data(frame[payloadStart..<payloadEnd])
+        let availableAfterSNAP = frame.count - (l2PayloadStart + 8)
+        let declaredPayloadLen = snapLength - 8
 
         if oui == EtherTalkConstants.appleTalkOUI && pid == EtherTalkConstants.appleTalkPID {
+            // Wire Doctor guard for BlueSCSI Wi-Fi DaynaPORT (`BlueSCSI-v2 #400`):
+            // pico-sdk 2.0.0 / cyw43 TX rounds the outer 802.3 length field up to a 4-byte
+            // multiple (`round_up(8 + ddpLen, 4)`), while the inner Extended DDP 10-bit length
+            // field (`Ch. 4 Fig. 4-4 p. 4-16`) remains accurate. Validate against the inner DDP
+            // length and slice strictly to `ddpLen` so trailing 1–3 pad bytes never drop discovery.
+            if availableAfterSNAP >= DDPConstants.longHeaderSize {
+                let ddpLenWord = (UInt16(frame[payloadStart]) << 8) | UInt16(frame[payloadStart + 1])
+                let innerDDPLen = Int(ddpLenWord & DDPConstants.lengthMask)
+
+                if l2PayloadStart + snapLength <= frame.count && innerDDPLen == declaredPayloadLen {
+                    let payload = Data(frame[payloadStart..<(payloadStart + declaredPayloadLen)])
+                    return EtherTalkParsedFrame(
+                        destination: dst,
+                        source: src,
+                        isAppleTalk: true,
+                        framing: .phase2SNAP,
+                        payload: payload,
+                        hadPadded8023Length: false
+                    )
+                }
+
+                if DDPWireDoctor.isTolerablePadded8023Length(
+                    snapLength: snapLength,
+                    innerDDPLength: innerDDPLen,
+                    availableBytesAfterSNAP: availableAfterSNAP
+                ) {
+                    let payload = Data(frame[payloadStart..<(payloadStart + innerDDPLen)])
+                    return EtherTalkParsedFrame(
+                        destination: dst,
+                        source: src,
+                        isAppleTalk: true,
+                        framing: .phase2SNAP,
+                        payload: payload,
+                        hadPadded8023Length: true
+                    )
+                }
+            }
+
+            // Standard 802.3 fallback (preserves exact behavior for malformed/test DDP payloads
+            // that fit within the frame buffer and will be validated downstream by DDPHelper).
+            guard l2PayloadStart + snapLength <= frame.count else {
+                return nil
+            }
+            let payloadEnd = base + l2PayloadStart + snapLength
+            let payload = Data(frame[payloadStart..<payloadEnd])
             return EtherTalkParsedFrame(
                 destination: dst,
                 source: src,
                 isAppleTalk: true,
                 framing: .phase2SNAP,
-                payload: payload
+                payload: payload,
+                hadPadded8023Length: false
             )
         }
         if oui == EtherTalkConstants.aarpOUI && pid == EtherTalkConstants.aarpPID {
+            guard l2PayloadStart + snapLength <= frame.count else {
+                return nil
+            }
+            let payloadEnd = base + l2PayloadStart + snapLength
+            let payload = Data(frame[payloadStart..<payloadEnd])
             return EtherTalkParsedFrame(
                 destination: dst,
                 source: src,
                 isAppleTalk: false,
                 framing: .phase2SNAP,
-                payload: payload
+                payload: payload,
+                hadPadded8023Length: false
             )
         }
         return nil

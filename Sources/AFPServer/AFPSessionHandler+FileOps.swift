@@ -34,7 +34,11 @@ extension AFPSessionHandler {
             requestDirectoryID = try reader.u32()
             bitmap = try reader.u16()
             accessMode = try reader.u16()
-            pathname = try reader.pathname(allowUTF8: isAFP3)
+            pathname = try reader.pathname(
+                allowUTF8: isAFP3,
+                encoding: config.macEncoding,
+                normalization: config.unicodeNormalization
+            )
         } catch {
             return failure(error, default: .paramErr)
         }
@@ -250,7 +254,7 @@ extension AFPSessionHandler {
                 let forkKey = AFPByteRangeLockTable.ForkKey(
                     volumeID: fork.volume.volumeID,
                     directoryID: fork.directoryID,
-                    foldedPath: MacRomanFastRelString.foldKey(fork.path),
+                    foldedPath: config.macEncoding.foldKey(fork.path),
                     isResourceFork: fork.isResourceFork
                 )
                 if shared.byteRangeLocks.hasConflictingLock(
@@ -872,7 +876,11 @@ extension AFPSessionHandler {
     func handleRename(_ payload: Data) async -> AFPServerResponse {
         do {
             var (entry, directory, name, reader) = try await target(payload)
-            guard let newName = try reader.newName(allowUTF8: isAFP3) else { return .error(AFPServerResultCode.paramErr.rawValue) }
+            guard let newName = try reader.newName(
+                allowUTF8: isAFP3,
+                encoding: config.macEncoding,
+                normalization: config.unicodeNormalization
+            ) else { return .error(AFPServerResultCode.paramErr.rawValue) }
             if name.isEmpty {
                 // Renaming a directory named by its ID: its parent holds it.
                 guard directory != 2 else { return .error(AFPServerResultCode.cantRename.rawValue) }
@@ -900,9 +908,21 @@ extension AFPSessionHandler {
             let volumeID = try reader.u16()
             let sourceDir = try reader.u32()
             let destinationDir = try reader.u32()
-            let sourcePath = try reader.pathname(allowUTF8: isAFP3)
-            let destinationPath = try reader.pathname(allowUTF8: isAFP3)
-            let newName = try reader.newName(allowUTF8: isAFP3)
+            let sourcePath = try reader.pathname(
+                allowUTF8: isAFP3,
+                encoding: config.macEncoding,
+                normalization: config.unicodeNormalization
+            )
+            let destinationPath = try reader.pathname(
+                allowUTF8: isAFP3,
+                encoding: config.macEncoding,
+                normalization: config.unicodeNormalization
+            )
+            let newName = try reader.newName(
+                allowUTF8: isAFP3,
+                encoding: config.macEncoding,
+                normalization: config.unicodeNormalization
+            )
             if sourcePath.ascendsPastRoot(from: sourceDir) || destinationPath.ascendsPastRoot(from: destinationDir) { return r(.paramErr) }
             guard let entry = openVolumeEntry(volumeID) else { return r(.paramErr) }
             if isReadOnly(entry) { return r(readOnlyVolumeError) }
@@ -929,9 +949,21 @@ extension AFPSessionHandler {
             let sourceDir = try reader.u32()
             let destinationVolumeID = try reader.u16()
             let destinationDir = try reader.u32()
-            let sourcePath = try reader.pathname(allowUTF8: isAFP3)
-            let destinationPath = try reader.pathname(allowUTF8: isAFP3)
-            let newName = try reader.newName(allowUTF8: isAFP3)
+            let sourcePath = try reader.pathname(
+                allowUTF8: isAFP3,
+                encoding: config.macEncoding,
+                normalization: config.unicodeNormalization
+            )
+            let destinationPath = try reader.pathname(
+                allowUTF8: isAFP3,
+                encoding: config.macEncoding,
+                normalization: config.unicodeNormalization
+            )
+            let newName = try reader.newName(
+                allowUTF8: isAFP3,
+                encoding: config.macEncoding,
+                normalization: config.unicodeNormalization
+            )
             if sourcePath.ascendsPastRoot(from: sourceDir) || destinationPath.ascendsPastRoot(from: destinationDir) { return r(.paramErr) }
             guard let source = openVolumeEntry(sourceVolumeID), let destination = openVolumeEntry(destinationVolumeID) else {
                 return r(.paramErr)

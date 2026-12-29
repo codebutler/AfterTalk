@@ -9,7 +9,7 @@ public import FoundationEssentials
 public import Foundation
 #endif
 public import AppleTalkCore
-import Utilities
+public import Utilities
 
 /// Configuration for an AFP server
 public struct AFPServerConfig: Sendable {
@@ -57,6 +57,18 @@ public struct AFPServerConfig: Sendable {
 
     /// Supported UAMs (User Authentication Methods)
     public var supportedUAMs: [String]
+
+    /// Per-transport UAM policy allowing e.g. Guest/Cleartext/2-Way Randnum on LocalTalk/EtherTalk
+    /// while requiring DHX2 on TCP/IP (`Netatalk #3280`). Defaults to `.uniform`.
+    public var transportUAMPolicy: AFPTransportUAMPolicy = .uniform
+
+    /// Classic Mac script encoding used for AFP 1.1–2.x filenames (`.macRoman` default, or `.shiftJIS`
+    /// for KanjiTalk / Japanese Mac OS 7.5–9.2).
+    public var macEncoding: MacScriptEncoding = .macRoman
+
+    /// Unicode canonical normalization mode applied to AFP host filenames (`.nfc` default,
+    /// `.nfd` for HFS+/decomposed storage, or `.preserve`).
+    public var unicodeNormalization: AFPUnicodeNormalization = .nfc
 
     /// Server flags
     public var serverFlags: UInt16
@@ -127,6 +139,9 @@ public struct AFPServerConfig: Sendable {
         machineType: String = "AfterTalk",
         supportedVersions: [String] = ["AFPVersion 2.1", "AFPVersion 2.0", "AFPVersion 1.1"],
         supportedUAMs: [String] = ["No User Authent"],
+        transportUAMPolicy: AFPTransportUAMPolicy = .uniform,
+        macEncoding: MacScriptEncoding = .macRoman,
+        unicodeNormalization: AFPUnicodeNormalization = .nfc,
         serverFlags: UInt16 = AFPServerFlags.supportsCopyFile | AFPServerFlags.supportsServerMessages,
         allowGuest: Bool = true,
         users: [AFPServerUser] = [],
@@ -152,6 +167,9 @@ public struct AFPServerConfig: Sendable {
         self.machineType = machineType
         self.supportedVersions = supportedVersions
         self.supportedUAMs = supportedUAMs
+        self.transportUAMPolicy = transportUAMPolicy
+        self.macEncoding = macEncoding
+        self.unicodeNormalization = unicodeNormalization
         self.serverFlags = serverFlags
         self.allowGuest = allowGuest
         self.users = users
@@ -189,6 +207,11 @@ public struct AFPServerConfig: Sendable {
         public static let minimumPasswordLength = 0
         public static let disallowSamePassword = false
         public static let loginMessage = ""
+        public static let transportUAMPolicy: AFPTransportUAMPolicy = .uniform
+        public static let macEncoding: MacScriptEncoding = .macRoman
+        public static let unicodeNormalization: AFPUnicodeNormalization = .nfc
+        public static let legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none
+        public static let autoRestoreTypeCreator: Bool = false
     }
 
     /// Build an ``AFPServerConfig`` from normalized frontend options so `AfterTalkCLI`,
@@ -236,6 +259,9 @@ public struct AFPServerConfig: Sendable {
         machineType: String = Defaults.machineType,
         supportedVersions: [String] = Defaults.supportedVersions,
         supportedUAMs: [String]? = nil,
+        transportUAMPolicy: AFPTransportUAMPolicy = Defaults.transportUAMPolicy,
+        macEncoding: MacScriptEncoding = Defaults.macEncoding,
+        unicodeNormalization: AFPUnicodeNormalization = Defaults.unicodeNormalization,
         allowGuest: Bool = Defaults.allowGuest,
         users: [AFPServerUser] = [],
         allowChangePassword: Bool = Defaults.allowChangePassword,
@@ -278,6 +304,9 @@ public struct AFPServerConfig: Sendable {
             machineType: trimWhitespace(machineType).isEmpty ? Defaults.machineType : machineType,
             supportedVersions: supportedVersions.isEmpty ? Defaults.supportedVersions : supportedVersions,
             supportedUAMs: effectiveUAMs,
+            transportUAMPolicy: transportUAMPolicy,
+            macEncoding: macEncoding,
+            unicodeNormalization: unicodeNormalization,
             allowGuest: allowGuest,
             users: users,
             userStore: userStore,
@@ -367,16 +396,25 @@ public struct AFPServerConfig: Sendable {
     }
 
     /// The UAMs advertised in `FPGetSrvrInfo` (*Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-95)
-    /// and accepted in `FPLogin` (pp. 13-104–13-105) for a specific session origin.
+    /// and accepted in `FPLogin` / `FPLoginExt` (pp. 13-104–13-105) for a specific session
+    /// origin and wire transport (`Netatalk #3280`).
     ///
-    /// - For `.localLAN` sessions, returns ``advertisedUAMs`` strictly honoring `allowGuest`.
-    /// - For cryptographically verified P2P peers (`.p2pTrusted` / `.p2pPublicGuest`, already
-    ///   authenticated via Ed25519 + DTLS), always includes `"No User Authent"` so disabling
-    ///   `allowGuest` to protect local LAN / TCP port 548 never locks out P2P peers or forces
-    ///   double authentication. Per-peer share visibility and read/write permissions remain
-    ///   enforced via `AFPVolumeAccess` / `dynamicAccessResolver`.
-    public func advertisedUAMs(for origin: AFPSessionOrigin) -> [String] {
-        var uams = advertisedUAMs
+    /// - Evaluates ``transportUAMPolicy`` for `transport` (`.localTalk`, `.etherTalk`, or `.tcp`),
+    ///   falling back to `supportedUAMs` when no per-transport override is set.
+    /// - Filters each UAM against server capabilities (`allowGuest` for `"No User Authent"`,
+    ///   registered users / `userStore` for password UAMs).
+    /// - Preserves the verified P2P peer Guest (`"No User Authent"`) bypass so disabling Guest
+    ///   or tightening TCP UAMs never locks out cryptographically verified Ed25519 + DTLS P2P peers.
+    public func advertisedUAMs(for origin: AFPSessionOrigin, transport: AFPTransportKind = .etherTalk) -> [String] {
+        let hasUsers = !users.isEmpty || userStore != nil
+        let candidates = transportUAMPolicy.candidateUAMs(for: transport, fallback: supportedUAMs)
+        var uams = candidates.filter { uam in
+            switch AFPServerUAM(name: uam) {
+            case .guest: allowGuest
+            case .cleartext, .randnum, .twoWayRandnum, .dhcast128, .dhx2: hasUsers
+            case nil: false
+            }
+        }
         // Verified P2P peers always receive Guest ("No User Authent") bypass regardless of LAN allowGuest.
         if origin.isVerifiedP2PPeer && !uams.contains(where: { AFPServerUAM(name: $0) == .guest }) {
             uams.insert(AFPServerUAM.guest.rawValue, at: 0)
@@ -456,6 +494,10 @@ public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable 
     public var isTimeMachineTarget: Bool
     /// Optional volume size cap in megabytes (`nil` = unlimited; ignored for read-only disk images).
     public var quotaMegabytes: UInt64?
+    /// Per-volume legacy 2 GB / 4 GB free-space cap for System 7 / Mac OS 8–9 (`Netatalk #3038`).
+    public var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap
+    /// Optional Fix-a-Fork automatic HFS Type/Creator restoration for host files lacking FinderInfo.
+    public var autoRestoreTypeCreator: Bool
 
     /// Convenience predicate returning `true` when this share is backed by a classic Mac disk image.
     public var isDiskImage: Bool {
@@ -470,7 +512,9 @@ public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable 
         p2pAudience: AFPP2PAudience = .localLANOnly,
         isReadOnly: Bool = false,
         isTimeMachineTarget: Bool = false,
-        quotaMegabytes: UInt64? = nil
+        quotaMegabytes: UInt64? = nil,
+        legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none,
+        autoRestoreTypeCreator: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -480,6 +524,8 @@ public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable 
         self.isReadOnly = (kind == .diskImage) ? true : isReadOnly
         self.isTimeMachineTarget = (kind == .diskImage) ? false : isTimeMachineTarget
         self.quotaMegabytes = (kind == .diskImage) ? nil : ((quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil)
+        self.legacyVolumeSizeCap = legacyVolumeSizeCap
+        self.autoRestoreTypeCreator = (kind == .diskImage) ? false : autoRestoreTypeCreator
     }
 
     public init(from decoder: any Decoder) throws {
@@ -496,6 +542,9 @@ public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable 
         isTimeMachineTarget = (decodedKind == .diskImage) ? false : decodedTM
         let decodedQuota = try c.decodeIfPresent(UInt64.self, forKey: .quotaMegabytes)
         quotaMegabytes = (decodedKind == .diskImage) ? nil : ((decodedQuota ?? 0) > 0 ? decodedQuota : nil)
+        legacyVolumeSizeCap = try c.decodeIfPresent(AFPLegacyVolumeSizeCap.self, forKey: .legacyVolumeSizeCap) ?? .none
+        let decodedFixAFork = try c.decodeIfPresent(Bool.self, forKey: .autoRestoreTypeCreator) ?? false
+        autoRestoreTypeCreator = (decodedKind == .diskImage) ? false : decodedFixAFork
     }
 
     /// Editable gigabytes string for Settings → AppleShare `Max Size (GB)` input fields.
