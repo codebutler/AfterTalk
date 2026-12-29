@@ -1008,7 +1008,7 @@ public struct RemoteHostInfo: Codable, Equatable, Sendable {
         let model = bestMachineType
         let os = bestOSVersion
         if let model, let os {
-            return "\(model) · \(os)"
+            return "\(model), \(os)"
         }
         return os ?? model
     }
@@ -1095,7 +1095,7 @@ public struct RemoteHostInfo: Codable, Equatable, Sendable {
             if afp.supportsServerMessages { caps.append("Messages") }
             if afp.supportsReconnect { caps.append("Reconnect") }
             if !caps.isEmpty { details.append("Flags: \(caps.joined(separator: ", "))") }
-            serviceLines.append("  AFP File Sharing: \(details.isEmpty ? "Enabled" : details.joined(separator: " · "))")
+            serviceLines.append("  AFP File Sharing: \(details.isEmpty ? "Enabled" : details.joined(separator: ", "))")
         } else if !seedAFPVersions.isEmpty || !seedSupportedUAMs.isEmpty {
             let vStr = seedAFPVersions.joined(separator: ", ")
             serviceLines.append("  AFP File Sharing: \(vStr.isEmpty ? "Enabled" : vStr)")
@@ -1104,7 +1104,7 @@ public struct RemoteHostInfo: Codable, Equatable, Sendable {
             var details: [String] = [tb.platform]
             if !tb.machineInfo.isEmpty { details.append(tb.machineInfo) }
             details.append(tb.guestAllowed ? "Guest Allowed" : "Auth: \(tb.authMethod)")
-            serviceLines.append("  Timbuktu Pro: \(details.joined(separator: " · "))")
+            serviceLines.append("  Timbuktu Pro: \(details.joined(separator: ", "))")
         }
         if !ppcPorts.isEmpty {
             let names = ppcPorts.map(\.name).joined(separator: ", ")

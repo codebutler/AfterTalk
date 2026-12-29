@@ -257,6 +257,15 @@ public struct HFSVolume: Sendable {
         return (try? unwrapVolumeData(data)) != nil
     }
 
+    /// Quick detection check returning `true` if `(dataFork, resourceFork)` unwraps to a supported
+    /// Classic HFS volume (Raw HFS, Disk Copy 4.2, Apple Partition Map, or Disk Copy 6.x NDIF `'bcem'`).
+    ///
+    /// Supplying `resourceFork` enables detection of Disk Copy 6.x NDIF `.img` / `.smi` images whose
+    /// `'bcem'` chunk map resides in the Classic Mac resource fork (`docs/reverse-engineering/08-archives-media.md` §3.2).
+    public static func isSupportedDiskImage(dataFork: Data, resourceFork: Data?) -> Bool {
+        return (try? unwrapVolumeData(dataFork, resourceFork: resourceFork)) != nil
+    }
+
     // MARK: - Parsing
 
     /// Parse a Classic Mac HFS disk image (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`,

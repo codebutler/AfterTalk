@@ -353,9 +353,9 @@ struct SettingsScreen: Screen {
             if !sharing.errorMessage.isEmpty { return .error }
             return .stopped
         case .printing:
-            if printing.isRunning { return .running }
-            if printing.isStarting { return .starting }
-            if !printing.errorMessage.isEmpty { return .error }
+            if printing.isAnyRunning { return .running }
+            if printing.isAnyStarting { return .starting }
+            if printing.hasAnyError { return .error }
             return .stopped
         case .macIP:
             if macip.isRunning { return .running }

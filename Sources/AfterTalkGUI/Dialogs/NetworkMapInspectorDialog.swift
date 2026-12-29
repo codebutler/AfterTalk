@@ -453,7 +453,7 @@ struct NetworkMapInspectorDialog: Screen {
     private func headerSubtitle(for node: NetworkMapNode, info: RemoteHostInfo?) -> String? {
         switch node.kind {
         case .hub:
-            return "Local AfterTalk Host · This Computer"
+            return "Local AfterTalk Host, This Computer"
         case .localPort:
             return "\(node.fabric.displayName) Interface"
         case .p2pPeer:
@@ -475,7 +475,7 @@ struct NetworkMapInspectorDialog: Screen {
             }
             if let os = node.osVersion, !os.isEmpty {
                 if let model = node.machineType, !model.isEmpty {
-                    return "\(model) · \(os)"
+                    return "\(model), \(os)"
                 }
                 return os
             }
@@ -537,7 +537,7 @@ struct NetworkMapInspectorDialog: Screen {
                 rows.append(("Zone:", node.zone))
             }
             let childCount = snapshot.nodes.filter { $0.parentID == node.id }.count
-            rows.append(("Status:", "Active · \(PlatinumForm.plural(childCount, "device"))"))
+            rows.append(("Status:", "Active, \(PlatinumForm.plural(childCount, "device"))"))
 
         case .localDevice, .remoteDevice, .arapClient:
             rows.append(("Transport:", node.fabric.displayName))
@@ -673,7 +673,7 @@ struct NetworkMapInspectorDialog: Screen {
                         compactParts.append(flags.joined(separator: "/"))
                         fullParts.append("Capabilities: \(flags.joined(separator: ", "))")
                     }
-                    details = compactParts.isEmpty ? "Enabled" : compactParts.joined(separator: " · ")
+                    details = compactParts.isEmpty ? "Enabled" : compactParts.joined(separator: ", ")
                     fullTooltip = fullParts.joined(separator: "\n")
                 } else {
                     details = base.subtitle.isEmpty ? "Enabled" : base.subtitle
@@ -687,7 +687,7 @@ struct NetworkMapInspectorDialog: Screen {
                     } else if let act = ana.activityLabel, !act.isEmpty {
                         parts.append(act)
                     }
-                    details = parts.isEmpty ? "Available" : parts.joined(separator: " · ")
+                    details = parts.isEmpty ? "Available" : parts.joined(separator: ", ")
                 } else {
                     details = base.subtitle.isEmpty ? "Available" : base.subtitle
                 }
@@ -696,7 +696,7 @@ struct NetworkMapInspectorDialog: Screen {
                     var parts: [String] = []
                     if !tb.machineInfo.isEmpty { parts.append(tb.machineInfo) }
                     parts.append(tb.guestAllowed ? "Guest Allowed" : tb.authMethod)
-                    details = parts.joined(separator: " · ")
+                    details = parts.joined(separator: ", ")
                 } else {
                     details = base.subtitle.isEmpty ? "Available" : base.subtitle
                 }

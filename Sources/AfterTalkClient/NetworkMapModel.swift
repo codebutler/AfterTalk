@@ -2185,17 +2185,21 @@ public struct NetworkMapNodeLayout: Identifiable, Equatable, Sendable, Codable {
     }
 }
 
-/// Crisp 5x5 pixel square tap dot placed at every device tap point along a fabric bus spine.
-/// Never placed on the solid neutral top trunk bar.
+/// Crisp 5x5 pixel square junction/tap dot placed at device tap points along a fabric bus spine
+/// and at interior T/cross split junctions along the neutral hub distribution trunk (keeping outer
+/// 90° elbows clean).
 public struct NetworkMapTapDot: Equatable, Sendable, Codable {
     public let x: Double
     public let y: Double
     public let fabric: NetworkMapFabric
+    /// True when this dot sits on the neutral hub distribution trunk (rendered with `trunkColor`).
+    public let isTrunk: Bool
 
-    public init(x: Double, y: Double, fabric: NetworkMapFabric) {
+    public init(x: Double, y: Double, fabric: NetworkMapFabric, isTrunk: Bool = false) {
         self.x = x
         self.y = y
         self.fabric = fabric
+        self.isTrunk = isTrunk
     }
 }
 
@@ -2461,7 +2465,8 @@ public enum NetworkMapLayoutEngine {
             ]
         ))
 
-        // Horizontal distribution bar across all gateways (solid neutral, ZERO dots on trunk!)
+        // Horizontal distribution bar across all gateways (solid neutral; 5x5 schematic dot at
+        // interior T/cross splits strictly between outer elbows, keeping outer 90° bends clean)
         let minTrunkX = min(hubDropX, gwTopCenters.min() ?? hubDropX)
         let maxTrunkX = max(hubDropX, gwTopCenters.max() ?? hubDropX)
         if abs(maxTrunkX - minTrunkX) > 0.5 {
@@ -2481,6 +2486,17 @@ public enum NetworkMapLayoutEngine {
                     NetworkMapPoint(x: maxTrunkX, y: topBusY),
                 ]
             ))
+
+            var interiorSplitXs: [Double] = []
+            for candidateX in [hubDropX] + gwTopCenters {
+                if candidateX > minTrunkX + 0.5 && candidateX < maxTrunkX - 0.5,
+                   !interiorSplitXs.contains(where: { abs($0 - candidateX) <= 0.5 }) {
+                    interiorSplitXs.append(candidateX)
+                }
+            }
+            for splitX in interiorSplitXs {
+                tapDots.append(NetworkMapTapDot(x: splitX, y: topBusY, fabric: .etherTalk, isTrunk: true))
+            }
         }
 
         var cursorX = (-totalW * 0.5).rounded()
@@ -2829,7 +2845,8 @@ public enum NetworkMapLayoutEngine {
             ]
         ))
 
-        // Vertical trunk distribution bar (solid neutral, ZERO dots on trunk!)
+        // Vertical trunk distribution bar (solid neutral; 5x5 schematic dot at interior T/cross
+        // splits strictly between outer elbows, keeping outer 90° bends clean)
         let minTrunkY = min(hubDropY, gwCenters.min() ?? hubDropY)
         let maxTrunkY = max(hubDropY, gwCenters.max() ?? hubDropY)
         if abs(maxTrunkY - minTrunkY) > 0.5 {
@@ -2849,6 +2866,17 @@ public enum NetworkMapLayoutEngine {
                     NetworkMapPoint(x: trunkX, y: maxTrunkY),
                 ]
             ))
+
+            var interiorSplitYs: [Double] = []
+            for candidateY in [hubDropY] + gwCenters {
+                if candidateY > minTrunkY + 0.5 && candidateY < maxTrunkY - 0.5,
+                   !interiorSplitYs.contains(where: { abs($0 - candidateY) <= 0.5 }) {
+                    interiorSplitYs.append(candidateY)
+                }
+            }
+            for splitY in interiorSplitYs {
+                tapDots.append(NetworkMapTapDot(x: trunkX, y: splitY, fabric: .etherTalk, isTrunk: true))
+            }
         }
 
         for (si, st) in subtrees.enumerated() {

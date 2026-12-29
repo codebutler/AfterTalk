@@ -288,7 +288,7 @@ struct RemoteHostInspectorTests {
         #expect(info.formattedMACWithVendor == "08:00:07:12:34:56 (Apple)")
         #expect(info.bestOSVersion == "System 7.5.5")
         #expect(info.bestMachineType == "Macintosh")
-        #expect(info.meaningfulHeaderSubtitle == "Macintosh · System 7.5.5")
+        #expect(info.meaningfulHeaderSubtitle == "Macintosh, System 7.5.5")
         #expect(info.bestIPAddresses == ["192.168.1.42:548", "10.42.0.9"])
         #expect(info.bestRunningApps == ["Finder", "SimpleText"])
         #expect(info.bestMountedVolumes.count == 1)
@@ -300,7 +300,7 @@ struct RemoteHostInspectorTests {
 
         // Copy Info formatter output
         let text = info.formattedPlainTextSummary()
-        #expect(text.contains("Quadra 800 — Macintosh · System 7.5.5"))
+        #expect(text.contains("Quadra 800 — Macintosh, System 7.5.5"))
         #expect(text.contains("08:00:07:12:34:56 (Apple)"))
         #expect(text.contains("1.4 ms avg"))
         #expect(text.contains("AFPVersion 2.1, AFP2.2"))

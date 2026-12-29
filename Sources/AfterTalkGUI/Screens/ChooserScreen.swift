@@ -756,13 +756,13 @@ struct ChooserBodyView: Screen {
                 : (ana.interface.isEmpty ? "AppleTalk" : NetworkInterfaceDisplay.shortLabel(for: ana.interface))
             let summary = ana.osAndModelSummary.isEmpty ? ana.productLabel : ana.osAndModelSummary
             let locked = ana.isScreenLocked ? " [Screen Locked]" : ""
-            lines.append("ANA / ARD: \(summary) · \(ana.addressString) (\(iface))\(locked)")
+            lines.append("ANA / ARD: \(summary), \(ana.addressString) (\(iface))\(locked)")
         }
         if let tbEP = host.timbuktuEndpoint {
             let transport = tbEP.isIP
                 ? "TCP/IP (UDP \(tbEP.port ?? 407))"
                 : (tbEP.interface.isEmpty ? "AppleTalk ATP/ADSP" : NetworkInterfaceDisplay.shortLabel(for: tbEP.interface))
-            lines.append("Timbuktu: \(tbEP.addressString) (\(transport)) · \(tbEP.statusText)")
+            lines.append("Timbuktu: \(tbEP.addressString) (\(transport)), \(tbEP.statusText)")
         }
         if let ppc = host.programLinkingEndpoint {
             let transport = ppc.isEPPCTCP

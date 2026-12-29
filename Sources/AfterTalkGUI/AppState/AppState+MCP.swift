@@ -242,6 +242,7 @@ extension AppState {
             "services": .object([
                 "file_sharing": .bool(fileSharingService.isRunning),
                 "print_sharing": .bool(printSharingService.isRunning),
+                "airprint_bridge": .bool(printSharingService.isAirPrintRunning),
                 "router": .bool(routerService.isRunning),
                 "macip": .bool(macIPGatewayService.isRunning),
                 "time_server": .bool(timeServerService.isRunning),

@@ -414,6 +414,8 @@ bool CImGui_GetLastInputTextMultilineOverlayInfo(const char* label, CImGui_Multi
 extern "C" {
 #endif
 void ImGui_ImplOSX_Bridge_SetFileDropCallback(void (*callback)(const char* path, void* userWindow));
+void ImGui_ImplOSX_Bridge_SetFileDropWithPositionCallback(void (*callback)(const char* pathsJoined, float x, float y, void* userWindow));
+void ImGui_ImplOSX_Bridge_SetFileDragHoverCallback(void (*callback)(bool active, float x, float y, const char* filenamesJoined, bool hasDirectory, void* userWindow));
 void ImGui_ImplOSX_Bridge_SetPreHandleEventCallback(bool (*callback)(void* nsEvent, void* nsView));
 #ifdef __cplusplus
 }

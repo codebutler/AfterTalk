@@ -300,6 +300,36 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         try await standalone.encodeArchive(source: source, outputLocalPath: outputLocalPath, format: format, macBinaryVersion: macBinaryVersion)
     }
 
+    func unpackArchive(
+        source: FileTarget,
+        destination: FileTarget?,
+        maxDepth: Int,
+        maxTotalBytes: Int64,
+        maxFileCount: Int,
+        unpackDiskImages: Bool,
+        unpackZip: Bool,
+        strictDepth: Bool,
+        dryRun: Bool,
+        wrapMultipleRoots: Bool,
+        clearHasBeenInited: Bool,
+        createParents: Bool
+    ) async throws -> Value {
+        try await standalone.unpackArchive(
+            source: source,
+            destination: destination,
+            maxDepth: maxDepth,
+            maxTotalBytes: maxTotalBytes,
+            maxFileCount: maxFileCount,
+            unpackDiskImages: unpackDiskImages,
+            unpackZip: unpackZip,
+            strictDepth: strictDepth,
+            dryRun: dryRun,
+            wrapMultipleRoots: wrapMultipleRoots,
+            clearHasBeenInited: clearHasBeenInited,
+            createParents: createParents
+        )
+    }
+
     func decodeMedia(
         target: FileTarget,
         format: String,

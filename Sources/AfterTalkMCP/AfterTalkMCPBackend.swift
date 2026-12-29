@@ -270,6 +270,20 @@ public protocol AfterTalkMCPBackend: Sendable {
         format: String,
         macBinaryVersion: Int?
     ) async throws -> Value
+    func unpackArchive(
+        source: FileTarget,
+        destination: FileTarget?,
+        maxDepth: Int,
+        maxTotalBytes: Int64,
+        maxFileCount: Int,
+        unpackDiskImages: Bool,
+        unpackZip: Bool,
+        strictDepth: Bool,
+        dryRun: Bool,
+        wrapMultipleRoots: Bool,
+        clearHasBeenInited: Bool,
+        createParents: Bool
+    ) async throws -> Value
     func decodeMedia(
         target: FileTarget,
         format: String,
@@ -622,6 +636,36 @@ public extension AfterTalkMCPBackend {
             outputLocalPath: outputLocalPath,
             format: format,
             macBinaryVersion: nil
+        )
+    }
+
+    func unpackArchive(
+        source: FileTarget,
+        destination: FileTarget? = nil,
+        maxDepth: Int = 4,
+        maxTotalBytes: Int64 = 256 * 1024 * 1024,
+        maxFileCount: Int = 4096,
+        unpackDiskImages: Bool = true,
+        unpackZip: Bool = true,
+        strictDepth: Bool = false,
+        dryRun: Bool = false,
+        wrapMultipleRoots: Bool = true,
+        clearHasBeenInited: Bool = false,
+        createParents: Bool = true
+    ) async throws -> Value {
+        try await unpackArchive(
+            source: source,
+            destination: destination,
+            maxDepth: maxDepth,
+            maxTotalBytes: maxTotalBytes,
+            maxFileCount: maxFileCount,
+            unpackDiskImages: unpackDiskImages,
+            unpackZip: unpackZip,
+            strictDepth: strictDepth,
+            dryRun: dryRun,
+            wrapMultipleRoots: wrapMultipleRoots,
+            clearHasBeenInited: clearHasBeenInited,
+            createParents: createParents
         )
     }
 
