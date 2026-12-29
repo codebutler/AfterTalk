@@ -622,6 +622,34 @@ public struct NetworkMapEdge: Identifiable, Equatable, Sendable, Codable {
     }
 }
 
+/// Directed unicast peer-to-peer or cross-fabric routed AppleTalk flow observed on the wire
+/// and resolved onto two rendered nodes in a ``NetworkMapSnapshot``.
+public struct NetworkMapResolvedPeerFlow: Equatable, Sendable, Codable {
+    /// Stable flow identifier (`"<sourceNodeID>-><destinationNodeID>"`).
+    public var id: String { "\(sourceNodeID)->\(destinationNodeID)" }
+    /// Rendered source ``NetworkMapNode/id`` (blinks green TX LED).
+    public let sourceNodeID: String
+    /// Rendered destination ``NetworkMapNode/id`` (blinks amber RX LED upon pulse arrival).
+    public let destinationNodeID: String
+    /// Fabric color used to render the traveling 6×6 square packet pulse.
+    public let fabric: NetworkMapFabric
+    /// Monotonic packet counter observed for this directed flow.
+    public let packetCounter: UInt64
+
+    /// Creates a resolved peer-to-peer flow entry.
+    public init(
+        sourceNodeID: String,
+        destinationNodeID: String,
+        fabric: NetworkMapFabric,
+        packetCounter: UInt64
+    ) {
+        self.sourceNodeID = sourceNodeID
+        self.destinationNodeID = destinationNodeID
+        self.fabric = fabric
+        self.packetCounter = packetCounter
+    }
+}
+
 /// Complete live topology snapshot assembled from all AfterTalk transports and services.
 public struct NetworkMapSnapshot: Equatable, Sendable, Codable {
     public static let hubNodeID = "hub:aftertalk"
@@ -634,6 +662,8 @@ public struct NetworkMapSnapshot: Equatable, Sendable, Codable {
     public let zones: [String]
     public let deviceCount: Int
     public let zoneCount: Int
+    /// Resolved direct `Node A -> Node B` third-party and routed AppleTalk flows.
+    public let peerFlows: [NetworkMapResolvedPeerFlow]
 
     public init(
         hub: NetworkMapNode,
@@ -642,7 +672,8 @@ public struct NetworkMapSnapshot: Equatable, Sendable, Codable {
         activeFabrics: [NetworkMapFabric],
         zones: [String],
         deviceCount: Int,
-        zoneCount: Int
+        zoneCount: Int,
+        peerFlows: [NetworkMapResolvedPeerFlow] = []
     ) {
         self.hub = hub
         self.nodes = nodes
@@ -651,6 +682,7 @@ public struct NetworkMapSnapshot: Equatable, Sendable, Codable {
         self.zones = zones
         self.deviceCount = deviceCount
         self.zoneCount = zoneCount
+        self.peerFlows = peerFlows
     }
 
     public func node(withID id: String) -> NetworkMapNode? {
@@ -1055,6 +1087,41 @@ public struct NetworkMapARAPClientInput: Sendable, Equatable {
     }
 }
 
+/// Observed third-party bus or cross-fabric routed AppleTalk unicast flow `(source -> destination)`
+/// fed into ``NetworkMapInput`` to drive direct `Node A -> Node B` packet pulses on the map.
+public struct NetworkMapPeerFlowInput: Sendable, Equatable, Codable {
+    /// Originating AppleTalk network number (`0` for unnumbered/non-extended links).
+    public let sourceNetwork: UInt16
+    /// Originating AppleTalk unicast node ID (`1...254`).
+    public let sourceNode: UInt8
+    /// Destination AppleTalk network number (`0` for unnumbered/non-extended links).
+    public let destinationNetwork: UInt16
+    /// Destination AppleTalk unicast node ID (`1...254`).
+    public let destinationNode: UInt8
+    /// Optional interface name scoping unnumbered (`network == 0`) local bus flows;
+    /// `nil` for cross-fabric routed flows forwarded by `AppleTalkRouter`.
+    public let interfaceName: String?
+    /// Monotonic packet count observed for this directed flow.
+    public let packetCounter: UInt64
+
+    /// Creates a peer-to-peer flow input.
+    public init(
+        sourceNetwork: UInt16,
+        sourceNode: UInt8,
+        destinationNetwork: UInt16,
+        destinationNode: UInt8,
+        interfaceName: String? = nil,
+        packetCounter: UInt64
+    ) {
+        self.sourceNetwork = sourceNetwork
+        self.sourceNode = sourceNode
+        self.destinationNetwork = destinationNetwork
+        self.destinationNode = destinationNode
+        self.interfaceName = interfaceName
+        self.packetCounter = packetCounter
+    }
+}
+
 /// Consolidated pure inputs fed into `NetworkMapSnapshot.build(from:)`.
 public struct NetworkMapInput: Sendable, Equatable {
     public var hubName: String
@@ -1074,6 +1141,8 @@ public struct NetworkMapInput: Sendable, Equatable {
     public var hardwareIconOverrides: [String: VintageHardwareIcon]
     /// Live AEP Echo latency/jitter snapshots keyed by AppleTalk `"net.node"` string.
     public var gameLatencyByNodeKey: [String: NetworkMapGameLatencyMetrics]
+    /// Observed third-party bus & cross-fabric routed `(source -> destination)` AppleTalk flows.
+    public var peerFlows: [NetworkMapPeerFlowInput]
 
     public init(
         hubName: String = "AfterTalk",
@@ -1091,7 +1160,8 @@ public struct NetworkMapInput: Sendable, Equatable {
         arapClients: [NetworkMapARAPClientInput] = [],
         zones: [String] = [],
         hardwareIconOverrides: [String: VintageHardwareIcon] = [:],
-        gameLatencyByNodeKey: [String: NetworkMapGameLatencyMetrics] = [:]
+        gameLatencyByNodeKey: [String: NetworkMapGameLatencyMetrics] = [:],
+        peerFlows: [NetworkMapPeerFlowInput] = []
     ) {
         self.hubName = hubName
         self.hubAddress = hubAddress
@@ -1109,6 +1179,7 @@ public struct NetworkMapInput: Sendable, Equatable {
         self.zones = zones
         self.hardwareIconOverrides = hardwareIconOverrides
         self.gameLatencyByNodeKey = gameLatencyByNodeKey
+        self.peerFlows = peerFlows
     }
 }
 
@@ -2476,6 +2547,11 @@ extension NetworkMapSnapshot {
         let orderedZones = zonesSet.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
         let discoveredDeviceCount = nodes.filter { $0.kind.isDevice }.count
 
+        // 8. Resolve observed third-party bus and cross-fabric routed AppleTalk flows onto
+        //    rendered node IDs (preferring exact `(network, node)` + interface match, with
+        //    network `0` wildcard fallback for non-extended LocalTalk/LToUDP links).
+        let resolvedPeerFlows = resolvePeerFlows(input.peerFlows, against: nodes)
+
         return NetworkMapSnapshot(
             hub: hubNode,
             nodes: nodes,
@@ -2483,8 +2559,105 @@ extension NetworkMapSnapshot {
             activeFabrics: orderedFabrics,
             zones: orderedZones,
             deviceCount: discoveredDeviceCount,
-            zoneCount: orderedZones.count
+            zoneCount: orderedZones.count,
+            peerFlows: resolvedPeerFlows
         )
+    }
+
+    /// Resolves raw AppleTalk `(srcNet, srcNode) -> (dstNet, dstNode)` flow counters onto
+    /// distinct rendered node IDs in `nodes`, merging wildcard network `0` and exact counts.
+    private static func resolvePeerFlows(
+        _ rawFlows: [NetworkMapPeerFlowInput],
+        against nodes: [NetworkMapNode]
+    ) -> [NetworkMapResolvedPeerFlow] {
+        guard !rawFlows.isEmpty else { return [] }
+
+        // Candidate addressable endpoints: Level-3 devices first, plus P2P peers hosting services.
+        let addressableNodes = nodes.filter { node in
+            node.id != Self.hubNodeID
+                && node.appleTalkNetwork != nil
+                && node.appleTalkNode != nil
+                && (node.kind.isDevice || node.kind == .p2pPeer)
+        }
+        guard addressableNodes.count >= 2 else { return [] }
+
+        func normalizedInterface(_ raw: String?) -> String? {
+            guard let raw else { return nil }
+            var slice = raw[...]
+            while let first = slice.first, first.isWhitespace || first.isNewline {
+                slice = slice.dropFirst()
+            }
+            while let last = slice.last, last.isWhitespace || last.isNewline {
+                slice = slice.dropLast()
+            }
+            let lower = String(slice).lowercased()
+            return lower.isEmpty ? nil : lower
+        }
+
+        func resolveEndpoint(network: UInt16, nodeID: UInt8, interfaceHint: String?) -> NetworkMapNode? {
+            guard nodeID != 0 && nodeID != 0xFF else { return nil }
+            // 1. Exact (network, node) match, preferring matching interface when specified
+            let exactMatches = addressableNodes.filter {
+                $0.appleTalkNetwork == network && $0.appleTalkNode == nodeID
+            }
+            if let iface = interfaceHint,
+               let ifaceExact = exactMatches.first(where: { normalizedInterface($0.interfaceName) == iface }) {
+                return ifaceExact
+            }
+            if let firstExact = exactMatches.first {
+                return firstExact
+            }
+
+            // 2. Wildcard network 0 fallback (Inside AppleTalk Ch. 4 p. 4-8: net 0 = "this network"
+            //    on unseeded / non-extended LocalTalk links). Match same node on the hinted interface,
+            //    or uniquely across nodes whose network is 0.
+            let nodeMatches = addressableNodes.filter { $0.appleTalkNode == nodeID }
+            guard !nodeMatches.isEmpty else { return nil }
+            if let iface = interfaceHint {
+                let onIface = nodeMatches.filter { normalizedInterface($0.interfaceName) == iface }
+                if onIface.count == 1, network == 0 || onIface[0].appleTalkNetwork == 0 {
+                    return onIface[0]
+                }
+            }
+            if network == 0, nodeMatches.count == 1 {
+                return nodeMatches[0]
+            }
+            if network != 0 {
+                let wildcardNodes = nodeMatches.filter { $0.appleTalkNetwork == 0 }
+                if wildcardNodes.count == 1 {
+                    return wildcardNodes[0]
+                }
+            }
+            return nil
+        }
+
+        var aggregated: [String: (src: NetworkMapNode, dst: NetworkMapNode, count: UInt64)] = [:]
+        for flow in rawFlows where flow.packetCounter > 0 {
+            let ifaceHint = normalizedInterface(flow.interfaceName)
+            guard let srcNode = resolveEndpoint(network: flow.sourceNetwork, nodeID: flow.sourceNode, interfaceHint: ifaceHint),
+                  let dstNode = resolveEndpoint(network: flow.destinationNetwork, nodeID: flow.destinationNode, interfaceHint: ifaceHint),
+                  srcNode.id != dstNode.id else {
+                continue
+            }
+            let key = "\(srcNode.id)->\(dstNode.id)"
+            if var existing = aggregated[key] {
+                existing.count &+= flow.packetCounter
+                aggregated[key] = existing
+            } else {
+                aggregated[key] = (srcNode, dstNode, flow.packetCounter)
+            }
+        }
+
+        return aggregated.values
+            .map { entry in
+                NetworkMapResolvedPeerFlow(
+                    sourceNodeID: entry.src.id,
+                    destinationNodeID: entry.dst.id,
+                    fabric: entry.src.fabric,
+                    packetCounter: entry.count
+                )
+            }
+            .sorted { $0.id < $1.id }
     }
 }
 
@@ -2654,6 +2827,96 @@ public struct NetworkMapLayout: Equatable, Sendable, Codable {
     /// Returns the exact 90° orthogonal path from the Level-1 hub to `nodeID` (for packet pulses).
     public func wirePath(fromHubTo nodeID: String) -> [NetworkMapPoint]? {
         pulsePathsByNodeID[nodeID]
+    }
+
+    /// Computes the exact shortest 90° orthogonal wire path along the drawn edges between
+    /// `fromNodeID` and `toNodeID` by splicing their Hub-rooted paths at their deepest shared
+    /// orthogonal junction (handling both exact shared vertices and perpendicular taps branching
+    /// off the same horizontal or vertical fabric bus spine).
+    ///
+    /// - Same-fabric devices (e.g., two Macs sharing an EtherTalk vertical spine or horizontal
+    ///   bus row) glide directly along their shared spine (`A -> tapA -> tapB -> B`) without ever
+    ///   climbing up to the gateway card or AfterTalk Hub.
+    /// - Cross-fabric devices (e.g., local EtherTalk Mac <-> remote P2P peer Mac or LocalTalk Mac)
+    ///   splice cleanly through their lowest common junction on the Hub trunk (`A -> gwA -> trunk -> gwB -> B`).
+    /// - Returns `nil` if either node has no wire path or `fromNodeID == toNodeID`.
+    public func wirePath(fromNodeID: String, toNodeID: String) -> [NetworkMapPoint]? {
+        guard fromNodeID != toNodeID else { return nil }
+        if fromNodeID == NetworkMapSnapshot.hubNodeID {
+            return wirePath(fromHubTo: toNodeID)
+        }
+        if toNodeID == NetworkMapSnapshot.hubNodeID {
+            return wirePath(fromHubTo: fromNodeID).map { Array($0.reversed()) }
+        }
+        guard let rawA = pulsePathsByNodeID[fromNodeID],
+              let rawB = pulsePathsByNodeID[toNodeID] else {
+            return nil
+        }
+
+        let pathA = NetworkMapLayoutEngine.simplifyOrthogonal(rawA)
+        let pathB = NetworkMapLayoutEngine.simplifyOrthogonal(rawB)
+        let eps = 0.001
+        guard pathA.count >= 2,
+              pathB.count >= 2,
+              abs(pathA[0].x - pathB[0].x) < eps,
+              abs(pathA[0].y - pathB[0].y) < eps else {
+            return nil
+        }
+
+        // Advance along both Hub-rooted polylines while their current orthogonal segments
+        // travel along the exact same axis-aligned ray, stopping at the deepest shared junction.
+        var i = 0
+        var j = 0
+        var cur = pathA[0]
+
+        while i < pathA.count - 1 && j < pathB.count - 1 {
+            let nextA = pathA[i + 1]
+            let nextB = pathB[j + 1]
+            let dxA = nextA.x - cur.x
+            let dyA = nextA.y - cur.y
+            let dxB = nextB.x - cur.x
+            let dyB = nextB.y - cur.y
+
+            let aHoriz = abs(dyA) < eps && abs(dxA) >= eps
+            let aVert = abs(dxA) < eps && abs(dyA) >= eps
+            let bHoriz = abs(dyB) < eps && abs(dxB) >= eps
+            let bVert = abs(dxB) < eps && abs(dyB) >= eps
+
+            let sameHoriz = aHoriz && bHoriz && ((dxA > 0 && dxB > 0) || (dxA < 0 && dxB < 0))
+            let sameVert = aVert && bVert && ((dyA > 0 && dyB > 0) || (dyA < 0 && dyB < 0))
+
+            if sameHoriz {
+                let lenA = abs(dxA)
+                let lenB = abs(dxB)
+                let step = min(lenA, lenB)
+                let sign = dxA > 0 ? 1.0 : -1.0
+                cur = NetworkMapPoint(x: cur.x + sign * step, y: cur.y)
+                if abs(lenA - step) < eps { i += 1 }
+                if abs(lenB - step) < eps { j += 1 }
+            } else if sameVert {
+                let lenA = abs(dyA)
+                let lenB = abs(dyB)
+                let step = min(lenA, lenB)
+                let sign = dyA > 0 ? 1.0 : -1.0
+                cur = NetworkMapPoint(x: cur.x, y: cur.y + sign * step)
+                if abs(lenA - step) < eps { i += 1 }
+                if abs(lenB - step) < eps { j += 1 }
+            } else {
+                break
+            }
+        }
+
+        var suffixA: [NetworkMapPoint] = [cur]
+        if i + 1 < pathA.count {
+            suffixA.append(contentsOf: pathA[(i + 1)...])
+        }
+        var suffixB: [NetworkMapPoint] = [cur]
+        if j + 1 < pathB.count {
+            suffixB.append(contentsOf: pathB[(j + 1)...])
+        }
+
+        let spliced = NetworkMapLayoutEngine.simplifyOrthogonal(Array(suffixA.reversed()) + suffixB)
+        return spliced.count >= 2 ? spliced : nil
     }
 
     /// Evaluates a point along an arbitrary orthogonal polyline at normalized parameter `t ∈ [0, 1]`.
@@ -3521,15 +3784,37 @@ public enum NetworkMapLayoutEngine {
         )
     }
 
-    /// Removes consecutive duplicate points from an orthogonal pulse polyline.
-    private static func simplifyOrthogonal(_ pts: [NetworkMapPoint]) -> [NetworkMapPoint] {
+    /// Removes consecutive duplicate points, collinear intermediate points, and 180°
+    /// backtracking spikes from an orthogonal polyline while preserving all 90° corners.
+    static func simplifyOrthogonal(_ pts: [NetworkMapPoint]) -> [NetworkMapPoint] {
+        let eps = 0.001
         var out: [NetworkMapPoint] = []
         out.reserveCapacity(pts.count)
         for p in pts {
-            if let last = out.last, abs(last.x - p.x) < 0.001 && abs(last.y - p.y) < 0.001 {
+            if let last = out.last, abs(last.x - p.x) < eps && abs(last.y - p.y) < eps {
                 continue
             }
             out.append(p)
+            // Collapse collinear triples sharing X or Y (including 180° backtracking foldbacks).
+            while out.count >= 3 {
+                let c = out[out.count - 1]
+                let b = out[out.count - 2]
+                let a = out[out.count - 3]
+                let sameX = abs(a.x - b.x) < eps && abs(b.x - c.x) < eps
+                let sameY = abs(a.y - b.y) < eps && abs(b.y - c.y) < eps
+                if sameX || sameY {
+                    out.remove(at: out.count - 2)
+                    if out.count >= 2 {
+                        let prev = out[out.count - 2]
+                        let cur = out[out.count - 1]
+                        if abs(prev.x - cur.x) < eps && abs(prev.y - cur.y) < eps {
+                            out.removeLast()
+                        }
+                    }
+                } else {
+                    break
+                }
+            }
         }
         return out
     }

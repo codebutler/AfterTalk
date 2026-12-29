@@ -1122,4 +1122,256 @@ final class NetworkMapModelTests: XCTestCase {
         let metricsAfterClear = await monitor.allMetrics()
         XCTAssertTrue(metricsAfterClear.isEmpty)
     }
+
+    // MARK: - Direct Peer-to-Peer `Node A -> Node B` Wire Path Splicing & Flow Resolution
+
+    /// Verifies every segment of `path` is strictly orthogonal (90°), has zero duplicate
+    /// points, zero collinear intermediate points, and zero 180° backtracking spikes.
+    private func assertCleanOrthogonalPolyline(
+        _ path: [NetworkMapPoint],
+        label: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertGreaterThanOrEqual(path.count, 2, "\(label) must have >= 2 points", file: file, line: line)
+        let eps = 0.001
+        for i in 0..<(path.count - 1) {
+            let p1 = path[i]
+            let p2 = path[i + 1]
+            let dx = abs(p2.x - p1.x)
+            let dy = abs(p2.y - p1.y)
+            XCTAssertTrue(dx >= eps || dy >= eps, "\(label) has duplicate points at \(i)", file: file, line: line)
+            XCTAssertTrue(dx < eps || dy < eps, "\(label) has diagonal segment at \(i): \(p1) -> \(p2)", file: file, line: line)
+        }
+        // Adjacent segments must strictly alternate horizontal <-> vertical (no collinear duplicates or 180° reversals)
+        for i in 0..<max(0, path.count - 2) {
+            let a = path[i], b = path[i + 1], c = path[i + 2]
+            let sameX = abs(a.x - b.x) < eps && abs(b.x - c.x) < eps
+            let sameY = abs(a.y - b.y) < eps && abs(b.y - c.y) < eps
+            XCTAssertFalse(sameX || sameY, "\(label) has collinear/backtracking triple at \(i): \(a) -> \(b) -> \(c)", file: file, line: line)
+        }
+    }
+
+    func testWirePathBetweenSameFabricDevicesStaysOnSharedSpineAndNeverVisitsGatewayOrHub() {
+        // Case A: Multi-fabric topology (Top-Down uses vertical left-rail `.spine`; Left-to-Right uses `.vcol`)
+        let multiInput = NetworkMapInput(
+            hubName: "AfterTalk",
+            localPorts: [
+                NetworkMapPortInput(id: "port:etherTalk:en0", label: "EtherTalk (en0)", fabric: .etherTalk, interfaceName: "en0"),
+                NetworkMapPortInput(id: "port:localTalk:tt0", label: "LocalTalk", fabric: .localTalk, interfaceName: "tashtalk:/dev/cu.usbserial-1"),
+            ],
+            nbpEntities: [
+                NetworkMapNBPEntityInput(id: "e1", object: "Mac SE/30 (Sys 6)", type: "AFPServer", zone: "Studio", network: 100, node: 55, socket: 254, interfaceName: "en0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "e2", object: "Quadra 650", type: "AFPServer", zone: "Studio", network: 100, node: 42, socket: 250, interfaceName: "en0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "e3", object: "LaserWriter IIg", type: "LaserWriter", zone: "Studio", network: 100, node: 71, socket: 129, interfaceName: "en0", isPrinter: true),
+                NetworkMapNBPEntityInput(id: "l1", object: "Mac Plus", type: "Workstation", zone: "LocalTalk", network: 200, node: 88, socket: 4, interfaceName: "tashtalk:/dev/cu.usbserial-1"),
+            ]
+        )
+        let multiSnap = NetworkMapSnapshot.build(from: multiInput)
+        let se30 = multiSnap.nodes.first { $0.title == "Mac SE/30 (Sys 6)" }!
+        let quadra = multiSnap.nodes.first { $0.title == "Quadra 650" }!
+        let lw = multiSnap.nodes.first { $0.title == "LaserWriter IIg" }!
+        let ethGw = multiSnap.nodes.first { $0.id == se30.parentID }!
+
+        for orientation in NetworkMapOrientation.allCases {
+            let layout = NetworkMapLayoutEngine.layout(snapshot: multiSnap, orientation: orientation)
+            let gwRect = layout.nodes.first { $0.id == ethGw.id }!.rect
+            let hubRect = layout.nodes.first { $0.id == NetworkMapSnapshot.hubNodeID }!.rect
+
+            for (src, dst) in [(se30, quadra), (quadra, se30), (se30, lw)] {
+                guard let path = layout.wirePath(fromNodeID: src.id, toNodeID: dst.id) else {
+                    XCTFail("Expected wirePath from \(src.title) to \(dst.title) in \(orientation)")
+                    continue
+                }
+                assertCleanOrthogonalPolyline(path, label: "\(src.title)->\(dst.title) (\(orientation))")
+
+                // Endpoint alignment: starts at src's tap entry, ends at dst's tap entry
+                XCTAssertEqual(path.first, layout.wirePath(fromHubTo: src.id)?.last)
+                XCTAssertEqual(path.last, layout.wirePath(fromHubTo: dst.id)?.last)
+
+                // Must NEVER climb up/left to the EtherTalk gateway card or AfterTalk Hub!
+                for pt in path {
+                    if orientation == .topDown {
+                        XCTAssertGreaterThan(pt.y, gwRect.maxY, "Top-Down spine path must stay strictly below gateway card")
+                        XCTAssertGreaterThan(pt.y, hubRect.maxY, "Top-Down spine path must never visit Hub")
+                    } else {
+                        XCTAssertGreaterThan(pt.x, gwRect.maxX, "Left-to-Right vcol path must stay strictly right of gateway card")
+                        XCTAssertGreaterThan(pt.x, hubRect.maxX, "Left-to-Right vcol path must never visit Hub")
+                    }
+                }
+            }
+        }
+
+        // Case B: Single-fabric 4-device topology (Top-Down uses centered horizontal bus `.hrow`;
+        // verify two devices on the SAME side of center AND opposite sides NEVER visit gateway/Hub!)
+        let singleInput = NetworkMapInput(
+            hubName: "AfterTalk",
+            localPorts: [
+                NetworkMapPortInput(id: "port:etherTalk:wasm0", label: "EtherTalk (wasm0)", fabric: .etherTalk, interfaceName: "wasm0"),
+            ],
+            nbpEntities: [
+                NetworkMapNBPEntityInput(id: "m1", object: "Alpha Mac", type: "AFPServer", network: 65280, node: 10, socket: 250, interfaceName: "wasm0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "m2", object: "Beta Mac", type: "AFPServer", network: 65280, node: 20, socket: 250, interfaceName: "wasm0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "m3", object: "Gamma Mac", type: "AFPServer", network: 65280, node: 30, socket: 250, interfaceName: "wasm0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "m4", object: "Delta Mac", type: "AFPServer", network: 65280, node: 40, socket: 250, interfaceName: "wasm0", isAFP: true),
+            ]
+        )
+        let singleSnap = NetworkMapSnapshot.build(from: singleInput)
+        let alpha = singleSnap.nodes.first { $0.title == "Alpha Mac" }!
+        let beta = singleSnap.nodes.first { $0.title == "Beta Mac" }!
+        let delta = singleSnap.nodes.first { $0.title == "Delta Mac" }!
+        let singleGw = singleSnap.nodes.first { $0.id == alpha.parentID }!
+
+        for orientation in NetworkMapOrientation.allCases {
+            let layout = NetworkMapLayoutEngine.layout(snapshot: singleSnap, orientation: orientation)
+            let gwRect = layout.nodes.first { $0.id == singleGw.id }!.rect
+
+            // Same side of center (Alpha -> Beta) AND opposite sides (Alpha -> Delta)
+            for (src, dst) in [(alpha, beta), (alpha, delta)] {
+                guard let path = layout.wirePath(fromNodeID: src.id, toNodeID: dst.id) else {
+                    XCTFail("Expected single-fabric wirePath \(src.title)->\(dst.title) in \(orientation)")
+                    continue
+                }
+                assertCleanOrthogonalPolyline(path, label: "SingleFabric \(src.title)->\(dst.title) (\(orientation))")
+                // Exact 4-point U-shape: tapA -> busA -> busB -> tapB (zero backtracking to center stem!)
+                XCTAssertEqual(path.count, 4, "Expected clean 4-point spine U-path for \(src.title)->\(dst.title) in \(orientation)")
+                for pt in path {
+                    if orientation == .topDown {
+                        XCTAssertGreaterThan(pt.y, gwRect.maxY)
+                    } else {
+                        XCTAssertGreaterThan(pt.x, gwRect.maxX)
+                    }
+                }
+            }
+        }
+    }
+
+    func testWirePathAcrossFabricsSplicesCleanlyThroughHubTrunkInBothOrientations() {
+        let input = NetworkMapInput(
+            hubName: "AfterTalk",
+            localPorts: [
+                NetworkMapPortInput(id: "port:etherTalk:en0", label: "EtherTalk (en0)", fabric: .etherTalk, interfaceName: "en0"),
+                NetworkMapPortInput(id: "port:localTalk:tt0", label: "LocalTalk", fabric: .localTalk, interfaceName: "tashtalk:/dev/cu.usbserial-1"),
+            ],
+            nbpEntities: [
+                NetworkMapNBPEntityInput(id: "q800", object: "Quadra 800", type: "AFPServer", zone: "Studio", network: 100, node: 42, socket: 250, interfaceName: "en0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "plus", object: "Mac Plus", type: "Workstation", zone: "LocalTalk", network: 200, node: 88, socket: 4, interfaceName: "tashtalk:/dev/cu.usbserial-1"),
+                NetworkMapNBPEntityInput(id: "imac", object: "Alice's iMac", type: "AFPServer", zone: "Alice Lab", network: 41000, node: 14, socket: 254, interfaceName: "p2p:alice-peer-01", isAFP: true),
+            ],
+            p2pPeers: [
+                NetworkMapP2PPeerInput(
+                    peerID: "alice-peer-01",
+                    displayName: "Alice's MacBook Pro",
+                    zoneName: "Alice Lab",
+                    isConnected: true,
+                    isRelayed: false,
+                    latencyMs: 18,
+                    virtualNetworks: [41000],
+                    remoteZones: ["Alice Lab"]
+                ),
+            ]
+        )
+
+        let snap = NetworkMapSnapshot.build(from: input)
+        let q800 = snap.nodes.first { $0.title == "Quadra 800" }!
+        let macPlus = snap.nodes.first { $0.title == "Mac Plus" }!
+        let aliceIMac = snap.nodes.first { $0.title == "Alice's iMac" }!
+
+        for orientation in NetworkMapOrientation.allCases {
+            let layout = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: orientation)
+            let hubRect = layout.nodes.first { $0.id == NetworkMapSnapshot.hubNodeID }!.rect
+
+            // 1. LocalTalk <-> EtherTalk
+            // 2. EtherTalk <-> P2P Peer device
+            for (src, dst) in [(macPlus, q800), (q800, aliceIMac), (aliceIMac, q800)] {
+                guard let path = layout.wirePath(fromNodeID: src.id, toNodeID: dst.id) else {
+                    XCTFail("Expected cross-fabric wirePath \(src.title)->\(dst.title) in \(orientation)")
+                    continue
+                }
+                assertCleanOrthogonalPolyline(path, label: "CrossFabric \(src.title)->\(dst.title) (\(orientation))")
+                XCTAssertEqual(path.first, layout.wirePath(fromHubTo: src.id)?.last)
+                XCTAssertEqual(path.last, layout.wirePath(fromHubTo: dst.id)?.last)
+
+                // Must transit the Hub distribution trunk between Hub and Level-2 gateways!
+                if orientation == .topDown {
+                    let topBusY = (hubRect.maxY + 25.0).rounded()
+                    XCTAssertTrue(
+                        path.contains { abs($0.y - topBusY) < 0.5 },
+                        "Top-Down cross-fabric path must traverse Hub trunk at y=\(topBusY)"
+                    )
+                } else {
+                    let trunkX = (hubRect.maxX + 32.0).rounded()
+                    XCTAssertTrue(
+                        path.contains { abs($0.x - trunkX) < 0.5 },
+                        "Left-to-Right cross-fabric path must traverse Hub trunk at x=\(trunkX)"
+                    )
+                }
+            }
+
+            // Self-path returns nil; Hub shortcuts match wirePath(fromHubTo:)
+            XCTAssertNil(layout.wirePath(fromNodeID: q800.id, toNodeID: q800.id))
+            XCTAssertEqual(
+                layout.wirePath(fromNodeID: NetworkMapSnapshot.hubNodeID, toNodeID: q800.id),
+                layout.wirePath(fromHubTo: q800.id)
+            )
+            XCTAssertEqual(
+                layout.wirePath(fromNodeID: q800.id, toNodeID: NetworkMapSnapshot.hubNodeID),
+                layout.wirePath(fromHubTo: q800.id).map { Array($0.reversed()) }
+            )
+        }
+    }
+
+    func testSnapshotResolvesPeerFlowsWithExactAndWildcardNetworkMatching() {
+        let ltoIface = "ltoudp://239.192.76.84:1954"
+        let input = NetworkMapInput(
+            hubName: "AfterTalk",
+            localPorts: [
+                NetworkMapPortInput(id: "port:etherTalk:en0", label: "EtherTalk (en0)", fabric: .etherTalk, interfaceName: "en0"),
+                NetworkMapPortInput(id: "port:localTalk:ltoudp", label: "LocalTalk (LToUDP)", fabric: .localTalk, interfaceName: ltoIface),
+            ],
+            nbpEntities: [
+                NetworkMapNBPEntityInput(id: "se30", object: "Macintosh SE/30", type: "AFPServer", network: 100, node: 55, socket: 254, interfaceName: "en0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "q800", object: "Quadra 800", type: "AFPServer", network: 100, node: 42, socket: 250, interfaceName: "en0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "plus", object: "Mac Plus", type: "Workstation", network: 200, node: 11, socket: 4, interfaceName: ltoIface),
+                NetworkMapNBPEntityInput(id: "iw", object: "ImageWriter II", type: "ImageWriter", network: 200, node: 22, socket: 130, interfaceName: ltoIface, isPrinter: true),
+            ],
+            peerFlows: [
+                // Same-fabric EtherTalk flow (exact network 100)
+                NetworkMapPeerFlowInput(sourceNetwork: 100, sourceNode: 55, destinationNetwork: 100, destinationNode: 42, interfaceName: "en0", packetCounter: 7),
+                // Non-extended LocalTalk wildcard network 0 fallback scoped by interfaceName
+                NetworkMapPeerFlowInput(sourceNetwork: 0, sourceNode: 11, destinationNetwork: 0, destinationNode: 22, interfaceName: ltoIface, packetCounter: 3),
+                // Cross-fabric routed flow (interfaceName == nil)
+                NetworkMapPeerFlowInput(sourceNetwork: 200, sourceNode: 11, destinationNetwork: 100, destinationNode: 42, interfaceName: nil, packetCounter: 4),
+                // Self-loop and broadcast must be ignored
+                NetworkMapPeerFlowInput(sourceNetwork: 100, sourceNode: 55, destinationNetwork: 100, destinationNode: 55, interfaceName: "en0", packetCounter: 9),
+                NetworkMapPeerFlowInput(sourceNetwork: 100, sourceNode: 55, destinationNetwork: 100, destinationNode: 0xFF, interfaceName: "en0", packetCounter: 9),
+            ]
+        )
+
+        let snap = NetworkMapSnapshot.build(from: input)
+        let se30 = snap.nodes.first { $0.title == "Macintosh SE/30" }!
+        let q800 = snap.nodes.first { $0.title == "Quadra 800" }!
+        let plus = snap.nodes.first { $0.title == "Mac Plus" }!
+        let iw = snap.nodes.first { $0.title == "ImageWriter II" }!
+
+        XCTAssertEqual(snap.peerFlows.count, 3)
+        XCTAssertTrue(snap.peerFlows.contains(NetworkMapResolvedPeerFlow(
+            sourceNodeID: se30.id,
+            destinationNodeID: q800.id,
+            fabric: .etherTalk,
+            packetCounter: 7
+        )))
+        XCTAssertTrue(snap.peerFlows.contains(NetworkMapResolvedPeerFlow(
+            sourceNodeID: plus.id,
+            destinationNodeID: iw.id,
+            fabric: .localTalk,
+            packetCounter: 3
+        )))
+        XCTAssertTrue(snap.peerFlows.contains(NetworkMapResolvedPeerFlow(
+            sourceNodeID: plus.id,
+            destinationNodeID: q800.id,
+            fabric: .localTalk,
+            packetCounter: 4
+        )))
+    }
 }

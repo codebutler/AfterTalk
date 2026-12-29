@@ -96,6 +96,17 @@ export async function bootDesktop(bootOptions = {}) {
       if (recentFrames.length > MAX_RECENT_FRAMES) recentFrames.shift();
       networkPopover?.pulseActivity();
     },
+    onMirrorFrame(fromPortId, toPortIds, frame) {
+      // Passively mirror third-party unicast EtherTalk DDP frames (e.g. System 6.0.8 <-> System 7.5.5)
+      // to AfterTalk's Network Map peer-flow observer without altering L2 switch delivery.
+      if (
+        aftertalkHost
+        && fromPortId !== 'aftertalk'
+        && !toPortIds.includes('aftertalk')
+      ) {
+        aftertalkHost.observePeerEthernet(frame);
+      }
+    },
     onTopologyChange(ev) {
       if (!ev || ev.portId === 'aftertalk' || ev.portId === 'vnet-router') return;
       scheduleDiscoveryRefresh(ev.type);

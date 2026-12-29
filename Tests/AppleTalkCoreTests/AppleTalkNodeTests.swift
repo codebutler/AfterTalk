@@ -857,4 +857,134 @@ struct AppleTalkNodeTests {
         #expect(snap.peerCounts[AppleTalkPeerKey(network: 0, node: 0xFF)] == nil)
         #expect(snap.peerCounts[AppleTalkPeerKey(network: 0, node: 0x00)] == nil)
     }
+
+    @Test("AppleTalkTrafficTracker records third-party peer flows with bounded FIFO eviction, broadcast exclusion, and strict Hub separation")
+    func trafficTrackerPeerFlowCountingEvictionAndSeparation() {
+        let tracker = AppleTalkTrafficTracker()
+
+        // 1. Valid unicast peer-to-peer flows (Mac A <-> Mac B)
+        tracker.recordPeerFlow(sourceNetwork: 100, sourceNode: 55, destinationNetwork: 100, destinationNode: 42, count: 3)
+        tracker.recordPeerFlow(sourceNetwork: 100, sourceNode: 55, destinationNetwork: 100, destinationNode: 42, count: 2)
+        tracker.recordPeerFlow(sourceNetwork: 100, sourceNode: 42, destinationNetwork: 100, destinationNode: 55, count: 1)
+
+        // 2. Excluded cases: broadcast (0xFF), unknown (0x00), self-loop (source == destination), zero count
+        tracker.recordPeerFlow(sourceNetwork: 100, sourceNode: 55, destinationNetwork: 100, destinationNode: 0xFF)
+        tracker.recordPeerFlow(sourceNetwork: 100, sourceNode: 0xFF, destinationNetwork: 100, destinationNode: 42)
+        tracker.recordPeerFlow(sourceNetwork: 100, sourceNode: 0x00, destinationNetwork: 100, destinationNode: 42)
+        tracker.recordPeerFlow(sourceNetwork: 100, sourceNode: 55, destinationNetwork: 100, destinationNode: 0x00)
+        tracker.recordPeerFlow(sourceNetwork: 100, sourceNode: 55, destinationNetwork: 100, destinationNode: 55)
+        tracker.recordPeerFlow(sourceNetwork: 100, sourceNode: 55, destinationNetwork: 100, destinationNode: 42, count: 0)
+
+        let snap = tracker.snapshot()
+        // Crucial separation: third-party flows MUST NOT increment Hub interface or per-peer counts!
+        #expect(snap.rxPackets == 0)
+        #expect(snap.txPackets == 0)
+        #expect(snap.totalPackets == 0)
+        #expect(snap.peerCounts.isEmpty)
+
+        let flowAB = AppleTalkFlowKey(
+            source: AppleTalkPeerKey(network: 100, node: 55),
+            destination: AppleTalkPeerKey(network: 100, node: 42)
+        )
+        let flowBA = AppleTalkFlowKey(
+            source: AppleTalkPeerKey(network: 100, node: 42),
+            destination: AppleTalkPeerKey(network: 100, node: 55)
+        )
+        #expect(snap.peerFlows.count == 2)
+        #expect(snap.peerFlows[flowAB] == 5)
+        #expect(snap.peerFlows[flowBA] == 1)
+        #expect(snap.totalPeerFlowPackets == 6)
+
+        // 3. Bounded FIFO eviction at maxTrackedFlows (256)
+        tracker.reset()
+        let limit = AppleTalkTrafficTracker.maxTrackedFlows
+        for idx in 0..<limit {
+            let net = UInt16(1000 + idx)
+            tracker.recordPeerFlow(sourceNetwork: net, sourceNode: 10, destinationNetwork: net, destinationNode: 20)
+        }
+        #expect(tracker.snapshot().peerFlows.count == limit)
+
+        // Steady-state update to an existing flow must NOT evict anything
+        tracker.recordPeerFlow(sourceNetwork: 1000, sourceNode: 10, destinationNetwork: 1000, destinationNode: 20, count: 4)
+        let firstKey = AppleTalkFlowKey(
+            source: AppleTalkPeerKey(network: 1000, node: 10),
+            destination: AppleTalkPeerKey(network: 1000, node: 20)
+        )
+        #expect(tracker.snapshot().peerFlows[firstKey] == 5)
+
+        // Inserting flow #257 evicts oldest inserted flow (net 1000) and keeps table bounded at 256
+        let overflowNet = UInt16(1000 + limit)
+        tracker.recordPeerFlow(sourceNetwork: overflowNet, sourceNode: 10, destinationNetwork: overflowNet, destinationNode: 20)
+        let evictedSnap = tracker.snapshot()
+        #expect(evictedSnap.peerFlows.count == limit)
+        #expect(evictedSnap.peerFlows[firstKey] == nil)
+        let newestKey = AppleTalkFlowKey(
+            source: AppleTalkPeerKey(network: overflowNet, node: 10),
+            destination: AppleTalkPeerKey(network: overflowNet, node: 20)
+        )
+        #expect(evictedSnap.peerFlows[newestKey] == 1)
+    }
+
+    @Test("AppleTalkNode.extractThirdPartyDDPFlow extracts unicast peer frames and ignores broadcasts, AARP, and local node")
+    func extractThirdPartyDDPFlowFiltersCorrectly() {
+        let localMAC: [UInt8] = [0x02, 0xAF, 0x7A, 0x00, 0x00, 0x01]
+        let sys6MAC: [UInt8] = [0xB2, 0x00, 0x00, 0x00, 0x06, 0x08]
+        let sys7MAC: [UInt8] = [0xB2, 0x00, 0x00, 0x00, 0x07, 0x55]
+        let localAddr = AppleTalkAddress(network: 0xFF01, node: 10, socket: 0)
+        let sys6Addr = AppleTalkAddress(network: 0xFF02, node: 20, socket: 130)
+        let sys7Addr = AppleTalkAddress(network: 0xFF03, node: 30, socket: 250)
+
+        // 1. Valid third-party unicast EtherTalk Phase 2 DDP (Sys6 -> Sys7)
+        let ddp = DDPHelper.buildLongHeader(destination: sys7Addr, source: sys6Addr, protocolType: 3, payload: Data([0x40, 0x01]))
+        let peerFrame = EtherTalkFramer.buildAppleTalkFrame(
+            destination: MacAddress(bytes: sys7MAC),
+            source: MacAddress(bytes: sys6MAC),
+            payload: ddp
+        )
+        let extracted = AppleTalkNode.extractThirdPartyDDPFlow(
+            fromEthernetFrame: peerFrame,
+            localMAC: localMAC,
+            localAddress: localAddr
+        )
+        #expect(extracted == AppleTalkFlowKey(
+            source: AppleTalkPeerKey(network: 0xFF02, node: 20),
+            destination: AppleTalkPeerKey(network: 0xFF03, node: 30)
+        ))
+
+        // 2. Frame addressed to localMAC -> nil (must be handled by AfterTalk's own node)
+        let toLocalFrame = EtherTalkFramer.buildAppleTalkFrame(
+            destination: MacAddress(bytes: localMAC),
+            source: MacAddress(bytes: sys6MAC),
+            payload: DDPHelper.buildLongHeader(destination: localAddr, source: sys6Addr, protocolType: 3, payload: Data([1]))
+        )
+        #expect(AppleTalkNode.extractThirdPartyDDPFlow(fromEthernetFrame: toLocalFrame, localMAC: localMAC, localAddress: localAddr) == nil)
+
+        // 3. EtherTalk multicast (09:00:07:FF:FF:FF) -> nil
+        let mcastFrame = EtherTalkFramer.buildAppleTalkFrame(
+            destination: EtherTalkConstants.broadcastMac,
+            source: MacAddress(bytes: sys6MAC),
+            payload: ddp
+        )
+        #expect(AppleTalkNode.extractThirdPartyDDPFlow(fromEthernetFrame: mcastFrame, localMAC: localMAC, localAddress: localAddr) == nil)
+
+        // 4. AARP frame (0x80F3) -> nil
+        let aarpPayload = AARPHelper.buildProbe(
+            sourceMac: MacAddress(bytes: sys6MAC),
+            sourceProto: AARPHelper.phase2ProtocolAddress(network: 0xFF02, node: 20)
+        )
+        let aarpFrame = EtherTalkFramer.buildAARPFrame(
+            destination: MacAddress(bytes: sys7MAC),
+            source: MacAddress(bytes: sys6MAC),
+            payload: aarpPayload
+        )
+        #expect(AppleTalkNode.extractThirdPartyDDPFlow(fromEthernetFrame: aarpFrame, localMAC: localMAC, localAddress: localAddr) == nil)
+
+        // 5. Unicast L2 frame whose DDP destination matches localAddress -> nil
+        let spoofedDstLocal = EtherTalkFramer.buildAppleTalkFrame(
+            destination: MacAddress(bytes: sys7MAC),
+            source: MacAddress(bytes: sys6MAC),
+            payload: DDPHelper.buildLongHeader(destination: localAddr, source: sys6Addr, protocolType: 3, payload: Data([1]))
+        )
+        #expect(AppleTalkNode.extractThirdPartyDDPFlow(fromEthernetFrame: spoofedDstLocal, localMAC: localMAC, localAddress: localAddr) == nil)
+    }
 }

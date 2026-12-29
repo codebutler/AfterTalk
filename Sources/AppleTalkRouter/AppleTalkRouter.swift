@@ -55,6 +55,10 @@ public actor AppleTalkRouter {
     private var noRouteDrops: UInt64 = 0
     private var checksumDrops: UInt64 = 0
     private var bogusSourceDrops: UInt64 = 0
+    /// Bounded per-router tracker of unicast `(source -> destination)` flows forwarded across
+    /// distinct router ports (also mirrored into ``AppleTalkInterfaceTrafficRegistry/shared``
+    /// for live Network Map cross-fabric `Node A -> Node B` packet pulses).
+    private let routedFlowTracker = AppleTalkTrafficTracker()
 
     private var rtmpBroadcastTask: Task<Void, Never>?
     private var rtmpValidityTask: Task<Void, Never>?
@@ -316,6 +320,12 @@ public actor AppleTalkRouter {
     /// (used by P2P Network Number Remapping to pick collision-free alias ranges).
     public func usedNetworkRanges() -> [AppleTalkNetworkRange] {
         routingTable.entries.map(\.networkRange)
+    }
+
+    /// Returns a point-in-time snapshot of unicast `(source -> destination)` DDP flows
+    /// forwarded across distinct ports by this router instance.
+    public func routedFlowSnapshot() -> AppleTalkTrafficSnapshot {
+        routedFlowTracker.snapshot()
     }
 
     // MARK: - Snapshots & Inspection
@@ -934,6 +944,26 @@ public actor AppleTalkRouter {
             activePorts[egressPortID]?.txPackets += 1
             activePorts[egressPortID]?.forwardedPackets += 1
             totalForwarded += 1
+
+            // Record cross-fabric unicast `(source -> destination)` flows for direct
+            // `Node A -> Node B` Network Map pulses without touching per-interface Hub RX/TX
+            // counters (*Inside AppleTalk, 2nd Ed.* Ch. 4 pp. 4-6–4-8, Ch. 5 Fig. 5-7).
+            if ingressPortID != egressPortID,
+               datagram.source.node != 0 && datagram.source.node != 0xFF,
+               datagram.destination.node != 0 && datagram.destination.node != 0xFF {
+                routedFlowTracker.recordPeerFlow(
+                    sourceNetwork: datagram.source.network,
+                    sourceNode: datagram.source.node,
+                    destinationNetwork: datagram.destination.network,
+                    destinationNode: datagram.destination.node
+                )
+                AppleTalkInterfaceTrafficRegistry.shared.recordRoutedFlow(
+                    sourceNetwork: datagram.source.network,
+                    sourceNode: datagram.source.node,
+                    destinationNetwork: datagram.destination.network,
+                    destinationNode: datagram.destination.node
+                )
+            }
         } catch {
             recordDrop(on: ingressPortID)
         }
