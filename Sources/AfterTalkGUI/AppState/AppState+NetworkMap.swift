@@ -1000,9 +1000,9 @@ extension AppState {
     func promptOrRunDeepProbeForInspector(for node: NetworkMapNode) {
         let ctrl = networkMapState.remoteHostInspector
         let host = remoteControlHost(for: node)
-        let anaMachine = host.flatMap { anaMachine(for: $0) }
+        let machine = host.flatMap { self.anaMachine(for: $0) }
         if ctrl.deepUsername.isEmpty {
-            if let user = anaMachine?.sessionUsername, !user.isEmpty {
+            if let user = machine?.sessionUsername, !user.isEmpty {
                 ctrl.deepUsername = user
             } else if !ppcService.username.isEmpty {
                 ctrl.deepUsername = ppcService.username
@@ -1014,7 +1014,7 @@ extension AppState {
             }
         }
         if ctrl.deepANAPassword.isEmpty {
-            if let pass = anaMachine?.sessionPassword, !pass.isEmpty {
+            if let pass = machine?.sessionPassword, !pass.isEmpty {
                 ctrl.deepANAPassword = pass
             }
         }
