@@ -131,18 +131,19 @@ struct RouterActivityScreen: Screen {
                 ListFontScope {
                     Table(
                         "##router_act_ports_table",
-                        columns: 8,
+                        columns: 9,
                         flags: PlatinumForm.tableFlags,
                         outerSize: ImVec2(tableW, tableH)
                     ) {
-                        TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                        TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 102)
-                        TableSetupColumn("Mode", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 46)
-                        TableSetupColumn("Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 58)
-                        TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 62)
-                        TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
-                        TableSetupColumn("RX / TX", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 78)
-                        TableSetupColumn("Fwd / Drop", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
+                        TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.31)
+                        TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 100)
+                        TableSetupColumn("Phase", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 60)
+                        TableSetupColumn("Mode", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 42)
+                        TableSetupColumn("Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 52)
+                        TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 58)
+                        TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.31)
+                        TableSetupColumn("RX / TX", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 72)
+                        TableSetupColumn("Fwd / Drop", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 64)
                         TableSetupScrollFreeze(cols: 0, rows: 1)
                         TableHeadersRow()
 
@@ -165,6 +166,18 @@ struct RouterActivityScreen: Screen {
 
                             TableNextColumn()
                             Text(port.kind.displayName)
+
+                            TableNextColumn()
+                            if !port.isExtended {
+                                Text("Phase 1")
+                                    .tooltip("Non-extended AppleTalk Phase 1 port (single network, 3-byte RTMP tuples, single-zone ZIP)")
+                            } else if port.phase1TransitionEnabled {
+                                Text("Phase 1/2")
+                                    .tooltip("EtherTalk Phase 1 (0x809B / 0x80F3) & Phase 2 transition routing active")
+                            } else {
+                                Text("Phase 2")
+                                    .tooltip("Extended AppleTalk Phase 2 port")
+                            }
 
                             TableNextColumn()
                             Text(port.kind.isExterior ? "Peer" : port.seedMode.displayName)
@@ -221,12 +234,13 @@ struct RouterActivityScreen: Screen {
             ListFontScope {
                 Table(
                     "##router_act_routes_table",
-                    columns: 6,
+                    columns: 7,
                     flags: PlatinumForm.tableFlags,
                     outerSize: ImVec2(-1, -4)
                 ) {
                     TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 88)
-                    TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.36)
+                    TableSetupColumn("Phase", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 64)
+                    TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
                     TableSetupColumn("Next Hop", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
                     TableSetupColumn("Hops", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 44)
                     TableSetupColumn("State", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
@@ -242,6 +256,15 @@ struct RouterActivityScreen: Screen {
                             ? "\(r.networkRange.start)"
                             : "\(r.networkRange.start)–\(r.networkRange.end)"
                         Text(rangeText)
+
+                        TableNextColumn()
+                        if !r.isExtended {
+                            Text("Phase 1")
+                                .tooltip("Non-extended AppleTalk Phase 1 route (single network number)")
+                        } else {
+                            Text("Phase 2")
+                                .tooltip("Extended AppleTalk Phase 2 route")
+                        }
 
                         TableNextColumn()
                         Text(r.portID)

@@ -23,6 +23,8 @@ extension StandaloneMCPBackend {
             dict["kind"] = .string(p.kind.displayName)
             dict["interface"] = .string(p.interface)
             dict["seed_mode"] = .string(p.seedMode.displayName)
+            dict["is_extended"] = .bool(p.isExtended)
+            dict["phase1_transition_enabled"] = .bool(p.phase1TransitionEnabled)
             dict["is_active"] = .bool(p.isActive)
             dict["is_seeded"] = .bool(p.isSeeded)
             dict["address"] = p.address.map { .string("\($0.network).\($0.node)") } ?? .null
@@ -43,12 +45,14 @@ extension StandaloneMCPBackend {
             dict["next_hop"] = r.nextHop.map { .string("\($0.network).\($0.node)") } ?? .null
             dict["hops"] = .int(Int(r.hops))
             dict["state"] = .string(r.state.rawValue)
+            dict["is_extended"] = .bool(r.isExtended)
             dict["zones"] = .array(r.zones.map { .string($0) })
             return .object(dict)
         }
         return .object([
             "service_id": .string(serviceID),
             "kind": .string("router"),
+            "phase1_transition_routing": .bool(snap.phase1TransitionRouting),
             "ports": .array(portValues),
             "routes": .array(routeValues),
             "zones": .array(snap.zones.map { .string($0.zoneName) }),

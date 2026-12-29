@@ -23,17 +23,23 @@ public struct IncomingRouterPacket: Sendable {
     /// 6-byte Ethernet source MAC (EtherTalk) or 1-byte LLAP source node (LToUDP), if applicable.
     public let sourceLinkAddress: [UInt8]?
     public let wasBroadcastOrMulticast: Bool
+    /// `true` when received via EtherTalk Phase 1 Ethernet II framing (`EtherType 0x809B` +
+    /// 3-byte LLAP header) on an Ethernet transition port, so RTMP/ZIP/AEP replies preserve
+    /// Phase 1 framing and non-extended semantics.
+    public let isPhase1Frame: Bool
 
     public init(
         portID: String,
         datagram: DDPDatagram,
         sourceLinkAddress: [UInt8]? = nil,
-        wasBroadcastOrMulticast: Bool = false
+        wasBroadcastOrMulticast: Bool = false,
+        isPhase1Frame: Bool = false
     ) {
         self.portID = portID
         self.datagram = datagram
         self.sourceLinkAddress = sourceLinkAddress
         self.wasBroadcastOrMulticast = wasBroadcastOrMulticast
+        self.isPhase1Frame = isPhase1Frame
     }
 }
 
@@ -41,12 +47,16 @@ public struct IncomingRouterPacket: Sendable {
 public enum RouterPortDeliveryTarget: Sendable {
     /// Unicast to the specified AppleTalk next-hop address (AARP / LLAP node / AURP tunnel).
     case unicast(AppleTalkAddress)
-    /// Cable-wide AppleTalk broadcast (`09:00:07:FF:FF:FF` on EtherTalk, `0xFF` on LToUDP).
+    /// Cable-wide AppleTalk broadcast (`09:00:07:FF:FF:FF` on EtherTalk Phase 2, `0xFF` on LToUDP/TashTalk).
     case broadcast
-    /// Phase 2 zone multicast (`09:00:07:00:00:xx` on EtherTalk, `0xFF` fallback on LToUDP).
+    /// Phase 1 Ethernet II cable-wide broadcast (`FF:FF:FF:FF:FF:FF`, EtherType `0x809B`, LLAP dst `0xFF`).
+    case phase1Broadcast
+    /// Phase 2 zone multicast (`09:00:07:00:00:xx` on EtherTalk, `0xFF` fallback on LToUDP/TashTalk).
     case zoneMulticast(String)
     /// Direct hardware link address reply (e.g. replying to a startup-range `GetNetInfo`).
     case directLink([UInt8])
+    /// Direct Phase 1 Ethernet II hardware link reply (`EtherType 0x809B` + 3-byte LLAP header).
+    case phase1DirectLink(mac: [UInt8], node: UInt8)
 }
 
 /// Events surfaced by an exterior-router AURP port to `AppleTalkRouter`.
@@ -56,12 +66,15 @@ public enum ExteriorPortRoutingEvent: Sendable {
     case peerDisconnected(portID: String)
 }
 
-/// Abstract AppleTalk router port (EtherTalk, LToUDP, or AURP).
+/// Abstract AppleTalk router port (EtherTalk, LToUDP, TashTalk, AURP, P2P, or ARAP).
 public protocol RouterPort: Sendable {
     var id: String { get }
     var config: RouterPortConfig { get }
     var isExtended: Bool { get }
     var supportsMulticast: Bool { get }
+    /// `true` when an extended Ethernet port also accepts and transmits EtherTalk Phase 1
+    /// Ethernet II (`0x809B` DDP / `0x80F3` AARP) transition frames alongside Phase 2 SNAP.
+    var phase1TransitionEnabled: Bool { get }
 
     func open(
         onPacket: @escaping @Sendable (IncomingRouterPacket) -> Void,
@@ -77,6 +90,7 @@ public protocol RouterPort: Sendable {
 }
 
 public extension RouterPort {
+    var phase1TransitionEnabled: Bool { false }
     func pushExteriorUpdate(_ events: [AURPEventTuple]) async {}
 }
 
@@ -87,6 +101,7 @@ public actor EtherTalkRouterPort: RouterPort {
     public nonisolated let config: RouterPortConfig
     public nonisolated var isExtended: Bool { true }
     public nonisolated var supportsMulticast: Bool { true }
+    public nonisolated let phase1TransitionEnabled: Bool
 
     private let injectedDevice: (any RawFrameDevice)?
     private let injectedMac: MacAddress?
@@ -103,21 +118,27 @@ public actor EtherTalkRouterPort: RouterPort {
     private var rxTask: Task<Void, Never>?
     private var isOpen = false
 
+    /// Phase 2 AARP Address Mapping Table (keyed by `(net, node, 0)`).
     private var macTable: [AppleTalkAddress: MacAddress] = [:]
-    private var aarpWaiters: [AppleTalkAddress: [CheckedContinuation<MacAddress?, Never>]] = [:]
+    /// Phase 1 AARP Address Mapping Table (keyed by 8-bit Phase 1 node ID on this cable).
+    private var phase1MacTable: [UInt8: MacAddress] = [:]
+    private var aarpWaiters: [AppleTalkAddress: [CheckedContinuation<(mac: MacAddress, isPhase1: Bool)?, Never>]] = [:]
     private var probingProto: [UInt8]?
+    private var probingPhase1Node: UInt8?
     private var probeCollision = false
 
     public init(
         config: RouterPortConfig,
         device: (any RawFrameDevice)? = nil,
         mac: [UInt8]? = nil,
+        phase1TransitionEnabled: Bool? = nil,
         probeCount: Int = 5,
         probeInterval: Duration = .milliseconds(15),
         aarpTimeout: Duration = .milliseconds(150)
     ) {
         self.id = config.id
         self.config = config
+        self.phase1TransitionEnabled = phase1TransitionEnabled ?? config.phase1TransitionEnabled
         self.injectedDevice = device
         self.injectedMac = mac.map { MacAddress(bytes: $0) }
         self.probeCount = max(1, probeCount)
@@ -226,36 +247,128 @@ public actor EtherTalkRouterPort: RouterPort {
             checksum: datagram.checksum
         )
 
-        let destMac: MacAddress
         switch target {
+        case .phase1Broadcast:
+            // EtherTalk Phase 1 broadcast: Ethernet II 0x809B to FF:FF:FF:FF:FF:FF with 3-byte LLAP dst 0xFF.
+            let frame = EtherTalkFramer.buildPhase1AppleTalkFrame(
+                destination: EtherTalkConstants.phase1BroadcastMac,
+                source: sourceMac,
+                destinationNode: 0xFF,
+                sourceNode: address.node,
+                lapType: 0x02,
+                ddpPayload: ddpBytes
+            )
+            try device.writeFrame(frame)
+            return
+
+        case .phase1DirectLink(let bytes, let node):
+            let destMac = bytes.count == 6 ? MacAddress(bytes: bytes) : EtherTalkConstants.phase1BroadcastMac
+            let frame = EtherTalkFramer.buildPhase1AppleTalkFrame(
+                destination: destMac,
+                source: sourceMac,
+                destinationNode: node,
+                sourceNode: address.node,
+                lapType: 0x02,
+                ddpPayload: ddpBytes
+            )
+            try device.writeFrame(frame)
+            return
+
         case .broadcast:
-            destMac = EtherTalkConstants.broadcastMac
+            let frame = EtherTalkFramer.buildAppleTalkFrame(
+                destination: EtherTalkConstants.broadcastMac,
+                source: sourceMac,
+                payload: ddpBytes
+            )
+            try device.writeFrame(frame)
+            return
+
         case .zoneMulticast(let zone):
-            destMac = MacAddress(bytes: ZIPZoneMulticast.ethernetAddress(for: zone))
+            let destMac = MacAddress(bytes: ZIPZoneMulticast.ethernetAddress(for: zone))
+            let frame = EtherTalkFramer.buildAppleTalkFrame(
+                destination: destMac,
+                source: sourceMac,
+                payload: ddpBytes
+            )
+            try device.writeFrame(frame)
+            return
+
         case .directLink(let bytes):
-            destMac = bytes.count == 6 ? MacAddress(bytes: bytes) : EtherTalkConstants.broadcastMac
+            let destMac = bytes.count == 6 ? MacAddress(bytes: bytes) : EtherTalkConstants.broadcastMac
+            let frame = EtherTalkFramer.buildAppleTalkFrame(
+                destination: destMac,
+                source: sourceMac,
+                payload: ddpBytes
+            )
+            try device.writeFrame(frame)
+            return
+
         case .unicast(let nextHop):
             if nextHop.node == 0xFF || nextHop.node == 0x00 {
-                destMac = EtherTalkConstants.broadcastMac
-            } else {
-                let key = AppleTalkAddress(network: nextHop.network, node: nextHop.node, socket: 0)
-                if let cached = macTable[key] {
-                    destMac = cached
-                } else if let resolved = await resolveMac(for: key) {
-                    destMac = resolved
+                let frame = EtherTalkFramer.buildAppleTalkFrame(
+                    destination: EtherTalkConstants.broadcastMac,
+                    source: sourceMac,
+                    payload: ddpBytes
+                )
+                try device.writeFrame(frame)
+                return
+            }
+
+            let key = AppleTalkAddress(network: nextHop.network, node: nextHop.node, socket: 0)
+            if let cached = macTable[key] {
+                let frame = EtherTalkFramer.buildAppleTalkFrame(
+                    destination: cached,
+                    source: sourceMac,
+                    payload: ddpBytes
+                )
+                try device.writeFrame(frame)
+                return
+            }
+
+            if phase1TransitionEnabled,
+               nextHop.network == address.network,
+               let cachedPhase1 = phase1MacTable[nextHop.node] {
+                let frame = EtherTalkFramer.buildPhase1AppleTalkFrame(
+                    destination: cachedPhase1,
+                    source: sourceMac,
+                    destinationNode: nextHop.node,
+                    sourceNode: address.node,
+                    lapType: 0x02,
+                    ddpPayload: ddpBytes
+                )
+                try device.writeFrame(frame)
+                return
+            }
+
+            if let resolved = await resolveMac(for: key) {
+                let frame: Data
+                if resolved.isPhase1 {
+                    frame = EtherTalkFramer.buildPhase1AppleTalkFrame(
+                        destination: resolved.mac,
+                        source: sourceMac,
+                        destinationNode: nextHop.node,
+                        sourceNode: address.node,
+                        lapType: 0x02,
+                        ddpPayload: ddpBytes
+                    )
                 } else {
-                    // Fallback to AppleTalk broadcast if station did not answer AARP in time
-                    destMac = EtherTalkConstants.broadcastMac
+                    frame = EtherTalkFramer.buildAppleTalkFrame(
+                        destination: resolved.mac,
+                        source: sourceMac,
+                        payload: ddpBytes
+                    )
                 }
+                try device.writeFrame(frame)
+            } else {
+                // Fallback to AppleTalk broadcast if station did not answer AARP in time
+                let frame = EtherTalkFramer.buildAppleTalkFrame(
+                    destination: EtherTalkConstants.broadcastMac,
+                    source: sourceMac,
+                    payload: ddpBytes
+                )
+                try device.writeFrame(frame)
             }
         }
-
-        let frame = EtherTalkFramer.buildAppleTalkFrame(
-            destination: destMac,
-            source: sourceMac,
-            payload: ddpBytes
-        )
-        try device.writeFrame(frame)
     }
 
     public func close() async {
@@ -285,6 +398,7 @@ public actor EtherTalkRouterPort: RouterPort {
         #endif
         device = nil
         macTable.removeAll()
+        phase1MacTable.removeAll()
     }
 
     // MARK: - Receive Loop & AARP
@@ -318,7 +432,7 @@ public actor EtherTalkRouterPort: RouterPort {
         _ frame: Data,
         onPacket: @escaping @Sendable (IncomingRouterPacket) -> Void
     ) {
-        guard let parsed = EtherTalkFramer.parseFull(frame),
+        guard let parsed = EtherTalkFramer.parseDetailed(frame),
               let sourceMac else {
             return
         }
@@ -327,27 +441,76 @@ public actor EtherTalkRouterPort: RouterPort {
             return
         }
 
-        if !parsed.isAppleTalk {
-            handleAARP(payload: parsed.payload, srcMac: parsed.source)
-            return
+        switch parsed.framing {
+        case .phase1EthernetII:
+            // Only process Ethernet II Phase 1 (0x809B / 0x80F3) when transition routing is enabled.
+            guard phase1TransitionEnabled else { return }
+            if !parsed.isAppleTalk {
+                handlePhase1AARP(payload: parsed.payload, srcMac: parsed.source)
+                return
+            }
+            // EtherTalk Phase 1 DDP begins with a 3-byte LLAP header [dstNode, srcNode, lapType].
+            guard let llap = EtherTalkFramer.parsePhase1LLAPPayload(parsed.payload),
+                  let parsedDDP = DDPHelper.parse(llap.ddpData, lapType: llap.lapType) else {
+                return
+            }
+
+            let ddp: DDPDatagram
+            if llap.lapType == 0x01 {
+                // Short DDP header on Phase 1 EtherTalk: synthesize network/nodes from port & LLAP header
+                // (*Inside AppleTalk, 2nd Ed.*, Ch. 4 pp. 4-14–4-16; Ch. 5 Fig. 5-7 p. 5-26).
+                ddp = DDPDatagram(
+                    source: AppleTalkAddress(network: address.network, node: llap.sourceNode, socket: parsedDDP.source.socket),
+                    destination: AppleTalkAddress(network: address.network, node: llap.destinationNode, socket: parsedDDP.destination.socket),
+                    protocolType: parsedDDP.protocolType,
+                    payload: parsedDDP.payload,
+                    hopCount: 0,
+                    checksum: 0,
+                    isShortHeader: true
+                )
+            } else {
+                ddp = parsedDDP
+            }
+
+            // Glean Phase 1 node -> MAC mapping for unicast non-broadcast source frames.
+            if llap.sourceNode != 0 && llap.sourceNode != 0xFF && (parsed.source.bytes.first ?? 1) & 0x01 == 0 {
+                phase1MacTable[llap.sourceNode] = parsed.source
+            }
+
+            let isBroadcast = ((parsed.destination.bytes.first ?? 0) & 0x01 != 0) || llap.destinationNode == 0xFF
+            let incoming = IncomingRouterPacket(
+                portID: id,
+                datagram: ddp,
+                sourceLinkAddress: parsed.source.bytes,
+                wasBroadcastOrMulticast: isBroadcast,
+                isPhase1Frame: true
+            )
+            onPacket(incoming)
+
+        case .phase2SNAP:
+            if !parsed.isAppleTalk {
+                handleAARP(payload: parsed.payload, srcMac: parsed.source)
+                return
+            }
+
+            guard let ddp = DDPHelper.parse(parsed.payload, lapType: 2) else { return }
+
+            // Glean unicast source MAC into Phase 2 AARP table
+            if ddp.source.node != 0 && ddp.source.node != 0xFF && (parsed.source.bytes.first ?? 1) & 0x01 == 0 {
+                let key = AppleTalkAddress(network: ddp.source.network, node: ddp.source.node, socket: 0)
+                macTable[key] = parsed.source
+            }
+
+            let isMulticast = (parsed.destination.bytes.first ?? 0) & 0x01 != 0
+            let incoming = IncomingRouterPacket(
+                portID: id,
+                datagram: ddp,
+                sourceLinkAddress: parsed.source.bytes,
+                wasBroadcastOrMulticast: isMulticast,
+                isPhase1Frame: false
+            )
+            onPacket(incoming)
         }
-
-        guard let ddp = DDPHelper.parse(parsed.payload, lapType: 2) else { return }
-
-        // Glean unicast source MAC into AARP table
-        if ddp.source.node != 0 && ddp.source.node != 0xFF && (parsed.source.bytes.first ?? 1) & 0x01 == 0 {
-            let key = AppleTalkAddress(network: ddp.source.network, node: ddp.source.node, socket: 0)
-            macTable[key] = parsed.source
-        }
-
-        let isMulticast = (parsed.destination.bytes.first ?? 0) & 0x01 != 0
-        let incoming = IncomingRouterPacket(
-            portID: id,
-            datagram: ddp,
-            sourceLinkAddress: parsed.source.bytes,
-            wasBroadcastOrMulticast: isMulticast
-        )
-        onPacket(incoming)
     }
 
     private func handleAARP(payload: Data, srcMac: MacAddress) {
@@ -364,20 +527,29 @@ public actor EtherTalkRouterPort: RouterPort {
             }
         }
 
-        // Glean mapping from AARP Request (1) or Response (2)
+        // Inside AppleTalk Ch. 2 p. 2-11: delete stale AMT entry when a station probes for it.
+        if aarp.function == 3 {
+            let targetNet = (UInt16(aarp.targetProto[1]) << 8) | UInt16(aarp.targetProto[2])
+            let targetNode = aarp.targetProto[3]
+            if targetNode != 0 && targetNode != 0xFF {
+                macTable.removeValue(forKey: AppleTalkAddress(network: targetNet, node: targetNode, socket: 0))
+            }
+        }
+
+        // Glean mapping from AARP Request (1) or Response (2) — never from Probe (3) (Ch. 2 p. 2-10).
         if aarp.function != 3 && srcNode != 0 && srcNode != 0xFF {
             let key = AppleTalkAddress(network: srcNet, node: srcNode, socket: 0)
             macTable[key] = aarp.sourceMac
             if let waiters = aarpWaiters.removeValue(forKey: key) {
                 for cont in waiters {
-                    cont.resume(returning: aarp.sourceMac)
+                    cont.resume(returning: (aarp.sourceMac, false))
                 }
             }
         }
 
         // Defend our acquired address against AARP Request (1) and AARP Probe (3)
         guard address.node != 0 else { return }
-        let myProto: [UInt8] = [0, UInt8(address.network >> 8), UInt8(address.network & 0xFF), address.node]
+        let myProto = AARPHelper.phase2ProtocolAddress(network: address.network, node: address.node)
         if (aarp.function == 1 || aarp.function == 3) && aarp.targetProto == myProto {
             let resp = AARPHelper.buildResponse(
                 sourceMac: sourceMac,
@@ -394,6 +566,63 @@ public actor EtherTalkRouterPort: RouterPort {
         }
     }
 
+    /// Process an EtherTalk Phase 1 AARP (`EtherType 0x80F3`) packet.
+    ///
+    /// Per *Inside AppleTalk, 1st Ed.* and Ch. 2 (pp. 2-9–2-12):
+    /// - Protocol address is 4 bytes with upper 3 bytes zero: `[0x00, 0x00, 0x00, nodeID]`.
+    /// - Never glean AMT entries from Probes (`function == 3`), and evict stale entries on Probe.
+    /// - Defend our router's node ID with a Phase 1 Ethernet II `0x80F3` AARP Response.
+    private func handlePhase1AARP(payload: Data, srcMac: MacAddress) {
+        guard let aarp = AARPHelper.parse(payload),
+              let device, let sourceMac else { return }
+
+        let srcNode = aarp.sourceProto[3]
+        let dstNode = aarp.targetProto[3]
+
+        // Check collision while probing our tentative node ID on Phase 1
+        if let probingNode = probingPhase1Node,
+           (srcNode == probingNode || dstNode == probingNode),
+           (aarp.function == 2 || aarp.function == 3) {
+            probeCollision = true
+        }
+
+        // Evict stale AMT entry on AARP Probe (Ch. 2 p. 2-11)
+        if aarp.function == 3 && dstNode != 0 && dstNode != 0xFF {
+            phase1MacTable.removeValue(forKey: dstNode)
+        }
+
+        // Glean Phase 1 node -> MAC from Request (1) or Response (2)
+        if aarp.function != 3 && srcNode != 0 && srcNode != 0xFF {
+            phase1MacTable[srcNode] = aarp.sourceMac
+            if address.network != 0 {
+                let key = AppleTalkAddress(network: address.network, node: srcNode, socket: 0)
+                if let waiters = aarpWaiters.removeValue(forKey: key) {
+                    for cont in waiters {
+                        cont.resume(returning: (aarp.sourceMac, true))
+                    }
+                }
+            }
+        }
+
+        // Defend our acquired node ID against Phase 1 AARP Request (1) and Probe (3)
+        guard address.node != 0 else { return }
+        let myPhase1Proto = AARPHelper.phase1ProtocolAddress(node: address.node)
+        if (aarp.function == 1 || aarp.function == 3) && aarp.targetProto == myPhase1Proto {
+            let resp = AARPHelper.buildResponse(
+                sourceMac: sourceMac,
+                sourceProto: myPhase1Proto,
+                targetMac: srcMac,
+                targetProto: aarp.sourceProto
+            )
+            let frame = EtherTalkFramer.buildPhase1AARPFrame(
+                destination: srcMac,
+                source: sourceMac,
+                payload: resp
+            )
+            try? device.writeFrame(frame)
+        }
+    }
+
     private func acquireAddress(in range: ClosedRange<UInt16>, preferredNode: UInt8) async throws -> AppleTalkAddress {
         guard let device, let sourceMac else { throw AppleTalkIOError.deviceNotOpen }
 
@@ -401,8 +630,9 @@ public actor EtherTalkRouterPort: RouterPort {
         var candidateNode = (1...253).contains(preferredNode) ? preferredNode : 1
 
         for _ in 0..<16 {
-            let proto: [UInt8] = [0, UInt8(candidateNet >> 8), UInt8(candidateNet & 0xFF), candidateNode]
+            let proto = AARPHelper.phase2ProtocolAddress(network: candidateNet, node: candidateNode)
             probingProto = proto
+            probingPhase1Node = phase1TransitionEnabled ? candidateNode : nil
             probeCollision = false
 
             let probePayload = AARPHelper.buildProbe(sourceMac: sourceMac, sourceProto: proto)
@@ -411,15 +641,28 @@ public actor EtherTalkRouterPort: RouterPort {
                 source: sourceMac,
                 payload: probePayload
             )
+            let phase1ProbeFrame: Data? = phase1TransitionEnabled ? {
+                let p1Proto = AARPHelper.phase1ProtocolAddress(node: candidateNode)
+                let p1Payload = AARPHelper.buildProbe(sourceMac: sourceMac, sourceProto: p1Proto)
+                return EtherTalkFramer.buildPhase1AARPFrame(
+                    destination: EtherTalkConstants.phase1BroadcastMac,
+                    source: sourceMac,
+                    payload: p1Payload
+                )
+            }() : nil
 
             for _ in 0..<probeCount {
                 try Task.checkCancellation()
                 try device.writeFrame(probeFrame)
+                if let phase1ProbeFrame {
+                    try device.writeFrame(phase1ProbeFrame)
+                }
                 try await Task.sleep(for: probeInterval)
                 if probeCollision { break }
             }
 
             probingProto = nil
+            probingPhase1Node = nil
             if !probeCollision {
                 return AppleTalkAddress(network: candidateNet, node: candidateNode, socket: 0)
             }
@@ -433,7 +676,7 @@ public actor EtherTalkRouterPort: RouterPort {
 
     private func sendGratuitousAARP(for addr: AppleTalkAddress) throws {
         guard let device, let sourceMac else { return }
-        let proto: [UInt8] = [0, UInt8(addr.network >> 8), UInt8(addr.network & 0xFF), addr.node]
+        let proto = AARPHelper.phase2ProtocolAddress(network: addr.network, node: addr.node)
         let announce = AARPHelper.buildResponse(
             sourceMac: sourceMac,
             sourceProto: proto,
@@ -446,12 +689,28 @@ public actor EtherTalkRouterPort: RouterPort {
             payload: announce
         )
         try device.writeFrame(frame)
+
+        if phase1TransitionEnabled {
+            let p1Proto = AARPHelper.phase1ProtocolAddress(node: addr.node)
+            let p1Announce = AARPHelper.buildResponse(
+                sourceMac: sourceMac,
+                sourceProto: p1Proto,
+                targetMac: sourceMac,
+                targetProto: p1Proto
+            )
+            let p1Frame = EtherTalkFramer.buildPhase1AARPFrame(
+                destination: EtherTalkConstants.phase1BroadcastMac,
+                source: sourceMac,
+                payload: p1Announce
+            )
+            try device.writeFrame(p1Frame)
+        }
     }
 
-    private func resolveMac(for key: AppleTalkAddress) async -> MacAddress? {
+    private func resolveMac(for key: AppleTalkAddress) async -> (mac: MacAddress, isPhase1: Bool)? {
         guard let device, let sourceMac else { return nil }
-        let myProto: [UInt8] = [0, UInt8(address.network >> 8), UInt8(address.network & 0xFF), address.node]
-        let targetProto: [UInt8] = [0, UInt8(key.network >> 8), UInt8(key.network & 0xFF), key.node]
+        let myProto = AARPHelper.phase2ProtocolAddress(network: address.network, node: address.node)
+        let targetProto = AARPHelper.phase2ProtocolAddress(network: key.network, node: key.node)
         let req = AARPHelper.buildRequest(sourceMac: sourceMac, sourceProto: myProto, targetProto: targetProto)
         let frame = EtherTalkFramer.buildAARPFrame(
             destination: EtherTalkConstants.broadcastMac,
@@ -460,10 +719,29 @@ public actor EtherTalkRouterPort: RouterPort {
         )
         try? device.writeFrame(frame)
 
+        // When Phase 1 transition routing is enabled and destination is on our Phase 1 cable network,
+        // also send a Phase 1 Ethernet II AARP Request (0x80F3) so Phase 1 hosts can answer.
+        if phase1TransitionEnabled && key.network == address.network {
+            let p1MyProto = AARPHelper.phase1ProtocolAddress(node: address.node)
+            let p1TargetProto = AARPHelper.phase1ProtocolAddress(node: key.node)
+            let p1Req = AARPHelper.buildRequest(sourceMac: sourceMac, sourceProto: p1MyProto, targetProto: p1TargetProto)
+            let p1Frame = EtherTalkFramer.buildPhase1AARPFrame(
+                destination: EtherTalkConstants.phase1BroadcastMac,
+                source: sourceMac,
+                payload: p1Req
+            )
+            try? device.writeFrame(p1Frame)
+        }
+
         let timeout = aarpTimeout
-        return await withCheckedContinuation { (cont: CheckedContinuation<MacAddress?, Never>) in
+        return await withCheckedContinuation { (cont: CheckedContinuation<(mac: MacAddress, isPhase1: Bool)?, Never>) in
             if let cached = self.macTable[key] {
-                cont.resume(returning: cached)
+                cont.resume(returning: (cached, false))
+                return
+            }
+            if self.phase1TransitionEnabled && key.network == self.address.network,
+               let cachedP1 = self.phase1MacTable[key.node] {
+                cont.resume(returning: (cachedP1, true))
                 return
             }
             self.aarpWaiters[key, default: []].append(cont)
@@ -476,9 +754,17 @@ public actor EtherTalkRouterPort: RouterPort {
 
     private func expireAARPWaiters(for key: AppleTalkAddress) {
         guard let waiters = aarpWaiters.removeValue(forKey: key) else { return }
-        let cached = macTable[key]
+        let resolved: (mac: MacAddress, isPhase1: Bool)?
+        if let p2 = macTable[key] {
+            resolved = (p2, false)
+        } else if phase1TransitionEnabled && key.network == address.network,
+                  let p1 = phase1MacTable[key.node] {
+            resolved = (p1, true)
+        } else {
+            resolved = nil
+        }
         for cont in waiters {
-            cont.resume(returning: cached)
+            cont.resume(returning: resolved)
         }
     }
 }
@@ -594,10 +880,12 @@ public actor LToUDPRouterPort: RouterPort {
 
         let dstNode: UInt8
         switch target {
-        case .broadcast, .zoneMulticast:
+        case .broadcast, .phase1Broadcast, .zoneMulticast:
             dstNode = 0xFF
         case .directLink(let bytes):
             dstNode = bytes.first ?? 0xFF
+        case .phase1DirectLink(_, let node):
+            dstNode = node
         case .unicast(let nextHop):
             dstNode = nextHop.node == 0 ? 0xFF : nextHop.node
         }
@@ -1425,10 +1713,12 @@ public actor TashTalkRouterPort: RouterPort {
 
         let dstNode: UInt8
         switch target {
-        case .broadcast, .zoneMulticast:
+        case .broadcast, .phase1Broadcast, .zoneMulticast:
             dstNode = 0xFF
         case .directLink(let bytes):
             dstNode = bytes.first ?? 0xFF
+        case .phase1DirectLink(_, let node):
+            dstNode = node
         case .unicast(let nextHop):
             dstNode = nextHop.node == 0 ? 0xFF : nextHop.node
         }

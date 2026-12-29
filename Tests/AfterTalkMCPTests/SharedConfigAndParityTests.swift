@@ -207,10 +207,21 @@ struct SharedConfigAndParityTests {
         let router = try AppleTalkRouterConfig.build(
             portSpecs: ["en0:100-105:Eng", "ltoudp:200:Local"],
             aurpPeers: ["router.example.com:387"],
-            aurpPassiveOnly: true
+            aurpPassiveOnly: true,
+            phase1TransitionRouting: true
         )
         #expect(router.ports.count == 3)
+        #expect(router.phase1TransitionRouting == true)
+        #expect(router.ports[0].phase1TransitionEnabled == true)
+        #expect(router.ports[1].isExtended == false)
         #expect(router.ports[2].passiveOnly == true)
+
+        let mcpRouter = try MCPServiceConfigParser.parseRouter([
+            "ports": .array([.string("en0:100-105:Eng"), .string("ltoudp:200:Local")]),
+            "phase1_transition_routing": .bool(true),
+        ])
+        #expect(mcpRouter.phase1TransitionRouting == true)
+        #expect(mcpRouter.ports[0].phase1TransitionEnabled == true)
 
         let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-nb-test-\(UUID().uuidString)")
         let clientsDir = tmpDir.appendingPathComponent("NetBootClients/NetBoot001", isDirectory: true)

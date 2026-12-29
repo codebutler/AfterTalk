@@ -161,7 +161,7 @@ Linking and Remote Control setup), install the official [Agent Skill](skills/aft
 | MacIP Gateway (IPv4 NAT over AppleTalk for MacTCP & Open Transport) | [MacIP Gateway (`aft macip`)](docs/REFERENCE.md#macip-gateway-aft-macip) |
 | Internet Peering / Trusted Peers (serverless encrypted P2P AppleTalk) | [Serverless P2P Trusted Peers (`aft p2p`)](docs/REFERENCE.md#serverless-p2p-trusted-peers-aft-p2p) |
 | AppleTalk discovery, live Network Map, zones, AEP ping & Packet Monitor | [AppleTalk Operations (`aft talk`)](docs/REFERENCE.md#appletalk-operations-aft-talk) |
-| Phase 2 AppleTalk Router (EtherTalk, LToUDP, TashTalk, AURP) | [AppleTalk Router (`aft router`)](docs/REFERENCE.md#built-in-appletalk-router-aft-router) |
+| AppleTalk Phase 1 ↔ Phase 2 Router (EtherTalk, LToUDP, TashTalk, AURP) | [AppleTalk Router (`aft router`)](docs/REFERENCE.md#built-in-appletalk-router-aft-router) |
 | Dial-In Server (ARAP 1.0/2.0 & PPP with auto-detection) | [ARAP & PPP Dial-In (`aft talk arap`)](docs/REFERENCE.md#appletalk-operations-aft-talk) |
 | Classic Mac NetBoot Server (BSDP + TFTP + AFP) | [Classic Mac NetBoot (`aft netboot`)](docs/REFERENCE.md#classic-mac-netboot-server-aft-netboot) |
 | Network Time Server (TimeLord & SNTP/NTP) | [Network Time Server (`aft time`)](docs/REFERENCE.md#network-time-server-aft-time) |

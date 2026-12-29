@@ -327,7 +327,25 @@ public enum AppleTalkPacketDecoder {
         }
 
         // AppleTalk DDP inside EtherTalk frame (Ch. 4 pp. 4-13–4-17).
-        guard let ddp = DDPHelper.parse(parsed.payload) else {
+        // EtherTalk Phase 1 (Ethernet II 0x809B) prepends a 3-byte LLAP header [dstNode, srcNode, lapType]
+        // before the DDP header (*Inside AppleTalk, 1st Ed.*; Ch. 1 Fig. 1-2 p. 1-7).
+        let ddpRawBytes: Data
+        let llapOffset: Int
+        let parsedDDP: DDPDatagram?
+        if isEthernetII,
+           let llap = EtherTalkFramer.parsePhase1LLAPPayload(parsed.payload),
+           let llapDDP = DDPHelper.parse(llap.ddpData, lapType: llap.lapType) {
+            l2Details.append(("LLAP", "src=\(llap.sourceNode) dst=\(llap.destinationNode) type=\(llap.lapType == 1 ? "Short DDP (1)" : "Long DDP (2)")"))
+            ddpRawBytes = llap.ddpData
+            llapOffset = 3
+            parsedDDP = llapDDP
+        } else {
+            ddpRawBytes = parsed.payload
+            llapOffset = 0
+            parsedDDP = DDPHelper.parse(parsed.payload)
+        }
+
+        guard let ddp = parsedDDP else {
             var details = l2Details
             details.append(("DDP", "Malformed or truncated (\(parsed.payload.count) bytes)"))
             return DecodedAppleTalkPacket(
@@ -349,13 +367,13 @@ public enum AppleTalkPacketDecoder {
         // Extract DDP header metadata per Inside AppleTalk Ch. 4 Figs. 4-3 & 4-4 (pp. 4-15–4-17):
         // Bytes 0..1: bits 15..14 reserved 0, bits 13..10 = 4-bit hop count (0..15), bits 9..0 = 10-bit length.
         // Extended (long) 13-byte headers are always required on EtherTalk/extended networks (Ch. 4 p. 4-14).
-        let ddpLenWord = readUInt16BE(parsed.payload, at: 0) ?? 0
+        let ddpLenWord = readUInt16BE(ddpRawBytes, at: 0) ?? 0
         let ddpLength = Int(ddpLenWord & DDPConstants.lengthMask)
-        let isLongDDP = ddpLength >= DDPConstants.longHeaderSize && parsed.payload.count >= DDPConstants.longHeaderSize
+        let isLongDDP = !ddp.isShortHeader && ddpLength >= DDPConstants.longHeaderSize && ddpRawBytes.count >= DDPConstants.longHeaderSize
         let ddpHeaderSize = isLongDDP ? DDPConstants.longHeaderSize : DDPConstants.shortHeaderSize
         let hopCount = isLongDDP ? Int((ddpLenWord >> 10) & 0x0F) : 0
-        let checksum = isLongDDP ? (readUInt16BE(parsed.payload, at: 2) ?? 0) : 0
-        let ddpPayloadOffsetInFrame = payloadStartInFrame + ddpHeaderSize
+        let checksum = isLongDDP ? (readUInt16BE(ddpRawBytes, at: 2) ?? 0) : 0
+        let ddpPayloadOffsetInFrame = payloadStartInFrame + llapOffset + ddpHeaderSize
 
         let datagram = AppleTalkDatagram(
             sourceNet: ddp.source.network,

@@ -295,6 +295,36 @@ public enum RTMPBuilder {
         ])
     }
 
+    /// Build one or more non-extended Phase 1 RTMP Data packets (`DDP type = 1`, each `<= 586` bytes),
+    /// emitting strictly the 7-byte non-extended header (`[routerNet:2][0x08][routerNode:1][0x00][0x00][0x82]`)
+    /// followed by 3-byte non-extended tuples (`[net:2][dist:1]`, bit 7 = `0`, never extended `0x80` ranges).
+    ///
+    /// Per *Inside AppleTalk, Second Edition*, Chapter 5 Fig. 5-5 (pp. 5-14–5-16) and AppleTalk
+    /// Phase 1 ↔ Phase 2 Transition Router rules, any multi-network extended range (`start != end`)
+    /// is suppressed and single-network routes (`start == end`) are projected to 3-byte non-extended tuples.
+    public static func phase1DataPackets(
+        routerNet: UInt16,
+        routerNode: UInt8,
+        tuples: [RTMPRouteTuple]
+    ) -> [Data] {
+        let nonExtendedTuples = tuples.compactMap { tuple -> RTMPRouteTuple? in
+            // Phase 1 routers cannot represent multi-network extended ranges (`start != end`).
+            guard tuple.networkRange.start == tuple.networkRange.end else { return nil }
+            return RTMPRouteTuple(
+                networkRange: tuple.networkRange,
+                distance: tuple.distance,
+                isExtended: false
+            )
+        }
+        return dataPackets(
+            routerNet: routerNet,
+            routerNode: routerNode,
+            portRange: AppleTalkNetworkRange(start: routerNet, end: routerNet),
+            isExtended: false,
+            tuples: nonExtendedTuples
+        )
+    }
+
     /// Build one or more RTMP Data packets (`DDP type = 1`, each <= 586 bytes),
     /// never splitting a tuple across packet boundaries (Inside AppleTalk Ch. 5).
     public static func dataPackets(
@@ -546,12 +576,19 @@ public enum ZIPBuilder {
     }
 
     /// Build one or more ZIP `Reply` (`0x02`) or `ExtendedReply` (`0x08`) packets for the requested networks.
-    /// Per Inside AppleTalk Ch. 8 p. 8-12..8-15:
-    /// - If a network's entire zone list fits in one 586-byte DDP packet, emit `ZIP Reply (0x02)` (packing multiple
-    ///   networks if they fit).
-    /// - If a single network's zone list exceeds one DDP packet, emit one or more `ZIP Extended Reply (0x08)`
-    ///   packets for that network where byte 1 is the total number of zones in that network's list.
-    public static func replyPackets(networkZones: [(network: UInt16, zones: [String])]) -> [Data] {
+    ///
+    /// Per *Inside AppleTalk, Second Edition*, Chapter 8 (pp. 8-11–8-12, Fig. 8-1):
+    /// - If a network's entire zone list fits in one 586-byte DDP packet, emit `ZIP Reply (0x02)`
+    ///   (packing multiple networks if they fit).
+    /// - If a single network's zone list exceeds one DDP packet and `allowExtendedReply` is `true`,
+    ///   emit one or more `ZIP Extended Reply (0x08)` packets where byte 1 is the total number of
+    ///   zones in that network's list.
+    /// - When `allowExtendedReply` is `false` (Phase 1 / non-extended ports), emit strictly
+    ///   non-extended single-zone `ZIP Reply (0x02)` packets carrying at most one zone per network.
+    public static func replyPackets(
+        networkZones: [(network: UInt16, zones: [String])],
+        allowExtendedReply: Bool = true
+    ) -> [Data] {
         var packets: [Data] = []
         var current = Data([ZIPConstants.reply, 0])
         var currentNetworkCount: UInt8 = 0
@@ -565,7 +602,9 @@ public enum ZIPBuilder {
             }
         }
 
-        for (net, zones) in networkZones where !zones.isEmpty {
+        for (net, rawZones) in networkZones where !rawZones.isEmpty {
+            // Non-extended / Phase 1 ZIP Reply carries exactly one zone per network (Ch. 8 p. 8-4).
+            let zones = allowExtendedReply ? rawZones : [rawZones[0]]
             let encodedTuples: [Data] = zones.map { zone in
                 let bytes = AppleTalkNameCodec.encode(zone)
                 var t = Data(capacity: 3 + bytes.count)
@@ -585,7 +624,7 @@ public enum ZIPBuilder {
                     current.append(t)
                 }
                 currentNetworkCount &+= 1
-            } else {
+            } else if allowExtendedReply {
                 flushRegular()
                 let totalZoneCount = UInt8(min(zones.count, 255))
                 var ext = Data([ZIPConstants.extendedReply, totalZoneCount])

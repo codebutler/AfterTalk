@@ -251,26 +251,52 @@ public struct RoutingTable: Sendable {
     }
 
     /// Build RTMP routing tuples to advertise out `outPort`.
-    /// Implements Split Horizon (omitting entries whose `portID == outPort`) and
-    /// Notify Neighbor (advertising `.bad0`/`.bad1` entries with distance `31`).
-    public func tuplesForBroadcast(outPort: String, splitHorizon: Bool = true) -> [RTMPRouteTuple] {
+    ///
+    /// Implements Split Horizon (omitting entries whose `portID == outPort`), Notify Neighbor
+    /// (advertising `.bad0`/`.bad1` entries with distance `31`), and AppleTalk Phase 1 ↔ Phase 2
+    /// Transition Router projection when `phase1NonExtended == true`:
+    /// - Suppresses multi-network extended ranges (`start != end`) that cannot be represented in
+    ///   Phase 1 RTMP without violating Phase 1 single-network invariants.
+    /// - Suppresses multi-zone networks (`zoneCountForRange?(range) > 1`) that violate Phase 1's
+    ///   single-zone-per-network rule (*Inside AppleTalk, 2nd Ed.*, Ch. 8 p. 8-4).
+    /// - Projects eligible single-network routes (`start == end`, whether originally Phase 1 or
+    ///   single-net Phase 2 / AURP / P2P) strictly as 3-byte non-extended tuples (`isExtended: false`,
+    ///   bit 7 = `0`, no `0x80` range flag; *Inside AppleTalk, 2nd Ed.*, Ch. 5 Fig. 5-5 p. 5-16).
+    public func tuplesForBroadcast(
+        outPort: String,
+        splitHorizon: Bool = true,
+        phase1NonExtended: Bool = false,
+        zoneCountForRange: ((AppleTalkNetworkRange) -> Int)? = nil
+    ) -> [RTMPRouteTuple] {
         var result: [RTMPRouteTuple] = []
         result.reserveCapacity(entries.count)
         for entry in entries {
             if splitHorizon && entry.portID == outPort {
                 continue
             }
+            if phase1NonExtended {
+                // Phase 1 transition rule: suppress extended multi-network ranges (start != end)
+                // because Phase 1 3-byte tuples can represent only a single network number.
+                guard entry.networkRange.start == entry.networkRange.end else {
+                    continue
+                }
+                // Phase 1 transition rule: suppress networks with > 1 zone (Ch. 8 p. 8-4).
+                if let zCount = zoneCountForRange?(entry.networkRange), zCount > 1 {
+                    continue
+                }
+            }
+            let emitExtended = phase1NonExtended ? false : entry.isExtended
             if entry.state.isBad {
                 result.append(RTMPRouteTuple(
                     networkRange: entry.networkRange,
                     distance: RTMPConstants.badDistance,
-                    isExtended: entry.isExtended
+                    isExtended: emitExtended
                 ))
             } else if entry.distance < RTMPConstants.maxDistance {
                 result.append(RTMPRouteTuple(
                     networkRange: entry.networkRange,
                     distance: entry.distance,
-                    isExtended: entry.isExtended
+                    isExtended: emitExtended
                 ))
             }
         }

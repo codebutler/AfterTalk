@@ -203,13 +203,26 @@ public struct ZoneInformationTable: Sendable {
     }
 
     /// Complete `(network, zones)` pairs answering a `ZIP Query` for `requestedNetworks`.
-    /// Incomplete or unknown networks are omitted per Inside AppleTalk Ch. 8 p. 8-12.
-    public func answerZIPQuery(for requestedNetworks: [UInt16]) -> [(network: UInt16, zones: [String])] {
+    ///
+    /// Incomplete or unknown networks are omitted per *Inside AppleTalk, 2nd Ed.*, Ch. 8 p. 8-6.
+    /// When `singleZoneOnly` is `true` (answering a Phase 1 / non-extended port or Phase 1
+    /// EtherTalk frame), each network returns at most one zone (its effective default zone)
+    /// per Ch. 8 p. 8-4 non-extended single-zone rules.
+    public func answerZIPQuery(
+        for requestedNetworks: [UInt16],
+        singleZoneOnly: Bool = false
+    ) -> [(network: UInt16, zones: [String])] {
         var pairs: [(UInt16, [String])] = []
         var seenNets = Set<UInt16>()
         for net in requestedNetworks where seenNets.insert(net).inserted {
             if let entry = entriesByStart[net], entry.isComplete, !entry.zones.isEmpty {
-                pairs.append((net, entry.zones))
+                if singleZoneOnly {
+                    if let single = entry.effectiveDefaultZone {
+                        pairs.append((net, [single]))
+                    }
+                } else {
+                    pairs.append((net, entry.zones))
+                }
             }
         }
         return pairs
@@ -281,8 +294,9 @@ public struct ZoneInformationTable: Sendable {
             guard let portRange else { return nil }
             let local = localZones(for: portRange)
             if !isExtendedPort {
-                // Non-extended port: GetLocalZones behaves like GetMyZone (1 zone, lastFlag = 1)
-                let single = local.first.map { [$0] } ?? []
+                // Non-extended port: GetLocalZones behaves like GetMyZone (1 zone, lastFlag = 1; Ch. 8 p. 8-8)
+                let defaultZone = entriesByStart[portRange.start]?.effectiveDefaultZone ?? local.first
+                let single = defaultZone.map { [$0] } ?? []
                 return ZIPBuilder.atpQueryReplyPacket(transactionID: transactionID, isLastPacket: true, zones: single)
             }
             return paginateATPZones(local, transactionID: transactionID, startIndex: startIndex)

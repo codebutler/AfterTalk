@@ -57,6 +57,12 @@ struct RouterCommand: AsyncParsableCommand {
         )
         var aurpPassive: Bool = false
 
+        @Flag(
+            name: .long,
+            help: "Enable EtherTalk Phase 1 (Ethernet II 0x809B / 0x80F3) transition routing on Ethernet ports (LocalTalk/TashTalk/LToUDP serve Phase 1 automatically)"
+        )
+        var phase1Transition: Bool = false
+
         @Option(
             name: .long,
             help: "Status log interval in seconds (default: 15, 0 to print only on topology changes)"
@@ -72,7 +78,8 @@ struct RouterCommand: AsyncParsableCommand {
                     portSpecs: port,
                     aurpPeers: aurpPeer,
                     aurpLocalPort: aurpLocalPort,
-                    aurpPassiveOnly: aurpPassive
+                    aurpPassiveOnly: aurpPassive,
+                    phase1TransitionRouting: phase1Transition
                 )
             } catch {
                 throw ValidationError(error.localizedDescription)
@@ -150,7 +157,15 @@ struct RouterCommand: AsyncParsableCommand {
                 let addrStr = p.address.map { "\($0.network).\($0.node)" } ?? "unassigned"
                 let rangeStr = p.networkRange.map { $0.start == $0.end ? "\($0.start)" : "\($0.start)-\($0.end)" } ?? "learning"
                 let zoneStr = p.zones.isEmpty ? "(none)" : p.zones.joined(separator: ", ")
-                print("  - \(p.id) [\(p.kind.displayName), \(p.seedMode.displayName)] addr=\(addrStr) range=\(rangeStr) zones=\(zoneStr) rx=\(p.rxPackets) tx=\(p.txPackets) fwd=\(p.forwardedPackets) drop=\(p.droppedPackets)")
+                let phaseStr: String
+                if !p.isExtended {
+                    phaseStr = ", Phase 1"
+                } else if p.phase1TransitionEnabled {
+                    phaseStr = ", Phase 1/2"
+                } else {
+                    phaseStr = ""
+                }
+                print("  - \(p.id) [\(p.kind.displayName), \(p.seedMode.displayName)\(phaseStr)] addr=\(addrStr) range=\(rangeStr) zones=\(zoneStr) rx=\(p.rxPackets) tx=\(p.txPackets) fwd=\(p.forwardedPackets) drop=\(p.droppedPackets)")
             }
 
             print("Routing Table (\(snap.routes.count)):")
@@ -163,7 +178,8 @@ struct RouterCommand: AsyncParsableCommand {
                         : "\(r.networkRange.start)-\(r.networkRange.end)"
                     let nextStr = r.nextHop.map { "\($0.network).\($0.node)" } ?? "direct"
                     let zoneStr = r.zones.isEmpty ? "(querying)" : r.zones.joined(separator: ", ")
-                    print("  - Net \(rangeStr) -> port=\(r.portID) next=\(nextStr) hops=\(r.hops) state=\(r.state.rawValue) zones=\(zoneStr)")
+                    let phaseTag = r.isExtended ? "" : " [Phase 1]"
+                    print("  - Net \(rangeStr)\(phaseTag) -> port=\(r.portID) next=\(nextStr) hops=\(r.hops) state=\(r.state.rawValue) zones=\(zoneStr)")
                 }
             }
 
