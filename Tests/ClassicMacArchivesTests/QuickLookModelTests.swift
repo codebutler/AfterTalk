@@ -26,6 +26,26 @@ struct QuickLookModelTests {
         #expect(QuickLookClassifier.classifyMetadata(name: "Splash.pct", isDirectory: false) == .pict)
         #expect(QuickLookClassifier.classifyMetadata(name: "Artwork.PICT", isDirectory: false) == .pict)
 
+        // MacPaint ('PNTG')
+        #expect(QuickLookClassifier.classifyMetadata(
+            name: "MacSketch",
+            isDirectory: false,
+            fileType: FourCharCode("PNTG"),
+            creator: FourCharCode("MPNT")
+        ) == .macPaint)
+        #expect(QuickLookClassifier.classifyMetadata(name: "Drawing.pntg", isDirectory: false) == .macPaint)
+        #expect(QuickLookClassifier.classifyMetadata(name: "OldArt.mac", isDirectory: false) == .macPaint)
+
+        // HyperCard ('STAK')
+        #expect(QuickLookClassifier.classifyMetadata(
+            name: "Home",
+            isDirectory: false,
+            fileType: FourCharCode("STAK"),
+            creator: FourCharCode("WILD")
+        ) == .hyperCard)
+        #expect(QuickLookClassifier.classifyMetadata(name: "Addresses.stak", isDirectory: false) == .hyperCard)
+        #expect(QuickLookClassifier.classifyMetadata(name: "Demo.hc", isDirectory: false) == .hyperCard)
+
         // Standard raster images (by HFS type & extension)
         #expect(QuickLookClassifier.classifyMetadata(
             name: "Shot",
@@ -152,6 +172,24 @@ struct QuickLookModelTests {
             filename: "untyped",
             dataFork: pngHeader
         ) == .rasterImage(format: "PNG"))
+
+        // Untyped MacPaint & HyperCard content sniffing
+        let sampleMacPaint = MacPaintDecoder.encode(bitmap: [UInt8](repeating: 0, count: MacPaintDecoder.uncompressedBitmapLength))
+        #expect(QuickLookClassifier.refineCategory(
+            initial: .binaryFallback,
+            filename: "UntypedSketch",
+            dataFork: sampleMacPaint
+        ) == .macPaint)
+
+        let sampleStack = HyperCardStackDecoder.buildStack(
+            backgrounds: [.init(id: 1, name: "BG", bitmapID: 0, parts: [], sharedContents: [:], script: "")],
+            cards: [.init(id: 10, backgroundID: 1, name: "Card 1", bitmapID: 0)]
+        )
+        #expect(QuickLookClassifier.refineCategory(
+            initial: .binaryFallback,
+            filename: "UntypedStack",
+            dataFork: sampleStack
+        ) == .hyperCard)
 
         // Plain text vs binary heuristic
         #expect(QuickLookClassifier.looksLikePlainText(Data("Hello, Classic Mac!\r\nSecond line.\n".utf8)))

@@ -92,6 +92,8 @@ enum Formatters {
             case "APPL": return "Application"
             case "TEXT", "ttro": return "Text Document"
             case "PICT": return "Picture"
+            case "PNTG": return "MacPaint Document"
+            case "STAK": return "HyperCard Stack"
             case "PNGf": return "PNG Image"
             case "JPEG": return "JPEG Image"
             case "GIFf": return "GIF Image"
@@ -126,6 +128,8 @@ enum Formatters {
         switch ext {
         case "txt": return "Text Document"
         case "pict", "pct": return "Picture"
+        case "pntg", "mpnt", "mac": return "MacPaint Document"
+        case "stak", "hc", "stack": return "HyperCard Stack"
         case "jpg", "jpeg", "png", "gif", "bmp", "tiff": return "Image"
         case "pdf": return "PDF Document"
         case "html", "htm": return "HTML Document"
