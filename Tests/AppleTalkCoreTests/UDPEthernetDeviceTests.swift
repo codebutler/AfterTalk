@@ -6,6 +6,7 @@
 // LocalAppleTalkService AARP + DDP + NBP + AEP Echo exchange between two
 // UDPEthernetDevice endpoints with zero privileges.
 
+import Dispatch
 import Foundation
 import Testing
 @testable import AppleTalkCore
@@ -39,6 +40,10 @@ struct UDPEthernetDeviceTests {
         let shorthand = UDPEthernetSpec.parse("udp://127.0.0.1:15001@15000")
         #expect(shorthand == UDPEthernetSpec(remoteHost: "127.0.0.1", remotePort: 15000, localHost: "127.0.0.1", localPort: 15001))
         #expect(shorthand?.canonicalString == "udp://127.0.0.1:15001@15000")
+
+        let ephemeralPeer = UDPEthernetSpec.parse("udp://127.0.0.1:0@15000")
+        #expect(ephemeralPeer == UDPEthernetSpec(remoteHost: "127.0.0.1", remotePort: 15000, localHost: "127.0.0.1", localPort: 0))
+        #expect(ephemeralPeer?.canonicalString == "udp://127.0.0.1:15000")
 
         let fullPeer = UDPEthernetSpec.parse("udp://127.0.0.1:15001@10.0.0.5:15002")
         #expect(fullPeer == UDPEthernetSpec(remoteHost: "10.0.0.5", remotePort: 15002, localHost: "127.0.0.1", localPort: 15001))
@@ -78,71 +83,268 @@ struct UDPEthernetDeviceTests {
 
     #if !os(WASI)
 
-    /// Reserves two distinct free localhost UDP ports so tests never collide with other processes.
-    private static func reserveTwoFreeUDPPorts() throws -> (UInt16, UInt16) {
-        func bindEphemeral() throws -> (Int32, UInt16) {
+    /// Rootless localhost UDP L2 forwarding hub bound directly to an OS-assigned ephemeral
+    /// port (`127.0.0.1:0`).
+    ///
+    /// Eliminates probe-close-rebind TOCTOU `EADDRINUSE` races under parallel `swift test`
+    /// runs: the hub socket and every `UDPEthernetDevice` client bind port `0` directly and
+    /// keep their sockets open for the entire test lifetime. Mirrors `scripts/vm-lab/l2_hub.py`
+    /// (`AFTL2REG` registration, `AFTL2BYE` deregistration, raw L2 frame flooding) using
+    /// `O_NONBLOCK` + `DispatchSource.makeReadSource` off Swift's cooperative thread pool.
+    private final class LoopbackUDPL2Hub: @unchecked Sendable {
+        private struct PeerWaiter {
+            let target: Int
+            let continuation: CheckedContinuation<Bool, Never>
+        }
+
+        let port: UInt16
+
+        private let queue: DispatchQueue
+        private let source: any DispatchSourceRead
+        private let lock = NSLock()
+        private var stopped = false
+        private var peers: [UInt16: sockaddr_in] = [:]
+        private var nextWaiterID: UInt64 = 0
+        private var peerWaiters: [UInt64: PeerWaiter] = [:]
+        private var cancelledWaiters: Set<UInt64> = []
+
+        init() throws {
             #if canImport(Darwin)
             let fd = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
             #elseif canImport(Glibc)
             let fd = Glibc.socket(AF_INET, Int32(SOCK_DGRAM.rawValue), Int32(IPPROTO_UDP))
             #endif
             guard fd >= 0 else {
-                throw UDPEthernetError.socketFailed(operation: "test-socket", errno: errno)
+                throw UDPEthernetError.socketFailed(operation: "hub-socket", errno: errno)
             }
-            var addr = sockaddr_in()
-            #if canImport(Darwin)
-            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-            #endif
-            addr.sin_family = sa_family_t(AF_INET)
-            addr.sin_port = 0
-            _ = "127.0.0.1".withCString { inet_pton(AF_INET, $0, &addr.sin_addr) }
-            let bindRes = withUnsafePointer(to: &addr) { ptr in
-                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                    bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+
+            do {
+                var addr = sockaddr_in()
+                #if canImport(Darwin)
+                addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+                #endif
+                addr.sin_family = sa_family_t(AF_INET)
+                addr.sin_port = 0
+                addr.sin_addr = in_addr(s_addr: UInt32(0x7F00_0001).bigEndian)
+
+                let bindRes = withUnsafePointer(to: &addr) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                        #if canImport(Darwin)
+                        Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+                        #elseif canImport(Glibc)
+                        Glibc.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+                        #endif
+                    }
                 }
-            }
-            guard bindRes == 0 else {
+                guard bindRes == 0 else {
+                    throw UDPEthernetError.socketFailed(operation: "hub-bind", errno: errno)
+                }
+
+                var bound = sockaddr_in()
+                var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+                let nameRes = withUnsafeMutablePointer(to: &bound) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                        #if canImport(Darwin)
+                        Darwin.getsockname(fd, sockPtr, &len)
+                        #elseif canImport(Glibc)
+                        Glibc.getsockname(fd, sockPtr, &len)
+                        #endif
+                    }
+                }
+                guard nameRes == 0 else {
+                    throw UDPEthernetError.socketFailed(operation: "hub-getsockname", errno: errno)
+                }
+                let assignedPort = UInt16(bigEndian: bound.sin_port)
+
+                let flags = fcntl(fd, F_GETFL, 0)
+                guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) >= 0 else {
+                    throw UDPEthernetError.socketFailed(operation: "hub-nonblock", errno: errno)
+                }
+
+                let q = DispatchQueue(label: "com.codebutler.aftertalk.test.udphub.\(assignedPort)", qos: .userInteractive)
+                let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: q)
+                self.port = assignedPort
+                self.queue = q
+                self.source = src
+
+                src.setEventHandler { [weak self] in
+                    self?.drainReadable(fd: fd)
+                }
+                src.setCancelHandler {
+                    #if canImport(Darwin)
+                    _ = Darwin.close(fd)
+                    #elseif canImport(Glibc)
+                    _ = Glibc.close(fd)
+                    #endif
+                }
+                src.resume()
+            } catch {
                 #if canImport(Darwin)
                 _ = Darwin.close(fd)
                 #elseif canImport(Glibc)
                 _ = Glibc.close(fd)
                 #endif
-                throw UDPEthernetError.socketFailed(operation: "test-bind", errno: errno)
+                throw error
             }
-            var bound = sockaddr_in()
-            var len = socklen_t(MemoryLayout<sockaddr_in>.size)
-            _ = withUnsafeMutablePointer(to: &bound) { ptr in
-                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                    getsockname(fd, sockPtr, &len)
-                }
-            }
-            return (fd, UInt16(bigEndian: bound.sin_port))
         }
 
-        let (fd1, port1) = try bindEphemeral()
-        let (fd2, port2) = try bindEphemeral()
-        #if canImport(Darwin)
-        _ = Darwin.close(fd1)
-        _ = Darwin.close(fd2)
-        #elseif canImport(Glibc)
-        _ = Glibc.close(fd1)
-        _ = Glibc.close(fd2)
-        #endif
-        return (port1, port2)
+        deinit {
+            stop()
+        }
+
+        /// Suspends until at least `target` peers have registered with the hub (via `AFTL2REG`
+        /// or a data frame), or `timeout` elapses.
+        func waitForPeerCount(_ target: Int, timeout: Duration = .seconds(3)) async -> Bool {
+            await withTaskGroup(of: Bool.self) { group in
+                group.addTask {
+                    await self.waitUntilPeerCount(target)
+                }
+                group.addTask {
+                    try? await Task.sleep(for: timeout)
+                    return false
+                }
+                let result = await group.next() ?? false
+                group.cancelAll()
+                return result
+            }
+        }
+
+        func stop() {
+            let (shouldCancel, woken): (Bool, [CheckedContinuation<Bool, Never>]) = withStateLock {
+                guard !stopped else { return (false, []) }
+                stopped = true
+                let pending = peerWaiters.values.map(\.continuation)
+                peerWaiters.removeAll()
+                cancelledWaiters.removeAll()
+                return (true, pending)
+            }
+            for cont in woken {
+                cont.resume(returning: false)
+            }
+            if shouldCancel {
+                source.cancel()
+            }
+        }
+
+        private func withStateLock<T>(_ body: () -> T) -> T {
+            lock.lock()
+            defer { lock.unlock() }
+            return body()
+        }
+
+        private func waitUntilPeerCount(_ target: Int) async -> Bool {
+            let id: UInt64 = withStateLock {
+                nextWaiterID += 1
+                return nextWaiterID
+            }
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    let immediate: Bool? = withStateLock {
+                        if peers.count >= target { return true }
+                        if stopped || cancelledWaiters.remove(id) != nil { return false }
+                        peerWaiters[id] = PeerWaiter(target: target, continuation: continuation)
+                        return nil
+                    }
+                    if let immediate {
+                        continuation.resume(returning: immediate)
+                    }
+                }
+            } onCancel: {
+                let pending: CheckedContinuation<Bool, Never>? = withStateLock {
+                    if let waiter = peerWaiters.removeValue(forKey: id) {
+                        return waiter.continuation
+                    }
+                    cancelledWaiters.insert(id)
+                    return nil
+                }
+                pending?.resume(returning: false)
+            }
+        }
+
+        private func drainReadable(fd: Int32) {
+            var buffer = [UInt8](repeating: 0, count: UDPEthernetSpec.maxReceiveBufferSize)
+            while true {
+                var sender = sockaddr_in()
+                var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+                let n = buffer.withUnsafeMutableBytes { rawBuf -> Int in
+                    guard let base = rawBuf.baseAddress else { return -1 }
+                    return withUnsafeMutablePointer(to: &sender) { ptr in
+                        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                            #if canImport(Darwin)
+                            Darwin.recvfrom(fd, base, rawBuf.count, 0, sockPtr, &senderLen)
+                            #elseif canImport(Glibc)
+                            Glibc.recvfrom(fd, base, rawBuf.count, 0, sockPtr, &senderLen)
+                            #endif
+                        }
+                    }
+                }
+                if n < 0 {
+                    break
+                }
+                let senderPort = UInt16(bigEndian: sender.sin_port)
+                guard senderPort > 0 else { continue }
+                let packet = Data(buffer.prefix(n))
+
+                if packet == UDPEthernetSpec.deregistrationMagic {
+                    withStateLock { _ = peers.removeValue(forKey: senderPort) }
+                    continue
+                }
+
+                let (targets, woken): ([sockaddr_in], [CheckedContinuation<Bool, Never>]) = withStateLock {
+                    guard !stopped else { return ([], []) }
+                    peers[senderPort] = sender
+                    var toWake: [CheckedContinuation<Bool, Never>] = []
+                    for (id, waiter) in peerWaiters where peers.count >= waiter.target {
+                        peerWaiters.removeValue(forKey: id)
+                        toWake.append(waiter.continuation)
+                    }
+                    if packet == UDPEthernetSpec.registrationMagic || n < UDPEthernetSpec.minimumEthernetFrameLength {
+                        return ([], toWake)
+                    }
+                    let others = peers.compactMap { (p, addr) in p == senderPort ? nil : addr }
+                    return (others, toWake)
+                }
+
+                for cont in woken {
+                    cont.resume(returning: true)
+                }
+
+                guard !targets.isEmpty else { continue }
+                buffer.withUnsafeBytes { rawBuf in
+                    guard let base = rawBuf.baseAddress else { return }
+                    for var dest in targets {
+                        _ = withUnsafePointer(to: &dest) { ptr in
+                            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                                #if canImport(Darwin)
+                                Darwin.sendto(fd, base, n, 0, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+                                #elseif canImport(Glibc)
+                                Glibc.sendto(fd, base, n, 0, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+                                #endif
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     @Test("Two UDPEthernetDevice instances exchange raw EtherTalk SNAP frames and filter non-AppleTalk frames")
     func rawFrameExchangeAndSNAPFilter() async throws {
-        let (portA, portB) = try Self.reserveTwoFreeUDPPorts()
-        let devA = try UDPEthernetDevice(interfaceName: "udp://127.0.0.1:\(portA)@\(portB)", enableSNAPFilter: true)
-        let devB = try UDPEthernetDevice(interfaceName: "udp://127.0.0.1:\(portB)@\(portA)", enableSNAPFilter: true)
+        // Bind a localhost hub on ephemeral port 0, bind devB on ephemeral port 0 targeting the hub,
+        // and bind devA on ephemeral port 0 targeting devB's live boundLocalPort directly (zero TOCTOU).
+        let hub = try LoopbackUDPL2Hub()
+        defer { hub.stop() }
+
+        let devB = try UDPEthernetDevice(interfaceName: "udp://127.0.0.1:\(hub.port)", enableSNAPFilter: true)
+        let devA = try UDPEthernetDevice(interfaceName: "udp://127.0.0.1:0@\(devB.boundLocalPort)", enableSNAPFilter: true)
         defer {
             devA.close()
             devB.close()
         }
 
-        #expect(devA.boundLocalPort == portA)
-        #expect(devB.boundLocalPort == portB)
+        #expect(devA.boundLocalPort > 0)
+        #expect(devB.boundLocalPort > 0)
+        #expect(devA.boundLocalPort != devB.boundLocalPort)
         #expect(devA.hardwareAddress != devB.hardwareAddress)
         #expect((devA.hardwareAddress[0] & 0x03) == 0x02)
         #expect((devB.hardwareAddress[0] & 0x03) == 0x02)
@@ -166,8 +368,9 @@ struct UDPEthernetDeviceTests {
         )
         try devA.writeFrame(aarpFrame)
 
-        // Wait via event-driven waitForFrames(until:) and verify only the AARP frame passes the SNAP filter.
-        let deadline = ContinuousClock.now + .seconds(2)
+        // Wait via event-driven waitForFrames(until:) and verify only the AARP frame passes the SNAP filter
+        // (both devA's 8-byte AFTL2REG control datagram and the IPv4 frame are discarded).
+        let deadline = ContinuousClock.now + .seconds(5)
         var received: [Data] = []
         while received.isEmpty && ContinuousClock.now < deadline {
             let chunk = try devB.readFrames()
@@ -189,20 +392,24 @@ struct UDPEthernetDeviceTests {
 
     @Test("Two LocalAppleTalkService nodes exchange AARP, DDP, NBP, and AEP Echo over localhost UDP")
     func endToEndAARPDDPNBPAEP() async throws {
-        let (portA, portB) = try Self.reserveTwoFreeUDPPorts()
-        let specA = "udp://127.0.0.1:\(portA)@\(portB)"
-        let specB = "udp://127.0.0.1:\(portB)@\(portA)"
+        // Hub and both LocalAppleTalkService nodes bind ephemeral port 0 directly (zero TOCTOU).
+        let hub = try LoopbackUDPL2Hub()
+        defer { hub.stop() }
+        let hubSpec = "udp://127.0.0.1:\(hub.port)"
 
         let nodeA = LocalAppleTalkService(autoRespondToAEP: true)
         let nodeB = LocalAppleTalkService(autoRespondToAEP: true)
-        try await nodeA.open(interface: specA, promiscuous: true)
-        try await nodeB.open(interface: specB, promiscuous: true)
+        try await nodeA.open(interface: hubSpec, promiscuous: true)
+        try await nodeB.open(interface: hubSpec, promiscuous: true)
         defer {
             Task {
                 await nodeA.close()
                 await nodeB.close()
             }
         }
+
+        // Wait for both AFTL2REG control datagrams to register with the hub before transmitting.
+        #expect(await hub.waitForPeerCount(2, timeout: .seconds(5)))
 
         let macA = try await nodeA.hardwareAddress()
         let macB = try await nodeB.hardwareAddress()
@@ -212,13 +419,13 @@ struct UDPEthernetDeviceTests {
 
         try await nodeA.setLocalAddress(network: 65280, node: 41)
         try await nodeB.setLocalAddress(network: 65280, node: 42)
-        await nodeA.setAARPRequestTiming(count: 5, interval: .milliseconds(50))
-        await nodeB.setAARPRequestTiming(count: 5, interval: .milliseconds(50))
+        await nodeA.setAARPRequestTiming(count: 10, interval: .milliseconds(50))
+        await nodeB.setAARPRequestTiming(count: 10, interval: .milliseconds(50))
 
         // Background task on nodeB responds to AARP Requests (automatically inside ingest),
         // auto-replies to AEP Echo on socket 4, and replies to an NBP LkUp with an NBP LkUp-Reply.
         let responderTask = Task {
-            let stopAt = ContinuousClock.now + .seconds(3)
+            let stopAt = ContinuousClock.now + .seconds(5)
             while !Task.isCancelled && ContinuousClock.now < stopAt {
                 guard let datagram = try? await nodeB.readDDP(until: stopAt) else { continue }
                 if datagram.protocolType == DDPConstants.protocolNBP && datagram.destinationSocket == DDPConstants.nisSocket {
@@ -270,7 +477,7 @@ struct UDPEthernetDeviceTests {
         )
 
         var discoveredName: String?
-        let nbpDeadline = ContinuousClock.now + .seconds(2)
+        let nbpDeadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < nbpDeadline {
             if let rx = try await nodeA.readDDP(until: nbpDeadline),
                rx.protocolType == DDPConstants.protocolNBP {
@@ -293,7 +500,7 @@ struct UDPEthernetDeviceTests {
         )
 
         var echoReply: AppleTalkDatagram?
-        let aepDeadline = ContinuousClock.now + .seconds(2)
+        let aepDeadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < aepDeadline {
             if let rx = try await nodeA.readDDP(until: aepDeadline),
                rx.protocolType == DDPConstants.protocolAEP,
@@ -307,6 +514,12 @@ struct UDPEthernetDeviceTests {
         #expect(reply.sourceNode == 42)
         #expect(reply.payload.first == AEPConstants.echoReply)
         #expect(Data(reply.payload.dropFirst()) == Data("RootlessL2!".utf8))
+
+        responderTask.cancel()
+        await responderTask.value
+        await nodeA.close()
+        await nodeB.close()
+        hub.stop()
     }
 
     #endif // !os(WASI)
