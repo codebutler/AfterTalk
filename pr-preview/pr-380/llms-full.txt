@@ -546,24 +546,35 @@ Sampled `'snd '` resources (Sound Manager Format 1 and HyperCard Format 2; `stdS
 
 *Playable `'snd '` sound resource with waveform and WAV export*
 
-### 3-pane Resource Fork Viewer
+### 3-pane Resource Fork Viewer & 68K Disassembler
 
-Modeled on [ResEdit](https://macintoshgarden.org/apps/resedit), the Resource Viewer transparently decompresses System `dcmp 0–3` resources across three panes (types, IDs/names, and inspector with a **Show Hex** toggle):
+Modeled on [ResEdit](https://macintoshgarden.org/apps/resedit), the Resource Viewer works on both live AppleShare files and files inside Classic HFS disk images (`.dsk`/`.img`), transparently decompressing System `dcmp 0–3` resources across three panes (types, IDs/names, and a Platinum tabbed inspector with **Preview** / **68K Disassembly** and **Hex Dump** tabs plus 1-click **Copy** and **Export…** buttons):
 
-| Resource types                                         | Preview                                                                                                                                      |
-| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ICN#`, `icl8`, `icl4`, `ics#`, `ics8`, `ics4`         | 2× and 1× classic pixel-art icons with companion masks                                                                                       |
-| `PICT`                                                 | Rendered QuickDraw picture with **Fit** toggle and **Export PNG…**                                                                           |
-| `snd `                                                 | Sampled waveform, **Play / Stop**, and **Export WAV…**                                                                                       |
-| `styl`, `TEXT`                                         | Rendered [SimpleText](https://macintoshgarden.org/apps/simpletext) preview plus **Style Table** (offset, font, size, style bits, RGB swatch) |
-| `STR `, `STR#`                                         | Decoded MacRoman Pascal string and numbered string lists                                                                                     |
-| `vers`                                                 | Parsed major/minor/bugfix version, release stage, short version, and Get Info string                                                         |
-| All other types (`CODE`, `MENU`, `DLOG`, `BNDL`, etc.) | Formatted hex and ASCII inspector                                                                                                            |
+| Resource types                                                 | Preview & Export                                                                                                                                                                                                                                 |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DLOG`, `DITL`, `ALRT`, `WIND`                                 | Interactive miniature Classic Mac dialog/alert/window wireframe (click DITL rows to highlight bounds), stage/procID/positioning metadata, **Copy Text**, **Export .txt…**                                                                        |
+| `MENU`, `MBAR`                                                 | Classic Mac menu bar strip preview and decoded item table (⌘-keys, marks, submenus, QuickDraw styles)                                                                                                                                            |
+| `CURS`, `crsr`                                                 | Pixel-crisp 8× and 1× cursor preview with toggleable hotspot crosshair, 1-bit mask preview, and **Export PNG…**                                                                                                                                  |
+| `PAT `, `ppat`                                                 | Zoomed single tile + live tiled pattern swatch preview and **Export PNG…**                                                                                                                                                                       |
+| `cicn`, `ICN#`, `icl8`, `icl4`, `ics#`, `ics8`, `ics4`         | Zoomed and 1× pixel-art icons alongside their 1-bit transparency masks, plus **Export PNG…**                                                                                                                                                     |
+| `NFNT`, `FONT`                                                 | Font metrics (`ascent`/`descent`/`leading`/`widMax`), live editable sample text renderer in the actual bitmap font, and **Export PNG…**                                                                                                          |
+| `clut`, `pltt`                                                 | Interactive color swatch grid displaying index, `#RRGGBB`, 8-bit & 16-bit QuickDraw RGB values, and Palette Manager usage/tolerance                                                                                                              |
+| `CODE`, `DRVR`, `WDEF`, `CDEF`, `MDEF`, `LDEF`, `INIT`, `cdev` | Pure-Swift Motorola 68000 disassembler (`CODE 0` Jump Tables, `CODE` Near/Far segment headers, `DRVR` entry points, MacsBug symbols, and 839 Classic Mac A-line OS/Toolbox trap annotations) with live filter, **Copy Text**, and **Export .s…** |
+| `PICT`                                                         | Rendered QuickDraw picture with **Fit** toggle and **Export PNG…**                                                                                                                                                                               |
+| `snd `                                                         | Sampled waveform, **Play / Stop**, and **Export WAV…**                                                                                                                                                                                           |
+| `styl`, `TEXT`                                                 | Rendered [SimpleText](https://macintoshgarden.org/apps/simpletext) preview plus **Style Table** (offset, font, size, style bits, RGB swatch)                                                                                                     |
+| `vers`, `STR `, `STR#`, `BNDL`, `FREF`, `SIZE`, `cfrg`         | Structured metadata tables (BCD versions, Script Manager regions, Finder bundle mappings, MultiFinder memory flags, PowerPC/CFM-68K code fragments)                                                                                              |
+| All other resource types                                       | Formatted hex and ASCII inspector with **Copy Hex**, **Export Hex…**, and **Export Raw…**                                                                                                                                                        |
 
-![AfterTalk Resource Viewer inspecting the resource fork of StuffIt Expander with decoded color icon preview and hex dump](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/light/resource-viewer.png)
-![AfterTalk Resource Viewer inspecting the resource fork of StuffIt Expander with decoded color icon preview and hex dump](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/dark/resource-viewer.png)
+![AfterTalk Resource Viewer showing an interactive miniature DLOG and DITL dialog wireframe with item bounds table and Copy and Export controls](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/light/resource-viewer.png)
+![AfterTalk Resource Viewer showing an interactive miniature DLOG and DITL dialog wireframe with item bounds table and Copy and Export controls](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/dark/resource-viewer.png)
 
-*3-pane Resource Fork Viewer displaying a decoded `icl8` color icon and hex dump*
+*ResEdit-style Resource Viewer rendering an interactive `'DLOG'`/`'DITL'` dialog wireframe*
+
+![AfterTalk Resource Viewer disassembling a Classic Mac 68K CODE segment with Motorola 68000 instructions, A-line Mac Toolbox trap annotations, search filter, and Export .s button](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/light/resource-viewer-68k.png)
+![AfterTalk Resource Viewer disassembling a Classic Mac 68K CODE segment with Motorola 68000 instructions, A-line Mac Toolbox trap annotations, search filter, and Export .s button](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/gui/dark/resource-viewer-68k.png)
+
+*Pure-Swift Motorola 68000 disassembler with Classic Mac A-line OS and Toolbox trap comments*
 
 ### Get Info metadata inspector
 
@@ -601,11 +612,12 @@ Right-click any archive on a shared volume to unpack it while preserving both fo
 aft mac inspect Fonts.sit
 aft mac decode Fonts.sit --output-dir ./Unpacked
 aft mac diskimage list Utilities.dsk
-aft mac resources SimpleText.bin
+aft mac resources SimpleText.bin --type DLOG --id 128
+aft mac disasm SimpleText.bin --type CODE --id 1 --output main.s
 aft mac icon SimpleText.bin --size 32 --output simpletext.png
 ```
 
-See [`aft mac`](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/cli/#aft-mac--classic-mac-archives-disk-images--resources) for every encode, decode, disk image, resource, and icon flag.
+See [`aft mac`](https://codebutler.github.io/AfterTalk/pr-preview/pr-380/docs/cli/#aft-mac--classic-mac-archives-disk-images--resources) for every encode, decode, disk image, resource, 68K disassembly, and icon flag.
 
 # Printing
 
@@ -1671,15 +1683,18 @@ aft time query --sntp 127.0.0.1 --port 123
 
 Inspect, encode, decode, and extract Classic Mac files locally without a network connection.
 
-| Subcommand                  | Usage                                                                                                                     | Description                                                                                                                                         |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `aft mac inspect`           | `aft mac inspect <file>`                                                                                                  | Identify and summarize `.bin`, `.hqx`, `.sit`, HFS disk images (`.dsk`/`.img`/`.smi`/DC42/APM), AppleDouble (`._*`), resource forks, or local files |
-| `aft mac encode`            | `aft mac encode <input> -o <out> -f <macbinary\|binhex> [--macbinary-version <1\|2\|3>] [--type <4CC>] [--creator <4CC>]` | Encode a local file (with its resource fork and FinderInfo) to MacBinary or BinHex 4.0                                                              |
-| `aft mac decode`            | `aft mac decode <input> [-o <output-dir>]`                                                                                | Decode `.bin`, `.hqx`, or `.sit` preserving forks and FinderInfo                                                                                    |
-| `aft mac diskimage list`    | `aft mac diskimage list <image> [-p <path>]`                                                                              | List files and folders inside a Classic HFS disk image                                                                                              |
-| `aft mac diskimage extract` | `aft mac diskimage extract <image> <innerPath> [-o <output>]`                                                             | Extract a file from an HFS disk image preserving forks and FinderInfo                                                                               |
-| `aft mac resources`         | `aft mac resources <file> [-t <4CC>] [--id <int16>]`                                                                      | List or decode resources (`STR `, `STR#`, `vers`, `TEXT`, `PICT`, `snd `, `styl`, etc.)                                                             |
-| `aft mac icon`              | `aft mac icon <file> [-s <16\|32>] [-o <png>]`                                                                            | Render a file’s Classic Mac icon (`icl8`/`icl4`/`ICN#`/`ics8`/`ics4`/`ics#`) to PNG                                                                 |
+| Subcommand                  | Usage                                                                                                                             | Description                                                                                                                                                                                                                                                            |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aft mac inspect`           | `aft mac inspect <file>`                                                                                                          | Identify and summarize `.bin`, `.hqx`, `.sit`, HFS disk images (`.dsk`/`.img`/`.smi`/DC42/APM), AppleDouble (`._*`), resource forks, or local files                                                                                                                    |
+| `aft mac encode`            | `aft mac encode <input> -o <out> -f <macbinary\|binhex\|maczip> [--macbinary-version <1\|2\|3>] [--type <4CC>] [--creator <4CC>]` | Encode a local file (with its resource fork and FinderInfo) to MacBinary, BinHex 4.0, or macOS `.zip`                                                                                                                                                                  |
+| `aft mac decode`            | `aft mac decode <input> [-o <output-dir>]`                                                                                        | Decode `.bin`, `.hqx`, `.sit`, or `.zip` preserving forks and FinderInfo                                                                                                                                                                                               |
+| `aft mac diskimage list`    | `aft mac diskimage list <image> [-p <path>]`                                                                                      | List files and folders inside a Classic HFS disk image                                                                                                                                                                                                                 |
+| `aft mac diskimage extract` | `aft mac diskimage extract <image> <innerPath> [-o <output>]`                                                                     | Extract a file from an HFS disk image preserving forks and FinderInfo                                                                                                                                                                                                  |
+| `aft mac resources`         | `aft mac resources <file> [-t <4CC>] [--id <int16>] [--disasm] [--hex] [-e <path>]`                                               | List, decode, disassemble, or export resources (`DLOG`/`DITL`, `ALRT`, `WIND`, `MENU`/`MBAR`, `CURS`/`crsr`, `PAT `/`ppat`, `cicn`, `NFNT`/`FONT`, `clut`/`pltt`, `vers`, `STR `/`STR#`, `BNDL`/`FREF`, `SIZE`, `cfrg`, `CODE`/`DRVR`, `PICT`, `snd `, `styl`, `TEXT`) |
+| `aft mac disasm`            | `aft mac disasm <file> [-t <4CC>] [--id <int16>] [--max-instructions <n>] [-o <file.s>]`                                          | Disassemble Motorola 68000 code resources (`CODE` 0/segments, `DRVR`, `WDEF`, `CDEF`, `MDEF`, `LDEF`, `INIT`, `cdev`) with Classic Mac A-line OS/Toolbox trap annotations                                                                                              |
+| `aft mac icon`              | `aft mac icon <file> [-s <16\|32>] [-o <png>]`                                                                                    | Render a file’s Classic Mac icon (`icl8`/`icl4`/`ICN#`/`ics8`/`ics4`/`ics#`) to PNG                                                                                                                                                                                    |
+| `aft mac macpaint`          | `aft mac macpaint <file> [-o <png>]`                                                                                              | Inspect a Classic MacPaint (`PNTG`) bitmap and optionally export to PNG                                                                                                                                                                                                |
+| `aft mac hypercard`         | `aft mac hypercard <file> [-c <n>] [--scripts] [--export-png <png>] [--export-scripts <txt>]`                                     | Inspect a HyperCard 1.x/2.x (`STAK`) stack, render card PNGs, and dump HyperTalk scripts                                                                                                                                                                               |
 
 ***
 
@@ -1901,6 +1916,14 @@ For clients that connect over Streamable HTTP, turn on **Local HTTP Endpoint** i
 ```text
 http://127.0.0.1:8748/mcp
 ```
+
+## Classic Mac resource inspection & 68K disassembly
+
+Through `mac_list_resources` and `mac_read_resource` (working uniformly across live AFP files, local files, HFS disk images, and `.bin`/`.hqx`/`.sit` archives), AI assistants can inspect Classic Mac resource forks in structured form:
+
+- **Structured ResEdit decoding (`format: "auto"`):** Decodes `DLOG`/`DITL`, `ALRT`, `WIND`, `MENU`/`MBAR`, `clut`/`pltt`, `vers`, `STR `/`STR#`, `BNDL`/`FREF`, `SIZE`, `cfrg`, `styl`, and `TEXT` directly into JSON alongside formatted text summaries.
+- **Inline media (`format: "auto"` or `"media"`):** Returns PNG `ImageContent` for `PICT`, `cicn`, `CURS`/`crsr`, `PAT `/`ppat`, `NFNT`/`FONT`, and classic icon families (`ICN#`/`icl8`/`icl4`/`ics8`/`ics4`/`ics#`), plus WAV `AudioContent` for `'snd '` sound resources.
+- **Motorola 68000 disassembly (`format: "auto"` or `"disasm"`):** Disassembles `CODE` (Jump Tables and segments), `DRVR`, `WDEF`, `CDEF`, `MDEF`, `LDEF`, `INIT`, and `cdev` resources with Classic Mac A-line OS/Toolbox trap names and MacsBug symbols.
 
 ## Agent Skill
 

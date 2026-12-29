@@ -705,13 +705,13 @@ Shared auth flags: <code dir="auto">-u/--user</code>, <code dir="auto">--passwor
 </tr>
 <tr>
 <td><code dir="auto">aft mac encode</code></td>
-<td><code dir="auto">aft mac encode &#x3C;input> -o &#x3C;out> -f &#x3C;macbinary|binhex> [--macbinary-version &#x3C;1|2|3>] [--type &#x3C;4CC>] [--creator &#x3C;4CC>]</code></td>
-<td>Encode a local file (with its resource fork and FinderInfo) to MacBinary or BinHex 4.0</td>
+<td><code dir="auto">aft mac encode &#x3C;input> -o &#x3C;out> -f &#x3C;macbinary|binhex|maczip> [--macbinary-version &#x3C;1|2|3>] [--type &#x3C;4CC>] [--creator &#x3C;4CC>]</code></td>
+<td>Encode a local file (with its resource fork and FinderInfo) to MacBinary, BinHex 4.0, or macOS <code dir="auto">.zip</code></td>
 </tr>
 <tr>
 <td><code dir="auto">aft mac decode</code></td>
 <td><code dir="auto">aft mac decode &#x3C;input> [-o &#x3C;output-dir>]</code></td>
-<td>Decode <code dir="auto">.bin</code>, <code dir="auto">.hqx</code>, or <code dir="auto">.sit</code> preserving forks and FinderInfo</td>
+<td>Decode <code dir="auto">.bin</code>, <code dir="auto">.hqx</code>, <code dir="auto">.sit</code>, or <code dir="auto">.zip</code> preserving forks and FinderInfo</td>
 </tr>
 <tr>
 <td><code dir="auto">aft mac diskimage list</code></td>
@@ -725,13 +725,28 @@ Shared auth flags: <code dir="auto">-u/--user</code>, <code dir="auto">--passwor
 </tr>
 <tr>
 <td><code dir="auto">aft mac resources</code></td>
-<td><code dir="auto">aft mac resources &#x3C;file> [-t &#x3C;4CC>] [--id &#x3C;int16>]</code></td>
-<td>List or decode resources (<code dir="auto">STR </code>, <code dir="auto">STR#</code>, <code dir="auto">vers</code>, <code dir="auto">TEXT</code>, <code dir="auto">PICT</code>, <code dir="auto">snd </code>, <code dir="auto">styl</code>, etc.)</td>
+<td><code dir="auto">aft mac resources &#x3C;file> [-t &#x3C;4CC>] [--id &#x3C;int16>] [--disasm] [--hex] [-e &#x3C;path>]</code></td>
+<td>List, decode, disassemble, or export resources (<code dir="auto">DLOG</code>/<code dir="auto">DITL</code>, <code dir="auto">ALRT</code>, <code dir="auto">WIND</code>, <code dir="auto">MENU</code>/<code dir="auto">MBAR</code>, <code dir="auto">CURS</code>/<code dir="auto">crsr</code>, <code dir="auto">PAT </code>/<code dir="auto">ppat</code>, <code dir="auto">cicn</code>, <code dir="auto">NFNT</code>/<code dir="auto">FONT</code>, <code dir="auto">clut</code>/<code dir="auto">pltt</code>, <code dir="auto">vers</code>, <code dir="auto">STR </code>/<code dir="auto">STR#</code>, <code dir="auto">BNDL</code>/<code dir="auto">FREF</code>, <code dir="auto">SIZE</code>, <code dir="auto">cfrg</code>, <code dir="auto">CODE</code>/<code dir="auto">DRVR</code>, <code dir="auto">PICT</code>, <code dir="auto">snd </code>, <code dir="auto">styl</code>, <code dir="auto">TEXT</code>)</td>
+</tr>
+<tr>
+<td><code dir="auto">aft mac disasm</code></td>
+<td><code dir="auto">aft mac disasm &#x3C;file> [-t &#x3C;4CC>] [--id &#x3C;int16>] [--max-instructions &#x3C;n>] [-o &#x3C;file.s>]</code></td>
+<td>Disassemble Motorola 68000 code resources (<code dir="auto">CODE</code> 0/segments, <code dir="auto">DRVR</code>, <code dir="auto">WDEF</code>, <code dir="auto">CDEF</code>, <code dir="auto">MDEF</code>, <code dir="auto">LDEF</code>, <code dir="auto">INIT</code>, <code dir="auto">cdev</code>) with Classic Mac A-line OS/Toolbox trap annotations</td>
 </tr>
 <tr>
 <td><code dir="auto">aft mac icon</code></td>
 <td><code dir="auto">aft mac icon &#x3C;file> [-s &#x3C;16|32>] [-o &#x3C;png>]</code></td>
 <td>Render a file’s Classic Mac icon (<code dir="auto">icl8</code>/<code dir="auto">icl4</code>/<code dir="auto">ICN#</code>/<code dir="auto">ics8</code>/<code dir="auto">ics4</code>/<code dir="auto">ics#</code>) to PNG</td>
+</tr>
+<tr>
+<td><code dir="auto">aft mac macpaint</code></td>
+<td><code dir="auto">aft mac macpaint &#x3C;file> [-o &#x3C;png>]</code></td>
+<td>Inspect a Classic MacPaint (<code dir="auto">PNTG</code>) bitmap and optionally export to PNG</td>
+</tr>
+<tr>
+<td><code dir="auto">aft mac hypercard</code></td>
+<td><code dir="auto">aft mac hypercard &#x3C;file> [-c &#x3C;n>] [--scripts] [--export-png &#x3C;png>] [--export-scripts &#x3C;txt>]</code></td>
+<td>Inspect a HyperCard 1.x/2.x (<code dir="auto">STAK</code>) stack, render card PNGs, and dump HyperTalk scripts</td>
 </tr>
 </tbody>
 </table>
