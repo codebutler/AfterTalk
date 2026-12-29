@@ -156,7 +156,7 @@ struct ResourceViewerBody: UIComponent {
     // MARK: - Inspector Header & 1-Click Copy / Export Bar
 
     @UIBuilder private func renderInspectorHeader(_ res: ResourceFork.Resource) -> Void {
-        Text("'\(res.type.stringValue)'  ID \(res.id)  ·  \(Formatters.formatSize(Int64(res.data.count)))")
+        Text("'\(res.type.stringValue)'  ID \(res.id), \(Formatters.formatSize(Int64(res.data.count)))")
             .alignTextToFramePadding()
         if let name = res.name, !name.isEmpty {
             SameLine(spacing: 10)
@@ -234,8 +234,16 @@ struct ResourceViewerBody: UIComponent {
             ContentRegion { avail in
                 PlatinumTabView("##rsrc_tabs", tabs: tabs, selection: state.$activeInspectorTab, width: avail.x, height: max(120, avail.y)) { [self] in
                     if state.activeInspectorTab == 0, let decoded = state.decodedResource {
-                        Child("##rsrc_tab_scroll", size: ImVec2(-1, -1)) { [self] in
+                        // Self-scrolling views (68K disassembly table, PICT, plain text) own
+                        // their own flush scrollbars; multi-section views scroll cleanly with zero extra padding.
+                        switch decoded {
+                        case .code68k, .pict, .plainText, .styledText:
                             renderDecodedPreview(decoded, res: res)
+                        default:
+                            Child("##rsrc_tab_scroll", size: ImVec2(-1, -1)) { [self] in
+                                renderDecodedPreview(decoded, res: res)
+                            }
+                            .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(0, 0))
                         }
                     } else {
                         renderHexDumpWell(res)
@@ -354,8 +362,8 @@ struct ResourceViewerBody: UIComponent {
         let durationLabel = "\(sound.duration.fixed(2)) s"
 
         GenevaScope {
-            Text("Format \(sound.format) (\(sound.headerKind.rawValue)) · \(sound.encoding)")
-            Caption("\(rateLabel) · \(channelLabel) · \(durationLabel) · \(Formatters.formatNumber(Int64(sound.frameCount))) frames")
+            Text("Format \(sound.format) (\(sound.headerKind.rawValue)), \(sound.encoding)")
+            Caption("\(rateLabel), \(channelLabel), \(durationLabel), \(Formatters.formatNumber(Int64(sound.frameCount))) frames")
         }
 
         Spacing()
@@ -401,9 +409,9 @@ struct ResourceViewerBody: UIComponent {
         let w = Int(state.primaryTextureSize.x)
         let h = Int(state.primaryTextureSize.y)
         let base = pict.isExtendedV2 ? "PICT v2 (Extended)" : "PICT v\(pict.version)"
-        let verLabel = pict.embeddedImageFormat.map { "\(base) · \($0)" } ?? base
+        let verLabel = pict.embeddedImageFormat.map { "\(base), \($0)" } ?? base
 
-        Caption("\(verLabel) · \(w) x \(h) px")
+        Caption("\(verLabel), \(w) x \(h) px")
             .alignTextToFramePadding()
         SameLine(spacing: 10)
         Checkbox("Fit", value: state.$pictFitToWindow)
@@ -459,50 +467,50 @@ struct ResourceViewerBody: UIComponent {
             }
         } else {
             let tableFlags = ImGuiTableFlags(
-                ImGuiTableFlags_BordersInnerV.rawValue |
-                ImGuiTableFlags_BordersInnerH.rawValue |
-                ImGuiTableFlags_BordersOuter.rawValue |
-                ImGuiTableFlags_RowBg.rawValue |
-                ImGuiTableFlags_SizingStretchProp.rawValue
+                PlatinumForm.tableFlags |
+                Int32(ImGuiTableFlags_SizingStretchProp.rawValue)
             )
-            ListFontScope {
-                Table("##styl_runs", columns: 5, flags: tableFlags) {
-                    TableSetupColumn("Offset", flags: 0, initWidthOrWeight: 0.11)
-                    TableSetupColumn("Font", flags: 0, initWidthOrWeight: 0.24)
-                    TableSetupColumn("Size", flags: 0, initWidthOrWeight: 0.12)
-                    TableSetupColumn("Style", flags: 0, initWidthOrWeight: 0.27)
-                    TableSetupColumn("Color", flags: 0, initWidthOrWeight: 0.26)
-                    TableHeadersRow()
+            ContentRegion { avail in
+                ListFontScope {
+                    Table("##styl_runs", columns: 5, flags: tableFlags, outerSize: ImVec2(avail.x, max(120, avail.y))) {
+                        TableSetupColumn("Offset", flags: 0, initWidthOrWeight: 0.11)
+                        TableSetupColumn("Font", flags: 0, initWidthOrWeight: 0.24)
+                        TableSetupColumn("Size", flags: 0, initWidthOrWeight: 0.12)
+                        TableSetupColumn("Style", flags: 0, initWidthOrWeight: 0.27)
+                        TableSetupColumn("Color", flags: 0, initWidthOrWeight: 0.26)
+                        TableSetupScrollFreeze(cols: 0, rows: 1)
+                        TableHeadersRow()
 
-                    ForEachIndex(0..<records.count) { i in
-                        let rec = records[i]
-                        TableNextRow()
-                        TableNextColumn(); Text("\(rec.startChar)")
-                        TableNextColumn(); Text(rec.fontName)
-                        TableNextColumn(); Text("\(rec.fontSize) pt")
-                        TableNextColumn(); Text(rec.face.label)
-                        TableNextColumn()
-                        let colU32 = IM_COL32(rec.color.r, rec.color.g, rec.color.b, 255)
-                        let swatchBorderCol = UI.platinumSwatchBorderU32
-                        Canvas(width: 12, height: 12) { dl, rect in
-                            dl.pointee.AddRectFilled(
-                                ImVec2(rect.minX, rect.minY + 1),
-                                ImVec2(rect.maxX, rect.maxY - 1),
-                                colU32, 0, 0
-                            )
-                            dl.pointee.AddRect(
-                                ImVec2(rect.minX, rect.minY + 1),
-                                ImVec2(rect.maxX, rect.maxY - 1),
-                                swatchBorderCol, 0, 0, 1.0
-                            )
+                        ForEachIndex(0..<records.count) { i in
+                            let rec = records[i]
+                            TableNextRow()
+                            TableNextColumn(); Text("\(rec.startChar)")
+                            TableNextColumn(); Text(rec.fontName)
+                            TableNextColumn(); Text("\(rec.fontSize) pt")
+                            TableNextColumn(); Text(rec.face.label)
+                            TableNextColumn()
+                            let colU32 = IM_COL32(rec.color.r, rec.color.g, rec.color.b, 255)
+                            let swatchBorderCol = UI.platinumSwatchBorderU32
+                            Canvas(width: 12, height: 12) { dl, rect in
+                                dl.pointee.AddRectFilled(
+                                    ImVec2(rect.minX, rect.minY + 1),
+                                    ImVec2(rect.maxX, rect.maxY - 1),
+                                    colU32, 0, 0
+                                )
+                                dl.pointee.AddRect(
+                                    ImVec2(rect.minX, rect.minY + 1),
+                                    ImVec2(rect.maxX, rect.maxY - 1),
+                                    swatchBorderCol, 0, 0, 1.0
+                                )
+                            }
+                            SameLine(spacing: 4)
+                            Text(rec.color.hexString)
                         }
-                        SameLine(spacing: 4)
-                        Text(rec.color.hexString)
                     }
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
         }
     }

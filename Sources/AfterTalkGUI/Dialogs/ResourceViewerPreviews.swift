@@ -340,11 +340,11 @@ enum ResourceViewerPreviews {
         }
         Spacing()
         GenevaScope {
-            Text("Title: \(dlog.title.isEmpty ? "(untitled)" : dlog.title)   ·   DITL #\(dlog.ditlID)")
-            Caption("Bounds: \(dlog.bounds.description)   ·   Proc: \(dlog.procName)")
-            let flagsText = "Visible: \(dlog.isVisible ? "Yes" : "No")   ·   Close Box: \(dlog.hasGoAway ? "Yes" : "No")   ·   RefCon: 0x\(dlog.refCon.hex(8))"
+            Text("Title: \(dlog.title.isEmpty ? "(untitled)" : dlog.title), DITL #\(dlog.ditlID)")
+            Caption("Bounds: \(dlog.bounds.description), Proc: \(dlog.procName)")
+            let flagsText = "Visible: \(dlog.isVisible ? "Yes" : "No"), Close Box: \(dlog.hasGoAway ? "Yes" : "No"), RefCon: 0x\(dlog.refCon.hex(8))"
             if let pos = dlog.positioningLabel {
-                Caption("\(flagsText)   ·   \(pos)")
+                Caption("\(flagsText), \(pos)")
             } else {
                 Caption(flagsText)
             }
@@ -404,7 +404,7 @@ enum ResourceViewerPreviews {
         }
         Spacing()
         GenevaScope {
-            Text("DITL #\(alrt.ditlID)   ·   Bounds: \(alrt.bounds.description)   ·   Stages: 0x\(alrt.stagesRaw.hex(4))")
+            Text("DITL #\(alrt.ditlID), Bounds: \(alrt.bounds.description), Stages: 0x\(alrt.stagesRaw.hex(4))")
             if let pos = alrt.positioningLabel {
                 Caption("Positioning: \(pos)")
             }
@@ -504,8 +504,8 @@ enum ResourceViewerPreviews {
 
     @UIBuilder static func renderMENU(_ menu: MacMENUResource) -> Void {
         GenevaScope {
-            Text("Menu Title: \"\(menu.title)\"   ·   Menu ID: \(menu.menuID)   ·   MDEF: \(menu.procID)")
-            Caption("\(menu.items.count) item\(menu.items.count == 1 ? "" : "s")   ·   Menu \(menu.isMenuEnabled ? "Enabled" : "Disabled")   ·   Enable Mask: 0x\(menu.enableFlags.hex(8))")
+            Text("Menu Title: \"\(menu.title)\", Menu ID: \(menu.menuID), MDEF: \(menu.procID)")
+            Caption("\(menu.items.count) item\(menu.items.count == 1 ? "" : "s"), Menu \(menu.isMenuEnabled ? "Enabled" : "Disabled"), Enable Mask: 0x\(menu.enableFlags.hex(8))")
         }
         Spacing()
         ListFontScope {
@@ -602,7 +602,7 @@ enum ResourceViewerPreviews {
         state: ResourceViewerState
     ) -> Void {
         GenevaScope {
-            Text("\(width) x \(height) px · \(pixelSize)-bit · Hotspot: (\(hotspot.h), \(hotspot.v))")
+            Text("\(width) x \(height) px, \(pixelSize)-bit, Hotspot: (\(hotspot.h), \(hotspot.v))")
             if invertedPixels > 0 {
                 Caption("\(invertedPixels) XOR-invert pixels (rendered semi-transparent dark)")
             }
@@ -682,7 +682,7 @@ enum ResourceViewerPreviews {
         state: ResourceViewerState
     ) -> Void {
         GenevaScope {
-            Text("\(tileWidth) x \(tileHeight) px tile · \(pixelSize)-bit")
+            Text("\(tileWidth) x \(tileHeight) px tile, \(pixelSize)-bit")
             Caption(subtitle)
         }
         Spacing()
@@ -777,8 +777,8 @@ enum ResourceViewerPreviews {
         let _ = { state.refreshFontPreviewTextureIfNeeded(font: font) }()
 
         GenevaScope {
-            Text("Characters \(font.firstChar)..\(font.lastChar) (\(font.definedGlyphCount) defined) · \(font.bitDepth)-bit · \(font.isFixedWidth ? "Fixed-Width" : "Proportional")")
-            Caption("Ascent: \(font.ascent) px · Descent: \(font.descent) px · Leading: \(font.leading) px · Max Width: \(font.widMax) px · Strike: \(font.strikeWidth) x \(font.fRectHeight) px")
+            Text("Characters \(font.firstChar)..\(font.lastChar) (\(font.definedGlyphCount) defined), \(font.bitDepth)-bit, \(font.isFixedWidth ? "Fixed-Width" : "Proportional")")
+            Caption("Ascent: \(font.ascent) px, Descent: \(font.descent) px, Leading: \(font.leading) px, Max Width: \(font.widMax) px, Strike: \(font.strikeWidth) x \(font.fRectHeight) px")
         }
         Spacing()
 
@@ -809,7 +809,7 @@ enum ResourceViewerPreviews {
 
     @UIBuilder static func renderCLUT(_ clut: MacCLUTResource, state: ResourceViewerState) -> Void {
         GenevaScope {
-            Text("\(clut.entries.count) colors · Seed: 0x\(clut.seed.hex(8)) · Flags: 0x\(clut.flags.hex(4))")
+            Text("\(clut.entries.count) colors, Seed: 0x\(clut.seed.hex(8)), Flags: 0x\(clut.flags.hex(4))")
         }
         let selIdx = max(0, min(state.selectedPaletteIndex, max(0, clut.entries.count - 1)))
         if !clut.entries.isEmpty {
@@ -839,7 +839,7 @@ enum ResourceViewerPreviews {
             renderSelectedSwatchBar(
                 indexLabel: "Entry #\(entry.index)",
                 color: entry.color,
-                extra: "\(entry.usageLabel) · tol=\(entry.tolerance)"
+                extra: "\(entry.usageLabel), tol=\(entry.tolerance)"
             )
             Spacing()
             renderColorSwatchGrid(
@@ -863,9 +863,9 @@ enum ResourceViewerPreviews {
         }
         SameLine(spacing: 8)
         GenevaScope {
-            let base = "\(indexLabel)  ·  \(color.hexString)  ·  RGB(\(color.r), \(color.g), \(color.b))  ·  QD16(0x\(color.red16.hex(4)), 0x\(color.green16.hex(4)), 0x\(color.blue16.hex(4)))"
+            let base = "\(indexLabel), \(color.hexString), RGB(\(color.r), \(color.g), \(color.b)), QD16(0x\(color.red16.hex(4)), 0x\(color.green16.hex(4)), 0x\(color.blue16.hex(4)))"
             if let extra {
-                Text("\(base)  ·  \(extra)")
+                Text("\(base), \(extra)")
             } else {
                 Text(base)
             }
@@ -1030,7 +1030,7 @@ enum ResourceViewerPreviews {
     }
 
     @UIBuilder static func renderCFRG(_ cfrg: MacCFRGResource) -> Void {
-        Caption("Code Fragment Manager ('cfrg') v\(cfrg.version) · \(cfrg.members.count) member\(cfrg.members.count == 1 ? "" : "s")")
+        Caption("Code Fragment Manager ('cfrg') v\(cfrg.version), \(cfrg.members.count) member\(cfrg.members.count == 1 ? "" : "s")")
         Spacing()
         ListFontScope {
             Table("##cfrg_table", columns: 5, flags: ResEditCanvasStyle.standardTableFlags) {
@@ -1106,49 +1106,55 @@ enum ResourceViewerPreviews {
             }
         }
 
-        ContentRegion { avail in
-            let listH = max(120, avail.y - 4)
-            Child("##disasm_scroll", size: ImVec2(-1, listH),
-                  childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) {
-                MonospaceScope {
-                    Table("##disasm_table", columns: 4, flags: ResEditCanvasStyle.standardTableFlags) {
-                        TableSetupColumn("Offset", flags: 0, initWidthOrWeight: 0.11)
-                        TableSetupColumn("Bytes", flags: 0, initWidthOrWeight: 0.21)
-                        TableSetupColumn("Instruction", flags: 0, initWidthOrWeight: 0.40)
-                        TableSetupColumn("Comment / Mac Trap", flags: 0, initWidthOrWeight: 0.28)
-                        TableHeadersRow()
+        // Flush scrollable Platinum data-browser table (zero outer wrapper padding,
+        // single crisp sunken border, sticky header row, no blank label rows).
+        let disasmTableFlags = ImGuiTableFlags(
+            PlatinumForm.tableFlags |
+            Int32(ImGuiTableFlags_SizingStretchProp.rawValue)
+        )
 
-                        ForEachIndex(0..<filtered.count) { i in
-                            let ins = filtered[i]
-                            if let lbl = ins.label {
-                                TableNextRow()
-                                TableNextColumn(); Text("")
-                                TableNextColumn(); Text("")
-                                TableNextColumn(); Text("\(lbl):")
-                                TableNextColumn(); Text("")
-                            }
-                            TableNextRow()
-                            TableNextColumn(); Text(ins.offset.hex(6))
-                            TableNextColumn(); Text(ins.hexWords)
-                            TableNextColumn()
-                            if ins.operands.isEmpty {
-                                Text(ins.mnemonic)
-                            } else {
-                                Text("\(ins.mnemonic)  \(ins.operands)")
-                            }
-                            TableNextColumn()
-                            if let comment = ins.comment, !comment.isEmpty {
-                                Text("; \(comment)")
-                            } else {
-                                Text("")
-                            }
+        ContentRegion { avail in
+            let listH = max(120, avail.y)
+            MonospaceScope {
+                Table("##disasm_table", columns: 4, flags: disasmTableFlags, outerSize: ImVec2(avail.x, listH)) {
+                    TableSetupColumn("Offset", flags: 0, initWidthOrWeight: 0.11)
+                    TableSetupColumn("Bytes", flags: 0, initWidthOrWeight: 0.21)
+                    TableSetupColumn("Instruction", flags: 0, initWidthOrWeight: 0.39)
+                    TableSetupColumn("Comment / Mac Trap", flags: 0, initWidthOrWeight: 0.29)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
+
+                    ForEachIndex(0..<filtered.count) { i in
+                        let ins = filtered[i]
+                        TableNextRow()
+                        TableNextColumn(); Text(ins.offset.hex(6))
+                        TableNextColumn(); Text(ins.hexWords)
+                        TableNextColumn()
+                        if ins.operands.isEmpty {
+                            Text(ins.mnemonic)
+                        } else {
+                            Text("\(ins.mnemonic)  \(ins.operands)")
                         }
+                        TableNextColumn()
+                        let annotation: String = {
+                            switch (ins.label, ins.comment) {
+                            case (let lbl?, let c?) where !c.isEmpty:
+                                return "; \(lbl), \(c)"
+                            case (let lbl?, _):
+                                return "; \(lbl)"
+                            case (nil, let c?) where !c.isEmpty:
+                                return "; \(c)"
+                            default:
+                                return ""
+                            }
+                        }()
+                        Text(annotation)
                     }
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
         }
     }
 
