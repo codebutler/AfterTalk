@@ -383,6 +383,34 @@ extension MCPToolRegistrar {
                 macBinaryVersion: args["macbinary_version"]?.intValue
             ))
         }
+
+        await ctx.add(Tool(
+            name: "mac_decode_media",
+            description: "Decode and inspect Classic Macintosh media documents from any FileTarget (AFP, local, disk_image, or archive): MacPaint ('PNTG', 576x720 PackBits bitmap), HyperCard 1.x/2.x stacks ('STAK', WOBA bitmaps, cards, backgrounds, fields, buttons, and HyperTalk scripts), and QuickDraw PICT files. Returns structured metadata/scripts plus an inline rendered PNG ImageContent block.",
+            inputSchema: objSchema(properties: [
+                "target": fileTargetSchema(),
+                "session_id": ["type": "string"],
+                "volume": ["type": "string"],
+                "path": ["type": "string"],
+                "format": ["type": "string", "enum": ["auto", "macpaint", "hypercard", "pict"], "description": "Media decoder to apply (default 'auto')."],
+                "card_index": ["type": "integer", "description": "1-based card index to render for HyperCard stacks (default 1)."],
+                "include_scripts": ["type": "boolean", "description": "Include all HyperTalk scripts in structured output for HyperCard stacks (default true)."],
+                "include_image": ["type": "boolean", "description": "Include rendered PNG ImageContent block (default true)."],
+                "include_part_overlays": ["type": "boolean", "description": "Include field/button visual overlays on rendered HyperCard card PNG (default true)."],
+            ]),
+            annotations: [.readOnly, .openWorld]
+        )) { args, _ in
+            let target = try resolveFileTargetArg(args)
+            let (payload, media) = try await backend.decodeMedia(
+                target: target,
+                format: args["format"]?.stringValue ?? "auto",
+                cardIndex: args["card_index"]?.intValue ?? 1,
+                includeScripts: args["include_scripts"]?.boolValue ?? true,
+                includeImage: args["include_image"]?.boolValue ?? true,
+                includePartOverlays: args["include_part_overlays"]?.boolValue ?? true
+            )
+            return MCPValueCodec.result(payload, extraContent: media)
+        }
     }
 }
 #endif

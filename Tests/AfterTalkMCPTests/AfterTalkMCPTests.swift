@@ -71,6 +71,7 @@ struct AfterTalkMCPTests {
         #expect(toolNames.contains("mac_read_resource"))
         #expect(toolNames.contains("mac_get_icon"))
         #expect(toolNames.contains("mac_encode_archive"))
+        #expect(toolNames.contains("mac_decode_media"))
         #expect(toolNames.contains("print_printers"))
         #expect(toolNames.contains("print_send"))
         #expect(toolNames.contains("print_utility"))
@@ -1469,6 +1470,109 @@ struct AfterTalkMCPTests {
         let schemaJSON = String(data: try JSONEncoder().encode(p2pPeerTool.inputSchema), encoding: .utf8) ?? ""
         #expect(schemaJSON.contains("bridge_local_macs"))
         #expect(!schemaJSON.contains("hub_mode"))
+    }
+
+    @Test("mac_decode_media decodes MacPaint ('PNTG') and HyperCard ('STAK') files with inline PNG and HyperTalk scripts")
+    func testMacDecodeMediaMacPaintAndHyperCard() async throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aftertalk-mcp-media-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        // 1. Write synthetic MacPaint file
+        var mpBitmap = [UInt8](repeating: 0, count: MacPaintDecoder.uncompressedBitmapLength)
+        mpBitmap[0] = 0xFF
+        let mpURL = tmpDir.appendingPathComponent("Sketch.pntg")
+        try MacPaintDecoder.encode(bitmap: mpBitmap, patterns: [[0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55]], version: 2)
+            .write(to: mpURL)
+
+        // 2. Write synthetic 2-card HyperCard stack
+        let stackURL = tmpDir.appendingPathComponent("AddressBook.stak")
+        let stackData = HyperCardStackDecoder.buildStack(
+            formatVersion: 10,
+            stackScript: "on openStack\n  go first card\nend openStack",
+            backgrounds: [
+                .init(
+                    id: 100,
+                    name: "CardBG",
+                    bitmapID: 0,
+                    parts: [
+                        HyperCardPart(id: 1, kind: .field, isBackgroundPart: true, name: "Name", rect: HyperCardRect(top: 20, left: 20, bottom: 50, right: 300), style: .rectangle),
+                        HyperCardPart(id: 2, kind: .button, isBackgroundPart: true, name: "Next", rect: HyperCardRect(top: 280, left: 400, bottom: 308, right: 488), style: .roundRect, script: "on mouseUp\n  go next\nend mouseUp"),
+                    ],
+                    sharedContents: [:],
+                    script: ""
+                ),
+            ],
+            cards: [
+                .init(id: 1, backgroundID: 100, name: "Card One", backgroundContents: [1: "Ada Lovelace"]),
+                .init(id: 2, backgroundID: 100, name: "Card Two", backgroundContents: [1: "Grace Hopper"]),
+            ]
+        )
+        try stackData.write(to: stackURL)
+
+        let config = MCPConfiguration(mode: .standalone, enabledProfiles: [.core], readOnly: true)
+        let backend = StandaloneMCPBackend(configuration: config)
+        let (server, eventTask) = await MCPServerFactory.makeServer(backend: backend)
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(name: "MediaDecoderTestClient", version: "1.0.0")
+        _ = try await client.connect(transport: clientTransport)
+        defer {
+            eventTask.cancel()
+            Task { await client.disconnect(); await server.stop() }
+        }
+
+        // Decode MacPaint via MCP
+        let mpRes = try await client.callTool(name: "mac_decode_media", arguments: [
+            "target": .object(["kind": .string("local"), "path": .string(mpURL.path)]),
+        ])
+        #expect(mpRes.isError != true)
+        let mpStruct = try #require(mpRes.structuredContent?.objectValue)
+        #expect(mpStruct["format"]?.stringValue == "macpaint")
+        #expect(mpStruct["width"]?.intValue == 576)
+        #expect(mpStruct["height"]?.intValue == 720)
+        #expect(mpStruct["has_custom_patterns"]?.boolValue == true)
+        let mpImgBlock = mpRes.content.compactMap { block -> Data? in
+            if case .image(let data, let mime, _, _) = block, mime == "image/png" {
+                return data
+            }
+            return nil
+        }.first
+        let mpPNG = try #require(mpImgBlock)
+        let mpDecodedPNG = try MacPNGDecoder.decode(mpPNG)
+        #expect(mpDecodedPNG.width == 576)
+        #expect(mpDecodedPNG.height == 720)
+
+        // Decode HyperCard card #2 via MCP
+        let hcRes = try await client.callTool(name: "mac_decode_media", arguments: [
+            "target": .object(["kind": .string("local"), "path": .string(stackURL.path)]),
+            "card_index": .int(2),
+            "include_scripts": .bool(true),
+            "include_image": .bool(true),
+        ])
+        #expect(hcRes.isError != true)
+        let hcStruct = try #require(hcRes.structuredContent?.objectValue)
+        #expect(hcStruct["format"]?.stringValue == "hypercard")
+        #expect(hcStruct["card_count"]?.intValue == 2)
+        #expect(hcStruct["rendered_card_index"]?.intValue == 2)
+        #expect(hcStruct["script_count"]?.intValue == 2)
+        let cardsArr = try #require(hcStruct["cards"]?.arrayValue)
+        let card2Fields = try #require(cardsArr[1].objectValue?["fields"]?.arrayValue)
+        #expect(card2Fields.first?.objectValue?["text"]?.stringValue == "Grace Hopper")
+        let scriptsArr = try #require(hcStruct["scripts"]?.arrayValue)
+        #expect(scriptsArr.count == 2)
+
+        let hcImgBlock = hcRes.content.compactMap { block -> Data? in
+            if case .image(let data, let mime, _, _) = block, mime == "image/png" {
+                return data
+            }
+            return nil
+        }.first
+        let hcPNG = try #require(hcImgBlock)
+        let hcDecodedPNG = try MacPNGDecoder.decode(hcPNG)
+        #expect(hcDecodedPNG.width == 512)
+        #expect(hcDecodedPNG.height == 342)
     }
 }
 

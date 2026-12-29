@@ -105,11 +105,11 @@ struct QuickLookDialog: Screen {
 
             Window("\(title)\(windowID)",
                    open: controller.$isOpen,
-                   size: ImVec2(560, 400),
+                   size: ImVec2(600, 456),
                    sizeCondition: .firstUseEver,
                    position: viewerPos,
                    positionCondition: .firstUseEver,
-                   minSize: ImVec2(380, 240),
+                   minSize: ImVec2(400, 280),
                    flags: panelFlags) { [self] in
                 OnWindowFocused { [self] in
                     actions.onFocused()
@@ -326,6 +326,43 @@ struct QuickLookDialog: Screen {
                 }
             }
 
+        case .hyperCard(let hc):
+            result.append(QuickLookHeaderAction(
+                id: "##ql_hc_export_png",
+                title: "Export PNG",
+                width: 82,
+                isDefault: false,
+                handler: { [controller] in
+                    let stem = (controller.fileName as NSString).deletingPathExtension
+                    let base = stem.isEmpty ? "card" : stem
+                    let defaultName = "\(base)_card_\(hc.cardIndex + 1).png"
+                    PlatformBridge.chooseSaveURLAsync(title: "Export HyperCard Card as PNG", defaultName: defaultName) { url in
+                        if let url {
+                            controller.exportHyperCardCardPNG(to: url)
+                        }
+                    }
+                }
+            ))
+            if !hc.scripts.isEmpty {
+                let stackTitle = controller.fileName.isEmpty ? "Stack" : controller.fileName
+                let scriptsText = hc.stack.exportAllScriptsText(stackName: stackTitle)
+                result.append(QuickLookHeaderAction(
+                    id: "##ql_hc_export_txt",
+                    title: "Export .txt",
+                    width: 78,
+                    isDefault: false,
+                    handler: {
+                        let stem = (stackTitle as NSString).deletingPathExtension
+                        let base = stem.isEmpty ? "hypertalk" : stem
+                        PlatformBridge.exportFile(
+                            title: "Export HyperTalk Scripts",
+                            defaultName: "\(base)_scripts.txt",
+                            data: Data(scriptsText.utf8)
+                        )
+                    }
+                ))
+            }
+
         case .fallbackInfo(let info):
             let item = info.item
             if item.isDirectory {
@@ -383,7 +420,11 @@ struct QuickLookDialog: Screen {
         case .loading:
             parts.append("Loading...")
         case .image(let img):
-            parts.append("\(img.width) x \(img.height)")
+            if img.formatLabel.hasPrefix("MacPaint") {
+                parts.append("MacPaint · \(img.width) x \(img.height)")
+            } else {
+                parts.append("\(img.width) x \(img.height)")
+            }
         case .styledText:
             parts.append("SimpleText")
         case .plainText(let doc):
@@ -401,6 +442,9 @@ struct QuickLookDialog: Screen {
             } else {
                 parts.append(shortFormat)
             }
+        case .hyperCard(let hc):
+            let total = max(1, hc.stack.cards.count)
+            parts.append("HyperCard · Card \(hc.cardIndex + 1)/\(total)")
         case .fallbackInfo(let info):
             parts.append(Formatters.kindString(for: info.item))
         case .custom(let custom):
@@ -755,6 +799,8 @@ struct QuickLookDialog: Screen {
             renderSoundView(snd, width: bodyW, height: bodyH)
         case .archive(let arc):
             renderArchiveView(arc, width: bodyW, height: bodyH)
+        case .hyperCard(let hc):
+            HyperCardQuickLookView(controller: controller, preview: hc, width: bodyW, height: bodyH)
         case .fallbackInfo(let info):
             renderFallbackInfoCard(info, width: bodyW, height: bodyH)
         case .custom(let custom):
@@ -811,12 +857,37 @@ struct QuickLookDialog: Screen {
                 } else {
                     scale = 1.0
                 }
-                let drawW = imgW * scale
-                let drawH = imgH * scale
+                let drawW = floorf(imgW * scale)
+                let drawH = floorf(imgH * scale)
                 let padX = max(12, floorf((avail.x - drawW) * 0.5))
                 let padY = max(12, floorf((avail.y - drawH) * 0.5))
                 SetCursorPos(ImVec2(padX, padY))
-                Image(textureID: img.textureID, size: ImVec2(drawW, drawH))
+                if img.formatLabel.hasPrefix("MacPaint") {
+                    let tex = img.textureID
+                    Canvas(width: drawW + 2, height: drawH + 2) { dl, rect in
+                        let innerMin = ImVec2(rect.minX + 1, rect.minY + 1)
+                        let innerMax = ImVec2(innerMin.x + drawW, innerMin.y + drawH)
+                        dl.pointee.AddRectFilled(innerMin, innerMax, 0xFFFFFFFF, 0, 0)
+                        if tex != ImTextureID_Invalid {
+                            dl.pointee.AddImage(
+                                ImTextureRef(tex),
+                                innerMin,
+                                innerMax,
+                                ImVec2(0, 0),
+                                ImVec2(1, 1),
+                                0xFFFFFFFF
+                            )
+                        }
+                        dl.pointee.AddRect(
+                            ImVec2(rect.minX, rect.minY),
+                            ImVec2(rect.maxX, rect.maxY),
+                            0xFF000000,
+                            0, 0, 1.0
+                        )
+                    }
+                } else {
+                    Image(textureID: img.textureID, size: ImVec2(drawW, drawH))
+                }
             }
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)

@@ -24,6 +24,10 @@ public enum QuickLookPreviewCategory: Equatable, Hashable, Sendable {
     case folder
     /// QuickDraw `PICT` v1/v2 image (`'PICT'` HFS type, `.pict`/`.pct`, or PICT opcodes).
     case pict
+    /// Classic Macintosh MacPaint 1-bit monochrome bitmap (`'PNTG'` HFS type or `.pntg`/`.mpnt`/`.mac`).
+    case macPaint
+    /// Classic Macintosh HyperCard 1.x/2.x stack (`'STAK'` HFS type, `.stak`/`.hc`/`.stack`, or `'STAK'` magic).
+    case hyperCard
     /// Standard raster image (PNG, JPEG, GIF, WebP, BMP, TIFF) with detected format label.
     case rasterImage(format: String)
     /// Classic Mac audio (`'sfil'` System 7 Sound suitcase or standalone `'snd '` resource).
@@ -200,6 +204,16 @@ public enum QuickLookClassifier {
             return .pict
         }
 
+        // 2b. MacPaint ('PNTG') 1-bit bitmap documents
+        if typeStr == "PNTG" || ext == "pntg" || ext == "mpnt" || ext == "mac" {
+            return .macPaint
+        }
+
+        // 2c. HyperCard ('STAK') 1.x / 2.x stacks
+        if typeStr == "STAK" || ext == "stak" || ext == "hc" || ext == "stack" {
+            return .hyperCard
+        }
+
         // 3. Standard raster images
         if let typeStr, let fmt = imageHFSTypes[typeStr] {
             return .rasterImage(format: fmt)
@@ -338,15 +352,21 @@ public enum QuickLookClassifier {
                 return .styledText
             }
             return .plainText
-        case .pict, .rasterImage, .styledText, .archive, .diskImage:
+        case .pict, .macPaint, .hyperCard, .rasterImage, .styledText, .archive, .diskImage:
             return initial
         case .binaryFallback:
             if hasSoundResource && dataFork.isEmpty {
                 return .sound
             }
             if !dataFork.isEmpty {
+                if HyperCardStackDecoder.looksLikeHyperCardStack(dataFork) {
+                    return .hyperCard
+                }
                 if MacPICTDecoder.looksLikePICT(dataFork) {
                     return .pict
+                }
+                if MacPaintDecoder.looksLikeMacPaint(dataFork) {
+                    return .macPaint
                 }
                 if let imgFmt = detectStandardImageFormat(dataFork) {
                     return .rasterImage(format: imgFmt)

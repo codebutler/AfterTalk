@@ -717,4 +717,441 @@ extension ScreenshotCapture {
         PlatformBridge.exitProcess(0)
     }
 
+    // MARK: - MacPaint ('PNTG') & HyperCard ('STAK') Previewers Capture (Issue #356)
+
+    /// Builds a rich 576x720 1-bit MacPaint ('PNTG') pixel-art illustration of a Classic Compact
+    /// Macintosh with Happy Mac icon, dithered halftone desk shading, floppy slot, and stipple frame.
+    static func buildDemoMacPaintDocument() -> Data {
+        let w = MacPaintDecoder.imageWidth
+        let h = MacPaintDecoder.imageHeight
+        let rowBytes = MacPaintDecoder.bytesPerScanline
+        var bits = [UInt8](repeating: 0, count: MacPaintDecoder.uncompressedBitmapLength)
+
+        @inline(__always)
+        func setPx(_ x: Int, _ y: Int, black: Bool = true) {
+            guard x >= 0, x < w, y >= 0, y < h else { return }
+            let idx = y * rowBytes + (x >> 3)
+            let mask: UInt8 = 0x80 >> (x & 7)
+            if black { bits[idx] |= mask } else { bits[idx] &= ~mask }
+        }
+        func fillRect(_ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int, black: Bool = true) {
+            for y in max(0, y0)..<min(h, y1) {
+                for x in max(0, x0)..<min(w, x1) { setPx(x, y, black: black) }
+            }
+        }
+        func ditherRect(_ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int, period: Int = 2, invert: Bool = false) {
+            for y in max(0, y0)..<min(h, y1) {
+                for x in max(0, x0)..<min(w, x1) {
+                    let on = ((x + y) % period) == 0
+                    setPx(x, y, black: invert ? !on : on)
+                }
+            }
+        }
+        func strokeRect(_ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int, thickness: Int = 2) {
+            fillRect(x0, y0, x1, y0 + thickness)
+            fillRect(x0, y1 - thickness, x1, y1)
+            fillRect(x0, y0, x0 + thickness, y1)
+            fillRect(x1 - thickness, y0, x1, y1)
+        }
+
+        // Classic 50% stippled desktop backdrop inside a crisp double-ruled MacPaint page border
+        ditherRect(16, 16, w - 16, h - 16, period: 2)
+        strokeRect(12, 12, w - 12, h - 12, thickness: 3)
+        fillRect(28, 28, w - 28, h - 28, black: false)
+        strokeRect(28, 28, w - 28, h - 28, thickness: 2)
+
+        // Subtle horizon / studio desk halftone strip at bottom of scene
+        ditherRect(30, 520, w - 30, h - 30, period: 4)
+        fillRect(30, 518, w - 30, 522, black: true)
+
+        // Compact Macintosh SE/30 chassis with classic drop shadow
+        fillRect(142, 92, 456, 560, black: true) // bold drop shadow
+        fillRect(128, 78, 444, 548, black: false)
+        strokeRect(128, 78, 444, 548, thickness: 4)
+        // Side bevel shading
+        ditherRect(418, 82, 440, 544, period: 2)
+        fillRect(416, 82, 419, 544, black: true)
+        // Cooling vents along top
+        for vx in stride(from: 152, to: 396, by: 14) {
+            fillRect(vx, 92, vx + 6, 110, black: true)
+        }
+
+        // Recessed CRT bezel & bright white screen
+        fillRect(162, 128, 392, 336, black: true)
+        fillRect(172, 138, 382, 326, black: false)
+        strokeRect(172, 138, 382, 326, thickness: 2)
+        // Classic Mac menu bar on CRT
+        fillRect(174, 156, 380, 158, black: true)
+        fillRect(184, 144, 194, 152, black: true) // Apple mark
+        fillRect(206, 146, 232, 151, black: true) // File
+        fillRect(244, 146, 268, 151, black: true) // Edit
+        fillRect(280, 146, 310, 151, black: true) // Special
+
+        // Iconic Happy Mac pixel art centered on CRT screen
+        let hmX = 248, hmY = 186
+        strokeRect(hmX, hmY, hmX + 58, hmY + 66, thickness: 3)
+        strokeRect(hmX + 8, hmY + 8, hmX + 50, hmY + 42, thickness: 2)
+        fillRect(hmX + 19, hmY + 17, hmX + 23, hmY + 23, black: true) // left eye
+        fillRect(hmX + 35, hmY + 17, hmX + 39, hmY + 23, black: true) // right eye
+        fillRect(hmX + 27, hmY + 22, hmX + 30, hmY + 29, black: true) // nose
+        fillRect(hmX + 21, hmY + 32, hmX + 37, hmY + 35, black: true) // smile
+        fillRect(hmX + 18, hmY + 30, hmX + 21, hmY + 33, black: true)
+        fillRect(hmX + 37, hmY + 30, hmX + 40, hmY + 33, black: true)
+        fillRect(hmX + 32, hmY + 51, hmX + 48, hmY + 54, black: true) // mini floppy
+
+        // 3.5" SuperDrive floppy slot + eject pinhole
+        fillRect(286, 376, 396, 386, black: true)
+        fillRect(326, 370, 356, 392, black: true)
+        fillRect(330, 374, 352, 388, black: false)
+        fillRect(334, 378, 348, 384, black: true)
+        fillRect(402, 379, 406, 383, black: true)
+
+        // Classic front badge (6 striped bars)
+        for i in 0..<6 {
+            fillRect(164, 412 + i * 5, 186, 415 + i * 5, black: true)
+        }
+        // Lower front plinth crease
+        fillRect(132, 466, 416, 470, black: true)
+        ditherRect(134, 470, 416, 544, period: 3)
+
+        // Classic ADB Mouse sitting beside the Macintosh
+        fillRect(466, 478, 526, 554, black: true)
+        fillRect(462, 474, 522, 550, black: false)
+        strokeRect(462, 474, 522, 550, thickness: 3)
+        strokeRect(472, 484, 512, 508, thickness: 2)
+
+        // Classic MacPaint footer plaque with bold banner stripes
+        fillRect(58, 594, w - 58, 660, black: false)
+        strokeRect(58, 594, w - 58, 660, thickness: 2)
+        for sx in stride(from: 74, to: w - 74, by: 12) {
+            fillRect(sx, 608, sx + 6, 646, black: true)
+        }
+        fillRect(178, 604, w - 178, 650, black: false)
+        strokeRect(178, 604, w - 178, 650, thickness: 2)
+        // Pixel banner "MACPAINT 1984" drawn cleanly inside plaque
+        let bannerPixels: [(Int, Int)] = [
+            // Checkerboard ornament left & right of center
+            (196, 622), (202, 622), (208, 622), (214, 622),
+            (360, 622), (366, 622), (372, 622), (378, 622),
+        ]
+        for (bx, by) in bannerPixels { fillRect(bx, by, bx + 4, by + 10, black: true) }
+        fillRect(232, 618, 344, 636, black: true)
+        fillRect(236, 622, 340, 632, black: false)
+        ditherRect(240, 624, 336, 630, period: 2)
+
+        let customPatterns: [[UInt8]] = (0..<38).map { i in
+            [UInt8](repeating: UInt8((i * 19 + 0x55) & 0xFF), count: 8)
+        }
+        return MacPaintDecoder.encode(bitmap: bits, patterns: customPatterns, version: 2)
+    }
+
+    /// Builds a rich 3-card HyperCard 2.x ('STAK') stack ("Macintosh Field Guide") with
+    /// WOBA-compressed 1-bit header & card artwork, shared & per-card fields, classic buttons,
+    /// checkboxes, and authentic HyperTalk scripts.
+    static func buildDemoHyperCardStack() -> Data {
+        let cardW = 512
+        let cardH = 342
+        let rowBytes = cardW / 8
+
+        // Background WOBA BMAP: crisp top masthead bar + checkered pattern strip + card border rule
+        var bgBits = [UInt8](repeating: 0, count: rowBytes * 64)
+        for y in 0..<64 {
+            for x in 0..<cardW {
+                let isBorder = y == 0 || y == 1 || y == 54 || y == 55 || x < 2 || x >= cardW - 2
+                let isStripe = y >= 4 && y < 52 && (y % 4 == 0 || y % 4 == 1) && (x < 120 || x > cardW - 120)
+                if isBorder || isStripe {
+                    bgBits[y * rowBytes + (x >> 3)] |= (0x80 >> (x & 7))
+                }
+            }
+        }
+
+        // Card 1 WOBA BMAP: 1-bit Compact Mac miniature illustration on right side of card (320..480, 80..224)
+        let c1Rect = HyperCardRect(top: 80, left: 320, bottom: 224, right: 480)
+        let c1RowBytes = (480 - 320) / 8 // 20 bytes
+        var c1Bits = [UInt8](repeating: 0, count: c1RowBytes * 144)
+        func setC1(_ x: Int, _ y: Int) {
+            guard x >= 0, x < 160, y >= 0, y < 144 else { return }
+            c1Bits[y * c1RowBytes + (x >> 3)] |= (0x80 >> (x & 7))
+        }
+        for y in 8..<136 {
+            for x in 20..<140 {
+                let outer = y < 11 || y >= 133 || x < 23 || x >= 137
+                let screen = (y == 22 || y == 23 || y == 82 || y == 83) && x >= 34 && x < 126
+                    || (x == 34 || x == 35 || x == 124 || x == 125) && y >= 22 && y <= 83
+                let floppy = y >= 98 && y <= 102 && x >= 82 && x <= 122
+                let shade = x >= 128 && x < 135 && y >= 12 && y < 132 && ((x + y) % 2 == 0)
+                let happyEye = (y >= 40 && y <= 46) && ((x >= 60 && x <= 64) || (x >= 94 && x <= 98))
+                let happySmile = (y >= 58 && y <= 61) && (x >= 64 && x <= 94)
+                if outer || screen || floppy || shade || happyEye || happySmile {
+                    setC1(x, y)
+                }
+            }
+        }
+
+        let bgParts: [HyperCardPart] = [
+            HyperCardPart(
+                id: 1,
+                kind: .field,
+                isBackgroundPart: true,
+                name: "Stack Banner",
+                rect: HyperCardRect(top: 14, left: 132, bottom: 42, right: 380),
+                style: .opaque,
+                sharedText: true,
+                textAlign: .center,
+                textFontID: 0,
+                textSize: 16
+            ),
+            HyperCardPart(
+                id: 2,
+                kind: .field,
+                isBackgroundPart: true,
+                name: "Model Name",
+                rect: HyperCardRect(top: 72, left: 24, bottom: 104, right: 300),
+                style: .shadow,
+                sharedText: false,
+                textFontID: 0,
+                textSize: 15
+            ),
+            HyperCardPart(
+                id: 3,
+                kind: .field,
+                isBackgroundPart: true,
+                name: "Specs",
+                rect: HyperCardRect(top: 118, left: 24, bottom: 256, right: 300),
+                style: .scrolling,
+                sharedText: false,
+                showLines: true,
+                textFontID: 3,
+                textSize: 12,
+                script: "on closeField\n  put \"Saved \" & the short name of this card into msg\nend closeField"
+            ),
+            HyperCardPart(
+                id: 4,
+                kind: .button,
+                isBackgroundPart: true,
+                name: "Prev Card",
+                rect: HyperCardRect(top: 288, left: 24, bottom: 316, right: 116),
+                style: .roundRect,
+                showName: true,
+                script: "on mouseUp\n  visual effect wipe right fast\n  go to previous card\nend mouseUp"
+            ),
+            HyperCardPart(
+                id: 5,
+                kind: .button,
+                isBackgroundPart: true,
+                name: "Next Card",
+                rect: HyperCardRect(top: 288, left: 396, bottom: 316, right: 488),
+                style: .defaultButton,
+                showName: true,
+                script: "on mouseUp\n  visual effect wipe left fast\n  go to next card\nend mouseUp"
+            ),
+            HyperCardPart(
+                id: 6,
+                kind: .button,
+                isBackgroundPart: true,
+                name: "Home",
+                rect: HyperCardRect(top: 288, left: 214, bottom: 316, right: 298),
+                style: .roundRect,
+                showName: true,
+                script: "on mouseUp\n  visual effect iris close\n  go home\nend mouseUp"
+            ),
+        ]
+
+        let card1Parts: [HyperCardPart] = [
+            HyperCardPart(
+                id: 10,
+                kind: .button,
+                isBackgroundPart: false,
+                name: "AppleTalk Built-In",
+                rect: HyperCardRect(top: 234, left: 326, bottom: 254, right: 482),
+                style: .checkBox,
+                showName: true,
+                hilite: true,
+                script: "on mouseUp\n  set the hilite of me to not the hilite of me\nend mouseUp"
+            ),
+        ]
+
+        return HyperCardStackDecoder.buildStack(
+            formatVersion: 10,
+            createdByBCD: 0x0241_8000,
+            cardWidth: cardW,
+            cardHeight: cardH,
+            userLevel: 5,
+            flags: 0x8000,
+            stackScript: """
+            on openStack
+              set the userLevel to 5
+              put "Welcome to the Macintosh Field Guide" into message box
+            end openStack
+
+            on arrowKey whichKey
+              if whichKey is "right" then go next card
+              if whichKey is "left" then go prev card
+            end arrowKey
+            """,
+            backgrounds: [
+                .init(
+                    id: 1000,
+                    name: "Field Guide Layout",
+                    bitmapID: 100,
+                    parts: bgParts,
+                    sharedContents: [1: "Macintosh Field Guide"],
+                    script: """
+                    on openBackground
+                      set the textFont of bg fld "Model Name" to "Chicago"
+                    end openBackground
+                    """
+                ),
+            ],
+            cards: [
+                .init(
+                    id: 2001,
+                    backgroundID: 1000,
+                    name: "Macintosh SE/30",
+                    bitmapID: 101,
+                    parts: card1Parts,
+                    backgroundContents: [
+                        2: "Macintosh SE/30 (1989)",
+                        3: "CPU: Motorola 68030 @ 16 MHz + 68882 FPU\nRAM: Up to 128 MB (30-pin SIMM)\nDisplay: 9\" 512x342 1-bit CRT\nExpansion: 030 PDS slot (EtherTalk / Video)\nSystem: System 6.0.3 through 7.5.5",
+                    ],
+                    script: """
+                    on openCard
+                      play "Harpsichord" tempo 180 "c5 e5 g5"
+                    end openCard
+                    """
+                ),
+                .init(
+                    id: 2002,
+                    backgroundID: 1000,
+                    name: "Quadra 800",
+                    bitmapID: 0,
+                    parts: [],
+                    backgroundContents: [
+                        2: "Macintosh Quadra 800 (1993)",
+                        3: "CPU: Motorola 68040 @ 33 MHz\nRAM: Up to 136 MB (72-pin SIMM)\nNetworking: Built-in AAUI Ethernet + LocalTalk\nExpansion: 3 NuBus slots + PDS\nSystem: System 7.1 through Mac OS 8.1",
+                    ]
+                ),
+                .init(
+                    id: 2003,
+                    backgroundID: 1000,
+                    name: "Power Mac G4",
+                    bitmapID: 0,
+                    parts: [],
+                    backgroundContents: [
+                        2: "Power Mac G4 (1999)",
+                        3: "CPU: PowerPC 7400 (G4) w/ AltiVec\nNetworking: 10/100BASE-T + AppleTalk over Ethernet\nAFP: Personal File Sharing over TCP/IP & AppleTalk\nSystem: Mac OS 8.6 through Mac OS 9.2.2",
+                    ]
+                ),
+            ],
+            bitmaps: [
+                .init(
+                    id: 100,
+                    cardRect: HyperCardRect(top: 0, left: 0, bottom: cardH, right: cardW),
+                    imageRect: HyperCardRect(top: 0, left: 0, bottom: 64, right: cardW),
+                    imageBits: bgBits
+                ),
+                .init(
+                    id: 101,
+                    cardRect: HyperCardRect(top: 0, left: 0, bottom: cardH, right: cardW),
+                    imageRect: c1Rect,
+                    imageBits: c1Bits
+                ),
+            ]
+        )
+    }
+
+    /// Captures Light & Dark 2x Retina headless offscreen Metal screenshots of both the
+    /// MacPaint ('PNTG') previewer and HyperCard ('STAK') previewer (Card view + HyperTalk Scripts view)
+    /// open alongside the Platinum File Browser.
+    static func runMacPaintHyperCardCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.selectScheme(0) // Classic Mac OS 9 Platinum
+        appState.stopDiscovery()
+        appState.bonjourBrowser.clearResults()
+        appState.showMainWindow = false
+
+        let baseDate = Date(timeIntervalSince1970: 943_920_000)
+        let macPaintData = buildDemoMacPaintDocument()
+        let hyperCardData = buildDemoHyperCardStack()
+
+        let items: [AFPFileInfo] = [
+            makeDemoItem(nodeID: 10, parentID: 2, name: "Classic Art", isDir: true, label: 4, loc: (24, 14), offspring: 4, modDate: baseDate),
+            makeDemoItem(nodeID: 30, parentID: 2, name: "Compact Mac.pntg", isDir: false, type: "PNTG", creator: "MPNT", label: 6, loc: (132, 14), dataLen: Int64(macPaintData.count), rsrcLen: 0, modDate: baseDate.addingTimeInterval(2400)),
+            makeDemoItem(nodeID: 31, parentID: 2, name: "Macintosh Field Guide.stak", isDir: false, type: "STAK", creator: "WILD", label: 5, loc: (240, 14), dataLen: Int64(hyperCardData.count), rsrcLen: 0, modDate: baseDate.addingTimeInterval(3600)),
+            makeDemoItem(nodeID: 32, parentID: 2, name: "Read Me First", isDir: false, type: "TEXT", creator: "ttxt", label: 0, loc: (348, 14), dataLen: 1024, rsrcLen: 0, modDate: baseDate),
+        ]
+
+        let dataForks: [UInt32: Data] = [
+            30: macPaintData,
+            31: hyperCardData,
+            32: Data("MacPaint & HyperCard preview fixtures".utf8),
+        ]
+        let demoReader = QuickLookForkReader(
+            readDataFork: { item, maxLen in
+                guard let d = dataForks[item.nodeID] else { return nil }
+                return d.count > maxLen ? Data(d.prefix(maxLen)) : d
+            },
+            readResourceFork: { _, _ in nil }
+        )
+
+        let client = AFPClient(transport: DemoNoOpAFPTransport())
+        let session = BrowserSession(
+            client: client,
+            volumeID: 1,
+            volumeName: "Macintosh HD",
+            serverName: "Macintosh SE/30",
+            ownsVolume: false
+        )
+        var volInfo = AFPVolumeInfo()
+        volInfo.volumeID = 1
+        volInfo.name = "Macintosh HD"
+        volInfo.totalBytes = 2_147_483_648
+        volInfo.freeBytes = 1_420_000_000
+        session.volumeInfo = volInfo
+        var dirFI = FinderInfo(isDirectory: true)
+        dirFI.windowRect = (top: 60, left: 32, bottom: 420, right: 540)
+        session.directoryFinderInfo = dirFI
+        session.items = items
+        session.viewMode = .list
+        session.rebuildListRows()
+        appState.browserSessions = [session]
+
+        let modes: [(AppearanceMode, String)] = [
+            (.light, "light"),
+            (.dark, "dark"),
+        ]
+
+        for (mode, suffix) in modes {
+            appState.selectAppearanceMode(mode)
+            await waitFrames(250)
+
+            // 1. MacPaint ('PNTG') Previewer open in Quick Look alongside File Browser
+            session.selectedNodeIDs = [30]
+            session.quickLook.open(item: items[1], wherePath: session.quickLookWherePath, reader: demoReader)
+            SetWindowFocus.now("###textviewer_\(session.id)")
+            await waitFrames(450)
+            await snap("macpaint-preview-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            // 2. HyperCard ('STAK') Previewer — Card 1 view (WOBA bitmap + field/button overlays)
+            session.selectedNodeIDs = [31]
+            session.quickLook.open(item: items[2], wherePath: session.quickLookWherePath, reader: demoReader)
+            session.quickLook.hyperCardTabIndex = 0
+            SetWindowFocus.now("###textviewer_\(session.id)")
+            await waitFrames(450)
+            await snap("hypercard-card-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            // 3. HyperCard ('STAK') Previewer — HyperTalk Scripts inspector tab
+            session.quickLook.hyperCardTabIndex = 1
+            session.quickLook.hyperCardSelectedScriptIndex = 0
+            SetWindowFocus.now("###textviewer_\(session.id)")
+            await waitFrames(350)
+            await snap("hypercard-scripts-\(suffix).png", in: outputDir, focusedOnly: true)
+        }
+
+        session.closeContentViewer()
+        session.isOpen = false
+        appState.browserSessions = []
+        await waitFrames(150)
+        PlatformBridge.exitProcess(0)
+    }
+
 }

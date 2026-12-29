@@ -53,6 +53,19 @@ struct QuickLookArchivePreview {
     let totalBytes: Int64
 }
 
+/// Decoded HyperCard 1.x/2.x stack preview payload holding parsed stack metadata,
+/// active card index, GPU texture for the active card's 1-bit background+card artwork,
+/// and all extracted HyperTalk scripts.
+struct QuickLookHyperCardPreview {
+    let stack: HyperCardStack
+    var cardIndex: Int
+    var cardTextureID: ImTextureID
+    var cardWidth: Int
+    var cardHeight: Int
+    let scripts: [HyperCardScriptEntry]
+    let totalBytes: Int64
+}
+
 /// Classic Mac Fallback Info Card payload for folders, applications, and binary/unknown files.
 struct QuickLookFallbackInfo {
     let item: AFPFileInfo
@@ -118,6 +131,7 @@ enum QuickLookPreviewContent {
     case plainText(QuickLookTextPreview)
     case sound(QuickLookSoundPreview)
     case archive(QuickLookArchivePreview)
+    case hyperCard(QuickLookHyperCardPreview)
     case fallbackInfo(QuickLookFallbackInfo)
     case custom(any QuickLookCustomPreview)
 
@@ -144,6 +158,9 @@ enum QuickLookPreviewContent {
                 return "\(arc.summary.formatLabel) · \(arc.summary.itemCount) \(unit)"
             }
             return arc.summary.formatLabel
+        case .hyperCard(let hc):
+            let total = max(1, hc.stack.cards.count)
+            return "HyperCard · Card \(hc.cardIndex + 1) of \(total)"
         case .fallbackInfo(let info):
             return Formatters.kindString(for: info.item)
         case .custom(let custom):
@@ -172,6 +189,9 @@ final class QuickLookController {
     @State var imageFitToWindow: Bool = true
     @State var showStyledText: Bool = true
     @State var selectedSoundIndex: Int32 = 0
+    @State var hyperCardTabIndex: Int32 = 0
+    @State var hyperCardShowPartOverlays: Bool = true
+    @State var hyperCardSelectedScriptIndex: Int32 = 0
 
     private(set) var currentItem: AFPFileInfo?
     private(set) var fileName: String = ""
@@ -243,6 +263,9 @@ final class QuickLookController {
         imageFitToWindow = true
         showStyledText = true
         selectedSoundIndex = 0
+        hyperCardTabIndex = 0
+        hyperCardShowPartOverlays = true
+        hyperCardSelectedScriptIndex = 0
         isOpen = true
 
         let category = QuickLookClassifier.classifyMetadata(
@@ -386,9 +409,9 @@ final class QuickLookController {
         let capBytes: Int = {
             if fullFile { return 16 * 1024 * 1024 }
             switch category {
-            case .pict, .rasterImage:
+            case .pict, .macPaint, .rasterImage:
                 return 8 * 1024 * 1024
-            case .archive, .diskImage:
+            case .hyperCard, .archive, .diskImage:
                 return 16 * 1024 * 1024
             case .plainText, .styledText:
                 return 256 * 1024
@@ -447,6 +470,28 @@ final class QuickLookController {
                 return
             }
             content = .fallbackInfo(QuickLookFallbackInfo(item: item, wherePath: wherePath, note: nil))
+            return
+        }
+
+        // 3b. HyperCard 1.x / 2.x Stack ('STAK')
+        if (category == .hyperCard || HyperCardStackDecoder.looksLikeHyperCardStack(data)),
+           let hcPreview = Self.decodeAndUploadHyperCard(data, totalBytes: item.dataForkLength) {
+            content = .hyperCard(hcPreview)
+            return
+        }
+
+        // 3c. MacPaint ('PNTG') 1-bit monochrome bitmap
+        if (category == .macPaint || MacPaintDecoder.looksLikeMacPaint(data)),
+           let mp = MacPaintDecoder.decode(data),
+           let texID = Self.uploadRGBATexture(mp.rgba, width: mp.width, height: mp.height) {
+            content = .image(QuickLookImagePreview(
+                textureID: texID,
+                width: mp.width,
+                height: mp.height,
+                rgba: mp.rgba,
+                formatLabel: mp.hasCustomPatterns ? "MacPaint (v\(mp.version))" : "MacPaint",
+                totalBytes: item.dataForkLength
+            ))
             return
         }
 
@@ -579,6 +624,117 @@ final class QuickLookController {
     }
 
     // MARK: - Synthetic / QA Direct Loaders
+
+    /// Directly populate Quick Look with a MacPaint (`'PNTG'`) document (used by previews & QA hooks).
+    func setMacPaint(_ data: Data, fileName: String) {
+        loadTask?.cancel()
+        loadTask = nil
+        loadGeneration &+= 1
+        soundPlayer.stop()
+        releaseActiveResources()
+
+        currentItem = nil
+        self.fileName = fileName
+        followsSelection = false
+        lastFollowedNodeID = nil
+        imageFitToWindow = true
+
+        if let mp = MacPaintDecoder.decode(data),
+           let texID = Self.uploadRGBATexture(mp.rgba, width: mp.width, height: mp.height) {
+            content = .image(QuickLookImagePreview(
+                textureID: texID,
+                width: mp.width,
+                height: mp.height,
+                rgba: mp.rgba,
+                formatLabel: mp.hasCustomPatterns ? "MacPaint (v\(mp.version))" : "MacPaint",
+                totalBytes: Int64(data.count)
+            ))
+        } else {
+            content = .plainText(QuickLookTextPreview(
+                rawData: data,
+                text: "Could not decode MacPaint document.",
+                styledDocument: nil,
+                totalBytes: Int64(data.count),
+                isTruncated: false
+            ))
+        }
+        isOpen = true
+    }
+
+    /// Directly populate Quick Look with a HyperCard (`'STAK'`) stack (used by previews & QA hooks).
+    func setHyperCard(_ data: Data, fileName: String) {
+        loadTask?.cancel()
+        loadTask = nil
+        loadGeneration &+= 1
+        soundPlayer.stop()
+        releaseActiveResources()
+
+        currentItem = nil
+        self.fileName = fileName
+        followsSelection = false
+        lastFollowedNodeID = nil
+        imageFitToWindow = true
+        hyperCardTabIndex = 0
+        hyperCardShowPartOverlays = true
+        hyperCardSelectedScriptIndex = 0
+
+        if let hcPreview = Self.decodeAndUploadHyperCard(data, totalBytes: Int64(data.count)) {
+            content = .hyperCard(hcPreview)
+        } else {
+            content = .plainText(QuickLookTextPreview(
+                rawData: data,
+                text: "Could not decode HyperCard stack.",
+                styledDocument: nil,
+                totalBytes: Int64(data.count),
+                isTruncated: false
+            ))
+        }
+        isOpen = true
+    }
+
+    /// Navigate to a specific 0-based card index inside the active HyperCard preview.
+    func selectHyperCardCard(index: Int) {
+        guard case .hyperCard(var hc) = content, !hc.stack.cards.isEmpty else { return }
+        let clamped = max(0, min(hc.stack.cards.count - 1, index))
+        guard clamped != hc.cardIndex else { return }
+
+        let oldTex = hc.cardTextureID
+        let rendered = hc.stack.renderCardRGBA(cardIndex: clamped, includePartOverlays: false)
+        let newTex = Self.uploadRGBATexture(rendered.rgba, width: rendered.width, height: rendered.height) ?? ImTextureID_Invalid
+        hc.cardIndex = clamped
+        hc.cardTextureID = newTex
+        hc.cardWidth = rendered.width
+        hc.cardHeight = rendered.height
+        content = .hyperCard(hc)
+
+        if oldTex != ImTextureID_Invalid {
+            DeferredActionQueue.shared.enqueue {
+                CImGui_DestroyTexture(oldTex)
+            }
+        }
+    }
+
+    /// Step the active HyperCard preview backward or forward by `delta` cards.
+    func stepHyperCardCard(delta: Int) {
+        guard case .hyperCard(let hc) = content else { return }
+        selectHyperCardCard(index: hc.cardIndex + delta)
+    }
+
+    /// Export the active HyperCard card (with composited 1-bit artwork and optional part overlays) to PNG.
+    @discardableResult
+    func exportHyperCardCardPNG(to url: URL) -> Bool {
+        guard case .hyperCard(let hc) = content else { return false }
+        let rendered = hc.stack.renderCardRGBA(
+            cardIndex: hc.cardIndex,
+            includePartOverlays: hyperCardShowPartOverlays
+        )
+        return PlatformBridge.writePNG(
+            rgba: rendered.rgba,
+            width: rendered.width,
+            height: rendered.height,
+            to: url
+        )
+    }
 
     /// Directly populate Quick Look with a QuickDraw `PICT` payload (used by QA screenshot hooks).
     func setPICT(_ data: Data, fileName: String) {
@@ -746,6 +902,13 @@ final class QuickLookController {
                     CImGui_DestroyTexture(tex)
                 }
             }
+        case .hyperCard(let hc):
+            if hc.cardTextureID != ImTextureID_Invalid {
+                let tex = hc.cardTextureID
+                DeferredActionQueue.shared.enqueue {
+                    CImGui_DestroyTexture(tex)
+                }
+            }
         case .custom(let custom):
             custom.cleanup()
         default:
@@ -839,5 +1002,23 @@ final class QuickLookController {
 
         guard let texID = uploadRGBATexture(finalRGBA, width: finalW, height: finalH) else { return nil }
         return (texID, finalW, finalH, finalRGBA, pict, formatLabel)
+    }
+
+    static func decodeAndUploadHyperCard(
+        _ data: Data,
+        totalBytes: Int64
+    ) -> QuickLookHyperCardPreview? {
+        guard let stack = HyperCardStackDecoder.decode(data) else { return nil }
+        let rendered = stack.renderCardRGBA(cardIndex: 0, includePartOverlays: false)
+        let texID = uploadRGBATexture(rendered.rgba, width: rendered.width, height: rendered.height) ?? ImTextureID_Invalid
+        return QuickLookHyperCardPreview(
+            stack: stack,
+            cardIndex: 0,
+            cardTextureID: texID,
+            cardWidth: rendered.width,
+            cardHeight: rendered.height,
+            scripts: stack.allScripts(),
+            totalBytes: totalBytes
+        )
     }
 }

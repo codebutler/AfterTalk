@@ -165,7 +165,7 @@ Linking and Remote Control setup), install the official [Agent Skill](skills/aft
 | Dial-In Server (ARAP 1.0/2.0 & PPP with auto-detection) | [ARAP & PPP Dial-In (`aft talk arap`)](docs/REFERENCE.md#appletalk-operations-aft-talk) |
 | Classic Mac NetBoot Server (BSDP + TFTP + AFP) | [Classic Mac NetBoot (`aft netboot`)](docs/REFERENCE.md#classic-mac-netboot-server-aft-netboot) |
 | Network Time Server (TimeLord & SNTP/NTP) | [Network Time Server (`aft time`)](docs/REFERENCE.md#network-time-server-aft-time) |
-| Classic Mac Archives, HFS Disk Images & Resources (`.bin`, `.hqx`, `.sit`, `.zip`, `.dsk`/`.img`) | [Classic Mac Archives & Resources (`aft mac`)](docs/REFERENCE.md#classic-mac-archives-disk-images--resources-aft-mac) |
+| Classic Mac Archives, HFS Disk Images, Resources & Media Previews (`.bin`, `.hqx`, `.sit`, `.zip`, `.dsk`/`.img`, `PICT`, `PNTG` MacPaint, `STAK` HyperCard, `snd `, `styl`) | [Classic Mac Archives & Resources (`aft mac`)](docs/REFERENCE.md#classic-mac-archives-disk-images--resources-aft-mac) |
 | AI Agents / MCP Server (`aft mcp`) | [Model Context Protocol Server (`aft mcp`)](docs/REFERENCE.md#model-context-protocol-server-aft-mcp) |
 | Channel-Aware Auto-Updates (`aft update`, Sparkle 2, APT/Pacman/AppImage) | [Auto-Updates & Release Automation](docs/REFERENCE.md#channel-aware-auto-updates--release-automation) |
 | WebAssembly Browser App, Virtual LAN Demo & Embed (live Platinum app + Classic Mac emulators on an in-browser AppleTalk LAN, plus WASI embed & browser P2P) | [WebAssembly Browser App & Virtual LAN Demo](docs/REFERENCE.md#webassembly-browser-app-webgl2) · [WebAssembly Embed (`docs/WASM_EMBED.md`)](docs/WASM_EMBED.md) |

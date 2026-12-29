@@ -82,6 +82,14 @@ public struct FileTypeDetector {
             result: TypeCreator(type: "SIT!", creator: "SIT!", description: "StuffIt Archive")
         ),
 
+        // HyperCard Stack ('STAK' magic at offset 4, after 4-byte block size)
+        MagicRule(
+            offset: 4,
+            magic: Data("STAK".utf8),
+            mask: nil,
+            result: TypeCreator(type: "STAK", creator: "WILD", description: "HyperCard Stack")
+        ),
+
         // Images
         MagicRule(
             offset: 0,
@@ -308,6 +316,11 @@ public struct FileTypeDetector {
         "eps": TypeCreator(type: "EPSF", creator: "ART5", description: "EPS Image"),
         "pct": TypeCreator(type: "PICT", creator: "ttxt", description: "PICT Image"),
         "pict": TypeCreator(type: "PICT", creator: "ttxt", description: "PICT Image"),
+        "pntg": TypeCreator(type: "PNTG", creator: "MPNT", description: "MacPaint Document"),
+        "mpnt": TypeCreator(type: "PNTG", creator: "MPNT", description: "MacPaint Document"),
+        "mac": TypeCreator(type: "PNTG", creator: "MPNT", description: "MacPaint Document"),
+        "stak": TypeCreator(type: "STAK", creator: "WILD", description: "HyperCard Stack"),
+        "hc": TypeCreator(type: "STAK", creator: "WILD", description: "HyperCard Stack"),
         "ico": TypeCreator(type: "ICO ", creator: "GKON", description: "Windows Icon"),
         "icns": TypeCreator(type: "icns", creator: "MACS", description: "Mac Icon"),
         "svg": TypeCreator(type: "TEXT", creator: "GKON", description: "SVG Image"),

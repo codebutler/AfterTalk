@@ -10,6 +10,8 @@
 // - `aft mac diskimage extract <image> <innerPath> [--output <path>]`
 // - `aft mac resources <file> [--type <4cc>] [--id <int16>]`
 // - `aft mac icon <file> [--size <16|32>] [--output <png>]`
+// - `aft mac macpaint <file> [--output <png>]`
+// - `aft mac hypercard <file> [--card <n>] [--scripts] [--export-png <png>] [--export-scripts <txt>]`
 
 import ArgumentParser
 import Foundation
@@ -28,6 +30,8 @@ struct MacCommand: AsyncParsableCommand {
             DiskImage.self,
             Resources.self,
             Icon.self,
+            MacPaint.self,
+            HyperCard.self,
         ]
     )
 
@@ -148,6 +152,20 @@ struct MacCommand: AsyncParsableCommand {
                 print("Format:        Classic Mac Resource Fork")
                 print("Size:          \(data.count) bytes")
                 MacCommandHelpers.printResourceSummary(resources)
+                return
+            }
+
+            // 6b. HyperCard 1.x / 2.x Stack ('STAK')
+            if HyperCardStackDecoder.looksLikeHyperCardStack(data),
+               let stack = HyperCardStackDecoder.decode(data) {
+                MacCommandHelpers.printHyperCardSummary(stack, name: url.lastPathComponent)
+                return
+            }
+
+            // 6c. MacPaint ('PNTG') document
+            if MacPaintDecoder.looksLikeMacPaint(data),
+               let mp = MacPaintDecoder.decode(data) {
+                MacCommandHelpers.printMacPaintSummary(mp, name: url.lastPathComponent)
                 return
             }
 
@@ -614,6 +632,138 @@ struct MacCommand: AsyncParsableCommand {
             print("  Resource: '\(extracted.resourceType)' ID \(extracted.resourceID) (\(extracted.icon.width)x\(extracted.icon.height), \(pngData.count) bytes PNG)")
         }
     }
+
+    // MARK: - `aft mac macpaint`
+
+    struct MacPaint: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "macpaint",
+            abstract: "Inspect a Classic MacPaint ('PNTG') document and optionally export it as PNG"
+        )
+
+        @OptionGroup var parent: MacCommand
+
+        @Argument(help: "Path to a MacPaint ('PNTG') file (raw or MacBinary-wrapped)")
+        var file: String
+
+        @Option(name: [.short, .long], help: "Optional output PNG file path")
+        var output: String?
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let url = MacCommandHelpers.expandURL(file)
+            let data = try MacCommandHelpers.readFileData(at: url)
+
+            guard let decoded = MacPaintDecoder.decode(data) else {
+                throw ValidationError("Failed to decode '\(url.lastPathComponent)' as a MacPaint ('PNTG') document.")
+            }
+
+            MacCommandHelpers.printMacPaintSummary(decoded, name: url.lastPathComponent)
+
+            if let output, !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard let pngData = decoded.toPNG() else {
+                    throw ValidationError("Failed to encode MacPaint bitmap to PNG.")
+                }
+                let outputURL = MacCommandHelpers.expandURL(output)
+                try FileManager.default.createDirectory(
+                    at: outputURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try pngData.write(to: outputURL, options: .atomic)
+                print("Exported PNG:  \(outputURL.path) (\(pngData.count) bytes)")
+            }
+        }
+    }
+
+    // MARK: - `aft mac hypercard`
+
+    struct HyperCard: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "hypercard",
+            abstract: "Inspect a Classic HyperCard 1.x/2.x ('STAK') stack, export a card PNG, or dump HyperTalk scripts"
+        )
+
+        @OptionGroup var parent: MacCommand
+
+        @Argument(help: "Path to a HyperCard ('STAK') stack file (raw or MacBinary-wrapped)")
+        var file: String
+
+        @Option(name: [.short, .long], help: "1-based card number to inspect or render (default: 1)")
+        var card: Int = 1
+
+        @Flag(name: .long, help: "Print all HyperTalk scripts in the stack to stdout")
+        var scripts: Bool = false
+
+        @Option(name: .long, help: "Export the selected card as a PNG image")
+        var exportPng: String?
+
+        @Option(name: .long, help: "Export all HyperTalk scripts to a plain-text file")
+        var exportScripts: String?
+
+        @Flag(name: .long, help: "Omit field and button overlays when rendering card PNG")
+        var noOverlays: Bool = false
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let url = MacCommandHelpers.expandURL(file)
+            let data = try MacCommandHelpers.readFileData(at: url)
+
+            guard let stack = HyperCardStackDecoder.decode(data) else {
+                throw ValidationError("Failed to decode '\(url.lastPathComponent)' as a HyperCard ('STAK') stack.")
+            }
+
+            MacCommandHelpers.printHyperCardSummary(stack, name: url.lastPathComponent)
+
+            if !stack.cards.isEmpty {
+                let cardIdx = card - 1
+                guard cardIdx >= 0 && cardIdx < stack.cards.count else {
+                    throw ValidationError("--card \(card) is out of range (stack has \(stack.cards.count) card\(stack.cards.count == 1 ? "" : "s")).")
+                }
+                let activeCard = stack.cards[cardIdx]
+                let activeBg = stack.background(for: activeCard)
+                let cardTitle = activeCard.name.isEmpty ? "" : " \"\(activeCard.name.sanitizedForDisplay())\""
+                print("Selected Card: #\(card) (ID \(activeCard.id)\(cardTitle), background ID \(activeCard.backgroundID))")
+                let allParts = (activeBg?.parts ?? []) + activeCard.parts
+                for part in allParts {
+                    let scope = part.isBackgroundPart ? "bkgnd" : "card"
+                    let kind = part.kind.rawValue
+                    let namePart = part.name.isEmpty ? "" : " \"\(part.name.sanitizedForDisplay())\""
+                    let text = stack.resolvedText(for: part, on: activeCard, background: activeBg)
+                    let textPreview = text.isEmpty ? "" : " -> \"\(text.replacingOccurrences(of: "\n", with: "\\n").prefix(60))\""
+                    print("  [\(scope) \(kind) #\(part.id)]\(namePart) \(part.style.label) (\(part.rect.left),\(part.rect.top),\(part.rect.right),\(part.rect.bottom))\(textPreview)")
+                }
+
+                if let exportPng, !exportPng.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    guard let pngData = stack.renderCardPNG(cardIndex: cardIdx, includePartOverlays: !noOverlays) else {
+                        throw ValidationError("Failed to render HyperCard card #\(card) to PNG.")
+                    }
+                    let pngURL = MacCommandHelpers.expandURL(exportPng)
+                    try FileManager.default.createDirectory(
+                        at: pngURL.deletingLastPathComponent(),
+                        withIntermediateDirectories: true
+                    )
+                    try pngData.write(to: pngURL, options: .atomic)
+                    print("Exported PNG:  \(pngURL.path) (\(pngData.count) bytes)")
+                }
+            }
+
+            if scripts {
+                print("")
+                print(stack.exportAllScriptsText(stackName: url.lastPathComponent))
+            }
+
+            if let exportScripts, !exportScripts.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let txtURL = MacCommandHelpers.expandURL(exportScripts)
+                let txt = stack.exportAllScriptsText(stackName: url.lastPathComponent)
+                try FileManager.default.createDirectory(
+                    at: txtURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try Data(txt.utf8).write(to: txtURL, options: .atomic)
+                print("Exported Scripts: \(txtURL.path) (\(stack.allScripts().count) script(s))")
+            }
+        }
+    }
 }
 
 // MARK: - Shared Helpers for `aft mac`
@@ -1000,5 +1150,27 @@ private enum MacCommandHelpers {
             line += "|"
             print(line)
         }
+    }
+
+    static func printMacPaintSummary(_ decoded: DecodedMacPaint, name: String) {
+        print("Format:        Classic MacPaint ('PNTG')\(decoded.hadMacBinaryHeader ? " [MacBinary-wrapped]" : "")")
+        print("Name:          \(name.sanitizedForDisplay())")
+        print("Dimensions:    \(decoded.width) x \(decoded.height) pixels (1-bit monochrome, \(decoded.decodedScanlines)/720 scanlines)")
+        print("Header Ver:    \(decoded.version) (\(decoded.hasCustomPatterns ? "\(decoded.patterns.count) custom patterns" : "default patterns"))")
+    }
+
+    static func printHyperCardSummary(_ stack: HyperCardStack, name: String) {
+        let genLabel = stack.isHyperCard2 ? "HyperCard 2.x" : "HyperCard 1.x"
+        print("Format:        \(genLabel) Stack ('STAK', format v\(stack.formatVersion))\(stack.hadMacBinaryHeader ? " [MacBinary-wrapped]" : "")")
+        print("Name:          \(name.sanitizedForDisplay())")
+        print("Created By:    HyperCard \(stack.createdByVersion) (modified by \(stack.modifiedByVersion))")
+        print("Card Size:     \(stack.cardWidth) x \(stack.cardHeight) pixels")
+        print("Contents:      \(stack.cards.count) card\(stack.cards.count == 1 ? "" : "s"), \(stack.backgrounds.count) background\(stack.backgrounds.count == 1 ? "" : "s"), \(stack.bitmaps.count) bitmap\(stack.bitmaps.count == 1 ? "" : "s"), \(stack.allScripts().count) script\(stack.allScripts().count == 1 ? "" : "s")")
+        print("User Level:    \(stack.userLevelLabel)")
+        let blocksSummary = stack.blockCounts
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value)" }
+            .joined(separator: " ")
+        print("Blocks:        \(blocksSummary)")
     }
 }

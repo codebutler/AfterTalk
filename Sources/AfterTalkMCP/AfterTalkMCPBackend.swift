@@ -267,6 +267,14 @@ public protocol AfterTalkMCPBackend: Sendable {
         format: String,
         macBinaryVersion: Int?
     ) async throws -> Value
+    func decodeMedia(
+        target: FileTarget,
+        format: String,
+        cardIndex: Int,
+        includeScripts: Bool,
+        includeImage: Bool,
+        includePartOverlays: Bool
+    ) async throws -> (payload: Value, mediaContent: [Tool.Content])
 
     // MARK: Network Time Client (TimeLord ATP + SNTP UDP 123)
     func queryTime(
@@ -777,6 +785,17 @@ public extension AfterTalkMCPBackend {
         timeoutSeconds: Double
     ) async throws -> Value {
         throw AfterTalkMCPError.notSupported("timbuktu_clipboard_set is not implemented on this backend.")
+    }
+
+    func decodeMedia(
+        target: FileTarget,
+        format: String,
+        cardIndex: Int,
+        includeScripts: Bool,
+        includeImage: Bool,
+        includePartOverlays: Bool
+    ) async throws -> (payload: Value, mediaContent: [Tool.Content]) {
+        throw AfterTalkMCPError.notSupported("mac_decode_media is not implemented on this backend.")
     }
 }
 #endif

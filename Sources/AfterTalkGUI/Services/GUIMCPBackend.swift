@@ -282,6 +282,24 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         try await standalone.encodeArchive(source: source, outputLocalPath: outputLocalPath, format: format, macBinaryVersion: macBinaryVersion)
     }
 
+    func decodeMedia(
+        target: FileTarget,
+        format: String,
+        cardIndex: Int,
+        includeScripts: Bool,
+        includeImage: Bool,
+        includePartOverlays: Bool
+    ) async throws -> (payload: Value, mediaContent: [Tool.Content]) {
+        try await standalone.decodeMedia(
+            target: target,
+            format: format,
+            cardIndex: cardIndex,
+            includeScripts: includeScripts,
+            includeImage: includeImage,
+            includePartOverlays: includePartOverlays
+        )
+    }
+
     // MARK: - Network Time & Printing Clients
 
     func queryTime(
