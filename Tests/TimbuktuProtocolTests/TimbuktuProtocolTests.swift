@@ -339,7 +339,9 @@ struct TimbuktuProtocolTests {
             // Expected — must throw cleanly without double-closing channel on shut-down EventLoop.
         }
         let elapsed = ContinuousClock.now - start
-        #expect(elapsed < .seconds(5))
+        // Generous upper bound for heavily loaded 3-core parallel CI runners;
+        // before the double-teardown fix this call deadlocked indefinitely.
+        #expect(elapsed < .seconds(30))
     }
     #endif
 }
