@@ -1,0 +1,380 @@
+// p2p-nostr.mjs
+// Browser-native Nostr NIP-01 WebSocket relay pool for AfterTalk P2P signaling,
+// 100% wire-compatible with native Swift `NostrRelayPool` in
+// `Sources/AppleTalkP2P/TrysteroSignaling.swift` (ZERO Wisp dependency!).
+//
+// Connects directly to public Nostr relays (`TrysteroTopics.defaultRelays`) via
+// standard browser `WebSocket`, handles multi-relay event deduplication, clean
+// exponential reconnect backoff, and supports `?offline=1` / `?nonostr=1` and
+// injectable `WebSocketImpl` for deterministic offline unit & CI tests.
+
+import {
+  DEFAULT_NOSTR_RELAYS,
+  buildSignedNostrEvent,
+  randomBytes,
+} from './p2p-crypto.mjs';
+
+const MAX_SEEN_IDS = 4096;
+const RECONNECT_BASE_MS = 2000;
+const RECONNECT_MAX_MS = 15000;
+
+export function makeSubscribeFrame(subId, topicTag, since = null) {
+  const filter = { kinds: [20000, 30078], '#t': [topicTag] };
+  if (typeof since === 'number' && Number.isFinite(since)) {
+    filter.since = Math.trunc(since);
+  }
+  return JSON.stringify(['REQ', subId, filter]);
+}
+
+export function makeCloseFrame(subId) {
+  return JSON.stringify(['CLOSE', subId]);
+}
+
+export function parseNostrEventFrame(text) {
+  if (typeof text !== 'string' || !text.startsWith('[')) return null;
+  let arr;
+  try {
+    arr = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(arr) || arr.length < 3 || arr[0] !== 'EVENT') return null;
+  const obj = arr[2];
+  if (!obj || typeof obj !== 'object') return null;
+  if (typeof obj.id !== 'string' || typeof obj.content !== 'string' || !Array.isArray(obj.tags)) {
+    return null;
+  }
+  const tTagEntry = obj.tags.find((t) => Array.isArray(t) && t.length >= 2 && t[0] === 't');
+  if (!tTagEntry || typeof tTagEntry[1] !== 'string') return null;
+  const createdAt = typeof obj.created_at === 'number'
+    ? Math.trunc(obj.created_at)
+    : Math.floor(Date.now() / 1000);
+  return {
+    id: obj.id,
+    topicTag: tTagEntry[1],
+    content: obj.content,
+    createdAt,
+    kind: obj.kind,
+    pubkey: obj.pubkey,
+  };
+}
+
+/**
+ * Multi-relay NIP-01 Nostr signaling pool matching `Sources/AppleTalkP2P/TrysteroSignaling.swift`.
+ */
+export class NostrRelayPool {
+  /**
+   * @param {object} [opts]
+   * @param {string[]} [opts.relays]
+   * @param {boolean} [opts.disabled=false]
+   * @param {typeof WebSocket|null} [opts.WebSocketImpl]
+   * @param {(ev: { id: string, topicTag: string, content: string, createdAt: number, relayUrl: string }) => void} [opts.onEvent]
+   * @param {(statuses: Array<object>) => void} [opts.onStatusChange]
+   * @param {Uint8Array} [opts.ephemeralNostrSecret]
+   */
+  constructor(opts = {}) {
+    const rawRelays = Array.isArray(opts.relays) && opts.relays.length > 0
+      ? opts.relays
+      : DEFAULT_NOSTR_RELAYS;
+    this.relays = rawRelays
+      .map((u) => String(u || '').trim())
+      .filter((u) => /^wss?:\/\//i.test(u));
+    if (this.relays.length === 0) {
+      this.relays = [...DEFAULT_NOSTR_RELAYS];
+    }
+
+    this.disabled = Boolean(opts.disabled);
+    this._WebSocket = opts.WebSocketImpl !== undefined
+      ? opts.WebSocketImpl
+      : (globalThis.WebSocket ?? null);
+    this.onEvent = opts.onEvent ?? null;
+    this.onStatusChange = opts.onStatusChange ?? null;
+    this._ephemeralSecret = opts.ephemeralNostrSecret ?? randomBytes(32);
+
+    this.running = false;
+    /** @type {Map<string, number|null>} topicTag -> since */
+    this._subscriptions = new Map();
+    /** @type {Map<string, object>} url -> relay slot */
+    this._slots = new Map();
+    this._seenIds = new Set();
+    this._seenOrder = [];
+
+    for (const url of this.relays) {
+      this._slots.set(url, this._makeSlot(url));
+    }
+  }
+
+  _makeSlot(url) {
+    return {
+      url,
+      ws: null,
+      state: 'disconnected',
+      lastError: null,
+      lastConnectedAt: null,
+      eventsReceived: 0,
+      eventsPublished: 0,
+      reconnectTimer: null,
+      reconnectAttempts: 0,
+    };
+  }
+
+  /**
+   * Replaces the configured relay list (reconnecting cleanly if currently running).
+   * @param {string[]} nextRelays
+   */
+  setRelays(nextRelays) {
+    const cleaned = (Array.isArray(nextRelays) ? nextRelays : [])
+      .map((u) => String(u || '').trim())
+      .filter((u) => /^wss?:\/\//i.test(u));
+    const effective = cleaned.length > 0 ? cleaned : [...DEFAULT_NOSTR_RELAYS];
+    if (effective.length === this.relays.length && effective.every((u, i) => u === this.relays[i])) {
+      return;
+    }
+    const wasRunning = this.running;
+    if (wasRunning) this.stop();
+    this.relays = effective;
+    this._slots.clear();
+    for (const url of this.relays) {
+      this._slots.set(url, this._makeSlot(url));
+    }
+    if (wasRunning) this.start();
+  }
+
+  start() {
+    if (this.running) return;
+    this.running = true;
+    if (this.disabled || !this._WebSocket) {
+      this._emitStatus();
+      return;
+    }
+    for (const slot of this._slots.values()) {
+      this._connectSlot(slot);
+    }
+    this._emitStatus();
+  }
+
+  stop() {
+    if (!this.running) return;
+    this.running = false;
+    for (const slot of this._slots.values()) {
+      if (slot.reconnectTimer) {
+        clearTimeout(slot.reconnectTimer);
+        slot.reconnectTimer = null;
+      }
+      slot.reconnectAttempts = 0;
+      const ws = slot.ws;
+      slot.ws = null;
+      slot.state = 'disconnected';
+      slot.lastError = null;
+      if (ws) {
+        try {
+          ws.onopen = null;
+          ws.onmessage = null;
+          ws.onerror = null;
+          ws.onclose = null;
+          ws.close();
+        } catch {}
+      }
+    }
+    this._emitStatus();
+  }
+
+  _subId(topicTag) {
+    return `aft-${String(topicTag).slice(0, 12)}`;
+  }
+
+  subscribe(topicTag, since = null) {
+    const key = String(topicTag);
+    this._subscriptions.set(key, since);
+    const frame = makeSubscribeFrame(this._subId(key), key, since);
+    for (const slot of this._slots.values()) {
+      if (slot.state === 'connected' && slot.ws) {
+        this._sendRaw(slot, frame);
+      }
+    }
+  }
+
+  unsubscribe(topicTag) {
+    const key = String(topicTag);
+    if (!this._subscriptions.has(key)) return;
+    this._subscriptions.delete(key);
+    const frame = makeCloseFrame(this._subId(key));
+    for (const slot of this._slots.values()) {
+      if (slot.state === 'connected' && slot.ws) {
+        this._sendRaw(slot, frame);
+      }
+    }
+  }
+
+  publish(topicTag, content, ephemeral = true) {
+    const kind = ephemeral ? 20000 : 30078;
+    const built = buildSignedNostrEvent({
+      secretKey32: this._ephemeralSecret,
+      kind,
+      topicTag,
+      content,
+    });
+    if (!built) {
+      throw new Error('Failed to sign NIP-01 Nostr event');
+    }
+    this._recordSeen(built.id);
+    let sent = 0;
+    for (const slot of this._slots.values()) {
+      if (slot.state === 'connected' && slot.ws) {
+        if (this._sendRaw(slot, built.frame)) {
+          slot.eventsPublished++;
+          sent++;
+        }
+      }
+    }
+    if (sent > 0) this._emitStatus();
+    return { id: built.id, sentCount: sent, event: built.event };
+  }
+
+  connectedRelayCount() {
+    let count = 0;
+    for (const slot of this._slots.values()) {
+      if (slot.state === 'connected') count++;
+    }
+    return count;
+  }
+
+  relayStatuses() {
+    return this.relays.map((url) => {
+      const slot = this._slots.get(url);
+      if (!slot) {
+        return {
+          url,
+          state: 'disconnected',
+          lastError: null,
+          lastConnectedAt: null,
+          eventsReceived: 0,
+          eventsPublished: 0,
+        };
+      }
+      return {
+        url: slot.url,
+        state: slot.state,
+        lastError: slot.lastError,
+        lastConnectedAt: slot.lastConnectedAt,
+        eventsReceived: slot.eventsReceived,
+        eventsPublished: slot.eventsPublished,
+      };
+    });
+  }
+
+  _connectSlot(slot) {
+    if (!this.running || this.disabled || !this._WebSocket) return;
+    if (slot.reconnectTimer) {
+      clearTimeout(slot.reconnectTimer);
+      slot.reconnectTimer = null;
+    }
+    slot.state = 'connecting';
+    slot.lastError = null;
+
+    let ws;
+    try {
+      ws = new this._WebSocket(slot.url);
+    } catch (err) {
+      slot.state = 'failed';
+      slot.lastError = String(err?.message || err);
+      this._scheduleReconnect(slot);
+      this._emitStatus();
+      return;
+    }
+    slot.ws = ws;
+
+    ws.onopen = () => {
+      if (!this.running || slot.ws !== ws) {
+        try { ws.close(); } catch {}
+        return;
+      }
+      slot.state = 'connected';
+      slot.lastError = null;
+      slot.lastConnectedAt = Date.now();
+      slot.reconnectAttempts = 0;
+      for (const [topic, since] of this._subscriptions.entries()) {
+        this._sendRaw(slot, makeSubscribeFrame(this._subId(topic), topic, since));
+      }
+      this._emitStatus();
+    };
+
+    ws.onmessage = (ev) => {
+      if (!this.running || slot.ws !== ws) return;
+      const text = typeof ev?.data === 'string' ? ev.data : '';
+      if (!text) return;
+      const parsed = parseNostrEventFrame(text);
+      if (!parsed) return;
+      slot.eventsReceived++;
+      if (!this._recordSeen(parsed.id)) return;
+      try {
+        this.onEvent?.({ ...parsed, relayUrl: slot.url });
+      } catch {}
+    };
+
+    ws.onerror = () => {
+      if (slot.ws !== ws) return;
+      slot.lastError = 'WebSocket connection error';
+      if (slot.state !== 'connected') {
+        slot.state = 'failed';
+        this._emitStatus();
+      }
+    };
+
+    ws.onclose = () => {
+      if (slot.ws !== ws) return;
+      slot.ws = null;
+      if (!this.running) {
+        slot.state = 'disconnected';
+        this._emitStatus();
+        return;
+      }
+      slot.state = slot.lastError ? 'failed' : 'disconnected';
+      this._emitStatus();
+      this._scheduleReconnect(slot);
+    };
+  }
+
+  _scheduleReconnect(slot) {
+    if (!this.running || this.disabled || slot.reconnectTimer) return;
+    const delay = Math.min(
+      RECONNECT_MAX_MS,
+      RECONNECT_BASE_MS * Math.pow(2, Math.min(slot.reconnectAttempts, 4)),
+    );
+    slot.reconnectAttempts++;
+    slot.reconnectTimer = setTimeout(() => {
+      slot.reconnectTimer = null;
+      if (this.running && !slot.ws) {
+        this._connectSlot(slot);
+      }
+    }, delay);
+    slot.reconnectTimer.unref?.();
+  }
+
+  _sendRaw(slot, text) {
+    try {
+      if (slot.ws && (slot.ws.readyState === undefined || slot.ws.readyState === 1)) {
+        slot.ws.send(text);
+        return true;
+      }
+    } catch {}
+    return false;
+  }
+
+  _recordSeen(id) {
+    if (this._seenIds.has(id)) return false;
+    this._seenIds.add(id);
+    this._seenOrder.push(id);
+    if (this._seenOrder.length > MAX_SEEN_IDS) {
+      const evicted = this._seenOrder.shift();
+      this._seenIds.delete(evicted);
+    }
+    return true;
+  }
+
+  _emitStatus() {
+    try {
+      this.onStatusChange?.(this.relayStatuses());
+    } catch {}
+  }
+}
