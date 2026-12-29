@@ -45,6 +45,41 @@ public final class Application {
     /// Optional callback to veto or confirm application termination (e.g., when background services are running).
     @MainActor public static var onShouldTerminate: (() -> NSApplication.TerminateReply)?
 
+    /// True whenever an active view animation (e.g., Network Map packet pulses, transceiver LEDs,
+    /// or smooth camera pan) requires continuous animation frames; `false` at rest.
+    @MainActor public static private(set) var needsAnimationFrame: Bool = false
+
+    private static let redrawLock = NSLock()
+    nonisolated(unsafe) private static var pendingRedrawFlag: Bool = false
+
+    /// Requests that the render loop stay awake for active view animations until they settle.
+    @MainActor
+    public static func requestAnimationFrame() {
+        needsAnimationFrame = true
+    }
+
+    /// Thread-safely marks the GUI dirty when background network I/O arrives between frames.
+    nonisolated public static func requestRedraw() {
+        redrawLock.lock()
+        pendingRedrawFlag = true
+        redrawLock.unlock()
+    }
+
+    /// True if background activity requested a redraw since the last rendered frame.
+    nonisolated public static var hasPendingRedraw: Bool {
+        redrawLock.lock()
+        defer { redrawLock.unlock() }
+        return pendingRedrawFlag
+    }
+
+    @MainActor
+    internal static func beginAnimationFrameCycle() {
+        needsAnimationFrame = false
+        redrawLock.lock()
+        pendingRedrawFlag = false
+        redrawLock.unlock()
+    }
+
     /// Request a crisp Retina PNG snapshot of currently visible native windows (and open child popups).
     /// Pass `focusedOnly: true` to capture only the active/frontmost window (plus any child popup).
     @MainActor
@@ -271,6 +306,7 @@ public final class Application {
         )
 
         let renderNativeFrame: @MainActor () -> Void = {
+            Application.beginAnimationFrameCycle()
             ImGuiBootstrap.prepareFrame()
             NativeWindowManager.shared.beginFrame()
             scene.render()
@@ -600,6 +636,7 @@ private final class HeadlessMetalRenderer<S: Scene> {
             return
         }
 
+        Application.beginAnimationFrameCycle()
         ImGuiBootstrap.prepareFrame()
         ImGui_ImplMetal_Bridge_NewFrame(Unmanaged.passUnretained(renderPassDescriptor).toOpaque())
 
@@ -778,7 +815,35 @@ public final class Application {
     @MainActor public static var onDropFiles: ((ExternalFileDropEvent) -> Void)?
     @MainActor public static var externalFileDragState: ExternalFileDragState = .inactive
     @MainActor public static var onReopen: ((Bool) -> Void)?
+    @MainActor public static private(set) var needsAnimationFrame: Bool = false
+    private static let redrawLock = NSLock()
+    nonisolated(unsafe) private static var pendingRedrawFlag: Bool = false
     @MainActor private static var pendingSnapshot: (url: URL, focusedOnly: Bool, completion: (() -> Void)?)?
+
+    @MainActor
+    public static func requestAnimationFrame() {
+        needsAnimationFrame = true
+    }
+
+    nonisolated public static func requestRedraw() {
+        redrawLock.lock()
+        pendingRedrawFlag = true
+        redrawLock.unlock()
+    }
+
+    nonisolated public static var hasPendingRedraw: Bool {
+        redrawLock.lock()
+        defer { redrawLock.unlock() }
+        return pendingRedrawFlag
+    }
+
+    @MainActor
+    private static func beginAnimationFrameCycle() {
+        needsAnimationFrame = false
+        redrawLock.lock()
+        pendingRedrawFlag = false
+        redrawLock.unlock()
+    }
 
     private var window: OpaquePointer?
     private var glContext: SDL_GLContext?
@@ -831,6 +896,7 @@ public final class Application {
             SystemTray.tickAll()
 
             if showsMainWindow {
+                Application.beginAnimationFrameCycle()
                 ImGuiBootstrap.prepareFrame()
 
                 ImGui_ImplOpenGL3_NewFrame()
@@ -866,6 +932,7 @@ public final class Application {
                 }
             } else {
                 // Native Multi-Window Mode (Wayland xdg_toplevel / xdg_popup & X11)
+                Application.beginAnimationFrameCycle()
                 ImGuiBootstrap.prepareFrame()
                 NativeWindowManager.shared.beginFrame()
                 scene.render()
