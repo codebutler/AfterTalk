@@ -640,8 +640,10 @@ public enum AirPrintJobRenderer {
             for y in 0..<h {
                 for x in 0..<w {
                     let idx = (y * w + x) * 4
-                    let luma = Float(Int(page.rgba[idx]) * 299 + Int(page.rgba[idx + 1]) * 587 + Int(page.rgba[idx + 2]) * 114) / 1000.0
-                    err[y * w + x] = luma
+                    let r = Int(page.rgba[idx]) * 299
+                    let g = Int(page.rgba[idx + 1]) * 587
+                    let b = Int(page.rgba[idx + 2]) * 114
+                    err[y * w + x] = Float(r + g + b) / 1000.0
                 }
             }
             for y in 0..<h {

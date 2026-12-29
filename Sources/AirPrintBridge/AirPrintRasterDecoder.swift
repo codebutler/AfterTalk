@@ -320,9 +320,7 @@ public enum AppleURFCodec {
         case .sGray, .deviceGray:
             row.reserveCapacity(page.width)
             for x in 0..<page.width {
-                let px = page.pixel(x: x, y: y)
-                let luma = UInt8((Int(px.r) * 299 + Int(px.g) * 587 + Int(px.b) * 114) / 1000)
-                row.append(luma)
+                row.append(rgbLuminance(page.pixel(x: x, y: y)))
             }
         case .deviceCMYK:
             row.reserveCapacity(page.width * 4)
@@ -655,8 +653,7 @@ public enum PWGRasterCodec {
         if bitsPerColor == 1 {
             var row = [UInt8](repeating: 0, count: bytesPerLine)
             for x in 0..<page.width {
-                let px = page.pixel(x: x, y: y)
-                let luma = (Int(px.r) * 299 + Int(px.g) * 587 + Int(px.b) * 114) / 1000
+                let luma = Int(rgbLuminance(page.pixel(x: x, y: y)))
                 let bitIsSet = (colorSpace == .black) ? (luma < 128) : (luma >= 128)
                 if bitIsSet {
                     row[x >> 3] |= (0x80 >> (x & 7))
@@ -670,11 +667,9 @@ public enum PWGRasterCodec {
             let px = page.pixel(x: x, y: y)
             switch colorSpace {
             case .black:
-                let luma = UInt8((Int(px.r) * 299 + Int(px.g) * 587 + Int(px.b) * 114) / 1000)
-                row.append(255 - luma)
+                row.append(255 - rgbLuminance(px))
             case .deviceGray, .sGray:
-                let luma = UInt8((Int(px.r) * 299 + Int(px.g) * 587 + Int(px.b) * 114) / 1000)
-                row.append(luma)
+                row.append(rgbLuminance(px))
             case .deviceRGB, .sRGB, .adobeRGB:
                 row.append(contentsOf: [px.r, px.g, px.b])
             case .cmyk:
@@ -886,6 +881,14 @@ private func cieLabToRGB(lByte: UInt8, aByte: UInt8, bByte: UInt8) -> (UInt8, UI
     let g = toSRGB(-0.9689 * X + 1.8758 * Y + 0.0415 * Z)
     let bl = toSRGB(0.0557 * X - 0.2040 * Y + 1.0570 * Z)
     return (r, g, bl)
+}
+
+private func rgbLuminance(_ px: RasterColor) -> UInt8 {
+    let r = Int(px.r) * 299
+    let g = Int(px.g) * 587
+    let b = Int(px.b) * 114
+    let sum = (r + g + b) / 1000
+    return UInt8(clamping: sum)
 }
 
 private func doublePow(_ base: Double, _ exponent: Double) -> Double {

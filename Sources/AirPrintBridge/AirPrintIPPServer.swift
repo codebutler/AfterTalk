@@ -28,7 +28,7 @@ import Logging
 import NIOCore
 import NIOHTTP1
 import NIOPosix
-public import PAPProtocol
+import PAPProtocol
 
 // MARK: - Live Printer Status Probe Model
 
