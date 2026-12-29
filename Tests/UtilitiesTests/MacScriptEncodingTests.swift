@@ -22,6 +22,8 @@ struct MacScriptEncodingTests {
             "日本語ファイル.txt",
             "東京・大阪_2026",
         ]
+        #expect(MacJapaneseTable.shiftJISToUnicode.count == MacJapaneseTable.totalEntries)
+        #expect(MacJapaneseTable.shiftJISToUnicode.filter { $0 != 0 }.count == 9604)
         for sample in samples {
             let encoded = MacScriptEncoding.shiftJIS.encode(sample)
             #expect(encoded != nil, "Expected Shift-JIS encoding to succeed for '\(sample)'")
