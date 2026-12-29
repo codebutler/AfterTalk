@@ -29,10 +29,7 @@ extension ScreenshotCapture {
         await waitFrames(250)
 
         let printing = appState.printSharingService
-        let outDir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Downloads")
-            .appendingPathComponent("AfterTalk Prints")
-            .path
+        let outDir = "/Users/Shared/AfterTalk Prints"
 
         printing.printerName = "AfterTalk"
         printing.selectedInterface = LToUDPConstants.interfaceString()
@@ -40,14 +37,17 @@ extension ScreenshotCapture {
         printing.outputDirectory = outDir
         printing.enableLaserWriter = true
         printing.enableImageWriterII = true
-        printing.enableImageWriterLQ = false
+        printing.enableImageWriterLQ = true
         printing.enableDeskWriter = true
         printing.enableStyleWriter = false
-        printing.enableLPR = false
+        printing.imageWriterGreenBar = true
+        printing.enableLPR = true
+        printing.lprPort = "1515"
         printing.isRunning = true
         printing.boundInterface = LToUDPConstants.interfaceString()
         printing.boundAddress = "65280.1"
-        printing.activePrinterSummary = "LaserWriter, ImageWriter II, DeskWriter"
+        printing.boundLPRAddress = "192.168.1.42:1515"
+        printing.activePrinterSummary = "LaserWriter, ImageWriter II, ImageWriter LQ, DeskWriter"
 
         printing.enableAirPrintBridge = true
         printing.airPrintBindHost = "0.0.0.0"
@@ -130,10 +130,24 @@ extension ScreenshotCapture {
             ),
             ReceivedPrintJobRecord(
                 id: UUID(),
+                title: "Quarterly Report",
+                fromAddress: "192.168.1.88",
+                byteCount: 24_576,
+                receivedAt: Date().addingTimeInterval(-180),
+                format: "PDF",
+                detail: "Saved Quarterly Report.pdf",
+                outputPath: "\(outDir)/Quarterly Report.pdf",
+                transport: .lpr,
+                printerType: .laserWriter,
+                userHost: "alex@mac9",
+                queue: "laserwriter"
+            ),
+            ReceivedPrintJobRecord(
+                id: UUID(),
                 title: "Recipe Card",
                 fromAddress: "192.168.1.50",
                 byteCount: 95_232,
-                receivedAt: Date().addingTimeInterval(-210),
+                receivedAt: Date().addingTimeInterval(-290),
                 format: "Forwarded",
                 detail: "image/pwg-raster (1p) -> DeskWriter Color -> HP DeskWriter 660C",
                 outputPath: nil,
@@ -157,26 +171,38 @@ extension ScreenshotCapture {
         ]
         printing.selectedJobIndex = 0
 
-        for (mode, suffix) in [(AppearanceMode.light, "light"), (AppearanceMode.dark, "dark")] {
+        let fm = FileManager.default
+        let lightDir = outputDir.appendingPathComponent("light", isDirectory: true)
+        let darkDir = outputDir.appendingPathComponent("dark", isDirectory: true)
+        try? fm.createDirectory(at: lightDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: darkDir, withIntermediateDirectories: true)
+
+        for (mode, themeDir) in [(AppearanceMode.light, lightDir), (AppearanceMode.dark, darkDir)] {
             appState.appearanceOverride = mode
             appState.applyCurrentAppearance()
             await waitFrames(250)
 
-            // 1. Settings -> Printing -> AirPrint Bridge tab
+            // 1. Settings -> Printing -> Virtual Printers tab
             appState.showPrinters = false
-            printing.selectedSettingsTab = 1
+            printing.selectedSettingsTab = 0
             appState.selectedSettingsTab = 3
             appState.showSettings = true
             SetWindowFocus.now(AfterTalkWindowID.settings)
             await waitFrames(300)
-            await snap("airprint-settings-\(suffix).png", in: outputDir, focusedOnly: true)
+            await snap("printing.png", in: themeDir, focusedOnly: true)
 
-            // 2. Printing Activity window showing AirPrint Bridge + AirPrint jobs
+            // 2. Settings -> Printing -> AirPrint Bridge tab
+            printing.selectedSettingsTab = 1
+            SetWindowFocus.now(AfterTalkWindowID.settings)
+            await waitFrames(300)
+            await snap("printing-airprint.png", in: themeDir, focusedOnly: true)
+
+            // 3. Printing Activity window showing Virtual Printers + AirPrint Bridge + jobs
             appState.showSettings = false
             appState.showPrinters = true
             SetWindowFocus.now(AfterTalkWindowID.printers)
             await waitFrames(300)
-            await snap("airprint-activity-\(suffix).png", in: outputDir, focusedOnly: true)
+            await snap("printing-activity.png", in: themeDir, focusedOnly: true)
         }
 
         appState.showPrinters = false

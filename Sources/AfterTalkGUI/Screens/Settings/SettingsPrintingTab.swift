@@ -50,27 +50,26 @@ extension SettingsScreen {
         let control: SettingsServiceControl
 
         if printing.isAnyRunning {
-            var parts: [String] = []
-            if printing.isRunning {
-                let summary = printing.activePrinterSummary.isEmpty
-                    ? printing.enabledPrinterTypes.map(\.displayName).joined(separator: ", ")
-                    : printing.activePrinterSummary
-                parts.append("Virtual: \(summary.isEmpty ? "LPR" : summary)")
-            }
-            if printing.isAirPrintRunning {
-                let count = printing.sharedAirPrintPrinters.count
-                let addr = printing.airPrintBoundAddress.isEmpty ? ":\(printing.airPrintPort)" : printing.airPrintBoundAddress
-                parts.append("AirPrint \(addr) (\(PlatinumForm.plural(count, "printer")))")
-            }
+            let jobSuffix = "\(PlatinumForm.plural(printing.receivedJobs.count, "print job"))."
             if printing.isRunning && printing.isAirPrintRunning {
                 title = "Virtual Printers & AirPrint are on."
+                let virtualCount = max(printing.enabledPrinterTypes.count, printing.enableLPR ? 1 : 0)
+                let airPrintCount = printing.sharedAirPrintPrinters.count
+                let addr = printing.airPrintBoundAddress.isEmpty ? ":\(printing.airPrintPort)" : printing.airPrintBoundAddress
+                subtitle = "Virtual: \(PlatinumForm.plural(virtualCount, "printer")) · AirPrint \(addr) (\(PlatinumForm.plural(airPrintCount, "printer"))) · \(jobSuffix)"
             } else if printing.isAirPrintRunning {
                 title = "AirPrint Bridge is on."
+                let count = printing.sharedAirPrintPrinters.count
+                let addr = printing.airPrintBoundAddress.isEmpty ? ":\(printing.airPrintPort)" : printing.airPrintBoundAddress
+                subtitle = "Listening on \(addr) · \(PlatinumForm.plural(count, "printer")) · \(jobSuffix)"
             } else {
                 let activeCount = printing.enabledPrinterTypes.count
                 title = activeCount > 1 ? "Virtual Printers are on." : "Virtual Printer is on."
+                let summary = printing.activePrinterSummary.isEmpty
+                    ? printing.enabledPrinterTypes.map(\.displayName).joined(separator: ", ")
+                    : printing.activePrinterSummary
+                subtitle = "Advertising \(summary.isEmpty ? "LPR" : summary) · \(jobSuffix)"
             }
-            subtitle = "\(parts.joined(separator: " · ")) · \(PlatinumForm.plural(printing.receivedJobs.count, "print job"))."
             control = .running { [self] in printing.stopAllPrintServices() }
         } else if printing.isAnyStarting {
             title = printing.isAirPrintStarting && !printing.isStarting

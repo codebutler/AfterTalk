@@ -163,9 +163,9 @@ aft afp mount "$HOME/MacShare" --host 192.168.1.50 \
 
 ---
 
-## `aft print` — AppleTalk PAP & LPR printing
+## `aft print` — AppleTalk PAP, LPR & AirPrint
 
-Discover classic AppleTalk printers, send files to vintage printers, or host virtual PostScript, ImageWriter, DeskWriter, StyleWriter, and LPR printers.
+Discover classic AppleTalk printers, send files to vintage printers, host virtual PostScript, ImageWriter, DeskWriter, StyleWriter, and LPR printers, or bridge physical AppleTalk printers onto AirPrint / IPP 2.0.
 
 | Subcommand | Description | Key flags |
 | --- | --- | --- |
@@ -173,6 +173,8 @@ Discover classic AppleTalk printers, send files to vintage printers, or host vir
 | `aft print status <printer>` | Query PAP status string from a printer | `--type <kind>`, `--zone <zone>` |
 | `aft print send <file>` | Send `.ps`, `.pdf`, `.txt`, image, or raw stream to a vintage printer | `-p, --printer <name\|addr>` (required), `--type <kind>`, `--color`, `--zone <zone>` |
 | `aft print serve` | Host virtual AppleTalk printers and/or RFC 1179 LPR spooler | `--name <name>`, `--type <laserwriter\|imagewriter\|lq\|deskwriter\|stylewriter\|all>`, `--green-bar`, `--output-dir <dir>`, `--output-format <pdf\|png\|raw>`, `--cups-printer <queue>`, `--pdf` / `--no-pdf`, `--zone <zone>`, `--max-jobs <n>`, `--lpr`, `--lpr-only`, `--lpr-host <ip>`, `--lpr-port <515>` |
+| `aft print airprint` *(default: `start`)* | Bridge AppleTalk printers to AirPrint / IPP 2.0 over HTTP & Bonjour (`_ipp._tcp`) | `--bind <0.0.0.0>`, `--port <8631>`, `--printer <name[:type][:zone]>` (repeatable), `--type <laserwriter\|imagewriter\|lq\|deskwriter>`, `--color`, `--discover` / `--no-discover`, `--discover-timeout <sec>`, `--bonjour` / `--no-bonjour`, `--zone <zone>` |
+| `aft print airprint list` | Discover AppleTalk printers and preview their AirPrint URIs and Bonjour TXT keys | `--zone <zone>`, `--timeout <sec>`, `--port <8631>` |
 | `aft print cups` | List local CUPS printer queues available for `--cups-printer` | *(global options only)* |
 
 ```bash
@@ -182,6 +184,13 @@ aft print serve --interface en0 --type all --lpr --green-bar \
 
 # Send a PDF to a physical LaserWriter on your AppleTalk network
 aft print send document.pdf --interface en0 --printer "LaserWriter 16/600"
+
+# Bridge all discovered AppleTalk printers onto AirPrint / IPP 2.0 (port 8631)
+aft print airprint --interface en0
+
+# Bridge a specific Color ImageWriter II without auto-discovery
+aft print airprint --interface en0 --no-discover \
+  --printer "Color ImageWriter II:ImageWriter" --type imagewriter --color
 ```
 
 ---
