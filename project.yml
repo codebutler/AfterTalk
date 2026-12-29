@@ -386,6 +386,10 @@ targets:
       - target: AFPProtocol
       - target: AFPSession
       - target: AppleTalkCore
+      - target: AppleNetworkAssistant
+      - target: TimbuktuProtocol
+      - target: PAPProtocol
+      - target: PPCToolbox
       - target: ClassicMacArchives
       - target: Utilities
       - target: Shared

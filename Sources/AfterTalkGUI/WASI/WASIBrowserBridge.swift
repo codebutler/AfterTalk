@@ -12,6 +12,7 @@ import Logging
 import CImGui
 import SwiftImGui
 import AFPProtocol
+import AfterTalkClient
 import AppleTalkP2P
 import ClassicMacArchives
 import Utilities
@@ -476,8 +477,20 @@ private struct BrowserDesktopScene: Scene {
                     }
                 }
             }
-            if ImGui.MenuItem("Get Info", "Cmd+I", false, hasBrowser) {
-                if let session = focusedSession {
+            let hasMapSel = appState.showMainWindow
+                && !appState.isMainWindowCompact
+                && appState.mainWindowViewMode == .map
+                && appState.networkMapState.selectedNodeID != nil
+            let hasChooserSel = appState.hasSelectedChooserItemForGetInfo()
+            if ImGui.MenuItem("Get Info", "Cmd+I", false, hasBrowser || hasMapSel || hasChooserSel) {
+                if hasMapSel, let selID = appState.networkMapState.selectedNodeID {
+                    let snap = appState.buildNetworkMapSnapshot()
+                    if let node = snap.node(withID: selID) {
+                        appState.openNetworkMapInspector(for: node)
+                    }
+                } else if hasChooserSel && !hasBrowser {
+                    appState.openGetInfoForSelectedChooserItem()
+                } else if let session = focusedSession {
                     if session.selectedItems.isEmpty {
                         appState.openConnectionInfo(for: session)
                     } else {
