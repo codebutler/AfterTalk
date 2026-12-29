@@ -773,29 +773,37 @@ async function boot() {
   let lastCursor = -1;
   let lastDarkMode = null;
   let rafId = 0;
+  let inTick = false;
 
   function wakeRenderer() {
-    if (!rafId) {
+    if (!inTick && !rafId) {
       rafId = requestAnimationFrame(tick);
     }
   }
 
   function tick(now) {
     rafId = 0;
-    const dt = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000.0));
-    lastTime = now;
+    inTick = true;
+    try {
+      const dt = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000.0));
+      lastTime = now;
 
-    const headerPtr = exports.wasi_gui_frame(dt, logicalWidth, logicalHeight, dpr);
-    const meta = renderer.renderFrame(memory.buffer, headerPtr);
-    if (meta) {
-      if (meta.mouseCursor !== lastCursor) {
-        lastCursor = meta.mouseCursor;
-        canvas.style.cursor = CURSOR_CSS[lastCursor] || 'default';
+      const headerPtr = exports.wasi_gui_frame(dt, logicalWidth, logicalHeight, dpr);
+      const meta = renderer.renderFrame(memory.buffer, headerPtr);
+      if (meta) {
+        if (meta.mouseCursor !== lastCursor) {
+          lastCursor = meta.mouseCursor;
+          canvas.style.cursor = CURSOR_CSS[lastCursor] || 'default';
+        }
+        lastDarkMode = meta.isDarkMode;
       }
-      lastDarkMode = meta.isDarkMode;
+      frameCount++;
+    } finally {
+      inTick = false;
     }
-    frameCount++;
-    rafId = requestAnimationFrame(tick);
+    if (!rafId) {
+      rafId = requestAnimationFrame(tick);
+    }
   }
 
   // Expose clean inspection/control API for power users & automated browser verification
