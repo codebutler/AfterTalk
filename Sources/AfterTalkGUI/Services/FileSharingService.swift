@@ -68,6 +68,7 @@ private struct PersistedFileSharingConfig: Codable {
 @MainActor
 final class FileSharingService {
     private static let defaultsKey = "AfterTalkGUI.FileSharingConfig.v1"
+    var runToken: UInt64 = 0
 
     @State var serverName: String = Host.current().localizedName ?? AFPServerConfig.Defaults.serverName
     @State var selectedInterface: String = ""
@@ -933,6 +934,7 @@ final class FileSharingService {
     }
 
     func stop(persistStop: Bool = true) {
+        runToken &+= 1
         if persistStop {
             autoStart = false
             persistConfig()
@@ -950,6 +952,7 @@ final class FileSharingService {
             return
         }
         statusMessage = "Stopping AppleShare..."
+        serverTask?.cancel()
         Task {
             await core.stop()
         }

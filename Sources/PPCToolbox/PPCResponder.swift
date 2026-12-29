@@ -288,6 +288,7 @@ public actor PPCResponder {
     private var nextSessionRefNum: UInt32 = 1
     private var acceptLoopTask: Task<Void, Never>?
     private var activeClientTasks: [UUID: Task<Void, Never>] = [:]
+    private var isStopped = false
     /// Log of all Apple Events received across sessions (for test assertions).
     public private(set) var receivedEvents: [(appName: String, event: AppleEvent)] = []
 
@@ -344,13 +345,19 @@ public actor PPCResponder {
 
     /// Stop listening and close all active client sessions.
     public func stop() async {
+        guard !isStopped else { return }
+        isStopped = true
         acceptLoopTask?.cancel()
         acceptLoopTask = nil
-        for task in activeClientTasks.values {
+        let tasks = Array(activeClientTasks.values)
+        activeClientTasks.removeAll()
+        for task in tasks {
             task.cancel()
         }
-        activeClientTasks.removeAll()
         await listener.close()
+        for task in tasks {
+            await task.value
+        }
     }
 
     private func beginAccepting() {
@@ -372,6 +379,10 @@ public actor PPCResponder {
     }
 
     private func trackClientTask(id: UUID, task: Task<Void, Never>) {
+        if isStopped {
+            task.cancel()
+            return
+        }
         activeClientTasks[id] = task
     }
 
@@ -626,11 +637,12 @@ public actor EPPCResponder {
     /// Bound TCP port (e.g. ephemeral port when started with `port: 0` for loopback testing).
     public nonisolated let boundPort: UInt16
 
-    private let group: MultiThreadedEventLoopGroup
     private let serverChannel: any Channel
     private var applications: [PPCVirtualApplication]
     private var users: [String: String]
     private var activeClientTasks: [UUID: Task<Void, Never>] = [:]
+    private var activeChannels: [UUID: any Channel] = [:]
+    private var isStopped = false
     /// Log of all Apple Events received across TCP 3031 sessions (for test assertions).
     public private(set) var receivedEvents: [(appName: String, event: AppleEvent)] = []
     /// Log of raw 12-byte PPC block headers observed on the wire (for test assertions).
@@ -644,7 +656,7 @@ public actor EPPCResponder {
         applications: [PPCVirtualApplication],
         users: [String: String] = [:]
     ) async throws -> EPPCResponder {
-        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let group = NIOSingletons.posixEventLoopGroup
         let box = EPPCResponderBox()
 
         do {
@@ -658,6 +670,9 @@ public actor EPPCResponder {
                         Task {
                             if let responder = await box.get() {
                                 await responder.spawnConnection(channel: childChannel, queue: queue)
+                            } else {
+                                queue.finish()
+                                childChannel.close(promise: nil)
                             }
                         }
                     }
@@ -667,7 +682,6 @@ public actor EPPCResponder {
             let actualPort = UInt16(serverChannel.localAddress?.port ?? Int(port))
             let responder = EPPCResponder(
                 boundPort: actualPort,
-                group: group,
                 serverChannel: serverChannel,
                 applications: applications,
                 users: users
@@ -675,37 +689,55 @@ public actor EPPCResponder {
             await box.set(responder)
             return responder
         } catch {
-            try? await group.shutdownGracefully()
+            await box.fail()
             throw error
         }
     }
 
     private init(
         boundPort: UInt16,
-        group: MultiThreadedEventLoopGroup,
         serverChannel: any Channel,
         applications: [PPCVirtualApplication],
         users: [String: String]
     ) {
         self.boundPort = boundPort
-        self.group = group
         self.serverChannel = serverChannel
         self.applications = applications
         self.users = users
     }
 
-    /// Stop accepting connections, close active sessions, and shut down the NIO event loop group.
+    /// Stop accepting connections, close active sessions, and await session teardown.
     public func stop() async {
-        for task in activeClientTasks.values {
+        guard !isStopped else { return }
+        isStopped = true
+        let tasks = Array(activeClientTasks.values)
+        let channels = Array(activeChannels.values)
+        activeClientTasks.removeAll()
+        activeChannels.removeAll()
+        for task in tasks {
             task.cancel()
         }
-        activeClientTasks.removeAll()
-        try? await serverChannel.close().get()
-        try? await group.shutdownGracefully()
+        for ch in channels {
+            if ch.isActive {
+                try? await ch.close().get()
+            }
+        }
+        if serverChannel.isActive {
+            try? await serverChannel.close().get()
+        }
+        for task in tasks {
+            await task.value
+        }
     }
 
     private func spawnConnection(channel: any Channel, queue: EPPCInboundQueue) {
+        guard !isStopped else {
+            queue.finish()
+            channel.close(promise: nil)
+            return
+        }
         let taskID = UUID()
+        activeChannels[taskID] = channel
         let task = Task<Void, Never> { [weak self] in
             await self?.handleConnection(channel: channel, queue: queue, taskID: taskID)
         }
@@ -714,6 +746,7 @@ public actor EPPCResponder {
 
     private func removeClientTask(id: UUID) {
         activeClientTasks.removeValue(forKey: id)
+        activeChannels.removeValue(forKey: id)
     }
 
     private func recordEvent(appName: String, event: AppleEvent, block: PPCMessageBlock) {
@@ -746,12 +779,12 @@ public actor EPPCResponder {
 
     private func handleConnection(channel: any Channel, queue: EPPCInboundQueue, taskID: UUID) async {
         let conn = EPPCServerConnection(channel: channel, queue: queue)
-        defer {
-            Task {
-                await conn.close()
-                self.removeClientTask(id: taskID)
-            }
-        }
+        await runConnection(conn)
+        await conn.close()
+        removeClientTask(id: taskID)
+    }
+
+    private func runConnection(_ conn: EPPCServerConnection) async {
 
         // 1. Symmetric 12-byte 'PPCT' handshake (`nlib -20987` `FUN_10006e7c`/`6b54`).
         do {
@@ -880,6 +913,7 @@ public actor EPPCResponder {
 /// suspending any early-arriving connection until `set(_:)` completes.
 private actor EPPCResponderBox {
     private var responder: EPPCResponder?
+    private var failed = false
     private var waiters: [CheckedContinuation<EPPCResponder?, Never>] = []
 
     func set(_ value: EPPCResponder) {
@@ -891,11 +925,23 @@ private actor EPPCResponderBox {
         }
     }
 
+    func fail() {
+        failed = true
+        let pending = waiters
+        waiters.removeAll()
+        for w in pending {
+            w.resume(returning: nil)
+        }
+    }
+
     func get() async -> EPPCResponder? {
         if let responder { return responder }
+        if failed { return nil }
         return await withCheckedContinuation { cont in
             if let responder {
                 cont.resume(returning: responder)
+            } else if failed {
+                cont.resume(returning: nil)
             } else {
                 waiters.append(cont)
             }

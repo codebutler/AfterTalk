@@ -129,14 +129,28 @@ public actor AirPrintBridge {
     /// Advertised host IPv4 address used in display URLs and Bonjour `adminurl=`.
     public var advertisedHost: String { _advertisedHost }
 
+    private var isStarting = false
+    private var lifecycleGeneration: UInt64 = 0
+
     /// Start the HTTP/1.1 IPP 2.0 listener, acquire an AppleTalk client address (when an
     /// `AppleTalkDatagramIO` transport is attached), and publish Bonjour AirPrint records.
     public func start() async throws -> UInt16 {
         if ippServer != nil {
             return _boundPort
         }
+        guard !isStarting else {
+            throw AirPrintServerError.bindFailed("AirPrint bridge start already in progress")
+        }
         guard !configuration.activePrinters.isEmpty else {
             throw AirPrintConfigError.noPrintersConfigured
+        }
+        isStarting = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        defer {
+            if lifecycleGeneration == gen {
+                isStarting = false
+            }
         }
 
         // Acquire a local AppleTalk address when connected to a real AppleTalk datagram transport.
@@ -149,6 +163,9 @@ public actor AirPrintBridge {
                 fetchZoneList: false,
                 probeTimeout: .milliseconds(350)
             )
+            guard lifecycleGeneration == gen else {
+                throw CancellationError()
+            }
             self.localAppleTalkAddress = addr
             self.routerInfo = discovery.router
             logger.info("AirPrint bridge acquired AppleTalk address \(addr.network).\(addr.node).\(replySocket) on \(ifaceName)")
@@ -185,6 +202,10 @@ public actor AirPrintBridge {
             onJobEvent: onJobEvent
         )
         let port = try await server.start()
+        guard lifecycleGeneration == gen else {
+            await server.stop()
+            throw CancellationError()
+        }
         self.ippServer = server
         self._boundPort = port
         self._advertisedHost = (configuration.bindHost != "0.0.0.0" && configuration.bindHost != "::")
@@ -206,6 +227,8 @@ public actor AirPrintBridge {
 
     /// Gracefully stop Bonjour advertisement, the IPP 2.0 listener, and owned AppleTalk I/O.
     public func stop() async {
+        lifecycleGeneration &+= 1
+        isStarting = false
         if let advertiser = bonjourAdvertiser {
             bonjourAdvertiser = nil
             advertiser.stop()

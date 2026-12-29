@@ -590,6 +590,8 @@ final class ScriptEditorService {
         let ifaceCopy = resolvedInterface
 
         runTask?.cancel()
+        runGeneration &+= 1
+        let gen = runGeneration
         isRunning = true
         eventLog = []
         statusMessage = "Running script..."
@@ -597,8 +599,10 @@ final class ScriptEditorService {
         runTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                self.isRunning = false
-                self.runTask = nil
+                if self.runGeneration == gen {
+                    self.isRunning = false
+                    self.runTask = nil
+                }
             }
 
             let transport = PPCAppleScriptTransport(
@@ -624,7 +628,7 @@ final class ScriptEditorService {
                     program,
                     transport: transport
                 )
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.runGeneration == gen else { return }
                 self.setResult(execResult.value, dictionaries: execResult.dictionaries)
                 self.eventLog = execResult.eventLog
                 self.errorMessage = ""
@@ -632,7 +636,7 @@ final class ScriptEditorService {
                 let evCount = execResult.eventLog.count
                 self.statusMessage = "Finished (\(PlatinumForm.plural(evCount, "event")))."
             } catch let asErr as AppleScriptError {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.runGeneration == gen else { return }
                 if asErr == .cancelled {
                     self.statusMessage = "Stopped."
                 } else {
@@ -642,15 +646,19 @@ final class ScriptEditorService {
                     self.selectedBottomTab = 0
                 }
             } catch is CancellationError {
-                self.statusMessage = "Stopped."
+                if self.runGeneration == gen {
+                    self.statusMessage = "Stopped."
+                }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.runGeneration == gen else { return }
                 self.errorMessage = error.localizedDescription
                 self.statusMessage = "Execution failed."
                 self.selectedBottomTab = 0
             }
         }
     }
+
+    private var runGeneration: UInt64 = 0
 
     private static func openAppleTalkIO(
         interface: String,

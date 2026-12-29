@@ -9,6 +9,7 @@
 // and none of its lines may hold the passwords as text or as hex.
 
 import Foundation
+import Dispatch
 import Testing
 import Logging
 @testable import AFPServer
@@ -45,9 +46,22 @@ struct CaptureHandler: LogHandler {
     let label: String
     var metadata: Logger.Metadata = [:]
 
-    /// Trace while capturing, so every line is produced; otherwise nothing.
+    /// Trace while capturing for AFP/ASP/ATP/session loggers so every password-bearing path is
+    /// exercised without flooding the capture buffer with unrelated Ethernet/DDP packet traces
+    /// from concurrent test suites.
     var logLevel: Logger.Level {
-        get { LogCapture.shared.capturing ? .trace : .critical }
+        get {
+            guard LogCapture.shared.capturing else { return .critical }
+            if label.hasPrefix("com.codebutler.aftertalk.asp")
+                || label.hasPrefix("com.codebutler.aftertalk.atp")
+                || label.hasPrefix("com.codebutler.aftertalk.afp")
+                || label.hasPrefix("com.codebutler.aftertalk.session")
+                || label.hasPrefix("com.codebutler.aftertalk.uam")
+                || label.hasPrefix("com.codebutler.aftertalk.embed") {
+                return .trace
+            }
+            return .critical
+        }
         set {}
     }
 
@@ -133,8 +147,43 @@ struct PasswordLogTests {
         #expect(lines.contains { $0.hasPrefix("[com.codebutler.aftertalk.atp]") })
 
         let needles = Self.needles(Self.password) + Self.needles(Self.wrongPassword) + Self.needles(Self.volumePassword)
-        let leaks = lines.filter { line in needles.contains { line.contains($0) } }
+        // Run the byte-level needle scan off Swift's cooperative pool using pure UTF-8 matching
+        // (avoiding Foundation's ICU `String.contains`, which can hog a strict cooperative worker
+        // thread for tens of seconds under parallel test load).
+        let needleBytes = needles.map { Array($0.utf8) }
+        let leaks: [String] = await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let matched = lines.filter { line in
+                    let hay = Array(line.utf8)
+                    return needleBytes.contains { needle in
+                        Self.containsBytes(hay, needle)
+                    }
+                }
+                cont.resume(returning: matched)
+            }
+        }
         #expect(leaks.isEmpty, "\(leaks.count) lines leak a password, e.g. \(leaks.prefix(3))")
+    }
+
+    private static func containsBytes(_ hay: [UInt8], _ needle: [UInt8]) -> Bool {
+        guard !needle.isEmpty, hay.count >= needle.count else { return false }
+        let first = needle[0]
+        let limit = hay.count - needle.count
+        var i = 0
+        while i <= limit {
+            if hay[i] == first {
+                var matched = true
+                for j in 1..<needle.count {
+                    if hay[i + j] != needle[j] {
+                        matched = false
+                        break
+                    }
+                }
+                if matched { return true }
+            }
+            i += 1
+        }
+        return false
     }
 }
 

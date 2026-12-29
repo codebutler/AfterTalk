@@ -469,6 +469,9 @@ final class AppleTalkRouterService {
         persistPorts()
     }
 
+    private var runToken: UInt64 = 0
+    private var pendingStopTask: Task<Void, Never>?
+
     func start() {
         guard !isRunning, !isStarting else { return }
         errorMessage = ""
@@ -490,6 +493,9 @@ final class AppleTalkRouterService {
 
             let customPorts = PlatformBridge.makeCustomRouterPorts(for: routerConfig.ports)
             let instance = AppleTalkRouter(config: routerConfig, ports: customPorts)
+            runToken &+= 1
+            let myToken = runToken
+            let priorStop = pendingStopTask
             self.router = instance
             self.autoStart = true
             UserDefaults.standard.set(true, forKey: Self.autoStartDefaultsKey)
@@ -504,21 +510,27 @@ final class AppleTalkRouterService {
             )
 
             startTask = Task { @MainActor [weak self] in
-                guard let self else { return }
+                if let priorStop {
+                    await priorStop.value
+                }
+                guard let self, self.runToken == myToken, !Task.isCancelled else { return }
                 do {
                     if let willStart = self.onRouterWillStart {
                         await willStart()
                     }
-                    guard !Task.isCancelled else { return }
+                    guard self.runToken == myToken, !Task.isCancelled else { return }
                     try await instance.start()
-                    guard !Task.isCancelled else {
+                    guard self.runToken == myToken, !Task.isCancelled else {
                         await instance.stop()
-                        self.onRouterStateChanged?(nil)
                         return
                     }
                     self.isStarting = false
                     self.isRunning = true
                     let initialSnap = await instance.snapshot()
+                    guard self.runToken == myToken, !Task.isCancelled else {
+                        await instance.stop()
+                        return
+                    }
                     self.applyPolledSnapshot(initialSnap, initial: true)
                     self.appendLog(
                         category: "Router",
@@ -526,8 +538,9 @@ final class AppleTalkRouterService {
                         message: "Router started, \(PlatinumForm.plural(initialSnap.ports.count, "port")), \(PlatinumForm.plural(initialSnap.routes.count, "route")), \(PlatinumForm.plural(initialSnap.zones.count, "zone"))."
                     )
                     self.onRouterStateChanged?(instance)
-                    self.startPolling(instance)
+                    self.startPolling(instance, token: myToken)
                 } catch {
+                    guard self.runToken == myToken else { return }
                     self.isStarting = false
                     self.isRunning = false
                     self.router = nil
@@ -545,6 +558,7 @@ final class AppleTalkRouterService {
     }
 
     func stop(persistStop: Bool = true) {
+        runToken &+= 1
         let wasActive = isRunning || isStarting
         if persistStop {
             autoStart = false
@@ -569,7 +583,7 @@ final class AppleTalkRouterService {
         }
 
         if let active {
-            Task.detached {
+            pendingStopTask = Task {
                 await active.stop()
             }
         }
@@ -659,13 +673,14 @@ final class AppleTalkRouterService {
         self.snapshot = next
     }
 
-    private func startPolling(_ instance: AppleTalkRouter) {
+    private func startPolling(_ instance: AppleTalkRouter, token myToken: UInt64) {
         pollTask?.cancel()
         pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(500))
-                guard !Task.isCancelled, let self, self.isRunning else { break }
+                guard !Task.isCancelled, let self, self.runToken == myToken, self.isRunning else { break }
                 let polled = await instance.snapshot()
+                guard !Task.isCancelled, self.runToken == myToken, self.isRunning else { break }
                 self.applyPolledSnapshot(polled)
             }
         }

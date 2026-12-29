@@ -354,6 +354,9 @@ public actor MacIPGateway {
 
     public var listeningAddress: AppleTalkAddress? { gatewayAddress }
 
+    private var isStarting = false
+    private var lifecycleGeneration: UInt64 = 0
+
     /// Start the MacIP gateway, bind DDP socket (default 72), register NBP `IPGATEWAY`,
     /// start the userspace NAT engine, and begin processing KIP ATP & DDP type 22 packets.
     @discardableResult
@@ -361,11 +364,24 @@ public actor MacIPGateway {
         guard !isRunning else {
             return gatewayAddress ?? AppleTalkAddress(network: 0, node: 0, socket: configuration.socket)
         }
+        guard !isStarting else { throw CancellationError() }
+        isStarting = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        defer {
+            if lifecycleGeneration == gen {
+                isStarting = false
+            }
+        }
 
         switch mode {
         case .node(let node):
             isStandaloneMode = false
             let socket = try await node.openSocket(configuration.socket)
+            guard lifecycleGeneration == gen else {
+                await socket.close()
+                throw CancellationError()
+            }
             // Register `<gatewayIP>:IPGATEWAY@<zone>` exclusively for `IPGATEWAY` (matching
             // Apple IP Gateway 1.0 `DRVR 69` `FUN_00001eb8`). MacTCP 2.0.6 (`iplp 128`
             // `findKIP @ 0x09c8` -> `FUN_00000bc4`) issues `=:IPGATEWAY@<zone>` (`maxToGet = 1`)
@@ -395,6 +411,10 @@ public actor MacIPGateway {
             if ownsIO {
                 try await io.open(interface: interface, promiscuous: true)
             }
+            guard lifecycleGeneration == gen else {
+                if ownsIO { await io.close() }
+                throw CancellationError()
+            }
             let acquired: AppleTalkAddress
             if let preferred = preferredAddress {
                 try await io.setLocalAddress(network: preferred.network, node: preferred.node)
@@ -409,6 +429,10 @@ public actor MacIPGateway {
                 )
                 acquired = addr
                 self.learnedLocalZone = discovery.myZone
+            }
+            guard lifecycleGeneration == gen else {
+                if ownsIO { await io.close() }
+                throw CancellationError()
             }
             self.gatewayIO = io
             self.gatewayAddress = AppleTalkAddress(
@@ -428,6 +452,11 @@ public actor MacIPGateway {
             }
         )
         await nat.start()
+        guard lifecycleGeneration == gen else {
+            await nat.stop()
+            await stop()
+            throw CancellationError()
+        }
         self.natEngine = nat
 
         isRunning = true
@@ -448,6 +477,8 @@ public actor MacIPGateway {
 
     /// Stop the gateway, shut down all NAT sockets, and release the AppleTalk socket.
     public func stop() async {
+        lifecycleGeneration &+= 1
+        isStarting = false
         guard isRunning || gatewayIO != nil else { return }
         isRunning = false
 

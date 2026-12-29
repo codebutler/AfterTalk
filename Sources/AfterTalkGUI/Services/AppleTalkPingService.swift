@@ -29,6 +29,7 @@ final class AppleTalkPingService {
     var needsScrollToBottom: Bool = false
 
     private var pingTask: Task<Void, Never>?
+    private var pingGeneration: UInt64 = 0
 
     var statistics: AEPPingStatistics? {
         guard let targetAddr = resolvedAddress, !replies.isEmpty else { return nil }
@@ -85,6 +86,8 @@ final class AppleTalkPingService {
         let clientSocket = AEPConstants.defaultClientSocket
 
         pingTask?.cancel()
+        pingGeneration &+= 1
+        let gen = pingGeneration
         isPinging = true
         errorMessage = ""
         resolvedTargetLabel = ""
@@ -100,6 +103,7 @@ final class AppleTalkPingService {
             do {
                 try await io.open(interface: ifaceSpec, promiscuous: true)
                 isOpen = true
+                guard !Task.isCancelled, self.pingGeneration == gen else { throw CancellationError() }
 
                 let (acquired, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
                     interface: ifaceSpec,
@@ -108,6 +112,7 @@ final class AppleTalkPingService {
                     fetchZoneList: false,
                     probeTimeout: .milliseconds(350)
                 )
+                guard !Task.isCancelled, self.pingGeneration == gen else { throw CancellationError() }
 
                 var localAddress = acquired
                 if !(io is any AppleTalkSelfAddressingIO) && localNode != 1 {
@@ -123,6 +128,7 @@ final class AppleTalkPingService {
                     router: discovery.router,
                     timeout: .seconds(3)
                 )
+                guard !Task.isCancelled, self.pingGeneration == gen else { throw CancellationError() }
 
                 self.resolvedAddress = resolvedAddr
                 if let nbp = resolvedNBPName {
@@ -143,33 +149,42 @@ final class AppleTalkPingService {
                 let client = AEPPingClient(io: io)
                 let stream = client.pingStream(target: resolvedAddr, configuration: config)
                 for try await reply in stream {
-                    if Task.isCancelled { break }
+                    if Task.isCancelled || self.pingGeneration != gen { break }
                     self.replies.append(reply)
                     self.needsScrollToBottom = true
                 }
 
-                if Task.isCancelled {
-                    self.statusMessage = "Stopped."
-                } else if let stats = self.statistics {
-                    self.statusMessage = "Done — \(stats.received)/\(stats.transmitted) replies received."
-                } else {
-                    self.statusMessage = "Done."
+                if self.pingGeneration == gen {
+                    if Task.isCancelled {
+                        self.statusMessage = "Stopped."
+                    } else if let stats = self.statistics {
+                        self.statusMessage = "Done — \(stats.received)/\(stats.transmitted) replies received."
+                    } else {
+                        self.statusMessage = "Done."
+                    }
                 }
             } catch is CancellationError {
-                self.statusMessage = "Stopped."
+                if self.pingGeneration == gen {
+                    self.statusMessage = "Stopped."
+                }
             } catch {
-                self.errorMessage = PlatinumForm.friendlyError(error)
-                self.statusMessage = "Ping failed."
+                if self.pingGeneration == gen {
+                    self.errorMessage = PlatinumForm.friendlyError(error)
+                    self.statusMessage = "Ping failed."
+                }
             }
 
             if isOpen {
                 await io.close()
             }
-            self.isPinging = false
+            if self.pingGeneration == gen {
+                self.isPinging = false
+            }
         }
     }
 
     func stop() {
+        pingGeneration &+= 1
         pingTask?.cancel()
         pingTask = nil
         if isPinging {

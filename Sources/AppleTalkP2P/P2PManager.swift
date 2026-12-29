@@ -330,6 +330,7 @@ public actor P2PManager {
     private var activeSessions: [String: ActivePeerSession] = [:]
     private var publicGuests: [String: (encryptionPublicKeyHex: String, displayName: String)] = [:]
     private var pendingWebRTCTransports: [String: PendingWebRTC] = [:]
+    private var inMemoryEstablishingPeers: Set<String> = []
     private var subscribedTopics: Set<String> = []
     private let enableSTUN: Bool
 
@@ -745,9 +746,13 @@ public actor P2PManager {
 
     // MARK: - Lifecycle
 
+    private var lifecycleGeneration: UInt64 = 0
+
     public func start() async {
         guard !isRunning else { return }
         isRunning = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
 
         let table = peerOriginTable
         await datagramService.setLearnedNetworkCallback { peerID, net in
@@ -755,22 +760,27 @@ public actor P2PManager {
         }
         await propagateGameLobbySockets()
         await signaling.start()
+        guard isRunning, lifecycleGeneration == gen else { return }
 
         // Always subscribe to our personal sealed Trust Inbox (last 7 days for offline request delivery!)
         let inboxTag = TrysteroTopics.inboxTag(for: identity.peerID)
         let sevenDaysAgo = Int64(Date().timeIntervalSince1970) - 7 * 24 * 3600
         await subscribeOnce(topicTag: inboxTag, since: sevenDaysAgo)
+        guard isRunning, lifecycleGeneration == gen else { return }
 
         // Subscribe to public Directory (so user can browse Directory tab anytime)
         await subscribeOnce(topicTag: TrysteroTopics.directoryTopicHash, since: Int64(Date().timeIntervalSince1970) - 180)
+        guard isRunning, lifecycleGeneration == gen else { return }
 
         // Subscribe to pairwise topics for every existing Trusted Peer
         for peer in trustStore.trustedPeers {
             await subscribeOnce(topicTag: TrysteroTopics.pairwiseTopicHash(identity.peerID, peer.peerID), since: nil)
+            guard isRunning, lifecycleGeneration == gen else { return }
         }
 
         // Start signaling event listener
         let evStream = signaling.events
+        eventLoopTask?.cancel()
         eventLoopTask = Task { [weak self] in
             for await event in evStream {
                 guard let self else { break }
@@ -780,14 +790,18 @@ public actor P2PManager {
 
         // Ensure safe `.softSeed` local LAN bridge is active if any trusted peer has Bridge enabled
         await reconcileAutoLANBridge()
+        guard isRunning, lifecycleGeneration == gen else { return }
 
         // Publish initial presence if Discoverable/Public, and kick off trusted peer handshakes
         await publishPresenceIfVisible()
+        guard isRunning, lifecycleGeneration == gen else { return }
         for peer in trustStore.trustedPeers {
             await initiatePeerConnection(peerID: peer.peerID, encryptionPublicKeyHex: peer.encryptionPublicKeyHex, displayName: peer.displayName, isPublicGuest: false)
+            guard isRunning, lifecycleGeneration == gen else { return }
         }
 
         // Periodic presence heartbeat (60s) + directory TTL pruning + connection state refresh
+        heartbeatTask?.cancel()
         heartbeatTask = Task { [weak self] in
             var tick = 0
             while !Task.isCancelled {
@@ -804,6 +818,7 @@ public actor P2PManager {
     }
 
     public func stop() async {
+        lifecycleGeneration &+= 1
         guard isRunning else { return }
         isRunning = false
         stopNetworkPathMonitor()
@@ -838,6 +853,7 @@ public actor P2PManager {
             await pending.transport.close()
         }
         pendingWebRTCTransports.removeAll()
+        inMemoryEstablishingPeers.removeAll()
         publicGuests.removeAll()
         subscribedTopics.removeAll()
         await signaling.stop()
@@ -1131,7 +1147,8 @@ public actor P2PManager {
             await reconcileAutoLANBridge()
         }
 
-        if var session = activeSessions[key] {
+        if let session = activeSessions[key] {
+            let expectedNonce = session.sessionNonce
             if let routerPort = session.routerPort {
                 await routerPort.updatePolicy(newPolicy)
                 if let router = effectiveRouter {
@@ -1139,16 +1156,24 @@ public actor P2PManager {
                         await router.updatePortPolicy(id: routerPort.id, policy: newPolicy)
                     } else {
                         await router.detachPort(id: routerPort.id)
-                        session.routerPort = nil
-                        activeSessions[key] = session
+                        if var latest = activeSessions[key], latest.sessionNonce == expectedNonce {
+                            latest.routerPort = nil
+                            activeSessions[key] = latest
+                        }
                     }
                 }
             } else if updated.permissions.allowRouterBridge, let router = effectiveRouter {
                 let port = makeRouterPort(for: session, policy: newPolicy, router: router)
                 await port.updateGameLobbySockets(activeGameLobbySockets)
                 if (try? await router.attachPort(port)) != nil {
-                    session.routerPort = port
-                    activeSessions[key] = session
+                    // Re-read `activeSessions[key]` after `await` so a concurrent disconnect,
+                    // revoke, or reconnect is never resurrected or clobbered.
+                    if var latest = activeSessions[key], latest.sessionNonce == expectedNonce {
+                        latest.routerPort = port
+                        activeSessions[key] = latest
+                    } else {
+                        await router.detachPort(id: port.id)
+                    }
                 }
             }
         }
@@ -1550,6 +1575,16 @@ public actor P2PManager {
                     remoteSDP,
                     gatherTimeoutMs: enableSTUN ? 2500 : 800
                 )
+                guard isRunning,
+                      !trustStore.isBlocked(peerID),
+                      (isPublicGuest || trustStore.trustedPeer(for: peerID) != nil),
+                      pendingWebRTCTransports[peerID]?.nonce == signal.sessionNonce else {
+                    await transport.close()
+                    if pendingWebRTCTransports[peerID]?.nonce == signal.sessionNonce {
+                        pendingWebRTCTransports.removeValue(forKey: peerID)
+                    }
+                    return
+                }
                 let reply = PairwiseSignalMessage(
                     kind: .answer,
                     fromPeerID: identity.peerID,
@@ -1563,6 +1598,16 @@ public actor P2PManager {
                         ephemeral: true
                     )
                 }
+                guard isRunning,
+                      !trustStore.isBlocked(peerID),
+                      (isPublicGuest || trustStore.trustedPeer(for: peerID) != nil),
+                      pendingWebRTCTransports[peerID]?.nonce == signal.sessionNonce else {
+                    await transport.close()
+                    if pendingWebRTCTransports[peerID]?.nonce == signal.sessionNonce {
+                        pendingWebRTCTransports.removeValue(forKey: peerID)
+                    }
+                    return
+                }
                 await activateSession(
                     peerID: peerID,
                     encryptionPublicKeyHex: encryptionPublicKeyHex,
@@ -1574,7 +1619,9 @@ public actor P2PManager {
             } catch {
                 p2pLogger.warning("Failed to answer WebRTC offer from \(peerID.prefix(12)): \(error.localizedDescription)")
                 await transport.close()
-                pendingWebRTCTransports.removeValue(forKey: peerID)
+                if pendingWebRTCTransports[peerID]?.nonce == signal.sessionNonce {
+                    pendingWebRTCTransports.removeValue(forKey: peerID)
+                }
             }
 
         case .answer:
@@ -1722,10 +1769,16 @@ public actor P2PManager {
         isPublicGuest: Bool,
         sessionNonce: String
     ) async {
-        guard let net = inMemoryPeerNetwork else { return }
-        let link = await net.connect(localPeerID: identity.peerID, remotePeerID: peerID)
+        let key = peerID.lowercased()
+        guard let net = inMemoryPeerNetwork,
+              isRunning,
+              activeSessions[key] == nil,
+              !inMemoryEstablishingPeers.contains(key) else { return }
+        inMemoryEstablishingPeers.insert(key)
+        defer { inMemoryEstablishingPeers.remove(key) }
+        let link = await net.connect(localPeerID: identity.peerID, remotePeerID: key)
         await activateSession(
-            peerID: peerID,
+            peerID: key,
             encryptionPublicKeyHex: encryptionPublicKeyHex,
             displayName: displayName,
             isPublicGuest: isPublicGuest,
@@ -1743,6 +1796,19 @@ public actor P2PManager {
         link: any PeerChannelLink
     ) async {
         let key = peerID.lowercased()
+        let gen = lifecycleGeneration
+        guard isRunning,
+              !trustStore.isBlocked(key),
+              (isPublicGuest || trustStore.trustedPeer(for: key) != nil) else {
+            await link.close()
+            return
+        }
+
+        // Tear down any superseded existing session for this peer before activating the replacement.
+        if let superseded = activeSessions.removeValue(forKey: key) {
+            await teardownSession(superseded)
+        }
+
         let perms = isPublicGuest
             ? PeerPermissions.publicGuest
             : (trustStore.trustedPeer(for: key)?.permissions ?? .defaultTrusted)
@@ -1779,9 +1845,25 @@ public actor P2PManager {
             state: await fanout.connectionState()
         )
 
+        guard isRunning,
+              lifecycleGeneration == gen,
+              !trustStore.isBlocked(key),
+              (isPublicGuest || trustStore.trustedPeer(for: key) != nil) else {
+            await teardownSession(session)
+            return
+        }
+
         // Ensure safe `.softSeed` auto-LAN bridge is ready if this peer requires bridging and no router is running yet
         if !isPublicGuest, perms.allowRouterBridge, effectiveRouter == nil, config.autoLANBridge.enabled {
             await reconcileAutoLANBridge()
+        }
+
+        guard isRunning,
+              lifecycleGeneration == gen,
+              !trustStore.isBlocked(key),
+              (isPublicGuest || trustStore.trustedPeer(for: key) != nil) else {
+            await teardownSession(session)
+            return
         }
 
         // Dynamically hot-plug into AppleTalkRouter (user-managed or auto-started soft-seed) if Bridge Local Macs is enabled!
@@ -1793,12 +1875,32 @@ public actor P2PManager {
             }
         }
 
+        guard isRunning,
+              lifecycleGeneration == gen,
+              !trustStore.isBlocked(key),
+              (isPublicGuest || trustStore.trustedPeer(for: key) != nil) else {
+            await teardownSession(session)
+            return
+        }
+
         // If this peer session is running in standalone mode (no local P2PRouterPort attached),
         // announce our virtual network and AppleTalk zone on the reliable "ctrl" channel so a
         // remote peer with Local LAN Bridging enabled immediately advertises our zone and routes
         // Classic Mac Chooser/NBP/AFP/PAP traffic to our hosted services!
         if session.routerPort == nil {
             await sendStandaloneControlAnnouncement(on: fanout)
+        }
+
+        guard isRunning,
+              lifecycleGeneration == gen,
+              !trustStore.isBlocked(key),
+              (isPublicGuest || trustStore.trustedPeer(for: key) != nil) else {
+            await teardownSession(session)
+            return
+        }
+
+        if let racing = activeSessions.removeValue(forKey: key) {
+            await teardownSession(racing)
         }
 
         activeSessions[key] = session

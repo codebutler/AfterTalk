@@ -21,6 +21,7 @@
 public import FoundationEssentials
 #else
 public import Foundation
+import Dispatch
 import NIOCore
 import NIOPosix
 #endif
@@ -644,9 +645,21 @@ public final class TimbuktuTCPIPTransportProvider: TimbuktuTransportProvider, @u
     }
 
     public func sendTransaction(_ payload: Data, timeout: Duration) async throws -> Data {
+        // Offload blocking `getaddrinfo(3)` resolution off Swift's cooperative pool before
+        // allocating the NIO EventLoopGroup so resolution failures never leak threads.
+        let targetHost = self.host
+        let targetPort = Int(self.udpPort)
+        let remoteAddr: SocketAddress = try await withCheckedThrowingContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    cont.resume(returning: try SocketAddress.makeAddressResolvingHost(targetHost, port: targetPort))
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let queue = NIOInboundQueue()
-        let remoteAddr = try SocketAddress.makeAddressResolvingHost(host, port: Int(udpPort))
 
         let channel: any Channel
         do {

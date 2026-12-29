@@ -158,12 +158,26 @@ public actor LPRServer {
         activeChannels.count
     }
 
+    private var isStarting = false
+    private var lifecycleGeneration: UInt64 = 0
+
     /// Start listening for RFC 1179 TCP connections and return the actual bound TCP port.
     ///
     /// Idempotent when already running. Translates POSIX bind failures into ``LPRServerError``.
     @discardableResult
     public func start() async throws -> UInt16 {
         guard !isRunning else { return boundPort }
+        guard !isStarting else {
+            throw LPRServerError.bindFailed("LPRServer start already in progress")
+        }
+        isStarting = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        defer {
+            if lifecycleGeneration == gen {
+                isStarting = false
+            }
+        }
 
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let server = self
@@ -188,12 +202,20 @@ public actor LPRServer {
 
         do {
             let channel = try await bootstrap.bind(host: config.bindHost, port: Int(config.port)).get()
+            guard lifecycleGeneration == gen else {
+                try? await channel.close().get()
+                try? await group.shutdownGracefully()
+                throw CancellationError()
+            }
             self.eventLoopGroup = group
             self.serverChannel = channel
             self.boundPort = UInt16(channel.localAddress?.port ?? Int(config.port))
             self.isRunning = true
             lprServerLogger.info("LPRServer '\(config.printerName)' listening on \(config.bindHost):\(boundPort)")
             return boundPort
+        } catch is CancellationError {
+            try? await group.shutdownGracefully()
+            throw CancellationError()
         } catch {
             try? await group.shutdownGracefully()
             throw Self.classifyBindError(error, host: config.bindHost, port: config.port)
@@ -202,6 +224,8 @@ public actor LPRServer {
 
     /// Stop listening, close all active client connections, and gracefully shut down NIO.
     public func stop() async {
+        lifecycleGeneration &+= 1
+        isStarting = false
         guard isRunning || serverChannel != nil || eventLoopGroup != nil else { return }
         isRunning = false
 

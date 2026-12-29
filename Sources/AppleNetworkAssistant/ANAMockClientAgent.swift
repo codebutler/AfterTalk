@@ -508,6 +508,8 @@ public actor ANAMockClientAgent {
     #endif
 
     private var peers: [PeerKey: PeerSession] = [:]
+    private var framePushTasks: [PeerKey: Task<Void, Never>] = [:]
+    private var pendingFramePushPeers: Set<PeerKey> = []
     private var activeChatPeer: PeerKey?
     private var activeChatRemoteLine: String = ""
     private var chatAutoResponder: (@Sendable (String) -> String?)?
@@ -618,6 +620,11 @@ public actor ANAMockClientAgent {
             sock.closeSync()
         }
         #endif
+        for task in framePushTasks.values {
+            task.cancel()
+        }
+        framePushTasks.removeAll()
+        pendingFramePushPeers.removeAll()
         peers.removeAll()
     }
 
@@ -738,6 +745,8 @@ public actor ANAMockClientAgent {
                 activeChatPeer = nil
                 activeChatRemoteLine = ""
             }
+            framePushTasks.removeValue(forKey: peer)?.cancel()
+            pendingFramePushPeers.remove(peer)
             peers.removeValue(forKey: peer)
 
         // Audio data fast-path (`0x33`, flags = 2; Classic `PROc 1001` `FUN_00004bf2`).
@@ -1337,6 +1346,8 @@ public actor ANAMockClientAgent {
                 log.shareScreenStopCount += 1
             }
             peers[peer]?.observing = false
+            framePushTasks.removeValue(forKey: peer)?.cancel()
+            pendingFramePushPeers.remove(peer)
             await sendStatus(.ok, forOpcode: ANAOpcodes.screenControl, to: peer)
 
         case ANAScreenShareSubcommand.requestDirtyRect.rawValue:
@@ -1522,13 +1533,37 @@ public actor ANAMockClientAgent {
         default:
             break
         }
-        await pushFrameIfObserving(to: peer)
+        scheduleCoalescedFramePush(to: peer)
     }
 
     // MARK: - Authentic 32×32 Adaptive-Palette Tile Stream Emission (`0x03`)
 
+    /// Coalesce input-triggered frame pushes per peer so bursts of `0x20` keystrokes/clicks do
+    /// not synchronously stall the DDP/UDP receive loop behind redundant full-screen renders
+    /// while `0x2D` ping probes and subsequent input datagrams are waiting to be drained.
+    private func scheduleCoalescedFramePush(to peer: PeerKey) {
+        guard peers[peer]?.observing == true else { return }
+        pendingFramePushPeers.insert(peer)
+        guard framePushTasks[peer] == nil else { return }
+        framePushTasks[peer] = Task { [weak self] in
+            // Yield once so back-to-back burst input/ping packets already queued on the socket
+            // are drained before rendering and transmitting the updated desktop frame.
+            await Task.yield()
+            await self?.drainCoalescedFramePushes(for: peer)
+        }
+    }
+
+    private func drainCoalescedFramePushes(for peer: PeerKey) async {
+        defer { framePushTasks.removeValue(forKey: peer) }
+        while !Task.isCancelled && pendingFramePushPeers.remove(peer) != nil {
+            guard peers[peer]?.observing == true else { return }
+            await pushFrameIfObserving(to: peer)
+        }
+    }
+
     private func pushFrameIfObserving(to peer: PeerKey) async {
         guard var session = peers[peer], session.observing else { return }
+        let expectedSessionID = session.screenSessionID
         let w = config.screenWidth
         let h = config.screenHeight
         let rgba = ANASyntheticDesktop.render(width: w, height: h, state: desktopState)
@@ -1589,7 +1624,10 @@ public actor ANAMockClientAgent {
                 idx &+= 1
             }
             session.nextTileSeq &+= 1
-            peers[peer] = session
+            if var latest = peers[peer], latest.observing, latest.screenSessionID == expectedSessionID {
+                latest.nextTileSeq = session.nextTileSeq
+                peers[peer] = latest
+            }
             return
         }
 
@@ -1653,7 +1691,15 @@ public actor ANAMockClientAgent {
         if !batch.isEmpty {
             await emitTileBatch(batch, cursor: cursorPt, session: &session, to: peer)
         }
-        peers[peer] = session
+        // Re-read `peers[peer]` after suspension so concurrent logout / stopSession / input
+        // updates are never clobbered by the pre-await `session` copy.
+        if var latest = peers[peer], latest.observing, latest.screenSessionID == expectedSessionID {
+            latest.nextTileSeq = session.nextTileSeq
+            latest.sentTilePackets = session.sentTilePackets
+            latest.tileHashToSlot = session.tileHashToSlot
+            latest.nextCacheSlot = session.nextCacheSlot
+            peers[peer] = latest
+        }
     }
 
     private func emitTileBatch(

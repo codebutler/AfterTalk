@@ -213,9 +213,10 @@ public actor DSIServer: AFPServerTransport {
     public private(set) var boundPort: UInt16 = 0
 
     private var serverInfoPayload = Data()
-    private var eventLoopGroup: MultiThreadedEventLoopGroup?
     private var serverChannel: (any Channel)?
     private var isRunning = false
+    private var isStarting = false
+    private var lifecycleGeneration: UInt64 = 0
     private var acceptingSessions = true
 
     private var sessions: [UInt8: DSIServerSessionImpl] = [:]
@@ -262,8 +263,16 @@ public actor DSIServer: AFPServerTransport {
     }
 
     public func startListening() async throws {
-        guard !isRunning else { return }
-        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        guard !isRunning, !isStarting else { return }
+        isStarting = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        defer {
+            if lifecycleGeneration == gen {
+                isStarting = false
+            }
+        }
+        let group = NIOSingletons.posixEventLoopGroup
         let server = self
 
         let bootstrap = ServerBootstrap(group: group)
@@ -280,15 +289,19 @@ public actor DSIServer: AFPServerTransport {
 
         do {
             let channel = try await bootstrap.bind(host: bindHost, port: Int(requestedPort)).get()
-            self.eventLoopGroup = group
+            guard lifecycleGeneration == gen else {
+                try? await channel.close().get()
+                throw CancellationError()
+            }
             self.serverChannel = channel
             self.boundPort = UInt16(channel.localAddress?.port ?? Int(requestedPort))
             self.isRunning = true
             self.acceptingSessions = true
             self.maintenanceTask = Task { await self.runMaintenance() }
             logger.info("DSIServer listening on \(bindHost):\(boundPort)")
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
-            try? await group.shutdownGracefully()
             throw DSIServerError.bindFailed("\(bindHost):\(requestedPort): \(error)")
         }
     }
@@ -307,6 +320,8 @@ public actor DSIServer: AFPServerTransport {
     }
 
     public func stopListening() async {
+        lifecycleGeneration &+= 1
+        isStarting = false
         guard isRunning || serverChannel != nil else { return }
         isRunning = false
         acceptingSessions = false
@@ -317,11 +332,9 @@ public actor DSIServer: AFPServerTransport {
 
         if let ch = serverChannel {
             serverChannel = nil
-            try? await ch.close()
-        }
-        if let group = eventLoopGroup {
-            eventLoopGroup = nil
-            try? await group.shutdownGracefully()
+            if ch.isActive {
+                try? await ch.close().get()
+            }
         }
         sessionContinuation.finish()
         logger.info("DSIServer stopped")
@@ -446,6 +459,7 @@ public actor DSIServer: AFPServerTransport {
     }
 
     static func writeToChannel(_ channel: any Channel, data: Data) {
+        guard channel.isActive else { return }
         channel.eventLoop.execute {
             guard channel.isActive else { return }
             var buf = channel.allocator.buffer(capacity: data.count)
@@ -475,6 +489,7 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
     private var session: DSIServerSessionImpl?
     /// Queue packets that arrive on the same TCP segment right behind DSIOpenSession
     private var sessionSetupPending = false
+    private var isChannelInactive = false
     private var deferredPackets: [DSIFramer.Packet] = []
 
     init(server: DSIServer, channel: any Channel) {
@@ -499,6 +514,8 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
     }
 
     func channelInactive(context: ChannelHandlerContext) {
+        isChannelInactive = true
+        sessionSetupPending = false
         let activeSession = session
         session = nil
         deferredPackets.removeAll()
@@ -565,7 +582,26 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
             Task { [weak self] in
                 let opened = await srv.openSession(for: ch, requestID: reqID)
                 ch.eventLoop.execute { [weak self] in
-                    guard let self else { return }
+                    guard let self else {
+                        if let opened {
+                            Task {
+                                await srv.removeSession(opened.sessionID)
+                                await opened.handleDisconnect()
+                            }
+                        }
+                        return
+                    }
+                    if self.isChannelInactive || !ch.isActive {
+                        self.sessionSetupPending = false
+                        self.deferredPackets.removeAll()
+                        if let opened {
+                            Task {
+                                await srv.removeSession(opened.sessionID)
+                                await opened.handleDisconnect()
+                            }
+                        }
+                        return
+                    }
                     self.session = opened
                     self.sessionSetupPending = false
                     let pending = self.deferredPackets
@@ -885,11 +921,18 @@ actor DSIServerSessionImpl: AFPServerSession {
         }
         pending.removeAll()
 
-        if !wasClosed && sendCloseSession {
+        if !wasClosed && sendCloseSession && channel.isActive {
             let pkt = DSIPacketBuilder.closeSessionPacket(requestID: nextServerReqID())
-            DSIServer.writeToChannel(channel, data: pkt)
+            try? await channel.eventLoop.flatSubmit { [channel] in
+                guard channel.isActive else { return channel.eventLoop.makeSucceededVoidFuture() }
+                var buf = channel.allocator.buffer(capacity: pkt.count)
+                buf.writeBytes(pkt)
+                return channel.writeAndFlush(buf)
+            }.get()
         }
-        channel.close(promise: nil)
+        if channel.isActive {
+            try? await channel.close().get()
+        }
     }
 
     private func sendWireReply(dsiCommand: DSICommand, requestID: UInt16, errorCode: Int32, payload: Data) {

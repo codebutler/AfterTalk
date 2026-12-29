@@ -324,7 +324,12 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
 
     // MARK: - Clean Shutdown
 
+    var isShuttingDown = false
+    var p2pDesiredEnabled = false
+
     public func shutdown() async {
+        isShuttingDown = true
+        p2pDesiredEnabled = false
         let serviceIDs = Array(services.keys)
         for sid in serviceIDs {
             _ = try? await stopService(serviceID: sid, graceSeconds: nil, message: nil)
@@ -333,9 +338,9 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
         packetBuffer.task = nil
         packetBuffer.isCapturing = false
 
-        if let p2p = p2pManager, p2pStarted {
-            await p2p.stop()
+        if let p2p = p2pManager {
             p2pStarted = false
+            await p2p.stop()
         }
 
         #if os(Linux)

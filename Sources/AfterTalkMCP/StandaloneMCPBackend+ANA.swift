@@ -358,13 +358,17 @@ extension StandaloneMCPBackend {
         keepSession: Bool
     ) async throws -> (managed: ManagedANASession, createdTemporary: Bool) {
         if let sid = anaSessionID, !sid.isEmpty {
-            guard var existing = anaSessions[sid], await existing.session.connected else {
+            guard let existing = anaSessions[sid], await existing.session.connected else {
                 anaSessions.removeValue(forKey: sid)
                 throw AfterTalkMCPError.invalidArgument("ANA session '\(sid)' not found or closed. Pass 'target' to establish a new session.")
             }
-            existing.lastUsed = Date()
-            anaSessions[sid] = existing
-            return (existing, false)
+            // Re-fetch after suspension so a concurrent chat mutation or close is not clobbered.
+            guard var fresh = anaSessions[sid] else {
+                throw AfterTalkMCPError.invalidArgument("ANA session '\(sid)' not found or closed. Pass 'target' to establish a new session.")
+            }
+            fresh.lastUsed = Date()
+            anaSessions[sid] = fresh
+            return (fresh, false)
         }
 
         let host = try requireANATarget(target: target, transport: transport)

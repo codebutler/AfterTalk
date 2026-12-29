@@ -816,8 +816,8 @@ public actor AFPServerCore {
     private var stopWaiters: [CheckedContinuation<Void, Never>] = []
     private var readyWaiters: [CheckedContinuation<Void, Never>] = []
     private var transportsStarted = false
-    /// Active per-session targeted disconnect countdowns (session ID → wake continuation + cancelled flag).
-    private var disconnectWaiters: [UInt32: CheckedContinuation<Bool, Never>] = [:]
+    /// Active per-session targeted disconnect countdowns (session ID → wake continuations + cancelled flag).
+    private var disconnectWaiters: [UInt32: [CheckedContinuation<Bool, Never>]] = [:]
     private var disconnectCancelled: Set<UInt32> = []
 
     /// - Parameter ioFactory: the link the AppleTalk server runs on. Nil opens
@@ -1168,8 +1168,10 @@ public actor AFPServerCore {
     public func cancelDisconnect(sessionID: UInt32, message: String? = nil) async -> Bool {
         guard let running = sessionHandlers[sessionID] else { return false }
         disconnectCancelled.insert(sessionID)
-        if let waiter = disconnectWaiters.removeValue(forKey: sessionID) {
-            waiter.resume(returning: true)
+        if let waiters = disconnectWaiters.removeValue(forKey: sessionID) {
+            for waiter in waiters {
+                waiter.resume(returning: true)
+            }
         }
         let hasMessage = !(message ?? "").isEmpty
         if let message, !message.isEmpty {
@@ -1191,7 +1193,7 @@ public actor AFPServerCore {
             if disconnectCancelled.contains(id) {
                 cont.resume(returning: true)
             } else {
-                disconnectWaiters[id] = cont
+                disconnectWaiters[id, default: []].append(cont)
             }
         }
         sleeper.cancel()
@@ -1199,8 +1201,11 @@ public actor AFPServerCore {
     }
 
     private func finishSessionDisconnectWait(id: UInt32) {
-        if let waiter = disconnectWaiters.removeValue(forKey: id) {
-            waiter.resume(returning: disconnectCancelled.contains(id))
+        if let waiters = disconnectWaiters.removeValue(forKey: id) {
+            let cancelled = disconnectCancelled.contains(id)
+            for waiter in waiters {
+                waiter.resume(returning: cancelled)
+            }
         }
     }
 
@@ -1268,10 +1273,23 @@ public actor AFPServerCore {
         var resolvedTCPPort: UInt16?
         #if !os(WASI)
         if let dsiTransport {
-            try await dsiTransport.startListening()
-            resolvedTCPPort = await dsiTransport.boundPort
+            do {
+                try await dsiTransport.startListening()
+                resolvedTCPPort = await dsiTransport.boundPort
+            } catch {
+                isRunning = false
+                throw error
+            }
         }
         #endif
+
+        if stopping || stopped {
+            #if !os(WASI)
+            await dsiTransport?.stopListening()
+            #endif
+            isRunning = false
+            return
+        }
 
         let aspKind: AFPTransportKind = aspTransport?.transportKind ?? .etherTalk
         let aspInfo = buildServerInfo(
@@ -1308,7 +1326,31 @@ public actor AFPServerCore {
                 }
             }
             await aspTransport.registerNBP(object: config.serverName, type: "AFPServer", zone: "*")
-            try await aspTransport.startListening()
+            if stopping || stopped {
+                #if !os(WASI)
+                await dsiTransport?.stopListening()
+                #endif
+                isRunning = false
+                return
+            }
+            do {
+                try await aspTransport.startListening()
+            } catch {
+                #if !os(WASI)
+                await dsiTransport?.stopListening()
+                #endif
+                isRunning = false
+                throw error
+            }
+        }
+
+        if stopping || stopped {
+            await aspTransport?.stopListening()
+            #if !os(WASI)
+            await dsiTransport?.stopListening()
+            #endif
+            isRunning = false
+            return
         }
 
         #if !os(WASI)
@@ -1318,7 +1360,7 @@ public actor AFPServerCore {
         #endif
 
         #if os(macOS)
-        if config.enableTCP && config.enableBonjour, let port = resolvedTCPPort, port > 0 {
+        if config.enableTCP && config.enableBonjour, !stopping, !stopped, let port = resolvedTCPPort, port > 0 {
             let adv = DSIBonjourAdvertiser()
             adv.start(
                 name: config.serverName,
@@ -1329,7 +1371,7 @@ public actor AFPServerCore {
             self.bonjourAdvertiser = adv
         }
         #elseif os(Linux)
-        if config.enableTCP && config.enableBonjour, let port = resolvedTCPPort, port > 0 {
+        if config.enableTCP && config.enableBonjour, !stopping, !stopped, let port = resolvedTCPPort, port > 0 {
             let adv = LinuxAvahiAdvertiser()
             adv.start(
                 name: config.serverName,

@@ -65,11 +65,22 @@ struct AFPConnectionInfo: Sendable {
     }
 }
 
-/// Atomic actor to serialize reconnection attempts without TOCTOU races
+/// Atomic actor to serialize reconnection attempts without TOCTOU races.
+///
+/// Tracks the last completed generation so concurrent callers failing on the same
+/// stale generation coalesce into a single reconnect instead of tearing down a
+/// freshly healed session.
 private actor ReconnectCoordinator {
     private var inFlightTask: Task<Void, any Error>?
+    private var completedGeneration: UInt64 = 0
 
-    func reconnect(_ perform: @escaping @Sendable () async throws -> Void) async throws {
+    func reconnect(
+        seenGeneration: UInt64,
+        _ perform: @escaping @Sendable () async throws -> Void
+    ) async throws {
+        if completedGeneration > seenGeneration {
+            return
+        }
         if let existing = inFlightTask {
             try await existing.value
             return
@@ -81,6 +92,7 @@ private actor ReconnectCoordinator {
         inFlightTask = task
         do {
             try await task.value
+            completedGeneration &+= 1
             inFlightTask = nil
         } catch {
             inFlightTask = nil
@@ -278,8 +290,8 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
         return false
     }
 
-    private func reconnect() async throws {
-        try await reconnectCoordinator.reconnect { [self] in
+    private func reconnect(seenGeneration: UInt64) async throws {
+        try await reconnectCoordinator.reconnect(seenGeneration: seenGeneration) { [self] in
             logger.info("Reconnecting AFP volume '\(self.afpVolumeName)'...")
             try await Task.sleep(nanoseconds: 500_000_000)
 
@@ -337,23 +349,30 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
         // If a prior reconnect failed after AFPClient.disconnect() cleared its local
         // session/volume state, proactively heal before dispatching so we don't fail
         // with kFPParamErr (-5019) instead of reconnecting.
-        let needsHeal = withStateLock { _needsReconnect }
+        let (needsHeal, healGen) = withStateLock { (_needsReconnect, _reconnectGeneration) }
         if needsHeal {
-            try await reconnect()
+            try await reconnect(seenGeneration: healGen)
         }
 
+        let attemptGen = currentGeneration
         do {
             return try await operation()
         } catch {
             guard isConnectionError(error) else {
                 throw error
             }
-            withStateLock {
-                _needsReconnect = true
-                _openForks.removeAll()
+            let shouldMarkNeedsReconnect: Bool = withStateLock {
+                if _reconnectGeneration == attemptGen {
+                    _needsReconnect = true
+                    _openForks.removeAll()
+                    return true
+                }
+                return false
             }
-            logger.debug("withReconnect: Connection lost (\(error)), reconnecting...")
-            try await reconnect()
+            if shouldMarkNeedsReconnect {
+                logger.debug("withReconnect: Connection lost (\(error)), reconnecting...")
+            }
+            try await reconnect(seenGeneration: attemptGen)
             switch policy {
             case .safeToRepeat:
                 logger.debug("withReconnect: Reconnected, repeating the operation")
@@ -396,22 +415,30 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
 
         let accessMode: ForkAccessMode = modes.contains(.write) ? .readWrite : .readOnly
         do {
-            let newForkRef = try await withReconnect(.safeToRepeat) {
-                try await self.client.openFork(
+            let (newForkRef, openGen): (UInt16, UInt64) = try await withReconnect(.safeToRepeat) {
+                let gen = self.currentGeneration
+                let ref = try await self.client.openFork(
                     volumeID: self.currentVolumeID,
                     directoryID: afpItem.parentDirectoryID,
                     path: afpItem.name,
                     resourceFork: false,
                     accessMode: accessMode
                 )
+                return (ref, gen)
             }
-            withStateLock {
+            let installed: Bool = withStateLock {
+                guard _reconnectGeneration == openGen else { return false }
                 _openForks[afpItem.nodeID] = OpenForkEntry(
                     forkRef: newForkRef,
                     refCount: max(1, state.entry?.refCount ?? 1),
                     writable: modes.contains(.write),
-                    generation: _reconnectGeneration
+                    generation: openGen
                 )
+                return true
+            }
+            if !installed {
+                try? await self.client.closeFork(newForkRef)
+                throw POSIXError(.ESTALE)
             }
             return newForkRef
         } catch {
@@ -1127,30 +1154,39 @@ extension AFPVolume: FSVolume.OpenCloseOperations {
                 return
             }
             do {
-                let forkRefNum = try await self.withReconnect(.safeToRepeat) {
-                    try await self.client.openFork(
+                let (forkRefNum, openGen): (UInt16, UInt64) = try await self.withReconnect(.safeToRepeat) {
+                    let gen = self.currentGeneration
+                    let ref = try await self.client.openFork(
                         volumeID: self.currentVolumeID,
                         directoryID: afpItem.parentDirectoryID,
                         path: afpItem.name,
                         resourceFork: false,
                         accessMode: accessMode
                     )
+                    return (ref, gen)
                 }
 
-                // If upgrading a read-only open to read-write, capture old forkRef so we close it cleanly
-                let oldReadOnlyFork = self.withStateLock { () -> UInt16? in
+                // If upgrading a read-only open to read-write, capture old forkRef so we close it cleanly.
+                // Only record `forkRefNum` when the reconnect generation hasn't advanced since `openFork`.
+                let (installed, oldReadOnlyFork) = self.withStateLock { () -> (Bool, UInt16?) in
+                    guard self._reconnectGeneration == openGen else { return (false, nil) }
                     let prev = self._openForks[afpItem.nodeID]
                     let newCount = (prev?.refCount ?? 0) + 1
                     self._openForks[afpItem.nodeID] = OpenForkEntry(
                         forkRef: forkRefNum,
                         refCount: newCount,
                         writable: wantsWrite,
-                        generation: self._reconnectGeneration
+                        generation: openGen
                     )
-                    if let prev = prev, prev.generation == self._reconnectGeneration, prev.forkRef != forkRefNum {
-                        return prev.forkRef
+                    if let prev = prev, prev.generation == openGen, prev.forkRef != forkRefNum {
+                        return (true, prev.forkRef)
                     }
-                    return nil
+                    return (true, nil)
+                }
+                if !installed {
+                    try? await self.client.closeFork(forkRefNum)
+                    sendableReply(POSIXError(.ESTALE))
+                    return
                 }
                 if let oldRef = oldReadOnlyFork {
                     try? await self.client.closeFork(oldRef)

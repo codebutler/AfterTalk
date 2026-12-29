@@ -735,6 +735,7 @@ public actor UserspaceNATEngine {
     }
 
     private func createUDPFlow(key: NATFlowKey, targetIP: IPv4Address, targetPort: UInt16) async -> UDPFlow? {
+        guard !isStopped else { return nil }
         let handler = NATUDPInboundHandler(key: key) { [weak self] flowKey, payload in
             Task { await self?.handleUDPHostResponse(key: flowKey, payload: payload) }
         }
@@ -747,6 +748,19 @@ public actor UserspaceNATEngine {
                 }
                 .bind(host: "0.0.0.0", port: 0)
                 .get()
+
+            // Re-check stop state and concurrent flow creation after suspension so we never
+            // leak a newly bound UDP socket onto a stopped engine or overwrite an existing flow.
+            guard !isStopped else {
+                try? await channel.close().get()
+                return nil
+            }
+            if var existing = udpFlows[key] {
+                try? await channel.close().get()
+                existing.lastActivity = Date()
+                udpFlows[key] = existing
+                return existing
+            }
 
             let flow = UDPFlow(
                 key: key,

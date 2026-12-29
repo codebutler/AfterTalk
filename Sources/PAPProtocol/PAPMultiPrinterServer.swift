@@ -130,11 +130,23 @@ public actor PAPMultiPrinterServer {
     /// Bound printer endpoints once started.
     public var listeningPrinters: [PAPBoundPrinter] { boundPrinters }
 
+    private var isStarting = false
+    private var lifecycleGeneration: UInt64 = 0
+
     /// Start all configured virtual AppleTalk printers (PAP + ADSP GrayShare) and return their bound addresses.
     @discardableResult
     public func start() async throws -> [PAPBoundPrinter] {
         guard !isRunning else { return boundPrinters }
+        guard !isStarting else { throw PAPError.alreadyConnected }
         guard !configurations.isEmpty else { return [] }
+        isStarting = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        defer {
+            if lifecycleGeneration == gen {
+                isStarting = false
+            }
+        }
 
         var startedServers: [PAPServer] = []
         var startedGrayShare: [GrayShareServer] = []
@@ -287,6 +299,9 @@ public actor PAPMultiPrinterServer {
                     }
                 }
 
+                guard lifecycleGeneration == gen else {
+                    throw CancellationError()
+                }
                 isRunning = true
                 self.servers = startedServers
                 self.grayShareServers = startedGrayShare
@@ -314,6 +329,11 @@ public actor PAPMultiPrinterServer {
             throw error
         }
 
+        guard lifecycleGeneration == gen else {
+            for srv in startedServers { await srv.stop() }
+            for gs in startedGrayShare { await gs.stop() }
+            throw CancellationError()
+        }
         self.servers = startedServers
         self.grayShareServers = startedGrayShare
         self.boundPrinters = startedBounds
@@ -324,6 +344,8 @@ public actor PAPMultiPrinterServer {
 
     /// Stop all hosted virtual printers and release shared I/O resources.
     public func stop() async {
+        lifecycleGeneration &+= 1
+        isStarting = false
         guard isRunning || !servers.isEmpty || !grayShareServers.isEmpty || sharedMux != nil else { return }
         isRunning = false
 

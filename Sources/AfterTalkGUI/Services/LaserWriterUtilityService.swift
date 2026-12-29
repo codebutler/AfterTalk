@@ -281,6 +281,8 @@ final class LaserWriterUtilityService {
 
     // MARK: - PAP Operations
 
+    private var operationGeneration: UInt64 = 0
+
     /// Query both full PostScript diagnostics and installed fonts over PAP.
     func refreshAll(appState: AppState) {
         let printers = availablePrinters(from: appState)
@@ -297,6 +299,8 @@ final class LaserWriterUtilityService {
 
         let useXPC = appState.shouldUseHelper(forInterface: target.interface)
         activeTask?.cancel()
+        operationGeneration &+= 1
+        let gen = operationGeneration
         isBusy = true
         errorMessage = ""
         activePrinterAddress = target.addressString
@@ -314,7 +318,7 @@ final class LaserWriterUtilityService {
                     let fonts = (try? await utility.listFonts()) ?? []
                     return (diag, fonts)
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.operationGeneration == gen else { return }
                 self.diagnostics = diag
                 self.fonts = fontList
                 self.doStartPageToggle = diag.doStartPage ?? false
@@ -324,8 +328,9 @@ final class LaserWriterUtilityService {
                 let displayName = (diag.printerName?.isEmpty == false) ? diag.printerName! : target.name
                 self.statusMessage = "Queried \(displayName) (\(fontList.count) fonts)."
             } catch is CancellationError {
-                self.isBusy = false
+                if self.operationGeneration == gen { self.isBusy = false }
             } catch {
+                guard self.operationGeneration == gen else { return }
                 self.isBusy = false
                 self.errorMessage = PlatinumForm.friendlyError(error)
                 self.statusMessage = "Query failed."
@@ -345,6 +350,8 @@ final class LaserWriterUtilityService {
         let useXPC = appState.shouldUseHelper(forInterface: target.interface)
         let pw = UInt32(renamePasswordDraft.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
         activeTask?.cancel()
+        operationGeneration &+= 1
+        let gen = operationGeneration
         isBusy = true
         errorMessage = ""
         statusMessage = enabled ? "Enabling startup page on \(target.name)..." : "Disabling startup page on \(target.name)..."
@@ -359,7 +366,7 @@ final class LaserWriterUtilityService {
                 ) { utility in
                     try await utility.setStartupPage(enabled: enabled, password: pw)
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.operationGeneration == gen else { return }
                 self.doStartPageToggle = confirmed
                 if var diag = self.diagnostics {
                     diag.doStartPage = confirmed
@@ -368,8 +375,9 @@ final class LaserWriterUtilityService {
                 self.isBusy = false
                 self.statusMessage = "Startup page \(confirmed ? "enabled" : "disabled") on \(target.name)."
             } catch is CancellationError {
-                self.isBusy = false
+                if self.operationGeneration == gen { self.isBusy = false }
             } catch {
+                guard self.operationGeneration == gen else { return }
                 self.isBusy = false
                 self.doStartPageToggle = self.diagnostics?.doStartPage ?? !enabled
                 self.errorMessage = PlatinumForm.friendlyError(error)
@@ -411,6 +419,8 @@ final class LaserWriterUtilityService {
         let pw = UInt32(renamePasswordDraft.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
         renameError = ""
         activeTask?.cancel()
+        operationGeneration &+= 1
+        let gen = operationGeneration
         isBusy = true
         errorMessage = ""
         statusMessage = "Renaming \(target.name) to \"\(candidate)\"..."
@@ -425,7 +435,7 @@ final class LaserWriterUtilityService {
                 ) { utility in
                     try await utility.renamePrinter(to: candidate, password: pw)
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.operationGeneration == gen else { return }
                 if var diag = self.diagnostics {
                     diag.printerName = candidate
                     self.diagnostics = diag
@@ -433,8 +443,9 @@ final class LaserWriterUtilityService {
                 self.isBusy = false
                 self.statusMessage = "Renamed printer to \"\(candidate)\"."
             } catch is CancellationError {
-                self.isBusy = false
+                if self.operationGeneration == gen { self.isBusy = false }
             } catch {
+                guard self.operationGeneration == gen else { return }
                 self.isBusy = false
                 self.errorMessage = PlatinumForm.friendlyError(error)
                 self.statusMessage = "Rename failed."
@@ -478,6 +489,8 @@ final class LaserWriterUtilityService {
         let fontLabel = font.fontName ?? url.lastPathComponent
 
         activeTask?.cancel()
+        operationGeneration &+= 1
+        let gen = operationGeneration
         isBusy = true
         errorMessage = ""
         statusMessage = "Downloading \(fontLabel) to \(destination.displayName)..."
@@ -497,13 +510,14 @@ final class LaserWriterUtilityService {
                         progress: { [weak self] sent, total in
                             let pct = total > 0 ? Int((Double(sent) / Double(total) * 100.0).rounded()) : 100
                             Task { @MainActor [weak self] in
-                                self?.statusMessage = "Downloading \(fontLabel)... \(pct)%"
+                                guard let self, self.operationGeneration == gen else { return }
+                                self.statusMessage = "Downloading \(fontLabel)... \(pct)%"
                             }
                         }
                     )
                     return try? await utility.listFonts()
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.operationGeneration == gen else { return }
                 if let updatedFonts, !updatedFonts.isEmpty {
                     self.fonts = updatedFonts
                 } else if let name = font.fontName, !self.fonts.contains(name) {
@@ -513,8 +527,9 @@ final class LaserWriterUtilityService {
                 self.isBusy = false
                 self.statusMessage = "Downloaded \(fontLabel) (\(font.sourceFormat.displayName)) to \(destination.displayName)."
             } catch is CancellationError {
-                self.isBusy = false
+                if self.operationGeneration == gen { self.isBusy = false }
             } catch {
+                guard self.operationGeneration == gen else { return }
                 self.isBusy = false
                 self.errorMessage = PlatinumForm.friendlyError(error)
                 self.statusMessage = "Font download failed."
@@ -541,6 +556,8 @@ final class LaserWriterUtilityService {
 
         let useXPC = appState.shouldUseHelper(forInterface: target.interface)
         activeTask?.cancel()
+        operationGeneration &+= 1
+        let gen = operationGeneration
         isBusy = true
         errorMessage = ""
         consoleHasError = false
@@ -556,7 +573,7 @@ final class LaserWriterUtilityService {
                 ) { utility in
                     try await utility.execute(script)
                 }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.operationGeneration == gen else { return }
                 var combined = ""
                 if !exec.stdout.isEmpty {
                     combined += exec.stdout
@@ -572,8 +589,9 @@ final class LaserWriterUtilityService {
                     ? "PostScript error returned by \(target.name)."
                     : "Executed snippet on \(target.name)."
             } catch is CancellationError {
-                self.isBusy = false
+                if self.operationGeneration == gen { self.isBusy = false }
             } catch {
+                guard self.operationGeneration == gen else { return }
                 self.isBusy = false
                 self.consoleHasError = true
                 self.errorMessage = PlatinumForm.friendlyError(error)

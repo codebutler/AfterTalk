@@ -479,16 +479,17 @@ public final class AppleTalkNode: @unchecked Sendable {
     /// Close every socket, stop routing and fail pending lookups. The device
     /// stays open (its owner closes it).
     public func close() {
-        let (open, running): ([AppleTalkSocket], [Task<Void, Never>]) = lock.withLock {
+        let (open, running, attempt): ([AppleTalkSocket], [Task<Void, Never>], Task<AppleTalkAddress, any Error>?) = lock.withLock {
             isClosed = true
             defer {
                 sockets.removeAll()
                 names.removeAll()
                 tasks.removeAll()
+                acquisition = nil
             }
-            return (Array(sockets.values), tasks)
+            return (Array(sockets.values), tasks, acquisition)
         }
-        acquisition?.cancel()
+        attempt?.cancel()
         running.forEach { $0.cancel() }
         open.forEach { $0.queue.close() }
         servicesQueue.close()

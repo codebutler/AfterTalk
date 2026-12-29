@@ -202,10 +202,24 @@ public actor AirPrintIPPServer {
     /// Current active bridged printers served by this IPP server.
     public var activePrinters: [AirPrintBridgedPrinterConfig] { orderedPrinters }
 
+    private var isStarting = false
+    private var lifecycleGeneration: UInt64 = 0
+
     /// Start listening for HTTP/1.1 IPP 2.0 requests and return the bound TCP port.
     public func start() async throws -> UInt16 {
         if serverChannel != nil {
             return _boundPort
+        }
+        guard !isStarting else {
+            throw AirPrintServerError.bindFailed("AirPrint IPP server start already in progress")
+        }
+        isStarting = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        defer {
+            if lifecycleGeneration == gen {
+                isStarting = false
+            }
         }
 
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 2)
@@ -228,12 +242,20 @@ public actor AirPrintIPPServer {
 
         do {
             let channel = try await bootstrap.bind(host: configuration.bindHost, port: Int(configuration.port)).get()
+            guard lifecycleGeneration == gen else {
+                try? await channel.close().get()
+                try? await group.shutdownGracefully()
+                throw CancellationError()
+            }
             let actualPort = UInt16(channel.localAddress?.port ?? Int(configuration.port))
             self.eventLoopGroup = group
             self.serverChannel = channel
             self._boundPort = actualPort
             logger.info("AirPrint IPP 2.0 server listening on \(configuration.bindHost):\(actualPort) (\(orderedPrinters.count) printer(s))")
             return actualPort
+        } catch is CancellationError {
+            try? await group.shutdownGracefully()
+            throw CancellationError()
         } catch let ioError as IOError {
             try? await group.shutdownGracefully()
             if ioError.errnoCode == EACCES || ioError.errnoCode == EPERM {
@@ -251,6 +273,8 @@ public actor AirPrintIPPServer {
 
     /// Gracefully stop the IPP server, cancel in-flight job deliveries, and release the TCP socket.
     public func stop() async {
+        lifecycleGeneration &+= 1
+        isStarting = false
         activeJobByPrinter.removeAll()
         pendingQueueByPrinter.removeAll()
         for (id, var job) in jobs {
@@ -1119,12 +1143,21 @@ public actor AirPrintIPPServer {
         printer: AirPrintBridgedPrinterConfig
     ) async -> IPPMessage {
         let reqUser = request.operationAttributes?.stringValue(for: "requesting-user-name")
-        var canceledAny = false
+        var canceledJobs: [IPPTrackedJob] = []
         var canceledActive = false
-        for (id, var job) in jobs where job.printerSlug == printer.id && !job.state.isTerminal {
-            if let reqUser, !reqUser.isEmpty, job.requestingUser != reqUser {
-                continue
+        // Mutate all matching jobs synchronously before suspending at `emitEvent` so a snapshot
+        // copy of `jobs` cannot clobber concurrent `.completed`/`.aborted` transitions across `await`.
+        let matchingIDs = jobs.keys.filter { id in
+            guard let job = jobs[id], job.printerSlug == printer.id, !job.state.isTerminal else {
+                return false
             }
+            if let reqUser, !reqUser.isEmpty, job.requestingUser != reqUser {
+                return false
+            }
+            return true
+        }
+        for id in matchingIDs {
+            guard var job = jobs[id], !job.state.isTerminal else { continue }
             if activeJobByPrinter[printer.id] == id {
                 activeJobByPrinter.removeValue(forKey: printer.id)
                 canceledActive = true
@@ -1137,14 +1170,16 @@ public actor AirPrintIPPServer {
             job.completedUpTime = currentUpTimeSeconds()
             job.detail = "Canceled by user"
             jobs[id] = job
+            canceledJobs.append(job)
+        }
+        for job in canceledJobs {
             await emitEvent(for: job)
-            canceledAny = true
         }
         if canceledActive {
             lastStateChangeDate = Date()
             await pumpNextQueuedJob(for: printer.id)
         }
-        let status: IPPStatusCode = canceledAny ? .successfulOK : .clientErrorNotFound
+        let status: IPPStatusCode = !canceledJobs.isEmpty ? .successfulOK : .clientErrorNotFound
         return IPPMessage.response(version: replyVersion, status: status, requestID: request.requestID)
     }
 
@@ -1182,7 +1217,18 @@ public actor AirPrintIPPServer {
         jobs[jobID] = job
         activeJobByPrinter[printer.id] = jobID
         lastStateChangeDate = Date()
+        let gen = lifecycleGeneration
         await emitEvent(for: job)
+
+        // Re-verify server & job state after suspension so a concurrent Cancel-Job or stop()
+        // never spawns an orphan delivery task onto the AppleTalk PAP printer.
+        guard lifecycleGeneration == gen,
+              serverChannel != nil,
+              activeJobByPrinter[printer.id] == jobID,
+              let current = jobs[jobID],
+              !current.state.isTerminal else {
+            return
+        }
 
         let submitted = AirPrintSubmittedJob(
             jobID: job.jobID,

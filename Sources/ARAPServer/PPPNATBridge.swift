@@ -98,6 +98,7 @@ public actor PPPNATBridge: PPPNetworkBridge {
         if natEngine == nil {
             await start()
         }
+        guard !isStopped else { return nil }
         guard let assigned = pool.allocate(forSessionID: sessionID, requestedIP: requestedIP) else {
             return nil
         }

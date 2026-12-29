@@ -307,21 +307,31 @@ final class PPCService {
 
     /// Scan all configured Settings AppleTalk interfaces for `PPCToolBox` hosts to populate
     /// **Chooser → Remote Control** without disrupting an active Program Linking session
+    private var chooserScanGeneration: UInt64 = 0
+    private var scanHostsGeneration: UInt64 = 0
+    private var listPortsGeneration: UInt64 = 0
+
     /// or auto-triggering `IPCListPorts`.
     func scanHostsForChooser(targets: [PPCInterfaceTarget], zone: String) {
         guard !isDemoMode else { return }
         guard !targets.isEmpty else { return }
 
         chooserScanTask?.cancel()
+        chooserScanGeneration &+= 1
+        let gen = chooserScanGeneration
         isScanningHosts = true
         let zoneCopy = zone.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "*" : zone
 
         chooserScanTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.isScanningHosts = false }
+            defer {
+                if self.chooserScanGeneration == gen {
+                    self.isScanningHosts = false
+                }
+            }
 
             let result = await Self.discoverHosts(targets: targets, zone: zoneCopy)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.chooserScanGeneration == gen else { return }
 
             let previousID = self.selectedHost?.id
             self.hosts = result.hosts
@@ -440,6 +450,8 @@ final class PPCService {
         }
 
         activeTask?.cancel()
+        scanHostsGeneration &+= 1
+        let gen = scanHostsGeneration
         isScanningHosts = true
         statusMessage = targets.count == 1
             ? "Scanning for Program Linking (PPCToolBox) hosts..."
@@ -450,10 +462,14 @@ final class PPCService {
 
         activeTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.isScanningHosts = false }
+            defer {
+                if self.scanHostsGeneration == gen {
+                    self.isScanningHosts = false
+                }
+            }
 
             let result = await Self.discoverHosts(targets: targets, zone: zoneCopy)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.scanHostsGeneration == gen else { return }
 
             if result.hosts.isEmpty && result.succeededCount == 0, let firstError = result.errors.first {
                 self.errorMessage = firstError
@@ -478,6 +494,8 @@ final class PPCService {
     func listPorts(useHelper: (String) -> Bool) {
         errorMessage = ""
         activeTask?.cancel()
+        listPortsGeneration &+= 1
+        let gen = listPortsGeneration
         isListingPorts = true
 
         let mode = activeTransportMode
@@ -499,7 +517,11 @@ final class PPCService {
 
         activeTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.isListingPorts = false }
+            defer {
+                if self.listPortsGeneration == gen {
+                    self.isListingPorts = false
+                }
+            }
             do {
                 let listed: [PortInfoRec]
                 if mode == .eppcTCP {
@@ -520,6 +542,7 @@ final class PPCService {
                     )
                 }
 
+                guard !Task.isCancelled, self.listPortsGeneration == gen else { return }
                 self.ports = listed
                 self.selectedPortIndex = listed.isEmpty ? -1 : 0
                 if let first = listed.first, first.authRequired && self.authMode == 0 {
@@ -531,6 +554,7 @@ final class PPCService {
             } catch is CancellationError {
                 return
             } catch {
+                guard self.listPortsGeneration == gen else { return }
                 self.errorMessage = error.localizedDescription
                 self.statusMessage = "Failed to list linkable applications."
             }

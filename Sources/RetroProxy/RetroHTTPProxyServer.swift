@@ -132,11 +132,14 @@ public actor RetroHTTPProxyServer {
         )
     }
 
+    private var isStarting = false
+    private var lifecycleGeneration: UInt64 = 0
+
     /// Binds the TCP listening socket on `configuration.bindHost:configuration.port` and
     /// returns the actual bound port (supporting ephemeral port `0` in tests).
     @discardableResult
     public func start() async throws -> UInt16 {
-        guard serverChannel == nil else {
+        guard serverChannel == nil, !isStarting else {
             throw RetroProxyServerError.alreadyRunning
         }
 
@@ -145,8 +148,16 @@ public actor RetroHTTPProxyServer {
             throw RetroProxyServerError.invalidWaybackDate(configuration.waybackDate)
         }
 
+        isStarting = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        defer {
+            if lifecycleGeneration == gen {
+                isStarting = false
+            }
+        }
+
         let elg = MultiThreadedEventLoopGroup(numberOfThreads: max(2, min(4, System.coreCount)))
-        self.group = elg
 
         let serverRef = self
         let bootstrap = ServerBootstrap(group: elg)
@@ -165,6 +176,12 @@ public actor RetroHTTPProxyServer {
                 host: configuration.bindHost,
                 port: Int(configuration.port)
             ).get()
+            guard lifecycleGeneration == gen else {
+                try? await channel.close().get()
+                try? await elg.shutdownGracefully()
+                throw CancellationError()
+            }
+            self.group = elg
             self.serverChannel = channel
             let actualPort = UInt16(channel.localAddress?.port ?? Int(configuration.port))
             self.boundPort = actualPort
@@ -172,13 +189,14 @@ public actor RetroHTTPProxyServer {
             return actualPort
         } catch {
             try? await elg.shutdownGracefully()
-            self.group = nil
             throw error
         }
     }
 
     /// Closes the listening socket and gracefully shuts down the SwiftNIO event loop group.
     public func stop() async {
+        lifecycleGeneration &+= 1
+        isStarting = false
         if let ch = serverChannel {
             serverChannel = nil
             try? await ch.close().get()

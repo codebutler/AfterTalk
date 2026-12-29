@@ -146,12 +146,24 @@ public actor EtherTalkRouterPort: RouterPort {
         self.aarpTimeout = aarpTimeout
     }
 
+    private var isOpening = false
+    private var openGeneration: UInt64 = 0
+
     public func open(
         onPacket: @escaping @Sendable (IncomingRouterPacket) -> Void,
         onExteriorEvent: @escaping @Sendable (ExteriorPortRoutingEvent) async -> Void,
         exportRoutesAndZones: @escaping @Sendable () async -> (routes: [AURPRouteTuple], zones: [UInt16: [String]])
     ) async throws -> AppleTalkAddress {
         guard !isOpen else { return address }
+        guard !isOpening else { throw AppleTalkIOError.deviceNotOpen }
+        isOpening = true
+        openGeneration &+= 1
+        let gen = openGeneration
+        defer {
+            if openGeneration == gen {
+                isOpening = false
+            }
+        }
 
         let dev: any RawFrameDevice
         let mac: MacAddress
@@ -166,10 +178,19 @@ public actor EtherTalkRouterPort: RouterPort {
                 interface: config.interface,
                 promiscuous: true
             )
-            if let deviceMac = dev.hardwareAddressBytes {
-                mac = MacAddress(bytes: deviceMac)
-            } else {
-                mac = try MacAddress(bytes: PlatformFactory.macAddress(for: config.interface))
+            guard openGeneration == gen else {
+                dev.close()
+                throw CancellationError()
+            }
+            do {
+                if let deviceMac = dev.hardwareAddressBytes {
+                    mac = MacAddress(bytes: deviceMac)
+                } else {
+                    mac = try MacAddress(bytes: PlatformFactory.macAddress(for: config.interface))
+                }
+            } catch {
+                dev.close()
+                throw error
             }
             #endif
         }
@@ -218,12 +239,17 @@ public actor EtherTalkRouterPort: RouterPort {
 
         do {
             let acquired = try await acquireAddress(in: range, preferredNode: config.preferredNode ?? 1)
+            guard isOpen, openGeneration == gen else {
+                throw CancellationError()
+            }
             self.address = acquired
             try sendGratuitousAARP(for: acquired)
             portLogger.info("EtherTalk router port '\(id)' opened at \(acquired.network).\(acquired.node)")
             return acquired
         } catch {
-            await close()
+            if openGeneration == gen {
+                await close()
+            }
             throw error
         }
     }
@@ -378,6 +404,8 @@ public actor EtherTalkRouterPort: RouterPort {
     }
 
     public func close() async {
+        openGeneration &+= 1
+        isOpening = false
         isOpen = false
         rxTask?.cancel()
         rxTask = nil
@@ -830,12 +858,24 @@ public actor LToUDPRouterPort: RouterPort {
         self.probeInterval = probeInterval
     }
 
+    private var isOpening = false
+    private var openGeneration: UInt64 = 0
+
     public func open(
         onPacket: @escaping @Sendable (IncomingRouterPacket) -> Void,
         onExteriorEvent: @escaping @Sendable (ExteriorPortRoutingEvent) async -> Void,
         exportRoutesAndZones: @escaping @Sendable () async -> (routes: [AURPRouteTuple], zones: [UInt16: [String]])
     ) async throws -> AppleTalkAddress {
         guard !isOpen else { return address }
+        guard !isOpening else { throw AppleTalkIOError.deviceNotOpen }
+        isOpening = true
+        openGeneration &+= 1
+        let gen = openGeneration
+        defer {
+            if openGeneration == gen {
+                isOpening = false
+            }
+        }
 
         let parsed = LToUDPConstants.parseSpec(config.interface)
             ?? (LToUDPConstants.defaultMulticastGroup, LToUDPConstants.defaultPort)
@@ -843,14 +883,24 @@ public actor LToUDPRouterPort: RouterPort {
         let stream: AsyncStream<Data>
         if let bus {
             let sub = await bus.subscribe()
+            guard openGeneration == gen else {
+                await bus.unsubscribe(sub.id)
+                throw CancellationError()
+            }
             self.busSubscriptionID = sub.id
             stream = sub.stream
         } else {
             let (s, cont) = AsyncStream.makeStream(of: Data.self)
             self.socketStreamContinuation = cont
             let sock = LToUDPMulticastSocket()
-            try sock.open(group: parsed.group, port: parsed.port) { data in
-                cont.yield(data)
+            do {
+                try sock.open(group: parsed.group, port: parsed.port) { data in
+                    cont.yield(data)
+                }
+            } catch {
+                cont.finish()
+                self.socketStreamContinuation = nil
+                throw error
             }
             self.socket = sock
             stream = s
@@ -865,11 +915,21 @@ public actor LToUDPRouterPort: RouterPort {
             }
         }
 
-        let acquiredNode = try await acquireLLAPNodeID(preferred: config.preferredNode)
-        let initialNet = (config.seedMode != .nonSeed ? config.networkRange?.start : nil) ?? 0
-        self.address = AppleTalkAddress(network: initialNet, node: acquiredNode, socket: 0)
-        portLogger.info("LToUDP router port '\(id)' opened at \(initialNet).\(acquiredNode) on \(parsed.group):\(parsed.port)")
-        return self.address
+        do {
+            let acquiredNode = try await acquireLLAPNodeID(preferred: config.preferredNode)
+            guard isOpen, openGeneration == gen else {
+                throw CancellationError()
+            }
+            let initialNet = (config.seedMode != .nonSeed ? config.networkRange?.start : nil) ?? 0
+            self.address = AppleTalkAddress(network: initialNet, node: acquiredNode, socket: 0)
+            portLogger.info("LToUDP router port '\(id)' opened at \(initialNet).\(acquiredNode) on \(parsed.group):\(parsed.port)")
+            return self.address
+        } catch {
+            if openGeneration == gen {
+                await close()
+            }
+            throw error
+        }
     }
 
     public func updateAddress(network: UInt16, node: UInt8) async throws {
@@ -916,6 +976,8 @@ public actor LToUDPRouterPort: RouterPort {
     }
 
     public func close() async {
+        openGeneration &+= 1
+        isOpening = false
         isOpen = false
         probingNode = nil
         rxTask?.cancel()
@@ -1138,12 +1200,24 @@ public actor AURPRouterPort: RouterPort {
         self.tickleInterval = tickleInterval
     }
 
+    private var isOpening = false
+    private var openGeneration: UInt64 = 0
+
     public func open(
         onPacket: @escaping @Sendable (IncomingRouterPacket) -> Void,
         onExteriorEvent: @escaping @Sendable (ExteriorPortRoutingEvent) async -> Void,
         exportRoutesAndZones: @escaping @Sendable () async -> (routes: [AURPRouteTuple], zones: [UInt16: [String]])
     ) async throws -> AppleTalkAddress {
         guard !isOpen else { return address }
+        guard !isOpening else { throw AURPError.notOpen }
+        isOpening = true
+        openGeneration &+= 1
+        let gen = openGeneration
+        defer {
+            if openGeneration == gen {
+                isOpening = false
+            }
+        }
 
         self.onPacketCallback = onPacket
         self.onExteriorEventCallback = onExteriorEvent
@@ -1163,8 +1237,22 @@ public actor AURPRouterPort: RouterPort {
 
         let (stream, cont) = AsyncStream.makeStream(of: Data.self)
         self.rxContinuation = cont
-        let ids = try await activeLink.open { data in
-            cont.yield(data)
+        let ids: (localDI: AURPDomainIdentifier, peerDI: AURPDomainIdentifier)
+        do {
+            ids = try await activeLink.open { data in
+                cont.yield(data)
+            }
+        } catch {
+            cont.finish()
+            if openGeneration == gen {
+                self.rxContinuation = nil
+            }
+            throw error
+        }
+        guard openGeneration == gen else {
+            cont.finish()
+            await activeLink.close()
+            throw AURPError.notOpen
         }
 
         self.link = activeLink
@@ -1185,9 +1273,13 @@ public actor AURPRouterPort: RouterPort {
         if !passiveOnly {
             do {
                 try await performHandshake()
-                startTickleLoop()
+                if isOpen, openGeneration == gen {
+                    startTickleLoop()
+                }
             } catch {
-                portLogger.warning("AURP router port '\(id)' initial handshake failed (\(String(describing: error))); remaining open for peer reconnection")
+                if isOpen, openGeneration == gen {
+                    portLogger.warning("AURP router port '\(id)' initial handshake failed (\(String(describing: error))); remaining open for peer reconnection")
+                }
             }
         }
         return address
@@ -1235,25 +1327,16 @@ public actor AURPRouterPort: RouterPort {
     }
 
     public func close() async {
+        openGeneration &+= 1
+        isOpening = false
         let wasOpen = isOpen
         let wasConnected = receiverOpen
         let connID = receiverConnID
         let activeLink = link
 
-        if wasOpen && wasConnected, let activeLink {
-            let rd = AURPPacket.routing(
-                destinationDI: peerDI,
-                sourceDI: localDI,
-                connectionID: connID,
-                sequenceNumber: 0,
-                flags: [],
-                command: .routerDown(errorCode: AURPErrorCode.normalClose.rawValue)
-            ).encode()
-            try? await activeLink.send(rd)
-        }
-
         isOpen = false
         receiverOpen = false
+        link = nil
         openWaiter?.resume(throwing: AURPError.notOpen)
         openWaiter = nil
         routesWaiter?.resume()
@@ -1267,10 +1350,22 @@ public actor AURPRouterPort: RouterPort {
         rxTask = nil
         rxContinuation?.finish()
         rxContinuation = nil
+
+        if wasOpen && wasConnected, let activeLink {
+            let rd = AURPPacket.routing(
+                destinationDI: peerDI,
+                sourceDI: localDI,
+                connectionID: connID,
+                sequenceNumber: 0,
+                flags: [],
+                command: .routerDown(errorCode: AURPErrorCode.normalClose.rawValue)
+            ).encode()
+            try? await activeLink.send(rd)
+        }
+
         if let activeLink {
             await activeLink.close()
         }
-        link = nil
     }
 
     // MARK: - Handshake & Packet Handling
@@ -1721,17 +1816,36 @@ public actor TashTalkRouterPort: RouterPort {
         reconnectCount
     }
 
+    private var isOpening = false
+    private var openGeneration: UInt64 = 0
+
     public func open(
         onPacket: @escaping @Sendable (IncomingRouterPacket) -> Void,
         onExteriorEvent: @escaping @Sendable (ExteriorPortRoutingEvent) async -> Void,
         exportRoutesAndZones: @escaping @Sendable () async -> (routes: [AURPRouteTuple], zones: [UInt16: [String]])
     ) async throws -> AppleTalkAddress {
         guard !isOpen else { return address }
+        guard !isOpening else { throw AppleTalkIOError.deviceNotOpen }
+        self.isOpening = true
         self.isClosing = false
+        self.openGeneration &+= 1
+        let gen = openGeneration
+        defer {
+            if openGeneration == gen {
+                self.isOpening = false
+            }
+        }
         self.onPacketCallback = onPacket
 
         let targetStream = try await createSerialStream()
+        guard !isClosing, openGeneration == gen else {
+            throw CancellationError()
+        }
         try await targetStream.open()
+        guard !isClosing, openGeneration == gen else {
+            await targetStream.close()
+            throw CancellationError()
+        }
         self.stream = targetStream
         self.rxDecoder.reset()
         self.isOpen = true
@@ -1740,14 +1854,17 @@ public actor TashTalkRouterPort: RouterPort {
         do {
             // Reset TashTalk UART receiver and clear node bitmap before ENQ probing
             try await targetStream.write(TashTalkFrameCodec.encodeResetSequence())
+            guard isOpen, !isClosing, openGeneration == gen else { throw CancellationError() }
             self.activeBitmap = TashTalkNodeBitmap()
             try await targetStream.write(TashTalkFrameCodec.encodeSetNodeIDs(activeBitmap))
+            guard isOpen, !isClosing, openGeneration == gen else { throw CancellationError() }
 
             startRXLoop(for: targetStream, onPacket: onPacket)
             // Opportunistic v2 Self-ID query (non-fatal on v1.x firmware; tashtalk #2)
             try? await targetStream.write(TashTalkFrameCodec.encodeSelfIDQuery())
 
             let acquiredNode = try await acquireLLAPNodeID(preferred: config.preferredNode)
+            guard isOpen, !isClosing, openGeneration == gen else { throw CancellationError() }
             let initialNet = (config.seedMode != .nonSeed ? config.networkRange?.start : nil) ?? 0
             self.address = AppleTalkAddress(network: initialNet, node: acquiredNode, socket: 0)
 
@@ -1757,7 +1874,9 @@ public actor TashTalkRouterPort: RouterPort {
             portLogger.info("TashTalk router port '\(id)' opened at \(initialNet).\(acquiredNode) on \(targetStream.deviceDescription)")
             return self.address
         } catch {
-            await close()
+            if openGeneration == gen {
+                await close()
+            }
             throw error
         }
     }
@@ -1814,6 +1933,8 @@ public actor TashTalkRouterPort: RouterPort {
 
     public func close() async {
         // Cancel reconnect & RX tasks immediately so shutdown after USB unplug never hangs (tashrouter #12).
+        openGeneration &+= 1
+        isOpening = false
         isClosing = true
         isOpen = false
         linkState = .disconnected
@@ -1924,6 +2045,10 @@ public actor TashTalkRouterPort: RouterPort {
 
             do {
                 let reopened = try await reopenSerialStreamForHotplug()
+                guard !Task.isCancelled && isOpen && !isClosing else {
+                    await reopened.close()
+                    return
+                }
                 if hotplugPolicy.verifySelfIDOnReconnect {
                     guard let verified = await TashTalkDiscovery.probe(
                         stream: reopened,
@@ -1932,18 +2057,32 @@ public actor TashTalkRouterPort: RouterPort {
                         attempt += 1
                         continue
                     }
+                    guard !Task.isCancelled && isOpen && !isClosing else {
+                        await reopened.close()
+                        return
+                    }
                     self.detectedSelfID = verified
                 }
                 try await reopened.open()
+                guard !Task.isCancelled && isOpen && !isClosing else {
+                    await reopened.close()
+                    return
+                }
                 self.stream = reopened
                 self.rxDecoder.reset()
                 try await reopened.write(TashTalkFrameCodec.encodeResetSequence())
                 try await reopened.write(TashTalkFrameCodec.encodeSetNodeIDs(TashTalkNodeBitmap()))
+                guard !Task.isCancelled && isOpen && !isClosing else {
+                    self.stream = nil
+                    await reopened.close()
+                    return
+                }
                 if let cb = onPacketCallback {
                     startRXLoop(for: reopened, onPacket: cb)
                 }
                 try? await reopened.write(TashTalkFrameCodec.encodeSelfIDQuery())
                 try await syncNodeBitmap()
+                guard !Task.isCancelled && isOpen && !isClosing else { return }
 
                 self.reconnectCount &+= 1
                 self.linkState = .connected

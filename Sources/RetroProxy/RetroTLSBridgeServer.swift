@@ -85,18 +85,30 @@ public actor RetroTLSBridgeServer {
         return result
     }
 
+    private var isStarting = false
+    private var lifecycleGeneration: UInt64 = 0
+
     /// Binds local TCP listeners for all enabled `rules` and returns `[rule.id: boundLocalPort]`.
     /// If any listener fails to bind (e.g. `EADDRINUSE`), all previously bound listeners in
     /// the batch are torn down atomically before rethrowing.
     @discardableResult
     public func start(rules: [TLSBridgeForwardRule]) async throws -> [UUID: UInt16] {
-        guard listeners.isEmpty else {
+        guard listeners.isEmpty, group == nil, !isStarting else {
             throw RetroProxyServerError.alreadyRunning
         }
 
         let enabledRules = rules.filter(\.enabled)
         guard !enabledRules.isEmpty else {
             return [:]
+        }
+
+        isStarting = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        defer {
+            if lifecycleGeneration == gen {
+                isStarting = false
+            }
         }
 
         let elg = MultiThreadedEventLoopGroup(numberOfThreads: max(2, min(4, System.coreCount)))
@@ -107,6 +119,9 @@ public actor RetroTLSBridgeServer {
 
         do {
             for rule in enabledRules {
+                guard lifecycleGeneration == gen else {
+                    throw CancellationError()
+                }
                 let bootstrap = ServerBootstrap(group: elg)
                     .serverChannelOption(ChannelOptions.backlog, value: 128)
                     .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
@@ -124,6 +139,10 @@ public actor RetroTLSBridgeServer {
                     }
 
                 let ch = try await bootstrap.bind(host: rule.localHost, port: Int(rule.localPort)).get()
+                guard lifecycleGeneration == gen else {
+                    try? await ch.close().get()
+                    throw CancellationError()
+                }
                 let actualPort = UInt16(ch.localAddress?.port ?? Int(rule.localPort))
                 listeners[rule.id] = (rule: rule, channel: ch, boundPort: actualPort)
                 bound[rule.id] = actualPort
@@ -131,13 +150,19 @@ public actor RetroTLSBridgeServer {
             }
             return bound
         } catch {
-            await stop()
+            if lifecycleGeneration == gen {
+                await stop()
+            } else {
+                try? await elg.shutdownGracefully()
+            }
             throw error
         }
     }
 
     /// Closes all active forwarding listeners and shuts down the SwiftNIO event loop group.
     public func stop() async {
+        lifecycleGeneration &+= 1
+        isStarting = false
         let active = listeners
         listeners.removeAll()
         for (_, entry) in active {

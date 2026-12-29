@@ -95,6 +95,7 @@ enum ARAPBaudRatePreset: Int32, CaseIterable {
 @MainActor
 final class ARAPSharingService {
     private static let defaultsKey = "AfterTalkGUI.ARAPConfig.v1"
+    var runToken: UInt64 = 0
 
     // MARK: - User Configuration State
 

@@ -630,8 +630,19 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
 
     // MARK: - AppleTalkDatagramIO
 
+    private var isOpening = false
+    private var openGeneration: UInt64 = 0
+
     public func open(interface: String, promiscuous: Bool) async throws {
-        guard !isOpen else { return }
+        guard !isOpen, !isOpening else { return }
+        isOpening = true
+        openGeneration &+= 1
+        let gen = openGeneration
+        defer {
+            if openGeneration == gen {
+                isOpening = false
+            }
+        }
 
         // Allow interface string like "ltoudp://239.192.76.84:1954" to override defaults
         if bus == nil, let parsed = LToUDPConstants.parseSpec(interface) {
@@ -642,6 +653,10 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
         let stream: AsyncStream<Data>
         if let bus {
             let sub = await bus.subscribe()
+            guard openGeneration == gen else {
+                await bus.unsubscribe(sub.id)
+                throw CancellationError()
+            }
             self.busSubscriptionID = sub.id
             stream = sub.stream
         } else {
@@ -677,6 +692,7 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
 
         do {
             let acquired = try await acquireNodeID()
+            guard isOpen, openGeneration == gen else { throw CancellationError() }
             let initialNet = localAddress?.network ?? routerInfo?.networkRange.start ?? 0
             self.localAddress = AppleTalkAddress(network: initialNet, node: acquired, socket: 0)
             // Per Inside AppleTalk, 2nd Ed., Ch. 5 (pp. 5-12–5-13, "RTMP Request Packet"),
@@ -688,11 +704,14 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
             if initialNet == 0 && routerInfo == nil {
                 try? await probeLocalTalkRouter(sourceNode: acquired)
             }
+            guard isOpen, openGeneration == gen else { throw CancellationError() }
             let net = localAddress?.network ?? routerInfo?.networkRange.start ?? 0
             self.localAddress = AppleTalkAddress(network: net, node: acquired, socket: 0)
             ltoUDPLogger.info("LToUDP opened on \(group):\(port) — acquired node \(net).\(acquired) (senderID=0x\(String(senderID, radix: 16)))")
         } catch {
-            await close()
+            if openGeneration == gen {
+                await close()
+            }
             throw error
         }
     }
@@ -718,6 +737,8 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
     }
 
     public func close() async {
+        openGeneration &+= 1
+        isOpening = false
         isOpen = false
         probingNode = nil
 

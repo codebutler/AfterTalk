@@ -296,10 +296,15 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
 
     // MARK: - PeerConnection Setup & Vanilla ICE SDP Offer / Answer
 
+    private var pcCreationTask: Task<Int32, any Error>?
+
     /// Ensures the underlying `libdatachannel` `PeerConnection` is created and wired.
     private func ensurePeerConnection() async throws -> Int32 {
         if pc >= 0 { return pc }
         guard !isClosed else { throw PeerTransportError.closed }
+        if let existing = pcCreationTask {
+            return try await existing.value
+        }
 
         var iceURLs: [String] = []
         if enableSTUN && turnConfig?.relayOnly != true {
@@ -319,50 +324,65 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
 
         let urlsCopy = iceURLs
         let bindCopy = bindAddress
-        let createdPC: Int32 = try await runOnRTCQueue {
-            let cStrings: [UnsafeMutablePointer<CChar>?] = urlsCopy.map { strdup($0) }
-            let bindCStr: UnsafeMutablePointer<CChar>? = bindCopy.flatMap { strdup($0) }
-            defer {
-                for ptr in cStrings where ptr != nil { free(ptr) }
-                if let bindCStr { free(bindCStr) }
-            }
-            var constPtrs: [UnsafePointer<CChar>?] = cStrings.map { UnsafePointer($0) }
-
-            return constPtrs.withUnsafeMutableBufferPointer { buf -> Int32 in
-                var cfg = rtcConfiguration()
-                if !buf.isEmpty {
-                    cfg.iceServers = buf.baseAddress
-                    cfg.iceServersCount = Int32(buf.count)
+        let task = Task<Int32, any Error> {
+            try await runOnRTCQueue {
+                let cStrings: [UnsafeMutablePointer<CChar>?] = urlsCopy.map { strdup($0) }
+                let bindCStr: UnsafeMutablePointer<CChar>? = bindCopy.flatMap { strdup($0) }
+                defer {
+                    for ptr in cStrings where ptr != nil { free(ptr) }
+                    if let bindCStr { free(bindCStr) }
                 }
-                if let bindCStr {
-                    cfg.bindAddress = UnsafePointer(bindCStr)
+                var constPtrs: [UnsafePointer<CChar>?] = cStrings.map { UnsafePointer($0) }
+
+                return constPtrs.withUnsafeMutableBufferPointer { buf -> Int32 in
+                    var cfg = rtcConfiguration()
+                    if !buf.isEmpty {
+                        cfg.iceServers = buf.baseAddress
+                        cfg.iceServersCount = Int32(buf.count)
+                    }
+                    if let bindCStr {
+                        cfg.bindAddress = UnsafePointer(bindCStr)
+                    }
+                    cfg.certificateType = RTC_CERTIFICATE_ECDSA
+                    cfg.iceTransportPolicy = relayOnly ? RTC_TRANSPORT_POLICY_RELAY : RTC_TRANSPORT_POLICY_ALL
+                    cfg.enableIceTcp = false
+                    cfg.enableIceUdpMux = false
+                    cfg.disableAutoNegotiation = true
+                    cfg.maxMessageSize = 262_144
+
+                    let handle = rtcCreatePeerConnection(&cfg)
+                    guard handle >= 0 else { return handle }
+
+                    // Register BEFORE installing callbacks so no early event is missed.
+                    WebRTCCallbackRegistry.register(handle: handle, box: box)
+                    rtcSetStateChangeCallback(handle, rtcOnStateChange)
+                    rtcSetIceStateChangeCallback(handle, rtcOnIceStateChange)
+                    rtcSetGatheringStateChangeCallback(handle, rtcOnGatheringStateChange)
+                    rtcSetLocalDescriptionCallback(handle, rtcOnLocalDescription)
+                    rtcSetLocalCandidateCallback(handle, rtcOnLocalCandidate)
+                    rtcSetDataChannelCallback(handle, rtcOnDataChannel)
+                    return handle
                 }
-                cfg.certificateType = RTC_CERTIFICATE_ECDSA
-                cfg.iceTransportPolicy = relayOnly ? RTC_TRANSPORT_POLICY_RELAY : RTC_TRANSPORT_POLICY_ALL
-                cfg.enableIceTcp = false
-                cfg.enableIceUdpMux = false
-                cfg.disableAutoNegotiation = true
-                cfg.maxMessageSize = 262_144
-
-                let handle = rtcCreatePeerConnection(&cfg)
-                guard handle >= 0 else { return handle }
-
-                // Register BEFORE installing callbacks so no early event is missed.
-                WebRTCCallbackRegistry.register(handle: handle, box: box)
-                rtcSetStateChangeCallback(handle, rtcOnStateChange)
-                rtcSetIceStateChangeCallback(handle, rtcOnIceStateChange)
-                rtcSetGatheringStateChangeCallback(handle, rtcOnGatheringStateChange)
-                rtcSetLocalDescriptionCallback(handle, rtcOnLocalDescription)
-                rtcSetLocalCandidateCallback(handle, rtcOnLocalCandidate)
-                rtcSetDataChannelCallback(handle, rtcOnDataChannel)
-                return handle
             }
         }
+        pcCreationTask = task
+        defer { pcCreationTask = nil }
+
+        let createdPC = try await task.value
 
         guard createdPC >= 0 else {
             box.detach()
-            self.callbackBox = nil
+            if self.callbackBox === box { self.callbackBox = nil }
             throw PeerTransportError.stunFailed("rtcCreatePeerConnection failed (\(createdPC))")
+        }
+        guard !isClosed else {
+            box.detach()
+            WebRTCCallbackRegistry.unregister(handle: createdPC)
+            try? await runOnRTCQueue {
+                _ = rtcClosePeerConnection(createdPC)
+                _ = rtcDeletePeerConnection(createdPC)
+            }
+            throw PeerTransportError.closed
         }
         self.pc = createdPC
         return createdPC
@@ -417,6 +437,16 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
                 throw PeerTransportError.stunFailed("rtcSetLocalDescription(offer) failed (\(res))")
             }
             return (ddp, ctrl)
+        }
+
+        guard !isClosed else {
+            WebRTCCallbackRegistry.unregister(handle: ddpHandle)
+            WebRTCCallbackRegistry.unregister(handle: ctrlHandle)
+            try? await runOnRTCQueue {
+                _ = rtcDeleteDataChannel(ddpHandle)
+                _ = rtcDeleteDataChannel(ctrlHandle)
+            }
+            throw PeerTransportError.closed
         }
 
         self.ddpDC = ddpHandle

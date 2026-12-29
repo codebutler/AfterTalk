@@ -244,14 +244,19 @@ public actor AppleTalkPacketDispatcher {
         backgroundHandlers.append(handler)
     }
 
+    private var runGeneration: UInt64 = 0
+
     public func start() {
         guard !isRunning else { return }
         isRunning = true
-        readTask = Task { await runLoop() }
+        runGeneration &+= 1
+        let gen = runGeneration
+        readTask = Task { await runLoop(generation: gen) }
         logger.info("PacketDispatcher started")
     }
 
     public func stop() {
+        runGeneration &+= 1
         isRunning = false
         readTask?.cancel()
         readTask = nil
@@ -474,24 +479,29 @@ public actor AppleTalkPacketDispatcher {
 
     // MARK: - Private
 
-    private func runLoop() async {
-        while isRunning && !Task.isCancelled {
+    private func runLoop(generation: UInt64) async {
+        while isRunning && runGeneration == generation && !Task.isCancelled {
             do {
                 // readDDP blocks up to 1ms in BPF, no additional sleep needed
                 if let datagram = try await io.readDDP() {
+                    guard isRunning && runGeneration == generation else { break }
                     await dispatch(datagram)
                 }
                 // No sleep - BPF timeout provides natural pacing (returns nil on timeout)
             } catch {
                 // BPF errors are permanent - device closed, read failed, etc.
                 // Exit the loop instead of sleeping and retrying forever
-                if !Task.isCancelled {
+                if !Task.isCancelled && runGeneration == generation {
                     logger.error("read error (stopping dispatcher): \(error)")
                 }
-                isRunning = false
+                if runGeneration == generation {
+                    isRunning = false
+                }
                 break
             }
         }
+        // Only clean up shared state if this generation is still the active runLoop.
+        guard runGeneration == generation else { return }
         // Clean shutdown: cancel all pending waiters
         for (_, continuation) in responseWaiters {
             continuation.resume(returning: .timedOut)

@@ -38,6 +38,8 @@ extension AppState {
 
         // User clicked before initial resolution finished; resolve on demand.
         connectTask?.cancel()
+        connectGeneration &+= 1
+        let myConnectGen = connectGeneration
         isConnecting = true
         connectingServerName = server.displayName
         connectionError = ""
@@ -46,8 +48,8 @@ extension AppState {
         connectTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let resolved = await self.bonjourBrowser.resolveEndpoint(for: server.id)
+            guard !Task.isCancelled, self.connectGeneration == myConnectGen else { return }
             self.isConnecting = false
-            guard !Task.isCancelled else { return }
             if let (host, port) = resolved {
                 let selection = ServerSelection(
                     name: server.displayName,
@@ -354,6 +356,8 @@ extension AppState {
         let currentPassword = password
         let currentSavePassword = savePassword
 
+        connectGeneration &+= 1
+        let myConnectGen = connectGeneration
         connectTask = Task { @MainActor [weak self] in
             guard let self else { return }
             var createdClient: AFPClient?
@@ -363,6 +367,7 @@ extension AppState {
                 createdClient = client
                 try await client.connect()
                 try Task.checkCancellation()
+                guard self.connectGeneration == myConnectGen else { throw CancellationError() }
 
                 if currentLoginMode == 0 {
                     try await client.loginGuest()
@@ -373,6 +378,9 @@ extension AppState {
                         // AFP 2.1 p. 9 / AppleShare 3.8.8 PACK -4096 @ 0x0c62:
                         // -5041/-5042/-5045 keep the session open for immediate FPChangePassword.
                         if await client.requiresPasswordChange {
+                            guard !Task.isCancelled, self.connectGeneration == myConnectGen else {
+                                throw CancellationError()
+                            }
                             let reason: String
                             switch err.resultCode.flatMap(AFPResultCode.init(rawValue:)) {
                             case .pwdExpiredErr:
@@ -392,6 +400,7 @@ extension AppState {
                     }
                 }
                 try Task.checkCancellation()
+                guard self.connectGeneration == myConnectGen else { throw CancellationError() }
 
                 try await self.finishAuthenticatedLogin(
                     client: client,
@@ -409,9 +418,13 @@ extension AppState {
                 if let client = createdClient {
                     await client.disconnect()
                 }
-                showError(title: "The connection could not be made.", message: error.localizedDescription)
+                if self.connectGeneration == myConnectGen {
+                    showError(title: "The connection could not be made.", message: error.localizedDescription)
+                }
             }
-            isConnecting = false
+            if self.connectGeneration == myConnectGen {
+                isConnecting = false
+            }
         }
     }
 
@@ -522,6 +535,8 @@ extension AppState {
         }
 
         openVolumeTask?.cancel()
+        openVolumeGeneration &+= 1
+        let myOpenGen = openVolumeGeneration
         vs.isLoadingVolumes = true
         vs.error = ""
         let client = vs.client
@@ -531,9 +546,14 @@ extension AppState {
 
         openVolumeTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            var openedVolumeID: UInt16?
             do {
                 await client.setReadOnly(requestedReadOnly)
                 let volumeID = try await client.openVolume(name: volName, password: volPass)
+                openedVolumeID = volumeID
+                guard !Task.isCancelled, self.openVolumeGeneration == myOpenGen, self.volumeSelectState === vs else {
+                    throw CancellationError()
+                }
                 let session = BrowserSession(
                     client: client,
                     volumeID: volumeID,
@@ -547,6 +567,9 @@ extension AppState {
                     self?.showError(title: "The operation could not be completed.", message: message)
                 }
                 try await session.loadDirectory()
+                guard !Task.isCancelled, self.openVolumeGeneration == myOpenGen, self.volumeSelectState === vs else {
+                    throw CancellationError()
+                }
                 self.browserSessions.append(session)
                 self.consumePendingNetworkMapAFPDropIfMatching(session: session)
 
@@ -574,16 +597,23 @@ extension AppState {
                     vs.volumePassword = ""
                 }
             } catch is CancellationError {
-                // Ignore
+                if let volID = openedVolumeID {
+                    try? await client.closeVolume(volID)
+                }
             } catch {
-                vs.error = error.localizedDescription
-                self.showError(title: "The volume \"\(volName)\" could not be opened.", message: error.localizedDescription)
+                if self.openVolumeGeneration == myOpenGen {
+                    vs.error = error.localizedDescription
+                    self.showError(title: "The volume \"\(volName)\" could not be opened.", message: error.localizedDescription)
+                }
             }
-            vs.isLoadingVolumes = false
+            if self.openVolumeGeneration == myOpenGen {
+                vs.isLoadingVolumes = false
+            }
         }
     }
 
     func dismissVolumeSelect() {
+        openVolumeGeneration &+= 1
         openVolumeTask?.cancel()
         openVolumeTask = nil
         if let vs = volumeSelectState {

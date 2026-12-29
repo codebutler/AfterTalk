@@ -594,6 +594,9 @@ public actor PAPServer {
         }
     }
 
+    private var isStarting = false
+    private var lifecycleGeneration: UInt64 = 0
+
     /// Start listening on SLS, register NBP `"<printerName>:LaserWriter@<zone>"`,
     /// and begin accepting `SendStatus` and `OpenConn` requests.
     @discardableResult
@@ -601,10 +604,25 @@ public actor PAPServer {
         guard !isRunning else {
             return slsAddress ?? AppleTalkAddress(network: 0, node: 0, socket: configuration.slsSocket)
         }
+        guard !isStarting else {
+            throw PAPError.alreadyConnected
+        }
+        isStarting = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        defer {
+            if lifecycleGeneration == gen {
+                isStarting = false
+            }
+        }
 
         switch mode {
         case .node(let node):
             let socket = try await node.openSocket()
+            guard lifecycleGeneration == gen else {
+                await socket.close()
+                throw CancellationError()
+            }
             let fittedName = NBPNameMatcher.fitted(configuration.printerName)
             // Inside AppleTalk Ch. 10 p. 10-20 (`PAPRegName`): register canonical NBP type and any aliases.
             for nbpType in configuration.allAdvertisedNBPTypes {
@@ -621,6 +639,10 @@ public actor PAPServer {
             if ownsIO {
                 try await io.open(interface: interface, promiscuous: true)
             }
+            guard lifecycleGeneration == gen else {
+                if ownsIO { await io.close() }
+                throw CancellationError()
+            }
             let acquired: AppleTalkAddress
             if let preferred = preferredAddress {
                 try await io.setLocalAddress(network: preferred.network, node: preferred.node)
@@ -635,6 +657,10 @@ public actor PAPServer {
                 )
                 acquired = addr
                 self.learnedLocalZone = discovery.myZone
+            }
+            guard lifecycleGeneration == gen else {
+                if ownsIO { await io.close() }
+                throw CancellationError()
             }
             self.slsIO = io
             self.slsAddress = AppleTalkAddress(
@@ -666,6 +692,8 @@ public actor PAPServer {
 
     /// Stop the PAP server, cancel arbitration, close active connections, and release SLS.
     public func stop() async {
+        lifecycleGeneration &+= 1
+        isStarting = false
         guard isRunning || slsIO != nil else { return }
         isRunning = false
 
@@ -971,6 +999,13 @@ public actor PAPServer {
             return
         }
 
+        // Re-check `isRunning` after socket allocation so stop()-during-accept never leaks a live socket/task.
+        guard isRunning else {
+            removeAccepting()
+            await connIO.close()
+            return
+        }
+
         let workstationPeer = AppleTalkAddress(
             network: candidate.requester.network,
             node: candidate.requester.node,
@@ -992,8 +1027,20 @@ public actor PAPServer {
         removeAccepting()
         await conn.start()
 
+        guard isRunning, activeConnections[jobID] != nil else {
+            activeConnections.removeValue(forKey: jobID)
+            await conn.close()
+            return
+        }
+
         // Send OpenConnReply(NoError, Rs, serverFlowQuantum, status)
         await sendOpenConnReply(to: candidate, serverSocket: rsSocket, result: .noError)
+
+        guard isRunning, activeConnections[jobID] != nil else {
+            activeConnections.removeValue(forKey: jobID)
+            await conn.close()
+            return
+        }
 
         let task = Task { [weak self] in
             guard let self else { return }

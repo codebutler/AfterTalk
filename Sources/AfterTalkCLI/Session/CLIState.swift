@@ -15,7 +15,8 @@ import AppleTalkCore
 final class CLIState: @unchecked Sendable {
     let session: AFPSession
 
-    // Cache for tab completion
+    // Cache for tab completion (guarded by cacheLock for concurrent REPL/tab-completion access)
+    private let cacheLock = NSLock()
     private var cachedContents: [AFPFileInfo] = []
     private var cacheDirectoryID: UInt32 = 0
 
@@ -154,8 +155,10 @@ final class CLIState: @unchecked Sendable {
 
         // Update cache for tab completion
         if path == nil {
-            cachedContents = result.items
-            cacheDirectoryID = result.directoryID
+            cacheLock.withLock {
+                cachedContents = result.items
+                cacheDirectoryID = result.directoryID
+            }
         }
 
         return result
@@ -364,8 +367,8 @@ final class CLIState: @unchecked Sendable {
         guard let volID else { return [] }
 
         // Use cache if available
-        if dirID == cacheDirectoryID {
-            return cachedContents
+        if let cached: [AFPFileInfo] = cacheLock.withLock({ dirID == cacheDirectoryID ? cachedContents : nil }) {
+            return cached
         }
 
         let container = ResultContainer<[AFPFileInfo]>()
@@ -388,8 +391,10 @@ final class CLIState: @unchecked Sendable {
 
         // Cache if it's the current directory
         if dirID == currentDirID {
-            self.cachedContents = result
-            self.cacheDirectoryID = dirID
+            cacheLock.withLock {
+                self.cachedContents = result
+                self.cacheDirectoryID = dirID
+            }
         }
 
         return result

@@ -267,6 +267,9 @@ public actor TimeLordServer {
     /// Bound AppleTalk internet socket address while running, or `nil` when stopped.
     public var listeningAddress: AppleTalkAddress? { serverAddress }
 
+    private var isStarting = false
+    private var lifecycleGeneration: UInt64 = 0
+
     /// Start the TimeLord server, bind an ATP socket, register `<name>:TimeLord@<zone>`,
     /// and begin answering ATP time requests.
     @discardableResult
@@ -278,6 +281,15 @@ public actor TimeLordServer {
                 socket: configuration.socket ?? TimeLordConstants.defaultStandaloneSocket
             )
         }
+        guard !isStarting else { throw CancellationError() }
+        isStarting = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        defer {
+            if lifecycleGeneration == gen {
+                isStarting = false
+            }
+        }
 
         let primaryName = NBPNameMatcher.fitted(configuration.serverName)
 
@@ -285,6 +297,10 @@ public actor TimeLordServer {
         case .node(let node):
             isStandaloneMode = false
             let socket = try await node.openSocket(configuration.socket)
+            guard lifecycleGeneration == gen else {
+                await socket.close()
+                throw CancellationError()
+            }
             try socket.registerNBPName(
                 object: primaryName,
                 type: TimeLordConstants.nbpType,
@@ -301,6 +317,10 @@ public actor TimeLordServer {
             if ownsIO {
                 try await io.open(interface: interface, promiscuous: true)
             }
+            guard lifecycleGeneration == gen else {
+                if ownsIO { await io.close() }
+                throw CancellationError()
+            }
             let acquired: AppleTalkAddress
             if let preferred = preferredAddress {
                 try await io.setLocalAddress(network: preferred.network, node: preferred.node)
@@ -315,6 +335,10 @@ public actor TimeLordServer {
                 )
                 acquired = addr
                 self.learnedLocalZone = discovery.myZone
+            }
+            guard lifecycleGeneration == gen else {
+                if ownsIO { await io.close() }
+                throw CancellationError()
             }
             self.serverIO = io
             self.serverAddress = AppleTalkAddress(
@@ -342,6 +366,8 @@ public actor TimeLordServer {
 
     /// Stop the TimeLord server, cancel its receive task, clear XO RspCB cache, and release the socket.
     public func stop() async {
+        lifecycleGeneration &+= 1
+        isStarting = false
         guard isRunning || serverIO != nil else { return }
         isRunning = false
 
