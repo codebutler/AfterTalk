@@ -366,12 +366,14 @@ public enum PostScriptFontConverter {
             let b1 = UInt32(data[data.index(cursor, offsetBy: 3)])
             let b2 = UInt32(data[data.index(cursor, offsetBy: 4)])
             let b3 = UInt32(data[data.index(cursor, offsetBy: 5)])
-            let segLen = Int(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+            let rawSegLen = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
 
             let payloadStart = data.index(cursor, offsetBy: 6)
-            guard segLen >= 0, data.distance(from: payloadStart, to: data.endIndex) >= segLen else {
+            let remaining = data.distance(from: payloadStart, to: data.endIndex)
+            // Use `Int(exactly:)` so wire segment lengths >= 0x8000_0000 never trap on 32-bit WASI.
+            guard let segLen = Int(exactly: rawSegLen), remaining >= segLen else {
                 throw PostScriptFontError.malformedPFB(
-                    "Segment payload length \(segLen) exceeds remaining \(data.distance(from: payloadStart, to: data.endIndex)) bytes."
+                    "Segment payload length \(rawSegLen) exceeds remaining \(remaining) bytes."
                 )
             }
             let payloadEnd = data.index(payloadStart, offsetBy: segLen)

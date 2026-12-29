@@ -101,7 +101,10 @@ public struct SignedDirectoryCard: Codable, Equatable, Sendable {
             return false
         }
         let nowSec = Int64(now.timeIntervalSince1970)
-        if abs(nowSec - timestamp) > maxAgeSeconds { return false }
+        // Use overflow-safe delta check so untrusted Nostr directory JSON timestamps (e.g. Int64.min)
+        // never trap `nowSec - timestamp` or `abs(Int64.min)` before PoW/signature verification.
+        let (delta, overflow) = nowSec.subtractingReportingOverflow(timestamp)
+        if overflow || delta == Int64.min || abs(delta) > maxAgeSeconds { return false }
         let canonical = Self.canonicalBytes(
             version: version, peerID: peerID, encHex: encryptionPublicKeyHex,
             displayName: displayName, zoneName: zoneName, note: note,

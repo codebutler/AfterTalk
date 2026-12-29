@@ -387,6 +387,10 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
     /// Actual bound UDP port (non-zero once `open` succeeds; resolves ephemeral port `0`).
     private(set) var boundPort: UInt16 = 0
 
+    deinit {
+        closeSocket()
+    }
+
     /// Bind UDP `port`, join `multicastGroups`, and begin event-driven delivery to `onPacket`.
     func open(
         port: UInt16,
@@ -461,8 +465,8 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
 
             // Configure non-blocking mode so `drainReadable` can drain all queued packets per kqueue/epoll wakeup.
             let flags = fcntl(sockFD, F_GETFL, 0)
-            if flags >= 0 {
-                _ = fcntl(sockFD, F_SETFL, flags | O_NONBLOCK)
+            guard flags >= 0, fcntl(sockFD, F_SETFL, flags | O_NONBLOCK) == 0 else {
+                throw SLPAgentError.socketFailed(operation: "fcntl(O_NONBLOCK)", errno: errno)
             }
 
             let source = DispatchSource.makeReadSource(fileDescriptor: sockFD, queue: readQueue)
@@ -552,8 +556,11 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
         var dst = address
         unsafe data.withUnsafeBytes { rawBuf in
             guard let base = rawBuf.baseAddress else { return }
-            _ = unsafe withSockAddr(&dst) { sa in
-                unsafe sendto(sockFD, base, data.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            while true {
+                let sent = unsafe withSockAddr(&dst) { sa in
+                    unsafe sendto(sockFD, base, data.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+                if sent >= 0 || errno != EINTR { break }
             }
         }
     }
@@ -615,12 +622,18 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
                 }
             }
 
-            if bytesRead <= 0 {
+            if bytesRead < 0 {
                 let err = errno
-                if err == EAGAIN || err == EWOULDBLOCK || err == EINTR {
+                if err == EINTR {
+                    continue
+                }
+                if err == EAGAIN || err == EWOULDBLOCK {
                     break
                 }
                 break
+            }
+            if bytesRead == 0 {
+                continue
             }
 
             let packetData = Data(payloadBuf[0..<bytesRead])

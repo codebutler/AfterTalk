@@ -628,9 +628,14 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
         var buffer = [UInt8](repeating: 0, count: UDPEthernetSpec.maxReceiveBufferSize)
 
         for _ in 0..<maxFramesPerRead {
-            let bytesRead = unsafe withMutableByteBuffer(&buffer) { rawBuf -> Int in
-                guard let base = rawBuf.baseAddress else { return -1 }
-                return unsafe recvfrom(currentFD, base, rawBuf.count, 0, nil, nil)
+            var bytesRead = -1
+            while true {
+                bytesRead = unsafe withMutableByteBuffer(&buffer) { rawBuf -> Int in
+                    guard let base = rawBuf.baseAddress else { return -1 }
+                    return unsafe recvfrom(currentFD, base, rawBuf.count, 0, nil, nil)
+                }
+                if bytesRead < 0 && errno == EINTR { continue }
+                break
             }
             if bytesRead < 0 {
                 let err = errno
@@ -668,19 +673,22 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
         guard currentFD >= 0 else { throw UDPEthernetError.notOpen }
 
         var target = remoteAddr
-        let sent = unsafe frame.withUnsafeBytes { rawBuf -> Int in
-            guard let base = rawBuf.baseAddress else { return -1 }
-            return unsafe withSockAddr(&target) { sa in
-                unsafe sendto(currentFD, base, frame.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+        while true {
+            let sent = unsafe frame.withUnsafeBytes { rawBuf -> Int in
+                guard let base = rawBuf.baseAddress else { return -1 }
+                return unsafe withSockAddr(&target) { sa in
+                    unsafe sendto(currentFD, base, frame.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
             }
-        }
-        if sent < 0 {
+            if sent >= 0 { return }
             let err = errno
+            if err == EINTR { continue }
             // EAGAIN / ENOBUFS on a momentarily full loopback socket is transient on Ethernet;
             // surface all hard errors cleanly.
             if err != EAGAIN && err != EWOULDBLOCK && err != ENOBUFS {
                 throw UDPEthernetError.socketFailed(operation: "sendto", errno: err)
             }
+            return
         }
     }
 
@@ -839,9 +847,12 @@ public final class UDPEthernetDevice: RawEthernetIO, @unchecked Sendable {
         timer.schedule(deadline: .now() + .seconds(60), repeating: .seconds(60), leeway: .seconds(5))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
-            let activeFD = self.lock.withLock { self.closed ? -1 : self.fd }
-            guard activeFD >= 0 else { return }
-            self.sendControlDatagram(UDPEthernetSpec.registrationMagic, on: activeFD)
+            // Hold `lock` across the non-blocking 8-byte control sendto so `close()` cannot
+            // close and allow FD reuse while a keepalive sendto is still executing.
+            self.lock.withLock {
+                guard !self.closed, self.fd >= 0 else { return }
+                self.sendControlDatagram(UDPEthernetSpec.registrationMagic, on: self.fd)
+            }
         }
         keepaliveTimer = timer
         timer.resume()

@@ -897,13 +897,21 @@ public final class TimbuktuQDPDecoder: @unchecked Sendable {
             let bpp = Int(payload[2])
             let bytesPerRow = Int(readI16(payload, at: 4))
             let totalRows = Int(readI16(payload, at: 6))
+            guard rowsInChunk >= 0, bytesPerRow >= 0, totalRows >= 0,
+                  Self.isValidBitsPerPixel(bpp) else {
+                throw TimbuktuError.qdpDecodeFailed("Invalid 0x71 staged bitmap parameters (rows=\(rowsInChunk), bpp=\(bpp), bpr=\(bytesPerRow), totalRows=\(totalRows))")
+            }
+            let (totalBytes, mulOverflow) = bytesPerRow.multipliedReportingOverflow(by: totalRows)
+            guard !mulOverflow, totalBytes <= Self.maxStagedBitmapBytes else {
+                throw TimbuktuError.qdpDecodeFailed("Oversized 0x71 staged bitmap (\(bytesPerRow)x\(totalRows))")
+            }
             c = 8
             var bmp = StagedBitmap(
                 bpp: bpp,
                 bytesPerRow: bytesPerRow,
                 totalRows: totalRows,
                 rowsLoaded: 0,
-                data: [UInt8](repeating: 0, count: max(0, bytesPerRow * totalRows))
+                data: [UInt8](repeating: 0, count: totalBytes)
             )
             let decoded = try decodeCachedNativeBitmap(payload, cursor: &c, bytesPerRow: bytesPerRow, height: rowsInChunk, bpp: bpp)
             let copyCount = min(decoded.count, bmp.data.count)
@@ -918,12 +926,19 @@ public final class TimbuktuQDPDecoder: @unchecked Sendable {
                 throw TimbuktuError.qdpDecodeFailed("Invalid 0x72 continuation chunk")
             }
             let rowsInChunk = Int(readI16(payload, at: 0))
+            guard rowsInChunk >= 0 else {
+                throw TimbuktuError.qdpDecodeFailed("Negative 0x72 rowsInChunk \(rowsInChunk)")
+            }
             c = 2
             let decoded = try decodeCachedNativeBitmap(payload, cursor: &c, bytesPerRow: bmp.bytesPerRow, height: rowsInChunk, bpp: bmp.bpp)
-            let dstStart = bmp.rowsLoaded * bmp.bytesPerRow
-            let copyCount = min(decoded.count, max(0, bmp.data.count - dstStart))
+            let (dstStart, startOverflow) = bmp.rowsLoaded.multipliedReportingOverflow(by: bmp.bytesPerRow)
+            guard !startOverflow, dstStart >= 0, dstStart <= bmp.data.count else {
+                throw TimbuktuError.qdpDecodeFailed("Out-of-bounds 0x72 staged bitmap offset")
+            }
+            let copyCount = min(decoded.count, bmp.data.count - dstStart)
             for i in 0..<copyCount { bmp.data[dstStart + i] = decoded[i] }
-            bmp.rowsLoaded += rowsInChunk
+            let (newRowsLoaded, addOverflow) = bmp.rowsLoaded.addingReportingOverflow(rowsInChunk)
+            bmp.rowsLoaded = addOverflow ? bmp.totalRows : newRowsLoaded
             stagedBitmap = bmp
             return false
 
@@ -1011,18 +1026,21 @@ public final class TimbuktuQDPDecoder: @unchecked Sendable {
                 drew = true
 
             case 0x06:
-                // Color Cursor (two PUP_Cache blobs: header + 16×16 bitmap)
-                var crsrBpp = 1
-                _ = try readPUPBlob(payload, cursor: &c) { buf, pos in
+                // Color Cursor (two PUP_Cache blobs: header + 16×16 bitmap).
+                // Read `crsrBpp` from the returned blob so `PUP_Cache` hits preserve the cached
+                // cursor's bit depth instead of reverting to 1bpp and desynchronizing the QDP stream.
+                let hdrBlob = try readPUPBlob(payload, cursor: &c) { buf, pos in
                     guard pos + 36 <= buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated 0x06 color cursor hdr") }
-                    crsrBpp = Int(buf[pos + 35])
+                    let missBpp = Int(buf[pos + 35])
                     pos += 36
-                    if crsrBpp <= 8 {
+                    if missBpp <= 8 {
                         _ = try self.readLocalPalette(buf, cursor: &pos)
                     }
                 }
-                let bpr = (16 * max(1, crsrBpp) + 7) >> 3
-                _ = try decodeCachedNativeBitmap(payload, cursor: &c, bytesPerRow: bpr, height: 16, bpp: max(1, crsrBpp))
+                let rawCrsrBpp = hdrBlob.count >= 36 ? Int(hdrBlob[35]) : 1
+                let crsrBpp = Self.isValidBitsPerPixel(rawCrsrBpp) ? rawCrsrBpp : 1
+                let bpr = (16 * crsrBpp + 7) >> 3
+                _ = try decodeCachedNativeBitmap(payload, cursor: &c, bytesPerRow: bpr, height: 16, bpp: crsrBpp)
 
             case 0x08:
                 ports[activePortIndex].clipRect = try readRegion(payload, cursor: &c)?.bbox
@@ -1136,6 +1154,10 @@ public final class TimbuktuQDPDecoder: @unchecked Sendable {
                 let dims = try coords.readDeltaPoint(payload, cursor: &c)
                 let newW = max(1, Int(dims.h))
                 let newH = max(1, Int(dims.v))
+                guard newW <= Self.maxScreenDimension, newH <= Self.maxScreenDimension,
+                      newW * newH <= Self.maxScreenPixels else {
+                    throw TimbuktuError.qdpDecodeFailed("Invalid 0x39 screen dimensions \(newW)x\(newH)")
+                }
                 if newW != width || newH != height {
                     width = newW
                     height = newH
@@ -1367,6 +1389,9 @@ public final class TimbuktuQDPDecoder: @unchecked Sendable {
         let leftBitOff = Int((flags >> 7) & 0x07)
         let srcMode = Int((flags >> 10) & 0x3F)
         let effBpp = srcBpp == 0 ? 1 : srcBpp
+        guard Self.isValidBitsPerPixel(effBpp) else {
+            throw TimbuktuError.qdpDecodeFailed("Invalid 0x3E CopyBits bpp \(effBpp)")
+        }
 
         var localPal: [UInt32]? = nil
         if srcBpp >= 1 && srcBpp <= 8 {
@@ -1416,6 +1441,9 @@ public final class TimbuktuQDPDecoder: @unchecked Sendable {
         let maskOff = Int((flags >> 10) & 0x07)
         let srcOff = Int((flags >> 13) & 0x07)
         let effBpp = srcBpp == 0 ? 1 : srcBpp
+        guard Self.isValidBitsPerPixel(effBpp) else {
+            throw TimbuktuError.qdpDecodeFailed("Invalid 0x70 CopyMask bpp \(effBpp)")
+        }
 
         var localPal: [UInt32]? = nil
         if srcBpp >= 1 && srcBpp <= 8 {
@@ -1448,7 +1476,9 @@ public final class TimbuktuQDPDecoder: @unchecked Sendable {
                 let px = Int(dstRect.left) + col
                 guard px >= clip.minX && px < clip.maxX else { continue }
                 let mBitIdx = col + maskOff
-                let mByte = maskBytes[row * maskBPR + (mBitIdx >> 3)]
+                let mByteIdx = row * maskBPR + (mBitIdx >> 3)
+                guard mByteIdx >= 0 && mByteIdx < maskBytes.count else { continue }
+                let mByte = maskBytes[mByteIdx]
                 guard ((mByte >> (7 - (mBitIdx & 7))) & 1) != 0 else { continue }
 
                 if let pal {
@@ -1896,6 +1926,9 @@ public final class TimbuktuQDPDecoder: @unchecked Sendable {
         let h = Int(try TimbuktuCoordCoder.readCompactU16(buf, cursor: &c))
         guard c < buf.count else { throw TimbuktuError.qdpDecodeFailed("Truncated PixPat bpp") }
         let patBpp = max(1, Int(buf[c])); c += 1
+        guard Self.isValidBitsPerPixel(patBpp) else {
+            throw TimbuktuError.qdpDecodeFailed("Invalid PixPat bpp \(patBpp)")
+        }
         var localPal: [UInt32]? = nil
         if patBpp <= 8 {
             localPal = try readLocalPalette(buf, cursor: &c)
@@ -1911,7 +1944,11 @@ public final class TimbuktuQDPDecoder: @unchecked Sendable {
             rawBytes = try decodeCachedNativeBitmap(buf, cursor: &c, bytesPerRow: bpr, height: h, bpp: patBpp)
         }
         guard w > 0 && h > 0 else { return nil }
-        var pixels = [UInt32](repeating: 0, count: w * h)
+        let (pixelCount, mulOverflow) = w.multipliedReportingOverflow(by: h)
+        guard !mulOverflow, pixelCount <= Self.maxPixPatPixels else {
+            throw TimbuktuError.qdpDecodeFailed("Oversized PixPat \(w)x\(h)")
+        }
+        var pixels = [UInt32](repeating: 0, count: pixelCount)
         for row in 0..<h {
             let rowOff = row * bpr
             for col in 0..<w {
@@ -2085,28 +2122,42 @@ public final class TimbuktuQDPDecoder: @unchecked Sendable {
         }
     }
 
+    /// Valid QuickDraw pixel depths (`1, 2, 4, 8, 16, 32` bpp).
+    private static func isValidBitsPerPixel(_ bpp: Int) -> Bool {
+        bpp == 1 || bpp == 2 || bpp == 4 || bpp == 8 || bpp == 16 || bpp == 32
+    }
+
+    private static let maxScreenDimension = 8192
+    private static let maxScreenPixels = 16_777_216 // 4096x4096 (64 MiB nativePixels)
+    private static let maxPixPatPixels = 4_194_304  // 2048x2048 (16 MiB)
+    private static let maxStagedBitmapBytes = 67_108_864 // 64 MiB
+
     private func extractPackedIndex(_ bytes: [UInt8], rowOffset: Int, pixelIndex: Int, bitsPerPixel: Int) -> Int {
+        guard rowOffset >= 0, pixelIndex >= 0 else { return 0 }
         if bitsPerPixel == 8 {
             let off = rowOffset + pixelIndex
-            return off < bytes.count ? Int(bytes[off]) : 0
+            return off >= 0 && off < bytes.count ? Int(bytes[off]) : 0
         }
+        guard bitsPerPixel == 1 || bitsPerPixel == 2 || bitsPerPixel == 4 else { return 0 }
         let bitPos = pixelIndex * bitsPerPixel
         let off = rowOffset + (bitPos >> 3)
-        guard off < bytes.count else { return 0 }
+        guard off >= 0 && off < bytes.count else { return 0 }
         let shift = 8 - bitsPerPixel - (bitPos & 7)
+        guard shift >= 0 && shift < 8 else { return 0 }
         let mask = UInt8((1 << bitsPerPixel) - 1)
         return Int((bytes[off] >> shift) & mask)
     }
 
     private func extractNativePixel(_ bytes: [UInt8], rowOffset: Int, col: Int, bpp: Int) -> UInt32 {
+        guard rowOffset >= 0, col >= 0 else { return 0 }
         switch bpp {
         case 16:
             let o = rowOffset + col * 2
-            guard o + 1 < bytes.count else { return 0 }
+            guard o >= 0 && o + 1 < bytes.count else { return 0 }
             return (UInt32(bytes[o]) << 8) | UInt32(bytes[o + 1])
         case 32:
             let o = rowOffset + col * 4
-            guard o + 3 < bytes.count else { return 0 }
+            guard o >= 0 && o + 3 < bytes.count else { return 0 }
             return (UInt32(bytes[o + 1]) << 16) | (UInt32(bytes[o + 2]) << 8) | UInt32(bytes[o + 3])
         default:
             return UInt32(extractPackedIndex(bytes, rowOffset: rowOffset, pixelIndex: col, bitsPerPixel: bpp))

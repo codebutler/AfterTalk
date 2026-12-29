@@ -59,11 +59,16 @@ struct NodeServer {
     let volume: MemoryVolume
     let address: AppleTalkAddress
 
-    static func start(_ node: AppleTalkNode, name: String, files: [String: Data]) async throws -> NodeServer {
+    static func start(
+        _ node: AppleTalkNode,
+        name: String,
+        files: [String: Data],
+        timing: ASPServerTiming = .standard
+    ) async throws -> NodeServer {
         let local = try await node.start()
         let socket = try await node.openSocket(250, capacity: 256)
         let volume = MemoryVolume(name: "Shared", volumeID: 1, files: files)
-        let config = AFPServerConfig(serverName: name, interface: "node", localNode: local.node, network: local.network)
+        let config = AFPServerConfig(serverName: name, interface: "node", localNode: local.node, network: local.network, sessionTiming: timing)
         let core = try await AFPServerCore(config: config, volumes: [volume], ioFactory: { socket })
         try socket.registerNBPName(object: name, type: "AFPServer", zone: "*")
         let task = Task { try await core.start() }
@@ -301,7 +306,11 @@ struct ConcurrentSessionTests {
     @Test("Silence past the maintenance timeout loses the session; forged tickles from a third station don't extend it")
     func silenceTimesOut() async throws {
         let lan = ClosureSwitch()
-        let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("a".utf8)])
+        // Per Inside AppleTalk Ch. 11 p. 11-9 & .XPP (0xaa0..0xae2), inbound Tickles produce NO
+        // ATP TResp; each peer's periodic outbound Tickle keeps the OTHER peer's maintenance timer
+        // alive. Give the server matching 150ms tickle cadence for this 1s maintenance timeout test.
+        let serverTiming = ASPServerTiming(tickleInterval: .milliseconds(150), maintenanceTimeout: .seconds(1))
+        let alpha = try await NodeServer.start(lan.node(1), name: "Alpha", files: ["A": Data("a".utf8)], timing: serverTiming)
         let cNode = lan.node(3)
         let dNode = lan.node(4)
         defer { [cNode, dNode].forEach { $0.close() } }

@@ -857,8 +857,18 @@ public enum TFTPClient {
         requestTransferSize: Bool = false,
         timeout: Duration = .seconds(5)
     ) async throws -> TFTPDownloadResult {
+        // Resolve hostname off Swift's cooperative pool BEFORE allocating the EventLoopGroup
+        // so blocking `getaddrinfo(3)` never starves cooperative threads and DNS errors never leak `group`.
+        let target: SocketAddress = try await withCheckedThrowingContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    cont.resume(returning: try SocketAddress.makeAddressResolvingHost(host, port: Int(port)))
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        let target = try SocketAddress.makeAddressResolvingHost(host, port: Int(port))
 
         var opts: [TFTPOption] = []
         if let blockSize {

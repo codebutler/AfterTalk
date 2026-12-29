@@ -95,9 +95,14 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
 
         var buffer = [UInt8](repeating: 0, count: bufferLength)
         let bufferCount = buffer.count
-        let bytesRead = unsafe withMutableByteBuffer(&buffer) { rawBuffer -> Int in
-            guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-            return unsafe Darwin.read(currentFD, baseAddress, bufferCount)
+        var bytesRead = -1
+        while true {
+            bytesRead = unsafe withMutableByteBuffer(&buffer) { rawBuffer -> Int in
+                guard let baseAddress = rawBuffer.baseAddress else { return -1 }
+                return unsafe Darwin.read(currentFD, baseAddress, bufferCount)
+            }
+            if bytesRead < 0 && errno == EINTR { continue }
+            break
         }
 
         if bytesRead < 0 {
@@ -125,9 +130,14 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
 
         var buffer = [UInt8](repeating: 0, count: bufferLength)
         let bufferCount = buffer.count
-        let bytesRead = unsafe withMutableByteBuffer(&buffer) { rawBuffer -> Int in
-            guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-            return unsafe Darwin.read(currentFD, baseAddress, bufferCount)
+        var bytesRead = -1
+        while true {
+            bytesRead = unsafe withMutableByteBuffer(&buffer) { rawBuffer -> Int in
+                guard let baseAddress = rawBuffer.baseAddress else { return -1 }
+                return unsafe Darwin.read(currentFD, baseAddress, bufferCount)
+            }
+            if bytesRead < 0 && errno == EINTR { continue }
+            break
         }
 
         if bytesRead < 0 {
@@ -148,12 +158,17 @@ public final class BPFDevice: RawEthernetIO, @unchecked Sendable {
         guard !frame.isEmpty else { return }
         let currentFD = lock.withLock { fd }
         guard currentFD >= 0 else { throw BPFError.notOpen }
-        let written = unsafe frame.withUnsafeBytes { rawBuffer -> Int in
-            guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-            return unsafe Darwin.write(currentFD, baseAddress, frame.count)
-        }
-        if written < 0 {
-            throw BPFError.writeFailed(errno)
+        while true {
+            let written = unsafe frame.withUnsafeBytes { rawBuffer -> Int in
+                guard let baseAddress = rawBuffer.baseAddress else { return -1 }
+                return unsafe Darwin.write(currentFD, baseAddress, frame.count)
+            }
+            if written >= 0 { return }
+            let err = errno
+            if err == EINTR { continue }
+            // Transient ENOBUFS/EAGAIN on O_NONBLOCK BPF device behaves like Ethernet drop.
+            if err == EAGAIN || err == EWOULDBLOCK || err == ENOBUFS { return }
+            throw BPFError.writeFailed(err)
         }
     }
 

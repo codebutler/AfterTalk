@@ -204,6 +204,9 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
 
     private let lock = NSLock()
     private let ioQueue: DispatchQueue
+    /// Dedicated serial TX queue separate from `ioQueue` (`DispatchSourceRead`) so CTS
+    /// backpressure inside `writeAllBlockingWithPoll` never starves inbound RX reads or EOF.
+    private let txQueue: DispatchQueue
     private var fd: Int32 = -1
     private var readSource: (any DispatchSourceRead)?
     private var streamContinuation: AsyncStream<Data>.Continuation?
@@ -230,6 +233,7 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
         self.path = TashTalkConstants.trimWhitespace(path)
         self.configuration = configuration
         self.ioQueue = DispatchQueue(label: "com.codebutler.aftertalk.serial.\(self.path)", qos: .userInteractive)
+        self.txQueue = DispatchQueue(label: "com.codebutler.aftertalk.serial.tx.\(self.path)", qos: .userInitiated)
     }
 
     deinit {
@@ -326,7 +330,7 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
         guard currentFD >= 0 else { throw SerialPortError.notOpen }
 
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
-            ioQueue.async { [weak self] in
+            txQueue.async { [weak self] in
                 guard let self else {
                     cont.resume(throwing: SerialPortError.notOpen)
                     return
@@ -357,14 +361,21 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
             return (s, c, f)
         }
         cont?.finish()
+        // Dispatch source cancellation (which calls `close(rawFD)` in `setCancelHandler`) is
+        // serialized after any active `writeAllBlockingWithPoll` on `txQueue` finishes its
+        // <=200ms poll cycle and observes `fd == -1`, preventing FD-reuse races.
         if let source {
-            source.cancel()
+            txQueue.async {
+                source.cancel()
+            }
         } else if rawFD >= 0 {
-            #if canImport(Darwin)
-            _ = Darwin.close(rawFD)
-            #else
-            _ = Glibc.close(rawFD)
-            #endif
+            txQueue.async {
+                #if canImport(Darwin)
+                _ = Darwin.close(rawFD)
+                #else
+                _ = Glibc.close(rawFD)
+                #endif
+            }
         }
     }
 
@@ -539,7 +550,8 @@ public final class POSIXSerialPort: SerialByteStream, @unchecked Sendable {
                     offset += written
                     continue
                 }
-                let err = errno
+                // Treat `written == 0` like `EAGAIN` (do NOT read stale `errno`).
+                let err = written == 0 ? EAGAIN : errno
                 if err == EINTR { continue }
                 if err == EAGAIN || err == EWOULDBLOCK {
                     // Wait for UART TX buffer / CTS to assert without spinning.

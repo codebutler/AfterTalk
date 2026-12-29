@@ -278,8 +278,8 @@ extension AFPSessionHandler {
         case 1:
             if mapID == 0 { return .success(Data([0])) }
             let users = await allUsers()
-            let index = Int(mapID) - 2
-            guard index >= 0, index < users.count else { return r(.itemNotFound) }
+            // Guard against 32-bit WASI `Int(UInt32)` overflow (e.g., macOS querying UID 0xFFFFFFFE / -2).
+            guard mapID >= 2, let index = Int(exactly: mapID - 2), index < users.count else { return r(.itemNotFound) }
             let name = MacRomanCodec.encodeWithReplacement(users[index].username).prefix(31)
             return .success(Data([UInt8(name.count)]) + name)
         case 2:
@@ -287,8 +287,7 @@ extension AFPSessionHandler {
         case 3 where isAFP3:
             if mapID == 0 { return .success(Data(UInt16(0).bigEndianBytes)) }
             let users = await allUsers()
-            let index = Int(mapID) - 2
-            guard index >= 0, index < users.count else { return r(.itemNotFound) }
+            guard mapID >= 2, let index = Int(exactly: mapID - 2), index < users.count else { return r(.itemNotFound) }
             let utf8 = Array(users[index].username.utf8.prefix(Int(UInt16.max)))
             var out = Data(UInt16(utf8.count).bigEndianBytes)
             out.append(contentsOf: utf8)

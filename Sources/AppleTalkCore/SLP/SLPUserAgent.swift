@@ -678,10 +678,11 @@ public struct SLPUserAgent: Sendable {
             throw SLPAgentError.socketFailed(operation: "socket", errno: errno)
         }
 
-        // Enable SO_REUSEADDR + SO_REUSEPORT for BSD/macOS UDP socket hygiene.
+        // Do NOT set SO_REUSEPORT on an ephemeral unicast client socket: concurrent sockets
+        // with SO_REUSEPORT can collide on the same ephemeral port and steal each other's
+        // unicast SrvRply/AttrRply datagrams.
         var one: Int32 = 1
         _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
-        _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &one, socklen_t(MemoryLayout<Int32>.size))
 
         // Multicast TTL=16 reaches local routed subnets; IP_MULTICAST_LOOP=1 lets local SA respond too.
         // Darwin `ip(4)` expects `u_char` (`UInt8`) for IP_MULTICAST_TTL / IP_MULTICAST_LOOP,
@@ -716,8 +717,10 @@ public struct SLPUserAgent: Sendable {
         }
 
         let flags = fcntl(sockFD, F_GETFL, 0)
-        if flags >= 0 {
-            _ = fcntl(sockFD, F_SETFL, flags | O_NONBLOCK)
+        guard flags >= 0, fcntl(sockFD, F_SETFL, flags | O_NONBLOCK) == 0 else {
+            let err = errno
+            _ = close(sockFD)
+            throw SLPAgentError.socketFailed(operation: "fcntl(O_NONBLOCK)", errno: err)
         }
         return sockFD
     }
@@ -745,8 +748,11 @@ public struct SLPUserAgent: Sendable {
         func transmit() {
             unsafe data.withUnsafeBytes { rawBuf in
                 guard let base = rawBuf.baseAddress else { return }
-                _ = unsafe withSockAddr(&dst) { sa in
-                    unsafe sendto(sockFD, base, data.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                while true {
+                    let sent = unsafe withSockAddr(&dst) { sa in
+                        unsafe sendto(sockFD, base, data.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
+                    if sent >= 0 || errno != EINTR { break }
                 }
             }
         }
@@ -776,7 +782,11 @@ public struct SLPUserAgent: Sendable {
                     unsafe recvfrom(sockFD, rawBuf.baseAddress, rawBuf.count, 0, sa, &peerLen)
                 }
             }
-            if n <= 0 { break }
+            if n < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if n == 0 { continue }
             let data = Data(buf[0..<n])
             if let pkt = try? SLPCodec.decode(data) {
                 let host = SLPNetworkInterfaceHelper.formatIPv4(peer.sin_addr)

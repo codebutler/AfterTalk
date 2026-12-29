@@ -166,12 +166,13 @@ extension AFPSessionHandler {
             guard let cursor = Self.decodeCatPosition(request.catPosition),
                   cursor.volumeID == entry.volumeID,
                   cursor.catalogStamp == catalogStamp,
-                  Int(cursor.nextIndex) <= catalog.count else {
+                  let nextIdx = Int(exactly: cursor.nextIndex),
+                  nextIdx <= catalog.count else {
                 // AFP 2.1 pp. 23, 28: on kFPCatalogChanged (-5037), NO matches and NO CatPosition are returned.
                 logger.debug("CatSearch: catalog changed or invalid CatPosition; returning kFPCatalogChanged (-5037)")
                 return r(.catalogChanged)
             }
-            startIndex = Int(cursor.nextIndex)
+            startIndex = nextIdx
         }
 
         // Reply payload size budget:

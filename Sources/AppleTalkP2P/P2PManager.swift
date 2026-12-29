@@ -1826,6 +1826,7 @@ public actor P2PManager {
     ) -> P2PRouterPort {
         let routerRef = router ?? effectiveRouter
         let portLink = session.linkFanout.makeSubscriber(replayControl: true)
+        let expectedPortID = "p2p-\(session.peerID.prefix(12))"
         return P2PRouterPort(
             peerID: session.peerID,
             displayName: session.displayName,
@@ -1839,7 +1840,10 @@ public actor P2PManager {
             closesLinkOnClose: false,
             occupiedRangesProvider: {
                 guard let routerRef else { return [] }
-                return await routerRef.usedNetworkRanges()
+                // Exclude this P2PRouterPort's own previously installed ranges so repeated
+                // `routesSync`/`routesDelta` updates never self-collide and ping-pong aliases
+                // (`docs/P2P_PROTOCOL.md` §7.1).
+                return await routerRef.usedNetworkRanges(excludingPort: expectedPortID)
             }
         )
     }

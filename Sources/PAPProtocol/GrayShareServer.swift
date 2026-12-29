@@ -892,9 +892,10 @@ public struct GrayShareSessionHandler: Sendable {
         }
 
         if payload.count >= 10 {
-            let declaredCount = Int(readBE32(payload, at: s + 6))
+            let rawDeclared = readBE32(payload, at: s + 6)
             let remainingAfterHeader = payload.count - 10
-            if declaredCount == remainingAfterHeader {
+            // Use `Int(exactly:)` so wire lengths >= 0x8000_0000 never trap on 32-bit WASI.
+            if let declaredCount = Int(exactly: rawDeclared), declaredCount == remainingAfterHeader {
                 dataFork.append(payload[(s + 10)..<payload.endIndex])
                 return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.noError)
             }
@@ -968,11 +969,15 @@ public struct GrayShareSessionHandler: Sendable {
             return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.badPassword)
         }
 
-        let len1 = Int(readBE32(payload, at: s + 4))
-        let len2 = Int(readBE32(payload, at: s + 8))
+        let rawLen1 = readBE32(payload, at: s + 4)
+        let rawLen2 = readBE32(payload, at: s + 8)
         let buf1Start = s + 12
-        guard buf1Start + len1 <= payload.endIndex,
-              buf1Start + len1 + len2 <= payload.endIndex else {
+        let remaining = payload.endIndex - buf1Start
+        // Validate in 32-bit-safe subtraction form so wire lengths >= 0x8000_0000 never trap on WASI.
+        guard let len1 = Int(exactly: rawLen1),
+              let len2 = Int(exactly: rawLen2),
+              len1 <= remaining,
+              len2 <= remaining - len1 else {
             return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.prematureEOM)
         }
         let primary = Data(payload[buf1Start..<(buf1Start + len1)])
@@ -1000,9 +1005,11 @@ public struct GrayShareSessionHandler: Sendable {
         let rawType = readBE32(payload, at: s + 4)
         let requestedID = Int16(bitPattern: readBE16(payload, at: s + 8))
         let useIDFlag = readBE16(payload, at: s + 10)
-        let byteCount = Int(readBE32(payload, at: s + 12))
+        let rawByteCount = readBE32(payload, at: s + 12)
         let dataStart = s + 16
-        guard dataStart + byteCount <= payload.endIndex else {
+        let remaining = payload.endIndex - dataStart
+        // Validate via `Int(exactly:)` and subtraction so wire lengths >= 0x8000_0000 never trap on WASI.
+        guard let byteCount = Int(exactly: rawByteCount), byteCount <= remaining else {
             return makeReply(opcode: replyOpcode, txID: txID, errorCode: GrayShareErrorCode.prematureEOM)
         }
 
@@ -1578,10 +1585,15 @@ public actor GrayShareClient {
     }
 
     /// Opcode `0x0C` -> `0x0D`: Commit (`cancel == false`) or cancel (`cancel == true`) the spool job.
+    ///
+    /// Wire layout per `Printer Share` v1.1.3 `FUN_00001508 @ 0x160e` (`docs/reverse-engineering/05-printers.md`):
+    /// `[spoolJobToken: u32][cancelFlag: u8][pad: u8]` (cancel flag is a 1-byte `char` at offset `+4`,
+    /// followed by a 68k struct alignment pad byte at offset `+5`).
     public func commitJob(jobToken: UInt32, cancel: Bool = false) async throws {
         var payload = Data(capacity: 6)
         appendBE32(jobToken, to: &payload)
-        appendBE16(cancel ? 1 : 0, to: &payload)
+        payload.append(cancel ? 1 : 0)
+        payload.append(0)
         let (hdr, _) = try await rpc(opcode: .commitJobRequest, payload: payload)
         guard hdr.errorCode == 0 else { throw GrayShareClientError.serverError(hdr.errorCode) }
     }

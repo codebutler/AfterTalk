@@ -402,21 +402,37 @@ public actor BSDPServer {
         }
 
         // Resolve destination SocketAddress per RFC 2131 §4.1 and Apple BSDP sub-option 5 (Reply Port):
-        // - If client has a non-zero ciaddr and didn't request broadcast, unicast to ciaddr:destPort.
-        // - If remote IP is loopback (127.0.0.1) or ciaddr == 0 with a non-68 replyPort, reply directly to remote IP.
-        // - Otherwise broadcast to 255.255.255.255:destPort (for zero-IP NetBoot 1.0 BOOTP / broadcast DHCPINFORM).
+        // - If remote IP is loopback (127.0.0.1), reply to 127.0.0.1:destPort for local testing.
+        // - If client requested an explicit BSDP non-68 Reply Port with non-zero ciaddr, unicast directly
+        //   to ciaddr:destPort (Apple BSDP spec: Startup Disk / Open Firmware unicast reply port).
+        // - Else if `request.giaddr != 0.0.0.0` (BOOTP/DHCP relay agent), RFC 2131 §4.1 mandates sending
+        //   all return messages to the relay agent at `giaddr` on DHCP server port 67.
+        // - Else if `!reply.shouldBroadcast && request.ciaddr != 0.0.0.0`, unicast to ciaddr:destPort.
+        // - Else if a non-68 BSDP replyPort was requested from a known IP, reply to remote IP:destPort.
+        // - Otherwise broadcast to 255.255.255.255:destPort (zero-IP NetBoot 1.0 BOOTP / broadcast DHCPINFORM).
         let destHost: String
+        let destPort: UInt16
         if remote.ipAddress == "127.0.0.1" {
             destHost = "127.0.0.1"
+            destPort = reply.destinationPort
+        } else if !reply.shouldBroadcast && reply.destinationPort != BOOTPConstants.clientPort && request.ciaddr != .zero {
+            destHost = request.ciaddr.description
+            destPort = reply.destinationPort
+        } else if request.giaddr != .zero {
+            destHost = request.giaddr.description
+            destPort = BOOTPConstants.serverPort
         } else if !reply.shouldBroadcast && request.ciaddr != .zero {
             destHost = request.ciaddr.description
+            destPort = reply.destinationPort
         } else if reply.destinationPort != BOOTPConstants.clientPort, let ip = remote.ipAddress, ip != "0.0.0.0" {
             destHost = ip
+            destPort = reply.destinationPort
         } else {
             destHost = NetBootIPv4.broadcast.description
+            destPort = reply.destinationPort
         }
 
-        guard let destAddress = try? SocketAddress(ipAddress: destHost, port: Int(reply.destinationPort)) else {
+        guard let destAddress = try? SocketAddress(ipAddress: destHost, port: Int(destPort)) else {
             return
         }
 

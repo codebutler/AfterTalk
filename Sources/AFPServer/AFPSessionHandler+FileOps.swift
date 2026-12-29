@@ -26,7 +26,7 @@ extension AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        let flags = payload[1]
+        let flags = payload.byte(at: 1) ?? 0
         var reader = AFPRequestReader(payload, at: 2)
         let volumeID: UInt16, requestDirectoryID: UInt32, bitmap: UInt16, accessMode: UInt16, pathname: AFPPathname
         do {
@@ -114,7 +114,7 @@ extension AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        let forkRef = UInt16(payload[2]) << 8 | UInt16(payload[3])
+        let forkRef = payload.readUInt16(at: 2)
 
         logger.debug("CloseFork: ref=\(forkRef)")
 
@@ -145,8 +145,8 @@ extension AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        let forkRef = UInt16(payload[2]) << 8 | UInt16(payload[3])
-        let bitmap = UInt16(payload[4]) << 8 | UInt16(payload[5])
+        let forkRef = payload.readUInt16(at: 2)
+        let bitmap = payload.readUInt16(at: 4)
 
         logger.debug("GetForkParms: ref=\(forkRef) bitmap=0x\(bitmap.hex(4))")
 
@@ -196,8 +196,8 @@ extension AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        let forkRef = UInt16(payload[2]) << 8 | UInt16(payload[3])
-        let bitmap = UInt16(payload[4]) << 8 | UInt16(payload[5])
+        let forkRef = payload.readUInt16(at: 2)
+        let bitmap = payload.readUInt16(at: 4)
 
         guard let (fork, entry) = await openForkEntry(forkRef) else {
             logger.error("SetForkParms: unknown or invalidated fork ref \(forkRef)")
@@ -298,6 +298,13 @@ extension AFPSessionHandler {
         let reqCount = payload.readInt32(at: 8)
         let newlineMask = payload.count >= 14 ? (payload.byte(at: 12) ?? 0) : 0
         let newlineChar = payload.count >= 14 ? (payload.byte(at: 13) ?? 0) : 0
+
+        // Inside AppleTalk, 2nd Ed., Ch. 13 p. 13-124 (`FPRead`): negative `Offset` or
+        // negative `ReqCount` are illegal and MUST return `kFPParamErr (-5019)` (passing a
+        // negative `offset` to `UInt64(offset)` traps; negative `reqCount` bypasses `min`).
+        guard offset >= 0, reqCount >= 0 else {
+            return r(.paramErr)
+        }
 
         // Inside AppleTalk Ch. 13 p. 13-124: in AFP 1.1, the only legal values of NewlineMask
         // are $00 and $FF; any other value must return kFPParamErr (-5019).
@@ -435,7 +442,7 @@ extension AFPSessionHandler {
         guard payload.count >= 4 else {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
-        let forkRef = UInt16(payload[2]) << 8 | UInt16(payload[3])
+        let forkRef = payload.readUInt16(at: 2)
         logger.debug("FlushFork: ref=\(forkRef)")
         guard let (fork, _) = await openForkEntry(forkRef) else {
             return .error(AFPServerResultCode.paramErr.rawValue)
@@ -468,15 +475,12 @@ extension AFPSessionHandler {
             return .error(AFPServerResultCode.paramErr.rawValue)
         }
 
-        let flags = payload[1]
+        let flags = payload.byte(at: 1) ?? 0
         let startEndFromEOF = (flags & 0x80) != 0
         let isUnlock = (flags & 0x01) != 0
-        let forkRef = UInt16(payload[2]) << 8 | UInt16(payload[3])
-        let rawOffset = UInt32(payload[4]) << 24 | UInt32(payload[5]) << 16
-            | UInt32(payload[6]) << 8 | UInt32(payload[7])
-        let offset = Int32(bitPattern: rawOffset)
-        let rawLength = UInt32(payload[8]) << 24 | UInt32(payload[9]) << 16
-            | UInt32(payload[10]) << 8 | UInt32(payload[11])
+        let forkRef = payload.readUInt16(at: 2)
+        let offset = payload.readInt32(at: 4)
+        let rawLength = payload.readUInt32(at: 8)
 
         guard let (fork, _) = await openForkEntry(forkRef) else {
             return .error(AFPServerResultCode.paramErr.rawValue)

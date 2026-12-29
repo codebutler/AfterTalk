@@ -573,17 +573,21 @@ private final class NIOInboundQueue: @unchecked Sendable {
     }
 }
 
-/// SwiftNIO UDP channel handler collecting raw datagram payloads for Timbuktu UDP 407/1419.
+/// SwiftNIO UDP channel handler collecting raw datagram payloads for Timbuktu UDP 407/1419,
+/// filtering to `expectedRemote` so stray or spoofed packets on the ephemeral port are ignored.
 private final class TimbuktuUDPHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
     private let queue: NIOInboundQueue
+    private let expectedRemote: SocketAddress
 
-    init(queue: NIOInboundQueue) {
+    init(queue: NIOInboundQueue, expectedRemote: SocketAddress) {
         self.queue = queue
+        self.expectedRemote = expectedRemote
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         var envelope = unwrapInboundIn(data)
+        guard envelope.remoteAddress == expectedRemote else { return }
         if let bytes = envelope.data.readBytes(length: envelope.data.readableBytes) {
             queue.push(Data(bytes))
         }
@@ -644,18 +648,32 @@ public final class TimbuktuTCPIPTransportProvider: TimbuktuTransportProvider, @u
     }
 
     public func sendTransaction(_ payload: Data, timeout: Duration) async throws -> Data {
+        // Resolve hostname off Swift's cooperative pool BEFORE allocating the EventLoopGroup
+        // so blocking `getaddrinfo(3)` never starves cooperative threads and DNS errors never leak `group`.
+        let hostToResolve = host
+        let portToResolve = Int(udpPort)
+        let remoteAddr: SocketAddress = try await withCheckedThrowingContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    cont.resume(returning: try SocketAddress.makeAddressResolvingHost(hostToResolve, port: portToResolve))
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
+        let bindHost = remoteAddr.protocol == .inet6 ? "::" : "0.0.0.0"
+
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let queue = NIOInboundQueue()
-        let remoteAddr = try SocketAddress.makeAddressResolvingHost(host, port: Int(udpPort))
 
         let channel: any Channel
         do {
             channel = try await DatagramBootstrap(group: group)
                 .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
                 .channelInitializer { ch in
-                    ch.pipeline.addHandler(TimbuktuUDPHandler(queue: queue))
+                    ch.pipeline.addHandler(TimbuktuUDPHandler(queue: queue, expectedRemote: remoteAddr))
                 }
-                .bind(host: "0.0.0.0", port: 0)
+                .bind(host: bindHost, port: 0)
                 .get()
         } catch {
             try? await group.shutdownGracefully()
@@ -714,10 +732,16 @@ public final class TimbuktuTCPIPTransportProvider: TimbuktuTransportProvider, @u
     public func openStream(port: UInt16, timeout: Duration) async throws -> any TimbuktuStreamTransport {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let queue = NIOInboundQueue()
+        let connectNanos = max(
+            Int64(1_000_000),
+            timeout.components.seconds.multipliedReportingOverflow(by: 1_000_000_000).partialValue
+                + timeout.components.attoseconds / 1_000_000_000
+        )
         do {
             let channel = try await withThrowingTaskGroup(of: (any Channel).self) { grp in
                 grp.addTask {
                     let bootstrap = ClientBootstrap(group: group)
+                        .connectTimeout(.nanoseconds(connectNanos))
                         .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
                         .channelOption(ChannelOptions.socketOption(.tcp_nodelay), value: 1)
                         .channelInitializer { ch in

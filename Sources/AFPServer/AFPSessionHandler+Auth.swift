@@ -458,14 +458,16 @@ extension AFPSessionHandler {
             case 0: // kLoginWithoutID
                 break
             case 1, 2: // kLoginWithID, kReconnWithID
-                let idLen = Int(try reader.u32())
-                guard idLen >= 0, idLen <= 4096 else { return r(.paramErr) }
-                _ = try reader.take(idLen)
+                // Compare in UInt32 space before converting to Int so wire values >= 0x8000_0000
+                // never trap on 32-bit WASI targets.
+                let rawIDLen = try reader.u32()
+                guard rawIDLen <= 4096 else { return r(.paramErr) }
+                _ = try reader.take(Int(rawIDLen))
             case 3, 4: // kLoginWithTimeAndID, kReconnWithTimeAndID (AFP 3.1+)
-                let idLen = Int(try reader.u32())
+                let rawIDLen = try reader.u32()
                 _ = try reader.u32() // TimeStamp
-                guard idLen >= 0, idLen <= 4096 else { return r(.paramErr) }
-                _ = try reader.take(idLen)
+                guard rawIDLen <= 4096 else { return r(.paramErr) }
+                _ = try reader.take(Int(rawIDLen))
             case 5, 6, 7, 8:
                 // Reconnect/Kerberos token types (we do not advertise supportsReconnect or Kerberos)
                 return r(.callNotSupported)
@@ -509,9 +511,9 @@ extension AFPSessionHandler {
         let token: [UInt8]
         do {
             _ = try reader.u16() // Type
-            let tokenLen = Int(try reader.u32())
-            guard tokenLen >= 0, tokenLen <= 4096 else { return r(.paramErr) }
-            token = try reader.take(tokenLen)
+            let rawTokenLen = try reader.u32()
+            guard rawTokenLen <= 4096 else { return r(.paramErr) }
+            token = try reader.take(Int(rawTokenLen))
         } catch {
             return r(.paramErr)
         }

@@ -20,7 +20,7 @@ import Testing
 @testable import AppleTalkRouter
 
 /// In-memory Ethernet L2 switch routing frames between `QueuedFrameDevice` ports.
-private final class RouterTestSwitch: @unchecked Sendable {
+internal final class RouterTestSwitch: @unchecked Sendable {
     private let lock = NSLock()
     private var ports: [(mac: [UInt8], deliver: @Sendable (Data) -> Void)] = []
     private var taps: [@Sendable (Data) -> Void] = []
@@ -388,34 +388,63 @@ struct AppleTalkRouterEndToEndTests {
 
     // MARK: - 3. Hop Count Increment & Drop at 15
 
-    @Test("Hop count increments on forward and drops at hop count 15")
+    @Test("Hop count increments on forward, delivers hop 15 on directly connected net, and drops hop 15 to next IR (Ch. 4 p. 4-17, Ch. 5 Fig. 5-7)")
     func hopCountIncrementAndDropAt15() async throws {
         let lanA = RouterTestSwitch()
         let lanB = RouterTestSwitch()
+        let lanC = RouterTestSwitch()
 
         let cfgA = RouterPortConfig(
             id: "a", kind: .etherTalk, interface: "a", seedMode: .seed,
             networkRange: AppleTalkNetworkRange(start: 10, end: 10), zones: ["ZoneA"], preferredNode: 1
         )
-        let cfgB = RouterPortConfig(
-            id: "b", kind: .etherTalk, interface: "b", seedMode: .seed,
+        let cfgB1 = RouterPortConfig(
+            id: "b1", kind: .etherTalk, interface: "b1", seedMode: .seed,
             networkRange: AppleTalkNetworkRange(start: 20, end: 20), zones: ["ZoneB"], preferredNode: 1
         )
+        let cfgB2 = RouterPortConfig(
+            id: "b2", kind: .etherTalk, interface: "b2", seedMode: .nonSeed,
+            networkRange: nil, zones: [], preferredNode: 2
+        )
+        let cfgC = RouterPortConfig(
+            id: "c", kind: .etherTalk, interface: "c", seedMode: .seed,
+            networkRange: AppleTalkNetworkRange(start: 30, end: 30), zones: ["ZoneC"], preferredNode: 1
+        )
         let macA: [UInt8] = [0x02, 0xCC, 0x01, 0, 0, 1]
-        let macB: [UInt8] = [0x02, 0xCC, 0x02, 0, 0, 1]
+        let macB1: [UInt8] = [0x02, 0xCC, 0x02, 0, 0, 1]
+        let macB2: [UInt8] = [0x02, 0xCC, 0x02, 0, 0, 2]
+        let macC: [UInt8] = [0x02, 0xCC, 0x03, 0, 0, 1]
         let devA = lanA.attachDevice(mac: macA)
-        let devB = lanB.attachDevice(mac: macB)
-        defer { devA.close(); devB.close() }
+        let devB1 = lanB.attachDevice(mac: macB1)
+        let devB2 = lanB.attachDevice(mac: macB2)
+        let devC = lanC.attachDevice(mac: macC)
+        defer { devA.close(); devB1.close(); devB2.close(); devC.close() }
 
-        let router = AppleTalkRouter(
-            config: AppleTalkRouterConfig(ports: [cfgA, cfgB]),
+        let router1 = AppleTalkRouter(
+            config: AppleTalkRouterConfig(ports: [cfgA, cfgB1], rtmpBroadcastInterval: .milliseconds(100)),
             ports: [
                 EtherTalkRouterPort(config: cfgA, device: devA, mac: macA, probeCount: 2, probeInterval: .milliseconds(5)),
-                EtherTalkRouterPort(config: cfgB, device: devB, mac: macB, probeCount: 2, probeInterval: .milliseconds(5)),
+                EtherTalkRouterPort(config: cfgB1, device: devB1, mac: macB1, probeCount: 2, probeInterval: .milliseconds(5)),
             ]
         )
-        try await router.start()
-        defer { Task { await router.stop() } }
+        let router2 = AppleTalkRouter(
+            config: AppleTalkRouterConfig(ports: [cfgB2, cfgC], rtmpBroadcastInterval: .milliseconds(100)),
+            ports: [
+                EtherTalkRouterPort(config: cfgB2, device: devB2, mac: macB2, probeCount: 2, probeInterval: .milliseconds(5)),
+                EtherTalkRouterPort(config: cfgC, device: devC, mac: macC, probeCount: 2, probeInterval: .milliseconds(5)),
+            ]
+        )
+        try await router1.start()
+        try await router2.start()
+        defer { Task { await router2.stop(); await router1.stop() } }
+
+        // Wait until router1 learns net 30 (distance == 1 via router2)
+        let routeDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < routeDeadline {
+            let snap = await router1.snapshot()
+            if snap.routes.contains(where: { $0.networkRange.start == 30 && $0.hops > 0 }) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
 
         let observedLock = NSLock()
         nonisolated(unsafe) var observedHops: [(payload: Data, hopCount: UInt8)] = []
@@ -428,32 +457,38 @@ struct AppleTalkRouterEndToEndTests {
 
         let senderMac: [UInt8] = [0x02, 0x00, 0x00, 0x00, 0x0A, 0x05]
         let src = AppleTalkAddress(network: 10, node: 5, socket: 128)
-        let dst = AppleTalkAddress(network: 20, node: 9, socket: 128)
+        let directDst = AppleTalkAddress(network: 20, node: 9, socket: 128)
+        let remoteDst = AppleTalkAddress(network: 30, node: 9, socket: 128)
 
-        // Packet with hopCount = 14 -> forwarded to LAN B with hopCount = 15
-        let okDDP = DDPHelper.buildLongHeader(destination: dst, source: src, protocolType: 0x2A, payload: Data("hop14".utf8), hopCount: 14)
+        // 1. Packet with hopCount = 14 to directly connected LAN B -> forwarded with hopCount = 15
+        let okDDP = DDPHelper.buildLongHeader(destination: directDst, source: src, protocolType: 0x2A, payload: Data("hop14".utf8), hopCount: 14)
         lanA.forward(EtherTalkFramer.buildAppleTalkFrame(destination: MacAddress(bytes: macA), source: MacAddress(bytes: senderMac), payload: okDDP), from: senderMac)
 
-        // Packet with hopCount = 15 -> MUST be dropped!
-        let dropDDP = DDPHelper.buildLongHeader(destination: dst, source: src, protocolType: 0x2A, payload: Data("hop15".utf8), hopCount: 15)
+        // 2. Packet with hopCount = 15 to directly connected LAN B (distance == 0) -> MUST be delivered (hopCount stays 15, Ch. 4 p. 4-17)
+        let directHop15 = DDPHelper.buildLongHeader(destination: directDst, source: src, protocolType: 0x2A, payload: Data("hop15-direct".utf8), hopCount: 15)
+        lanA.forward(EtherTalkFramer.buildAppleTalkFrame(destination: MacAddress(bytes: macA), source: MacAddress(bytes: senderMac), payload: directHop15), from: senderMac)
+
+        // 3. Packet with hopCount = 15 to remote LAN C (distance > 0, nextIR) -> MUST be dropped!
+        let dropDDP = DDPHelper.buildLongHeader(destination: remoteDst, source: src, protocolType: 0x2A, payload: Data("hop15-remote".utf8), hopCount: 15)
         lanA.forward(EtherTalkFramer.buildAppleTalkFrame(destination: MacAddress(bytes: macA), source: MacAddress(bytes: senderMac), payload: dropDDP), from: senderMac)
 
         let hopDeadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < hopDeadline {
-            let snap = await router.snapshot()
+            let snap = await router1.snapshot()
             let count = observedLock.withLock { observedHops.count }
-            if count >= 1 && snap.stats.hopLimitDrops >= 1 { break }
+            if count >= 2 && snap.stats.hopLimitDrops >= 1 { break }
             try await Task.sleep(for: .milliseconds(15))
         }
 
         let captured = observedLock.withLock { observedHops }
-        #expect(captured.count == 1)
-        #expect(captured.first?.payload == Data("hop14".utf8))
-        #expect(captured.first?.hopCount == 15)
+        #expect(captured.count == 2)
+        #expect(captured.contains(where: { $0.payload == Data("hop14".utf8) && $0.hopCount == 15 }))
+        #expect(captured.contains(where: { $0.payload == Data("hop15-direct".utf8) && $0.hopCount == 15 }))
 
-        let snap = await router.snapshot()
+        let snap = await router1.snapshot()
         #expect(snap.stats.hopLimitDrops == 1)
-        await router.stop()
+        await router2.stop()
+        await router1.stop()
     }
 
     // MARK: - 4. EtherTalk <-> LToUDP Bridging

@@ -629,9 +629,17 @@ public actor AppleTalkPacketDispatcher {
     }
 
     private static func response(_ transaction: PendingTransaction, header: ATPHeader, datagram: AppleTalkDatagram) -> ATPResponse {
-        ATPResponse(
+        // Record the responder's actual ATP source address so XO `TRel` packets target
+        // `TResp.source` per Inside AppleTalk, 2nd Ed., Ch. 9 p. 9-23 Step 7.
+        let responderAddress = AppleTalkAddress(
+            network: datagram.sourceNet,
+            node: datagram.sourceNode,
+            socket: datagram.sourceSocket
+        )
+        return ATPResponse(
             userBytes: transaction.assembler.userBytes ?? header.userBytes,
             payload: transaction.assembler.payload,
+            source: responderAddress,
             linkSource: transaction.linkSource ?? datagram.linkSource
         )
     }

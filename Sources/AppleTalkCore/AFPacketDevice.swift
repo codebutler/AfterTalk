@@ -119,7 +119,12 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
 
         // Read up to maxFramesPerRead frames until EAGAIN to avoid starvation under heavy traffic
         for _ in 0..<maxFramesPerRead {
-            let bytesRead = unsafe Glibc.read(currentFD, &buffer, bufferSize)
+            var bytesRead = -1
+            while true {
+                bytesRead = unsafe Glibc.read(currentFD, &buffer, bufferSize)
+                if bytesRead < 0 && errno == EINTR { continue }
+                break
+            }
 
             if bytesRead < 0 {
                 let err = errno
@@ -164,17 +169,20 @@ public final class AFPacketDevice: RawEthernetIO, @unchecked Sendable {
             }
         }
 
-        let written = unsafe frame.withUnsafeBytes { ptr -> Int in
-            guard let base = ptr.baseAddress else { return -1 }
-            return withUnsafePointer(to: &addr) { addrPtr in
-                unsafe addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                    unsafe sendto(currentFD, base, frame.count, 0, sockPtr, socklen_t(MemoryLayout<sockaddr_ll>.size))
+        while true {
+            let written = unsafe frame.withUnsafeBytes { ptr -> Int in
+                guard let base = ptr.baseAddress else { return -1 }
+                return withUnsafePointer(to: &addr) { addrPtr in
+                    unsafe addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                        unsafe sendto(currentFD, base, frame.count, 0, sockPtr, socklen_t(MemoryLayout<sockaddr_ll>.size))
+                    }
                 }
             }
-        }
-
-        if written < 0 {
-            throw AFPacketError.writeFailed(errno)
+            if written >= 0 { return }
+            let err = errno
+            if err == EINTR { continue }
+            if err == EAGAIN || err == EWOULDBLOCK || err == ENOBUFS { return }
+            throw AFPacketError.writeFailed(err)
         }
     }
 

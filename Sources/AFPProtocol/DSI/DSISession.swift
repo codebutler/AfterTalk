@@ -158,8 +158,10 @@ public actor DSISession: AFPTransport {
         serverSessionID = result.sessionID
 
         if let quantum = result.requestQuantum, quantum > UInt32(Self.writeHeaderAllowance) {
-            maximumWriteSize = min(
-                Int(quantum) - Self.writeHeaderAllowance, Self.maximumSupportedWriteSize)
+            // Clamp in UInt32 space before converting to Int so a remote server advertising
+            // requestQuantum >= 0x8000_0000 never traps on 32-bit WASI targets.
+            let available = quantum - UInt32(Self.writeHeaderAllowance)
+            maximumWriteSize = Int(min(available, UInt32(Self.maximumSupportedWriteSize)))
         } else {
             maximumWriteSize = Self.conservativeWriteSize
         }
@@ -428,8 +430,9 @@ public actor DSISession: AFPTransport {
         }
 
         let payloadStart = DSIHeader.size
+        // Use `dropFirst` so non-zero `startIndex` Data slices never trap out-of-bounds.
         let payload = frameData.count > payloadStart
-            ? Data(frameData[payloadStart...])
+            ? Data(frameData.dropFirst(payloadStart))
             : Data()
 
         logger.trace("Received DSI \(header.command) (\(header.isReply ? "reply" : "request")) id=\(header.requestID)")

@@ -216,7 +216,8 @@ extension TimbuktuClient {
         let headerRaw = try await readExact(from: stream, count: 9, timeout: timeout)
         let (_, totalScrapBytes) = try TimbuktuClipboardWire.decodePullHeader(headerRaw)
 
-        if Int(totalScrapBytes) > TimbuktuClipboardWire.maxClipboardBytes {
+        // Compare in UInt64 space so wire values >= 0x8000_0000 never trap `Int(UInt32)` on 32-bit WASI.
+        if UInt64(totalScrapBytes) > UInt64(TimbuktuClipboardWire.maxClipboardBytes) {
             // Decline oversized transfer cleanly per FUN_10023f30 (non-zero Int16 cancels host send).
             try? await stream.send(TimbuktuClipboardWire.encodeStatus(-108)) // memFullErr
             throw TimbuktuError.malformedPacket(

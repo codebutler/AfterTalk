@@ -274,11 +274,55 @@ internal final class PAPSocketMux: @unchecked Sendable {
     private let io: any AppleTalkDatagramIO
     private let lock = PAPServerLock()
     private var queues: [UInt8: AsyncStream<AppleTalkDatagram>.Continuation] = [:]
+    /// Per-ConnID connection streams sharing a single fixed socket (e.g., `XPCDDPDatagramIO`
+    /// where the helper binds only `SLS` and cannot transmit/receive on dynamic sockets).
+    private var sharedQueues: [UInt8: AsyncStream<AppleTalkDatagram>.Continuation] = [:]
     private var reservedSockets: Set<UInt8> = []
     private var nextDynamic: UInt8 = 128
 
     init(io: any AppleTalkDatagramIO) {
         self.io = io
+    }
+
+    /// Open a connection stream multiplexed on a single shared socket (`slsSocket`) keyed by
+    /// `connID` (used when `io.isSingleSocketBound == true` such as `XPCDDPDatagramIO`).
+    func openSharedSocket(_ socket: UInt8, connID: UInt8) -> (socket: UInt8, io: PAPMuxedSocketIO)? {
+        lock.withLock {
+            guard sharedQueues[connID] == nil else { return nil }
+            let (stream, cont) = AsyncStream.makeStream(of: AppleTalkDatagram.self)
+            sharedQueues[connID] = cont
+            let muxIO = PAPMuxedSocketIO(
+                parentIO: io,
+                socketNumber: socket,
+                stream: stream,
+                onClose: { [weak self] in self?.releaseShared(connID) }
+            )
+            return (socket, muxIO)
+        }
+    }
+
+    func routeShared(_ datagram: AppleTalkDatagram, connID: UInt8?, isRelease: Bool) -> Bool {
+        let targets: [AsyncStream<AppleTalkDatagram>.Continuation] = lock.withLock {
+            if isRelease {
+                return Array(sharedQueues.values)
+            }
+            if let connID, let cont = sharedQueues[connID] {
+                return [cont]
+            }
+            return []
+        }
+        guard !targets.isEmpty else { return false }
+        for cont in targets {
+            cont.yield(datagram)
+        }
+        return true
+    }
+
+    func releaseShared(_ connID: UInt8) {
+        let cont: AsyncStream<AppleTalkDatagram>.Continuation? = lock.withLock {
+            sharedQueues.removeValue(forKey: connID)
+        }
+        cont?.finish()
     }
 
     func bindFixedSocket(_ socket: UInt8) -> PAPMuxedSocketIO {
@@ -342,8 +386,9 @@ internal final class PAPSocketMux: @unchecked Sendable {
 
     func closeAll() {
         let all: [AsyncStream<AppleTalkDatagram>.Continuation] = lock.withLock {
-            let values = Array(queues.values)
+            let values = Array(queues.values) + Array(sharedQueues.values)
             queues.removeAll()
+            sharedQueues.removeAll()
             reservedSockets.removeAll()
             return values
         }
@@ -402,14 +447,12 @@ internal final class PAPMuxedSocketIO: AppleTalkDatagramIO, AppleTalkDirectReply
         destination: AppleTalkAddress, protocolType: UInt8, payloads: [Data], replyingTo hardwareAddress: [UInt8]?
     ) async throws {
         if lock.withLock({ closed }) { throw AppleTalkIOError.deviceClosed }
-        if let direct = parentIO as? any AppleTalkDirectReplying, hardwareAddress != nil {
-            try await direct.sendDDPReplies(
-                destination: destination,
-                protocolType: protocolType,
-                payloads: payloads,
-                replyingTo: hardwareAddress
-            )
-        } else if let local = parentIO as? LocalAppleTalkService, let mac = hardwareAddress {
+        // Inside AppleTalk, 2nd Ed., Ch. 10 pp. 10-8–10-12: `Status`/`OpenConnReply` MUST leave
+        // from `SLS` and `Data`/`CloseConnReply` MUST leave from `Rs`. Never forward to a
+        // multi-socket `AppleTalkDirectReplying.sendDDPReplies` (which takes no `sourceSocket`
+        // parameter and would drop `self.socketNumber`); use `LocalAppleTalkService.sendDDP`
+        // with explicit `sourceSocket` or `sendDDPBatch` unless `parentIO` is single-socket bound.
+        if let local = parentIO as? LocalAppleTalkService, let mac = hardwareAddress {
             for payload in payloads {
                 try await local.sendDDP(
                     destination: destination,
@@ -419,6 +462,15 @@ internal final class PAPMuxedSocketIO: AppleTalkDatagramIO, AppleTalkDirectReply
                     replyingTo: mac
                 )
             }
+        } else if parentIO.isSingleSocketBound,
+                  let direct = parentIO as? any AppleTalkDirectReplying,
+                  hardwareAddress != nil {
+            try await direct.sendDDPReplies(
+                destination: destination,
+                protocolType: protocolType,
+                payloads: payloads,
+                replyingTo: hardwareAddress
+            )
         } else {
             try await parentIO.sendDDPBatch(
                 destination: destination,
@@ -761,6 +813,21 @@ public actor PAPServer {
 
         guard datagram.protocolType == PAPConstants.ddpProtocolType else { return }
         guard let header = PAPATPHeader.parse(datagram.payload) else { return }
+
+        // On single-socket-bound transports (`XPCDDPDatagramIO`), active PAP connections share
+        // `SLS` as their `Rs` socket; route non-SLS session packets (`SendData`, `Data`, `Tickle`,
+        // `CloseConn`, `CloseConnReply`, and ATP `TRel`) to the matching ConnID stream.
+        if let mux = standaloneMux {
+            if header.isRelease {
+                _ = mux.routeShared(datagram, connID: nil, isRelease: true)
+                return
+            }
+            if let fn = header.papFunction, fn != .sendStatus && fn != .openConn {
+                _ = mux.routeShared(datagram, connID: header.connID, isRelease: false)
+                return
+            }
+        }
+
         guard header.isRequest, let function = header.papFunction else { return }
 
         let requester = AppleTalkAddress(
@@ -954,9 +1021,16 @@ public actor PAPServer {
             } else {
                 allocated = nil
             }
-        case .standalone:
+        case .standalone(let io, _, _, _):
             if let mux = standaloneMux, let slsSock = slsAddress?.socket {
-                allocated = mux.openDynamicSocket(excluding: slsSock)
+                if io.isSingleSocketBound {
+                    // Single-socket-bound transports (e.g., `XPCDDPDatagramIO`) cannot bind or
+                    // transmit from arbitrary dynamic sockets; reuse `slsSock` as `Rs` keyed by
+                    // `connID` so OpenConnReply advertises a reachable server socket.
+                    allocated = mux.openSharedSocket(slsSock, connID: candidate.request.connID)
+                } else {
+                    allocated = mux.openDynamicSocket(excluding: slsSock)
+                }
             } else {
                 allocated = nil
             }

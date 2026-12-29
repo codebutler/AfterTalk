@@ -154,20 +154,35 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
             interface: spec.sendInterface,
             promiscuous: promiscuous
         )
-        device = openedDevice
-        if let deviceMac = openedDevice.hardwareAddressBytes {
-            sourceMac = MacAddress(bytes: deviceMac)
-        } else {
-            sourceMac = try MacAddress(bytes: PlatformFactory.macAddress(for: spec.sendInterface))
+        do {
+            let resolvedMac: MacAddress
+            if let deviceMac = openedDevice.hardwareAddressBytes {
+                resolvedMac = MacAddress(bytes: deviceMac)
+            } else {
+                resolvedMac = try MacAddress(bytes: PlatformFactory.macAddress(for: spec.sendInterface))
+            }
+            let openedReceiveDevice: (any RawFrameDevice)?
+            if let receiveInterface = spec.receiveInterface {
+                openedReceiveDevice = try await PlatformFactory.createRawEthernetDeviceAsync(
+                    interface: receiveInterface,
+                    promiscuous: false,
+                    enableSNAPFilter: true
+                )
+            } else {
+                openedReceiveDevice = nil
+            }
+            device = openedDevice
+            sourceMac = resolvedMac
+            receiveDevice = openedReceiveDevice
+            trackedInterface = interface
+        } catch {
+            // Never leak `openedDevice`'s file descriptor if MAC lookup or receive-device open fails.
+            openedDevice.close()
+            device = nil
+            receiveDevice = nil
+            sourceMac = nil
+            throw error
         }
-        if let receiveInterface = spec.receiveInterface {
-            receiveDevice = try await PlatformFactory.createRawEthernetDeviceAsync(
-                interface: receiveInterface,
-                promiscuous: false,
-                enableSNAPFilter: true
-            )
-        }
-        trackedInterface = interface
         #endif
     }
 
@@ -329,8 +344,16 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
                 return pendingFrames.isEmpty ? nil : pendingFrames.removeFirst()
             }
             unsuspendedReads = 0
-            guard ContinuousClock.now < deadline,
-                  try await readDevice.waitForFrames(until: deadline) else { return nil }
+            let remaining = deadline - ContinuousClock.now
+            guard remaining > .zero else { return nil }
+            let waited = try await readDevice.waitForFrames(until: deadline)
+            if !waited {
+                // Non-parking O_NONBLOCK devices (e.g., BPFDevice / AFPacketDevice) inherit the
+                // default `waitForFrames` returning `false` immediately; yield briefly instead of
+                // returning nil prematurely before `deadline` or busy-spinning the cooperative pool.
+                let nap = min(remaining, .milliseconds(5))
+                try await Task.sleep(for: nap)
+            }
         }
     }
 
@@ -779,9 +802,16 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
             guard let readDevice = receiveDevice ?? device else { throw AppleTalkIOError.deviceNotOpen }
             ingest(try readDevice.readFrames())
             if aarpCache.isTrusted(cacheKey) { return aarpCache.mac(for: cacheKey) }
-            guard ContinuousClock.now < deadline else { return nil }
-            // A blocking device has already waited its read timeout; loop.
-            _ = try await readDevice.waitForFrames(until: deadline)
+            let remaining = deadline - ContinuousClock.now
+            guard remaining > .zero else { return nil }
+            // Parking devices suspend in `waitForFrames`; non-parking O_NONBLOCK devices
+            // (BPFDevice / AFPacketDevice) return `false` immediately, so yield briefly to avoid
+            // busy-spinning Swift's cooperative thread pool for the full AARP deadline.
+            let waited = try await readDevice.waitForFrames(until: deadline)
+            if !waited {
+                let nap = min(remaining, .milliseconds(5))
+                try await Task.sleep(for: nap)
+            }
         }
     }
 
