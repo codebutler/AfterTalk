@@ -121,10 +121,7 @@ final class TimbuktuRemoteScreenWindow: Identifiable {
 
     var windowID: String { "###timbuktu_screen_\(id.uuidString)" }
 
-    var windowTitle: String {
-        let mode = isControlMode ? "Control" : "Observe"
-        return "\(computerName) — Timbuktu \(mode)"
-    }
+    var windowTitle: String { computerName }
 
     func uploadFrame(_ frame: TimbuktuFrame) {
         guard frame.width > 0, frame.height > 0, frame.rgba.count >= frame.width * frame.height * 4 else { return }

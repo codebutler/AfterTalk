@@ -448,7 +448,7 @@ extension ScreenshotCapture {
     ///   1. Unified `AfterTalk` (48x42 icon-only toolbar + live Network Map showing My AfterTalk,
     ///      EtherTalk, LocalTalk, and Alice's MacBook Pro with OS-era Classic Mac & printer icons)
     ///   2. `Peers Activity` (deterministic Peer ID `A7F2-91C4`, 2 peers online, 3 relays connected)
-    ///   3. `Quadra 800 — Control` (current Remote Control toolbar + genuine Mac OS 8.1 screen)
+    ///   3. `Quadra 800` (current Remote Control toolbar + genuine Mac OS 8.1 screen)
     ///
     /// The top-right `Quadra 800 HD` slot is intentionally left to the real native OS file
     /// manager (macOS Finder on macOS, GNOME Files / Nautilus on Linux) — no Platinum
@@ -469,7 +469,7 @@ extension ScreenshotCapture {
         // 2. Peers Activity window (deterministic Peer ID, 2 peers online, 3 relays connected)
         appState.showP2PActivity = true
 
-        // 3. Quadra 800 — Control window with genuine Mac OS 8.1 framebuffer
+        // 3. Quadra 800 remote screen window with genuine Mac OS 8.1 framebuffer
         let ana = appState.anaService
         ana.remoteWindows.removeAll()
         ana.isDemoMode = true
@@ -532,9 +532,9 @@ extension ScreenshotCapture {
         SetWindowFocus.now(AfterTalkWindowID.main)
     }
 
-    /// Populates the 3 AfterTalk hero windows (unified AfterTalk Chooser, Peers Activity,
-    /// and PowerMac G4 — Control) without exiting, for native Linux Wayland (Sway + grim)
-    /// Light & Dark captures alongside real GNOME Files (Nautilus) showing `Macintosh HD`.
+    /// Populates the 3 AfterTalk hero windows (unified AfterTalk Network Map, Peers Activity,
+    /// and Quadra 800) without exiting, for native Linux Wayland (Sway + grim)
+    /// Light & Dark captures alongside real GNOME Files (Nautilus) showing `Quadra 800 HD`.
     static func setupWaylandHeroDemo(appState: AppState) async {
         await configureAlignedHeroState(appState: appState)
     }
@@ -542,8 +542,8 @@ extension ScreenshotCapture {
     /// Captures the exact same 3 AfterTalk hero windows as Retina Metal PNGs on macOS
     /// (`aligned-aftertalk.png`, `aligned-peers.png`, `aligned-remote.png`) sized to the
     /// exact logical pixel dimensions used on Linux Wayland (`644x444`, `644x360`, and
-    /// `PowerMac G4 — Control`'s natural `673`-wide frame), ready for compositing with a
-    /// real captured macOS Finder `Macintosh HD` window.
+    /// `Quadra 800`'s natural `673`-wide frame), ready for compositing with a
+    /// real captured macOS Finder `Quadra 800 HD` window.
     static func runAlignedHeroCaptureSequence(appState: AppState, outputDir: URL) async {
         await configureAlignedHeroState(appState: appState)
 

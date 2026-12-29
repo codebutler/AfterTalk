@@ -19,7 +19,7 @@
 #   - Top-left:     AfterTalk             (14,   40), 644x444  [ACTIVE]
 #   - Bottom-left:  Peers Activity        (14,  498), 644x360  [ACTIVE]
 #   - Top-right:    Finder (Quadra 800 HD) (673, 40), 673x320  [ACTIVE / FOCUSED, 204px sidebar]
-#   - Bottom-right: Quadra 800 — Control   (673, 374), 673x579 [ACTIVE]
+#   - Bottom-right: Quadra 800             (673, 374), 673x579 [ACTIVE]
 
 set -euo pipefail
 

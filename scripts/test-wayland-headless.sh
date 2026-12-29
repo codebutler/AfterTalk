@@ -589,7 +589,7 @@ windowcontrols button { min-width: 20px; margin-left: 1px; margin-right: 1px; }
 CSS
 
   # Allow real Nautilus 46 to size cleanly to the 673x320 top-right hero slot (matching
-  # macOS Finder's exact 673x320 rect and 14px wallpaper gap above PowerMac G4 — Control)
+  # macOS Finder's exact 673x320 rect and 14px wallpaper gap above Quadra 800)
   # in desktop mode (sidebar + top headerbar, no overflowing mobile bottom bar) via GLib's
   # official G_RESOURCE_OVERLAYS mechanism.
   NAUTILUS_UI_OVERLAY="$WORK_DIR/nautilus-window.ui"
@@ -710,7 +710,7 @@ def walk(n):
 walk(tree)
 if hero:
     ok = (
-        {"AfterTalk", "Peers Activity", "Quadra 800 — Control"}.issubset(aftertalk_names)
+        {"AfterTalk", "Peers Activity", "Quadra 800"}.issubset(aftertalk_names)
         and any("Quadra 800 HD" in nm for nm in nautilus_names)
     )
 else:
@@ -742,18 +742,18 @@ if [[ "$HERO_MODE" == "1" ]]; then
   # Arrange the 4 native Wayland windows into the exact 2x2 hero layout matching aftertalk-action.png:
   # Logical canvas is 1360x765 (2720x1530 at scale 2); y positions are below the 26px top bar.
   #   Left column  (x=14,  w=644): AfterTalk (y_ws=14, h=444), Peers Activity (y_ws=472, h=360)
-  #   Right column (x=673, w=673): Nautilus PowerMac G4 HD (y_ws=14, h=320), PowerMac G4 — Control (y_ws=348)
+  #   Right column (x=673, w=673): Nautilus Quadra 800 HD (y_ws=14, h=320), Quadra 800 (y_ws=348)
   sleep 1.0
   swaymsg '[app_id="aftertalk" title="^Peers Activity$"] resize set width 644 px height 360 px, move position 14 px 472 px' >/dev/null
   swaymsg '[app_id="org.gnome.Nautilus"] resize set width 673 px height 320 px, move position 673 px 14 px' >/dev/null
-  swaymsg '[app_id="aftertalk" title="^Quadra 800 — Control$"] move position 673 px 348 px' >/dev/null
+  swaymsg '[app_id="aftertalk" title="^Quadra 800$"] move position 673 px 348 px' >/dev/null
   swaymsg '[app_id="aftertalk" title="^AfterTalk$"] resize set width 644 px height 444 px, move position 14 px 14 px' >/dev/null
 
   # Set back-to-front stacking order and leave Ubuntu Files (Nautilus) actively focused
   # so the native file browser shows active headerbar & window chrome in a single live grim shot.
   swaymsg '[app_id="aftertalk" title="^Peers Activity$"] focus' >/dev/null
   sleep 0.15
-  swaymsg '[app_id="aftertalk" title="^Quadra 800 — Control$"] focus' >/dev/null
+  swaymsg '[app_id="aftertalk" title="^Quadra 800$"] focus' >/dev/null
   sleep 0.15
   swaymsg '[app_id="aftertalk" title="^AfterTalk$"] focus' >/dev/null
   sleep 0.15
@@ -773,7 +773,7 @@ def walk(node):
         for c in node.get(k, []):
             walk(c)
 walk(tree)
-for key in ("aftertalk:AfterTalk", "aftertalk:Peers Activity", "aftertalk:Quadra 800 — Control"):
+for key in ("aftertalk:AfterTalk", "aftertalk:Peers Activity", "aftertalk:Quadra 800"):
     if key not in found:
         print(f"FAIL: Missing window {key!r} in Sway tree: {found}", file=sys.stderr)
         sys.exit(1)

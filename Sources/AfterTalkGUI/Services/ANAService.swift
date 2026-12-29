@@ -173,10 +173,7 @@ final class ANARemoteScreenWindow: Identifiable {
 
     var windowID: String { "###ana_screen_\(id.uuidString)" }
 
-    var windowTitle: String {
-        let mode = isScreenLocked ? "Locked" : (isControlMode ? "Control" : "Observe")
-        return "\(computerName) — \(mode)"
-    }
+    var windowTitle: String { computerName }
 
     func uploadFramebuffer(_ fb: ANAFramebuffer) {
         framebuffer = fb
