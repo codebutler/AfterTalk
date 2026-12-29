@@ -32,6 +32,7 @@ Complete technical, CLI, packaging, protocol, and repository reference for conne
   - [Program Linking / Remote Apple Events (`aft ppc`)](#program-linking--remote-apple-events-aft-ppc)
   - [AFP Client (`aft afp connect`)](#afp-client-aft-afp-connect)
   - [AFP Server (`aft afp serve`)](#afp-server-aft-afp-serve)
+  - [Scheduled Incremental AFP Backups (`aft afp backup`)](#scheduled-incremental-afp-backups-aft-afp-backup)
   - [Classic Mac NetBoot Server (`aft netboot`)](#classic-mac-netboot-server-aft-netboot)
   - [Classic Mac Archives, Disk Images & Resources (`aft mac`)](#classic-mac-archives-disk-images--resources-aft-mac)
   - [Software Updates (`aft update`)](#software-updates-aft-update)
@@ -51,7 +52,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 
 **Key Capabilities:**
 
-- **Classic Mac OS 9 Platinum GUI** - Native multi-window spatial Finder, Mac OS 9–style **First-Time Setup Assistant** (preconfigured with sensible defaults for AppleShare `~/Public`, all 5 virtual AppleTalk printers, Retro Web Proxy, Discoverable P2P, and MCP Server, with persistent auto-start for running services), live interactive **Network Map** (persisted **Top-Down** & **Left-to-Right** 3-level orthogonal tree topology across EtherTalk, LocalTalk/TashTalk/LToUDP, TCP/IP, MacIP IPv4 leases, P2P WebRTC peers, RTMP/AURP routers, and ARAP Dial-In clients, with OS-era Classic Mac icons, distinct ImageWriter vs. LaserWriter printer icons, frameless clickable service icons with instant tooltips, 7×7 pixel-circle transceiver LEDs & 6×6 packet pulses, capability-aware right-click context menu & Get Info inspector modal with bidirectional clipboard pull/push and ADB keystroke typing, OS-level and in-app drag-and-drop directly onto Network Map nodes (upload/copy to AFP Macs, Copy Items via ANA, print to PAP printers, open disk images / inspect classic archives / share into local AppleShare on the AfterTalk Hub, and inter-window dragging from AFP File Browser and Disk Image Browser windows with live Platinum focus halo and 1-line beveled placard feedback across macOS, Linux SDL3, and WebAssembly), unified 48×42 icon-only top toolbar (`Connect…`, `Mounts`, `Utilities`, 1:1 service buttons, and top-right icon-only `Map | Chooser` segmented bevel toggle), frameless edge-to-edge canvas, and `Cmd+1` / `Cmd+2` / `Cmd+K` shortcuts), resizable **Chooser** (AppleShare, **Printers**, unified **Remote Control** combining ANA/ARD + **Timbuktu Pro** + Program Linking, automatic AppleTalk Zones when 2+ zones exist, Bonjour, SLP, plus live Observe/Control Remote Screen windows, FlashNotes, inventory, messages, and Screen Curtain), dedicated **AppleShare Activity**, **Printing Activity**, **Proxy Activity**, **NetBoot Activity**, **Dial-In Activity**, **Peers Activity**, **Router Activity**, & **MCP Activity** monitors, InterPoll-style **Network Inspector** (Zones & NBP entity browser, live AEP Echo Test, RTMP/ZIP Routing Table, MacIP Leases, Resolve, Ping, and Packet Monitor), Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), Finder-style **Spacebar Quick Look** (live selection-following previews for QuickDraw PICT, **MacPaint `'PNTG'`** 576×720 PackBits bitmaps with Fit/100% zoom & PNG export, **HyperCard 1.x/2.x `'STAK'`** stacks with WOBA bitmaps, interactive card-by-card navigation, field/button overlays, read-only HyperTalk script inspector, & PNG/script export, standard raster images, SimpleText `'styl'`, plain text, System 7 Sound / `'snd '` waveform & playback, archive/disk-image summary cards with **Open in Browser**, and Classic Mac fallback info cards across File Browser and Disk Image Browser), and Settings (Network, Finder on macOS / FUSE Mounts on Linux, Application with Login Item startup and Appearance **System / Light / Dark Platinum** modes + **System** & 21 Classic Platinum Variations, AppleShare, Printing, MacIP, Time Server, Proxy, NetBoot, Dial-In, Peers, Router, and MCP) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
+- **Classic Mac OS 9 Platinum GUI** - Native multi-window spatial Finder, Mac OS 9–style **First-Time Setup Assistant** (preconfigured with sensible defaults for AppleShare `~/Public`, all 5 virtual AppleTalk printers, Retro Web Proxy, Discoverable P2P, and MCP Server, with persistent auto-start for running services), live interactive **Network Map** (persisted **Top-Down** & **Left-to-Right** 3-level orthogonal tree topology across EtherTalk, LocalTalk/TashTalk/LToUDP, TCP/IP, MacIP IPv4 leases, P2P WebRTC peers, RTMP/AURP routers, and ARAP Dial-In clients, with hardware-specific 32×32 Classic Mac Platinum silhouettes — Compact Mac, LC Pizza Box, Desktop Mac, Beige Tower, All-in-One Performa, PowerBook, iMac G3, iBook, G3/G4/G5 Tower, Mac mini G4, Apple IIgs, LaserWriter, ImageWriter, and StyleWriter/DeskWriter — auto-detected from Bonjour `_device-info._tcp` `model=...`, Apple `Gestalt('mach')`, classic model/hostname heuristics, and NBP/PAP `product` queries with OS-era fallback and a clickable per-host **Choose Icon** picker in Get Info, frameless clickable service icons (including active AppleTalk LAN game lobbies for Marathon, Bolo, Spectre Supreme, NetTrek, MazeWars+, Warcraft II, Myth, and Strategic Conquest with joystick icons on the map and live AEP RTT/jitter & lockstep stall caution in Get Info, backed by automatic always-on low-latency game DDP prioritization with anti-starvation on P2P egress) with instant tooltips, 7×7 pixel-circle transceiver LEDs & 6×6 packet pulses, capability-aware right-click context menu & Get Info inspector modal with bidirectional clipboard pull/push and ADB keystroke typing, OS-level and in-app drag-and-drop directly onto Network Map nodes (upload/copy to AFP Macs, Copy Items via ANA, print to PAP printers, open disk images / inspect classic archives / share into local AppleShare on the AfterTalk Hub, and inter-window dragging from AFP File Browser and Disk Image Browser windows with live Platinum focus halo and 1-line beveled placard feedback across macOS, Linux SDL3, and WebAssembly), unified 48×42 icon-only top toolbar (`Connect…`, `Mounts`, `Utilities`, 1:1 service buttons, and top-right icon-only `Map | Chooser` segmented bevel toggle), frameless edge-to-edge canvas, and `Cmd+1` / `Cmd+2` / `Cmd+K` shortcuts), resizable **Chooser** (AppleShare, **Printers**, unified **Remote Control** combining ANA/ARD + **Timbuktu Pro** + Program Linking, hardware-specific Mac & printer icons, automatic AppleTalk Zones when 2+ zones exist, Bonjour, SLP, plus live Observe/Control Remote Screen windows, FlashNotes, inventory, messages, and Screen Curtain), dedicated **AppleShare Activity**, **Printing Activity**, **Proxy Activity**, **NetBoot Activity**, **Dial-In Activity**, **Peers Activity**, **Router Activity**, & **MCP Activity** monitors, InterPoll-style **Network Inspector** (Zones & NBP entity browser, live AEP Echo Test, RTMP/ZIP Routing Table, MacIP Leases, Resolve, Ping, and Packet Monitor), Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), Finder-style **Spacebar Quick Look** (live selection-following previews for QuickDraw PICT, **MacPaint `'PNTG'`** 576×720 PackBits bitmaps with Fit/100% zoom & PNG export, **HyperCard 1.x/2.x `'STAK'`** stacks with WOBA bitmaps, interactive card-by-card navigation, field/button overlays, read-only HyperTalk script inspector, & PNG/script export, standard raster images, SimpleText `'styl'`, plain text, System 7 Sound / `'snd '` waveform & playback, archive/disk-image summary cards with **Open in Browser**, and Classic Mac fallback info cards across File Browser and Disk Image Browser), and Settings (Network, Finder on macOS / FUSE Mounts on Linux, Application with Login Item startup and Appearance **System / Light / Dark Platinum** modes + **System** & 21 Classic Platinum Variations, AppleShare, Printing, MacIP, Time Server, Proxy, NetBoot, Dial-In, Peers, Router, and MCP) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
 - **Apple Network Assistant (`Sources/AppleNetworkAssistant`, `aft ana`)** - Authentic Apple Network Assistant (ANA 3.6–4.0) & Apple Remote Desktop (ARD 1.0–1.2) `NetCommander` client over **AppleTalk DDP** (static socket `0x27`, DDP protocol type `0xAF`, NBP `"MLS 2.0"`) and **IPv4 UDP port `3283`**: unauthenticated discovery (`0x15`→`0x06`) & 226 B status polling (`0x14`→`0x01`), 4-tier `0x7D01`→`0x7D00` auth (Classic `Hash32`+`"Mike"`, ANA 3.x `Hash32`, ARD 1.2 `"DHEX"` 512-bit DH + MD5 + AES-128-ECB, ARD 1.0 `crypt`+SHA-1), inventory (`0x16`), messages (`0x1E`), Screen Curtain (`0x1F`), open apps (`0x42`), Empty Trash (`0x26`), logout (`0x41`), power (`0x3D`), Wake-on-LAN (`0x1388`), 32×32 adaptive-palette RGB555 tile streaming (`0x03`) with 4,001-slot tile cache, Classic CLUT/rects, 32-packet selective-repeat ARQ (`0x05`), and unified `0x20` mouse/keyboard input (40 B cleartext / 48 B AES-128-ECB)
 - **Timbuktu Pro Remote Control (`Sources/TimbuktuProtocol`, `aft timbuktu`)** - Clean-room Farallon / Netopia Timbuktu Pro (v3.x–5.x, compatible with 68k System 7.5.5 / 7.6.1 and PowerPC Mac OS 8/9) client over **AppleTalk ATP + ADSP** (NBP `"Timbuktu Host"` / `"Timbuktu Host Windows"`) and **TCP/IP** (UDP port `407` + dynamic TCP streams): `0x0023` host info query, Guest, Legacy Scrambled & Registered User Double-Pass FIPS 46-3 DES challenge-response authentication (`0x0020`), live **Observe** QuickDraw Protocol (QDP) framebuffer decoder (1/2/4/8/16/32 bpp, `PUP_SmallCache`/`PUP_BigCache`, `PixPat` tiling, `RegionData` XOR scanlines), interactive **Control** mouse & ADB keyboard injection, and Service 2 **FlashNotes** with Mac file attachments (`'T$2a'`)
 - **Serverless P2P Trusted Peers (`Sources/AppleTalkP2P`, `aft p2p`)** - Zero-backend, end-to-end encrypted AppleTalk over the Internet via Trystero/Nostr signaling and standard WebRTC DataChannels (`libdatachannel` native + browser `RTCPeerConnection` interoperability, with STUN/TURN support). Includes persistent Ed25519/X25519 identities (`aft1...` Peer Codes, single-use 7-day invite links, full public key fingerprint verification), live Directory (`Unlisted` / `Discoverable` / `Public`), automatic network-range collision remapping (`40000–64999`), per-peer permissions, and per-folder `P2P Access` & `Peer Overrides` in AppleShare
@@ -231,6 +232,7 @@ aft talk discover --interface udp://127.0.0.1:15000          # Rootless QEMU L2 
 aft talk discover --interface vmenet0 --zone "Engineering"
 aft talk discover --interface vmenet0 --type =               # All NBP entity types across all zones
 aft talk discover --interface vmenet0 --all                  # Same: Workstation, PPCToolBox, TimeLord, Timbuktu, LAN games, etc.
+aft talk discover --interface vmenet0 --games --ping         # Active LAN game lobbies with live AEP RTT/jitter & lockstep risk
 aft talk discover --interface vmenet0 --type LaserWriter --all
 aft talk discover --interface vmenet0 --watch --timeout 5    # Live monitoring
 aft talk discover --ltoudp --all
@@ -301,7 +303,7 @@ In AfterTalk, configure protocol mode (`Auto (ARAP & PPP)` / `ARAP Only` / `PPP 
 
 ### Serverless P2P Trusted Peers (`aft p2p`)
 
-Connect AfterTalk instances (native macOS/Linux desktop, `aft`, and the browser `/demo/`) and bridged Classic Macs over the Internet without port forwarding or a central server. Uses persistent Ed25519/X25519 identities, Trystero/Nostr signaling, standard WebRTC DataChannels (`libdatachannel` native ↔ browser `RTCPeerConnection` with STUN/TURN), automatic network-range collision remapping, and strict exterior isolation (never transit-bridges Peer A ↔ Peer B, P2P ↔ AURP, or AURP ↔ AURP; `--bridge` only bridges a trusted peer to your own local physical LAN ports):
+Connect AfterTalk instances (native macOS/Linux desktop, `aft`, and the browser `/demo/`) and bridged Classic Macs over the Internet without port forwarding or a central server. Uses persistent Ed25519/X25519 identities, Trystero/Nostr signaling, standard WebRTC DataChannels (`libdatachannel` native ↔ browser `RTCPeerConnection` with STUN/TURN), automatic network-range collision remapping, and strict exterior isolation (never transit-bridges Peer A ↔ Peer B, P2P ↔ AURP, or AURP ↔ AURP; `--bridge` only bridges a trusted peer to your own directly connected local segments and never leaks remote networks learned from external routers such as Apple Internet Router or GlobalTalk):
 
 ```bash
 # Show your persistent Peer Code (aft1...), URI, and short fingerprint
@@ -327,7 +329,7 @@ aft p2p share-acl A7F2-91C4 "Public" read_only
 # Browse live online peers advertising on the public Directory
 aft p2p directory
 
-# Run the P2P Trusted Peers daemon (optionally sharing local folders over AppleTalk AFP)
+# Run the P2P Trusted Peers daemon (optionally sharing local folders; real-time game DDP prioritization is always on)
 aft p2p run --visibility discoverable --name "Eric's Mac" --zone "Eric's Lab"
 aft p2p run --visibility public --name "Eric's Mac" --share "Public=~/Public"
 
@@ -476,7 +478,7 @@ aft ana announce --interface vmenet0 "Lab PowerMac G3" --mic --duration 15
 aft ana talk --transport udp 192.168.1.50 --codec pcm --duration 30
 ```
 
-In AfterTalk, open **Chooser → Remote Control** to browse unified AppleTalk `"MLS 2.0"` (ANA/ARD), `"Timbuktu Host"` (Timbuktu Pro), & `"PPCToolBox"` (Program Linking) workstations across all Settings-selected interfaces plus IPv4 UDP `3283`, `timbuktu://` UDP `407`, and `eppc://` TCP `3031` (**Add IP…**), open live Observe/Control Remote Screen windows, broadcast a host display, specific host window, PNG/PPM image, or another Classic Mac screen via **Share Screen…** (`ScreenCaptureKit` on macOS, Wayland `grim` PPM / X11 `ffmpeg x11grab` on Linux), broadcast **Audio Announce** or two-way **Voice Talk** (**Announce / Talk…** from Chooser or **Actions…** in the Remote Screen toolbar), launch real-time two-way **Text Chat…** windows, send FlashNotes, jump straight into Program Linking for any host, inspect Hardware & Software Inventory, push dual-fork files/folders (**Copy Items…** with optional **Copy and Open**), quit running applications (**Quit Applications…**), send messages, lock screens, or run remote admin/power actions.
+In AfterTalk, open **Chooser → Remote Control** to browse unified AppleTalk `"MLS 2.0"` (ANA/ARD), `"Timbuktu Host"` (Timbuktu Pro), & `"PPCToolBox"` (Program Linking) workstations across all Settings-selected interfaces plus IPv4 UDP `3283`, `timbuktu://` UDP `407`, and `eppc://` TCP `3031` (**Add IP…**), open live Observe/Control Remote Screen windows (featuring 1-click **1× native PNG screenshots** via `⌘⇧S`, live off-thread **animated GIF89a screen recording** via `⌘⇧R` with a Platinum recording LED/timer indicator, and a **Keys ▾** menu for host-intercepted Classic Mac combos including `Cmd+Shift+3`, `Cmd+Shift+4`, `Cmd+Opt+Esc`, `Cmd+Power`, `Cmd+Tab`, `Help`, `Clear`, `Forward Delete`, and `F1`–`F15`), broadcast a host display, specific host window, PNG/PPM image, or another Classic Mac screen via **Share Screen…** (`ScreenCaptureKit` on macOS, Wayland `grim` PPM / X11 `ffmpeg x11grab` on Linux), broadcast **Audio Announce** or two-way **Voice Talk** (**Announce / Talk…** from Chooser or **Actions…** in the Remote Screen toolbar), launch real-time two-way **Text Chat…** windows, send FlashNotes, jump straight into Program Linking for any host, inspect Hardware & Software Inventory, push dual-fork files/folders (**Copy Items…** with optional **Copy and Open**), quit running applications (**Quit Applications…**), send messages, lock screens, or run remote admin/power actions.
 
 ### Timbuktu Pro Remote Control (`aft timbuktu`)
 
@@ -501,6 +503,10 @@ aft timbuktu input --interface vmenet0 --user testuser --password-stdin \
   --double-click 755,55 --before-out before.png --after-out after.png "Quadra 800"
 aft timbuktu input --interface vmenet0 --user testuser --password-stdin \
   --type "Hello System 7!" --press-return "Quadra 800"
+aft timbuktu input --interface vmenet0 --user testuser --password-stdin \
+  --key cmd+shift+3 "Quadra 800"
+aft timbuktu input --interface vmenet0 --user testuser --password-stdin \
+  --key f15 --modifiers command "Quadra 800"
 
 # Send a FlashNote message with optional file attachments (Service 2)
 aft timbuktu flashnote --interface vmenet0 --user testuser --password-stdin \
@@ -787,31 +793,61 @@ Real-hardware AFP & AppleTalk quirk guards built into `aft afp serve` and `aft r
 - **Long filename & script safety (`--mac-encoding <macroman|shift-jis>`, `--unicode-normalization <nfc|nfd|preserve>`, `--fix-a-fork`):** Deterministically CNID-mangles >31-byte host filenames on AFP 2.x and preserves the full >31-char host filename across Finder `FPMoveAndRename` drag-moves; supports Shift-JIS trail-byte-safe folding/truncation and optional automatic Type/Creator restoration without overwriting existing FinderInfo.
 - **L2/DDP Wire Doctor & TashTalk guards:** Tolerates BlueSCSI Wi-Fi DaynaPORT 4-byte-padded 802.3 LLC lengths by slicing against the inner DDP length, drops bogus Linux 6.9+ `0.0` source datagrams, uses Extended/Long DDP for LocalTalk NBP lookups targeting ImageWriter LocalTalk cards, bootstraps non-seed Ethernet router ports via ZIP `GetNetInfo`, and recovers TashTalk USB hotplug disconnects cleanly.
 
-### Classic Mac NetBoot Server (`aft netboot`)
+### Scheduled Incremental AFP Backups (`aft afp backup`)
 
-Boot New World ROM PowerPC Macs (iMac G3, B&W G3, Power Mac G4, iBook, PowerBook G3/G4) diskless over Ethernet (hold `N` at startup) using ProxyDHCP Apple BSDP (`AAPLBSDPC`), read-only TFTP (`Mac OS ROM`), and AfterTalk's integrated `AFPServer` over TCP/DSI:
+Protect aging vintage Mac SCSI drives with automated incremental AFP pull-backups into timestamped local snapshot directories (`<dest>/<YYYY-MM-DD_HHMMSS>/<VolumeName>/` + `manifest.json` + `latest` symlink). Unchanged files (matching AFP modification timestamp, data/resource fork lengths, and 32-byte FinderInfo against the previous snapshot manifest) are hard-linked (including companion `._` AppleDouble sidecars on Linux), while new or modified files preserve 100% of data forks, resource forks, 32-byte FinderInfo, Type/Creator codes, and creation/modification dates:
 
 ```bash
-# List discovered .nbi bundles or Mac OS ROM + .img boot sets
+# One-shot incremental backup over TCP/IP (ideal for cron)
+aft afp backup --host 192.168.1.54 --user alex --password-stdin \
+  --volume "Macintosh HD" --dest ~/VintageBackups/PowerMacG4 --keep 14
+
+# Dry-run change summary over EtherTalk without modifying disk
+aft afp backup --transport ethertalk --interface en0 --host 65280.88.250 \
+  --guest --volume "Macintosh HD" --dest ~/VintageBackups/Quadra800 --dry-run
+
+# Continuous foreground scheduler daemon (hourly, daily, or weekly) for Raspberry Pi / systemd
+AFTERTALK_PASSWORD="secret" aft afp backup --host 192.168.1.54 --user alex \
+  --volume "Macintosh HD" --dest /srv/backups/g4 --schedule daily --keep 30
+
+# List existing snapshots and check overdue health (supports --json and --overdue-hours)
+aft afp backup --dest ~/VintageBackups/Quadra800 --list-snapshots --overdue-hours 36
+```
+
+In the AfterTalk desktop app, configure vintage Mac backup targets and schedules under **Settings → Backups** and monitor live progress, snapshot history, and overdue warnings in **Backup Activity**. Over MCP, manage scheduled backups through `service_start(kind: "backup")`, `service_status`, and `service_action` (`list_jobs`, `add_job`, `remove_job`, `run_now`, `cancel`, `list_snapshots`, `refresh`).
+### Classic Mac NetBoot Server (`aft netboot`)
+
+Boot New World ROM PowerPC Macs (iMac G3, B&W G3, Power Mac G4, iBook, PowerBook G3/G4) diskless over Ethernet (hold `N` at startup) using ProxyDHCP Apple BSDP (`AAPLBSDPC`), read-only TFTP (`Mac OS ROM`), and AfterTalk's integrated `AFPServer` over TCP/DSI, **and** diskless-boot Apple IIgs (ROM 01/03) and Apple IIe Workstation Card / Mac LC //e Card machines via the `a2boot` AppleTalk NBP/ATP responder (`Apple //gs`, `Apple //e Boot`, `ProDOS16 Image`) paired with AfterTalk's AppleTalk AFP 1.1/2.0 server (`ProDOS Info` + `HasConfigInfo`):
+
+```bash
+# List discovered PowerPC .nbi / Mac OS ROM sets and Apple II a2boot files
 aft netboot list --images-dir ~/NetBoot
 
-# Inspect per-client writable NetBoot shadow images
+# Inspect per-client writable PowerPC NetBoot shadow images
 aft netboot shadows --clients-dir ~/NetBoot/NetBootClients
 
-# Start ProxyDHCP BSDP (UDP 67, yiaddr=0.0.0.0) + TFTP (UDP 69) + AFP-over-TCP (548)
+# Start PowerPC ProxyDHCP BSDP (UDP 67, yiaddr=0.0.0.0) + TFTP (UDP 69) + AFP-over-TCP (548)
 # (Use sudo on macOS/Linux to bind privileged ports 67 and 69)
 sudo aft netboot serve --images-dir ~/NetBoot
 
-# Optional: enable strictly-filtered Classic NetBoot 1.0 BOOTP (macnc) for 1999 B&W G3 / early iMac G3
-# (disabled by default; strictly ignores non-Apple DHCP/BOOTP traffic)
+# Start standalone Apple IIgs / Apple IIe diskless NetBoot (a2boot ATP socket 3 + AppleTalk AFP 1.1/2.0)
+# Works over TashTalk USB LocalTalk, zero-privilege LToUDP, or EtherTalk without binding UDP 67/69!
+aft netboot serve --apple2 --boot-dir ~/NetBoot/a2boot --interface ltoudp
+aft netboot serve --apple2 --boot-dir ~/NetBoot/a2boot \
+  --interface tashtalk:/dev/cu.usbserial-FT1234 \
+  --a2-volume-dir ~/NetBoot/a2boot/A2FILES \
+  --a2-volume-name "Apple II Boot"
+
+# Optional: run PowerPC NetBoot + NetBoot 1.0 BOOTP (macnc) + Apple II a2boot simultaneously
 sudo aft netboot serve --images-dir ~/NetBoot \
   --enable-netboot1 \
   --reservation 00:05:02:8a:14:c2=192.168.1.241 \
   --netboot1-range 192.168.1.240-192.168.1.249 \
-  --netboot1-mask 255.255.255.0
+  --netboot1-mask 255.255.255.0 \
+  --apple2 --boot-dir ~/NetBoot/a2boot --interface en0
 ```
 
-In AfterTalk, open **Settings → NetBoot** (or **Network → NetBoot Settings...**) to select your NetBoot images folder, inspect discovered `.nbi` / `Mac OS ROM` sets, and configure optional NetBoot 1.0 BOOTP reservations, and open **NetBoot Activity** (**Network → NetBoot Activity...** or **Activity...** in the Settings header) to monitor live BSDP, NetBoot 1.0, TFTP, and AFP boot events.
+In AfterTalk, open **Settings → NetBoot** (or **Network → NetBoot Settings...**) to configure **PowerPC Macs** (`.nbi` / `Mac OS ROM` images and optional NetBoot 1.0 BOOTP reservations) and **Apple IIgs / IIe** (`a2boot` Stage 0–2 boot files, AppleTalk interface, and paired AFP 1.1/2.0 ProDOS/GS/OS startup volume), and open **NetBoot Activity** (**Network → NetBoot Activity...** or **Activity...** in the Settings header) to monitor live BSDP, NetBoot 1.0, TFTP, `a2boot`, and AFP boot events.
 
 ### Classic Mac Archives, Disk Images & Resources (`aft mac`)
 

@@ -21,6 +21,7 @@ public import Foundation
 import Logging
 #if !os(WASI)
 import AFPServer
+public import AppleTalkCore
 public import Utilities
 #endif
 
@@ -601,9 +602,13 @@ public struct NetBootClientShadowInfo: Sendable, Equatable, Codable {
     }
 }
 
-/// Unified configuration for running a complete Classic Mac NetBoot server
-/// (TFTP bootloader server + BSDP ProxyDHCP / optional NetBoot 1.0 BOOTP + AFP-over-TCP file server).
+/// Unified configuration for running a complete Classic Mac & Apple II NetBoot server:
+/// - New World PowerPC Macs: TFTP bootloader + BSDP ProxyDHCP / optional NetBoot 1.0 BOOTP + AFP-over-TCP
+/// - Apple IIgs & Apple IIe: `a2boot` AppleTalk NBP/ATP boot-block responder + paired AFP 1.1/2.0 ProDOS server.
 public struct NetBootServerConfiguration: Sendable, Equatable {
+    /// Whether to run New World PowerPC NetBoot (TFTP + BSDP ProxyDHCP + optional NetBoot 1.0 BOOTP + AFP-over-TCP).
+    /// Defaults to `true`; set to `false` for standalone Apple IIgs/IIe `a2boot` mode without binding UDP 67/69.
+    public var enablePowerPCNetBoot: Bool
     /// Directory containing `.nbi` bundles / `Mac OS ROM` + shared system `.img` files.
     public var imagesDirectory: URL
     /// Directory for per-client writable shadow `.img` files (default `<imagesDirectory>/NetBootClients`).
@@ -640,6 +645,8 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
     public var netBoot1: NetBoot1Config
     /// Default sparse shadow image size in bytes (default 64 MiB).
     public var defaultShadowSizeBytes: UInt64
+    /// Optional Apple IIgs / Apple IIe `a2boot` AppleTalk diskless boot configuration.
+    public var apple2: A2BootConfiguration
 
     /// Resolved AFP username guaranteed non-empty for Classic Mac OS 9 `"Cleartxt Passwrd"` login.
     public var effectiveAFPUsername: String {
@@ -670,8 +677,9 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
     }
 
     /// Build a validated ``NetBootServerConfiguration`` from normalized frontend options
-    /// (including optional Classic NetBoot 1.0 BOOTP range and MAC=IP reservations).
+    /// (including optional Classic NetBoot 1.0 BOOTP and Apple IIgs / IIe `a2boot` options).
     public static func build(
+        enablePowerPCNetBoot: Bool = true,
         imagesDirectoryPath: String,
         clientsDirectoryPath: String? = nil,
         serverIP: String? = nil,
@@ -692,13 +700,33 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
         netBoot1SubnetMask: String? = nil,
         netBoot1Router: String? = nil,
         netBoot1DNS: String? = nil,
-        netBoot1LeaseSeconds: UInt32 = Defaults.netBoot1LeaseSeconds
+        netBoot1LeaseSeconds: UInt32 = Defaults.netBoot1LeaseSeconds,
+        enableApple2: Bool = false,
+        apple2BootDirectoryPath: String? = nil,
+        apple2Interface: String? = nil,
+        apple2ServerName: String? = nil,
+        apple2Zone: String? = nil,
+        apple2Socket: UInt8? = nil,
+        apple2ProDOS16BootBlocksPath: String? = nil,
+        apple2IIeBootBlocksPath: String? = nil,
+        apple2ProDOS16ImagePath: String? = nil,
+        apple2EnableAFP: Bool = true,
+        apple2AFPVolumeDirectoryPath: String? = nil,
+        apple2AFPVolumeName: String? = nil,
+        apple2AFPAllowGuest: Bool = true
     ) throws -> NetBootServerConfiguration {
         let expandedImages = Self.expandTilde(imagesDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines))
-        guard !expandedImages.isEmpty else {
+        let expandedA2Boot = apple2BootDirectoryPath.map {
+            Self.expandTilde($0.trimmingCharacters(in: .whitespacesAndNewlines))
+        } ?? ""
+        if enablePowerPCNetBoot && expandedImages.isEmpty {
             throw NetBootConfigError.missingImagesDirectory
         }
-        let imagesURL = URL(fileURLWithPath: expandedImages, isDirectory: true)
+        let fallbackDir = expandedImages.isEmpty ? expandedA2Boot : expandedImages
+        guard !fallbackDir.isEmpty else {
+            throw NetBootConfigError.missingImagesDirectory
+        }
+        let imagesURL = URL(fileURLWithPath: fallbackDir, isDirectory: true)
 
         let clientsURL: URL?
         if let rawClients = clientsDirectoryPath?.trimmingCharacters(in: .whitespacesAndNewlines), !rawClients.isEmpty {
@@ -729,11 +757,47 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
 
         let trimmedBind = (bindHost ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedName = (serverName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveServerName = trimmedName.isEmpty ? Defaults.serverName : trimmedName
         let trimmedShared = (sharedVolumeName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedShadow = (shadowVolumeName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedUser = (afpUsername ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
+        let a2BootURL: URL? = expandedA2Boot.isEmpty
+            ? imagesURL
+            : URL(fileURLWithPath: expandedA2Boot, isDirectory: true)
+        let a2VolURL: URL? = {
+            guard let raw = apple2AFPVolumeDirectoryPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty else { return nil }
+            return URL(fileURLWithPath: Self.expandTilde(raw), isDirectory: true)
+        }()
+        let a2NameTrimmed = (apple2ServerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let a2ZoneTrimmed = (apple2Zone ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let a2VolNameTrimmed = (apple2AFPVolumeName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let a2IfaceTrimmed = (apple2Interface ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        func optionalFileURL(_ raw: String?) -> URL? {
+            guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
+            return URL(fileURLWithPath: Self.expandTilde(s), isDirectory: false)
+        }
+
+        let apple2Config = A2BootConfiguration(
+            isEnabled: enableApple2,
+            bootDirectory: a2BootURL,
+            appleTalkInterface: a2IfaceTrimmed,
+            serverName: a2NameTrimmed.isEmpty ? effectiveServerName : a2NameTrimmed,
+            zone: a2ZoneTrimmed.isEmpty ? "*" : a2ZoneTrimmed,
+            socket: apple2Socket,
+            proDOS16BootBlocksPath: optionalFileURL(apple2ProDOS16BootBlocksPath),
+            appleIIeBootBlocksPath: optionalFileURL(apple2IIeBootBlocksPath),
+            proDOS16ImagePath: optionalFileURL(apple2ProDOS16ImagePath),
+            enableAppleTalkAFP: apple2EnableAFP,
+            afpVolumeDirectory: a2VolURL,
+            afpVolumeName: a2VolNameTrimmed.isEmpty ? A2BootConstants.defaultAFPVolumeName : a2VolNameTrimmed,
+            afpAllowGuest: apple2AFPAllowGuest
+        )
+
         return NetBootServerConfiguration(
+            enablePowerPCNetBoot: enablePowerPCNetBoot,
             imagesDirectory: imagesURL,
             clientsDirectory: clientsURL,
             serverIP: resolvedServerIP,
@@ -742,13 +806,14 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
             bsdpPort: bsdpPort,
             startAFPServer: startAFPServer,
             afpPort: afpPort,
-            serverName: trimmedName.isEmpty ? Defaults.serverName : trimmedName,
+            serverName: effectiveServerName,
             sharedVolumeName: trimmedShared.isEmpty ? Defaults.sharedVolumeName : trimmedShared,
             shadowVolumeName: trimmedShadow.isEmpty ? Defaults.shadowVolumeName : trimmedShadow,
             afpUsername: trimmedUser.isEmpty ? Defaults.afpUsername : trimmedUser,
             afpPassword: trimmedUser.isEmpty ? Defaults.afpPassword : (afpPassword ?? Defaults.afpPassword),
             netBoot1: nb1,
-            defaultShadowSizeBytes: max(4 * 1024 * 1024, defaultShadowSizeBytes)
+            defaultShadowSizeBytes: max(4 * 1024 * 1024, defaultShadowSizeBytes),
+            apple2: apple2Config
         )
     }
 
@@ -842,6 +907,7 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
     }
 
     public init(
+        enablePowerPCNetBoot: Bool = true,
         imagesDirectory: URL,
         clientsDirectory: URL? = nil,
         serverIP: NetBootIPv4,
@@ -856,8 +922,10 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
         afpUsername: String = Defaults.afpUsername,
         afpPassword: String = Defaults.afpPassword,
         netBoot1: NetBoot1Config = NetBoot1Config(),
-        defaultShadowSizeBytes: UInt64 = Defaults.defaultShadowSizeBytes
+        defaultShadowSizeBytes: UInt64 = Defaults.defaultShadowSizeBytes,
+        apple2: A2BootConfiguration = A2BootConfiguration()
     ) {
+        self.enablePowerPCNetBoot = enablePowerPCNetBoot
         self.imagesDirectory = imagesDirectory
         self.clientsDirectory = clientsDirectory
         self.serverIP = serverIP
@@ -873,10 +941,12 @@ public struct NetBootServerConfiguration: Sendable, Equatable {
         self.afpPassword = afpPassword
         self.netBoot1 = netBoot1
         self.defaultShadowSizeBytes = defaultShadowSizeBytes
+        self.apple2 = apple2
     }
 }
 
-/// Combined live status snapshot of all NetBoot subsystems (TFTP, BSDP, AFP, discovered images).
+/// Combined live status snapshot of all NetBoot subsystems (PowerPC TFTP/BSDP/AFP-TCP
+/// and Apple IIgs/IIe `a2boot` ATP + paired AppleTalk AFP 1.1/2.0).
 public struct NetBootServerSnapshot: Sendable, Equatable {
     public let isRunning: Bool
     public let serverIP: NetBootIPv4
@@ -886,6 +956,7 @@ public struct NetBootServerSnapshot: Sendable, Equatable {
     public let afpRunning: Bool
     public let afpPort: UInt16?
     public let afpConnectedClients: Int
+    public let apple2: A2BootServerSnapshot?
 
     public init(
         isRunning: Bool,
@@ -895,7 +966,8 @@ public struct NetBootServerSnapshot: Sendable, Equatable {
         bsdp: BSDPServerSnapshot?,
         afpRunning: Bool,
         afpPort: UInt16?,
-        afpConnectedClients: Int
+        afpConnectedClients: Int,
+        apple2: A2BootServerSnapshot? = nil
     ) {
         self.isRunning = isRunning
         self.serverIP = serverIP
@@ -905,11 +977,13 @@ public struct NetBootServerSnapshot: Sendable, Equatable {
         self.afpRunning = afpRunning
         self.afpPort = afpPort
         self.afpConnectedClients = afpConnectedClients
+        self.apple2 = apple2
     }
 }
 
-/// High-level coordinator orchestrating ``NetBootImageManager``, ``TFTPServer``,
-/// ``BSDPServer``, and AfterTalk's ``AFPServerCore`` (TCP/DSI).
+/// High-level coordinator orchestrating PowerPC NetBoot (``NetBootImageManager``, ``TFTPServer``,
+/// ``BSDPServer``, AFP-over-TCP) and Apple IIgs / Apple IIe ``A2BootServer`` + paired AppleTalk
+/// AFP 1.1/2.0 server with ProDOS metadata & `HasConfigInfo`.
 public actor NetBootServerCoordinator {
     public let configuration: NetBootServerConfiguration
     public let imageManager: NetBootImageManager
@@ -918,17 +992,25 @@ public actor NetBootServerCoordinator {
     private var bsdpServer: BSDPServer?
     private var afpServer: AFPServerCore?
     private var afpTask: Task<Void, Never>?
+    private var apple2Mux: AppleTalkDatagramMultiplexer?
+    private var apple2Server: A2BootServer?
+    private var apple2AFPServer: AFPServerCore?
+    private var apple2AFPTask: Task<Void, Never>?
     private var discoveredImages: [NetBootImageSet] = []
     private var isRunning = false
     private var boundAFPPort: UInt16?
 
+    private let appleTalkIOFactory: (@Sendable (String) throws -> (io: any AppleTalkDatagramIO, interfaceSpec: String))?
     private let onTFTPEvent: (@Sendable (TFTPServerEvent) async -> Void)?
     private let onBSDPEvent: (@Sendable (BSDPServerEvent) async -> Void)?
+    private let onA2BootEvent: (@Sendable (A2BootServerEvent) async -> Void)?
 
     public init(
         configuration: NetBootServerConfiguration,
+        appleTalkIOFactory: (@Sendable (String) throws -> (io: any AppleTalkDatagramIO, interfaceSpec: String))? = nil,
         onTFTPEvent: (@Sendable (TFTPServerEvent) async -> Void)? = nil,
-        onBSDPEvent: (@Sendable (BSDPServerEvent) async -> Void)? = nil
+        onBSDPEvent: (@Sendable (BSDPServerEvent) async -> Void)? = nil,
+        onA2BootEvent: (@Sendable (A2BootServerEvent) async -> Void)? = nil
     ) {
         self.configuration = configuration
         self.imageManager = NetBootImageManager(
@@ -936,8 +1018,10 @@ public actor NetBootServerCoordinator {
             clientsDirectory: configuration.clientsDirectory,
             defaultShadowSizeBytes: configuration.defaultShadowSizeBytes
         )
+        self.appleTalkIOFactory = appleTalkIOFactory
         self.onTFTPEvent = onTFTPEvent
         self.onBSDPEvent = onBSDPEvent
+        self.onA2BootEvent = onA2BootEvent
     }
 
     /// Detect the best non-loopback local IPv4 address for advertising NetBoot services.
@@ -950,162 +1034,253 @@ public actor NetBootServerCoordinator {
         return NetBootIPv4(127, 0, 0, 1)
     }
 
-    /// Start AFP-over-TCP (if enabled), TFTP, and BSDP servers together, rolling back cleanly on any bind error.
+    /// Start enabled NetBoot subsystems (PowerPC TFTP/BSDP/AFP-TCP and/or Apple II `a2boot`
+    /// + AppleTalk AFP 1.1/2.0), rolling back cleanly on any startup error.
     public func start() async throws -> NetBootServerSnapshot {
         if isRunning {
             return await snapshot()
         }
 
-        // Ensure clientsDirectory exists so AFPServer can mount NetBootClients immediately.
-        let clientsDir = imageManager.clientsDirectory
-        try FileManager.default.createDirectory(at: clientsDir, withIntermediateDirectories: true)
-
-        let images = await imageManager.discoverImages()
+        let images = configuration.enablePowerPCNetBoot ? await imageManager.discoverImages() : []
         self.discoveredImages = images
 
         var startedAFP: AFPServerCore?
         var startedAFPTask: Task<Void, Never>?
         var startedTFTP: TFTPServer?
         var startedBSDP: BSDPServer?
+        var startedMux: AppleTalkDatagramMultiplexer?
+        var startedA2: A2BootServer?
+        var startedA2AFP: AFPServerCore?
+        var startedA2AFPTask: Task<Void, Never>?
 
         do {
             let effectiveUser = configuration.effectiveAFPUsername
             let effectivePass = configuration.effectiveAFPPassword
 
-            // 1. Start integrated AFPServer over TCP/DSI exporting NetBootImages (RO) & NetBootClients (RW).
-            // Both volumes enable `synthesizeDiskImageFinderInfo` so `.LANDisk` (`.OpenImageFile @ 0x10001f08`)
-            // always receives HFS File Type `'dimg'` (`0x64696D67`) from `FPGetForkParms(FinderInfo)` on
-            // both shared `.img` and per-client shadow `.img` files, even on filesystems lacking xattrs.
-            var effectiveAFPPort = configuration.afpPort
-            if configuration.startAFPServer {
-                let roVol = LocalFilesystemVolume(
-                    name: configuration.sharedVolumeName,
-                    volumeID: 1,
-                    rootPath: configuration.imagesDirectory,
-                    readOnly: true,
-                    synthesizeDiskImageFinderInfo: true
-                )
-                let rwVol = LocalFilesystemVolume(
-                    name: configuration.shadowVolumeName,
-                    volumeID: 2,
-                    rootPath: clientsDir,
-                    readOnly: false,
-                    synthesizeDiskImageFinderInfo: true
-                )
+            if configuration.enablePowerPCNetBoot {
+                let clientsDir = imageManager.clientsDirectory
+                try FileManager.default.createDirectory(at: clientsDir, withIntermediateDirectories: true)
 
-                // `Mac OS ROM 9.6.1` (`0x1064DB`) and `.LANDisk` (`.afp_login @ 0x10002840`) hardcode
-                // AFP2.2 + `"Cleartxt Passwrd"` with NO `"No User Authent"` guest fallback. Always
-                // provision the matching AFP user and advertise `"Cleartxt Passwrd"`!
-                let users = [AFPServerUser(username: effectiveUser, password: effectivePass)]
-                let uams = ["Cleartxt Passwrd", "Randnum Exchange", "2-Way Randnum exchange"]
+                var effectiveAFPPort = configuration.afpPort
+                if configuration.startAFPServer {
+                    let roVol = LocalFilesystemVolume(
+                        name: configuration.sharedVolumeName,
+                        volumeID: 1,
+                        rootPath: configuration.imagesDirectory,
+                        readOnly: true,
+                        synthesizeDiskImageFinderInfo: true
+                    )
+                    let rwVol = LocalFilesystemVolume(
+                        name: configuration.shadowVolumeName,
+                        volumeID: 2,
+                        rootPath: clientsDir,
+                        readOnly: false,
+                        synthesizeDiskImageFinderInfo: true
+                    )
 
-                var afpConfig = AFPServerConfig(
-                    serverName: configuration.serverName,
-                    enableAppleTalk: false,
-                    enableTCP: true,
-                    tcpHost: configuration.bindHost,
-                    tcpPort: configuration.afpPort,
-                    advertisedTCPAddresses: [configuration.serverIP.description],
-                    enableBonjour: false,
-                    enableSLP: false,
-                    supportedVersions: ["AFP2.2", "AFPVersion 2.1", "AFPVersion 2.0"],
-                    supportedUAMs: uams,
-                    allowGuest: false,
-                    users: users
-                )
-                afpConfig.volumeAccess[1] = AFPVolumeAccess(guestAllowed: false, guestReadOnly: true)
-                afpConfig.volumeAccess[2] = AFPVolumeAccess(guestAllowed: false, guestReadOnly: false)
+                    let users = [AFPServerUser(username: effectiveUser, password: effectivePass)]
+                    let uams = ["Cleartxt Passwrd", "Randnum Exchange", "2-Way Randnum exchange"]
 
-                let core = try await AFPServerCore(config: afpConfig, volumes: [roVol, rwVol])
-                let startupBox = AFPStartupErrorBox()
-                let runTask = Task {
-                    do {
-                        try await core.start()
-                    } catch {
-                        startupBox.record(error)
-                        await core.stop()
+                    var afpConfig = AFPServerConfig(
+                        serverName: configuration.serverName,
+                        enableAppleTalk: false,
+                        enableTCP: true,
+                        tcpHost: configuration.bindHost,
+                        tcpPort: configuration.afpPort,
+                        advertisedTCPAddresses: [configuration.serverIP.description],
+                        enableBonjour: false,
+                        enableSLP: false,
+                        supportedVersions: ["AFP2.2", "AFPVersion 2.1", "AFPVersion 2.0"],
+                        supportedUAMs: uams,
+                        allowGuest: false,
+                        users: users
+                    )
+                    afpConfig.volumeAccess[1] = AFPVolumeAccess(guestAllowed: false, guestReadOnly: true)
+                    afpConfig.volumeAccess[2] = AFPVolumeAccess(guestAllowed: false, guestReadOnly: false)
+
+                    let core = try await AFPServerCore(config: afpConfig, volumes: [roVol, rwVol])
+                    let startupBox = AFPStartupErrorBox()
+                    let runTask = Task {
+                        do {
+                            try await core.start()
+                        } catch {
+                            startupBox.record(error)
+                            await core.stop()
+                        }
                     }
+                    await core.waitUntilListening()
+                    if let startupError = startupBox.error {
+                        runTask.cancel()
+                        throw startupError
+                    }
+                    let actualAFPPort = await core.boundTCPPort ?? configuration.afpPort
+                    effectiveAFPPort = actualAFPPort
+                    self.boundAFPPort = actualAFPPort
+                    startedAFP = core
+                    startedAFPTask = runTask
                 }
-                await core.waitUntilListening()
-                if let startupError = startupBox.error {
-                    runTask.cancel()
-                    throw startupError
-                }
-                let actualAFPPort = await core.boundTCPPort ?? configuration.afpPort
-                effectiveAFPPort = actualAFPPort
-                self.boundAFPPort = actualAFPPort
-                startedAFP = core
-                startedAFPTask = runTask
-            }
 
-            // 2. Start read-only TFTP server rooted at imagesDirectory.
-            let tftpConfig = TFTPServerConfiguration(
-                host: configuration.bindHost,
-                port: configuration.tftpPort,
-                rootDirectory: configuration.imagesDirectory
-            )
-            let tftp = TFTPServer(configuration: tftpConfig, onEvent: onTFTPEvent)
-            _ = try await tftp.start()
-            startedTFTP = tftp
+                let tftpConfig = TFTPServerConfiguration(
+                    host: configuration.bindHost,
+                    port: configuration.tftpPort,
+                    rootDirectory: configuration.imagesDirectory
+                )
+                let tftp = TFTPServer(configuration: tftpConfig, onEvent: onTFTPEvent)
+                _ = try await tftp.start()
+                startedTFTP = tftp
 
-            // 3. Start BSDP ProxyDHCP (+ optional filtered NetBoot 1.0 BOOTP) server.
-            let enabledAdvertised = images.filter(\.isEnabled).map(\.advertisedImage)
-            let bsdpConfig = BSDPServerConfiguration(
-                host: configuration.bindHost,
-                port: configuration.bsdpPort,
-                serverIP: configuration.serverIP,
-                afpPort: effectiveAFPPort,
-                serverName: configuration.serverName,
-                sharedVolumeName: configuration.sharedVolumeName,
-                shadowVolumeName: configuration.shadowVolumeName,
-                images: enabledAdvertised,
-                netBoot1: configuration.netBoot1
-            )
+                let enabledAdvertised = images.filter(\.isEnabled).map(\.advertisedImage)
+                let bsdpConfig = BSDPServerConfiguration(
+                    host: configuration.bindHost,
+                    port: configuration.bsdpPort,
+                    serverIP: configuration.serverIP,
+                    afpPort: effectiveAFPPort,
+                    serverName: configuration.serverName,
+                    sharedVolumeName: configuration.sharedVolumeName,
+                    shadowVolumeName: configuration.shadowVolumeName,
+                    images: enabledAdvertised,
+                    netBoot1: configuration.netBoot1
+                )
 
-            let mgr = self.imageManager
-            let imageByID = Dictionary(uniqueKeysWithValues: images.map { ($0.id, $0) })
-            let sharedVolName = configuration.sharedVolumeName
-            let shadowVolName = configuration.shadowVolumeName
-            let afpUser = effectiveUser
-            let afpPass = effectivePass
+                let mgr = self.imageManager
+                let imageByID = Dictionary(uniqueKeysWithValues: images.map { ($0.id, $0) })
+                let sharedVolName = configuration.sharedVolumeName
+                let shadowVolName = configuration.shadowVolumeName
+                let afpUser = effectiveUser
+                let afpPass = effectivePass
 
-            let bsdp = BSDPServer(
-                configuration: bsdpConfig,
-                shadowProvisioner: { mac, advImage in
-                    let imageSet = imageByID[advImage.id]
-                    if let alloc = try? await mgr.provisionShadowImage(forClientMAC: mac, image: imageSet) {
+                let bsdp = BSDPServer(
+                    configuration: bsdpConfig,
+                    shadowProvisioner: { mac, advImage in
+                        let imageSet = imageByID[advImage.id]
+                        if let alloc = try? await mgr.provisionShadowImage(forClientMAC: mac, image: imageSet) {
+                            return NetBootShadowReplyInfo(
+                                sharedVolumeName: sharedVolName,
+                                shadowVolumeName: shadowVolName,
+                                shadowFileRelativePath: alloc.relativePath,
+                                machineName: alloc.machineName,
+                                afpUsername: afpUser,
+                                afpPassword: afpPass
+                            )
+                        }
                         return NetBootShadowReplyInfo(
                             sharedVolumeName: sharedVolName,
                             shadowVolumeName: shadowVolName,
-                            shadowFileRelativePath: alloc.relativePath,
-                            machineName: alloc.machineName,
+                            shadowFileRelativePath: "client-\(mac.compactHex)/shadow.img",
+                            machineName: "NetBoot-\(mac.shortSuffix)",
                             afpUsername: afpUser,
                             afpPassword: afpPass
                         )
-                    }
-                    return NetBootShadowReplyInfo(
-                        sharedVolumeName: sharedVolName,
-                        shadowVolumeName: shadowVolName,
-                        shadowFileRelativePath: "client-\(mac.compactHex)/shadow.img",
-                        machineName: "NetBoot-\(mac.shortSuffix)",
-                        afpUsername: afpUser,
-                        afpPassword: afpPass
+                    },
+                    onEvent: onBSDPEvent
+                )
+                _ = try await bsdp.start()
+                startedBSDP = bsdp
+            }
+
+            if configuration.apple2.isEnabled {
+                var a2Cfg = configuration.apple2
+                if a2Cfg.bootDirectory == nil {
+                    a2Cfg.bootDirectory = configuration.imagesDirectory
+                }
+                let (rawIO, ifaceSpec) = try (appleTalkIOFactory?(a2Cfg.appleTalkInterface)
+                    ?? A2BootTransportFactory.makeDatagramIO(for: a2Cfg.appleTalkInterface))
+
+                let mux = AppleTalkDatagramMultiplexer(io: rawIO, interface: ifaceSpec, ownsIO: true)
+                _ = try await mux.start()
+                startedMux = mux
+
+                let a2SocketNum = a2Cfg.socket ?? A2BootConstants.defaultSocket
+                let a2Socket = try await mux.openSocket(a2SocketNum)
+                let a2Server = A2BootServer(
+                    io: a2Socket,
+                    interface: ifaceSpec,
+                    ownsIO: false,
+                    configuration: a2Cfg,
+                    onEvent: onA2BootEvent
+                )
+                _ = try await a2Server.start()
+                startedA2 = a2Server
+
+                if a2Cfg.enableAppleTalkAFP {
+                    let volumeRoot = Self.resolveApple2AFPVolumeDirectory(a2Cfg, fallback: configuration.imagesDirectory)
+                    let a2VolName = String((a2Cfg.afpVolumeName.isEmpty ? A2BootConstants.defaultAFPVolumeName : a2Cfg.afpVolumeName).prefix(27))
+                    let a2Vol = LocalFilesystemVolume(
+                        name: a2VolName,
+                        volumeID: 1,
+                        rootPath: volumeRoot,
+                        readOnly: false
                     )
-                },
-                onEvent: onBSDPEvent
-            )
-            _ = try await bsdp.start()
-            startedBSDP = bsdp
+                    let afpSocket = try await mux.openSocket(250)
+                    let users = [AFPServerUser(username: effectiveUser, password: effectivePass)]
+                    var uams: [String] = []
+                    if a2Cfg.afpAllowGuest {
+                        uams.append("No User Authent")
+                    }
+                    uams.append("Cleartxt Passwrd")
+
+                    var a2AFPConfig = AFPServerConfig(
+                        serverName: a2Cfg.serverName,
+                        interface: ifaceSpec,
+                        enableAppleTalk: true,
+                        enableTCP: false,
+                        enableBonjour: false,
+                        enableSLP: false,
+                        supportedVersions: ["AFPVersion 2.1", "AFPVersion 2.0", "AFPVersion 1.1"],
+                        supportedUAMs: uams,
+                        allowGuest: a2Cfg.afpAllowGuest,
+                        users: users
+                    )
+                    // Inside AppleTalk Ch. 13 pp. 13-98–13-99: mark volume with `HasConfigInfo` (0x01)
+                    // so Apple IIgs GS/OS & Workstation Card clients recognize it as the startup config volume.
+                    a2AFPConfig.volumeAccess[1] = AFPVolumeAccess(
+                        guestAllowed: a2Cfg.afpAllowGuest,
+                        guestReadOnly: false,
+                        hasConfigInfo: true
+                    )
+
+                    let a2Core = try await AFPServerCore(
+                        config: a2AFPConfig,
+                        volumes: [a2Vol],
+                        ioFactory: { afpSocket }
+                    )
+                    let startupBox = AFPStartupErrorBox()
+                    let a2RunTask = Task {
+                        do {
+                            try await a2Core.start()
+                        } catch {
+                            startupBox.record(error)
+                            await a2Core.stop()
+                        }
+                    }
+                    await a2Core.waitUntilListening()
+                    if let startupError = startupBox.error {
+                        a2RunTask.cancel()
+                        throw startupError
+                    }
+                    startedA2AFP = a2Core
+                    startedA2AFPTask = a2RunTask
+                }
+            }
 
             self.afpServer = startedAFP
             self.afpTask = startedAFPTask
             self.tftpServer = startedTFTP
             self.bsdpServer = startedBSDP
+            self.apple2Mux = startedMux
+            self.apple2Server = startedA2
+            self.apple2AFPServer = startedA2AFP
+            self.apple2AFPTask = startedA2AFPTask
             self.isRunning = true
 
             return await snapshot()
         } catch {
-            // Roll back any partially started subsystems cleanly.
+            if let a2Core = startedA2AFP {
+                await a2Core.stop()
+            }
+            startedA2AFPTask?.cancel()
+            await startedA2?.stop()
+            await startedMux?.stop()
             await startedBSDP?.stop()
             await startedTFTP?.stop()
             if let core = startedAFP {
@@ -1117,9 +1292,35 @@ public actor NetBootServerCoordinator {
         }
     }
 
-    /// Stop BSDP, TFTP, and integrated AFP servers gracefully.
+    private static func resolveApple2AFPVolumeDirectory(_ cfg: A2BootConfiguration, fallback: URL) -> URL {
+        if let explicit = cfg.afpVolumeDirectory {
+            return explicit
+        }
+        let base = cfg.bootDirectory ?? fallback
+        let a2Files = base.appendingPathComponent("A2FILES", isDirectory: true)
+        if (try? a2Files.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+            return a2Files
+        }
+        return base
+    }
+
+    /// Stop all running PowerPC and Apple II NetBoot subsystems gracefully.
     public func stop() async {
         isRunning = false
+        if let a2Core = apple2AFPServer {
+            apple2AFPServer = nil
+            await a2Core.stop()
+        }
+        apple2AFPTask?.cancel()
+        apple2AFPTask = nil
+        if let a2 = apple2Server {
+            apple2Server = nil
+            await a2.stop()
+        }
+        if let mux = apple2Mux {
+            apple2Mux = nil
+            await mux.stop()
+        }
         if let bsdp = bsdpServer {
             bsdpServer = nil
             await bsdp.stop()
@@ -1137,19 +1338,25 @@ public actor NetBootServerCoordinator {
         boundAFPPort = nil
     }
 
-    /// Re-scan `imagesDirectory` and push updated image list to the live BSDP responder.
+    /// Re-scan PowerPC `.nbi` images and Apple II `a2boot` files and push updates to live responders.
     public func reloadImages() async -> [NetBootImageSet] {
         let images = await imageManager.discoverImages()
         self.discoveredImages = images
         await bsdpServer?.updateImages(images.filter(\.isEnabled).map(\.advertisedImage))
+        _ = await apple2Server?.reloadBootFiles()
         return images
     }
 
-    /// Collect a unified live snapshot across TFTP, BSDP, and AFP subsystems.
+    /// Collect a unified live snapshot across PowerPC (TFTP/BSDP/AFP-TCP) and Apple II (`a2boot`/AFP-AT) subsystems.
     public func snapshot() async -> NetBootServerSnapshot {
         let tftpSnap = await tftpServer?.snapshot()
         let bsdpSnap = await bsdpServer?.snapshot()
         let afpSessions = await afpServer?.sessions() ?? []
+        let a2AFPSessions = await apple2AFPServer?.sessions() ?? []
+        let a2Snap = await apple2Server?.snapshot(
+            afpRunning: apple2AFPServer != nil && isRunning,
+            afpConnectedClients: a2AFPSessions.count
+        )
         return NetBootServerSnapshot(
             isRunning: isRunning,
             serverIP: configuration.serverIP,
@@ -1158,7 +1365,8 @@ public actor NetBootServerCoordinator {
             bsdp: bsdpSnap,
             afpRunning: afpServer != nil && isRunning,
             afpPort: boundAFPPort,
-            afpConnectedClients: afpSessions.count
+            afpConnectedClients: afpSessions.count,
+            apple2: a2Snap
         )
     }
 }

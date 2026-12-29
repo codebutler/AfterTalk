@@ -202,6 +202,7 @@ extension StandaloneMCPBackend {
         action: String,
         x: Int?,
         y: Int?,
+        key: String? = nil,
         text: String?,
         modifiers: [String]?,
         captureScreenshot: Bool,
@@ -219,6 +220,7 @@ extension StandaloneMCPBackend {
             action: action,
             x: x,
             y: y,
+            key: key,
             text: text,
             modifiers: modifiers,
             captureScreenshot: captureScreenshot,
@@ -298,6 +300,7 @@ extension StandaloneMCPBackend {
         action: String,
         x: Int?,
         y: Int?,
+        key: String? = nil,
         text: String?,
         modifiers: [String]?,
         captureScreenshot: Bool,
@@ -317,7 +320,13 @@ extension StandaloneMCPBackend {
         // Wait for initial frame before injecting input.
         _ = try await session.waitForFrame(afterSequence: 0, timeout: timeout)
 
+        var frameObj: [String: Value] = [
+            "target": .string(provider.endpointDescription),
+            "ok": .bool(true),
+        ]
+
         let lower = action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        frameObj["action"] = .string(lower)
         switch lower {
         case "move":
             guard let x, let y else { throw AfterTalkMCPError.invalidArgument("'x' and 'y' are required for action 'move'.") }
@@ -328,19 +337,23 @@ extension StandaloneMCPBackend {
         case "double_click":
             guard let x, let y else { throw AfterTalkMCPError.invalidArgument("'x' and 'y' are required for action 'double_click'.") }
             try await session.doubleClick(x: Int16(clamping: x), y: Int16(clamping: y), modifiers: mods)
+        case "key":
+            guard let key, !key.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("'key' is required for action 'key' (e.g. 'cmd+shift+3', 'cmd+opt+esc', 'cmd+power', 'cmd+tab', 'f1'-'f15', 'help', 'clear', 'del', 'return').")
+            }
+            let sent = try await session.sendKeyCombo(key: key, modifiers: mods)
+            frameObj["key"] = .string(key)
+            frameObj["adb_key_code"] = .int(Int(sent.adbKeyCode))
+            frameObj["mac_roman_char"] = .int(Int(sent.character))
+            frameObj["modifiers_raw"] = .int(Int(sent.modifiers.rawValue))
         case "type":
             guard let text, !text.isEmpty else { throw AfterTalkMCPError.invalidArgument("'text' is required for action 'type'.") }
             try await session.typeText(text)
         default:
-            throw AfterTalkMCPError.invalidArgument("Unsupported Timbuktu input action '\(action)'. Use move, click, double_click, or type.")
+            throw AfterTalkMCPError.invalidArgument("Unsupported Timbuktu input action '\(action)'. Use move, click, double_click, key, or type.")
         }
 
         var pngData: Data? = nil
-        var frameObj: [String: Value] = [
-            "target": .string(provider.endpointDescription),
-            "action": .string(lower),
-            "ok": .bool(true),
-        ]
         if captureScreenshot {
             let settle = Duration.milliseconds(max(50, settleMilliseconds ?? 400))
             try await Task.sleep(for: settle)

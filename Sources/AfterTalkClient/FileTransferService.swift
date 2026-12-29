@@ -127,23 +127,48 @@ public actor FileTransferService {
                 try MetadataWriter.writeFinderInfo(finderInfo.data, to: staging)
             }
 
-            if request.metadata.contains(.timestamps), let modified = info.modificationDate {
-                try MetadataWriter.writeModificationDate(modified, to: staging)
+            if request.metadata.contains(.timestamps) {
+                if let created = info.creationDate {
+                    try? MetadataWriter.writeCreationDate(created, to: staging)
+                }
+                if let modified = info.modificationDate {
+                    try MetadataWriter.writeModificationDate(modified, to: staging)
+                }
             }
 
-            // Commit.
-            if FileManager.default.fileExists(atPath: destination.path) {
-                _ = try FileManager.default.replaceItemAt(destination, withItemAt: staging)
+            // Commit data file and any companion AppleDouble sidecar (`._*` on non-Darwin hosts).
+            let stagingSidecar = MetadataWriter.appleDoubleURL(for: staging)
+            let destinationSidecar = MetadataWriter.appleDoubleURL(for: destination)
+            let fm = FileManager.default
+
+            if fm.fileExists(atPath: destination.path) {
+                _ = try fm.replaceItemAt(destination, withItemAt: staging)
             } else {
-                try FileManager.default.moveItem(at: staging, to: destination)
+                try fm.moveItem(at: staging, to: destination)
+            }
+
+            if fm.fileExists(atPath: stagingSidecar.path) {
+                if fm.fileExists(atPath: destinationSidecar.path) {
+                    try fm.removeItem(at: destinationSidecar)
+                }
+                try fm.moveItem(at: stagingSidecar, to: destinationSidecar)
+            } else if fm.fileExists(atPath: destinationSidecar.path) {
+                // Remove stale sidecar if replacing a file that no longer has AppleDouble metadata.
+                try? fm.removeItem(at: destinationSidecar)
             }
 
             return .succeeded(bytesTransferred: bytesTransferred)
         } catch is CancellationError {
-            if stagingCreated { try? FileManager.default.removeItem(at: staging) }
+            if stagingCreated {
+                try? FileManager.default.removeItem(at: staging)
+                try? FileManager.default.removeItem(at: MetadataWriter.appleDoubleURL(for: staging))
+            }
             return .cancelled(completed: [], partialEntry: remote.name)
         } catch {
-            if stagingCreated { try? FileManager.default.removeItem(at: staging) }
+            if stagingCreated {
+                try? FileManager.default.removeItem(at: staging)
+                try? FileManager.default.removeItem(at: MetadataWriter.appleDoubleURL(for: staging))
+            }
             return .failed(message: "\(remote.name): \(error.localizedDescription)")
         }
     }

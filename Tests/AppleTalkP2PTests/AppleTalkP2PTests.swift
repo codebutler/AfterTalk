@@ -844,6 +844,71 @@ struct P2PRouterIntegrationTests {
         #expect(afterDetach.ports.count == 2)
         await router.stop()
     }
+
+    @Test("P2PPacketPolicyFilter blocks all Classic Mac printer NBP types when allowPrinting is false")
+    func packetPolicyFilterBlocksAllClassicPrinterNBPTypes() {
+        let noPrintingPolicy = PortForwardingPolicy.trustedPeer(
+            allowAppleShare: true,
+            allowPrinting: false,
+            allowLocalLANBridge: false
+        )
+        let allowPrintingPolicy = PortForwardingPolicy.trustedPeer(
+            allowAppleShare: true,
+            allowPrinting: true,
+            allowLocalLANBridge: false
+        )
+        let noAppleSharePolicy = PortForwardingPolicy.trustedPeer(
+            allowAppleShare: false,
+            allowPrinting: true,
+            allowLocalLANBridge: false
+        )
+
+        func makeNBPLookup(entityType: String) -> DDPDatagram {
+            let payload = NBPBuilder.broadcastRequestPacket(
+                object: "=",
+                type: entityType,
+                zone: "*",
+                id: 1,
+                address: AppleTalkAddress(network: 200, node: 10, socket: 0x40)
+            )
+            return DDPDatagram(
+                source: AppleTalkAddress(network: 200, node: 10, socket: 0x40),
+                destination: AppleTalkAddress(network: 0, node: 0xFF, socket: NBPConstants.nisSocket),
+                protocolType: DDPConstants.protocolNBP,
+                payload: payload
+            )
+        }
+
+        let printerTypes = [
+            "LaserWriter",
+            "ImageWriter",
+            "LQ",
+            "DeskWriter",
+            "StyleWriter",
+            "StyleWriter1200",
+            "ColorStyleWriter2400",
+            "ColorStyleWriterPro",
+            "GrayShare",
+            "Printer Share",
+        ]
+
+        for printerType in printerTypes {
+            let datagram = makeNBPLookup(entityType: printerType)
+            #expect(
+                !P2PPacketPolicyFilter.shouldAcceptInbound(datagram, policy: noPrintingPolicy),
+                "NBP lookup for '\(printerType)' must be blocked when allowPrinting == false"
+            )
+            #expect(
+                P2PPacketPolicyFilter.shouldAcceptInbound(datagram, policy: allowPrintingPolicy),
+                "NBP lookup for '\(printerType)' must be allowed when allowPrinting == true"
+            )
+        }
+
+        // AFPServer remains governed independently by allowAppleShare
+        let afpLookup = makeNBPLookup(entityType: "AFPServer")
+        #expect(P2PPacketPolicyFilter.shouldAcceptInbound(afpLookup, policy: noPrintingPolicy))
+        #expect(!P2PPacketPolicyFilter.shouldAcceptInbound(afpLookup, policy: noAppleSharePolicy))
+    }
 }
 
 // MARK: - 6. Full End-to-End P2P Trust, Offline Inbox, AFP ACLs & Live Revocation
@@ -1051,5 +1116,126 @@ struct P2PEndToEndTests {
         #expect(!stoppedSnap.isRunning)
         #expect(stoppedSnap.connectedRelayCount == 0)
         #expect(stoppedSnap.relayStatuses.first?.state == .disconnected)
+    }
+
+    // MARK: - #350 P2P Game Mode (Low-Latency DDP Priority Scheduler)
+
+    @Test("P2PGameModeClassifier & P2PGameModePriorityQueue order game DDP ahead of NBP/RTMP/printer chatter")
+    func gameModePriorityQueueOrdering() {
+        let src = AppleTalkAddress(network: 40000, node: 1, socket: 150)
+        let dst = AppleTalkAddress(network: 41000, node: 12, socket: 150)
+
+        let rtmp = DDPDatagram(source: src, destination: AppleTalkAddress(network: 41000, node: 0xFF, socket: 1), protocolType: DDPConstants.protocolRTMPData, payload: Data([1]))
+        let nbp = DDPDatagram(source: src, destination: AppleTalkAddress(network: 41000, node: 0xFF, socket: 2), protocolType: DDPConstants.protocolNBP, payload: Data([2]))
+        let zip = DDPDatagram(source: src, destination: AppleTalkAddress(network: 41000, node: 1, socket: 6), protocolType: DDPConstants.protocolZIP, payload: Data([6]))
+        let printerPAP = DDPDatagram(source: src, destination: AppleTalkAddress(network: 41000, node: 71, socket: 129), protocolType: DDPConstants.protocolATP, payload: Data([3]))
+        let afpATP = DDPDatagram(source: src, destination: AppleTalkAddress(network: 41000, node: 12, socket: 250), protocolType: DDPConstants.protocolATP, payload: Data([3]))
+        let aepEcho = DDPDatagram(source: src, destination: AppleTalkAddress(network: 41000, node: 12, socket: 4), protocolType: DDPConstants.protocolAEP, payload: Data([1, 0xAA]))
+        // Marathon / custom game DDP protocol type (e.g. DDP type 77 / 0x4D)
+        let marathonDDP = DDPDatagram(source: src, destination: dst, protocolType: 77, payload: Data([0x4D, 0x01]))
+        // Game lobby traffic using ATP on a registered game lobby socket
+        let lobbySocketATP = DDPDatagram(source: src, destination: AppleTalkAddress(network: 41000, node: 12, socket: 188), protocolType: DDPConstants.protocolATP, payload: Data([0x40]))
+
+        let gameSockets: Set<UInt8> = [188]
+        let printerSockets: Set<UInt8> = [129]
+
+        #expect(P2PGameModeClassifier.classify(rtmp, gameLobbySockets: gameSockets, printerSockets: printerSockets) == .background)
+        #expect(P2PGameModeClassifier.classify(nbp, gameLobbySockets: gameSockets, printerSockets: printerSockets) == .background)
+        #expect(P2PGameModeClassifier.classify(zip, gameLobbySockets: gameSockets, printerSockets: printerSockets) == .background)
+        #expect(P2PGameModeClassifier.classify(printerPAP, gameLobbySockets: gameSockets, printerSockets: printerSockets) == .background)
+        #expect(P2PGameModeClassifier.classify(afpATP, gameLobbySockets: gameSockets, printerSockets: printerSockets) == .interactive)
+        #expect(P2PGameModeClassifier.classify(aepEcho, gameLobbySockets: gameSockets, printerSockets: printerSockets) == .realtimeGame)
+        #expect(P2PGameModeClassifier.classify(marathonDDP, gameLobbySockets: gameSockets, printerSockets: printerSockets) == .realtimeGame)
+        #expect(P2PGameModeClassifier.classify(lobbySocketATP, gameLobbySockets: gameSockets, printerSockets: printerSockets) == .realtimeGame)
+
+        // Enqueue noisy background chatter first, then interactive, then real-time game & AEP packets
+        var queue = P2PGameModePriorityQueue<String>(maxDepth: 16)
+        queue.enqueue("nbp-1", priority: .background)
+        queue.enqueue("rtmp-1", priority: .background)
+        queue.enqueue("afp-1", priority: .interactive)
+        queue.enqueue("marathon-1", priority: .realtimeGame)
+        queue.enqueue("aep-1", priority: .realtimeGame)
+        queue.enqueue("afp-2", priority: .interactive)
+
+        let drained = queue.drainAll().map(\.element)
+        // Strict tier ordering with FIFO preserved within each tier!
+        #expect(drained == ["marathon-1", "aep-1", "afp-1", "afp-2", "nbp-1", "rtmp-1"])
+        #expect(queue.stats.realtimeDispatched == 2)
+        #expect(queue.stats.interactiveDispatched == 2)
+        #expect(queue.stats.backgroundDispatched == 2)
+
+        // Saturation drops background frames first to protect real-time game packets
+        var bounded = P2PGameModePriorityQueue<String>(maxDepth: 8)
+        for i in 0..<8 {
+            bounded.enqueue("bg-\(i)", priority: .background)
+        }
+        let accepted = bounded.enqueue("marathon-urgent", priority: .realtimeGame)
+        #expect(accepted)
+        #expect(bounded.stats.droppedBackground == 1)
+        #expect(bounded.dequeue()?.element == "marathon-urgent")
+    }
+
+    @Test("P2PGameModePriorityQueue prevents background RTMP/NBP/ZIP starvation during saturated AFP/game bursts")
+    func gameModePriorityQueueAntiStarvation() {
+        var queue = P2PGameModePriorityQueue<String>(
+            maxDepth: 64,
+            maxConsecutiveHighPriorityBeforeBackground: 8
+        )
+        // Queue 2 background RTMP/NBP keepalives alongside a saturated burst of 20 higher-priority frames
+        // (mixed real-time game and interactive AFP transfer frames).
+        queue.enqueue("rtmp-keepalive-1", priority: .background)
+        queue.enqueue("nbp-keepalive-2", priority: .background)
+        for i in 1...4 {
+            queue.enqueue("marathon-\(i)", priority: .realtimeGame)
+        }
+        for i in 1...16 {
+            queue.enqueue("afp-\(i)", priority: .interactive)
+        }
+
+        let drained = queue.drainAll()
+        let elements = drained.map(\.element)
+
+        // First 4 must be real-time game packets (strictly ahead of AFP and background).
+        #expect(Array(elements.prefix(4)) == ["marathon-1", "marathon-2", "marathon-3", "marathon-4"])
+        // Next 4 are interactive AFP packets (8 total non-background dispatched).
+        #expect(Array(elements[4..<8]) == ["afp-1", "afp-2", "afp-3", "afp-4"])
+        // Packet #9 MUST be the first background keepalive via anti-starvation!
+        #expect(elements[8] == "rtmp-keepalive-1")
+        // After 8 more interactive AFP packets (afp-5..afp-12), packet #18 MUST be the second keepalive!
+        #expect(elements[17] == "nbp-keepalive-2")
+        // Remaining AFP packets finish cleanly after.
+        #expect(Array(elements[18..<22]) == ["afp-13", "afp-14", "afp-15", "afp-16"])
+
+        #expect(queue.stats.realtimeDispatched == 4)
+        #expect(queue.stats.interactiveDispatched == 16)
+        #expect(queue.stats.backgroundDispatched == 2)
+        #expect(queue.stats.backgroundAntiStarvationDispatched == 2)
+    }
+
+    @Test("P2PManager always enables low-latency DDP prioritization and tracks game lobby sockets")
+    func managerAlwaysOnGamePriorityAndSocketSync() async throws {
+        let id = try NodeIdentity()
+        let hub = InMemorySignalingHub()
+        let store = TrustStore(storageURL: nil)
+        let mgr = P2PManager(
+            identity: id,
+            trustStore: store,
+            config: P2PNodeConfig(displayName: "GamerMac", zoneName: "Arcade", visibility: .unlisted, powDifficulty: 4),
+            signaling: await hub.makeClient(),
+            inMemoryPeerNetwork: InMemoryPeerNetwork()
+        )
+
+        // Initially zero sockets registered, and queue stats are exposed in snapshot
+        let initial = await mgr.snapshot()
+        #expect(initial.ddpPriorityStats == P2PGameModeQueueStats())
+        #expect(await mgr.datagramService.activeGameLobbySockets().isEmpty)
+
+        // Registering active game lobby sockets propagates to the datagram service
+        await mgr.setActiveGameLobbies(count: 2, sockets: [144, 150])
+        #expect(await mgr.datagramService.activeGameLobbySockets() == Set([144, 150]))
+
+        // Clearing lobbies removes registered game sockets cleanly
+        await mgr.setActiveGameLobbies(count: 0, sockets: [])
+        #expect(await mgr.datagramService.activeGameLobbySockets().isEmpty)
     }
 }

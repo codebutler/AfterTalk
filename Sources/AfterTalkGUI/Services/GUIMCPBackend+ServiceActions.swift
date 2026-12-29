@@ -7,6 +7,7 @@
 
 import Foundation
 import MCP
+import AfterTalkClient
 import AfterTalkMCP
 import AppleTalkCore
 import NetBootServer
@@ -191,6 +192,7 @@ extension GUIMCPBackend {
                         "kind": .string("netboot"),
                         "managed_by": .string("gui"),
                         "is_running": .bool(s.isRunning),
+                        "ppc_enabled": .bool(s.enablePowerPCNetBoot),
                         "images_count": .int(s.discoveredImages.count),
                         "images": .array(s.discoveredImages.map(Self.encodeNetBootImage)),
                         "tftp_port": s.boundTFTPPort.map { .int(Int($0)) } ?? .null,
@@ -200,6 +202,18 @@ extension GUIMCPBackend {
                         "bsdp_list_count": .int(Int(s.bsdpListCount)),
                         "bsdp_select_count": .int(Int(s.bsdpSelectCount)),
                         "netboot1_enabled": .bool(s.enableNetBoot1),
+                        "apple2": .object([
+                            "enabled": .bool(s.enableApple2),
+                            "is_running": .bool(s.apple2Running),
+                            "bound_address": s.apple2BoundAddress.isEmpty ? .null : .string(s.apple2BoundAddress),
+                            "registered_nbp_types": .array(s.apple2RegisteredNBPTypes.map { .string($0) }),
+                            "boot_files": .array(s.apple2BootFiles.map(Self.encodeA2BootFile)),
+                            "blocks_served": .int(Int(s.apple2BlocksServed)),
+                            "bytes_served": .int(Int(s.apple2BytesServed)),
+                            "completed_boots": .int(Int(s.apple2CompletedBoots)),
+                            "afp_running": .bool(s.apple2AFPRunning),
+                            "afp_connected_clients": .int(s.apple2AFPConnectedClients),
+                        ]),
                     ])
                 case "gui:retro_proxy":
                     let s = appState.retroProxyService
@@ -277,6 +291,18 @@ extension GUIMCPBackend {
                         "interface": .string(pm.activeInterface),
                         "buffered_count": .int(pm.packets.count),
                         "total_captured": .int(Int(pm.totalCapturedCount)),
+                    ])
+                case "gui:backup":
+                    let bk = appState.backupService
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("backup"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(bk.isSchedulerRunning),
+                        "overdue_count": .int(bk.overdueCount),
+                        "running_count": .int(bk.runningCount),
+                        "jobs": MCPValueCodec.encodeValue(bk.jobStatuses),
                     ])
                 default: return nil
                 }
@@ -610,7 +636,7 @@ extension GUIMCPBackend {
                 ])
 
             case ("gui:netboot", "list_images"):
-                let (images, imagesURL, clientsURL) = await MainActor.run { () -> ([NetBootImageSet], URL, URL) in
+                let (images, imagesURL, clientsURL, a2BootURL) = await MainActor.run { () -> ([NetBootImageSet], URL, URL, URL) in
                     let nb = appState.netBootService
                     let dir = p["images_dir"]?.stringValue.map {
                         URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath($0), isDirectory: true)
@@ -618,7 +644,10 @@ extension GUIMCPBackend {
                     let cDir = p["clients_dir"]?.stringValue.map {
                         URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath($0), isDirectory: true)
                     } ?? nb.resolvedClientsDirectoryURL
-                    return (nb.discoveredImages, dir, cDir)
+                    let bDir = p["boot_dir"]?.stringValue.map {
+                        URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath($0), isDirectory: true)
+                    } ?? nb.resolvedApple2BootDirectoryURL
+                    return (nb.discoveredImages, dir, cDir, bDir)
                 }
                 let resolvedImages: [NetBootImageSet]
                 if p["images_dir"] != nil || images.isEmpty {
@@ -628,20 +657,24 @@ extension GUIMCPBackend {
                     resolvedImages = images
                 }
                 let shadows = NetBootClientShadowInfo.scan(clientsDirectory: clientsURL)
+                let a2Files = A2BootBlockStore.load(fromDirectory: a2BootURL).metadata
                 return .object([
                     "service_id": .string(serviceID),
                     "images_dir": .string(imagesURL.path),
                     "images_count": .int(resolvedImages.count),
                     "images": .array(resolvedImages.map(Self.encodeNetBootImage)),
                     "client_shadows": MCPValueCodec.encodeValue(shadows),
+                    "apple2_boot_files": .array(a2Files.map(Self.encodeA2BootFile)),
                 ])
 
             case ("gui:netboot", "reload_images"):
                 let images = await appState.netBootService.reloadImages()
+                let a2Files = await MainActor.run { appState.netBootService.apple2BootFiles }
                 return .object([
                     "service_id": .string(serviceID),
                     "images_count": .int(images.count),
                     "images": .array(images.map(Self.encodeNetBootImage)),
+                    "apple2_boot_files": .array(a2Files.map(Self.encodeA2BootFile)),
                 ])
 
             case ("gui:arap", "disconnect_client"):
@@ -673,6 +706,77 @@ extension GUIMCPBackend {
                     "action": .string("broadcast_rtmp"),
                     "ok": .bool(true),
                 ])
+
+            case ("gui:backup", "list_jobs"):
+                let manager = await MainActor.run { appState.backupService.manager }
+                let snap = await manager.snapshot()
+                return .object([
+                    "service_id": .string(serviceID),
+                    "gui_service_id": .string(guiID),
+                    "is_scheduler_running": .bool(snap.isSchedulerRunning),
+                    "overdue_count": .int(snap.overdueCount),
+                    "running_count": .int(snap.runningCount),
+                    "jobs": MCPValueCodec.encodeValue(snap.jobs),
+                ])
+
+            case ("gui:backup", "add_job"):
+                let parsed = try MCPServiceConfigParser.parseBackupJob(p)
+                let manager = await MainActor.run { appState.backupService.manager }
+                let saved = try await manager.upsertJob(parsed.job, credentials: parsed.credentials)
+                return .object([
+                    "service_id": .string(serviceID),
+                    "gui_service_id": .string(guiID),
+                    "job": MCPValueCodec.encodeValue(saved),
+                    "ok": .bool(true),
+                ])
+
+            case ("gui:backup", "remove_job"):
+                guard let jobID = p["job_id"]?.stringValue ?? p["id"]?.stringValue, !jobID.isEmpty else {
+                    throw AfterTalkMCPError.invalidArgument("'job_id' is required for remove_job.")
+                }
+                let manager = await MainActor.run { appState.backupService.manager }
+                await manager.removeJob(id: jobID)
+                return .object(["service_id": .string(serviceID), "job_id": .string(jobID), "removed": .bool(true), "ok": .bool(true)])
+
+            case ("gui:backup", "run_now"):
+                guard let jobID = p["job_id"]?.stringValue ?? p["id"]?.stringValue, !jobID.isEmpty else {
+                    throw AfterTalkMCPError.invalidArgument("'job_id' is required for run_now.")
+                }
+                let dryRun = p["dry_run"]?.boolValue ?? false
+                let manager = await MainActor.run { appState.backupService.manager }
+                let manifest = try await manager.runBackupNow(jobID: jobID, dryRun: dryRun)
+                return .object([
+                    "service_id": .string(serviceID),
+                    "job_id": .string(jobID),
+                    "snapshot": MCPValueCodec.encodeValue(manifest.withoutEntries()),
+                    "ok": .bool(manifest.status != .failed),
+                ])
+
+            case ("gui:backup", "cancel"):
+                guard let jobID = p["job_id"]?.stringValue ?? p["id"]?.stringValue, !jobID.isEmpty else {
+                    throw AfterTalkMCPError.invalidArgument("'job_id' is required for cancel.")
+                }
+                let manager = await MainActor.run { appState.backupService.manager }
+                await manager.cancelBackup(jobID: jobID)
+                return .object(["service_id": .string(serviceID), "job_id": .string(jobID), "cancelled": .bool(true), "ok": .bool(true)])
+
+            case ("gui:backup", "list_snapshots"):
+                let manager = await MainActor.run { appState.backupService.manager }
+                if let jobID = p["job_id"]?.stringValue ?? p["id"]?.stringValue, !jobID.isEmpty {
+                    let snaps = try await manager.listSnapshots(forJobID: jobID).map { $0.withoutEntries() }
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "job_id": .string(jobID),
+                        "count": .int(snaps.count),
+                        "snapshots": MCPValueCodec.encodeValue(snaps),
+                    ])
+                }
+                throw AfterTalkMCPError.invalidArgument("'job_id' is required for list_snapshots.")
+
+            case ("gui:backup", "refresh"):
+                let manager = await MainActor.run { appState.backupService.manager }
+                await manager.refreshSnapshots()
+                return try await serviceStatus(serviceID: serviceID)
 
             default:
                 throw AfterTalkMCPError.invalidArgument("Unsupported action '\(action)' for GUI service '\(guiID)'.")
@@ -713,6 +817,19 @@ extension GUIMCPBackend {
         pm.filterASP = parsed.contains(.asp) || parsed.contains(.atp)
         pm.filterPAP = parsed.contains(.pap)
         pm.filterAEP = parsed.contains(.aep)
+    }
+
+    private static func encodeA2BootFile(_ f: A2BootFileInfo) -> Value {
+        .object([
+            "kind": .int(Int(f.kind.rawValue)),
+            "stage": .string(f.kind.stageLabel),
+            "display_name": .string(f.kind.displayName),
+            "nbp_type": .string(f.nbpType),
+            "file_name": .string(f.fileName),
+            "relative_path": .string(f.relativePath),
+            "size_bytes": .int(Int(f.sizeBytes)),
+            "block_count": .int(Int(f.blockCount)),
+        ])
     }
 
     private static func encodeNetBootImage(_ img: NetBootImageSet) -> Value {

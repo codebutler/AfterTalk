@@ -7,24 +7,36 @@ import CImGui
 public struct Popup: UIComponent {
     private let strId: String
     private var flags: Int32
+    private var anchor: ImVec2?
+    private var pivot: ImVec2
     private let content: () -> Void
 
     public init(
         _ strId: String,
         flags: Int32 = 0,
+        anchor: ImVec2? = nil,
+        pivot: ImVec2 = ImVec2(0, 0),
         @UIBuilder content: @escaping () -> Void
     ) {
         self.strId = strId
         self.flags = flags
+        self.anchor = anchor
+        self.pivot = pivot
         self.content = content
     }
 
     public func render() {
         if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
             if NativeWindowManager.shared.isPopupOpen(id: strId) {
-                NativeWindowManager.shared.enqueueMenuPopup(id: strId, content: content)
+                if let anchor {
+                    NativeWindowManager.shared.updatePopupAnchorIfNeeded(id: strId, anchor: anchor)
+                }
+                NativeWindowManager.shared.enqueueMenuPopup(id: strId, anchor: anchor, content: content)
             }
             return
+        }
+        if let anchor {
+            ImGui.SetNextWindowPos(anchor, Int32(ImGuiCond_Always.rawValue), pivot)
         }
         if ImGui.BeginPopup(strId, flags) {
             content()
@@ -361,9 +373,9 @@ public struct OpenPopup: UIComponent {
 
     /// Convenience for use inside action closures (non-builder context).
     @MainActor
-    public static func now(_ strId: String, flags: Int32 = 0) {
+    public static func now(_ strId: String, flags: Int32 = 0, anchor: ImVec2? = nil) {
         if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
-            NativeWindowManager.shared.openPopup(id: strId, anchor: ImGui.GetMousePos())
+            NativeWindowManager.shared.openPopup(id: strId, anchor: anchor ?? ImGui.GetMousePos())
         } else {
             ImGui.OpenPopup(strId, flags)
         }

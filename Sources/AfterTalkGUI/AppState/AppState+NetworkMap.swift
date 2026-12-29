@@ -71,6 +71,10 @@ final class NetworkMapViewState {
     var contextMenuAnchor: ImVec2?
     var inspectorNodeID: String?
     @State var isInspectorOpen: Bool = false
+    /// Trigger flag that opens the Classic Mac Platinum **Choose Icon** modal inside Get Info.
+    @State var pendingOpenIconPicker: Bool = false
+    /// Persisted per-host manual hardware icon overrides keyed by stable identity (MAC / AppleTalk / TCP / hostname).
+    var hardwareIconOverrides: [String: VintageHardwareIcon] = VintageHardwareIconOverrideStore().loadAll()
     /// Progressive multi-protocol Remote Computer Get Info controller (shared by Network Map & Chooser).
     let remoteHostInspector = RemoteHostInspectorController()
     /// Compact feedback string from the most recent Network Map clipboard action.
@@ -78,6 +82,15 @@ final class NetworkMapViewState {
     /// Demo/mock-only FPGetSrvrInfo & OS metadata hints keyed by lowercased server name
     /// (empty in real live discovery; populated by `seedCanonicalMockTopology` so System 6 / 7 / OS 9 icons demo cleanly).
     var demoDeviceHints: [String: (osVersion: String?, machineType: String?, afpVersions: [String])] = [:]
+    /// Live AEP Echo RTT/jitter snapshots keyed by AppleTalk `"net.node"` string for active game lobbies.
+    var gameLatencyByNodeKey: [String: NetworkMapGameLatencyMetrics] = [:]
+    /// Background zero-idle-CPU periodic AEP Echo pinger (created lazily and active ONLY when games exist).
+    var gameLatencyMonitor: NetworkMapGameLatencyMonitor?
+    /// True while offline demo/screenshot latency metrics are seeded (prevents live probing).
+    var isGameLatencyDemoSeeded: Bool = false
+    /// Change-detection keys so idle render frames perform zero work when game lobbies don't change.
+    var lastMonitoredGameTargetsKey: String = ""
+    var lastSyncedP2PGameKey: String = ""
 
     // Drag-and-drop state (#359): last rendered canvas transform/snapshot for drop hit-testing,
     // live hovered drop target action, and optional Platinum drop confirmation dialogs.
@@ -589,6 +602,15 @@ extension AppState {
             return false
         }
 
+        let lwDiagProduct: (printerID: String, product: String)? = {
+            guard let pid = laserWriterUtility.selectedPrinterID,
+                  let prod = laserWriterUtility.diagnostics?.product,
+                  !prod.isEmpty else {
+                return nil
+            }
+            return (pid, prod)
+        }()
+
         func ingestDiscovered(_ entry: DiscoveredServer, forceAFP: Bool = false, forcePrinter: Bool = false) {
             if isLocalSelfHostedEntity(object: entry.object, network: entry.network, node: entry.node) {
                 return
@@ -597,6 +619,7 @@ extension AppState {
             let key = "\(iface.lowercased())|\(entry.object.lowercased())|\(entry.type.lowercased())|\(entry.network).\(entry.node).\(entry.socket)"
             guard seenEntityKeys.insert(key).inserted else { return }
             let hint = knownAFPMachineByName[entry.object.lowercased()]
+            let papProduct = (lwDiagProduct?.printerID == entry.id) ? lwDiagProduct?.product : nil
             nbpInputs.append(NetworkMapNBPEntityInput(
                 id: entry.id,
                 object: entry.object,
@@ -610,6 +633,7 @@ extension AppState {
                 isPrinter: forcePrinter || printerIDs.contains(entry.id),
                 osVersion: hint?.osVersion,
                 machineType: hint?.machineType,
+                papProduct: papProduct,
                 afpVersions: hint?.afpVersions ?? []
             ))
         }
@@ -639,7 +663,7 @@ extension AppState {
             ))
         }
 
-        // 4. TCP/IP AFP servers (Bonjour + SLP) with probed AFP versions & UAMs
+        // 4. TCP/IP AFP servers (Bonjour + SLP) with probed AFP versions, UAMs & `_device-info._tcp` model
         var tcpInputs: [NetworkMapTCPServerInput] = []
         for b in bonjourServers {
             let sigHex = b.serverSignature?.map { String(format: "%02x", $0) }.joined()
@@ -651,7 +675,8 @@ extension AppState {
                 port: b.port,
                 transportKind: "bonjour",
                 serverSignatureHex: sigHex,
-                machineType: hint?.machineType,
+                machineType: b.machineType ?? hint?.machineType,
+                bonjourDeviceModel: b.deviceModel,
                 afpVersions: b.supportedAFPVersions,
                 supportedUAMs: b.supportedUAMs
             ))
@@ -659,6 +684,8 @@ extension AppState {
         for s in slpServers {
             let sigHex = s.serverSignature?.map { String(format: "%02x", $0) }.joined()
             let hint = knownAFPMachineByName[s.displayName.lowercased()]
+            let devModel = bonjourBrowser.deviceModel(forHostName: s.displayName)
+                ?? bonjourBrowser.deviceModel(forHostName: s.serviceName)
             tcpInputs.append(NetworkMapTCPServerInput(
                 id: s.id,
                 name: s.displayName,
@@ -667,6 +694,7 @@ extension AppState {
                 transportKind: "slp",
                 serverSignatureHex: sigHex,
                 machineType: hint?.machineType,
+                bonjourDeviceModel: devModel,
                 afpVersions: s.supportedAFPVersions,
                 supportedUAMs: s.supportedUAMs
             ))
@@ -698,6 +726,7 @@ extension AppState {
             let hint = knownAFPMachineByName[host.name.lowercased()]
             let osVersion = matchedANA?.inventory?.osVersion ?? host.anaEndpoint?.osVersion ?? hint?.osVersion
             let machineModel = matchedANA?.inventory?.machineModel ?? hint?.machineType
+            let macAddress = matchedANA?.inventory?.macAddress
 
             return NetworkMapRemoteHostInput(
                 id: host.id,
@@ -713,7 +742,8 @@ extension AppState {
                 hasPPC: host.programLinkingEndpoint != nil,
                 osVersionBCD: nil,
                 osVersion: osVersion,
-                machineModel: machineModel
+                machineModel: machineModel,
+                macAddress: (macAddress?.isEmpty == false) ? macAddress : nil
             )
         }
 
@@ -798,9 +828,9 @@ extension AppState {
                 let (isRelayed, latencyMs, label): (Bool, Int?, String) = {
                     switch connState {
                     case .connectedDirect(let ms):
-                        return (false, ms, ms.map { "Direct · \($0) ms" } ?? "Direct")
+                        return (false, ms, "Direct")
                     case .connectedRelayed(let ms):
-                        return (true, ms, ms.map { "Relayed · \($0) ms" } ?? "Relayed")
+                        return (true, ms, "Relayed")
                     default:
                         return (false, nil, connState.displayLabel)
                     }
@@ -847,9 +877,9 @@ extension AppState {
                 let (isRelayed, latencyMs, label): (Bool, Int?, String) = {
                     switch connState {
                     case .connectedDirect(let ms):
-                        return (false, ms, ms.map { "Direct · \($0) ms" } ?? "Direct")
+                        return (false, ms, "Direct")
                     case .connectedRelayed(let ms):
-                        return (true, ms, ms.map { "Relayed · \($0) ms" } ?? "Relayed")
+                        return (true, ms, "Relayed")
                     default:
                         return (false, nil, connState.displayLabel)
                     }
@@ -959,9 +989,277 @@ extension AppState {
             p2pPeers: p2pInputs,
             routerGateways: routerInputs,
             arapClients: arapInputs,
-            zones: Array(allZones).sorted()
+            zones: Array(allZones).sorted(),
+            hardwareIconOverrides: networkMapState.hardwareIconOverrides,
+            gameLatencyByNodeKey: networkMapState.gameLatencyByNodeKey
         )
-        return NetworkMapSnapshot.build(from: input)
+        let snapshot = NetworkMapSnapshot.build(from: input)
+        syncGameLobbyMonitoring(for: snapshot)
+        return snapshot
+    }
+
+    /// Syncs discovered LAN game lobby sockets to `P2PService` (for always-on low-latency DDP priority)
+    /// and to the non-blocking `NetworkMapGameLatencyMonitor` (0% idle CPU when no games exist).
+    private func syncGameLobbyMonitoring(for snapshot: NetworkMapSnapshot) {
+        let lobbies = snapshot.activeGameLobbies
+        let sockets = Set(lobbies.map(\.socket))
+        let p2pKey = "\(lobbies.count)|\(sockets.sorted().map(String.init).joined(separator: ","))"
+        if p2pKey != networkMapState.lastSyncedP2PGameKey {
+            networkMapState.lastSyncedP2PGameKey = p2pKey
+            p2pService.updateActiveGameLobbies(count: lobbies.count, sockets: sockets)
+        }
+
+        // Never launch live AEP Echo probes during offline mock/screenshot mode.
+        guard !isInteractiveMockMode, !networkMapState.isGameLatencyDemoSeeded else {
+            return
+        }
+
+        var targetsByKey: [String: NetworkMapGameLatencyMonitor.Target] = [:]
+        for lobby in lobbies {
+            let key = lobby.nodeAddressKey
+            if targetsByKey[key] == nil {
+                targetsByKey[key] = NetworkMapGameLatencyMonitor.Target(
+                    network: lobby.network,
+                    node: lobby.node,
+                    interfaceName: lobby.interfaceName
+                )
+            }
+        }
+        let sortedTargets = targetsByKey.values.sorted { $0.nodeKey < $1.nodeKey }
+        let targetsKey = sortedTargets.map { "\($0.nodeKey)|\($0.interfaceName)" }.joined(separator: ";")
+        guard targetsKey != networkMapState.lastMonitoredGameTargetsKey else { return }
+        networkMapState.lastMonitoredGameTargetsKey = targetsKey
+
+        if sortedTargets.isEmpty {
+            if let monitor = networkMapState.gameLatencyMonitor {
+                Task { await monitor.updateTargets([]) }
+            }
+            if !networkMapState.gameLatencyByNodeKey.isEmpty {
+                networkMapState.gameLatencyByNodeKey.removeAll()
+            }
+            return
+        }
+
+        let monitor: NetworkMapGameLatencyMonitor
+        if let existing = networkMapState.gameLatencyMonitor {
+            monitor = existing
+        } else {
+            let defaultIface = selectedInterfaceName
+            let useXPCDefault = shouldUseHelper(forInterface: defaultIface)
+            let created = NetworkMapGameLatencyMonitor(
+                pollInterval: .seconds(3),
+                maxWindowSize: 8,
+                probe: { target in
+                    await Self.probeGameHostAEPOnce(
+                        target: target,
+                        fallbackInterface: defaultIface,
+                        useXPC: useXPCDefault
+                    )
+                },
+                onUpdate: { [weak self] updated in
+                    Task { @MainActor [weak self] in
+                        guard let self, !self.networkMapState.isGameLatencyDemoSeeded else { return }
+                        self.networkMapState.gameLatencyByNodeKey = updated
+                    }
+                }
+            )
+            networkMapState.gameLatencyMonitor = created
+            monitor = created
+        }
+        Task {
+            await monitor.updateTargets(sortedTargets)
+        }
+    }
+
+    /// Runs a single bounded, non-blocking AEP Echo probe (`DDP type 4`, SAS socket 4)
+    /// against an active game-lobby host and returns RTT in milliseconds (or `nil` on timeout).
+    private static func probeGameHostAEPOnce(
+        target: NetworkMapGameLatencyMonitor.Target,
+        fallbackInterface: String,
+        useXPC: Bool
+    ) async -> Double? {
+        let rawIface = target.interfaceName.isEmpty ? fallbackInterface : target.interfaceName
+        let lower = rawIface.lowercased()
+        let spec: AppleTalkToolTransportSpec
+        if lower.hasPrefix(LToUDPConstants.interfacePrefix),
+           let parsed = LToUDPConstants.parseSpec(rawIface) {
+            spec = .ltoUDP(group: parsed.group, port: parsed.port)
+        } else if lower.hasPrefix(AURPConstants.interfacePrefix),
+                  let parsed = AURPConstants.parseSpec(rawIface) {
+            spec = .aurp(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: AURPConstants.defaultPort)
+        } else {
+            let effectiveIface = (lower.hasPrefix("p2p:") || rawIface.isEmpty) ? fallbackInterface : rawIface
+            guard !effectiveIface.isEmpty else { return nil }
+            spec = .etherTalk(interface: effectiveIface, useXPC: useXPC)
+        }
+
+        let clientSocket: UInt8 = 241
+        let io = spec.makeDatagramIO(socket: clientSocket, preferredNode: nil)
+        do {
+            try await io.open(interface: spec.interfaceSpec, promiscuous: true)
+            let client = AEPPingClient(io: io)
+            let config = AEPPingConfiguration(
+                count: 1,
+                interval: .milliseconds(50),
+                timeout: .milliseconds(900),
+                payloadSize: 16,
+                sourceSocket: clientSocket
+            )
+            let result = try await client.ping(target: target.echoAddress, configuration: config)
+            await io.close()
+            return result.replies.first?.roundTripMilliseconds
+        } catch {
+            await io.close()
+            return nil
+        }
+    }
+
+    // MARK: - Per-Host Hardware Icon Override Persistence & Chooser Icon Resolution
+
+    /// Persists a manual hardware icon override (`nil` = Automatic) for a Network Map node
+    /// keyed by its stable identity (MAC / AppleTalk address / TCP host / hostname).
+    func setHardwareIconOverride(_ icon: VintageHardwareIcon?, for node: NetworkMapNode) {
+        let store = VintageHardwareIconOverrideStore()
+        networkMapState.hardwareIconOverrides = store.setOverride(icon, for: node.hardwareHostIdentity)
+    }
+
+    /// Resolves the 16pt display texture for a Chooser AppleShare server row (honoring
+    /// manual per-host overrides and automatic vintage Mac detection, falling back cleanly
+    /// to the classic `appleShare16` icon when generic).
+    func resolvedChooserServerIcon(for row: ChooserServerRow) -> ImTextureID {
+        let icons = SystemIconTextures.shared
+        let overrides = networkMapState.hardwareIconOverrides
+        let resolved: VintageHardwareIcon?
+
+        switch row {
+        case .discovered(let srv):
+            let identity = VintageHardwareHostIdentity(
+                appleTalkAddress: "\(srv.network).\(srv.node)",
+                hostname: srv.displayName
+            )
+            let hint = networkMapState.demoDeviceHints[srv.displayName.lowercased()]
+            resolved = VintageHardwareIconOverrideStore.resolveOverride(for: identity, in: overrides)
+                ?? VintageHardwareIconCatalog.detectAutomaticHardwareIcon(
+                    isDedicatedPrinter: false,
+                    machineType: hint?.machineType,
+                    displayName: srv.displayName
+                )
+
+        case .bonjour(let srv):
+            let identity = VintageHardwareHostIdentity(
+                tcpHost: srv.resolvedHost,
+                hostname: srv.displayName
+            )
+            resolved = VintageHardwareIconOverrideStore.resolveOverride(for: identity, in: overrides)
+                ?? VintageHardwareIconCatalog.detectAutomaticHardwareIcon(
+                    isDedicatedPrinter: false,
+                    bonjourModel: srv.deviceModel,
+                    machineType: srv.machineType,
+                    displayName: srv.displayName
+                )
+
+        case .slp(let srv):
+            let identity = VintageHardwareHostIdentity(
+                tcpHost: srv.host,
+                hostname: srv.displayName
+            )
+            let devModel = bonjourBrowser.deviceModel(forHostName: srv.displayName)
+                ?? bonjourBrowser.deviceModel(forHostName: srv.serviceName)
+            resolved = VintageHardwareIconOverrideStore.resolveOverride(for: identity, in: overrides)
+                ?? VintageHardwareIconCatalog.detectAutomaticHardwareIcon(
+                    isDedicatedPrinter: false,
+                    bonjourModel: devModel,
+                    displayName: srv.displayName
+                )
+
+        case .saved(let saved):
+            let isAT = saved.transportType == "ethertalk"
+            let identity = VintageHardwareHostIdentity(
+                appleTalkAddress: isAT ? saved.host : nil,
+                tcpHost: isAT ? nil : saved.host,
+                hostname: saved.name
+            )
+            resolved = VintageHardwareIconOverrideStore.resolveOverride(for: identity, in: overrides)
+                ?? VintageHardwareIconCatalog.detectAutomaticHardwareIcon(
+                    isDedicatedPrinter: false,
+                    displayName: saved.name
+                )
+
+        case .sectionHeader:
+            resolved = nil
+        }
+
+        if let hw = resolved {
+            let tex = icons.vintageHardwareIcon32(for: hw)
+            if tex != ImTextureID_Invalid { return tex }
+        }
+        return icons.appleShare16
+    }
+
+    /// Resolves the 16pt display texture for a Chooser Printer row (ImageWriter / StyleWriter /
+    /// LaserWriter from NBP type, cached PAP `product`, or manual per-host override).
+    func resolvedChooserPrinterIcon(for printer: DiscoveredServer) -> ImTextureID {
+        let icons = SystemIconTextures.shared
+        let identity = VintageHardwareHostIdentity(
+            appleTalkAddress: "\(printer.network).\(printer.node)",
+            hostname: printer.displayName
+        )
+        if let manual = VintageHardwareIconOverrideStore.resolveOverride(
+            for: identity,
+            in: networkMapState.hardwareIconOverrides
+        ) {
+            return icons.vintageHardwareIcon32(for: manual)
+        }
+        let papProduct = (laserWriterUtility.selectedPrinterID == printer.id)
+            ? laserWriterUtility.diagnostics?.product
+            : nil
+        let detected = VintageHardwareIconCatalog.hardwareIconForPrinter(
+            nbpTypes: [printer.type],
+            papProduct: papProduct,
+            displayName: printer.displayName
+        )
+        switch detected {
+        case .imageWriter:
+            return icons.imageWriter16 != ImTextureID_Invalid ? icons.imageWriter16 : icons.imageWriter32
+        case .styleWriter:
+            return icons.styleWriter16 != ImTextureID_Invalid ? icons.styleWriter16 : icons.styleWriter32
+        case .laserWriter:
+            return icons.laserWriter16 != ImTextureID_Invalid ? icons.laserWriter16 : icons.laserWriter32
+        default:
+            return icons.vintageHardwareIcon32(for: detected)
+        }
+    }
+
+    /// Resolves the 14–16pt display texture for a Chooser Remote Control computer row.
+    func resolvedChooserRemoteHostIcon(for host: RemoteControlHost) -> ImTextureID {
+        let icons = SystemIconTextures.shared
+        let net = host.anaEndpoint?.network ?? host.timbuktuEndpoint?.network ?? host.programLinkingEndpoint?.network
+        let nd = host.anaEndpoint?.node ?? host.timbuktuEndpoint?.node ?? host.programLinkingEndpoint?.node
+        let atAddr = net.flatMap { n in nd.map { "\(n).\($0)" } }
+        let ip = host.anaEndpoint?.ipAddress ?? host.timbuktuEndpoint?.ipAddress ?? host.programLinkingEndpoint?.ipAddress
+        let matchedANA = anaMachine(for: host)
+        let identity = VintageHardwareHostIdentity(
+            macAddress: matchedANA?.inventory?.macAddress,
+            appleTalkAddress: atAddr,
+            tcpHost: ip,
+            hostname: host.name
+        )
+        if let manual = VintageHardwareIconOverrideStore.resolveOverride(
+            for: identity,
+            in: networkMapState.hardwareIconOverrides
+        ) {
+            return icons.vintageHardwareIcon32(for: manual)
+        }
+        let hint = networkMapState.demoDeviceHints[host.name.lowercased()]
+        if let detected = VintageHardwareIconCatalog.detectAutomaticHardwareIcon(
+            isDedicatedPrinter: false,
+            bonjourModel: bonjourBrowser.deviceModel(forHostName: host.name),
+            machineType: matchedANA?.inventory?.machineModel ?? hint?.machineType,
+            displayName: host.name
+        ) {
+            return icons.vintageHardwareIcon32(for: detected)
+        }
+        return icons.monitor16
     }
 
     // MARK: - Unified Platinum Get Info Inspector Modal
@@ -1188,6 +1486,7 @@ extension AppState {
     /// Closes the Remote Computer Get Info inspector window cleanly.
     func closeNetworkMapInspector() {
         networkMapState.isInspectorOpen = false
+        networkMapState.pendingOpenIconPicker = false
         networkMapState.inspectorNodeID = nil
         networkMapState.clipboardStatusText = ""
         networkMapState.remoteHostInspector.reset()
@@ -1837,6 +2136,13 @@ extension AppState {
         }
     }
 
+    /// Opens Settings -> Peers and launches the Create Invite Link modal so the user can
+    /// invite a friend to join an active AppleTalk LAN game over P2P.
+    func invitePeerFromNetworkMap() {
+        openP2PSettingsWindow()
+        p2pService.openCreateInviteModal()
+    }
+
     /// Copies a structured plain-text summary of a Network Map / Get Info node to the system clipboard.
     func copyNetworkMapNodeInfo(_ node: NetworkMapNode) {
         if let liveInfo = networkMapState.remoteHostInspector.info, liveInfo.id == node.id {
@@ -1863,6 +2169,14 @@ extension AppState {
         }
         if let ms = node.latencyMs {
             lines.append("Latency: \(ms) ms (\(node.isRelayed ? "Relayed" : "Direct"))")
+        }
+        if let gl = node.gameLatency {
+            let risk = gl.isLockstepStallRisk ? " (Lockstep stall risk)" : ""
+            lines.append("AEP Game Latency: \(gl.compactSummary)\(risk)")
+        }
+        if !node.gameLobbies.isEmpty {
+            let names = node.gameLobbies.map(\.tooltipLine).joined(separator: "; ")
+            lines.append("Game Lobbies: \(names)")
         }
         if !node.services.isEmpty {
             lines.append("Services: \(node.services.map(\.displayName).joined(separator: ", "))")

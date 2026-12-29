@@ -605,6 +605,10 @@ public struct AFPVolumeAccess: Sendable, Equatable {
     public var guestReadOnly: Bool
     /// The volume password (FPOpenVol; at most 8 bytes, compared exactly).
     public var password: [UInt8]?
+    /// Whether this volume contains Apple II ProDOS / GS/OS configuration info (`HasConfigInfo`,
+    /// bit 0 `0x01` of the volume flags byte in `FPGetSrvrParms` under AFP 2.0+;
+    /// *Inside AppleTalk, Second Edition* Ch. 13 pp. 13-98–13-99).
+    public var hasConfigInfo: Bool
     /// Default P2P audience when no per-peer override is configured.
     public var p2pAudience: AFPP2PAudience
     /// Per-peer overrides keyed by Ed25519 peerID (hex pubKey).
@@ -616,6 +620,7 @@ public struct AFPVolumeAccess: Sendable, Equatable {
         guestAllowed: Bool = true,
         guestReadOnly: Bool = false,
         password: [UInt8]? = nil,
+        hasConfigInfo: Bool = false,
         p2pAudience: AFPP2PAudience = .localLANOnly,
         peerOverrides: [String: AFPShareAccessLevel] = [:],
         userOverrides: [String: AFPShareAccessLevel] = [:]
@@ -623,6 +628,7 @@ public struct AFPVolumeAccess: Sendable, Equatable {
         self.guestAllowed = guestAllowed
         self.guestReadOnly = guestReadOnly
         self.password = password.map { Array($0.prefix(8)) }
+        self.hasConfigInfo = hasConfigInfo
         self.p2pAudience = p2pAudience
         self.peerOverrides = peerOverrides
         self.userOverrides = userOverrides
