@@ -12,6 +12,7 @@ public import Foundation
 #endif
 public import Utilities
 import Logging
+import Shared
 public import AppleTalkCore
 
 /// AFP client for connecting to vintage Mac file servers
@@ -1171,6 +1172,12 @@ public actor AFPClient {
         // due to MaxReplySize limits, so continue as long as we get ANY items.
         // Bounded: AFP 2.x indexes a directory with a UInt16, so a server
         // that keeps answering cannot make this loop forever or overflow.
+        // Over AppleTalk/ASP, cap MaxReplySize to the ASP reply quantum (4624 B = 8 × 578 B,
+        // Inside AppleTalk, 2nd Ed., Ch. 11 p. 11-11 & Ch. 13 pp. 13-73–13-74) for strict
+        // AFP 2.0/2.1 ASP servers (e.g., Apple A/UX 3.1.1 / AppleShare 3.x afpd).
+        let maxReplySize: UInt16 = transportKind == .appleTalk
+            ? AFPConstants.aspEnumerateMaxReplySize
+            : AFPConstants.enumerateMaxReplySize
         while allItems.count < Int(UInt16.max) {
             let cmd = AFPCommandBuilder.enumerate(
                 volumeID: volumeID,
@@ -1179,6 +1186,7 @@ public actor AFPClient {
                 directoryBitmap: .classicDirectory,
                 reqCount: reqCount,
                 startIndex: currentIndex,
+                maxReplySize: maxReplySize,
                 path: ""
             )
 

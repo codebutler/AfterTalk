@@ -401,7 +401,19 @@ extension AFPSessionHandler {
 
         do {
             let (directory, name) = try await resolve(entry, directoryID, pathname)
-            let items = try await entry.volume.enumerate(directoryID: directory, path: name)
+            let rawItems = try await entry.volume.enumerate(directoryID: directory, path: name)
+
+            // Inside AppleTalk, 2nd Ed., Ch. 13, FPEnumerate, p. 13-74:
+            // If File Bitmap is 0, enumerate only directory offspring (StartIndex indexes directories);
+            // if Directory Bitmap is 0, enumerate only file offspring (StartIndex indexes files).
+            let items: [ServerFileInfo]
+            if fileBitmap == 0 {
+                items = rawItems.filter(\.isDirectory)
+            } else if dirBitmap == 0 {
+                items = rawItems.filter { !$0.isDirectory }
+            } else {
+                items = rawItems
+            }
 
             // Apply startIndex and count
             let startIdx = max(1, Int(startIndex)) - 1  // AFP uses 1-based indexing
@@ -515,7 +527,18 @@ extension AFPSessionHandler {
 
         do {
             let (directory, name) = try await resolve(entry, directoryID, pathname)
-            let items = try await entry.volume.enumerate(directoryID: directory, path: name)
+            let rawItems = try await entry.volume.enumerate(directoryID: directory, path: name)
+
+            // Inside AppleTalk, 2nd Ed., Ch. 13, FPEnumerate, p. 13-74 & Apple Filing Protocol Reference:
+            // If File Bitmap is 0, enumerate only directories; if Directory Bitmap is 0, only files.
+            let items: [ServerFileInfo]
+            if fileBitmap == 0 {
+                items = rawItems.filter(\.isDirectory)
+            } else if dirBitmap == 0 {
+                items = rawItems.filter { !$0.isDirectory }
+            } else {
+                items = rawItems
+            }
 
             let startIdx = startIndex - 1
             if startIdx >= items.count {

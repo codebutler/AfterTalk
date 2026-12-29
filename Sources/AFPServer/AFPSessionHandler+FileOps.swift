@@ -776,13 +776,60 @@ extension AFPSessionHandler {
 
     // MARK: - File Management Commands
 
+    /// Handles `FPCreateFile` (`0x07`; *Inside AppleTalk, 2nd Ed.*, Ch. 13, pp. 13-69–13-70).
+    ///
+    /// Wire request:
+    /// - Byte 0: `0x07` (`FPCreateFile`)
+    /// - Byte 1: `CreateFlag` — bit 7 (`0x80`): `0` = soft create (`kFPObjectExists -5017` if file
+    ///   exists), `1` = hard create (if file exists and is not open, delete and recreate with
+    ///   reinitialized zero-length forks, zeroed FinderInfo/attributes, and `$80000000` backup date;
+    ///   returns `kFPFileBusy -5010` if open, or `kFPObjectTypeErr -5025` if a directory exists).
+    /// - Bytes 2..3: `VolumeID`, Bytes 4..7: `DirectoryID`, followed by `PathType` + `Pathname`.
     func handleCreateFile(_ payload: Data) async -> AFPServerResponse {
         do {
+            let isHardCreate = ((payload.byte(at: 1) ?? 0) & 0x80) != 0
             let (entry, directory, name, _) = try await target(payload)
             guard !name.isEmpty else { return .error(AFPServerResultCode.objectExists.rawValue) }
             guard !isReadOnly(entry) else { return r(readOnlyVolumeError) }
-            logger.debug("CreateFile: vol=\(entry.volumeID) dir=\(directory)")
-            try await entry.volume.createFile(directoryID: directory, name: name)
+            logger.debug("CreateFile: vol=\(entry.volumeID) dir=\(directory) hard=\(isHardCreate)")
+
+            // Inside AppleTalk, 2nd Ed., Ch. 13, FPCreateFile, pp. 13-69–13-70:
+            // - Hard create (CreateFlag bit 7 = 0x80): if a directory exists -> kFPObjectTypeErr (-5025);
+            //   if an open file exists -> kFPFileBusy (-5010); if a closed file exists -> delete & recreate.
+            // - Soft create (CreateFlag bit 7 = 0x00): call volume.createFile directly (avoiding extra
+            //   stat round-trips on host/embedder volumes), remapping ObjectExists to ObjectTypeErr
+            //   only when a directory already exists by that name.
+            if isHardCreate {
+                if let existing = try? await entry.volume.getFileDirParams(directoryID: directory, path: name) {
+                    if existing.isDirectory {
+                        return r(.objectTypeErr)
+                    }
+                    // Reject hard create with kFPFileBusy (-5010) if any open fork in this session
+                    // currently references the target file (Inside AppleTalk p. 13-69).
+                    let isOpen = openForks.values.contains { fork in
+                        fork.volumeID == entry.volumeID
+                            && fork.directoryID == directory
+                            && MacRomanFastRelString.equal(fork.path, name)
+                    }
+                    if isOpen {
+                        return r(.fileBusy)
+                    }
+                    // Delete existing file (clearing both forks, FinderInfo, attributes, and
+                    // enforcing DeleteInhibit) before recreating a fresh empty file.
+                    try await entry.volume.delete(directoryID: directory, path: name)
+                }
+                try await entry.volume.createFile(directoryID: directory, name: name)
+            } else {
+                do {
+                    try await entry.volume.createFile(directoryID: directory, name: name)
+                } catch let err as AFPVolumeError where err.resultCode == AFPServerResultCode.objectExists.rawValue {
+                    if (try? await entry.volume.getFileDirParams(directoryID: directory, path: name))?.isDirectory == true {
+                        return r(.objectTypeErr)
+                    }
+                    return r(.objectExists)
+                }
+            }
+
             shared.noteCatalogMutation(volumeID: entry.volumeID)
             return .success()
         } catch {
