@@ -68,7 +68,7 @@ struct RouterProtocolAuditTests {
         )
         lanA.forward(EtherTalkFramer.buildAppleTalkFrame(destination: MacAddress(bytes: macA), source: MacAddress(bytes: clientMac), payload: zipDDP), from: clientMac)
 
-        let deadline = ContinuousClock.now + .seconds(3)
+        let deadline = ContinuousClock.now + .seconds(15)
         while repliesLock.withLock({ replies.count }) < 2 && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(15))
         }

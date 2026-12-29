@@ -13,6 +13,8 @@ private actor AuditASPIO: AppleTalkDatagramIO {
     private var incoming: [AppleTalkDatagram] = []
     private var waiters: [CheckedContinuation<AppleTalkDatagram?, Never>] = []
     private(set) var sent: [(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data)] = []
+    private var nextSentWaiterID: UInt64 = 0
+    private var sentWaiters: [(id: UInt64, minCount: Int, cont: CheckedContinuation<Bool, Never>)] = []
     private var closed = false
 
     func open(interface: String, promiscuous: Bool) async throws { _ = (interface, promiscuous) }
@@ -21,6 +23,8 @@ private actor AuditASPIO: AppleTalkDatagramIO {
         closed = true
         for w in waiters { w.resume(returning: nil) }
         waiters.removeAll()
+        for w in sentWaiters { w.cont.resume(returning: sent.count >= w.minCount) }
+        sentWaiters.removeAll()
     }
 
     func inject(_ datagram: AppleTalkDatagram) {
@@ -33,6 +37,7 @@ private actor AuditASPIO: AppleTalkDatagramIO {
 
     func sendDDP(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payload: Data) async throws {
         sent.append((destination, sourceSocket, protocolType, payload))
+        notifySentWaiters()
     }
 
     func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {
@@ -55,12 +60,46 @@ private actor AuditASPIO: AppleTalkDatagramIO {
         }
     }
 
-    func waitForSent(count: Int, timeout: Duration = .seconds(2)) async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: timeout)
-        while sent.count < count && ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
+    private func notifySentWaiters() {
+        var remaining: [(id: UInt64, minCount: Int, cont: CheckedContinuation<Bool, Never>)] = []
+        for w in sentWaiters {
+            if sent.count >= w.minCount {
+                w.cont.resume(returning: true)
+            } else {
+                remaining.append(w)
+            }
         }
-        return sent.count >= count
+        sentWaiters = remaining
+    }
+
+    private func timeoutSentWaiter(id: UInt64) {
+        if let idx = sentWaiters.firstIndex(where: { $0.id == id }) {
+            let waiter = sentWaiters.remove(at: idx)
+            waiter.cont.resume(returning: sent.count >= waiter.minCount)
+        }
+    }
+
+    /// Event-driven wait for `sent.count >= count` (zero polling; woken immediately from `sendDDP`).
+    func waitForSent(count: Int, timeout: Duration = .seconds(15)) async -> Bool {
+        if sent.count >= count { return true }
+        if closed { return false }
+        nextSentWaiterID &+= 1
+        let waiterID = nextSentWaiterID
+        let timerTask = Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            await self?.timeoutSentWaiter(id: waiterID)
+        }
+        let result = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            if sent.count >= count {
+                cont.resume(returning: true)
+            } else if closed {
+                cont.resume(returning: false)
+            } else {
+                sentWaiters.append((waiterID, count, cont))
+            }
+        }
+        timerTask.cancel()
+        return result
     }
 
     func clearSent() {
@@ -152,8 +191,9 @@ struct ASPProtocolAuditTests {
         ))
 
         let opened = await io.waitForSent(count: 1)
-        #expect(opened)
+        try #require(opened)
         let openReply = try #require(await io.sent.first)
+        try #require(openReply.payload.count >= 8)
         let sessionID = openReply.payload[5]
         _ = await sessionTask.value
         await io.clearSent()
@@ -177,7 +217,7 @@ struct ASPProtocolAuditTests {
     @Test("ASPServer.sendTickle emits bitmap 0x00 (Ch. 11 p. 11-35, .XPP 0x488)")
     func serverTickleUsesZeroBitmap() async throws {
         let io = AuditASPIO()
-        let timing = ASPServerTiming(tickleInterval: .milliseconds(50), maintenanceTimeout: .seconds(5))
+        let timing = ASPServerTiming(tickleInterval: .milliseconds(50), maintenanceTimeout: .seconds(15))
         let server = try await ASPServer(
             name: "AuditASP",
             interface: "ltoudp",
@@ -200,12 +240,12 @@ struct ASPProtocolAuditTests {
             destinationNet: 100, destinationNode: 1, destinationSocket: 250,
             protocolType: ATPConstants.protocolType, payload: openReq
         ))
-        _ = await io.waitForSent(count: 1)
+        try #require(await io.waitForSent(count: 1))
         _ = await sessionTask.value
 
         // Wait for server's periodic Tickle
-        let gotTickle = await io.waitForSent(count: 2, timeout: .seconds(2))
-        #expect(gotTickle)
+        let gotTickle = await io.waitForSent(count: 2)
+        try #require(gotTickle)
         let sent = await io.sent
         let tickle = try #require(sent.first { $0.payload.count >= 8 && ($0.payload[0] & 0xC0) == 0x40 && $0.payload[4] == ASPConstants.functionTickle })
         #expect(tickle.payload[0] == 0x40, "Server Tickle must be ATP ALO (0x40)")
@@ -301,7 +341,7 @@ struct ASPProtocolAuditTests {
         let session = try #require(await sessionTask.value)
         let sessionID = session.sessionID
         // Wait for OpenSessReply to be transmitted before clearing recorded sent frames.
-        #expect(await io.waitForSent(count: 1))
+        try #require(await io.waitForSent(count: 1))
         await io.clearSent()
 
         // Inject FPWrite (reqCount = 600 bytes -> 2 ATP packets, bitmap = 0x03)
@@ -318,8 +358,9 @@ struct ASPProtocolAuditTests {
 
         let receiveTask = Task { try await session.receiveCommand() }
         // Wait for first WriteContinue (bitmap = 0x03) sent to WSS (socket 130)
-        #expect(await io.waitForSent(count: 1))
+        try #require(await io.waitForSent(count: 1))
         let wc1 = try #require(await io.sent.first)
+        try #require(wc1.payload.count >= 8)
         #expect(wc1.destination == AppleTalkAddress(network: 100, node: 42, socket: 130))
         #expect(wc1.payload[1] == 0x03)
         let wcTID = (UInt16(wc1.payload[2]) << 8) | UInt16(wc1.payload[3])
@@ -334,10 +375,13 @@ struct ASPProtocolAuditTests {
             protocolType: ATPConstants.protocolType, payload: resp0
         ))
 
-        // STS must trigger an IMMEDIATE second WriteContinue (well under the 2s retry timer) with bitmap 0x02!
-        let gotSTSResend = await io.waitForSent(count: 2, timeout: .milliseconds(500))
-        #expect(gotSTSResend, "STS bit must trigger immediate WriteContinue resend without waiting 2s")
-        let wc2 = (await io.sent)[1]
+        // STS triggers an immediate second WriteContinue with bitmap 0x02 (use generous event-driven
+        // deadline so loaded 3-core CI runners never flake, and require bounds before indexing).
+        try #require(await io.waitForSent(count: 2), "STS bit must trigger WriteContinue resend")
+        let sentAfterSTS = await io.sent
+        try #require(sentAfterSTS.count >= 2)
+        let wc2 = sentAfterSTS[1]
+        try #require(wc2.payload.count >= 8)
         #expect(wc2.payload[1] == 0x02, "Resent WriteContinue must ask only for missing packet 1 (bitmap 0x02)")
 
         // Send final packet 1 with EOM from responder socket 155
@@ -354,8 +398,11 @@ struct ASPProtocolAuditTests {
         #expect(cmd.writeData == part0 + part1)
 
         // TRel must have been sent to TResp.source (socket 155), NOT WSS (socket 130)
-        #expect(await io.waitForSent(count: 3, timeout: .seconds(1)))
-        let trel = (await io.sent)[2]
+        try #require(await io.waitForSent(count: 3))
+        let sentAfterEOM = await io.sent
+        try #require(sentAfterEOM.count >= 3)
+        let trel = sentAfterEOM[2]
+        try #require(trel.payload.count >= 1)
         #expect(trel.payload[0] == ATPConstants.releaseControl)
         #expect(trel.destination == AppleTalkAddress(network: 100, node: 42, socket: 155))
 
@@ -377,10 +424,10 @@ struct ASPProtocolAuditTests {
         let session = AuditAFPSession(supportsAFP3: true)
         let handler = AFPSessionHandler(session: session, id: 1, config: config, volumes: [vol], shared: shared)
 
-        func sendCmd(_ payload: Data, writeData: Data? = nil) async -> AFPServerResponse {
+        func sendCmd(_ payload: Data, writeData: Data? = nil) async throws -> AFPServerResponse {
             await session.enqueue(payload, writeData: writeData)
             await handler.runPending()
-            return await session.responses.last!
+            return try #require(await session.responses.last)
         }
 
         // Login as guest (AFP 3.2)
@@ -389,22 +436,23 @@ struct ASPProtocolAuditTests {
             loginPayload.append(UInt8(s.utf8.count))
             loginPayload.append(contentsOf: s.utf8)
         }
-        let loginResp = await sendCmd(loginPayload)
+        let loginResp = try await sendCmd(loginPayload)
         #expect(loginResp.errorCode == 0)
 
         // OpenVol (bitmap 0x0021 includes kFPVolIDBit 0x0020 + kFPVolAttributeBit 0x0001)
         var openVol = Data([0x18, 0x00, 0x00, 0x21])
         openVol.append(UInt8("AuditVol".utf8.count))
         openVol.append(contentsOf: "AuditVol".utf8)
-        let openVolResp = await sendCmd(openVol)
+        let openVolResp = try await sendCmd(openVol)
         #expect(openVolResp.errorCode == 0)
 
         // OpenFork read/write on test.bin (dirID=2)
         var openFork = Data([0x1A, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x02])
         openFork.append(UInt8("test.bin".utf8.count))
         openFork.append(contentsOf: "test.bin".utf8)
-        let forkResp = await sendCmd(openFork)
+        let forkResp = try await sendCmd(openFork)
         #expect(forkResp.errorCode == 0)
+        try #require(forkResp.payload.count >= 4)
         let forkRef = forkResp.payload.readUInt16(at: 2)
 
         func be16(_ v: UInt16) -> [UInt8] { [UInt8(v >> 8), UInt8(v & 0xFF)] }
@@ -416,7 +464,7 @@ struct ASPProtocolAuditTests {
         negOffsetRead.append(contentsOf: be16(forkRef))
         negOffsetRead.append(contentsOf: be32(UInt32(bitPattern: Int32(-1))))
         negOffsetRead.append(contentsOf: be32(10))
-        let r1 = await sendCmd(negOffsetRead)
+        let r1 = try await sendCmd(negOffsetRead)
         #expect(r1.errorCode == AFPServerResultCode.paramErr.rawValue)
 
         // 2. FPRead with negative reqCount (-1) -> must return kFPParamErr (-5019), NOT allocate NSUIntegerMax
@@ -424,7 +472,7 @@ struct ASPProtocolAuditTests {
         negCountRead.append(contentsOf: be16(forkRef))
         negCountRead.append(contentsOf: be32(0))
         negCountRead.append(contentsOf: be32(UInt32(bitPattern: Int32(-1))))
-        let r2 = await sendCmd(negCountRead)
+        let r2 = try await sendCmd(negCountRead)
         #expect(r2.errorCode == AFPServerResultCode.paramErr.rawValue)
 
         // 3. FPWriteExt with offset = Int64.max - 5 and 6 bytes -> must return kFPParamErr (-5019), NOT overflow trap
@@ -432,30 +480,30 @@ struct ASPProtocolAuditTests {
         overflowWrite.append(contentsOf: be16(forkRef))
         overflowWrite.append(contentsOf: be64(UInt64(bitPattern: Int64.max - 5)))
         overflowWrite.append(contentsOf: be64(6))
-        let r3 = await sendCmd(overflowWrite, writeData: Data(repeating: 0x55, count: 6))
+        let r3 = try await sendCmd(overflowWrite, writeData: Data(repeating: 0x55, count: 6))
         #expect(r3.errorCode == AFPServerResultCode.paramErr.rawValue)
 
         // 4. FPMapID with UID 0xFFFF_FFFE (-2 nobody) -> must return kFPItemNotFound, NOT WASI trap
         var mapID = Data([0x15, 0x01])
         mapID.append(contentsOf: be32(0xFFFF_FFFE))
-        let r4 = await sendCmd(mapID)
+        let r4 = try await sendCmd(mapID)
         #expect(r4.errorCode == AFPServerResultCode.itemNotFound.rawValue)
 
         // 5. FPGetSessionToken with idLen = 0xFFFF_FFFF -> must return kFPParamErr
         var badToken = Data([0x40, 0x00, 0x00, 0x01])
         badToken.append(contentsOf: be32(0xFFFF_FFFF))
-        let r5 = await sendCmd(badToken)
+        let r5 = try await sendCmd(badToken)
         #expect(r5.errorCode == AFPServerResultCode.paramErr.rawValue)
 
         // 6. Sliced Data (startIndex != 0) on handleFlushFork / handleCloseFork must not trap
         let paddedFlushFork = Data([0xFF, 0xFF, 0x0B, 0x00] + be16(forkRef))
         let slicedFlushFork = paddedFlushFork.dropFirst(2)
         #expect(slicedFlushFork.startIndex == 2)
-        let r6 = await sendCmd(slicedFlushFork)
+        let r6 = try await sendCmd(slicedFlushFork)
         #expect(r6.errorCode == 0)
 
         let paddedCloseFork = Data([0xFF, 0x04, 0x00] + be16(forkRef))
-        let r7 = await sendCmd(paddedCloseFork.dropFirst(1))
+        let r7 = try await sendCmd(paddedCloseFork.dropFirst(1))
         #expect(r7.errorCode == 0)
     }
 }

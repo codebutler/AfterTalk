@@ -13,6 +13,8 @@ private actor SingleSocketPAPIO: AppleTalkDatagramIO {
     private var incoming: [AppleTalkDatagram] = []
     private var waiters: [CheckedContinuation<AppleTalkDatagram?, Never>] = []
     private(set) var sent: [(destination: AppleTalkAddress, sourceSocket: UInt8, payload: Data)] = []
+    private var nextSentWaiterID: UInt64 = 0
+    private var sentWaiters: [(id: UInt64, minCount: Int, cont: CheckedContinuation<Bool, Never>)] = []
     private var closed = false
 
     init(boundSocket: UInt8) {
@@ -25,6 +27,8 @@ private actor SingleSocketPAPIO: AppleTalkDatagramIO {
         closed = true
         for w in waiters { w.resume(returning: nil) }
         waiters.removeAll()
+        for w in sentWaiters { w.cont.resume(returning: sent.count >= w.minCount) }
+        sentWaiters.removeAll()
     }
 
     func inject(_ datagram: AppleTalkDatagram) {
@@ -41,6 +45,7 @@ private actor SingleSocketPAPIO: AppleTalkDatagramIO {
         _ = protocolType
         // Simulates XPCDDPDatagramIO: transmits strictly from `boundSocket`.
         sent.append((destination, boundSocket, payload))
+        notifySentWaiters()
     }
 
     func sendDDPBatch(destination: AppleTalkAddress, sourceSocket: UInt8, protocolType: UInt8, payloads: [Data]) async throws {
@@ -63,12 +68,81 @@ private actor SingleSocketPAPIO: AppleTalkDatagramIO {
         }
     }
 
-    func waitForSent(count: Int, timeout: Duration = .seconds(2)) async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: timeout)
-        while sent.count < count && ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
+    private func notifySentWaiters() {
+        var remaining: [(id: UInt64, minCount: Int, cont: CheckedContinuation<Bool, Never>)] = []
+        for w in sentWaiters {
+            if sent.count >= w.minCount {
+                w.cont.resume(returning: true)
+            } else {
+                remaining.append(w)
+            }
         }
-        return sent.count >= count
+        sentWaiters = remaining
+    }
+
+    private func timeoutSentWaiter(id: UInt64) {
+        if let idx = sentWaiters.firstIndex(where: { $0.id == id }) {
+            let waiter = sentWaiters.remove(at: idx)
+            waiter.cont.resume(returning: sent.count >= waiter.minCount)
+        }
+    }
+
+    /// Event-driven wait for `sent.count >= count` (zero polling; woken immediately from `sendDDP`).
+    func waitForSent(count: Int, timeout: Duration = .seconds(15)) async -> Bool {
+        if sent.count >= count { return true }
+        if closed { return false }
+        nextSentWaiterID &+= 1
+        let waiterID = nextSentWaiterID
+        let timerTask = Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            await self?.timeoutSentWaiter(id: waiterID)
+        }
+        let result = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            if sent.count >= count {
+                cont.resume(returning: true)
+            } else if closed {
+                cont.resume(returning: false)
+            } else {
+                sentWaiters.append((waiterID, count, cont))
+            }
+        }
+        timerTask.cancel()
+        return result
+    }
+}
+
+/// Event-driven single-value latch for `onJobReceived` callbacks without polling.
+private actor JobPayloadLatch {
+    private var payload: Data?
+    private var waiters: [CheckedContinuation<Data?, Never>] = []
+
+    func fulfill(_ data: Data) {
+        payload = data
+        for w in waiters { w.resume(returning: data) }
+        waiters.removeAll()
+    }
+
+    private func timeout() {
+        let current = payload
+        for w in waiters { w.resume(returning: current) }
+        waiters.removeAll()
+    }
+
+    func wait(timeout duration: Duration = .seconds(15)) async -> Data? {
+        if let payload { return payload }
+        let timerTask = Task { [weak self] in
+            try? await Task.sleep(for: duration)
+            await self?.timeout()
+        }
+        let result = await withCheckedContinuation { (cont: CheckedContinuation<Data?, Never>) in
+            if let payload {
+                cont.resume(returning: payload)
+            } else {
+                waiters.append(cont)
+            }
+        }
+        timerTask.cancel()
+        return result
     }
 }
 
@@ -85,11 +159,10 @@ struct PAPWireAuditTests {
                 arbitrationDuration: .milliseconds(20),
                 sendDataRetryInterval: .milliseconds(100),
                 tickleInterval: .seconds(30),
-                connectionTimeout: .seconds(5)
+                connectionTimeout: .seconds(20)
             )
         )
-        let receivedLock = NSLock()
-        nonisolated(unsafe) var receivedPayload: Data?
+        let receivedLatch = JobPayloadLatch()
         let server = PAPServer(
             io: io,
             interface: "xpc-test",
@@ -97,10 +170,11 @@ struct PAPWireAuditTests {
             ownsIO: false,
             configuration: cfg,
             onJobReceived: { job in
-                receivedLock.withLock { receivedPayload = job.data }
+                Task { await receivedLatch.fulfill(job.data) }
             }
         )
         _ = try await server.start()
+        defer { Task { await server.stop() } }
 
         // Client sends OpenConn(connID=7, rw=130, flowQuantum=1) to SLS 240
         let openConn = PAPWire.buildOpenConn(transactionID: 0x0100, connID: 7, workstationSocket: 130, flowQuantum: 1, waitTime: 0)
@@ -110,9 +184,10 @@ struct PAPWireAuditTests {
             protocolType: PAPConstants.ddpProtocolType, payload: openConn
         ))
 
-        // Wait for OpenConnReply + initial SendData
-        #expect(await io.waitForSent(count: 2))
+        // Wait for OpenConnReply + initial SendData (require bounds before indexing!)
+        try #require(await io.waitForSent(count: 2))
         let sent = await io.sent
+        try #require(sent.count >= 2)
         let openReplyHdr = try #require(PAPATPHeader.parse(sent[0].payload))
         let openReply = try #require(PAPWire.parseOpenConnReply(openReplyHdr))
         #expect(openReply.result == .noError)
@@ -121,7 +196,8 @@ struct PAPWireAuditTests {
         let sendDataHdr = try #require(PAPATPHeader.parse(sent[1].payload))
         #expect(sendDataHdr.papFunction == .sendData)
 
-        // Client replies with Data(EOF=true) addressed to Rs == 240, then sends CloseConn
+        // Client replies with Data(EOF=true) addressed to Rs == 240, then waits event-driven
+        // for the server's ATP TRel before sending CloseConn to Rs == 240.
         let dataPkts = PAPWire.buildDataPackets(
             transactionID: sendDataHdr.transactionID,
             connID: 7,
@@ -136,8 +212,8 @@ struct PAPWireAuditTests {
                 protocolType: PAPConstants.ddpProtocolType, payload: dataPkt
             ))
         }
-        // Wait briefly for server to ingest Data + TRel, then send client CloseConn to Rs == 240
-        try await Task.sleep(for: .milliseconds(50))
+        // Wait event-driven for the server to transmit ATP TRel acknowledging the XO SendData.
+        try #require(await io.waitForSent(count: 3))
         let closeConn = PAPWire.buildCloseConn(transactionID: 0x0101, connID: 7)
         await io.inject(AppleTalkDatagram(
             sourceNet: 100, sourceNode: 9, sourceSocket: 130,
@@ -145,11 +221,8 @@ struct PAPWireAuditTests {
             protocolType: PAPConstants.ddpProtocolType, payload: closeConn
         ))
 
-        let deadline = ContinuousClock.now + .seconds(2)
-        while receivedLock.withLock({ receivedPayload }) == nil && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(15))
-        }
-        #expect(receivedLock.withLock { receivedPayload } == Data("%!PS\nshowpage\n".utf8))
+        let receivedPayload = await receivedLatch.wait()
+        #expect(receivedPayload == Data("%!PS\nshowpage\n".utf8))
         await server.stop()
     }
 

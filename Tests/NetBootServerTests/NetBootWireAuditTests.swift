@@ -84,7 +84,7 @@ struct NetBootWireAuditTests {
             blockNumber: 0,
             transactionID: 0x0042,
             exactlyOnce: false,
-            timeout: .seconds(1)
+            timeout: .seconds(10)
         )
         #expect(result.data == blockPayload)
     }

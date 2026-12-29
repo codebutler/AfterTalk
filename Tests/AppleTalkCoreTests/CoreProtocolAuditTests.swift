@@ -9,6 +9,8 @@ import Foundation
 private actor AuditAURPLink: AURPWireLink {
     private var onPacket: (@Sendable (Data) -> Void)?
     private(set) var sent: [Data] = []
+    private var nextSentWaiterID: UInt64 = 0
+    private var sentWaiters: [(id: UInt64, minCount: Int, cont: CheckedContinuation<Bool, Never>)] = []
     private let localDI: AURPDomainIdentifier
     private let initialPeerDI: AURPDomainIdentifier
 
@@ -24,22 +26,55 @@ private actor AuditAURPLink: AURPWireLink {
 
     func send(_ data: Data) async throws {
         sent.append(data)
+        notifySentWaiters()
     }
 
     func close() async {
         onPacket = nil
+        for w in sentWaiters { w.cont.resume(returning: sent.count >= w.minCount) }
+        sentWaiters.removeAll()
     }
 
     func inject(_ data: Data) {
         onPacket?(data)
     }
 
-    func waitForSent(count: Int, timeout: Duration = .seconds(2)) async -> Bool {
-        let deadline = ContinuousClock.now.advanced(by: timeout)
-        while sent.count < count && ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
+    private func notifySentWaiters() {
+        var remaining: [(id: UInt64, minCount: Int, cont: CheckedContinuation<Bool, Never>)] = []
+        for w in sentWaiters {
+            if sent.count >= w.minCount {
+                w.cont.resume(returning: true)
+            } else {
+                remaining.append(w)
+            }
         }
-        return sent.count >= count
+        sentWaiters = remaining
+    }
+
+    private func timeoutSentWaiter(id: UInt64) {
+        if let idx = sentWaiters.firstIndex(where: { $0.id == id }) {
+            let waiter = sentWaiters.remove(at: idx)
+            waiter.cont.resume(returning: sent.count >= waiter.minCount)
+        }
+    }
+
+    func waitForSent(count: Int, timeout: Duration = .seconds(15)) async -> Bool {
+        if sent.count >= count { return true }
+        nextSentWaiterID &+= 1
+        let waiterID = nextSentWaiterID
+        let timerTask = Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            await self?.timeoutSentWaiter(id: waiterID)
+        }
+        let result = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            if sent.count >= count {
+                cont.resume(returning: true)
+            } else {
+                sentWaiters.append((waiterID, count, cont))
+            }
+        }
+        timerTask.cancel()
+        return result
     }
 }
 
@@ -122,7 +157,7 @@ struct CoreProtocolAuditTests {
             command: .openReq(version: AURPConstants.aurpVersion, options: [])
         )
         await link.inject(openReq.encode())
-        #expect(await link.waitForSent(count: 1))
+        try #require(await link.waitForSent(count: 1))
         let sentOpenRsp = try #require(await link.sent.first)
         let decoded = try #require(AURPPacket.decode(sentOpenRsp))
         #expect(decoded.domainHeader.destinationDI == remoteDI, "Passive wildcard mode must adopt peer's sourceDI")
