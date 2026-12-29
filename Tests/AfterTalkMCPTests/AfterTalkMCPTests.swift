@@ -287,19 +287,23 @@ struct AfterTalkMCPTests {
         try FileManager.default.createDirectory(at: volDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: volDir) }
 
-        // Start a real in-process AFPServerCore on an ephemeral TCP loopback port
-        let tcpPort: UInt16 = UInt16.random(in: 24548...39548)
+        // Start a real in-process AFPServerCore on an OS-assigned ephemeral TCP loopback port
         let afpCfg = AFPServerConfig(
             serverName: "MCPTestMac",
             enableAppleTalk: false,
             enableTCP: true,
-            tcpPort: tcpPort,
+            tcpHost: "127.0.0.1",
+            tcpPort: 0,
+            advertisedTCPAddresses: ["127.0.0.1"],
+            enableBonjour: false,
+            enableSLP: false,
             allowGuest: true
         )
         let volume = LocalFilesystemVolume(name: "Macintosh HD", volumeID: 1, rootPath: volDir)
         let afpServer = try await AFPServerCore(config: afpCfg, volumes: [volume])
         let serverTask = Task { try? await afpServer.start() }
         await afpServer.waitUntilListening()
+        let tcpPort = try #require(await afpServer.boundTCPPort)
         defer {
             Task {
                 await afpServer.stop()
@@ -1016,7 +1020,10 @@ struct AfterTalkMCPTests {
                 "server_name": .string("MCP AFP"),
                 "enable_appletalk": .bool(false),
                 "enable_tcp": .bool(true),
+                "tcp_host": .string("127.0.0.1"),
                 "tcp_port": .int(0),
+                "enable_bonjour": .bool(false),
+                "enable_slp": .bool(false),
                 "allow_guest": .bool(true),
                 "auth_user": .string("testuser"),
                 "auth_pass": .string("aft12345"),
