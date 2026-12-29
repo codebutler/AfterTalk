@@ -19,6 +19,7 @@ import TimeServer
 import ARAPServer
 import NetBootServer
 import RetroProxy
+import AfterTalkClient
 import Utilities
 
 extension StandaloneMCPBackend {
@@ -379,6 +380,31 @@ extension StandaloneMCPBackend {
             }
             services[sid] = ManagedServiceEntry(id: sid, kind: "adsp_bridge", startedAt: Date(), handle: .adspBridge(task: task, summary: summary))
 
+        case "backup":
+            let configURL: URL? = {
+                if let raw = cfg["config_path"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+                    return URL(fileURLWithPath: MCPPathNormalizer.expandLocalPath(raw))
+                }
+                if cfg["use_default_config"]?.boolValue == true {
+                    return AFPBackupManager.defaultConfigURL()
+                }
+                return nil
+            }()
+            let manager = AFPBackupManager(configURL: configURL)
+            if let rawJobs = cfg["jobs"]?.arrayValue {
+                for rawJob in rawJobs {
+                    guard let jobObj = rawJob.objectValue else { continue }
+                    let parsed = try MCPServiceConfigParser.parseBackupJob(jobObj)
+                    _ = try await manager.upsertJob(parsed.job, credentials: parsed.credentials)
+                }
+            }
+            if cfg["start_scheduler"]?.boolValue ?? true {
+                await manager.startScheduler()
+            } else {
+                await manager.refreshSnapshots()
+            }
+            services[sid] = ManagedServiceEntry(id: sid, kind: "backup", startedAt: Date(), handle: .backup(manager: manager))
+
         default:
             throw AfterTalkMCPError.invalidArgument("Unknown service kind '\(kind)'.")
         }
@@ -428,6 +454,8 @@ extension StandaloneMCPBackend {
             await arap.stop()
         case .adspBridge(let task, _):
             task.cancel()
+        case .backup(let manager):
+            await manager.stopScheduler()
         }
 
         await eventBus.notifyResourceUpdated("aftertalk://services")
@@ -517,6 +545,16 @@ extension StandaloneMCPBackend {
             return encodeARAPSnapshot(await arap.snapshot(), serviceID: serviceID)
         case .adspBridge(_, let summary):
             return .object(["service_id": .string(serviceID), "kind": .string("adsp_bridge"), "config": summary])
+        case .backup(let manager):
+            let snap = await manager.snapshot()
+            return .object([
+                "service_id": .string(serviceID),
+                "kind": .string("backup"),
+                "is_scheduler_running": .bool(snap.isSchedulerRunning),
+                "overdue_count": .int(snap.overdueCount),
+                "running_count": .int(snap.runningCount),
+                "jobs": MCPValueCodec.encodeValue(snap.jobs),
+            ])
         }
     }
 
@@ -563,6 +601,20 @@ extension StandaloneMCPBackend {
                         "starttls": .string(rule.startTLS.rawValue),
                     ])
                 }),
+            ])
+        }
+
+        if serviceID.lowercased() == "backup" && lowerAction == "list_snapshots" {
+            guard let rawDest = (p["destination"]?.stringValue ?? p["dest"]?.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawDest.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("'destination' is required for stateless backup list_snapshots.")
+            }
+            let dest = MCPPathNormalizer.expandLocalPath(rawDest)
+            let snaps = await AFPBackupEngine.listSnapshots(in: dest).map { $0.withoutEntries() }
+            return .object([
+                "destination": .string(dest),
+                "count": .int(snaps.count),
+                "snapshots": MCPValueCodec.encodeValue(snaps),
             ])
         }
 
@@ -925,6 +977,83 @@ extension StandaloneMCPBackend {
         case (.router(let router), "broadcast_rtmp"):
             await router.broadcastRTMPNow()
             return .object(["service_id": .string(serviceID), "action": .string("broadcast_rtmp"), "ok": .bool(true)])
+
+        case (.backup(let manager), "list_jobs"):
+            let snap = await manager.snapshot()
+            return .object([
+                "service_id": .string(serviceID),
+                "is_scheduler_running": .bool(snap.isSchedulerRunning),
+                "overdue_count": .int(snap.overdueCount),
+                "running_count": .int(snap.runningCount),
+                "jobs": MCPValueCodec.encodeValue(snap.jobs),
+            ])
+
+        case (.backup(let manager), "add_job"):
+            let parsed = try MCPServiceConfigParser.parseBackupJob(p)
+            let saved = try await manager.upsertJob(parsed.job, credentials: parsed.credentials)
+            return .object([
+                "service_id": .string(serviceID),
+                "job": MCPValueCodec.encodeValue(saved),
+                "ok": .bool(true),
+            ])
+
+        case (.backup(let manager), "remove_job"):
+            guard let jobID = p["job_id"]?.stringValue ?? p["id"]?.stringValue, !jobID.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("'job_id' is required for remove_job.")
+            }
+            await manager.removeJob(id: jobID)
+            return .object(["service_id": .string(serviceID), "job_id": .string(jobID), "removed": .bool(true), "ok": .bool(true)])
+
+        case (.backup(let manager), "run_now"):
+            guard let jobID = p["job_id"]?.stringValue ?? p["id"]?.stringValue, !jobID.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("'job_id' is required for run_now.")
+            }
+            let dryRun = p["dry_run"]?.boolValue ?? false
+            let pw = p["password_env"]?.stringValue.flatMap { ProcessInfo.processInfo.environment[$0] }
+            let vpw = p["volume_password_env"]?.stringValue.flatMap { ProcessInfo.processInfo.environment[$0] }
+            let creds: AFPBackupCredentials? = (pw != nil || vpw != nil)
+                ? AFPBackupCredentials(password: pw, volumePassword: vpw)
+                : nil
+            let manifest = try await manager.runBackupNow(jobID: jobID, dryRun: dryRun, credentials: creds)
+            return .object([
+                "service_id": .string(serviceID),
+                "job_id": .string(jobID),
+                "snapshot": MCPValueCodec.encodeValue(manifest.withoutEntries()),
+                "ok": .bool(manifest.status != .failed),
+            ])
+
+        case (.backup(let manager), "cancel"):
+            guard let jobID = p["job_id"]?.stringValue ?? p["id"]?.stringValue, !jobID.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("'job_id' is required for cancel.")
+            }
+            await manager.cancelBackup(jobID: jobID)
+            return .object(["service_id": .string(serviceID), "job_id": .string(jobID), "cancelled": .bool(true), "ok": .bool(true)])
+
+        case (.backup(let manager), "list_snapshots"):
+            if let jobID = p["job_id"]?.stringValue ?? p["id"]?.stringValue, !jobID.isEmpty {
+                let snaps = try await manager.listSnapshots(forJobID: jobID).map { $0.withoutEntries() }
+                return .object([
+                    "service_id": .string(serviceID),
+                    "job_id": .string(jobID),
+                    "count": .int(snaps.count),
+                    "snapshots": MCPValueCodec.encodeValue(snaps),
+                ])
+            }
+            guard let rawDest = (p["destination"]?.stringValue ?? p["dest"]?.stringValue), !rawDest.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("'job_id' or 'destination' is required for list_snapshots.")
+            }
+            let dest = MCPPathNormalizer.expandLocalPath(rawDest)
+            let snaps = await AFPBackupEngine.listSnapshots(in: dest).map { $0.withoutEntries() }
+            return .object([
+                "service_id": .string(serviceID),
+                "destination": .string(dest),
+                "count": .int(snaps.count),
+                "snapshots": MCPValueCodec.encodeValue(snaps),
+            ])
+
+        case (.backup(let manager), "refresh"):
+            await manager.refreshSnapshots()
+            return try await serviceStatus(serviceID: serviceID)
 
         default:
             throw AfterTalkMCPError.invalidArgument("Unsupported action '\(action)' for service kind '\(entry.kind)'.")

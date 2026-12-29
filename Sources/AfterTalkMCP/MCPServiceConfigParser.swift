@@ -15,6 +15,7 @@
 #if !os(WASI)
 public import Foundation
 public import MCP
+public import AfterTalkClient
 import AppleTalkCore
 public import AFPServer
 public import AppleTalkRouter
@@ -1007,6 +1008,95 @@ public enum MCPServiceConfigParser {
         }
         return defaultInterface ?? NetworkInterfaces.defaultEthernetInterface()
     }
+
+    // MARK: 10. Scheduled Incremental AFP Backups
+
+    /// Parses a backup target dictionary from MCP `service_start(kind: "backup")` or
+    /// `service_action(..., action: "add_job")` into a canonical ``AFPBackupJobConfig``
+    /// plus ephemeral ``AFPBackupCredentials`` read from host environment variables.
+    public static func parseBackupJob(
+        _ dict: [String: Value]
+    ) throws -> (job: AFPBackupJobConfig, credentials: AFPBackupCredentials) {
+        let host = (dict["host"]?.stringValue ?? dict["transport"]?.objectValue?["host"]?.stringValue ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty else {
+            throw AfterTalkMCPError.invalidArgument("'host' is required for a backup target.")
+        }
+        let rawDest = (dict["destination"]?.stringValue ?? dict["dest"]?.stringValue ?? dict["destination_path"]?.stringValue ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawDest.isEmpty else {
+            throw AfterTalkMCPError.invalidArgument("'destination' (local snapshot directory) is required for a backup target.")
+        }
+        let destination = MCPPathNormalizer.expandLocalPath(rawDest)
+
+        let transportObj = dict["transport"]?.objectValue
+        let transportType = (dict["transport_type"]?.stringValue
+            ?? transportObj?["type"]?.stringValue
+            ?? dict["transport"]?.stringValue
+            ?? "tcp").lowercased()
+        let port = UInt16(clamping: dict["port"]?.intValue ?? transportObj?["port"]?.intValue ?? 548)
+        let iface = dict["interface"]?.stringValue ?? transportObj?["interface"]?.stringValue
+        let localNode = (dict["local_node"]?.intValue ?? transportObj?["local_node"]?.intValue).flatMap { UInt8(exactly: $0) }
+        let uam = dict["uam"]?.stringValue
+
+        let volumeName = (dict["volume"]?.stringValue ?? dict["volume_name"]?.stringValue ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let subpath = (dict["subpath"]?.stringValue ?? dict["remote_subpath"]?.stringValue ?? "/")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = (dict["name"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = name.isEmpty ? (volumeName.isEmpty ? host : "\(host) — \(volumeName)") : name
+
+        let scheduleRaw = dict["schedule"]?.stringValue ?? dict["interval"]?.stringValue ?? "daily"
+        guard let interval = AFPBackupScheduleInterval.parse(scheduleRaw) else {
+            throw AfterTalkMCPError.invalidArgument("Invalid backup schedule '\(scheduleRaw)'. Use manual, hourly, daily, or weekly.")
+        }
+
+        let username = (dict["username"]?.stringValue ?? dict["user"]?.stringValue ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let isGuest = dict["is_guest"]?.boolValue ?? dict["guest"]?.boolValue ?? username.isEmpty
+
+        let keep: Int? = (dict["keep"]?.intValue ?? dict["max_snapshots"]?.intValue).flatMap { $0 > 0 ? $0 : nil }
+        let overdueSeconds: Double? = {
+            if let hrs = dict["overdue_hours"]?.doubleValue ?? dict["overdue_hours"]?.intValue.map(Double.init), hrs > 0 {
+                return hrs * 3600.0
+            }
+            if let sec = dict["overdue_after_seconds"]?.doubleValue ?? dict["overdue_after_seconds"]?.intValue.map(Double.init), sec > 0 {
+                return sec
+            }
+            return nil
+        }()
+
+        let job = AFPBackupJobConfig(
+            id: dict["id"]?.stringValue ?? dict["job_id"]?.stringValue ?? UUID().uuidString,
+            name: resolvedName,
+            transport: AFPBackupTransportConfig(
+                transportType: transportType,
+                host: host,
+                port: port,
+                interface: iface,
+                localNode: localNode,
+                uam: uam,
+                savedServerKey: dict["saved_server_key"]?.stringValue
+            ),
+            isGuest: isGuest,
+            username: username,
+            volumeName: volumeName,
+            remoteSubpath: subpath.isEmpty ? "/" : subpath,
+            destinationPath: destination,
+            interval: interval,
+            enabled: dict["enabled"]?.boolValue ?? true,
+            maxSnapshotsToKeep: keep,
+            overdueAfterSeconds: overdueSeconds,
+            includeSystemFolders: dict["include_system_folders"]?.boolValue ?? false
+        )
+
+        let passwordEnv = dict["password_env"]?.stringValue
+        let volPasswordEnv = dict["volume_password_env"]?.stringValue
+        let loginPW = passwordEnv.flatMap { ProcessInfo.processInfo.environment[$0] }
+        let volPW = volPasswordEnv.flatMap { ProcessInfo.processInfo.environment[$0] }
+        return (job, AFPBackupCredentials(password: loginPW, volumePassword: volPW))
+    }
+
     private static func parseUAMValue(_ value: Value?) -> [String]? {
         guard let value else { return nil }
         if let arr = value.arrayValue {

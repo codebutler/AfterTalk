@@ -33,10 +33,13 @@ archives, browse disk images and save a whole app as a single file for safekeepi
 
 Share files with Macs from System 6 through Mac OS 9, Apple A/UX 3.1.1 (EtherTalk Phase 2 /
 AFP 2.0–2.1), early Mac OS X releases (10.0–10.7, including native Time Machine AFP backups via
-`_adisk._tcp`), and even with an Apple IIgs.
+`_adisk._tcp`), and even with an Apple IIgs. Schedule incremental AFP pull-backups into
+timestamped local snapshots to protect aging vintage Mac drives with full data/resource forks
+and Finder metadata.
 
 [Open a shared disk](docs/REFERENCE.md#afp-client-aft-afp-connect) ·
 [Share a folder](docs/REFERENCE.md#afp-server-aft-afp-serve) ·
+[Scheduled backups](docs/REFERENCE.md#scheduled-incremental-afp-backups-aft-afp-backup) ·
 [Browse on Linux](docs/REFERENCE.md#mounting-afp-volumes-on-linux-fuse-3) ·
 [Open in Finder](docs/REFERENCE.md#fskit-extension-macos-26)
 
@@ -54,8 +57,10 @@ vintage AppleTalk printers to iOS, iPadOS, and macOS over **AirPrint / IPP 2.0**
 ## Remote control
 
 Open your vintage Mac’s screen in a window and use your modern keyboard and mouse to
-control it. Send files, chat by text or voice, or broadcast an announcement. To walk
-a friend through a task, share your own screen on their Mac. For older Macs, try **Timbuktu Pro**.
+control it — complete with crisp 1× PNG screenshots, live animated GIF screen recording,
+and a **Keys ▾** menu for Classic Mac shortcuts like `Cmd+Shift+3`, Force Quit, and MacsBug.
+Send files, chat by text or voice, or broadcast an announcement. To walk a friend through
+a task, share your own screen on their Mac. For older Macs, try **Timbuktu Pro**.
 
 Want Finder to list every disk on another Mac? Open the **Script Editor**,
 look up the commands Finder understands and run an AppleScript from your modern computer.
@@ -154,10 +159,11 @@ Linking and Remote Control setup), install the official [Agent Skill](skills/aft
 | Capability | Reference |
 | --- | --- |
 | File sharing (AFP 1.1–3.2 client & server, live shared folders & read-only classic disk images, native Time Machine `_adisk._tcp` targets) | [AFP Client](docs/REFERENCE.md#afp-client-aft-afp-connect) · [AFP Server](docs/REFERENCE.md#afp-server-aft-afp-serve) |
+| Scheduled incremental AFP backups (timestamped hard-linked snapshots, dual-fork + FinderInfo preservation, JSON manifests, overdue health alerts) | [Scheduled Backups (`aft afp backup`)](docs/REFERENCE.md#scheduled-incremental-afp-backups-aft-afp-backup) |
 | Native Finder mounts (macOS FSKit & Linux FUSE 3) | [macOS FSKit](docs/REFERENCE.md#fskit-extension-macos-26) · [Linux FUSE 3](docs/REFERENCE.md#mounting-afp-volumes-on-linux-fuse-3) |
 | AppleTalk, LPR & AirPrint printing (virtual & physical printers, AirPrint/IPP 2.0 bridge, LaserWriter Utility) | [AppleTalk Printing (`aft print`)](docs/REFERENCE.md#appletalk-printing-aft-print) |
-| Remote control — ANA 4.0 / ARD 1.x (Observe, Control, Lock, Chat, Copy Items, Quit, Audio Announce/Talk, Share Screen) | [Apple Network Assistant (`aft ana`)](docs/REFERENCE.md#apple-network-assistant-aft-ana) |
-| Remote control — Timbuktu Pro 3.0–5.0 (System 7.5+ Observe, Control, FlashNote, Service 4 Clipboard Sync) | [Timbuktu Pro (`aft timbuktu`)](docs/REFERENCE.md#timbuktu-pro-remote-control-aft-timbuktu) |
+| Remote control — ANA 4.0 / ARD 1.x (Observe, Control, 1× Screenshot, GIF Recording, Special Keys, Lock, Chat, Copy Items, Quit, Audio Announce/Talk, Share Screen) | [Apple Network Assistant (`aft ana`)](docs/REFERENCE.md#apple-network-assistant-aft-ana) |
+| Remote control — Timbuktu Pro 3.0–5.0 (System 7.5+ Observe, Control, 1× Screenshot, GIF Recording, Special Keys, FlashNote, Service 4 Clipboard Sync) | [Timbuktu Pro (`aft timbuktu`)](docs/REFERENCE.md#timbuktu-pro-remote-control-aft-timbuktu) |
 | Program Linking, Bidirectional Clipboard Sync, AppleScript Engine & Platinum Script Editor | [Program Linking (`aft ppc`)](docs/REFERENCE.md#program-linking--remote-apple-events-aft-ppc) |
 | Retro Web Proxy & TLS Bridge (HTTPS, HTML/CSS rewriting, Wayback, IRC/mail) | [Retro HTTP Proxy & TLS Bridge (`aft proxy`)](docs/REFERENCE.md#retro-http-proxy--tls-bridge-aft-proxy) |
 | MacIP Gateway (IPv4 NAT over AppleTalk for MacTCP & Open Transport) | [MacIP Gateway (`aft macip`)](docs/REFERENCE.md#macip-gateway-aft-macip) |
@@ -167,7 +173,7 @@ Linking and Remote Control setup), install the official [Agent Skill](skills/aft
 | Dial-In Server (ARAP 1.0/2.0 & PPP with auto-detection) | [ARAP & PPP Dial-In (`aft talk arap`)](docs/REFERENCE.md#appletalk-operations-aft-talk) |
 | Classic Mac & Apple II NetBoot Server (PowerPC BSDP/TFTP/AFP + Apple IIgs/IIe `a2boot` ATP & AFP 1.1/2.0) | [Classic Mac & Apple II NetBoot (`aft netboot`)](docs/REFERENCE.md#classic-mac-netboot-server-aft-netboot) |
 | Network Time Server (TimeLord & SNTP/NTP) | [Network Time Server (`aft time`)](docs/REFERENCE.md#network-time-server-aft-time) |
-| Classic Mac Archives, Recursive Unpacker, HFS Disk Images, Resources & Media Previews (`.bin`, `.hqx`, `.sit`, `.zip`, `.dsk`/`.img`/`.smi`, `PICT`, `PNTG` MacPaint, `STAK` HyperCard, `snd `, `styl`) | [Classic Mac Archives & Resources (`aft mac`)](docs/REFERENCE.md#classic-mac-archives-disk-images--resources-aft-mac) · [Recursive AFP Unpack (`aft afp unpack`)](docs/REFERENCE.md#afp-client-aft-afp-connect) |
+| Classic Mac Archives, Recursive Unpacker, HFS Disk Images, ResEdit Resource Viewer & 68K Disassembler (`.bin`, `.hqx`, `.sit`, `.zip`, `.dsk`/`.img`/`.smi`, `DLOG`/`DITL`, `MENU`, `CURS`/`PAT `, `cicn`, `NFNT`, `clut`, `CODE` 68K, `PICT`, `PNTG`, `STAK`, `snd `, `styl`) | [Classic Mac Archives & Resources (`aft mac`)](docs/REFERENCE.md#classic-mac-archives-disk-images--resources-aft-mac) · [Recursive AFP Unpack (`aft afp unpack`)](docs/REFERENCE.md#afp-client-aft-afp-connect) |
 | AI Agents / MCP Server (`aft mcp`) | [Model Context Protocol Server (`aft mcp`)](docs/REFERENCE.md#model-context-protocol-server-aft-mcp) |
 | Channel-Aware Auto-Updates (`aft update`, Sparkle 2, APT/Pacman/AppImage) | [Auto-Updates & Release Automation](docs/REFERENCE.md#channel-aware-auto-updates--release-automation) |
 | WebAssembly Browser App, Virtual LAN Demo & Embed (live Platinum app + Classic Mac emulators on an in-browser AppleTalk LAN, plus WASI embed & browser P2P) | [WebAssembly Browser App & Virtual LAN Demo](docs/REFERENCE.md#webassembly-browser-app-webgl2) · [WebAssembly Embed (`docs/WASM_EMBED.md`)](docs/WASM_EMBED.md) |

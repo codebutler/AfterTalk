@@ -173,6 +173,12 @@ public actor AFPSession {
         get async { await client.serverName }
     }
 
+    /// Currently active volume ID, if a volume is open.
+    public var activeVolumeID: UInt16? {
+        guard let name = currentVolumeName else { return nil }
+        return openVolumes[name]?.volumeID
+    }
+
     // MARK: - Server Messages & Attention Events
 
     /// Chronological history of `AFPServerNotice` events received during this session

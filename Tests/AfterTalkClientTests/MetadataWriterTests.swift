@@ -131,4 +131,38 @@ import Testing
         let file = URL(fileURLWithPath: "/tmp/dir/Report.txt")
         #expect(MetadataWriter.appleDoubleURL(for: file).lastPathComponent == "._Report.txt")
     }
+
+    @Test("Creation date round-trips alongside FinderInfo and ResourceFork")
+    func creationDateRoundTrips() throws {
+        let (file, cleanup) = try makeTempFile()
+        defer { cleanup() }
+
+        let created = Date(timeIntervalSince1970: 1_600_000_000)
+        let fork = Data(repeating: 0xEF, count: 64)
+        try MetadataWriter.writeResourceFork(fork, to: file)
+        try MetadataWriter.writeFinderInfo(sampleFinderInfo, to: file)
+        try MetadataWriter.writeCreationDate(created, to: file)
+
+        #expect(MetadataWriter.readResourceFork(at: file) == fork)
+        #expect(MetadataWriter.readFinderInfo(at: file)?.prefix(8) == Data("TEXTttxt".utf8))
+        let stored = MetadataWriter.readCreationDate(at: file)
+        #expect(Int64((stored?.timeIntervalSince1970 ?? 0).rounded()) == Int64(created.timeIntervalSince1970))
+    }
+
+    @Test("AppleDouble v2 Entry ID 8 dates coexist with FinderInfo and ResourceFork")
+    func appleDoubleDatesCoexistWithFinderInfoAndResourceFork() throws {
+        let created = Date(timeIntervalSince1970: 1_600_000_000)
+        let modified = Date(timeIntervalSince1970: 1_700_000_000)
+        let fork = Data(repeating: 0x42, count: 96)
+        let built = AppleDouble.build(
+            finderInfo: sampleFinderInfo,
+            resourceFork: fork,
+            dates: AppleDouble.FileDates(creationDate: created, modificationDate: modified)
+        )
+        let parsed = try #require(AppleDouble.parse(built))
+        #expect(parsed.finderInfo?.prefix(8) == Data("TEXTttxt".utf8))
+        #expect(parsed.resourceFork == fork)
+        #expect(parsed.dates?.creationDate?.timeIntervalSince1970 == created.timeIntervalSince1970)
+        #expect(parsed.dates?.modificationDate?.timeIntervalSince1970 == modified.timeIntervalSince1970)
+    }
 }
