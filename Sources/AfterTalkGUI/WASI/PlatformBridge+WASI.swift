@@ -10,6 +10,7 @@ import AFPProtocol
 import AppleNetworkAssistant
 import AppleTalkCore
 import CImGui
+import ClassicMacArchives
 import SwiftImGui
 import Utilities
 
@@ -425,6 +426,21 @@ extension PlatformBridge {
         let sidecar = parent.appendingPathComponent("._\(url.lastPathComponent)", isDirectory: false)
         try? FileManager.default.removeItem(at: sidecar)
         removeExportDirIfEmpty(parent)
+    }
+
+    /// Read a browser-picked or virtual-FS file's data fork and optional resource fork on WASI.
+    nonisolated static func readLocalFileForksAsync(
+        at url: URL,
+        maxBytes: Int64
+    ) async throws -> (dataFork: Data, resourceFork: Data?) {
+        let dataFork = try Data(contentsOf: url)
+        guard !dataFork.isEmpty, Int64(dataFork.count) <= maxBytes else {
+            throw ClassicMacArchiveError.archiveLimitExceeded(
+                "'\(url.lastPathComponent)' is empty or exceeds the \(maxBytes / (1024 * 1024)) MB local unpack limit"
+            )
+        }
+        let rsrc = PlatformBridge.readXattr(url.path, name: "com.apple.ResourceFork")
+        return (dataFork, rsrc?.isEmpty == true ? nil : rsrc)
     }
 
     nonisolated static func finalizeExportDirectory(at url: URL) {

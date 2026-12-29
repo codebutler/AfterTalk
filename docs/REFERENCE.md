@@ -69,7 +69,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 - **Program Linking / PPC Toolbox (`Sources/PPCToolbox`, `aft ppc`, `Program Linking`)** - Remote Apple Events over AppleTalk ADSP (`PPCToolBox` NBP discovery, `IPCListPorts`, `PPCStart` with Guest and Users & Groups DES authentication, `PPCWrite`/`PPCRead`/`PPCEnd`) and Mac OS 9 `eppc://` (TCP port 3031 with COBS-ZPE framing and PBKDF2-DES/HMAC-SHA1). Includes pure-Swift WASI-safe `AEDesc` / `'aevt'` binary wire codecs, live `GetAETE` (`'ascr'`/`'gdte'`) scripting dictionary inspection, built-in Finder/Required remote actions (`restart`, `shutdown`, `sleep`, `empty-trash`, `open`, `quit`), and a Platinum **Program Linking** window in AfterTalk
 - **Pure-Swift AppleScript Interpreter & Script Editor (`Sources/AppleScriptEngine`, `aft ppc eval`, `aft ppc run`, `Script Editor`, MCP `applescript_run`)** - Cross-platform, WASI-safe AppleScript lexer, parser, real-time syntax highlighter, evaluator, and live `'aete'` term resolver built on `PPCToolbox`. Supports `tell application ... [of machine ... [of zone ...]]` and `eppc://` targets, nested `'obj '` object specifiers, `whose` filter clauses (`'test'`/`'cmpd'`/`'logi'`), control flow (`if`, `repeat`, `try`/`on error`), user handlers, `delay`, `log`, and a Classic Mac OS Platinum **Script Editor** window with real-time Light & Dark Platinum syntax highlighting, **Check Syntax / Run / Stop**, **Open Dictionary…**, and **Result / Event Log** panes
 - **WebAssembly / WASI Embed, Browser App & Virtual LAN Demo** - Embeddable AppleTalk/AFP station reactor module (`AfterTalkEmbed.wasm`) plus a zero-backend browser P2P client (`scripts/wasm/web/`, see [`docs/WASM_EMBED.md`](WASM_EMBED.md)), the full AfterTalk Platinum app compiled to `wasm32-unknown-wasip1` rendering live in any WebGL2 browser (`scripts/build-wasm-gui.sh` + `scripts/wasm/gui/`), and an interactive browser desktop demo wiring AfterTalk into a pure-JS L2 learning Ethernet switch alongside live Classic Mac OS emulators (`scripts/build-wasm-demo.sh` + `scripts/wasm/demo/`).
-- **Classic Mac Archives & HFS Disk Images (`Sources/ClassicMacArchives`, `aft mac`, `AFPServer`)** - Pure-Swift, cross-platform (macOS, Linux, WASI) codecs for **MacBinary I/II/III** (`.bin`), **BinHex 4.0** (`.hqx`), **StuffIt Classic & StuffIt 5** (`.sit`, Methods 0, 1, 2, 3, 13, 15/Arsenic), **lossless macOS `.zip` (`__MACOSX` AppleDouble v2)** archives, and read-only **Classic HFS / Disk Copy 4.2 / Disk Copy 6.x NDIF (`bcem`) / Apple Partition Map** disk images (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, `.hfv`). Integrated into Platinum Finder with auto-decode/unpack on drag/upload, context-menu decode/unpack/extract/export actions (including **"Export as Mac .zip…"** for files and folders), a read-only Platinum HFS Disk Image browser window, and live read-only AFP disk image sharing (`DiskImageVolume`) preserving CNIDs, data/resource forks, 32-byte FinderInfo, dates, and blessed System Folder metadata
+- **Classic Mac Archives, Recursive Unpacker & HFS Disk Images (`Sources/ClassicMacArchives`, `aft mac`, `aft afp unpack`, `AFPServer`)** - Pure-Swift, cross-platform (macOS, Linux, WASI) codecs for **MacBinary I/II/III** (`.bin`), **BinHex 4.0** (`.hqx`), **StuffIt Classic & StuffIt 5** (`.sit`, Methods 0, 1, 2, 3, 13, 15/Arsenic), **lossless macOS `.zip` (`__MACOSX` AppleDouble v2)** archives, read-only **Classic HFS / Disk Copy 4.2 / Disk Copy 6.x NDIF (`bcem`) / Apple Partition Map** disk images (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, `.hfv`), and **`ClassicMacUnpacker`** for automatic recursive multi-layer peeling (e.g., `.hqx` → `.bin` → `.sit` → `.zip` → `.dsk`/`.img`/`.smi`) with configurable depth and zip-bomb/size/file-count safety guards. Integrated into Platinum Finder with drag-and-drop & **"Unpack Local Archive Here…"** local upload-and-unpack, **"Unpack All Layers Here"** remote nested unpack (with a dismissible Platinum layer-summary banner), context-menu single-step decode/unpack/extract/export actions (including **"Export as Mac .zip…"** for files and folders), a read-only Platinum HFS Disk Image browser window, MCP `mac_unpack_archive`, and live read-only AFP disk image sharing (`DiskImageVolume`) preserving CNIDs, data/resource forks, 32-byte FinderInfo, dates, and blessed System Folder metadata
 - **FSKit Extension** - Native Finder volume support (macOS 26+)
 - **Linux FUSE 3 (`Sources/AFPFuse`)** - Pure-Swift `/dev/fuse` mounting via `aft afp mount` and the AfterTalk desktop app (zero `libfuse3-dev` dependency) with automatic single-flight session reconnection, volume/fork recovery, and native Linux **Settings → FUSE Mounts** status and mount management
 
@@ -325,7 +325,7 @@ In AfterTalk, configure Peer Sharing and manage **Trusted** peers, verify full 6
 
 ### Model Context Protocol Server (`aft mcp`)
 
-Expose all AfterTalk capabilities — AppleTalk discovery/probing/packet dissection, network time queries (`time_query`), AFP file sharing & password changes (`afp_change_password`, plus live `aftertalk://transfers` status & MCP `notifications/progress`), Classic Mac resource/icon/archive/disk-image inspection, AppleTalk & LPR printing, all 10 managed background services, Serverless P2P Trusted Peers, Program Linking (Remote Apple Events), Apple Network Assistant (ANA/ARD) remote administration, screen capture, Share Screen broadcasting, mouse/keyboard control, real-time two-way Text Chat, Audio Announce, dual-fork Copy Items, and Quit Applications (`ana_discover`, `ana_command`, `ana_screenshot`, `ana_input`, `ana_share_screen`, `ana_chat`, `ana_announce_audio`, `ana_copy_items`, `ana_quit_apps`), Timbuktu Pro remote observation, control, and FlashNotes (`timbuktu_discover`, `timbuktu_info`, `timbuktu_screenshot`, `timbuktu_input`, `timbuktu_flashnote`), OS mounts, and live AfterTalk desktop app inspection & control — to AI agents such as Claude Desktop, Cursor, and Claude Code using the official Swift MCP SDK:
+Expose all AfterTalk capabilities — AppleTalk discovery/probing/packet dissection, network time queries (`time_query`), AFP file sharing & password changes (`afp_change_password`, plus live `aftertalk://transfers` status & MCP `notifications/progress`), Classic Mac resource/icon/archive/disk-image inspection & recursive multi-layer unpacking (`mac_unpack_archive`), AppleTalk & LPR printing, all 10 managed background services, Serverless P2P Trusted Peers, Program Linking (Remote Apple Events), Apple Network Assistant (ANA/ARD) remote administration, screen capture, Share Screen broadcasting, mouse/keyboard control, real-time two-way Text Chat, Audio Announce, dual-fork Copy Items, and Quit Applications (`ana_discover`, `ana_command`, `ana_screenshot`, `ana_input`, `ana_share_screen`, `ana_chat`, `ana_announce_audio`, `ana_copy_items`, `ana_quit_apps`), Timbuktu Pro remote observation, control, and FlashNotes (`timbuktu_discover`, `timbuktu_info`, `timbuktu_screenshot`, `timbuktu_input`, `timbuktu_flashnote`), OS mounts, and live AfterTalk desktop app inspection & control — to AI agents such as Claude Desktop, Cursor, and Claude Code using the official Swift MCP SDK:
 
 ```bash
 # Auto-attaches to the running AfterTalk desktop app over an owner-only Unix socket (mcp.sock),
@@ -685,6 +685,22 @@ AFTERTALK_PASSWORD="<old>" AFTERTALK_NEW_PASSWORD="<new>" \
 # afp:/Macintosh HD> passwd
 ```
 
+**Recursive multi-layer local unpack-and-upload (`aft afp unpack`):**
+```bash
+# Dry-run / inspect nested layers (.hqx -> .bin -> .sit -> .zip -> .dsk/.img/.smi) locally
+aft afp unpack ~/Downloads/Marathon.img.sit.hqx --dry-run
+
+# Extract all nested layers to a local directory preserving forks & FinderInfo
+aft afp unpack ~/Downloads/Marathon.img.sit.hqx --output-dir ./unpacked
+
+# Unpack all layers on the modern host CPU and upload directly onto a vintage Mac AFP volume
+AFTERTALK_PASSWORD="<password>" aft afp unpack ~/Downloads/Marathon.img.sit.hqx "/Games" \
+  --host 192.168.1.100 --user <username> --volume "Macintosh HD"
+
+# Configurable guards: --max-depth (default 4), --max-size-mb (default 256), --max-files (default 4096),
+# --no-disk-images, --no-zip, --strict-depth, --no-wrap, --clear-has-been-inited
+```
+
 AFP login greetings, live server broadcast messages, and server shutdown countdown warnings (`FPGetSrvrMsg` and ASP/DSI Attention) are emitted cleanly to `stderr` so `stdout` stays script-safe when piping or running `--command`.
 
 ### AFP Server (`aft afp serve`)
@@ -768,6 +784,8 @@ aft mac encode SimpleText --output SimpleText.zip --format maczip
 # Decode MacBinary / BinHex or extract a StuffIt / Mac .zip archive preserving forks & FinderInfo
 aft mac decode ClassicApp.sit --output-dir ./extracted
 aft mac decode ClassicApp.zip --output-dir ./extracted
+# Peel all nested layers recursively (e.g., .img inside .sit inside .bin inside .hqx)
+aft mac decode ClassicApp.img.sit.bin.hqx --recursive --max-depth 4 --output-dir ./extracted
 
 # Browse and extract files from Classic HFS disk images (.dsk/.img/.smi)
 aft mac diskimage list System75.dsk
