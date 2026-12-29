@@ -253,11 +253,15 @@ AfterTalk talks to TashTalk directly over USB serial (1,000,000 baud, 8N1, RTS/C
 
 *LocalTalk over UDP and TashTalk USB settings in Settings → Network*
 
-From Terminal, pass the serial device path directly:
+From Terminal, pass `--serial-device auto` (or omit `--serial-device` with `--transport tashtalk`) to auto-discover attached TashTalk v2 bridges via Self-ID (`0x04`), or specify the serial device path directly:
 
 ```bash
+aft talk tashtalk
+aft talk discover --serial-device auto
 aft talk discover --serial-device /dev/cu.usbserial-FT1234
 ```
+
+TashTalk connections automatically recover if the USB serial bridge is unplugged or reset, preserving your acquired LocalTalk node ID and 256-bit node bitmap, and exit cleanly on shutdown. For mixed Ethernet/LocalTalk hardware setups, AfterTalk’s L2/DDP Wire Doctor also tolerates BlueSCSI Wi-Fi DaynaPORT’s 4-byte-padded 802.3 LLC lengths, drops bogus Linux 6.9+ `0.0` source datagrams, and sends Extended DDP headers for LocalTalk NBP lookups to support ImageWriter LocalTalk Option cards.
 
 To let Macs on a LocalTalk cable see Ethernet Macs and servers, add both ports in [AppleTalk Router](https://codebutler.github.io/AfterTalk/pr-preview/pr-387/docs/routing/).
 
@@ -305,14 +309,23 @@ AfterTalk is tested against real vintage Mac operating systems in automated QEMU
 
 ## Vintage Macs and Apple IIgs
 
-| System                 | Arch                 | Files                                                         | Print                                                         | Remote                                                    | Scripting                                       | Web Proxy                      | MacIP                         | Dial-In                  | Time                          | NetBoot                        |
-| ---------------------- | -------------------- | ------------------------------------------------------------- | ------------------------------------------------------------- | --------------------------------------------------------- | ----------------------------------------------- | ------------------------------ | ----------------------------- | ------------------------ | ----------------------------- | ------------------------------ |
-| **System 6.0.8**       | 68k                  | Yes (AFP 1.1 over AppleTalk)                                  | Yes (ImageWriter II & LaserWriter)                            | —                                                         | —                                               | —                              | Yes (MacTCP over AppleTalk)   | —                        | Yes (TimeLord over AppleTalk) | —                              |
-| **Apple IIgs**         | GS/OS 6.0.1 · 65C816 | Yes (AFP 1.1 / 2.0 + ProDOS Info)                             | Yes (ImageWriter II & LaserWriter)                            | —                                                         | —                                               | —                              | —                             | —                        | Yes (TimeLord over AppleTalk) | —                              |
-| **System 7.5–7.6.1**   | 68k / PPC            | Yes (AFP 2.1 (AppleTalk; TCP/IP with AppleShare Client 3.7+)) | Yes (ImageWriter II/LQ, LaserWriter, DeskWriter, StyleWriter) | Yes (Timbuktu Pro 3–5)                                    | Yes (Program Linking (ADSP) & AppleScript)      | Yes (Retro Proxy & TLS Bridge) | Yes (MacTCP / Open Transport) | Yes (ARAP 1.0/2.0 & PPP) | Yes (TimeLord over AppleTalk) | —                              |
-| **Mac OS 8.0–8.6**     | 68k / PPC            | Yes (AFP 2.1 / 2.2 (AppleTalk, TCP/IP & SLP on 8.5+))         | Yes (All virtual AppleTalk printers & LPR)                    | Yes (Apple Network Assistant 3.6–4.0 & Timbuktu Pro)      | Yes (Program Linking (ADSP) & AppleScript)      | Yes (Retro Proxy & TLS Bridge) | Yes (Open Transport)          | Yes (ARAP 1.0/2.0 & PPP) | Yes (TimeLord & SNTP (8.5+))  | Yes (NetBoot 1.0 (Mac OS 8.6)) |
-| **Mac OS 9.0–9.2.2**   | PPC                  | Yes (AFP 2.2 (DHCAST128, AppleTalk, TCP/IP & SLP))            | Yes (All virtual AppleTalk printers & LPR)                    | Yes (Apple Network Assistant 4.0, ARD 1.x & Timbuktu Pro) | Yes (Program Linking (ADSP & eppc:// TCP 3031)) | Yes (Retro Proxy & TLS Bridge) | Yes (Open Transport)          | Yes (ARAP 1.0/2.0 & PPP) | Yes (TimeLord & SNTP)         | Yes (NetBoot 2.0 (BSDP))       |
-| **Mac OS X 10.0–10.6** | PPC / Intel          | Yes (AFP 3.0–3.2 over TCP/IP (DHX2, UTF-8, >2 GB, Bonjour))   | Yes (LPR printing)                                            | Yes (Apple Remote Desktop 1.0–1.2)                        | —                                               | —                              | —                             | —                        | —                             | —                              |
+| System                 | Arch                              | Files                                                                                                                                                 | Print                                                                                                 | Remote                                                    | Scripting                                       | Web Proxy                      | MacIP                                                                                                           | Dial-In                  | Time                          | NetBoot                        |
+| ---------------------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------- | ----------------------------------------------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------- | ------------------------ | ----------------------------- | ------------------------------ |
+| **System 6.0.8**       | 68k                               | Yes (AFP 1.1 over AppleTalk)                                                                                                                          | Yes (ImageWriter II & LaserWriter)                                                                    | —                                                         | —                                               | —                              | Yes (MacTCP over AppleTalk)                                                                                     | —                        | Yes (TimeLord over AppleTalk) | —                              |
+| **Apple IIgs**         | GS/OS 6.0.1 · 65C816              | Yes (AFP 1.1 / 2.0 + ProDOS Info)                                                                                                                     | Yes (ImageWriter II & LaserWriter)                                                                    | —                                                         | —                                               | —                              | —                                                                                                               | —                        | Yes (TimeLord over AppleTalk) | —                              |
+| **A/UX 3.1.1**         | 68030 / 68040 · EtherTalk Phase 2 | Yes (AFP 2.0 / 2.1 over AppleTalk ASP (Guest, Cleartext, Randnum; 2 GiB cap — spec-audited & wire-loopback verified, live Snow/hardware run pending)) | Yes (LaserWriter PAP (atprint / lpr) & LPR (spec-audited & wire-loopback verified, live run pending)) | —                                                         | —                                               | —                              | Yes (MacTCP over AppleTalk (IPGATEWAY; spec-audited & wire-loopback verified; native BSD TCP/IP also built in)) | —                        | —                             | —                              |
+| **System 7.5–7.6.1**   | 68k / PPC                         | Yes (AFP 2.1 (AppleTalk; TCP/IP with AppleShare Client 3.7+))                                                                                         | Yes (ImageWriter II/LQ, LaserWriter, DeskWriter, StyleWriter)                                         | Yes (Timbuktu Pro 3–5)                                    | Yes (Program Linking (ADSP) & AppleScript)      | Yes (Retro Proxy & TLS Bridge) | Yes (MacTCP / Open Transport)                                                                                   | Yes (ARAP 1.0/2.0 & PPP) | Yes (TimeLord over AppleTalk) | —                              |
+| **Mac OS 8.0–8.6**     | 68k / PPC                         | Yes (AFP 2.1 / 2.2 (AppleTalk, TCP/IP & SLP on 8.5+))                                                                                                 | Yes (All virtual AppleTalk printers & LPR)                                                            | Yes (Apple Network Assistant 3.6–4.0 & Timbuktu Pro)      | Yes (Program Linking (ADSP) & AppleScript)      | Yes (Retro Proxy & TLS Bridge) | Yes (Open Transport)                                                                                            | Yes (ARAP 1.0/2.0 & PPP) | Yes (TimeLord & SNTP (8.5+))  | Yes (NetBoot 1.0 (Mac OS 8.6)) |
+| **Mac OS 9.0–9.2.2**   | PPC                               | Yes (AFP 2.2 (DHCAST128, AppleTalk, TCP/IP & SLP))                                                                                                    | Yes (All virtual AppleTalk printers & LPR)                                                            | Yes (Apple Network Assistant 4.0, ARD 1.x & Timbuktu Pro) | Yes (Program Linking (ADSP & eppc:// TCP 3031)) | Yes (Retro Proxy & TLS Bridge) | Yes (Open Transport)                                                                                            | Yes (ARAP 1.0/2.0 & PPP) | Yes (TimeLord & SNTP)         | Yes (NetBoot 2.0 (BSDP))       |
+| **Mac OS X 10.0–10.6** | PPC / Intel                       | Yes (AFP 3.0–3.2 over TCP/IP (DHX2, UTF-8, >2 GB, Bonjour))                                                                                           | Yes (LPR printing)                                                                                    | Yes (Apple Remote Desktop 1.0–1.2)                        | —                                               | —                              | —                                                                                                               | —                        | —                             | —                              |
+
+### Apple A/UX 3.1.1 notes
+
+- **Verification status:** Protocol-spec audited against *Inside AppleTalk, Second Edition* and *AFP Version 2.1* and verified via in-process EtherTalk Phase 2 / ASP / AFP / PAP / MacIP wire-loopback test suites (`AUXEtherTalkInteropTests`, `AUXAFPInteropTests`, `AUXPAPInteropTests`, `AUXMacIPInteropTests`). Live verification against a booted A/UX 3.1.1 image (in the [Snow emulator](https://snowemu.com/) or on 68030/68040 Macintosh hardware) is pending and has not yet been executed in the VM lab.
+- **EtherTalk Phase 2 & NBP:** A/UX 3.1.1 speaks native EtherTalk Phase 2 (`appletalk(4)`, IEEE 802.3 + 802.2 LLC/SNAP) on 68030/68040 Macs (SE/30, IIx, IIcx, IIci, IIfx, Quadra 650/700/800/900/950, or Snow) and uses standard NBP types (`AFPServer`, `Workstation`, `LaserWriter`, and `A/UX`) alongside the AEP echoer on DDP socket `4`.
+- **AFP 2.0 / 2.1 & UAMs:** A/UX 3.1.1's integrated System 7.0.1 / AppleShare 3.0.x environment uses `AFPVersion 2.0` / `AFPVersion 2.1` over AppleTalk/ASP (`4624`-byte ASP reply quantum) with `No User Authent` (Guest), `Cleartxt Passwrd`, and `Randnum Exchange` (plus `2-Way Randnum exchange` on AFP 2.1). AfterTalk clamps 32-bit volume capacities to `2 GiB - 1` (`0x7FFFFFFF`) and rejects AFP 2.2+ extended volume bits (`0x0E00`) on AFP 2.0/2.1 sessions.
+- **Unix & MacRoman filenames / forks:** Classic MacRoman `FastRelString` case-insensitive matching applies across AFP shares, `/` in Mac filenames maps to `:` on POSIX host filesystems (and vice versa), host dotfiles (`.*`) are hidden from AFP enumeration to protect `._*` AppleDouble resource-fork sidecars, and dual forks plus 32-byte FinderInfo are preserved.
+- **Printing & MacIP / TCP:** Supports PAP printing to AfterTalk virtual LaserWriters via `atprint` / `lpr` (including unsequenced `SeqNo = 0` legacy `SendData` spoolers) and RFC 1179 LPR (`TCP 515`), plus MacTCP over AppleTalk (`IPGATEWAY`, DDP type `22`, socket `72`) alongside A/UX's built-in BSD TCP/IP stack.
 
 ## Modern host platforms
 
@@ -434,7 +447,13 @@ aft afp serve --interface en0 --tcp --name AfterTalk --read-only \
   --volume "$HOME/Shared Files:Shared Files"
 ```
 
-See [`aft afp serve`](https://codebutler.github.io/AfterTalk/pr-preview/pr-387/docs/cli/#aft-afp-serve) for authentication, guest policies, and transport flags.
+For real vintage hardware deployments, `aft afp serve` also includes built-in classic AFP compatibility guards:
+
+- **Legacy free-space caps (`--legacy-volume-cap 2gb|4gb`):** Cap reported volume capacity for System 7 (`2gb`) or System 7.5–Mac OS 9 / AppleShare 3.7.4 (`4gb`), alongside automatic AppleShare 3.7.4 single-packet ASP `FPGetSrvrInfo` (`<= 578B`) and `ICN#` icon safety.
+- **Per-transport UAM policies (`--uam-policy strict-tcp`, `--appletalk-uams`, `--tcp-uams`):** Allow Guest, Cleartext, or 2-Way Randnum on LocalTalk/EtherTalk while requiring `DHX2` on TCP/IP.
+- **Long names, scripts & Fix-a-Fork (`--mac-encoding shift-jis`, `--unicode-normalization nfc|nfd|preserve`, `--fix-a-fork`):** Preserve host filenames longer than 31 characters across AFP 2.x Finder drag-moves via CNID mangling, support MacRoman and Shift-JIS encodings with NFC/NFD normalization, and optionally restore missing HFS Type/Creator codes automatically without overwriting existing Finder metadata.
+
+See [`aft afp serve`](https://codebutler.github.io/AfterTalk/pr-preview/pr-387/docs/cli/#aft-afp-serve) for every authentication, guest, quirk-guard, and transport flag.
 
 ## As a client
 
@@ -1385,15 +1404,15 @@ Avoid passing passwords directly on the command line (where they appear in proce
 
 Most AppleTalk commands (`talk`, `afp`, `print`, `ppc`, `ana`, `timbuktu`) share the same transport flags:
 
-| Flag                            | Description                                                                                                |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `-i, --interface <iface>`       | Wired Ethernet interface (such as `en0`, `eth0`, `vmenet0`).                                               |
-| `--ltoudp`                      | Use zero-privilege LocalTalk over UDP multicast (`239.192.76.84:1954`).                                    |
-| `--ltoudp-group <group[:port]>` | Custom LocalTalk over UDP multicast group and port.                                                        |
-| `--serial-device <path>`        | TashTalk USB LocalTalk serial device (for example `/dev/cu.usbserial-...` or `/dev/ttyUSB0`).              |
-| `--aurp <host[:port]>`          | Tunnel AppleTalk over AURP (RFC 1504, default UDP port `387`).                                             |
-| `--aurp-local-port <port>`      | Local UDP port for AURP peering (default `387`).                                                           |
-| `--transport <kind>`            | Explicitly pick a transport (`ethertalk`, `ltoudp`, `tashtalk`, `aurp`, or `tcp` / `udp` where supported). |
+| Flag                            | Description                                                                                                                          |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `-i, --interface <iface>`       | Wired Ethernet interface (such as `en0`, `eth0`, `vmenet0`).                                                                         |
+| `--ltoudp`                      | Use zero-privilege LocalTalk over UDP multicast (`239.192.76.84:1954`).                                                              |
+| `--ltoudp-group <group[:port]>` | Custom LocalTalk over UDP multicast group and port.                                                                                  |
+| `--serial-device <path\|auto>`  | TashTalk USB LocalTalk serial device (for example `/dev/cu.usbserial-...`, `/dev/ttyUSB0`, or `auto` for v2 Self-ID auto-discovery). |
+| `--aurp <host[:port]>`          | Tunnel AppleTalk over AURP (RFC 1504, default UDP port `387`).                                                                       |
+| `--aurp-local-port <port>`      | Local UDP port for AURP peering (default `387`).                                                                                     |
+| `--transport <kind>`            | Explicitly pick a transport (`ethertalk`, `ltoudp`, `tashtalk`, `aurp`, or `tcp` / `udp` where supported).                           |
 
 ***
 
@@ -1409,6 +1428,7 @@ Discover zones and services, resolve addresses, send AEP echo pings, inspect liv
 | `aft talk ping <target>`            | Send AppleTalk Echo Protocol (AEP) echo requests                                                                               | `-c, --count <n>` (`0` = unlimited), `--interval <sec>`, `-s, --size <0-585>`, `-t, --timeout <sec>`, `--local-node <1-254>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `aft talk info <target>`            | Multi-protocol Remote Computer / Printer Get Info probe (NBP, AARP/OUI, AEP, AFP, ANA, Timbuktu, PPC, PAP, optional Finder AE) | `--zone <zone>`, `--tcp`, `--port <port>`, `--ping-count <n>`, `--timeout <sec>`, `--deep`, `-u, --user <name>`, `--password-stdin`, `--json`                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `aft talk sniff`                    | Live AppleTalk packet dissector                                                                                                | `--filter <aarp,rtmp,zip,nbp,atp,asp,pap,aep,adsp,ddp>`, `-c, --count <n>`, `--hex`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `aft talk tashtalk`                 | Probe attached USB serial ports via TashTalk v2 Self-ID (`0x04`)                                                               | `--device <path>`, `--timeout-ms <400>`, `--json`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `aft talk dialin` *(alias: `arap`)* | Run unified ARAP 1.0/2.0 & PPP dial-in server over serial or TCP                                                               | `--protocol <auto\|arap\|ppp>`, `--ppp`, `--serial <dev>`, `--list-serial-ports`, `--baud <rate>`, `--no-flow-control`, `--tcp-port <port>`, `--tcp-host <ip>`, `--modem-answer`, `--modem-init <AT>`, `--guest`, `--user <name>`, `--password-stdin`, `--zone <zone>`, `--network <net>`, `--server-name <name>`, `--banner <text>`, `--max-connect-time <sec>`, `--ppp-subnet <cidr>`, `--ppp-gateway <ip>`, `--ppp-pool-start <ip>`, `--ppp-pool-end <ip>`, `--ppp-dns <ip>`, `--ppp-secondary-dns <ip\|none>`, `--ppp-auth <auto\|pap\|chap\|none>`, `--ppp-mru <bytes>`, `--no-icmp-proxy`, `--bridge-port <spec>` |
 
 ```bash
@@ -1487,7 +1507,8 @@ Run a headless AppleShare / AFP 1.1–3.2 server over EtherTalk, LToUDP, TashTal
 
 - **Required:** `-v, --volume <local_path:VolumeName>` (repeatable)
 - **Identity & network:** `--name <AfterTalk>`, `--transport <ethertalk|ltoudp|tashtalk|tcp>`, `-i, --interface`, `--ltoudp`, `--serial-device`, `--local-node`, `--network <65280>`, `--tcp`, `--tcp-only`, `--tcp-host <0.0.0.0>`, `--tcp-port <548>` (`--port`), `--no-bonjour`, `--no-slp`
-- **Access & policies:** `--read-only`, `--auth-user <user>`, `--auth-pass <pass>` (or `AFTERTALK_SERVER_PASSWORD`), `--no-guest`, `--allow-change-password` / `--no-allow-change-password`, `--login-message <text>`, `--min-password-length <n>`, `--disallow-same-password`
+- **Access & policies:** `--read-only`, `--time-machine`, `--quota-mb <mb>`, `--auth-user <user>`, `--auth-pass <pass>` (or `AFTERTALK_SERVER_PASSWORD`), `--no-guest`, `--allow-change-password` / `--no-allow-change-password`, `--login-message <text>`, `--min-password-length <n>`, `--disallow-same-password`
+- **Real-hardware quirk guards:** `--legacy-volume-cap <none|2gb|4gb>`, `--uam-policy <uniform|strict-tcp|modern-tcp>`, `--appletalk-uams <list>`, `--tcp-uams <list>`, `--mac-encoding <macroman|shift-jis>`, `--unicode-normalization <nfc|nfd|preserve>`, `--fix-a-fork`
 
 ```bash
 AFTERTALK_SERVER_PASSWORD="secret" aft afp serve \
@@ -1630,8 +1651,8 @@ aft macip start --interface en0 --subnet 192.168.199.0/24 --dns 1.1.1.1
 Route AppleTalk between Ethernet, TashTalk LocalTalk, LocalTalk over UDP, and AURP tunnels.
 
 - **`aft router start`**:
-  - `-p, --port <spec>` (repeatable): `<iface>:<start-end>:<zone[,zone2]>`, `<iface>:nonseed`, `ltoudp:<net>:<zone>`, `tashtalk@<serial-dev>:<net>:<zone>`, or `udp://<host>:<port>:<start-end>:<zone>`
-  - `--aurp-peer <host[:port]>` (repeatable), `--aurp-local-port <387>`, `--aurp-passive`, `--status-interval <15>` (`0` = topology changes only)
+  - `-p, --port <spec>` (repeatable): `<iface>:<start-end>:<zone[,zone2]>`, `<iface>:nonseed` (bootstraps via ZIP `GetNetInfo`), `ltoudp:<net>:<zone>`, `tashtalk[@<serial-dev>|auto]:<net>:<zone>`, or `udp://<host>:<port>:<start-end>:<zone>`
+  - `--aurp-peer <host[:port]>` (repeatable), `--aurp-local-port <387>`, `--aurp-passive`, `--phase1-transition`, `--no-tashtalk-hotplug`, `--status-interval <15>` (`0` = topology changes only)
 
 ```bash
 aft router start \
@@ -1948,6 +1969,13 @@ On a headless computer or Raspberry Pi, launch `aft mcp --standalone` directly w
 ```
 
 Standalone mode communicates over standard input and output (or `--transport http`) outside the desktop app’s **Clients** list. See [`aft mcp`](https://codebutler.github.io/AfterTalk/pr-preview/pr-387/docs/cli/#aft-mcp--model-context-protocol-server) for every profile, pacing, and HTTP flag.
+
+## Real-hardware service & transport options
+
+When managing services and transports through MCP tools (`talk_list_interfaces`, `service_start`, `service_action`, `service_status`):
+
+- **TashTalk v2 Self-ID & hotplug:** Pass `probe_tashtalk: true` to `talk_list_interfaces` to probe USB serial bridges via Self-ID (`0x04`), omit `serial_device` (or pass `"auto"`) on `type: "tashtalk"` transports, and configure `tashtalk@auto:<net>:<zone>` plus optional `tashtalk_hotplug: false` on `router` services (whose `service_status` counters include `bogus_source_drops`).
+- **Classic AFP server quirk guards (`afp_server`):** Configure `legacy_volume_cap` (`"none"`, `"2gb"`, or `"4gb"`, server-wide or per-volume), `fix_a_fork` / `auto_restore_type_creator` (boolean, server-wide or per-volume), `uam_policy` (`"uniform"`, `"strict-tcp"`, `"modern-tcp"`), `appletalk_uams` / `localtalk_uams` / `ethertalk_uams` / `tcp_uams`, `mac_encoding` (`"macroman"`, `"shift-jis"`), and `unicode_normalization` (`"nfc"`, `"nfd"`, `"preserve"`). Live per-volume `legacy_volume_cap` and `fix_a_fork` updates are also supported via `service_action(action: "update_volume")`.
 
 # WebAssembly
 
