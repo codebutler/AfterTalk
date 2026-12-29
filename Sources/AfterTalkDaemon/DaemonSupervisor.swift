@@ -1840,7 +1840,7 @@ public actor DaemonSupervisor {
         return id
     }
 
-    private func appendBufferedPacket(_ pkt: DecodedAppleTalkPacket) async {
+    internal func appendBufferedPacket(_ pkt: DecodedAppleTalkPacket) async {
         packetBuffer.totalCaptured += 1
         packetBuffer.packets.append(pkt)
         if packetBuffer.packets.count > PacketBufferState.capacity {
