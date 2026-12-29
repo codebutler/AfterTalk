@@ -11,6 +11,7 @@ import MCP
 import AfterTalkMCP
 import AFPProtocol
 import AFPServer
+import AfterTalkClient
 import AppleTalkCore
 import AppleTalkRouter
 import ARAPServer
@@ -28,6 +29,7 @@ extension GUIMCPBackend {
     private static func canonicalGUIServiceID(for kind: String) -> String? {
         switch kind.lowercased() {
         case "afp_server": return "gui:file_sharing"
+        case "backup": return "gui:backup"
         case "print_server", "print", "lpr": return "gui:print_sharing"
         case "airprint_bridge", "airprint": return "gui:airprint_bridge"
         case "router": return "gui:router"
@@ -57,6 +59,7 @@ extension GUIMCPBackend {
             guard let appState else { return [] }
             let all: [(id: String, kind: String, running: Bool)] = [
                 ("gui:file_sharing", "afp_server", appState.fileSharingService.isRunning),
+                ("gui:backup", "backup", appState.backupService.isSchedulerRunning),
                 ("gui:print_sharing", "print_server", appState.printSharingService.isRunning),
                 ("gui:airprint_bridge", "airprint_bridge", appState.printSharingService.isAirPrintRunning),
                 ("gui:router", "router", appState.routerService.isRunning),
@@ -112,6 +115,7 @@ extension GUIMCPBackend {
         let alreadyRunning = await MainActor.run { () -> Bool in
             switch guiID {
             case "gui:file_sharing": return appState.fileSharingService.isRunning
+            case "gui:backup": return appState.backupService.isSchedulerRunning
             case "gui:print_sharing": return appState.printSharingService.isRunning
             case "gui:airprint_bridge": return appState.printSharingService.isAirPrintRunning
             case "gui:router": return appState.routerService.isRunning
@@ -421,6 +425,7 @@ extension GUIMCPBackend {
                 var allowEphemeral = false
                 if hasConfig {
                     let parsed = try MCPServiceConfigParser.parseNetBoot(cfg)
+                    svc.enablePowerPCNetBoot = parsed.enablePowerPCNetBoot
                     svc.imagesDirectory = parsed.imagesDirectory.path
                     svc.clientsDirectory = parsed.clientsDirectory?.path ?? ""
                     svc.serverIPText = parsed.serverIP.description
@@ -448,8 +453,32 @@ extension GUIMCPBackend {
                     svc.netBoot1RouterText = parsed.netBoot1.router?.description ?? ""
                     svc.netBoot1DNSText = parsed.netBoot1.dnsServer?.description ?? ""
                     svc.netBoot1LeaseSeconds = parsed.netBoot1.leaseTimeSeconds
+
+                    svc.enableApple2 = parsed.apple2.isEnabled
+                    if let a2BootDir = parsed.apple2.bootDirectory {
+                        svc.apple2BootDirectory = a2BootDir.path
+                    }
+                    if !parsed.apple2.appleTalkInterface.isEmpty {
+                        svc.apple2Interface = parsed.apple2.appleTalkInterface
+                    }
+                    svc.apple2Zone = parsed.apple2.zone
+                    if let sock = parsed.apple2.socket {
+                        svc.apple2SocketText = "\(sock)"
+                    }
+                    svc.apple2ProDOS16BootBlocksPath = parsed.apple2.proDOS16BootBlocksPath?.path ?? ""
+                    svc.apple2IIeBootBlocksPath = parsed.apple2.appleIIeBootBlocksPath?.path ?? ""
+                    svc.apple2ProDOS16ImagePath = parsed.apple2.proDOS16ImagePath?.path ?? ""
+                    svc.apple2EnableAFP = parsed.apple2.enableAppleTalkAFP
+                    svc.apple2AFPVolumeDirectory = parsed.apple2.afpVolumeDirectory?.path ?? ""
+                    svc.apple2AFPVolumeName = parsed.apple2.afpVolumeName
+                    svc.apple2AFPAllowGuest = parsed.apple2.afpAllowGuest
                 }
-                svc.start(allowEphemeralPort: allowEphemeral)
+                let a2Iface = svc.apple2Interface.isEmpty ? appState.selectedInterfaceName : svc.apple2Interface
+                svc.start(
+                    availableInterfaces: appState.printSharingInterfaces,
+                    useXPC: appState.shouldUseHelper(forInterface: a2Iface),
+                    allowEphemeralPort: allowEphemeral
+                )
 
             case "gui:router":
                 let svc = appState.routerService
@@ -511,6 +540,9 @@ extension GUIMCPBackend {
                 let useXPC = appState.shouldUseHelper(forInterface: iface)
                 appState.packetMonitor.start(transport: .etherTalk(interface: iface, useXPC: useXPC))
 
+            case "gui:backup":
+                appState.backupService.startScheduler()
+
             default:
                 break
             }
@@ -552,6 +584,9 @@ extension GUIMCPBackend {
                 case "gui:packet_monitor":
                     let s = appState.packetMonitor
                     return (false, s.isCapturing, s.errorMessage)
+                case "gui:backup":
+                    let s = appState.backupService
+                    return (false, s.isSchedulerRunning, s.errorMessage)
                 default:
                     return (false, false, "")
                 }
@@ -597,6 +632,7 @@ extension GUIMCPBackend {
                     case "gui:netboot": appState.netBootService.stop(); return true
                     case "gui:arap": appState.arapService.stop(); return true
                     case "gui:packet_monitor": appState.packetMonitor.stop(); return true
+                    case "gui:backup": appState.backupService.stopScheduler(); return true
                     default: return false
                     }
                 }

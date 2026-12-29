@@ -348,7 +348,9 @@ MainActor.assumeIsolated {
             NativeMenuItem("Open Enclosing Folder", shortcut: upArrowShortcut, isEnabled: canOpenParent) {
                 appState.focusedSession?.openEnclosingFolder(appState: appState)
             }
-            NativeMenuItem("Get Info", shortcut: "i", isEnabled: { hasBrowser() || hasMapSelection() }) {
+            NativeMenuItem("Get Info", shortcut: "i", isEnabled: {
+                hasBrowser() || hasMapSelection() || appState.hasSelectedChooserItemForGetInfo()
+            }) {
                 if hasMapSelection(),
                    let selID = appState.networkMapState.selectedNodeID {
                     let snap = appState.buildNetworkMapSnapshot()
@@ -356,6 +358,11 @@ MainActor.assumeIsolated {
                         appState.openNetworkMapInspector(for: node)
                         return
                     }
+                }
+                if appState.hasSelectedChooserItemForGetInfo(),
+                   case .mainWindow = appState._focusedWindow {
+                    appState.openGetInfoForSelectedChooserItem()
+                    return
                 }
                 if let session = appState.focusedSession {
                     if session.selectedItems.isEmpty {
@@ -365,6 +372,8 @@ MainActor.assumeIsolated {
                             appState.openGetInfo(item: item, session: session)
                         }
                     }
+                } else if appState.hasSelectedChooserItemForGetInfo() {
+                    appState.openGetInfoForSelectedChooserItem()
                 }
             }
             NativeMenuItem("Connection Info...", isEnabled: hasBrowser) {
@@ -669,6 +678,12 @@ MainActor.assumeIsolated {
             NativeMenuItem("AppleShare Activity...") {
                 appState.openAppleShareActivityWindow()
             }
+            NativeMenuItem("Backups Settings...") {
+                appState.openBackupsSettingsWindow()
+            }
+            NativeMenuItem("Backup Activity...") {
+                appState.openBackupActivityWindow()
+            }
             NativeMenuItem("Printing Activity...") {
                 appState.openPrintersWindow()
             }
@@ -802,6 +817,14 @@ MainActor.assumeIsolated {
                         return false
                     }) {
                         SetWindowFocus.now(AfterTalkWindowID.appleShareActivity)
+                    }
+                }
+                if appState.showBackupActivity {
+                    NativeMenuItem("Backup Activity", isChecked: {
+                        if case .backupActivity = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.backupActivity)
                     }
                 }
                 if appState.showPrinters {

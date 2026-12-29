@@ -3,7 +3,7 @@ title: MCP & AI assistants
 description: Connect Claude Code, Claude Desktop, Codex, Cursor, VS Code, or any Model Context Protocol (MCP) assistant to AfterTalk.
 ---
 
-AfterTalk exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server so AI assistants can discover vintage Macs, browse and transfer files, inspect resource forks, recursively unpack nested Classic Mac archives (`.hqx`, `.bin`, `.sit`, `.zip`, `.dsk`/`.img`/`.smi`) via `mac_unpack_archive`, manage services, print, and run AppleScript — with per-client approval and optional Read-Only Mode.
+AfterTalk exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server so AI assistants can discover vintage Macs, run unified multi-protocol host probes (`talk_probe` across NBP, AARP/OUI, AEP, AFP, ANA, Timbuktu, Program Linking, PAP, and optional deep Finder Apple Events), browse and transfer files, inspect resource forks, recursively unpack nested Classic Mac archives (`.hqx`, `.bin`, `.sit`, `.zip`, `.dsk`/`.img`/`.smi`) via `mac_unpack_archive`, manage host services (including PowerPC and Apple IIgs/IIe `a2boot` NetBoot via `service_start` / `service_status` / `service_action`), print, and run AppleScript — with per-client approval and optional Read-Only Mode.
 
 > **Archive unpacking over MCP:** In the `core` profile, `mac_unpack_archive` supports read-only dry-run inspection (omit `destination` or pass `"dry_run": true`) to report the unwrapped layer chain, fork sizes, and HFS Type/Creator codes even in **Read-Only Mode**, or writes the unpacked dual-fork Classic Mac tree directly to an `afp` or `local` `FileTarget` destination when mutating tools are permitted.
 
@@ -135,6 +135,14 @@ For clients that connect over Streamable HTTP, turn on **Local HTTP Endpoint** i
 http://127.0.0.1:8748/mcp
 ```
 
+## Classic Mac resource inspection & 68K disassembly
+
+Through `mac_list_resources` and `mac_read_resource` (working uniformly across live AFP files, local files, HFS disk images, and `.bin`/`.hqx`/`.sit` archives), AI assistants can inspect Classic Mac resource forks in structured form:
+
+- **Structured ResEdit decoding (`format: "auto"`):** Decodes `DLOG`/`DITL`, `ALRT`, `WIND`, `MENU`/`MBAR`, `clut`/`pltt`, `vers`, `STR `/`STR#`, `BNDL`/`FREF`, `SIZE`, `cfrg`, `styl`, and `TEXT` directly into JSON alongside formatted text summaries.
+- **Inline media (`format: "auto"` or `"media"`):** Returns PNG `ImageContent` for `PICT`, `cicn`, `CURS`/`crsr`, `PAT `/`ppat`, `NFNT`/`FONT`, and classic icon families (`ICN#`/`icl8`/`icl4`/`ics8`/`ics4`/`ics#`), plus WAV `AudioContent` for `'snd '` sound resources.
+- **Motorola 68000 disassembly (`format: "auto"` or `"disasm"`):** Disassembles `CODE` (Jump Tables and segments), `DRVR`, `WDEF`, `CDEF`, `MDEF`, `LDEF`, `INIT`, and `cdev` resources with Classic Mac A-line OS/Toolbox trap names and MacsBug symbols.
+
 ## Agent Skill
 
 Install AfterTalk’s official [Agent Skill](https://github.com/codebutler/AfterTalk/tree/main/skills/aftertalk) so your assistant knows Classic Mac workflows out of the box — including network discovery, preserving resource forks and Type/Creator codes, recommending [Program Linking](/AfterTalk/docs/linking/) and [Remote Control](/AfterTalk/docs/remote/) (Apple Network Assistant or Timbuktu Pro) for full automation, and falling back cleanly to the `aft` CLI:
@@ -144,6 +152,13 @@ npx skills add codebutler/AfterTalk
 ```
 
 Works with Claude Code, Codex, Cursor, Gemini CLI, and any other [Agent Skills](https://agentskills.io)-compatible client.
+
+## Remote Control & GUI tools
+
+Under the `remote` and `gui` profiles, assistants can also drive live remote sessions and capture screens:
+
+- **`timbuktu_input` & `ana_input`** — Inject clicks, typed text, or Classic Mac ADB special keys and combinations (`action: "key"` with `key` such as `cmd+shift+3`, `cmd+shift+4`, `cmd+opt+esc`, `cmd+power`, `cmd+tab`, `f1`–`f15`, `help`, `clear`, or `del`, plus optional `modifiers`).
+- **`gui_dispatch`** — Trigger Remote Control toolbar actions in an open desktop Remote Control window (`remote_send_key`, `remote_screenshot`, `remote_record_start`, `remote_record_stop`) and inspect active recording state via `gui_get_state`.
 
 ## Run without the desktop app
 
@@ -160,7 +175,15 @@ On a headless computer or Raspberry Pi, launch `aft mcp --standalone` directly w
 }
 ```
 
-Standalone mode communicates over standard input and output (or `--transport http`) outside the desktop app’s **Clients** list. With the `services` or `all` profile, assistants can start, stop, inspect, and control background services — including AppleShare, virtual printers, the **AirPrint / IPP 2.0 Bridge** (`kind: "airprint_bridge"`, with `list_printers` and `list_jobs` actions via `service_action`), Retro Proxy, MacIP, Time, NetBoot, Router, and Dial-In. See [`aft mcp`](/AfterTalk/docs/cli/#aft-mcp--model-context-protocol-server) for every profile, pacing, and HTTP flag.
+## Discovering LAN games & inspecting P2P latency
+
+AI assistants can inspect active Classic Mac multiplayer game lobbies, AEP latency, and P2P priority queue telemetry using existing tools:
+
+- `talk_discover` with `games_only: true` filters NBP discovery to active LAN game lobbies (`game_lobbies`).
+- `talk_probe` includes `jitter_ms` and `lockstep_stall_risk` inside its `ping` AEP Echo report.
+- `p2p_status` reports read-only `ddp_priority_queue` counters (`always_on`, `realtime_dispatched`, `interactive_dispatched`, `background_dispatched`, `background_anti_starvation_dispatched`, and `dropped_background`).
+
+Standalone mode communicates over standard input and output (or `--transport http`) outside the desktop app’s **Clients** list. With the `services` or `all` profile, assistants can start, stop, inspect, and control background services — including AppleShare, **Scheduled Incremental Backups** (`kind: "backup"`, with `list_jobs`, `add_job`, `remove_job`, `run_now`, `cancel`, `list_snapshots`, and `refresh` via `service_action`), virtual printers, the **AirPrint / IPP 2.0 Bridge** (`kind: "airprint_bridge"`, with `list_printers` and `list_jobs` actions via `service_action`), Retro Proxy, MacIP, Time, NetBoot, Router, and Dial-In. See [`aft mcp`](/AfterTalk/docs/cli/#aft-mcp--model-context-protocol-server) for every profile, pacing, and HTTP flag.
 
 ## Real-hardware service & transport options
 

@@ -61,6 +61,11 @@ struct ChooserBodyView: Screen {
         let rows = state.chooserRows
         let service = state.selectedChooserService
 
+        KeyboardShortcut(ImGuiKey(ImGuiKey_I.rawValue), modifiers: .command) { [self] in
+            if !isAnyANAModalOpen {
+                state.openGetInfoForSelectedChooserItem()
+            }
+        }
         KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
             handlePrimaryEnterAction(service: service, rows: rows)
         }
@@ -383,6 +388,9 @@ struct ChooserBodyView: Screen {
                             MenuItem("Connect...") {
                                 state.connectSavedServer(saved)
                             }
+                            MenuItem("Get Info", shortcut: "Cmd+I") {
+                                state.openGetInfoForChooserServerRow(.saved(saved))
+                            }
                             Separator()
                             MenuItem("Forget Server") {
                                 forgetSavedServer(saved)
@@ -393,13 +401,24 @@ struct ChooserBodyView: Screen {
                                 state.syncChooserSelectionIDFromIndex()
                                 handleConnectServer(rows: rows)
                             }
+                            MenuItem("Get Info", shortcut: "Cmd+I") {
+                                state.selectedChooserIndex = Int32(i)
+                                state.syncChooserSelectionIDFromIndex()
+                                state.openGetInfoForChooserServerRow(.discovered(srv))
+                            }
                         case .bonjour(let srv) where srv.hasCompatibleUAM:
                             MenuItem("Connect...") {
                                 state.connectBonjourServer(srv)
                             }
+                            MenuItem("Get Info", shortcut: "Cmd+I") {
+                                state.openGetInfoForChooserServerRow(.bonjour(srv))
+                            }
                         case .slp(let srv) where srv.hasCompatibleUAM:
                             MenuItem("Connect...") {
                                 state.connectSLPServer(srv)
+                            }
+                            MenuItem("Get Info", shortcut: "Cmd+I") {
+                                state.openGetInfoForChooserServerRow(.slp(srv))
                             }
                         default:
                             Dummy(size: ImVec2(0, 0))
@@ -454,7 +473,7 @@ struct ChooserBodyView: Screen {
     @UIBuilder private func renderServerRow(_ row: ChooserServerRow, collision: LiveNameCollisionInfo) -> Void {
         switch row {
         case .discovered(let srv):
-            Image(textureID: SystemIconTextures.shared.appleShare16, size: ImVec2(16, 16))
+            Image(textureID: state.resolvedChooserServerIcon(for: row), size: ImVec2(16, 16))
             SameLine(spacing: 6)
             let key = srv.displayName.lowercased()
             var label = srv.displayName
@@ -472,7 +491,7 @@ struct ChooserBodyView: Screen {
             }
             Text(label)
         case .bonjour(let srv):
-            Image(textureID: SystemIconTextures.shared.appleShare16, size: ImVec2(16, 16))
+            Image(textureID: state.resolvedChooserServerIcon(for: row), size: ImVec2(16, 16))
             SameLine(spacing: 6)
             let key = srv.displayName.lowercased()
             var label = srv.displayName
@@ -491,7 +510,7 @@ struct ChooserBodyView: Screen {
                 Text(label)
             }
         case .slp(let srv):
-            Image(textureID: SystemIconTextures.shared.appleShare16, size: ImVec2(16, 16))
+            Image(textureID: state.resolvedChooserServerIcon(for: row), size: ImVec2(16, 16))
             SameLine(spacing: 6)
             let key = srv.displayName.lowercased()
             var label = srv.displayName
@@ -508,7 +527,7 @@ struct ChooserBodyView: Screen {
                 Text(label)
             }
         case .saved(let saved):
-            Image(textureID: SystemIconTextures.shared.appleShare16, size: ImVec2(16, 16))
+            Image(textureID: state.resolvedChooserServerIcon(for: row), size: ImVec2(16, 16))
             SameLine(spacing: 6)
             Text(PlatinumForm.formatSavedServer(saved))
         case .sectionHeader:
@@ -550,7 +569,7 @@ struct ChooserBodyView: Screen {
                 SelectableList(count: printers.count, selection: selectionBinding) { i in
                     let printer = printers[i]
                     Image(
-                        textureID: SystemIconTextures.shared.printerIcon(forNBPType: printer.type, large: false),
+                        textureID: state.resolvedChooserPrinterIcon(for: printer),
                         size: ImVec2(16, 16)
                     )
                     SameLine(spacing: 6)
@@ -584,6 +603,10 @@ struct ChooserBodyView: Screen {
                                 state.selectPrinter(at: Int32(i))
                                 state.openLaserWriterUtilityWindow(for: p)
                             }
+                        }
+                        MenuItem("Get Info", shortcut: "Cmd+I") {
+                            state.selectPrinter(at: Int32(i))
+                            state.openGetInfoForChooserPrinter(p)
                         }
                         MenuItem("Refresh Status") {
                             state.selectPrinter(at: Int32(i))
@@ -684,7 +707,7 @@ struct ChooserBodyView: Screen {
                         }
 
                         TableNextColumn()
-                        Image(textureID: SystemIconTextures.shared.monitor16, size: ImVec2(14, 14))
+                        Image(textureID: state.resolvedChooserRemoteHostIcon(for: host), size: ImVec2(14, 14))
                         SameLine(spacing: 5)
                         Selectable(
                             "\(displayName)##chooser_rc_row_\(i)",
@@ -733,13 +756,13 @@ struct ChooserBodyView: Screen {
                 : (ana.interface.isEmpty ? "AppleTalk" : NetworkInterfaceDisplay.shortLabel(for: ana.interface))
             let summary = ana.osAndModelSummary.isEmpty ? ana.productLabel : ana.osAndModelSummary
             let locked = ana.isScreenLocked ? " [Screen Locked]" : ""
-            lines.append("ANA / ARD: \(summary) · \(ana.addressString) (\(iface))\(locked)")
+            lines.append("ANA / ARD: \(summary), \(ana.addressString) (\(iface))\(locked)")
         }
         if let tbEP = host.timbuktuEndpoint {
             let transport = tbEP.isIP
                 ? "TCP/IP (UDP \(tbEP.port ?? 407))"
                 : (tbEP.interface.isEmpty ? "AppleTalk ATP/ADSP" : NetworkInterfaceDisplay.shortLabel(for: tbEP.interface))
-            lines.append("Timbuktu: \(tbEP.addressString) (\(transport)) · \(tbEP.statusText)")
+            lines.append("Timbuktu: \(tbEP.addressString) (\(transport)), \(tbEP.statusText)")
         }
         if let ppc = host.programLinkingEndpoint {
             let transport = ppc.isEPPCTCP
@@ -800,6 +823,9 @@ struct ChooserBodyView: Screen {
             renderANAAdminMenuItems(for: machine)
         }
         Separator()
+        MenuItem("Get Info", shortcut: "Cmd+I") { [self] in
+            state.openGetInfoForChooserRemoteControlHost(host)
+        }
         MenuItem("Add IP...") { [self] in
             ana.connectIPProtocol = 0
             ana.connectIPHostDraft = ""

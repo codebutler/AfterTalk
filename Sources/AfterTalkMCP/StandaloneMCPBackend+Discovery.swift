@@ -69,25 +69,27 @@ extension StandaloneMCPBackend {
         zone: String?,
         probeAFP: Bool,
         groupByMachine: Bool,
-        timeoutSeconds: Double
+        timeoutSeconds: Double,
+        gamesOnly: Bool = false
     ) async throws -> Value {
         let lowerType = transport?.type?.lowercased()
         let timeoutDur = Duration.milliseconds(max(250, Int((timeoutSeconds * 1000.0).rounded())))
 
         var nbpEntities: [Value] = []
+        var gameLobbies: [Value] = []
         var zones: [String] = []
         var bonjourList: [Value] = []
         var slpList: [Value] = []
         var p2pPeers: [Value] = []
 
         // 1. Bonjour (_afpovertcp._tcp)
-        if lowerType == nil || lowerType == "bonjour" || lowerType == "tcp" {
+        if !gamesOnly && (lowerType == nil || lowerType == "bonjour" || lowerType == "tcp") {
             let found = await AFPServerProber.discoverBonjour(timeout: min(timeoutDur, .seconds(2)), probeServers: probeAFP)
             bonjourList = found.map { MCPValueCodec.encodeValue($0) }
         }
 
         // 2. SLP (UDP 427)
-        if lowerType == nil || lowerType == "slp" || lowerType == "tcp" {
+        if !gamesOnly && (lowerType == nil || lowerType == "slp" || lowerType == "tcp") {
             if let found = try? await AFPServerProber.discoverSLP(timeout: min(timeoutDur, .seconds(2))) {
                 slpList = found.map { srv in
                     .object([
@@ -134,8 +136,9 @@ extension StandaloneMCPBackend {
             if let tx = try? resolveAppleTalkTransport(transport),
                let opened = try? await openDatagramIO(transport: tx, replySocket: 0x20) {
                 do {
-                    let effectiveType = nbpType ?? "AFPServer"
+                    let effectiveType = gamesOnly ? "=" : (nbpType ?? "AFPServer")
                     let effectiveObject = nbpObject ?? "="
+                    let effectiveAllZones = (zone == "*") || (gamesOnly && zone == nil)
                     let (_, inspection) = try await AppleTalkZoneDiscovery.inspectNetwork(
                         interface: opened.interface,
                         io: opened.io,
@@ -143,7 +146,7 @@ extension StandaloneMCPBackend {
                         object: effectiveObject,
                         type: effectiveType,
                         targetZone: zone == "*" ? nil : zone,
-                        queryAllZones: zone == "*",
+                        queryAllZones: effectiveAllZones,
                         probeTimeout: .milliseconds(350),
                         queryTimeout: timeoutDur,
                         lookupTimeout: timeoutDur
@@ -151,7 +154,10 @@ extension StandaloneMCPBackend {
                     await opened.io.close()
                     zones = inspection.zones
                     var entityValues: [Value] = []
-                    for entity in inspection.entities {
+                    let filteredEntities = gamesOnly
+                        ? inspection.entities.filter(\.isGameLobby)
+                        : inspection.entities
+                    for entity in filteredEntities {
                         let addrStr = "\(entity.network).\(entity.node).\(entity.socket)"
                         entityValues.append(.object([
                             "object": .string(entity.object),
@@ -163,6 +169,18 @@ extension StandaloneMCPBackend {
                             "node": .int(Int(entity.node)),
                             "socket": .int(Int(entity.socket)),
                         ]))
+                        if entity.isGameLobby {
+                            gameLobbies.append(.object([
+                                "game_title": .string(entity.friendlyTypeName),
+                                "lobby_name": .string(entity.object),
+                                "nbp_type": .string(entity.type),
+                                "zone": .string(entity.zone),
+                                "address": .string(addrStr),
+                                "network": .int(Int(entity.network)),
+                                "node": .int(Int(entity.node)),
+                                "socket": .int(Int(entity.socket)),
+                            ]))
+                        }
                     }
                     nbpEntities = entityValues
                 } catch {
@@ -176,6 +194,7 @@ extension StandaloneMCPBackend {
         var result: [String: Value] = [
             "zones": .array(zones.map { .string($0) }),
             "nbp_entities": .array(nbpEntities),
+            "game_lobbies": .array(gameLobbies),
             "bonjour_servers": .array(bonjourList),
             "slp_servers": .array(slpList),
             "p2p_peers": .array(p2pPeers),
@@ -235,9 +254,16 @@ extension StandaloneMCPBackend {
         transport: TransportSpec?,
         checks: [String]?,
         pingCount: Int,
-        payloadSize: Int
+        payloadSize: Int,
+        deep: Bool = false,
+        username: String? = nil,
+        password: String? = nil
     ) async throws -> Value {
-        let wanted = Set((checks ?? ["resolve", "ping", "afp", "session"]).map { $0.lowercased() })
+        let rawChecks = Set((checks ?? ["resolve", "ping", "afp", "ana", "timbuktu", "ppc", "pap", "session"]).map { $0.lowercased() })
+        let allRequested = rawChecks.contains("all")
+        let wanted: Set<String> = allRequested
+            ? ["resolve", "ping", "afp", "ana", "timbuktu", "ppc", "pap", "finder", "time", "session"]
+            : rawChecks
         var out: [String: Value] = ["target": .string(target)]
 
         // Check active sessions first
@@ -263,158 +289,199 @@ extension StandaloneMCPBackend {
             ?? savedMatch?.transportType.lowercased()
             ?? NetworkInterfaces.detectTransport(from: effectiveHost)
 
+        let runDeep = deep || wanted.contains("finder")
+        let options = RemoteHostProbeOptions(
+            probeNBP: inferredMode != "tcp" && (wanted.contains("resolve") || wanted.contains("afp") || wanted.contains("ana") || wanted.contains("timbuktu") || wanted.contains("ppc") || wanted.contains("pap")),
+            probeAARP: inferredMode != "tcp" && wanted.contains("resolve"),
+            probePing: inferredMode != "tcp" && wanted.contains("ping"),
+            probeAFP: wanted.contains("afp"),
+            probeANA: wanted.contains("ana"),
+            probeTimbuktu: wanted.contains("timbuktu"),
+            probePPC: wanted.contains("ppc"),
+            probePAP: inferredMode != "tcp" && wanted.contains("pap"),
+            pingCount: pingCount,
+            pingPayloadSize: payloadSize
+        )
+
+        var probeTarget: RemoteHostProbeTarget
+        var ioFactory: RemoteHostDatagramIOFactory? = nil
+
         if inferredMode == "tcp" {
-            if wanted.contains("afp") {
-                do {
-                    let probe = try await AFPServerProber.probeTCP(host: effectiveHost, port: effectivePort)
-                    out["afp"] = MCPValueCodec.encodeValue(probe)
-                    out["reachable"] = .bool(true)
-                } catch {
-                    out["afp_error"] = .string(error.localizedDescription)
-                    out["reachable"] = .bool(false)
-                }
-            }
-            if wanted.contains("time") {
-                if let timeVal = try? await queryTime(
-                    protocolMode: "sntp",
-                    target: effectiveHost,
-                    transport: nil,
-                    zone: nil,
-                    port: SNTPConstants.defaultPort,
-                    ntpVersion: 4,
-                    localTime: false,
-                    timeoutSeconds: 2.0
-                ) {
-                    out["time"] = timeVal
-                }
-            }
-            return .object(out)
-        }
-
-        // AppleTalk target: resolve NBP/AARP + optional AEP ping + optional unauthenticated AFP FPGetSrvrInfo
-        var txSpec = transport ?? TransportSpec(type: inferredMode, host: effectiveHost)
-        if txSpec.interface == nil, let iface = savedMatch?.interface {
-            txSpec.interface = iface
-        }
-        let tx = try resolveAppleTalkTransport(txSpec)
-        let opened = try await openDatagramIO(transport: tx, replySocket: 0x20)
-        do {
-            let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                interface: opened.interface,
-                io: opened.io,
-                replySocket: 0x20,
-                fetchZoneList: false,
-                probeTimeout: .milliseconds(350)
+            probeTarget = RemoteHostProbeTarget(
+                id: "mcp:tcp:\(effectiveHost)",
+                title: savedMatch?.name ?? effectiveHost,
+                fabricLabel: "TCP/IP",
+                tcpHost: effectiveHost,
+                tcpPort: effectivePort,
+                anaUDPPort: wanted.contains("ana") ? 3283 : nil,
+                timbuktuUDPPort: wanted.contains("timbuktu") ? 407 : nil,
+                eppcPort: (wanted.contains("ppc") || runDeep) ? 3031 : nil
             )
-
-            var resolvedAddr: AppleTalkAddress?
-            if let direct = try? AddressParser.parseAddress(effectiveHost) {
-                resolvedAddr = direct
-            } else if wanted.contains("resolve") || wanted.contains("ping") || wanted.contains("afp") {
-                let parsed = NBPNameParser.parse(effectiveHost)
-                let tuples = try await AppleTalkZoneDiscovery.nbpLookup(
-                    io: opened.io,
-                    localAddress: localAddr,
-                    replySocket: 0x20,
-                    router: discovery.router,
-                    object: parsed.object,
-                    type: parsed.type,
-                    zone: parsed.zone,
-                    timeout: .seconds(3),
-                    retryInterval: .seconds(1)
-                )
-                if let first = tuples.first {
-                    resolvedAddr = AppleTalkAddress(network: first.network, node: first.node, socket: first.socket)
-                    out["nbp"] = .object([
-                        "object": .string(first.object),
-                        "type": .string(first.type),
-                        "zone": .string(first.zone),
-                        "address": .string("\(first.network).\(first.node).\(first.socket)"),
-                    ])
-                }
+        } else {
+            var txSpec = transport ?? TransportSpec(type: inferredMode, host: effectiveHost)
+            if txSpec.interface == nil, let iface = savedMatch?.interface {
+                txSpec.interface = iface
+            }
+            let tx = try resolveAppleTalkTransport(txSpec)
+            let runtimeMode: RuntimeMode = configuration.useXPC ? .xpc : .standalone
+            let iface: String
+            switch tx {
+            case .etherTalk(let i): iface = i
+            case .ltoUDP(let g, let p): iface = LToUDPConstants.interfaceString(group: g, port: p)
+            case .tashTalk(let dev): iface = TashTalkConstants.interfaceString(device: dev)
+            case .aurp(let h, let p, let lp): iface = AURPConstants.interfaceString(peerHost: h, peerPort: p, localPort: lp)
+            default: iface = NetworkInterfaces.defaultEthernetInterface()
             }
 
-            if let addr = resolvedAddr {
-                out["appletalk_address"] = .string("\(addr.network).\(addr.node).\(addr.socket)")
-                if wanted.contains("resolve"), let localEther = opened.localEtherTalk {
-                    if let mac = try? await localEther.resolveMACAddress(for: addr, timeoutSeconds: 2.0) {
-                        out["mac_address"] = .string(mac)
-                    }
-                }
-                if wanted.contains("ping") {
-                    let pingClient = AEPPingClient(io: opened.io)
-                    let pingCfg = AEPPingConfiguration(
-                        count: pingCount,
-                        interval: .milliseconds(250),
-                        timeout: .seconds(2),
-                        payloadSize: payloadSize,
-                        sourceSocket: 0x20
-                    )
-                    let pingTarget = AppleTalkAddress(
-                        network: addr.network,
-                        node: addr.node,
-                        socket: AEPConstants.echoerSocket
-                    )
-                    let pingRes = try await pingClient.ping(target: pingTarget, configuration: pingCfg)
-                    let stats = pingRes.statistics
-                    func msValue(_ dur: Duration?) -> Value {
-                        guard let dur else { return .null }
-                        let c = dur.components
-                        return .double(Double(c.seconds) * 1000.0 + Double(c.attoseconds) / 1e15)
-                    }
-                    out["ping"] = .object([
-                        "transmitted": .int(stats.transmitted),
-                        "received": .int(stats.received),
-                        "loss_percent": .double(stats.packetLossPercent),
-                        "min_ms": msValue(stats.minRTT),
-                        "avg_ms": msValue(stats.avgRTT),
-                        "max_ms": msValue(stats.maxRTT),
-                    ])
-                    out["reachable"] = .bool(stats.received > 0)
-                }
+            var net: UInt16?
+            var nd: UInt8?
+            var afpSock: UInt8?
+            var title = savedMatch?.name ?? effectiveHost
+            var zone = "*"
+            if let full = try? AddressParser.parseAddress(effectiveHost) {
+                net = full.network
+                nd = full.node
+                if full.socket != 0 { afpSock = full.socket }
+                title = "\(full.network).\(full.node)"
+            } else if let pair = try? AddressParser.parseAddressWithoutSocket(effectiveHost) {
+                net = pair.network
+                nd = pair.node
+                title = "\(pair.network).\(pair.node)"
             } else {
-                out["reachable"] = .bool(false)
+                let parsed = NBPNameParser.parse(effectiveHost)
+                title = parsed.object
+                zone = parsed.zone
             }
-            await opened.io.close()
 
-            // Unauthenticated AppleTalk AFP FPGetSrvrInfo probe (ASP GetStatus) when requested
-            if wanted.contains("afp"), let addr = resolvedAddr {
-                do {
-                    let factory = try makeServiceFactory(
-                        mode: configuration.useXPC ? .xpc : .standalone,
-                        receiveInterface: configuration.defaultReceiveInterface
-                    )
-                    let afpTransport = factory.createTransport(
-                        transport: tx,
-                        serverAddress: addr,
-                        localNode: txSpec.localNode
-                    )
-                    try await afpTransport.connect()
-                    do {
-                        let statusData = try await afpTransport.getServerStatus()
-                        let info = try AFPServerInfo(data: statusData)
-                        await afpTransport.disconnect()
-                        out["afp"] = .object([
-                            "server_name": .string(info.serverName),
-                            "machine_type": .string(info.machineType),
-                            "afp_versions": .array(info.afpVersions.map { .string($0) }),
-                            "uams": .array(info.uamList.map { .string($0) }),
-                            "flags": .int(Int(info.serverFlags.rawValue)),
-                            "supports_change_password": .bool(info.serverFlags.contains(.supportsChangeablePasswords)),
-                        ])
-                        out["reachable"] = .bool(true)
-                    } catch {
-                        await afpTransport.disconnect()
-                        throw error
-                    }
-                } catch {
-                    out["afp_error"] = .string(error.localizedDescription)
-                }
+            probeTarget = RemoteHostProbeTarget(
+                id: "mcp:at:\(title)",
+                title: title,
+                zone: zone,
+                fabricLabel: NetworkMapSnapshot.fabric(forInterface: iface).displayName,
+                interfaceName: iface,
+                appleTalkNetwork: net,
+                appleTalkNode: nd,
+                afpSocket: afpSock
+            )
+            ioFactory = { socket in
+                try AppleTalkDatagramOpener.make(
+                    transport: tx,
+                    mode: runtimeMode,
+                    replySocket: socket
+                ).io
             }
-        } catch {
-            await opened.io.close()
-            throw error
         }
+
+        var hostInfo = await RemoteHostInspectorService.probePassive(
+            target: probeTarget,
+            options: options,
+            ioFactory: ioFactory
+        )
+
+        if runDeep {
+            let creds = RemoteHostDeepProbeCredentials(
+                username: username ?? savedMatch?.username ?? "",
+                password: password ?? savedMatch?.password ?? "",
+                tryGuestPPC: true
+            )
+            hostInfo = await RemoteHostInspectorService.probeDeep(
+                target: probeTarget,
+                existing: hostInfo,
+                credentials: creds,
+                ioFactory: ioFactory
+            )
+        }
+
+        // Populate backward-compatible flat fields alongside the unified `host_info` object
+        if let firstNBP = hostInfo.nbpEntities.first {
+            out["nbp"] = .object([
+                "object": .string(firstNBP.object),
+                "type": .string(firstNBP.type),
+                "zone": .string(firstNBP.zone),
+                "address": .string(firstNBP.addressString),
+            ])
+        }
+        if !hostInfo.nbpEntities.isEmpty {
+            out["nbp_entities"] = MCPValueCodec.encodeValue(hostInfo.nbpEntities)
+        }
+        if let atAddr = hostInfo.appleTalkAddressString {
+            out["appletalk_address"] = .string(atAddr)
+        }
+        if let mac = hostInfo.bestMACAddress {
+            out["mac_address"] = .string(mac)
+        }
+        if let vendor = hostInfo.bestMACVendor {
+            out["mac_vendor"] = .string(vendor)
+        }
+        if let ping = hostInfo.ping {
+            var pingObj: [String: Value] = [
+                "transmitted": .int(ping.transmitted),
+                "received": .int(ping.received),
+                "loss_percent": .double(ping.lossPercent),
+                "min_ms": ping.minMs.map { .double($0) } ?? .null,
+                "avg_ms": ping.avgMs.map { .double($0) } ?? .null,
+                "max_ms": ping.maxMs.map { .double($0) } ?? .null,
+            ]
+            if let jitter = ping.jitterMs {
+                pingObj["jitter_ms"] = .double(jitter)
+            }
+            if let risk = ping.lockstepStallRisk {
+                pingObj["lockstep_stall_risk"] = .bool(risk)
+            }
+            out["ping"] = .object(pingObj)
+        }
+        if let afp = hostInfo.afp {
+            out["afp"] = MCPValueCodec.encodeValue(afp)
+        }
+        if let detectedIcon = VintageHardwareIconCatalog.detectAutomaticHardwareIcon(
+            isDedicatedPrinter: false,
+            machineType: hostInfo.bestMachineType,
+            displayName: hostInfo.title,
+            nbpTypes: hostInfo.nbpEntities.map(\.type)
+        ) {
+            out["hardware_icon"] = .string(detectedIcon.rawValue)
+        }
+        if let ana = hostInfo.ana {
+            out["ana"] = MCPValueCodec.encodeValue(ana)
+        }
+        if let tb = hostInfo.timbuktu {
+            out["timbuktu"] = MCPValueCodec.encodeValue(tb)
+        }
+        if !hostInfo.ppcPorts.isEmpty {
+            out["ppc_ports"] = MCPValueCodec.encodeValue(hostInfo.ppcPorts)
+        }
+        if let pap = hostInfo.pap {
+            out["pap"] = MCPValueCodec.encodeValue(pap)
+        }
+        if let finder = hostInfo.finder {
+            out["finder"] = MCPValueCodec.encodeValue(finder)
+        }
+        if inferredMode == "tcp", wanted.contains("time") {
+            if let timeVal = try? await queryTime(
+                protocolMode: "sntp",
+                target: effectiveHost,
+                transport: nil,
+                zone: nil,
+                port: SNTPConstants.defaultPort,
+                ntpVersion: 4,
+                localTime: false,
+                timeoutSeconds: 2.0
+            ) {
+                out["time"] = timeVal
+            }
+        }
+
+        let reachable = (hostInfo.ping?.isReachable == true)
+            || hostInfo.afp != nil
+            || hostInfo.ana != nil
+            || hostInfo.timbuktu != nil
+            || !hostInfo.ppcPorts.isEmpty
+            || hostInfo.pap != nil
+            || hostInfo.finder != nil
+            || !hostInfo.nbpEntities.isEmpty
+        out["reachable"] = .bool(reachable)
+        out["host_info"] = MCPValueCodec.encodeValue(hostInfo)
+        out["summary"] = .string(hostInfo.formattedPlainTextSummary())
 
         return .object(out)
     }

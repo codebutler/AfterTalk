@@ -242,6 +242,26 @@ struct SharedConfigAndParityTests {
         let shadows = NetBootClientShadowInfo.scan(clientsDirectory: tmpDir.appendingPathComponent("NetBootClients"))
         #expect(shadows.count == 1)
         #expect(shadows[0].sizeBytes == 128)
+
+        // Apple IIgs / IIe (a2boot) standalone MCP config parsing
+        let a2Parsed = try MCPServiceConfigParser.parseNetBoot([
+            "server_name": .string("Apple2Lab"),
+            "apple2": .object([
+                "enabled": .bool(true),
+                "boot_dir": .string(tmpDir.path),
+                "interface": .string("ltoudp:239.192.76.84:1954"),
+                "zone": .string("*"),
+                "socket": .int(3),
+                "enable_afp": .bool(true),
+                "volume_name": .string("GSOS Boot"),
+                "allow_guest": .bool(true),
+            ]),
+        ])
+        #expect(a2Parsed.enablePowerPCNetBoot == false)
+        #expect(a2Parsed.apple2.isEnabled == true)
+        #expect(a2Parsed.apple2.appleTalkInterface == "ltoudp:239.192.76.84:1954")
+        #expect(a2Parsed.apple2.socket == 3)
+        #expect(a2Parsed.apple2.afpVolumeName == "GSOS Boot")
     }
 
     // MARK: - 2. MCPServiceConfigParser Parity (No Standalone vs GUI vs CLI Drift)
@@ -461,6 +481,80 @@ struct SharedConfigAndParityTests {
         #expect(obj["minimum_bytes"]?.intValue == 524_288)
         #expect(obj["is_32bit_compatible"]?.boolValue == true)
         #expect(obj["is_high_level_event_aware"]?.boolValue == true)
+    }
+
+    @Test("MCP mac_read_resource decodes ResEdit DLOG/CURS/cfrg and disassembles 68K CODE with A-line traps")
+    func testMCPReadResEditAnd68KDisasm() async throws {
+        func be16(_ d: inout Data, _ v: UInt16) {
+            d.append(UInt8((v >> 8) & 0xFF)); d.append(UInt8(v & 0xFF))
+        }
+        func be32(_ d: inout Data, _ v: UInt32) {
+            d.append(UInt8((v >> 24) & 0xFF)); d.append(UInt8((v >> 16) & 0xFF))
+            d.append(UInt8((v >> 8) & 0xFF)); d.append(UInt8(v & 0xFF))
+        }
+
+        // Build a resource fork with CODE #1 (LINK/InitGraf/RTS) and CURS #128
+        var code1 = Data()
+        be16(&code1, 0); be16(&code1, 1) // 4-byte segment header
+        be16(&code1, 0x4E56); be16(&code1, 0xFFF8) // LINK A6,#-$08
+        be16(&code1, 0xA86E) // _InitGraf
+        be16(&code1, 0x4E5E) // UNLK A6
+        be16(&code1, 0x4E75) // RTS
+
+        var curs = Data(count: 68)
+        curs[0] = 0xFF; curs[32] = 0xFF
+        curs[65] = 2; curs[67] = 3
+
+        var resData = Data()
+        let codeOff = resData.count
+        be32(&resData, UInt32(code1.count)); resData.append(code1)
+        let cursOff = resData.count
+        be32(&resData, UInt32(curs.count)); resData.append(curs)
+
+        // Map with 2 types: CODE, CURS
+        let typeListOffset: UInt16 = 28
+        var typeList = Data()
+        be16(&typeList, 1) // 2 types - 1
+        typeList.append(contentsOf: "CODE".utf8); be16(&typeList, 0); be16(&typeList, 18) // 2 + 16
+        typeList.append(contentsOf: "CURS".utf8); be16(&typeList, 0); be16(&typeList, 30) // 18 + 12
+
+        var refList = Data()
+        // CODE #1
+        be16(&refList, 1); be16(&refList, 0xFFFF); be32(&refList, UInt32(codeOff)); be32(&refList, 0)
+        // CURS #128
+        be16(&refList, 128); be16(&refList, 0xFFFF); be32(&refList, UInt32(cursOff)); be32(&refList, 0)
+
+        let nameListOffset = typeListOffset + UInt16(typeList.count + refList.count)
+        var map = Data(count: 24)
+        be16(&map, typeListOffset); be16(&map, nameListOffset)
+        map.append(typeList); map.append(refList)
+
+        let dataOffset: UInt32 = 256
+        let mapOffset: UInt32 = dataOffset + UInt32(resData.count)
+        var fork = Data()
+        be32(&fork, dataOffset); be32(&fork, mapOffset); be32(&fork, UInt32(resData.count)); be32(&fork, UInt32(map.count))
+        fork.append(Data(count: Int(dataOffset) - fork.count))
+        fork.append(resData); fork.append(map)
+
+        let tmpBin = FileManager.default.temporaryDirectory.appendingPathComponent("aftertalk-resedit-\(UUID().uuidString).bin")
+        defer { try? FileManager.default.removeItem(at: tmpBin) }
+        let file = ClassicMacFile(filename: "DemoApp", fileType: FourCharCode("APPL"), creator: FourCharCode("DEMO"), dataFork: Data(), resourceFork: fork)
+        try MacBinary.encode(file, version: .v3).write(to: tmpBin)
+
+        let backend = StandaloneMCPBackend(configuration: MCPConfiguration(mode: .standalone))
+        let target: FileTarget = .archive(source: .local(path: tmpBin.path), path: nil)
+
+        // 1. CODE #1 auto-disassembly
+        let (codePayload, _) = try await backend.readResource(target: target, resourceType: "CODE", resourceID: 1, format: "auto")
+        let codeObj = try #require(codePayload.objectValue)
+        #expect(codeObj["decoded_kind"]?.stringValue == "code68k")
+        #expect(codeObj["assembly"]?.stringValue?.contains("_InitGraf") == true)
+
+        // 2. CURS #128 structured decode + PNG image content
+        let (cursPayload, cursMedia) = try await backend.readResource(target: target, resourceType: "CURS", resourceID: 128, format: "auto")
+        let cursObj = try #require(cursPayload.objectValue)
+        #expect(cursObj["decoded_kind"]?.stringValue == "CURS")
+        #expect(cursMedia.count == 1)
     }
 
     @Test("Read-only MCP mode allows read-only ana_command(status) and blocks mutating ana_command(lock)")

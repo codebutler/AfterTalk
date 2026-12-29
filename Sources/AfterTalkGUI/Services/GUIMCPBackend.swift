@@ -87,7 +87,8 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         zone: String?,
         probeAFP: Bool,
         groupByMachine: Bool,
-        timeoutSeconds: Double
+        timeoutSeconds: Double,
+        gamesOnly: Bool = false
     ) async throws -> Value {
         try await standalone.discoverNetwork(
             transport: transport,
@@ -96,12 +97,31 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
             zone: zone,
             probeAFP: probeAFP,
             groupByMachine: groupByMachine,
-            timeoutSeconds: timeoutSeconds
+            timeoutSeconds: timeoutSeconds,
+            gamesOnly: gamesOnly
         )
     }
 
-    func probeTarget(target: String, transport: TransportSpec?, checks: [String]?, pingCount: Int, payloadSize: Int) async throws -> Value {
-        try await standalone.probeTarget(target: target, transport: transport, checks: checks, pingCount: pingCount, payloadSize: payloadSize)
+    func probeTarget(
+        target: String,
+        transport: TransportSpec?,
+        checks: [String]?,
+        pingCount: Int,
+        payloadSize: Int,
+        deep: Bool,
+        username: String?,
+        password: String?
+    ) async throws -> Value {
+        try await standalone.probeTarget(
+            target: target,
+            transport: transport,
+            checks: checks,
+            pingCount: pingCount,
+            payloadSize: payloadSize,
+            deep: deep,
+            username: username,
+            password: password
+        )
     }
 
     func networkTopologySnapshot() async -> Value {
@@ -793,6 +813,7 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         action: String,
         x: Int?,
         y: Int?,
+        key: String?,
         text: String?,
         modifiers: [String]?,
         captureScreenshot: Bool,
@@ -806,6 +827,7 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
             action: action,
             x: x,
             y: y,
+            key: key,
             text: text,
             modifiers: modifiers,
             captureScreenshot: captureScreenshot,

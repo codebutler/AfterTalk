@@ -209,6 +209,7 @@ var packageTargets: [Target] = [
     .target(
         name: "NetBootServer",
         dependencies: [
+            "AppleTalkCore",
             "AFPServer",
             "Utilities",
             .product(name: "Logging", package: "swift-log"),
@@ -290,7 +291,12 @@ var packageTargets: [Target] = [
         name: "AfterTalkClient",
         dependencies: [
             "AFPProtocol",
+            "AFPSession",
             "AppleTalkCore",
+            "AppleNetworkAssistant",
+            "TimbuktuProtocol",
+            "PAPProtocol",
+            "PPCToolbox",
             "ClassicMacArchives",
             "Utilities",
             "Shared",
@@ -427,6 +433,14 @@ var packageTargets: [Target] = [
         dependencies: [
             "AfterTalkClient",
             "AFPProtocol",
+            "AFPSession",
+            "AFPServer",
+            "AppleTalkCore",
+            "AppleNetworkAssistant",
+            "TimbuktuProtocol",
+            "PAPProtocol",
+            "PPCToolbox",
+            "Shared",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
@@ -517,7 +531,7 @@ var packageTargets: [Target] = [
     .testTarget(
         name: "NetBootServerTests",
         dependencies: [
-            "NetBootServer", "AFPServer", "Utilities",
+            "NetBootServer", "AppleTalkCore", "AFPServer", "Utilities",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ]

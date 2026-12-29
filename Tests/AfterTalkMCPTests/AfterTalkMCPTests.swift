@@ -1660,6 +1660,76 @@ struct AfterTalkMCPTests {
         #expect(hcDecodedPNG.width == 512)
         #expect(hcDecodedPNG.height == 342)
     }
+    @Test("MCP talk_discover games_only schema and always-on p2p_status DDP priority telemetry")
+    func mcpGameModeAndGamesDiscovery() async throws {
+        let cfg = MCPConfiguration(
+            mode: .standalone,
+            enabledProfiles: [.core, .p2p],
+            readOnly: false
+        )
+        let backend = StandaloneMCPBackend(configuration: cfg)
+        let (server, eventTask) = await MCPServerFactory.makeServer(backend: backend)
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(name: "GameModeSchemaTestClient", version: "1.0.0")
+        _ = try await client.connect(transport: clientTransport)
+        defer {
+            eventTask.cancel()
+            Task { await client.disconnect(); await server.stop() }
+        }
+
+        // Verify `talk_discover` advertises `games_only` and `p2p_configure` does NOT expose a manual game_mode toggle
+        let tools = try await client.listTools().tools
+        let discoverTool = try #require(tools.first { $0.name == "talk_discover" })
+        let discoverJSON = String(data: try JSONEncoder().encode(discoverTool.inputSchema), encoding: .utf8) ?? ""
+        #expect(discoverJSON.contains("games_only"))
+
+        let p2pCfgTool = try #require(tools.first { $0.name == "p2p_configure" })
+        let p2pCfgJSON = String(data: try JSONEncoder().encode(p2pCfgTool.inputSchema), encoding: .utf8) ?? ""
+        #expect(!p2pCfgJSON.contains("game_mode"))
+        #expect(!p2pCfgJSON.contains("auto_engage_game_mode"))
+
+        // Verify `p2p_status` exposes read-only always-on DDP priority queue telemetry
+        let status = try await backend.p2pStatus(includeDirectory: false, query: nil, accessFilter: nil)
+        let obj = try #require(status.objectValue)
+        let queueObj = try #require(obj["ddp_priority_queue"]?.objectValue)
+        #expect(queueObj["always_on"]?.boolValue == true)
+        #expect(queueObj["realtime_dispatched"]?.intValue != nil)
+        #expect(queueObj["background_anti_starvation_dispatched"]?.intValue != nil)
+    }
+
+    @Test("talk_probe schema and dispatch expose RemoteHostInspectorService deep & multi-protocol probing")
+    func testTalkProbeSchemaAndDispatch() async throws {
+        let mock = MockGUIMCPBackend()
+        let (server, eventTask) = await MCPServerFactory.makeServer(backend: mock)
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(name: "ProbeTestClient", version: "1.0.0")
+        _ = try await client.connect(transport: clientTransport)
+        defer {
+            eventTask.cancel()
+        }
+
+        let toolsRes = try await client.listTools()
+        let probeTool = try #require(toolsRes.tools.first { $0.name == "talk_probe" })
+        let props = try #require(probeTool.inputSchema.objectValue?["properties"]?.objectValue)
+        #expect(props["deep"] != nil)
+        #expect(props["username"] != nil)
+        #expect(props["password"] != nil)
+        #expect(props["checks"] != nil)
+
+        let res = try await client.callTool(name: "talk_probe", arguments: [
+            "target": .string("Quadra 800"),
+            "checks": .array([.string("resolve"), .string("afp"), .string("ana"), .string("ppc")]),
+            "deep": .bool(true),
+        ])
+        #expect(res.isError != true)
+        let body = try #require(res.structuredContent?.objectValue)
+        #expect(body["target"]?.stringValue == "Quadra 800")
+        #expect(body["deep"]?.boolValue == true)
+        await client.disconnect()
+        await server.stop()
+    }
 }
 
 private final class FlagBox: @unchecked Sendable {
@@ -1690,8 +1760,23 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func listInterfaces() async -> Value { await standalone.listInterfaces() }
     func savedServersSnapshot() async -> Value { .object([:]) }
     func listZones(transport: TransportSpec?, localOnly: Bool, timeoutSeconds: Double) async throws -> Value { .object([:]) }
-    func discoverNetwork(transport: TransportSpec?, nbpObject: String?, nbpType: String?, zone: String?, probeAFP: Bool, groupByMachine: Bool, timeoutSeconds: Double) async throws -> Value { .object([:]) }
-    func probeTarget(target: String, transport: TransportSpec?, checks: [String]?, pingCount: Int, payloadSize: Int) async throws -> Value { .object([:]) }
+    func discoverNetwork(transport: TransportSpec?, nbpObject: String?, nbpType: String?, zone: String?, probeAFP: Bool, groupByMachine: Bool, timeoutSeconds: Double, gamesOnly: Bool) async throws -> Value { .object([:]) }
+    func probeTarget(
+        target: String,
+        transport: TransportSpec?,
+        checks: [String]?,
+        pingCount: Int,
+        payloadSize: Int,
+        deep: Bool,
+        username: String?,
+        password: String?
+    ) async throws -> Value {
+        .object([
+            "target": .string(target),
+            "deep": .bool(deep),
+            "reachable": .bool(true),
+        ])
+    }
     func networkTopologySnapshot() async -> Value { .object([:]) }
     func sniffPackets(transport: TransportSpec?, protocols: [String]?, maxPackets: Int, durationSeconds: Double, includeHex: Bool, redactCredentials: Bool) async throws -> Value { .object([:]) }
     func queryPackets(packetID: String?, protocols: [String]?, search: String?, source: String?, destination: String?, sinceID: UInt64?, limit: Int, includeDetails: Bool, includeHex: Bool, redactCredentials: Bool) async throws -> Value { .object([:]) }
@@ -1747,7 +1832,7 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func timbuktuDiscover(transport: TransportSpec?, zone: String?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
     func timbuktuInfo(target: String, service: String?, transport: TransportSpec?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
     func timbuktuScreenshot(target: String, transport: TransportSpec?, credentials: CredentialRef?, settleMilliseconds: Int?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data) { (.object([:]), Data()) }
-    func timbuktuInput(target: String, action: String, x: Int?, y: Int?, text: String?, modifiers: [String]?, captureScreenshot: Bool, settleMilliseconds: Int?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data?) { (.object([:]), nil) }
+    func timbuktuInput(target: String, action: String, x: Int?, y: Int?, key: String?, text: String?, modifiers: [String]?, captureScreenshot: Bool, settleMilliseconds: Int?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data?) { (.object([:]), nil) }
     func timbuktuFlashNote(target: String, message: String, attachments: [String]?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value { .object([:]) }
 
     func guiGetState(path: String?) async throws -> Value {

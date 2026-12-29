@@ -3,15 +3,21 @@
 //
 // Pure-Swift, SwiftImGui-free AFP server status prober (DSI GetStatus & ASP
 // GetStatus / FPGetSrvrInfo) plus one-shot Bonjour (`_afpovertcp._tcp`) and
-// SLP (UDP 427) discovery shared across CLI and MCP frontends.
+// SLP (UDP 427) discovery shared across GUI, CLI, and MCP frontends.
 //
 // Authoritative specifications:
-// - Apple Filing Protocol Reference / AFP 2.1-3.4: FPGetSrvrInfo (DSI GetStatus)
+// - *Inside AppleTalk, Second Edition* (1990), Ch. 11 (ASP `SPGetStatus` p. 11-29)
+//   and Ch. 13 (`FPGetSrvrInfo` Fig. 13-17 pp. 13-96–13-98, 256 B `ICN#` volume icon+mask)
+// - *Apple Filing Protocol Version 2.1–3.4*: `FPGetSrvrInfo` / DSI `GetStatus`
+// - `docs/reverse-engineering/06-afp-appleshare.md`: ServerFlags, UAMs, TCP addresses
 // - RFC 2165 / RFC 2608: Service Location Protocol (`service:afpovertcp://`)
 // - RFC 6763: DNS-SD (`_afpovertcp._tcp`)
 
-#if !os(WASI)
+#if os(WASI)
+public import FoundationEssentials
+#else
 public import Foundation
+#endif
 public import AFPProtocol
 public import AppleTalkCore
 import Shared
@@ -19,7 +25,13 @@ import Shared
 import Network
 #endif
 
-/// Structured result of an unauthenticated AFP `FPGetSrvrInfo` probe.
+/// Structured result of an unauthenticated AFP `FPGetSrvrInfo` probe (over TCP/DSI or
+/// AppleTalk/ASP).
+///
+/// Captures all metadata returned by `FPGetSrvrInfo` (*Inside AppleTalk, 2nd Ed.*, Ch. 13
+/// pp. 13-96–13-98; AFP 2.1–3.4), including machine type, advertised AFP versions, UAM list,
+/// `ServerFlags` bits, 16-byte `ServerSignature`, AFP 2.2+ network addresses, directory names,
+/// and the optional 256-byte 32×32 1-bit custom server icon + mask (`ICN#`).
 public struct AFPServerProbeResult: Codable, Equatable, Sendable {
     public let serverName: String
     public let utf8ServerName: String?
@@ -30,6 +42,7 @@ public struct AFPServerProbeResult: Codable, Equatable, Sendable {
     public let supportsCopyFile: Bool
     public let supportsChangePassword: Bool
     public let supportsServerMessages: Bool
+    public let supportsTCP: Bool
     public let supportsReconnect: Bool
     public let supportsUTF8ServerName: Bool
     public let hasCompatibleUAM: Bool
@@ -37,13 +50,18 @@ public struct AFPServerProbeResult: Codable, Equatable, Sendable {
     public let serverSignature: Data?
     public let signatureHex: String?
     public let tcpAddresses: [String]
+    public let directoryNames: [String]
+    /// Raw 256-byte Classic Mac `ICN#` custom server icon + mask (128 B 32×32 1-bit icon
+    /// followed by 128 B 32×32 1-bit mask; *Inside AppleTalk* Ch. 13 Fig. 13-17), when present.
+    public let volumeIconAndMask: Data?
 
     /// Preferred display name: AFP 3.x UTF-8 server name when non-empty, otherwise MacRoman `serverName`.
     public var preferredDisplayName: String? {
-        if let utf8 = utf8ServerName?.trimmingCharacters(in: .whitespacesAndNewlines), !utf8.isEmpty {
-            return utf8
+        if let utf8 = utf8ServerName {
+            let trimmed = Self.trimASCIIWhitespace(utf8)
+            if !trimmed.isEmpty { return trimmed }
         }
-        let raw = serverName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = Self.trimASCIIWhitespace(serverName)
         return raw.isEmpty ? nil : raw
     }
 
@@ -57,10 +75,11 @@ public struct AFPServerProbeResult: Codable, Equatable, Sendable {
         self.supportsCopyFile = info.serverFlags.contains(.supportsCopyFile)
         self.supportsChangePassword = info.serverFlags.contains(.supportsChangeablePasswords)
         self.supportsServerMessages = info.serverFlags.contains(.supportsServerMessages)
+        self.supportsTCP = info.serverFlags.contains(.supportsTCP)
         self.supportsReconnect = info.serverFlags.contains(.supportsReconnect)
         self.supportsUTF8ServerName = info.serverFlags.contains(.supportsUTF8ServerName)
         self.serverSignature = info.serverSignature
-        self.signatureHex = info.serverSignature?.map { String(format: "%02x", $0) }.joined()
+        self.signatureHex = info.serverSignature.map(Self.hexLowercase)
         self.tcpAddresses = info.networkAddresses.compactMap { addr in
             switch addr {
             case .ip(let host, let port):
@@ -73,10 +92,77 @@ public struct AFPServerProbeResult: Codable, Equatable, Sendable {
             case .unknown: return nil
             }
         }
+        self.directoryNames = info.directoryNames
+        self.volumeIconAndMask = info.volumeIconAndMask
 
         let eval = AFPServerProber.evaluateUAMCompatibility(info.uamList, transportKind: transportKind)
         self.hasCompatibleUAM = eval.compatible
         self.incompatibilityReason = eval.reason
+    }
+
+    /// Direct memberwise initializer for deterministic tests and demo fixtures.
+    public init(
+        serverName: String,
+        utf8ServerName: String? = nil,
+        machineType: String,
+        afpVersions: [String],
+        supportedUAMs: [String],
+        flags: UInt16 = 0,
+        supportsCopyFile: Bool = false,
+        supportsChangePassword: Bool = false,
+        supportsServerMessages: Bool = false,
+        supportsTCP: Bool = false,
+        supportsReconnect: Bool = false,
+        supportsUTF8ServerName: Bool = false,
+        hasCompatibleUAM: Bool = true,
+        incompatibilityReason: String? = nil,
+        serverSignature: Data? = nil,
+        signatureHex: String? = nil,
+        tcpAddresses: [String] = [],
+        directoryNames: [String] = [],
+        volumeIconAndMask: Data? = nil
+    ) {
+        self.serverName = serverName
+        self.utf8ServerName = utf8ServerName
+        self.machineType = machineType
+        self.afpVersions = afpVersions
+        self.supportedUAMs = supportedUAMs
+        self.flags = flags
+        self.supportsCopyFile = supportsCopyFile
+        self.supportsChangePassword = supportsChangePassword
+        self.supportsServerMessages = supportsServerMessages
+        self.supportsTCP = supportsTCP
+        self.supportsReconnect = supportsReconnect
+        self.supportsUTF8ServerName = supportsUTF8ServerName
+        self.hasCompatibleUAM = hasCompatibleUAM
+        self.incompatibilityReason = incompatibilityReason
+        self.serverSignature = serverSignature
+        self.signatureHex = signatureHex ?? serverSignature.map(Self.hexLowercase)
+        self.tcpAddresses = tcpAddresses
+        self.directoryNames = directoryNames
+        self.volumeIconAndMask = volumeIconAndMask
+    }
+
+    private static func trimASCIIWhitespace(_ text: String) -> String {
+        var scalars = text.unicodeScalars[...]
+        while let first = scalars.first, first == " " || first == "\t" || first == "\r" || first == "\n" {
+            scalars.removeFirst()
+        }
+        while let last = scalars.last, last == " " || last == "\t" || last == "\r" || last == "\n" {
+            scalars.removeLast()
+        }
+        return String(scalars)
+    }
+
+    private static func hexLowercase(_ data: Data) -> String {
+        let digits: [UInt8] = Array("0123456789abcdef".utf8)
+        var out: [UInt8] = []
+        out.reserveCapacity(data.count * 2)
+        for byte in data {
+            out.append(digits[Int(byte >> 4)])
+            out.append(digits[Int(byte & 0x0F)])
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 }
 
@@ -103,7 +189,8 @@ public struct BonjourDiscoveredAFPServer: Codable, Equatable, Sendable {
     }
 }
 
-/// Unauthenticated AFP server probing and TCP-LAN discovery (Bonjour & SLP).
+/// Unauthenticated AFP server probing (AppleTalk ASP & TCP/DSI) and TCP-LAN discovery
+/// (Bonjour & SLP).
 public enum AFPServerProber {
     /// Evaluates whether an advertised UAM list includes any method supported by AfterTalk.
     public static func evaluateUAMCompatibility(
@@ -124,6 +211,57 @@ public enum AFPServerProber {
         return (false, "unsupported auth")
     }
 
+    /// Probes an AppleTalk AFP server via unauthenticated ASP `SPGetStatus` / `FPGetSrvrInfo`
+    /// (*Inside AppleTalk, 2nd Ed.*, Ch. 11 p. 11-29 & Ch. 13 pp. 13-96–13-98).
+    ///
+    /// Works identically across native EtherTalk/LToUDP/TashTalk/AURP/XPC and browser WASI
+    /// virtual AppleTalk nodes via the caller-provided `ioFactory`.
+    public static func probeAppleTalk(
+        interface: String,
+        serverSLS: AppleTalkAddress,
+        sourceSocket: UInt8 = 244,
+        localNode: UInt8 = 1,
+        timeout: Duration = .seconds(3),
+        ioFactory: @escaping @Sendable () throws -> any AppleTalkDatagramIO
+    ) async throws -> AFPServerProbeResult {
+        let transport = AppleTalkTransport(
+            interface: interface,
+            serverSLS: serverSLS,
+            sourceSocket: sourceSocket,
+            localNode: localNode,
+            ioFactory: ioFactory
+        )
+
+        let probeTask = Task<Data, any Error> {
+            try await transport.connect()
+            do {
+                let statusData = try await transport.getServerStatus()
+                await transport.disconnect()
+                return statusData
+            } catch {
+                await transport.disconnect()
+                throw error
+            }
+        }
+
+        let timeoutTask = Task {
+            try? await Task.sleep(for: timeout)
+            probeTask.cancel()
+            await transport.disconnect()
+        }
+
+        do {
+            let statusData = try await probeTask.value
+            timeoutTask.cancel()
+            let info = try AFPServerInfo(data: statusData)
+            return AFPServerProbeResult(info: info, transportKind: .appleTalk)
+        } catch {
+            timeoutTask.cancel()
+            throw error
+        }
+    }
+
+    #if !os(WASI)
     /// Probes a TCP/DSI AFP server using DSI `GetStatus` (no login required), with optional bounded timeout.
     public static func probeTCP(
         host: String,
@@ -292,5 +430,5 @@ public enum AFPServerProber {
         }
     }
     #endif
+    #endif
 }
-#endif

@@ -71,11 +71,26 @@ final class NetworkMapViewState {
     var contextMenuAnchor: ImVec2?
     var inspectorNodeID: String?
     @State var isInspectorOpen: Bool = false
+    /// Trigger flag that opens the Classic Mac Platinum **Choose Icon** modal inside Get Info.
+    @State var pendingOpenIconPicker: Bool = false
+    /// Persisted per-host manual hardware icon overrides keyed by stable identity (MAC / AppleTalk / TCP / hostname).
+    var hardwareIconOverrides: [String: VintageHardwareIcon] = VintageHardwareIconOverrideStore().loadAll()
+    /// Progressive multi-protocol Remote Computer Get Info controller (shared by Network Map & Chooser).
+    let remoteHostInspector = RemoteHostInspectorController()
     /// Compact feedback string from the most recent Network Map clipboard action.
     var clipboardStatusText: String = ""
     /// Demo/mock-only FPGetSrvrInfo & OS metadata hints keyed by lowercased server name
     /// (empty in real live discovery; populated by `seedCanonicalMockTopology` so System 6 / 7 / OS 9 icons demo cleanly).
     var demoDeviceHints: [String: (osVersion: String?, machineType: String?, afpVersions: [String])] = [:]
+    /// Live AEP Echo RTT/jitter snapshots keyed by AppleTalk `"net.node"` string for active game lobbies.
+    var gameLatencyByNodeKey: [String: NetworkMapGameLatencyMetrics] = [:]
+    /// Background zero-idle-CPU periodic AEP Echo pinger (created lazily and active ONLY when games exist).
+    var gameLatencyMonitor: NetworkMapGameLatencyMonitor?
+    /// True while offline demo/screenshot latency metrics are seeded (prevents live probing).
+    var isGameLatencyDemoSeeded: Bool = false
+    /// Change-detection keys so idle render frames perform zero work when game lobbies don't change.
+    var lastMonitoredGameTargetsKey: String = ""
+    var lastSyncedP2PGameKey: String = ""
 
     // Drag-and-drop state (#359): last rendered canvas transform/snapshot for drop hit-testing,
     // live hovered drop target action, and optional Platinum drop confirmation dialogs.
@@ -737,6 +752,15 @@ extension AppState {
             return false
         }
 
+        let lwDiagProduct: (printerID: String, product: String)? = {
+            guard let pid = laserWriterUtility.selectedPrinterID,
+                  let prod = laserWriterUtility.diagnostics?.product,
+                  !prod.isEmpty else {
+                return nil
+            }
+            return (pid, prod)
+        }()
+
         func ingestDiscovered(_ entry: DiscoveredServer, forceAFP: Bool = false, forcePrinter: Bool = false) {
             if isLocalSelfHostedEntity(object: entry.object, network: entry.network, node: entry.node) {
                 return
@@ -746,6 +770,7 @@ extension AppState {
             guard seenEntityKeys.insert(key).inserted else { return }
             let hint = knownAFPMachineByName[entry.object.lowercased()]
             let peerCounts = trafficSnapshot(for: iface).counts(forNetwork: entry.network, node: entry.node)
+            let papProduct = (lwDiagProduct?.printerID == entry.id) ? lwDiagProduct?.product : nil
             nbpInputs.append(NetworkMapNBPEntityInput(
                 id: entry.id,
                 object: entry.object,
@@ -759,6 +784,7 @@ extension AppState {
                 isPrinter: forcePrinter || printerIDs.contains(entry.id),
                 osVersion: hint?.osVersion,
                 machineType: hint?.machineType,
+                papProduct: papProduct,
                 afpVersions: hint?.afpVersions ?? [],
                 packetCounter: peerCounts.totalPackets,
                 rxPacketCounter: peerCounts.rxPackets,
@@ -795,7 +821,7 @@ extension AppState {
             ))
         }
 
-        // 4. TCP/IP AFP servers (Bonjour + SLP) with probed AFP versions & UAMs
+        // 4. TCP/IP AFP servers (Bonjour + SLP) with probed AFP versions, UAMs & `_device-info._tcp` model
         var tcpInputs: [NetworkMapTCPServerInput] = []
         for b in bonjourServers {
             let sigHex = b.serverSignature?.map { String(format: "%02x", $0) }.joined()
@@ -807,7 +833,8 @@ extension AppState {
                 port: b.port,
                 transportKind: "bonjour",
                 serverSignatureHex: sigHex,
-                machineType: hint?.machineType,
+                machineType: b.machineType ?? hint?.machineType,
+                bonjourDeviceModel: b.deviceModel,
                 afpVersions: b.supportedAFPVersions,
                 supportedUAMs: b.supportedUAMs
             ))
@@ -815,6 +842,8 @@ extension AppState {
         for s in slpServers {
             let sigHex = s.serverSignature?.map { String(format: "%02x", $0) }.joined()
             let hint = knownAFPMachineByName[s.displayName.lowercased()]
+            let devModel = bonjourBrowser.deviceModel(forHostName: s.displayName)
+                ?? bonjourBrowser.deviceModel(forHostName: s.serviceName)
             tcpInputs.append(NetworkMapTCPServerInput(
                 id: s.id,
                 name: s.displayName,
@@ -823,6 +852,7 @@ extension AppState {
                 transportKind: "slp",
                 serverSignatureHex: sigHex,
                 machineType: hint?.machineType,
+                bonjourDeviceModel: devModel,
                 afpVersions: s.supportedAFPVersions,
                 supportedUAMs: s.supportedUAMs
             ))
@@ -854,6 +884,7 @@ extension AppState {
             let hint = knownAFPMachineByName[host.name.lowercased()]
             let osVersion = matchedANA?.inventory?.osVersion ?? host.anaEndpoint?.osVersion ?? hint?.osVersion
             let machineModel = matchedANA?.inventory?.machineModel ?? hint?.machineType
+            let macAddress = matchedANA?.inventory?.macAddress
 
             let resolvedIface = rawIface.isEmpty ? selectedInterfaceName : rawIface
             let peerCounts: AppleTalkPacketCounts = {
@@ -878,6 +909,7 @@ extension AppState {
                 osVersionBCD: nil,
                 osVersion: osVersion,
                 machineModel: machineModel,
+                macAddress: (macAddress?.isEmpty == false) ? macAddress : nil,
                 packetCounter: peerCounts.totalPackets,
                 rxPacketCounter: peerCounts.rxPackets,
                 txPacketCounter: peerCounts.txPackets
@@ -965,9 +997,9 @@ extension AppState {
                 let (isRelayed, latencyMs, label): (Bool, Int?, String) = {
                     switch connState {
                     case .connectedDirect(let ms):
-                        return (false, ms, ms.map { "Direct, \($0) ms" } ?? "Direct")
+                        return (false, ms, "Direct")
                     case .connectedRelayed(let ms):
-                        return (true, ms, ms.map { "Relayed, \($0) ms" } ?? "Relayed")
+                        return (true, ms, "Relayed")
                     default:
                         return (false, nil, connState.displayLabel)
                     }
@@ -1016,9 +1048,9 @@ extension AppState {
                 let (isRelayed, latencyMs, label): (Bool, Int?, String) = {
                     switch connState {
                     case .connectedDirect(let ms):
-                        return (false, ms, ms.map { "Direct, \($0) ms" } ?? "Direct")
+                        return (false, ms, "Direct")
                     case .connectedRelayed(let ms):
-                        return (true, ms, ms.map { "Relayed, \($0) ms" } ?? "Relayed")
+                        return (true, ms, "Relayed")
                     default:
                         return (false, nil, connState.displayLabel)
                     }
@@ -1135,32 +1167,749 @@ extension AppState {
             p2pPeers: p2pInputs,
             routerGateways: routerInputs,
             arapClients: arapInputs,
-            zones: Array(allZones).sorted()
+            zones: Array(allZones).sorted(),
+            hardwareIconOverrides: networkMapState.hardwareIconOverrides,
+            gameLatencyByNodeKey: networkMapState.gameLatencyByNodeKey
         )
-        return NetworkMapSnapshot.build(from: input)
+        let snapshot = NetworkMapSnapshot.build(from: input)
+        syncGameLobbyMonitoring(for: snapshot)
+        return snapshot
+    }
+
+    /// Syncs discovered LAN game lobby sockets to `P2PService` (for always-on low-latency DDP priority)
+    /// and to the non-blocking `NetworkMapGameLatencyMonitor` (0% idle CPU when no games exist).
+    private func syncGameLobbyMonitoring(for snapshot: NetworkMapSnapshot) {
+        let lobbies = snapshot.activeGameLobbies
+        let sockets = Set(lobbies.map(\.socket))
+        let p2pKey = "\(lobbies.count)|\(sockets.sorted().map(String.init).joined(separator: ","))"
+        if p2pKey != networkMapState.lastSyncedP2PGameKey {
+            networkMapState.lastSyncedP2PGameKey = p2pKey
+            p2pService.updateActiveGameLobbies(count: lobbies.count, sockets: sockets)
+        }
+
+        // Never launch live AEP Echo probes during offline mock/screenshot mode.
+        guard !isInteractiveMockMode, !networkMapState.isGameLatencyDemoSeeded else {
+            return
+        }
+
+        var targetsByKey: [String: NetworkMapGameLatencyMonitor.Target] = [:]
+        for lobby in lobbies {
+            let key = lobby.nodeAddressKey
+            if targetsByKey[key] == nil {
+                targetsByKey[key] = NetworkMapGameLatencyMonitor.Target(
+                    network: lobby.network,
+                    node: lobby.node,
+                    interfaceName: lobby.interfaceName
+                )
+            }
+        }
+        let sortedTargets = targetsByKey.values.sorted { $0.nodeKey < $1.nodeKey }
+        let targetsKey = sortedTargets.map { "\($0.nodeKey)|\($0.interfaceName)" }.joined(separator: ";")
+        guard targetsKey != networkMapState.lastMonitoredGameTargetsKey else { return }
+        networkMapState.lastMonitoredGameTargetsKey = targetsKey
+
+        if sortedTargets.isEmpty {
+            if let monitor = networkMapState.gameLatencyMonitor {
+                Task { await monitor.updateTargets([]) }
+            }
+            if !networkMapState.gameLatencyByNodeKey.isEmpty {
+                networkMapState.gameLatencyByNodeKey.removeAll()
+            }
+            return
+        }
+
+        let monitor: NetworkMapGameLatencyMonitor
+        if let existing = networkMapState.gameLatencyMonitor {
+            monitor = existing
+        } else {
+            let defaultIface = selectedInterfaceName
+            let useXPCDefault = shouldUseHelper(forInterface: defaultIface)
+            let created = NetworkMapGameLatencyMonitor(
+                pollInterval: .seconds(3),
+                maxWindowSize: 8,
+                probe: { target in
+                    await Self.probeGameHostAEPOnce(
+                        target: target,
+                        fallbackInterface: defaultIface,
+                        useXPC: useXPCDefault
+                    )
+                },
+                onUpdate: { [weak self] updated in
+                    Task { @MainActor [weak self] in
+                        guard let self, !self.networkMapState.isGameLatencyDemoSeeded else { return }
+                        self.networkMapState.gameLatencyByNodeKey = updated
+                    }
+                }
+            )
+            networkMapState.gameLatencyMonitor = created
+            monitor = created
+        }
+        Task {
+            await monitor.updateTargets(sortedTargets)
+        }
+    }
+
+    /// Runs a single bounded, non-blocking AEP Echo probe (`DDP type 4`, SAS socket 4)
+    /// against an active game-lobby host and returns RTT in milliseconds (or `nil` on timeout).
+    private static func probeGameHostAEPOnce(
+        target: NetworkMapGameLatencyMonitor.Target,
+        fallbackInterface: String,
+        useXPC: Bool
+    ) async -> Double? {
+        let rawIface = target.interfaceName.isEmpty ? fallbackInterface : target.interfaceName
+        let lower = rawIface.lowercased()
+        let spec: AppleTalkToolTransportSpec
+        if lower.hasPrefix(LToUDPConstants.interfacePrefix),
+           let parsed = LToUDPConstants.parseSpec(rawIface) {
+            spec = .ltoUDP(group: parsed.group, port: parsed.port)
+        } else if lower.hasPrefix(AURPConstants.interfacePrefix),
+                  let parsed = AURPConstants.parseSpec(rawIface) {
+            spec = .aurp(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: AURPConstants.defaultPort)
+        } else {
+            let effectiveIface = (lower.hasPrefix("p2p:") || rawIface.isEmpty) ? fallbackInterface : rawIface
+            guard !effectiveIface.isEmpty else { return nil }
+            spec = .etherTalk(interface: effectiveIface, useXPC: useXPC)
+        }
+
+        let clientSocket: UInt8 = 241
+        let io = spec.makeDatagramIO(socket: clientSocket, preferredNode: nil)
+        do {
+            try await io.open(interface: spec.interfaceSpec, promiscuous: true)
+            let client = AEPPingClient(io: io)
+            let config = AEPPingConfiguration(
+                count: 1,
+                interval: .milliseconds(50),
+                timeout: .milliseconds(900),
+                payloadSize: 16,
+                sourceSocket: clientSocket
+            )
+            let result = try await client.ping(target: target.echoAddress, configuration: config)
+            await io.close()
+            return result.replies.first?.roundTripMilliseconds
+        } catch {
+            await io.close()
+            return nil
+        }
+    }
+
+    // MARK: - Per-Host Hardware Icon Override Persistence & Chooser Icon Resolution
+
+    /// Persists a manual hardware icon override (`nil` = Automatic) for a Network Map node
+    /// keyed by its stable identity (MAC / AppleTalk address / TCP host / hostname).
+    func setHardwareIconOverride(_ icon: VintageHardwareIcon?, for node: NetworkMapNode) {
+        let store = VintageHardwareIconOverrideStore()
+        networkMapState.hardwareIconOverrides = store.setOverride(icon, for: node.hardwareHostIdentity)
+    }
+
+    /// Resolves the 16pt display texture for a Chooser AppleShare server row (honoring
+    /// manual per-host overrides and automatic vintage Mac detection, falling back cleanly
+    /// to the classic `appleShare16` icon when generic).
+    func resolvedChooserServerIcon(for row: ChooserServerRow) -> ImTextureID {
+        let icons = SystemIconTextures.shared
+        let overrides = networkMapState.hardwareIconOverrides
+        let resolved: VintageHardwareIcon?
+
+        switch row {
+        case .discovered(let srv):
+            let identity = VintageHardwareHostIdentity(
+                appleTalkAddress: "\(srv.network).\(srv.node)",
+                hostname: srv.displayName
+            )
+            let hint = networkMapState.demoDeviceHints[srv.displayName.lowercased()]
+            resolved = VintageHardwareIconOverrideStore.resolveOverride(for: identity, in: overrides)
+                ?? VintageHardwareIconCatalog.detectAutomaticHardwareIcon(
+                    isDedicatedPrinter: false,
+                    machineType: hint?.machineType,
+                    displayName: srv.displayName
+                )
+
+        case .bonjour(let srv):
+            let identity = VintageHardwareHostIdentity(
+                tcpHost: srv.resolvedHost,
+                hostname: srv.displayName
+            )
+            resolved = VintageHardwareIconOverrideStore.resolveOverride(for: identity, in: overrides)
+                ?? VintageHardwareIconCatalog.detectAutomaticHardwareIcon(
+                    isDedicatedPrinter: false,
+                    bonjourModel: srv.deviceModel,
+                    machineType: srv.machineType,
+                    displayName: srv.displayName
+                )
+
+        case .slp(let srv):
+            let identity = VintageHardwareHostIdentity(
+                tcpHost: srv.host,
+                hostname: srv.displayName
+            )
+            let devModel = bonjourBrowser.deviceModel(forHostName: srv.displayName)
+                ?? bonjourBrowser.deviceModel(forHostName: srv.serviceName)
+            resolved = VintageHardwareIconOverrideStore.resolveOverride(for: identity, in: overrides)
+                ?? VintageHardwareIconCatalog.detectAutomaticHardwareIcon(
+                    isDedicatedPrinter: false,
+                    bonjourModel: devModel,
+                    displayName: srv.displayName
+                )
+
+        case .saved(let saved):
+            let isAT = saved.transportType == "ethertalk"
+            let identity = VintageHardwareHostIdentity(
+                appleTalkAddress: isAT ? saved.host : nil,
+                tcpHost: isAT ? nil : saved.host,
+                hostname: saved.name
+            )
+            resolved = VintageHardwareIconOverrideStore.resolveOverride(for: identity, in: overrides)
+                ?? VintageHardwareIconCatalog.detectAutomaticHardwareIcon(
+                    isDedicatedPrinter: false,
+                    displayName: saved.name
+                )
+
+        case .sectionHeader:
+            resolved = nil
+        }
+
+        if let hw = resolved {
+            let tex = icons.vintageHardwareIcon32(for: hw)
+            if tex != ImTextureID_Invalid { return tex }
+        }
+        return icons.appleShare16
+    }
+
+    /// Resolves the 16pt display texture for a Chooser Printer row (ImageWriter / StyleWriter /
+    /// LaserWriter from NBP type, cached PAP `product`, or manual per-host override).
+    func resolvedChooserPrinterIcon(for printer: DiscoveredServer) -> ImTextureID {
+        let icons = SystemIconTextures.shared
+        let identity = VintageHardwareHostIdentity(
+            appleTalkAddress: "\(printer.network).\(printer.node)",
+            hostname: printer.displayName
+        )
+        if let manual = VintageHardwareIconOverrideStore.resolveOverride(
+            for: identity,
+            in: networkMapState.hardwareIconOverrides
+        ) {
+            return icons.vintageHardwareIcon32(for: manual)
+        }
+        let papProduct = (laserWriterUtility.selectedPrinterID == printer.id)
+            ? laserWriterUtility.diagnostics?.product
+            : nil
+        let detected = VintageHardwareIconCatalog.hardwareIconForPrinter(
+            nbpTypes: [printer.type],
+            papProduct: papProduct,
+            displayName: printer.displayName
+        )
+        switch detected {
+        case .imageWriter:
+            return icons.imageWriter16 != ImTextureID_Invalid ? icons.imageWriter16 : icons.imageWriter32
+        case .styleWriter:
+            return icons.styleWriter16 != ImTextureID_Invalid ? icons.styleWriter16 : icons.styleWriter32
+        case .laserWriter:
+            return icons.laserWriter16 != ImTextureID_Invalid ? icons.laserWriter16 : icons.laserWriter32
+        default:
+            return icons.vintageHardwareIcon32(for: detected)
+        }
+    }
+
+    /// Resolves the 14–16pt display texture for a Chooser Remote Control computer row.
+    func resolvedChooserRemoteHostIcon(for host: RemoteControlHost) -> ImTextureID {
+        let icons = SystemIconTextures.shared
+        let net = host.anaEndpoint?.network ?? host.timbuktuEndpoint?.network ?? host.programLinkingEndpoint?.network
+        let nd = host.anaEndpoint?.node ?? host.timbuktuEndpoint?.node ?? host.programLinkingEndpoint?.node
+        let atAddr = net.flatMap { n in nd.map { "\(n).\($0)" } }
+        let ip = host.anaEndpoint?.ipAddress ?? host.timbuktuEndpoint?.ipAddress ?? host.programLinkingEndpoint?.ipAddress
+        let matchedANA = anaMachine(for: host)
+        let identity = VintageHardwareHostIdentity(
+            macAddress: matchedANA?.inventory?.macAddress,
+            appleTalkAddress: atAddr,
+            tcpHost: ip,
+            hostname: host.name
+        )
+        if let manual = VintageHardwareIconOverrideStore.resolveOverride(
+            for: identity,
+            in: networkMapState.hardwareIconOverrides
+        ) {
+            return icons.vintageHardwareIcon32(for: manual)
+        }
+        let hint = networkMapState.demoDeviceHints[host.name.lowercased()]
+        if let detected = VintageHardwareIconCatalog.detectAutomaticHardwareIcon(
+            isDedicatedPrinter: false,
+            bonjourModel: bonjourBrowser.deviceModel(forHostName: host.name),
+            machineType: matchedANA?.inventory?.machineModel ?? hint?.machineType,
+            displayName: host.name
+        ) {
+            return icons.vintageHardwareIcon32(for: detected)
+        }
+        return icons.monitor16
     }
 
     // MARK: - Unified Platinum Get Info Inspector Modal
 
-    /// Opens the Platinum Get Info inspector floating window for a Network Map node.
-    func openNetworkMapInspector(for node: NetworkMapNode) {
+    /// Opens the Platinum Remote Computer Get Info (`Cmd+I`) floating window for a Network Map
+    /// or Chooser node and starts concurrent progressive multi-protocol probing.
+    func openNetworkMapInspector(for node: NetworkMapNode, standalone: Bool = false) {
         if networkMapState.inspectorNodeID != node.id {
             networkMapState.clipboardStatusText = ""
         }
         networkMapState.selectedNodeID = node.id
         networkMapState.inspectorNodeID = node.id
         networkMapState.isInspectorOpen = true
+
+        let target = buildRemoteHostProbeTarget(for: node)
+        let iface = target.interfaceName ?? ""
+        let useXPC = (!iface.isEmpty && iface != "udp") ? shouldUseHelper(forInterface: iface) : false
+        let skipLive = isInteractiveMockMode
+            || node.kind == .hub
+            || node.kind.isGateway
+            || (anaService.isDemoMode && ppcService.isDemoMode)
+        networkMapState.remoteHostInspector.inspect(
+            target: target,
+            standaloneNode: standalone ? node : nil,
+            useXPC: useXPC,
+            skipLiveProbe: skipLive
+        )
         SetWindowFocus.now(AfterTalkWindowID.networkMapInspector)
     }
 
-    /// Closes the Network Map Get Info inspector window cleanly.
+    /// Re-runs progressive passive probing for the currently open Get Info window.
+    func refreshRemoteHostInspector() {
+        let snap = buildNetworkMapSnapshot()
+        guard let node = activeInspectorNode(in: snap) else { return }
+        let isStandalone = snap.node(withID: node.id) == nil
+        let target = buildRemoteHostProbeTarget(for: node)
+        let iface = target.interfaceName ?? ""
+        let useXPC = (!iface.isEmpty && iface != "udp") ? shouldUseHelper(forInterface: iface) : false
+        let skipLive = isInteractiveMockMode || node.kind == .hub || node.kind.isGateway
+        networkMapState.remoteHostInspector.inspect(
+            target: target,
+            standaloneNode: isStandalone ? node : nil,
+            useXPC: useXPC,
+            skipLiveProbe: skipLive
+        )
+    }
+
+    /// Runs an on-demand authenticated Deep Probe (ANA `0x16` + Program Linking Finder AE)
+    /// for the currently open Get Info window.
+    func runDeepProbeForInspector(credentials: RemoteHostDeepProbeCredentials) {
+        let iface = networkMapState.remoteHostInspector.target?.interfaceName ?? ""
+        let useXPC = (!iface.isEmpty && iface != "udp") ? shouldUseHelper(forInterface: iface) : false
+        networkMapState.remoteHostInspector.runDeepProbe(credentials: credentials, useXPC: useXPC)
+    }
+
+    /// Opens the Deep Probe credential modal pre-filled with any known session username/password,
+    /// or runs immediately if cached ANA credentials or Guest PPC are already available.
+    func promptOrRunDeepProbeForInspector(for node: NetworkMapNode) {
+        let ctrl = networkMapState.remoteHostInspector
+        let host = remoteControlHost(for: node)
+        let machine = host.flatMap { self.anaMachine(for: $0) }
+        if ctrl.deepUsername.isEmpty {
+            if let user = machine?.sessionUsername, !user.isEmpty {
+                ctrl.deepUsername = user
+            } else if !ppcService.username.isEmpty {
+                ctrl.deepUsername = ppcService.username
+            }
+        }
+        if ctrl.deepPassword.isEmpty {
+            if !ppcService.password.isEmpty {
+                ctrl.deepPassword = ppcService.password
+            }
+        }
+        if ctrl.deepANAPassword.isEmpty {
+            if let pass = machine?.sessionPassword, !pass.isEmpty {
+                ctrl.deepANAPassword = pass
+            }
+        }
+        ctrl.deepError = ""
+        ctrl.showDeepProbeModal = true
+    }
+
+    /// Returns the currently inspected `NetworkMapNode` from either the live Network Map snapshot
+    /// or the Chooser standalone fallback.
+    func activeInspectorNode(in snapshot: NetworkMapSnapshot) -> NetworkMapNode? {
+        if let id = networkMapState.inspectorNodeID, let live = snapshot.node(withID: id) {
+            return live
+        }
+        return networkMapState.remoteHostInspector.standaloneNode
+    }
+
+    /// Builds a `RemoteHostProbeTarget` aggregating all known NBP entities, TCP endpoints,
+    /// MacIP leases, and cached ANA/Timbuktu/PPC metadata for `node`.
+    func buildRemoteHostProbeTarget(for node: NetworkMapNode) -> RemoteHostProbeTarget {
+        var knownEntities: [RemoteHostNBPEntity] = []
+        var afpSock: UInt8?
+        var anaSock: UInt8?
+        var anaUDPPort: UInt16?
+        var tbSock: UInt8?
+        var tbUDPPort: UInt16?
+        var ppcSock: UInt8?
+        var eppcPort: UInt16?
+        var papSock: UInt8?
+        var papType: String?
+
+        func ingestEntity(
+            object: String,
+            type: String,
+            zone: String,
+            network: UInt16,
+            node nd: UInt8,
+            socket: UInt8
+        ) {
+            let matchesAddr = (node.appleTalkNetwork == network && node.appleTalkNode == nd)
+            let matchesName = (node.appleTalkNetwork == nil && object.caseInsensitiveCompare(node.title) == .orderedSame)
+            guard matchesAddr || matchesName else { return }
+            let ent = RemoteHostNBPEntity(
+                object: object,
+                type: type,
+                zone: zone,
+                network: network,
+                node: nd,
+                socket: socket
+            )
+            if !knownEntities.contains(where: {
+                $0.type.caseInsensitiveCompare(ent.type) == .orderedSame && $0.socket == ent.socket
+            }) {
+                knownEntities.append(ent)
+            }
+            let lower = type.lowercased()
+            if lower == "afpserver" && afpSock == nil { afpSock = socket }
+            else if (lower == "mls 2.0" || lower == "mls 1.0") && anaSock == nil { anaSock = socket }
+            else if lower.hasPrefix("timbuktu") && tbSock == nil { tbSock = socket }
+            else if lower == "ppctoolbox" && ppcSock == nil { ppcSock = socket }
+            else if ClassicPrinterType.from(nbpType: type) != nil && papSock == nil {
+                papSock = socket
+                papType = type
+            }
+        }
+
+        for s in discoveredServers {
+            ingestEntity(object: s.object, type: s.type, zone: s.zone, network: s.network, node: s.node, socket: s.socket)
+        }
+        for p in discoveredPrinters {
+            ingestEntity(object: p.object, type: p.type, zone: p.zone, network: p.network, node: p.node, socket: p.socket)
+        }
+        for e in nbpBrowser.allEntries {
+            ingestEntity(object: e.object, type: e.type, zone: e.zone, network: e.network, node: e.node, socket: e.socket)
+        }
+        for e in networkInspector.inspection.entities {
+            ingestEntity(object: e.object, type: e.type, zone: e.zone, network: e.network, node: e.node, socket: e.socket)
+        }
+
+        let rcHost = remoteControlHost(for: node)
+        var seedANA: RemoteHostANAStatusInfo?
+        var resolvedTCPHost = node.tcpHost
+        if let rcHost {
+            if let anaEP = rcHost.anaEndpoint {
+                if anaEP.isUDP {
+                    anaUDPPort = anaEP.port ?? ANAConstants.udpPort
+                    if resolvedTCPHost == nil { resolvedTCPHost = anaEP.ipAddress }
+                } else if anaSock == nil {
+                    anaSock = anaEP.socket ?? ANAConstants.ddpSocket
+                }
+                if let machine = anaMachine(for: rcHost), let inv = machine.inventory {
+                    seedANA = RemoteHostANAStatusInfo(inventory: inv)
+                }
+            }
+            if let tbEP = rcHost.timbuktuEndpoint {
+                if tbEP.isIP {
+                    tbUDPPort = tbEP.port ?? TimbuktuConstants.defaultUDPPort
+                    if resolvedTCPHost == nil { resolvedTCPHost = tbEP.ipAddress }
+                } else if tbSock == nil {
+                    tbSock = tbEP.socket ?? 141
+                }
+            }
+            if let ppcEP = rcHost.programLinkingEndpoint {
+                if ppcEP.isEPPCTCP {
+                    eppcPort = ppcEP.port ?? PPCConstants.defaultEPPCPort
+                    if resolvedTCPHost == nil { resolvedTCPHost = ppcEP.ipAddress }
+                } else if ppcSock == nil {
+                    ppcSock = ppcEP.socket ?? 70
+                }
+            }
+        }
+
+        if node.services.contains(.ana) && anaSock == nil && anaUDPPort == nil && node.appleTalkNetwork != nil {
+            anaSock = ANAConstants.ddpSocket
+        }
+
+        return RemoteHostProbeTarget(
+            id: node.id,
+            title: node.title,
+            zone: node.zone,
+            fabricLabel: node.fabric.displayName,
+            interfaceName: node.interfaceName,
+            appleTalkNetwork: node.appleTalkNetwork,
+            appleTalkNode: node.appleTalkNode,
+            tcpHost: resolvedTCPHost,
+            tcpPort: node.tcpPort,
+            macIPAddress: node.macIPAddress,
+            hopCount: node.hopCount,
+            peerLatencyMs: node.latencyMs,
+            isRelayed: node.isRelayed,
+            isDedicatedPrinter: node.isDedicatedPrinter,
+            knownNBPEntities: knownEntities,
+            afpSocket: afpSock,
+            anaSocket: anaSock,
+            anaUDPPort: anaUDPPort,
+            timbuktuSocket: tbSock,
+            timbuktuUDPPort: tbUDPPort,
+            ppcSocket: ppcSock,
+            eppcPort: eppcPort,
+            papSocket: papSock,
+            papNBPType: papType,
+            seedMachineType: node.machineType,
+            seedOSVersion: node.osVersion,
+            seedAFPVersions: node.afpVersions,
+            seedSupportedUAMs: node.supportedUAMs,
+            seedANAInfo: seedANA
+        )
+    }
+
+    /// Closes the Remote Computer Get Info inspector window cleanly.
     func closeNetworkMapInspector() {
         networkMapState.isInspectorOpen = false
+        networkMapState.pendingOpenIconPicker = false
         networkMapState.inspectorNodeID = nil
         networkMapState.clipboardStatusText = ""
+        networkMapState.remoteHostInspector.reset()
         if case .networkMapInspector = _focusedWindow {
             _focusedWindow = nil
         }
+    }
+
+    // MARK: - Chooser Get Info (`Cmd+I` & Context Menu) Entry Points
+
+    /// Returns `true` when the Chooser view is visible and has a selectable server, printer, or computer.
+    func hasSelectedChooserItemForGetInfo() -> Bool {
+        guard isChooserBodyVisible else { return false }
+        switch selectedChooserService {
+        case .appleShare:
+            let rows = chooserRows
+            let idx = Int(selectedChooserIndex)
+            return idx >= 0 && idx < rows.count && rows[idx].isSelectable
+        case .printers:
+            return selectedPrinter != nil
+        case .remoteControl:
+            return selectedRemoteControlHost != nil
+        }
+    }
+
+    /// Opens the unified Remote Computer Get Info (`Cmd+I`) window for the currently selected Chooser item.
+    func openGetInfoForSelectedChooserItem() {
+        switch selectedChooserService {
+        case .appleShare:
+            let rows = chooserRows
+            let idx = Int(selectedChooserIndex)
+            guard idx >= 0, idx < rows.count, rows[idx].isSelectable else { return }
+            openGetInfoForChooserServerRow(rows[idx])
+        case .printers:
+            guard let printer = selectedPrinter else { return }
+            openGetInfoForChooserPrinter(printer)
+        case .remoteControl:
+            guard let host = selectedRemoteControlHost else { return }
+            openGetInfoForChooserRemoteControlHost(host)
+        }
+    }
+
+    /// Opens Remote Computer Get Info for a specific AppleShare row in the Chooser.
+    func openGetInfoForChooserServerRow(_ row: ChooserServerRow) {
+        let snapshot = buildNetworkMapSnapshot()
+        switch row {
+        case .discovered(let srv):
+            if let matched = snapshot.nodes.first(where: {
+                $0.afpServerID == srv.id
+                    || ($0.appleTalkNetwork == srv.network && $0.appleTalkNode == srv.node)
+            }) {
+                openNetworkMapInspector(for: matched)
+                return
+            }
+            let node = NetworkMapNode(
+                id: "chooser:nbp:\(srv.id)",
+                kind: .localDevice,
+                fabric: NetworkMapSnapshot.fabric(forInterface: srv.interface),
+                icon: .fileServer,
+                title: srv.displayName,
+                subtitle: "\(srv.network).\(srv.node)",
+                zone: srv.zone,
+                appleTalkAddress: "\(srv.network).\(srv.node)",
+                appleTalkNetwork: srv.network,
+                appleTalkNode: srv.node,
+                interfaceName: srv.interface.isEmpty ? selectedInterfaceName : srv.interface,
+                services: [.afp],
+                afpServerID: srv.id
+            )
+            openNetworkMapInspector(for: node, standalone: true)
+
+        case .bonjour(let srv):
+            if let matched = snapshot.nodes.first(where: {
+                $0.afpServerID == srv.id
+                    || ($0.tcpHost?.caseInsensitiveCompare(srv.resolvedHost ?? "") == .orderedSame && $0.tcpPort == srv.port)
+            }) {
+                openNetworkMapInspector(for: matched)
+                return
+            }
+            let node = NetworkMapNode(
+                id: "chooser:bonjour:\(srv.id)",
+                kind: .localDevice,
+                fabric: .tcpIP,
+                icon: .fileServer,
+                title: srv.displayName,
+                subtitle: srv.resolvedHost ?? srv.serviceName,
+                tcpHost: srv.resolvedHost ?? srv.serviceName,
+                tcpPort: srv.port,
+                afpVersions: srv.supportedAFPVersions,
+                supportedUAMs: srv.supportedUAMs,
+                services: [.afp],
+                afpServerID: srv.id,
+                afpTransportKind: "bonjour"
+            )
+            openNetworkMapInspector(for: node, standalone: true)
+
+        case .slp(let srv):
+            if let matched = snapshot.nodes.first(where: {
+                $0.afpServerID == srv.id
+                    || ($0.tcpHost?.caseInsensitiveCompare(srv.host) == .orderedSame && $0.tcpPort == srv.port)
+            }) {
+                openNetworkMapInspector(for: matched)
+                return
+            }
+            let node = NetworkMapNode(
+                id: "chooser:slp:\(srv.id)",
+                kind: .localDevice,
+                fabric: .tcpIP,
+                icon: .fileServer,
+                title: srv.displayName,
+                subtitle: srv.host,
+                tcpHost: srv.host,
+                tcpPort: srv.port,
+                afpVersions: srv.supportedAFPVersions,
+                supportedUAMs: srv.supportedUAMs,
+                services: [.afp],
+                afpServerID: srv.id,
+                afpTransportKind: "slp"
+            )
+            openNetworkMapInspector(for: node, standalone: true)
+
+        case .saved(let saved):
+            let isTCP = saved.transportType.lowercased() == "tcp"
+            var net: UInt16?
+            var nd: UInt8?
+            if !isTCP, let parsed = try? AddressParser.parseAddress(saved.host) {
+                net = parsed.network
+                nd = parsed.node
+            }
+            if let matched = snapshot.nodes.first(where: {
+                $0.title.caseInsensitiveCompare(saved.name) == .orderedSame
+                    || (net != nil && $0.appleTalkNetwork == net && $0.appleTalkNode == nd)
+                    || (isTCP && $0.tcpHost?.caseInsensitiveCompare(saved.host) == .orderedSame)
+            }) {
+                openNetworkMapInspector(for: matched)
+                return
+            }
+            let fabric: NetworkMapFabric = isTCP ? .tcpIP : NetworkMapSnapshot.fabric(forInterface: saved.interface ?? selectedInterfaceName)
+            let node = NetworkMapNode(
+                id: "chooser:saved:\(saved.key)",
+                kind: .localDevice,
+                fabric: fabric,
+                icon: .fileServer,
+                title: saved.name,
+                subtitle: saved.host,
+                appleTalkAddress: (net != nil && nd != nil) ? "\(net!).\(nd!)" : nil,
+                appleTalkNetwork: net,
+                appleTalkNode: nd,
+                interfaceName: isTCP ? nil : (saved.interface ?? selectedInterfaceName),
+                tcpHost: isTCP ? saved.host : nil,
+                tcpPort: isTCP ? saved.port : nil,
+                services: [.afp]
+            )
+            openNetworkMapInspector(for: node, standalone: true)
+
+        case .sectionHeader:
+            break
+        }
+    }
+
+    /// Opens Remote Computer Get Info for a specific AppleTalk printer in the Chooser.
+    func openGetInfoForChooserPrinter(_ printer: DiscoveredServer) {
+        let snapshot = buildNetworkMapSnapshot()
+        if let matched = snapshot.nodes.first(where: {
+            $0.printerID == printer.id
+                || ($0.appleTalkNetwork == printer.network && $0.appleTalkNode == printer.node)
+        }) {
+            openNetworkMapInspector(for: matched)
+            return
+        }
+        let isIW = printer.type.caseInsensitiveCompare("ImageWriter") == .orderedSame
+            || printer.type.caseInsensitiveCompare("LQ") == .orderedSame
+        let node = NetworkMapNode(
+            id: "chooser:printer:\(printer.id)",
+            kind: .localDevice,
+            fabric: NetworkMapSnapshot.fabric(forInterface: printer.interface),
+            icon: isIW ? .imageWriter : .printer,
+            title: printer.displayName,
+            subtitle: "\(printer.network).\(printer.node)",
+            zone: printer.zone,
+            appleTalkAddress: "\(printer.network).\(printer.node)",
+            appleTalkNetwork: printer.network,
+            appleTalkNode: printer.node,
+            interfaceName: printer.interface.isEmpty ? selectedInterfaceName : printer.interface,
+            services: [.pap],
+            printerID: printer.id
+        )
+        openNetworkMapInspector(for: node, standalone: true)
+    }
+
+    /// Opens Remote Computer Get Info for a specific Remote Control host in the Chooser.
+    func openGetInfoForChooserRemoteControlHost(_ host: RemoteControlHost) {
+        let snapshot = buildNetworkMapSnapshot()
+        let net = host.anaEndpoint?.network ?? host.timbuktuEndpoint?.network ?? host.programLinkingEndpoint?.network
+        let nd = host.anaEndpoint?.node ?? host.timbuktuEndpoint?.node ?? host.programLinkingEndpoint?.node
+        if let matched = snapshot.nodes.first(where: {
+            $0.remoteControlHostID == host.id
+                || (net != nil && nd != nil && $0.appleTalkNetwork == net && $0.appleTalkNode == nd)
+                || $0.title.caseInsensitiveCompare(host.name) == .orderedSame
+        }) {
+            openNetworkMapInspector(for: matched)
+            return
+        }
+        var services: [NetworkMapServiceCapability] = []
+        if host.anaEndpoint != nil { services.append(.ana) }
+        if host.timbuktuEndpoint != nil { services.append(.timbuktu) }
+        if host.programLinkingEndpoint != nil { services.append(.ppc) }
+        let ip = host.anaEndpoint?.ipAddress ?? host.timbuktuEndpoint?.ipAddress ?? host.programLinkingEndpoint?.ipAddress
+        let port = host.anaEndpoint?.port ?? host.timbuktuEndpoint?.port ?? host.programLinkingEndpoint?.port
+        let iface = host.primaryInterface
+        let fabric: NetworkMapFabric = host.isIPOnly ? .tcpIP : NetworkMapSnapshot.fabric(forInterface: iface)
+        let node = NetworkMapNode(
+            id: "chooser:rc:\(host.id)",
+            kind: .localDevice,
+            fabric: fabric,
+            icon: .remoteControl,
+            title: host.name,
+            subtitle: host.addressDisplayString,
+            zone: host.zone,
+            appleTalkAddress: (net != nil && nd != nil) ? "\(net!).\(nd!)" : nil,
+            appleTalkNetwork: net,
+            appleTalkNode: nd,
+            interfaceName: host.isIPOnly ? nil : (iface.isEmpty ? selectedInterfaceName : iface),
+            tcpHost: ip,
+            tcpPort: port,
+            osVersion: host.anaEndpoint?.osVersion,
+            services: services,
+            remoteControlHostID: host.id
+        )
+        openNetworkMapInspector(for: node, standalone: true)
+    }
+
+    /// Opens LaserWriter Utility pre-selected to the matching printer node (when applicable).
+    func openLaserWriterUtilityForNetworkMapNode(_ node: NetworkMapNode) {
+        if let id = node.printerID,
+           let printer = discoveredPrinters.first(where: { $0.id == id }) {
+            openLaserWriterUtilityWindow(for: printer)
+            return
+        }
+        if let net = node.appleTalkNetwork, let nd = node.appleTalkNode,
+           let printer = discoveredPrinters.first(where: { $0.network == net && $0.node == nd }) {
+            openLaserWriterUtilityWindow(for: printer)
+            return
+        }
+        openLaserWriterUtilityWindow()
     }
 
     // MARK: - Network Map Capability-Aware Actions (#349 Context Menu + Get Info Parity)
@@ -1565,8 +2314,20 @@ extension AppState {
         }
     }
 
-    /// Copies a structured plain-text summary of a Network Map node to the system clipboard.
+    /// Opens Settings -> Peers and launches the Create Invite Link modal so the user can
+    /// invite a friend to join an active AppleTalk LAN game over P2P.
+    func invitePeerFromNetworkMap() {
+        openP2PSettingsWindow()
+        p2pService.openCreateInviteModal()
+    }
+
+    /// Copies a structured plain-text summary of a Network Map / Get Info node to the system clipboard.
     func copyNetworkMapNodeInfo(_ node: NetworkMapNode) {
+        if let liveInfo = networkMapState.remoteHostInspector.info, liveInfo.id == node.id {
+            PlatformBridge.copyToClipboard(liveInfo.formattedPlainTextSummary())
+            networkMapState.remoteHostInspector.markCopied()
+            return
+        }
         var lines: [String] = ["\(node.title) (\(node.fabric.displayName))"]
         if let addr = node.appleTalkAddress, !addr.isEmpty {
             lines.append("AppleTalk: \(addr)")
@@ -1587,10 +2348,19 @@ extension AppState {
         if let ms = node.latencyMs {
             lines.append("Latency: \(ms) ms (\(node.isRelayed ? "Relayed" : "Direct"))")
         }
+        if let gl = node.gameLatency {
+            let risk = gl.isLockstepStallRisk ? " (Lockstep stall risk)" : ""
+            lines.append("AEP Game Latency: \(gl.compactSummary)\(risk)")
+        }
+        if !node.gameLobbies.isEmpty {
+            let names = node.gameLobbies.map(\.tooltipLine).joined(separator: "; ")
+            lines.append("Game Lobbies: \(names)")
+        }
         if !node.services.isEmpty {
             lines.append("Services: \(node.services.map(\.displayName).joined(separator: ", "))")
         }
         PlatformBridge.copyToClipboard(lines.joined(separator: "\n"))
+        networkMapState.remoteHostInspector.markCopied()
     }
 
     /// Triggers the primary action when pressing `Enter` on a selected node card in the Network Map.

@@ -51,15 +51,6 @@ enum BrowserTransferError: LocalizedError {
     }
 }
 
-/// Active rich preview mode in the ResEdit-style Resource Viewer
-enum ResourcePreviewKind: Equatable {
-    case none
-    case icon
-    case pict
-    case sound
-    case styledText
-}
-
 /// Compact completion summary shown in a dismissible Mac OS 9 Platinum CDEF 21
 /// placard strip inside the File Browser after a local or remote multi-layer unpack.
 struct UnpackSummaryNotice: Equatable, Sendable {
@@ -70,7 +61,6 @@ struct UnpackSummaryNotice: Equatable, Sendable {
     let totalBytes: Int64
     let warnings: [String]
 }
-
 /// Manages state for one open volume/folder browser window
 @MainActor
 final class BrowserSession: Identifiable {
@@ -233,8 +223,7 @@ final class BrowserSession: Identifiable {
         resourceTask = nil
 
         quickLook.close()
-        destroyResourcePreviewTexture()
-        resourceSoundPlayer.stop()
+        resourceViewer.close()
 
         await iconCache.close()
         if closeVolume {
@@ -695,32 +684,33 @@ final class BrowserSession: Identifiable {
         quickLook.fileName
     }
 
-    /// ResEdit-style Resource Viewer
-    @State var showResourceViewer: Bool = false
-    @State var resourceViewerFileName: String = ""
-    @State var resourceViewerData: Data = Data()
-    @State var resourceViewerIsLoading: Bool = false
-    @State var resourceViewerSelectedTypeIndex: Int32 = 0
-    @State var resourceViewerSelectedResIndex: Int32 = 0
-    @State var resourceViewerShowHex: Bool = false
-    @State var resourceViewerPICTFitToWindow: Bool = true
-    @State var resourceViewerStylShowTable: Bool = false
-    var resourceViewerParsed: [ResourceFork.Resource] = []
-    var resourceViewerTypes: [(type: String, count: Int)] = []
-    var resourceViewerHexDump: String = ""
-    var resourceViewerSelectedHex: String = ""
-    var resourceViewerSelectedDecoded: String = ""
-    var resourceViewerPreviewKind: ResourcePreviewKind = .none
-    var resourceViewerDecodedSound: DecodedMacSound?
-    var resourceViewerSoundPeaks: [(min: Float, max: Float)] = []
-    var resourceViewerDecodedPICT: DecodedPICT?
-    var resourceViewerPreviewRGBA: [UInt8] = []
-    var resourceViewerStyledDocument: DecodedMacStyledText?
-    var resourceViewerStyleRecords: [MacStyleRecord] = []
-    let resourceSoundPlayer = MacSoundPlayer()
-    var resourceViewerPreviewTextureID: ImTextureID = ImTextureID_Invalid
-    var resourceViewerPreviewImageSize: ImVec2 = ImVec2(0, 0)
-    var lastSelectedResKey: String = ""
+    /// ResEdit-style Resource Viewer controller (shared with DiskImageSession)
+    let resourceViewer = ResourceViewerState()
+
+    var showResourceViewer: Bool {
+        get { resourceViewer.isOpen }
+        set {
+            if !newValue { closeResourceViewer() } else { resourceViewer.isOpen = true }
+        }
+    }
+
+    var resourceViewerFileName: String { resourceViewer.fileName }
+    var resourceViewerTypes: [(type: String, count: Int)] { resourceViewer.resourceTypes }
+
+    var resourceViewerSelectedTypeIndex: Int32 {
+        get { resourceViewer.selectedTypeIndex }
+        set { resourceViewer.selectedTypeIndex = newValue }
+    }
+
+    var resourceViewerSelectedResIndex: Int32 {
+        get { resourceViewer.selectedResIndex }
+        set { resourceViewer.selectedResIndex = newValue }
+    }
+
+    var resourceViewerStylShowTable: Bool {
+        get { resourceViewer.stylShowTable }
+        set { resourceViewer.stylShowTable = newValue }
+    }
 
     /// File transfer progress & telemetry
     @State var isTransferring: Bool = false

@@ -293,7 +293,7 @@ final class NetworkMapModelTests: XCTestCase {
         )
         XCTAssertEqual(
             NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .etherTalk, rawServiceNames: ["DeskWriter"]),
-            .printer
+            .styleWriter
         )
     }
 
@@ -405,7 +405,7 @@ final class NetworkMapModelTests: XCTestCase {
         // Mac sharing printer keeps mini printer icon alongside AFP and ANA + picks Mac OS 9 icon
         let q800 = snap.nodes.first { $0.title == "Quadra 800" }
         XCTAssertNotNil(q800)
-        XCTAssertEqual(q800?.icon, .macOS9)
+        XCTAssertEqual(q800?.icon, .macBeigeTower)
         XCTAssertFalse(q800?.isDedicatedPrinter ?? true)
         XCTAssertTrue(q800?.visibleCardServices.contains(.afp) ?? false)
         XCTAssertTrue(q800?.visibleCardServices.contains(.pap) ?? false)
@@ -961,5 +961,165 @@ final class NetworkMapModelTests: XCTestCase {
             XCTAssertNotNil(layout.wirePath(fromHubTo: sys6!.id))
             XCTAssertNotNil(layout.wirePath(fromHubTo: portNode!.id))
         }
+    }
+
+    // MARK: - #350 AppleTalk LAN Game Lobbies & Live AEP Latency / Jitter
+
+    func testGameLobbyEntityClassificationMergingAndGatewayLatencyPropagation() {
+        let lowLatency = NetworkMapGameLatencyMetrics(
+            rttMs: 18.0,
+            jitterMs: 2.0,
+            minRttMs: 16.0,
+            maxRttMs: 21.0,
+            packetLossPercent: 0.0,
+            sampleCount: 4
+        )
+        let highJitterLatency = NetworkMapGameLatencyMetrics(
+            rttMs: 74.0,
+            jitterMs: 21.0,
+            minRttMs: 52.0,
+            maxRttMs: 96.0,
+            packetLossPercent: 0.0,
+            sampleCount: 4
+        )
+
+        let input = NetworkMapInput(
+            hubName: "My AfterTalk",
+            localPorts: [
+                NetworkMapPortInput(id: "port:etherTalk:en0", label: "EtherTalk (en0)", fabric: .etherTalk, interfaceName: "en0"),
+            ],
+            nbpEntities: [
+                // Local Mac hosting AFP + Bolo -> keeps Mac hostname "Quadra 800" and surfaces .game capability
+                NetworkMapNBPEntityInput(id: "q-afp", object: "Quadra 800", type: "AFPServer", zone: "Studio", network: 100, node: 42, socket: 250, interfaceName: "en0", isAFP: true),
+                NetworkMapNBPEntityInput(id: "q-bolo", object: "Quadra 800", type: "Bolo", zone: "Studio", network: 100, node: 42, socket: 144, interfaceName: "en0"),
+                // Remote Mac behind P2P peer hosting Marathon 2 + Spectre Supreme
+                NetworkMapNBPEntityInput(id: "pb-afp", object: "PowerBook G3", type: "AFPServer", zone: "Alice Lab", network: 41000, node: 12, socket: 254, interfaceName: "p2p:alice-peer-01", isAFP: true),
+                NetworkMapNBPEntityInput(id: "pb-m2", object: "Alice's Match", type: "Marathon 2", zone: "Alice Lab", network: 41000, node: 12, socket: 150, interfaceName: "p2p:alice-peer-01"),
+                NetworkMapNBPEntityInput(id: "pb-sp", object: "Spectre Arena", type: "Spectre Supreme", zone: "Alice Lab", network: 41000, node: 12, socket: 151, interfaceName: "p2p:alice-peer-01"),
+            ],
+            p2pPeers: [
+                NetworkMapP2PPeerInput(
+                    peerID: "alice-peer-01",
+                    displayName: "Alice's MacBook Pro",
+                    zoneName: "Alice Lab",
+                    isConnected: true,
+                    isRelayed: false,
+                    latencyMs: 18,
+                    virtualNetworks: [41000],
+                    remoteZones: ["Alice Lab"]
+                ),
+            ],
+            gameLatencyByNodeKey: [
+                "100.42": lowLatency,
+                "41000.12": highJitterLatency,
+            ]
+        )
+
+        let snap = NetworkMapSnapshot.build(from: input)
+        XCTAssertEqual(snap.activeGameLobbies.count, 3)
+
+        let q800 = snap.nodes.first { $0.title == "Quadra 800" }
+        XCTAssertNotNil(q800)
+        XCTAssertTrue(q800?.hasActiveGameLobby == true)
+        XCTAssertTrue(q800?.visibleCardServices.contains(.game) == true)
+        XCTAssertEqual(q800?.gameLobbies.map(\.gameTitle), ["Bolo"])
+        XCTAssertEqual(q800?.gameLatency, lowLatency)
+        XCTAssertFalse(q800?.gameLatency?.isLockstepStallRisk ?? true)
+
+        let pb = snap.nodes.first { $0.title == "PowerBook G3" }
+        XCTAssertNotNil(pb)
+        XCTAssertEqual(pb?.gameLobbies.map(\.gameTitle), ["Marathon 2", "Spectre Supreme"])
+        XCTAssertTrue(pb?.gameLatency?.isLockstepStallRisk == true)
+
+        // Gateway link latency propagates worst-case child game latency
+        let peerNode = snap.nodes.first { $0.kind == .p2pPeer }
+        XCTAssertNotNil(peerNode)
+        let gwLatency = peerNode.flatMap { snap.activeGameLobbyLatency(forGatewayID: $0.id) }
+        XCTAssertEqual(gwLatency, highJitterLatency)
+        XCTAssertTrue(gwLatency?.isLockstepStallRisk == true)
+
+        assertBothOrientationsValid(snap)
+    }
+
+    func testGameLatencyMetricsComputationAndLockstepThresholds() {
+        // Low-latency LAN link: mean 12 ms, consecutive deltas |14-10|=4, |12-14|=2, |12-12|=0 -> jitter 2 ms
+        let clean = NetworkMapGameLatencyMetrics.compute(fromSamplesMs: [10.0, 14.0, 12.0, 12.0])
+        XCTAssertNotNil(clean)
+        XCTAssertEqual(clean?.rttMs ?? -1, 12.0, accuracy: 0.001)
+        XCTAssertEqual(clean?.jitterMs ?? -1, 2.0, accuracy: 0.001)
+        XCTAssertEqual(clean?.minRttMs ?? -1, 10.0, accuracy: 0.001)
+        XCTAssertEqual(clean?.maxRttMs ?? -1, 14.0, accuracy: 0.001)
+        XCTAssertEqual(clean?.packetLossPercent ?? -1, 0.0, accuracy: 0.001)
+        XCTAssertEqual(clean?.compactSummary, "12 ms (±2 ms)")
+        XCTAssertEqual(clean?.compactLinkLabel, "12 ms ±2")
+        XCTAssertFalse(clean?.isLockstepStallRisk ?? true)
+
+        // High RTT (> 60 ms) triggers lockstep stall risk even with low jitter
+        let highRTT = NetworkMapGameLatencyMetrics.compute(fromSamplesMs: [64.0, 66.0, 65.0])
+        XCTAssertTrue(highRTT?.isLockstepStallRisk == true)
+
+        // High jitter (> 15 ms) triggers lockstep stall risk even with moderate RTT
+        let highJitter = NetworkMapGameLatencyMetrics.compute(fromSamplesMs: [20.0, 50.0, 22.0, 48.0])
+        XCTAssertTrue((highJitter?.rttMs ?? 0) < 60.0)
+        XCTAssertTrue((highJitter?.jitterMs ?? 0) > 15.0)
+        XCTAssertTrue(highJitter?.isLockstepStallRisk == true)
+
+        // Packet loss >= 5% triggers lockstep stall risk
+        let lossy = NetworkMapGameLatencyMetrics.compute(fromSamplesMs: [12.0, 13.0, 12.0], timeouts: 1)
+        XCTAssertEqual(lossy?.packetLossPercent ?? 0, 25.0, accuracy: 0.01)
+        XCTAssertTrue(lossy?.isLockstepStallRisk == true)
+
+        // Empty samples returns nil
+        XCTAssertNil(NetworkMapGameLatencyMetrics.compute(fromSamplesMs: [], timeouts: 2))
+    }
+
+    func testGameLatencyMonitorZeroIdleCPUAndActiveProbing() async {
+        actor ProbeCounter {
+            var count = 0
+            private let scripted: [Double] = [14.0, 18.0, 16.0]
+            func next() -> Double {
+                let val = scripted[count % scripted.count]
+                count += 1
+                return val
+            }
+        }
+        let counter = ProbeCounter()
+
+        let monitor = NetworkMapGameLatencyMonitor(
+            pollInterval: .milliseconds(30),
+            maxWindowSize: 4,
+            probe: { _ in await counter.next() }
+        )
+
+        // Idle at startup: zero polling task, zero probes
+        let initiallyMonitoring = await monitor.isMonitoring
+        XCTAssertFalse(initiallyMonitoring)
+        let initialProbes = await counter.count
+        XCTAssertEqual(initialProbes, 0)
+
+        // Adding a game lobby target starts non-blocking periodic AEP probing
+        let target = NetworkMapGameLatencyMonitor.Target(network: 41000, node: 12, interfaceName: "p2p:alice")
+        await monitor.updateTargets([target])
+        let activeMonitoring = await monitor.isMonitoring
+        XCTAssertTrue(activeMonitoring)
+
+        // Wait until at least 2 samples arrive so jitter is computed
+        for _ in 0..<40 {
+            if let m = await monitor.metrics(forNetwork: 41000, node: 12), m.sampleCount >= 2 {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        let measured = await monitor.metrics(forNetwork: 41000, node: 12)
+        XCTAssertNotNil(measured)
+        XCTAssertGreaterThanOrEqual(measured?.sampleCount ?? 0, 2)
+        XCTAssertFalse(measured?.isLockstepStallRisk ?? true)
+
+        // Clearing targets immediately cancels polling task & resets metrics (0% idle CPU)
+        await monitor.updateTargets([])
+        let monitoringAfterClear = await monitor.isMonitoring
+        XCTAssertFalse(monitoringAfterClear)
+        let metricsAfterClear = await monitor.allMetrics()
+        XCTAssertTrue(metricsAfterClear.isEmpty)
     }
 }
