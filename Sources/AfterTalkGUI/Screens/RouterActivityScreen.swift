@@ -15,49 +15,6 @@ import SwiftImGui
 import AppleTalkCore
 import AppleTalkRouter
 
-/// Period-authentic Classic Mac OS 9 sharp-cornered Platinum beveled inline tag
-/// for Phase 1 non-extended ports/routes and EtherTalk Phase 1/2 transition ports.
-private struct PlatinumPhaseTag: Screen {
-    let label: String
-    let tooltip: String
-
-    @UIBuilder var body: Void {
-        let dark = UI.isDarkMode
-        let textSize = UI.calcTextSize(label)
-        let padX: Float = 4
-        let w = (textSize.x + padX * 2).rounded()
-        let h: Float = 14
-
-        Canvas(width: w, height: h) { dl, rect in
-            let x1 = rect.minX.rounded()
-            let y1 = rect.minY.rounded()
-            let x2 = (x1 + w).rounded()
-            let y2 = (y1 + h).rounded()
-
-            // Neutral Platinum beveled placard (0px corner radius; no modern rounded pill or tint)
-            let borderCol: ImU32 = dark ? 0xFF141414 : 0xFF666666
-            let fillCol: ImU32   = dark ? 0xFF3A3A3A : 0xFFDDDDDD
-            let hiCol: ImU32     = dark ? 0xFF565656 : 0xFFFFFFFF
-            let loCol: ImU32     = dark ? 0xFF242424 : 0xFF999999
-            let textCol: ImU32   = dark ? 0xFFEAEAEA : 0xFF111111
-
-            dl.pointee.AddRectFilled(ImVec2(x1, y1), ImVec2(x2, y2), borderCol, 0, 0)
-            dl.pointee.AddRectFilled(ImVec2(x1 + 1, y1 + 1), ImVec2(x2 - 1, y2 - 1), fillCol, 0, 0)
-            dl.pointee.AddRectFilled(ImVec2(x1 + 1, y1 + 1), ImVec2(x2 - 1, y1 + 2), hiCol, 0, 0)
-            dl.pointee.AddRectFilled(ImVec2(x1 + 1, y1 + 1), ImVec2(x1 + 2, y2 - 1), hiCol, 0, 0)
-            dl.pointee.AddRectFilled(ImVec2(x1 + 1, y2 - 2), ImVec2(x2 - 1, y2 - 1), loCol, 0, 0)
-            dl.pointee.AddRectFilled(ImVec2(x2 - 2, y1 + 1), ImVec2(x2 - 1, y2 - 1), loCol, 0, 0)
-
-            let tx = (x1 + (w - textSize.x) * 0.5).rounded()
-            let ty = (y1 + (h - textSize.y) * 0.5).rounded()
-            label.withCString { cstr in
-                dl.pointee.AddText(ImVec2(tx, ty), textCol, cstr, nil)
-            }
-        }
-        .tooltip(tooltip)
-    }
-}
-
 @MainActor
 struct RouterActivityScreen: Screen {
     let appState: AppState
@@ -174,18 +131,19 @@ struct RouterActivityScreen: Screen {
                 ListFontScope {
                     Table(
                         "##router_act_ports_table",
-                        columns: 8,
+                        columns: 9,
                         flags: PlatinumForm.tableFlags,
                         outerSize: ImVec2(tableW, tableH)
                     ) {
-                        TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                        TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 102)
-                        TableSetupColumn("Mode", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 46)
-                        TableSetupColumn("Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 58)
-                        TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 62)
-                        TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
-                        TableSetupColumn("RX / TX", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 78)
-                        TableSetupColumn("Fwd / Drop", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
+                        TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.31)
+                        TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 100)
+                        TableSetupColumn("Phase", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 60)
+                        TableSetupColumn("Mode", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 42)
+                        TableSetupColumn("Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 52)
+                        TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 58)
+                        TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.31)
+                        TableSetupColumn("RX / TX", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 72)
+                        TableSetupColumn("Fwd / Drop", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 64)
                         TableSetupScrollFreeze(cols: 0, rows: 1)
                         TableHeadersRow()
 
@@ -205,22 +163,21 @@ struct RouterActivityScreen: Screen {
                             }
                             SameLine(spacing: 5)
                             Text(port.id).tooltip(port.id)
-                            if !port.isExtended {
-                                SameLine(spacing: 6)
-                                PlatinumPhaseTag(
-                                    label: "Phase 1",
-                                    tooltip: "Non-extended AppleTalk Phase 1 port (single network, 3-byte RTMP tuples, single-zone ZIP)"
-                                )
-                            } else if port.phase1TransitionEnabled {
-                                SameLine(spacing: 6)
-                                PlatinumPhaseTag(
-                                    label: "Phase 1/2",
-                                    tooltip: "EtherTalk Phase 1 (0x809B / 0x80F3) & Phase 2 transition routing active"
-                                )
-                            }
 
                             TableNextColumn()
                             Text(port.kind.displayName)
+
+                            TableNextColumn()
+                            if !port.isExtended {
+                                Text("Phase 1")
+                                    .tooltip("Non-extended AppleTalk Phase 1 port (single network, 3-byte RTMP tuples, single-zone ZIP)")
+                            } else if port.phase1TransitionEnabled {
+                                Text("Phase 1/2")
+                                    .tooltip("EtherTalk Phase 1 (0x809B / 0x80F3) & Phase 2 transition routing active")
+                            } else {
+                                Text("Phase 2")
+                                    .tooltip("Extended AppleTalk Phase 2 port")
+                            }
 
                             TableNextColumn()
                             Text(port.kind.isExterior ? "Peer" : port.seedMode.displayName)
@@ -277,11 +234,12 @@ struct RouterActivityScreen: Screen {
             ListFontScope {
                 Table(
                     "##router_act_routes_table",
-                    columns: 6,
+                    columns: 7,
                     flags: PlatinumForm.tableFlags,
                     outerSize: ImVec2(-1, -4)
                 ) {
-                    TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 128)
+                    TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 88)
+                    TableSetupColumn("Phase", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 64)
                     TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
                     TableSetupColumn("Next Hop", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
                     TableSetupColumn("Hops", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 44)
@@ -298,12 +256,14 @@ struct RouterActivityScreen: Screen {
                             ? "\(r.networkRange.start)"
                             : "\(r.networkRange.start)–\(r.networkRange.end)"
                         Text(rangeText)
+
+                        TableNextColumn()
                         if !r.isExtended {
-                            SameLine(spacing: 6)
-                            PlatinumPhaseTag(
-                                label: "Phase 1",
-                                tooltip: "Non-extended AppleTalk Phase 1 route (single network number)"
-                            )
+                            Text("Phase 1")
+                                .tooltip("Non-extended AppleTalk Phase 1 route (single network number)")
+                        } else {
+                            Text("Phase 2")
+                                .tooltip("Extended AppleTalk Phase 2 route")
                         }
 
                         TableNextColumn()
