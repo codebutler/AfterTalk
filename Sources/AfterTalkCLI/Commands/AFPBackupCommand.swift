@@ -15,12 +15,6 @@ import AppleTalkCore
 import Shared
 import Utilities
 
-#if canImport(Darwin)
-import Darwin
-#elseif canImport(Glibc)
-import Glibc
-#endif
-
 struct AFPBackupCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "backup",
@@ -230,19 +224,18 @@ struct AFPBackupCommand: AsyncParsableCommand {
             guard !emitJSON else { return }
             switch prog.phase {
             case .connecting:
-                fputs("Connecting to \(jobConfig.transport.endpointDescription)...\n", stderr)
+                Self.writeStderr("Connecting to \(jobConfig.transport.endpointDescription)...\n")
             case .scanning:
                 if prog.filesScanned == 0 || prog.filesScanned % 25 == 0 {
-                    fputs("\rScanning volume: \(prog.filesScanned) files found...", stderr)
+                    Self.writeStderr("\rScanning volume: \(prog.filesScanned) files found...")
                 }
             case .backingUp:
                 let total = max(1, prog.totalFiles)
-                fputs(
-                    "\rBacking up [\(prog.filesProcessed)/\(total)] copied: \(prog.filesCopied) unchanged: \(prog.filesSkipped) (\(Self.formatBytes(prog.bytesTransferred)))",
-                    stderr
+                Self.writeStderr(
+                    "\rBacking up [\(prog.filesProcessed)/\(total)] copied: \(prog.filesCopied) unchanged: \(prog.filesSkipped) (\(Self.formatBytes(prog.bytesTransferred)))"
                 )
             case .finalizing:
-                fputs("\rFinalizing snapshot...                                                \n", stderr)
+                Self.writeStderr("\rFinalizing snapshot...                                                \n")
             }
         }
 
@@ -349,7 +342,7 @@ struct AFPBackupCommand: AsyncParsableCommand {
             } catch is CancellationError {
                 break
             } catch {
-                fputs("Backup run failed: \(error.localizedDescription)\n", stderr)
+                Self.writeStderr("Backup run failed: \(error.localizedDescription)\n")
             }
 
             if !json {
@@ -506,6 +499,10 @@ struct AFPBackupCommand: AsyncParsableCommand {
            let text = String(data: data, encoding: .utf8) {
             print(text)
         }
+    }
+
+    private static func writeStderr(_ text: String) {
+        FileHandle.standardError.write(Data(text.utf8))
     }
 
     private static func formatBytes(_ bytes: Int64) -> String {
