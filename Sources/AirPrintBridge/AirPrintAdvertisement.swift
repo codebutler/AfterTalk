@@ -12,7 +12,7 @@
 // - Apple Bonjour Printing Specification v1.2.1 & Apple AirPrint Specification:
 //   - Service type: `_ipp._tcp`, subtype `_universal` (`_universal._sub._ipp._tcp`)
 //   - Required TXT keys: `txtvers=1`, `qtotal=1`, `rp=printers/<slug>`, `ty=...`,
-//     `pdl=application/pdf,image/urf,image/pwg-raster,application/postscript,text/plain`,
+//     `pdl=application/pdf,image/urf,image/pwg-raster,image/jpeg,application/postscript,text/plain`,
 //     `URF=V1.4,CP1,W8[,SRGB24],RS300,DM1`, `Color=T|F`, `Duplex=F`, `UUID=...`, `adminurl=...`
 // - PWG 5100.14 (IPP Everywhere) §4.2: DNS-SD TXT record alignment with IPP attributes.
 
@@ -45,11 +45,13 @@ public enum AirPrintAdvertisement {
     public static let maxTXTEntryBytes = 255
 
     /// Supported MIME Page Description Languages advertised in Bonjour `pdl=` and IPP
-    /// `document-format-supported`.
+    /// `document-format-supported` (PWG 5100.14 §5.2 requires `image/pwg-raster`, `image/jpeg`,
+    /// and `application/pdf`; Apple AirPrint additionally requires `image/urf`).
     public static let supportedPDLs: [String] = [
         "application/pdf",
         "image/urf",
         "image/pwg-raster",
+        "image/jpeg",
         "application/postscript",
         "text/plain",
     ]

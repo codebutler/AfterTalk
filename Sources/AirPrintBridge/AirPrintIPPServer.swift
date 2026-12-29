@@ -170,6 +170,13 @@ public actor AirPrintIPPServer {
     private var orderedPrinters: [AirPrintBridgedPrinterConfig] = []
     private var jobs: [Int32: IPPTrackedJob] = [:]
     private var nextJobID: Int32 = 1
+    /// Currently active (`.processing`) job ID per bridged printer slug so AppleTalk PAP
+    /// deliveries are serialized one-at-a-time per printer (RFC 8011 §4.3.7).
+    private var activeJobByPrinter: [String: Int32] = [:]
+    /// Per-printer FIFO queue of `.pending` job IDs waiting for the active PAP job to complete.
+    private var pendingQueueByPrinter: [String: [Int32]] = [:]
+    /// Timestamp of the most recent printer state transition (for `printer-state-change-date-time`).
+    private var lastStateChangeDate = Date()
 
     /// Create an IPP 2.0 HTTP/1.1 server for `configuration`.
     public init(
@@ -244,6 +251,8 @@ public actor AirPrintIPPServer {
 
     /// Gracefully stop the IPP server, cancel in-flight job deliveries, and release the TCP socket.
     public func stop() async {
+        activeJobByPrinter.removeAll()
+        pendingQueueByPrinter.removeAll()
         for (id, var job) in jobs {
             job.deliveryTask?.cancel()
             job.deliveryTask = nil
@@ -286,6 +295,11 @@ public actor AirPrintIPPServer {
         let hostForURL = resolveHostForURI(hostHeader: hostHeader)
 
         if method == .GET || method == .HEAD {
+            // Serve a minimal valid PNG icon for `printer-icons` URIs (PWG 5100.14 §5.2).
+            if cleanPath.lowercased().hasSuffix("/icon.png") {
+                let png = method == .HEAD ? Data() : Self.minimalPrinterIconPNG
+                return HTTPResponsePayload(status: .ok, contentType: "image/png", body: png)
+            }
             let html = buildAdminHTML(path: cleanPath, host: hostForURL)
             let data = method == .HEAD ? Data() : Data(html.utf8)
             return HTTPResponsePayload(status: .ok, contentType: "text/html; charset=utf-8", body: data)
@@ -342,9 +356,37 @@ public actor AirPrintIPPServer {
         }
         let replyVersion: IPPVersion = (request.version.major == 1) ? .v1_1 : .v2_0
 
+        // RFC 8011 §3.1.1 / §4.1.1: `request-id` MUST be in `1...2^31-1`; `0` or negative is invalid.
+        guard request.requestID > 0 else {
+            return IPPMessage.response(
+                version: replyVersion,
+                status: .clientErrorBadRequest,
+                requestID: request.requestID,
+                statusMessage: "Invalid IPP request-id \(request.requestID) (must be >= 1)"
+            )
+        }
+
+        // RFC 8011 §3.1.4 / §4.1.4: first attribute group MUST be `operation-attributes-tag` (`0x01`),
+        // beginning with `attributes-charset` first and `attributes-natural-language` second.
+        guard let firstGroup = request.groups.first,
+              firstGroup.tag == .operationAttributes,
+              firstGroup.attributes.count >= 2,
+              firstGroup.attributes[0].name == "attributes-charset",
+              let charset = firstGroup.attributes[0].values.first?.stringValue?.lowercased(),
+              !charset.isEmpty,
+              firstGroup.attributes[1].name == "attributes-natural-language",
+              let naturalLanguage = firstGroup.attributes[1].values.first?.stringValue,
+              !naturalLanguage.isEmpty else {
+            return IPPMessage.response(
+                version: replyVersion,
+                status: .clientErrorBadRequest,
+                requestID: request.requestID,
+                statusMessage: "Missing or misordered required operation attributes (attributes-charset, attributes-natural-language)"
+            )
+        }
+
         // Validate attributes-charset (RFC 8011 §3.1.4.1): accept utf-8 / us-ascii.
-        if let charset = request.operationAttributes?.stringValue(for: "attributes-charset")?.lowercased(),
-           charset != "utf-8", charset != "us-ascii" {
+        if charset != "utf-8" && charset != "us-ascii" {
             return IPPMessage.response(
                 version: replyVersion,
                 status: .clientErrorCharsetNotSupported,
@@ -359,6 +401,25 @@ public actor AirPrintIPPServer {
                 status: .serverErrorOperationNotSupported,
                 requestID: request.requestID,
                 statusMessage: "Operation 0x\(String(request.code, radix: 16)) not supported"
+            )
+        }
+
+        // RFC 8011 §3.1.5 / §4.2: every request MUST include a target URI (`printer-uri` for printer
+        // operations; `printer-uri` or `job-uri` for job operations).
+        let hasPrinterURI = !(firstGroup.stringValue(for: "printer-uri")?.isEmpty ?? true)
+        let hasJobURI = !(firstGroup.stringValue(for: "job-uri")?.isEmpty ?? true)
+        let allowsJobURI: Bool = {
+            switch operation {
+            case .sendDocument, .getJobAttributes, .cancelJob, .closeJob: return true
+            default: return false
+            }
+        }()
+        if !hasPrinterURI && !(allowsJobURI && hasJobURI) {
+            return IPPMessage.response(
+                version: replyVersion,
+                status: .clientErrorBadRequest,
+                requestID: request.requestID,
+                statusMessage: "Missing required 'printer-uri' operation attribute"
             )
         }
 
@@ -465,28 +526,53 @@ public actor AirPrintIPPServer {
         hostForURI: String
     ) async -> IPPMessage {
         let liveStatus: AirPrintLivePrinterStatus
-        if let prober = probeStatus {
+        if activeJobByPrinter[printer.id] != nil {
+            // Avoid contending with an active PAP transfer on the same AppleTalk printer/socket.
+            liveStatus = AirPrintLivePrinterStatus(state: 4, reasons: ["none"], message: "Printing")
+        } else if let prober = probeStatus {
             liveStatus = await prober(printer)
         } else {
-            let hasActive = jobs.values.contains { $0.printerSlug == printer.id && $0.state == .processing }
-            liveStatus = hasActive
-                ? AirPrintLivePrinterStatus(state: 4, reasons: ["none"], message: "Printing")
-                : .idle
+            liveStatus = .idle
         }
 
         let queuedCount = Int32(jobs.values.filter { $0.printerSlug == printer.id && !$0.state.isTerminal }.count)
         let upTime = currentUpTimeSeconds()
         let adminURL = "http://\(hostForURI)/\(printer.resourcePath)"
+        let iconURL = "http://\(hostForURI)/\(printer.resourcePath)/icon.png"
         let makeAndModel = "Apple \(printer.printerType.displayName) (AfterTalk Bridge)"
         let location = printer.address.isEmpty
             ? "AppleTalk \(printer.appleTalkTarget)@\(printer.zone)"
             : "AppleTalk \(printer.address) (Zone \(printer.zone))"
 
-        // PWG 5100.14 / AirPrint media-col (US Letter: 215.9mm x 279.4mm = 21590 x 27940 hundredths of mm;
-        // 12pt margins = 423 hundredths of mm).
+        // PWG 5100.14 / AirPrint media-col & media-size-supported (US Letter: 215.9mm x 279.4mm =
+        // 21590 x 27940 hundredths of mm; 12pt margins = 423 hundredths of mm).
+        let letterSizeCol = makeMediaSizeCol(xDim: 21590, yDim: 27940)
+        let a4SizeCol = makeMediaSizeCol(xDim: 21000, yDim: 29700)
+        let legalSizeCol = makeMediaSizeCol(xDim: 21590, yDim: 35560)
         let letterMediaCol = makeMediaCol(xDim: 21590, yDim: 27940, margin: 423, type: "stationery")
         let a4MediaCol = makeMediaCol(xDim: 21000, yDim: 29700, margin: 423, type: "stationery")
         let legalMediaCol = makeMediaCol(xDim: 21590, yDim: 35560, margin: 423, type: "stationery")
+
+        let pagesPerMinute: Int32 = {
+            switch printer.printerType {
+            case .laserWriter: return 8
+            case .deskWriter, .styleWriter: return 4
+            case .imageWriterII, .imageWriterLQ: return 2
+            }
+        }()
+        let (supplyWire, supplyDesc): (String, String) = {
+            switch printer.printerType {
+            case .laserWriter:
+                return ("type=toner;maxcapacity=100;level=100;colorantname=black;", "Black Toner")
+            case .imageWriterII, .imageWriterLQ:
+                return ("type=ribbon;maxcapacity=100;level=100;colorantname=black;", "Printer Ribbon")
+            case .deskWriter, .styleWriter:
+                return ("type=inkCartridge;maxcapacity=100;level=100;colorantname=black;", "Black Ink")
+            }
+        }()
+        // IEEE 1284 Device ID required by PWG 5100.14 §5.2 (`/^([-A-Za-z ]+:[^;]*;)+$/`).
+        let cleanModel = printer.printerType.displayName.replacingOccurrences(of: ";", with: "")
+        let deviceID = "MFG:Apple;MDL:\(cleanModel);CMD:POSTSCRIPT,URF,PWGRaster,PDF;"
 
         let colorModesSupported: [IPPValue] = printer.colorSupported
             ? [.keyword("monochrome"), .keyword("color"), .keyword("auto")]
@@ -504,8 +590,8 @@ public actor AirPrintIPPServer {
         let supportedFormats: [IPPValue] = (AirPrintAdvertisement.supportedPDLs + ["application/octet-stream"])
             .map { .mimeMediaType($0) }
 
-        let allAttrs: [IPPAttribute] = [
-            // Required RFC 8011 §4.4 printer description & status attributes
+        var allAttrs: [IPPAttribute] = [
+            // Required RFC 8011 §4.4 & PWG 5100.12 §6.2 printer description & status attributes
             IPPAttribute(name: "printer-uri-supported", value: .uri(printerURI)),
             IPPAttribute(name: "uri-authentication-supported", value: .keyword("none")),
             IPPAttribute(name: "uri-security-supported", value: .keyword("none")),
@@ -515,6 +601,14 @@ public actor AirPrintIPPServer {
             IPPAttribute(name: "printer-location", value: .textWithoutLanguage(location)),
             IPPAttribute(name: "printer-more-info", value: .uri(adminURL)),
             IPPAttribute(name: "printer-uuid", value: .uri("urn:uuid:\(printer.deterministicUUID)")),
+            IPPAttribute(name: "printer-device-id", value: .textWithoutLanguage(deviceID)),
+            IPPAttribute(name: "printer-geo-location", value: .unknown),
+            IPPAttribute(name: "printer-icons", value: .uri(iconURL)),
+            IPPAttribute(name: "printer-organization", value: .textWithoutLanguage("AfterTalk")),
+            IPPAttribute(name: "printer-organizational-unit", value: .textWithoutLanguage("AppleTalk Bridge")),
+            IPPAttribute(name: "printer-supply", value: .octetString(Data(supplyWire.utf8))),
+            IPPAttribute(name: "printer-supply-description", value: .textWithoutLanguage(supplyDesc)),
+            IPPAttribute(name: "printer-supply-info-uri", value: .uri(adminURL)),
             IPPAttribute(name: "printer-state", value: .enum(liveStatus.state)),
             IPPAttribute(name: "printer-state-reasons", values: liveStatus.reasons.map { .keyword($0) }),
             IPPAttribute(name: "printer-state-message", value: .textWithoutLanguage(liveStatus.message)),
@@ -523,9 +617,12 @@ public actor AirPrintIPPServer {
             IPPAttribute(name: "pdl-override-supported", value: .keyword("attempted")),
             IPPAttribute(name: "printer-up-time", value: .integer(upTime)),
             IPPAttribute(name: "printer-config-change-time", value: .integer(1)),
+            IPPAttribute(name: "printer-config-change-date-time", value: .dateTime(makeIPPDateTime(from: startDate))),
             IPPAttribute(name: "printer-state-change-time", value: .integer(upTime)),
+            IPPAttribute(name: "printer-state-change-date-time", value: .dateTime(makeIPPDateTime(from: lastStateChangeDate))),
+            IPPAttribute(name: "pages-per-minute", value: .integer(pagesPerMinute)),
 
-            // Protocol & operation capabilities
+            // Protocol & operation capabilities (RFC 8011, PWG 5100.12, PWG 5100.14 §5.1–§5.2)
             IPPAttribute(name: "ipp-versions-supported", values: [.keyword("1.1"), .keyword("2.0")]),
             IPPAttribute(name: "ipp-features-supported", values: [.keyword("airprint-1.4"), .keyword("ipp-everywhere")]),
             IPPAttribute(name: "operations-supported", values: supportedOps),
@@ -539,13 +636,55 @@ public actor AirPrintIPPServer {
             IPPAttribute(name: "multiple-document-jobs-supported", value: .boolean(false)),
             IPPAttribute(name: "multiple-document-handling-default", value: .keyword("single-document")),
             IPPAttribute(name: "multiple-document-handling-supported", value: .keyword("single-document")),
+            IPPAttribute(name: "multiple-operation-time-out", value: .integer(60)),
+            IPPAttribute(name: "multiple-operation-time-out-action", value: .keyword("abort-job")),
+            IPPAttribute(name: "identify-actions-default", value: .keyword("display")),
+            IPPAttribute(name: "identify-actions-supported", value: .keyword("display")),
+            IPPAttribute(name: "job-ids-supported", value: .boolean(true)),
+            IPPAttribute(name: "preferred-attributes-supported", value: .boolean(false)),
+            IPPAttribute(name: "printer-get-attributes-supported", value: .keyword("document-format")),
+            IPPAttribute(name: "which-jobs-supported", values: [.keyword("completed"), .keyword("not-completed"), .keyword("all")]),
+            IPPAttribute(name: "overrides-supported", values: [.keyword("document-number"), .keyword("pages")]),
+            IPPAttribute(name: "page-ranges-supported", value: .boolean(true)),
+            IPPAttribute(name: "job-creation-attributes-supported", values: [
+                .keyword("copies"),
+                .keyword("finishings"),
+                .keyword("media"),
+                .keyword("media-col"),
+                .keyword("multiple-document-handling"),
+                .keyword("orientation-requested"),
+                .keyword("output-bin"),
+                .keyword("page-ranges"),
+                .keyword("print-color-mode"),
+                .keyword("print-content-optimize"),
+                .keyword("print-quality"),
+                .keyword("print-rendering-intent"),
+                .keyword("printer-resolution"),
+                .keyword("sides"),
+            ]),
 
-            // Color, sides, copies, orientation, quality
+            // Color, sides, copies, output-bin, orientation, quality, optimization & rendering intent
             IPPAttribute(name: "color-supported", value: .boolean(printer.colorSupported)),
             IPPAttribute(name: "print-color-mode-default", value: .keyword(printer.colorSupported ? "auto" : "monochrome")),
             IPPAttribute(name: "print-color-mode-supported", values: colorModesSupported),
+            IPPAttribute(name: "print-content-optimize-default", value: .keyword("auto")),
+            IPPAttribute(name: "print-content-optimize-supported", values: [
+                .keyword("auto"),
+                .keyword("graphic"),
+                .keyword("photo"),
+                .keyword("text"),
+                .keyword("text-and-graphic"),
+            ]),
+            IPPAttribute(name: "print-rendering-intent-default", value: .keyword("auto")),
+            IPPAttribute(name: "print-rendering-intent-supported", values: [
+                .keyword("auto"),
+                .keyword("perceptual"),
+                .keyword("relative"),
+            ]),
             IPPAttribute(name: "sides-default", value: .keyword("one-sided")),
             IPPAttribute(name: "sides-supported", value: .keyword("one-sided")),
+            IPPAttribute(name: "output-bin-default", value: .keyword("face-down")),
+            IPPAttribute(name: "output-bin-supported", value: .keyword("face-down")),
             IPPAttribute(name: "copies-default", value: .integer(1)),
             IPPAttribute(name: "copies-supported", value: .rangeOfInteger(lower: 1, upper: 99)),
             IPPAttribute(name: "orientation-requested-default", value: .enum(3)),
@@ -563,6 +702,8 @@ public actor AirPrintIPPServer {
                 .keyword("iso_a4_210x297mm"),
                 .keyword("na_legal_8.5x14in"),
             ]),
+            IPPAttribute(name: "media-size-supported", values: [letterSizeCol, a4SizeCol, legalSizeCol]),
+            IPPAttribute(name: "media-source-supported", values: [.keyword("auto"), .keyword("main")]),
             IPPAttribute(name: "media-type-supported", value: .keyword("stationery")),
             IPPAttribute(name: "media-bottom-margin-supported", value: .integer(423)),
             IPPAttribute(name: "media-left-margin-supported", value: .integer(423)),
@@ -597,6 +738,10 @@ public actor AirPrintIPPServer {
                 .keyword("adobe-1.7"),
             ]),
         ]
+        // PWG 5100.12 §6.2: `pages-per-minute-color` MUST be included ONLY when `color-supported == true`.
+        if printer.colorSupported {
+            allAttrs.append(IPPAttribute(name: "pages-per-minute-color", value: .integer(max(1, pagesPerMinute / 2))))
+        }
 
         // Filter by `requested-attributes` when explicitly requested (RFC 8011 §3.2.5.1).
         let requested = Set(request.operationAttributes?.stringValues(for: "requested-attributes") ?? [])
@@ -678,22 +823,22 @@ public actor AirPrintIPPServer {
             colorRequested: colorRequested,
             copies: copies,
             documentData: request.data,
-            state: .processing,
-            stateReason: IPPJobState.processing.defaultReason,
+            state: .pending,
+            stateReason: IPPJobState.pending.defaultReason,
             createdUpTime: currentUpTimeSeconds(),
-            processingUpTime: currentUpTimeSeconds(),
+            processingUpTime: nil,
             completedUpTime: nil,
             impressionsCompleted: 0,
             forwardedBytes: 0,
-            detail: "Rendering \(detectedFormat.rawValue) for \(printer.displayName)...",
+            detail: "Queued \(detectedFormat.rawValue) for \(printer.displayName)...",
             createdAt: Date(),
             deliveryTask: nil
         )
         jobs[jobID] = tracked
-        await emitEvent(for: tracked)
-        scheduleDelivery(jobID: jobID, printer: printer)
+        await enqueueDelivery(jobID: jobID, printer: printer)
 
-        let jobGroup = makeJobAttributesGroup(for: tracked, printerURI: printerURI, summaryOnly: true)
+        let updated = jobs[jobID] ?? tracked
+        let jobGroup = makeJobAttributesGroup(for: updated, printerURI: printerURI, summaryOnly: true)
         return IPPMessage.response(
             version: replyVersion,
             status: .successfulOK,
@@ -775,6 +920,16 @@ public actor AirPrintIPPServer {
             )
         }
 
+        // RFC 8011 §3.3.1.1: `last-document` (boolean) is a REQUIRED operation attribute on Send-Document.
+        guard let lastDocument = request.operationAttributes?.boolValue(for: "last-document") else {
+            return IPPMessage.response(
+                version: replyVersion,
+                status: .clientErrorBadRequest,
+                requestID: request.requestID,
+                statusMessage: "Missing required 'last-document' operation attribute"
+            )
+        }
+
         if let declaredFormat = request.operationAttributes?.stringValue(for: "document-format") {
             if !isSupportedMime(declaredFormat.lowercased()) {
                 return IPPMessage.response(
@@ -790,24 +945,22 @@ public actor AirPrintIPPServer {
             job.documentData.append(request.data)
         }
 
-        let lastDocument = request.operationAttributes?.boolValue(for: "last-document") ?? true
         if lastDocument {
             let detected = AirPrintDocumentFormat.detect(declaredMimeType: job.documentFormat, data: job.documentData)
             if job.documentFormat == "application/octet-stream" {
                 job.documentFormat = detected.rawValue
             }
-            job.state = .processing
-            job.stateReason = IPPJobState.processing.defaultReason
-            job.processingUpTime = currentUpTimeSeconds()
-            job.detail = "Rendering \(detected.rawValue) for \(printer.displayName)..."
+            job.state = .pending
+            job.stateReason = IPPJobState.pending.defaultReason
+            job.detail = "Queued \(detected.rawValue) for \(printer.displayName)..."
             jobs[jobID] = job
-            await emitEvent(for: job)
-            scheduleDelivery(jobID: jobID, printer: printer)
+            await enqueueDelivery(jobID: jobID, printer: printer)
         } else {
             jobs[jobID] = job
         }
 
-        let jobGroup = makeJobAttributesGroup(for: job, printerURI: printerURI, summaryOnly: true)
+        let updated = jobs[jobID] ?? job
+        let jobGroup = makeJobAttributesGroup(for: updated, printerURI: printerURI, summaryOnly: true)
         return IPPMessage.response(
             version: replyVersion,
             status: .successfulOK,
@@ -837,15 +990,14 @@ public actor AirPrintIPPServer {
                 job.detail = "Closed empty job"
                 jobs[jobID] = job
             } else {
-                job.state = .processing
-                job.stateReason = IPPJobState.processing.defaultReason
-                job.processingUpTime = currentUpTimeSeconds()
+                job.state = .pending
+                job.stateReason = IPPJobState.pending.defaultReason
                 jobs[jobID] = job
-                await emitEvent(for: job)
-                scheduleDelivery(jobID: jobID, printer: printer)
+                await enqueueDelivery(jobID: jobID, printer: printer)
             }
         }
-        let jobGroup = makeJobAttributesGroup(for: job, printerURI: printerURI, summaryOnly: true)
+        let updated = jobs[jobID] ?? job
+        let jobGroup = makeJobAttributesGroup(for: updated, printerURI: printerURI, summaryOnly: true)
         return IPPMessage.response(
             version: replyVersion,
             status: .successfulOK,
@@ -881,7 +1033,14 @@ public actor AirPrintIPPServer {
             matched = Array(matched.prefix(limit))
         }
 
-        let groups = matched.map { makeJobAttributesGroup(for: $0, printerURI: printerURI, summaryOnly: false) }
+        // RFC 8011 §3.2.6.1: when `requested-attributes` is omitted on `Get-Jobs`, the server
+        // MUST return only `job-uri` and `job-id`.
+        let requestedList = request.operationAttributes?.stringValues(for: "requested-attributes") ?? []
+        let requestedFilter: Set<String>? = requestedList.isEmpty ? ["job-uri", "job-id"] : Set(requestedList)
+
+        let groups = matched.map {
+            makeJobAttributesGroup(for: $0, printerURI: printerURI, summaryOnly: false, requestedAttributes: requestedFilter)
+        }
         return IPPMessage.response(
             version: replyVersion,
             status: .successfulOK,
@@ -903,7 +1062,9 @@ public actor AirPrintIPPServer {
                 statusMessage: "Job not found"
             )
         }
-        let group = makeJobAttributesGroup(for: job, printerURI: printerURI, summaryOnly: false)
+        let requestedList = request.operationAttributes?.stringValues(for: "requested-attributes") ?? []
+        let requestedFilter: Set<String>? = requestedList.isEmpty ? nil : Set(requestedList)
+        let group = makeJobAttributesGroup(for: job, printerURI: printerURI, summaryOnly: false, requestedAttributes: requestedFilter)
         return IPPMessage.response(
             version: replyVersion,
             status: .successfulOK,
@@ -931,6 +1092,8 @@ public actor AirPrintIPPServer {
                 statusMessage: "Job \(jobID) cannot be canceled in state \(job.state.rawValue)"
             )
         }
+        let printerSlug = job.printerSlug
+        let wasActive = (activeJobByPrinter[printerSlug] == jobID)
         job.deliveryTask?.cancel()
         job.deliveryTask = nil
         job.state = .canceled
@@ -938,7 +1101,15 @@ public actor AirPrintIPPServer {
         job.completedUpTime = currentUpTimeSeconds()
         job.detail = "Canceled by client"
         jobs[jobID] = job
+        pendingQueueByPrinter[printerSlug]?.removeAll(where: { $0 == jobID })
+        if wasActive {
+            activeJobByPrinter.removeValue(forKey: printerSlug)
+            lastStateChangeDate = Date()
+        }
         await emitEvent(for: job)
+        if wasActive {
+            await pumpNextQueuedJob(for: printerSlug)
+        }
         return IPPMessage.response(version: replyVersion, status: .successfulOK, requestID: request.requestID)
     }
 
@@ -949,10 +1120,16 @@ public actor AirPrintIPPServer {
     ) async -> IPPMessage {
         let reqUser = request.operationAttributes?.stringValue(for: "requesting-user-name")
         var canceledAny = false
+        var canceledActive = false
         for (id, var job) in jobs where job.printerSlug == printer.id && !job.state.isTerminal {
             if let reqUser, !reqUser.isEmpty, job.requestingUser != reqUser {
                 continue
             }
+            if activeJobByPrinter[printer.id] == id {
+                activeJobByPrinter.removeValue(forKey: printer.id)
+                canceledActive = true
+            }
+            pendingQueueByPrinter[printer.id]?.removeAll(where: { $0 == id })
             job.deliveryTask?.cancel()
             job.deliveryTask = nil
             job.state = .canceled
@@ -963,14 +1140,50 @@ public actor AirPrintIPPServer {
             await emitEvent(for: job)
             canceledAny = true
         }
+        if canceledActive {
+            lastStateChangeDate = Date()
+            await pumpNextQueuedJob(for: printer.id)
+        }
         let status: IPPStatusCode = canceledAny ? .successfulOK : .clientErrorNotFound
         return IPPMessage.response(version: replyVersion, status: status, requestID: request.requestID)
     }
 
-    // MARK: - Async Job Delivery Execution
+    // MARK: - Per-Printer FIFO Job Queue & Async Delivery (RFC 8011 §4.3.7)
 
-    private func scheduleDelivery(jobID: Int32, printer: AirPrintBridgedPrinterConfig) {
-        guard let job = jobs[jobID] else { return }
+    /// Enqueue `jobID` for serialized FIFO delivery to `printer`.
+    ///
+    /// Classic AppleTalk PAP printers typically accept only one active PAP connection at a time
+    /// (`maxConcurrentJobs = 1`) and share the bridge's DDP reply socket. Serializing delivery per
+    /// target printer ensures concurrent AirPrint/IPP submissions transition cleanly through
+    /// `pending` -> `processing` -> `completed` (RFC 8011 §4.3.7) without PAP busy/socket collisions.
+    private func enqueueDelivery(jobID: Int32, printer: AirPrintBridgedPrinterConfig) async {
+        if activeJobByPrinter[printer.id] == nil {
+            await startActiveDelivery(jobID: jobID, printer: printer)
+        } else {
+            var queue = pendingQueueByPrinter[printer.id] ?? []
+            queue.append(jobID)
+            pendingQueueByPrinter[printer.id] = queue
+            if var job = jobs[jobID] {
+                job.state = .pending
+                job.stateReason = IPPJobState.pending.defaultReason
+                jobs[jobID] = job
+                await emitEvent(for: job)
+            }
+        }
+    }
+
+    /// Start active rendering and AppleTalk PAP forwarding for `jobID` on `printer`.
+    private func startActiveDelivery(jobID: Int32, printer: AirPrintBridgedPrinterConfig) async {
+        guard var job = jobs[jobID], !job.state.isTerminal else { return }
+        job.state = .processing
+        job.stateReason = IPPJobState.processing.defaultReason
+        job.processingUpTime = currentUpTimeSeconds()
+        job.detail = "Rendering \(job.documentFormat) for \(printer.displayName)..."
+        jobs[jobID] = job
+        activeJobByPrinter[printer.id] = jobID
+        lastStateChangeDate = Date()
+        await emitEvent(for: job)
+
         let submitted = AirPrintSubmittedJob(
             jobID: job.jobID,
             recordID: job.recordID,
@@ -999,8 +1212,23 @@ public actor AirPrintIPPServer {
         jobs[jobID]?.deliveryTask = task
     }
 
+    /// Dequeue and start the next non-terminal `.pending` job for `printerSlug`, if any.
+    private func pumpNextQueuedJob(for printerSlug: String) async {
+        guard activeJobByPrinter[printerSlug] == nil,
+              let printer = printersBySlug[printerSlug] else { return }
+        while var queue = pendingQueueByPrinter[printerSlug], !queue.isEmpty {
+            let nextID = queue.removeFirst()
+            pendingQueueByPrinter[printerSlug] = queue
+            if let nextJob = jobs[nextID], !nextJob.state.isTerminal {
+                await startActiveDelivery(jobID: nextID, printer: printer)
+                return
+            }
+        }
+    }
+
     private func markJobCompleted(jobID: Int32, forwardedBytes: Int, detail: String) async {
         guard var job = jobs[jobID], !job.state.isTerminal else { return }
+        let printerSlug = job.printerSlug
         job.deliveryTask = nil
         job.state = .completed
         job.stateReason = IPPJobState.completed.defaultReason
@@ -1009,18 +1237,29 @@ public actor AirPrintIPPServer {
         job.forwardedBytes = forwardedBytes
         job.detail = detail
         jobs[jobID] = job
+        if activeJobByPrinter[printerSlug] == jobID {
+            activeJobByPrinter.removeValue(forKey: printerSlug)
+            lastStateChangeDate = Date()
+        }
         await emitEvent(for: job)
+        await pumpNextQueuedJob(for: printerSlug)
     }
 
     private func markJobAborted(jobID: Int32, errorDescription: String) async {
         guard var job = jobs[jobID], !job.state.isTerminal else { return }
+        let printerSlug = job.printerSlug
         job.deliveryTask = nil
         job.state = .aborted
         job.stateReason = IPPJobState.aborted.defaultReason
         job.completedUpTime = currentUpTimeSeconds()
         job.detail = errorDescription
         jobs[jobID] = job
+        if activeJobByPrinter[printerSlug] == jobID {
+            activeJobByPrinter.removeValue(forKey: printerSlug)
+            lastStateChangeDate = Date()
+        }
         await emitEvent(for: job)
+        await pumpNextQueuedJob(for: printerSlug)
     }
 
     // MARK: - Helper Builders
@@ -1063,7 +1302,8 @@ public actor AirPrintIPPServer {
     private func makeJobAttributesGroup(
         for job: IPPTrackedJob,
         printerURI: String,
-        summaryOnly: Bool
+        summaryOnly: Bool,
+        requestedAttributes: Set<String>? = nil
     ) -> IPPAttributeGroup {
         let jobURI = "\(printerURI)/jobs/\(job.jobID)"
         var attrs: [IPPAttribute] = [
@@ -1082,26 +1322,34 @@ public actor AirPrintIPPServer {
                 IPPAttribute(name: "job-k-octets", value: .integer(kOctets)),
                 IPPAttribute(name: "job-impressions-completed", value: .integer(job.impressionsCompleted)),
                 IPPAttribute(name: "time-at-creation", value: .integer(job.createdUpTime)),
+                // RFC 8011 §4.3.14.6–§4.3.14.7: `time-at-processing` and `time-at-completed`
+                // MUST be present with out-of-band `no-value` (0x13) until the job enters those states.
+                IPPAttribute(name: "time-at-processing", value: job.processingUpTime.map { .integer($0) } ?? .noValue),
+                IPPAttribute(name: "time-at-completed", value: job.completedUpTime.map { .integer($0) } ?? .noValue),
             ])
-            if let proc = job.processingUpTime {
-                attrs.append(IPPAttribute(name: "time-at-processing", value: .integer(proc)))
-            }
-            if let comp = job.completedUpTime {
-                attrs.append(IPPAttribute(name: "time-at-completed", value: .integer(comp)))
+        }
+        // Filter by `requested-attributes` per RFC 8011 §3.2.6.1 / §3.3.4.1.
+        if let requested = requestedAttributes, !requested.contains("all") {
+            let includeJobDescription = requested.contains("job-description")
+            let includeJobTemplate = requested.contains("job-template")
+            if !includeJobDescription && !includeJobTemplate {
+                attrs = attrs.filter { requested.contains($0.name) }
             }
         }
         return IPPAttributeGroup(tag: .jobAttributes, attributes: attrs)
     }
 
+    /// Build a PWG 5100.14 `media-size` collection (`{x-dimension, y-dimension}` in hundredths of mm).
+    private func makeMediaSizeCol(xDim: Int32, yDim: Int32) -> IPPValue {
+        .collection([
+            IPPAttribute(name: "x-dimension", value: .integer(xDim)),
+            IPPAttribute(name: "y-dimension", value: .integer(yDim)),
+        ])
+    }
+
     private func makeMediaCol(xDim: Int32, yDim: Int32, margin: Int32, type: String) -> IPPValue {
         .collection([
-            IPPAttribute(
-                name: "media-size",
-                value: .collection([
-                    IPPAttribute(name: "x-dimension", value: .integer(xDim)),
-                    IPPAttribute(name: "y-dimension", value: .integer(yDim)),
-                ])
-            ),
+            IPPAttribute(name: "media-size", value: makeMediaSizeCol(xDim: xDim, yDim: yDim)),
             IPPAttribute(name: "media-bottom-margin", value: .integer(margin)),
             IPPAttribute(name: "media-left-margin", value: .integer(margin)),
             IPPAttribute(name: "media-right-margin", value: .integer(margin)),
@@ -1109,6 +1357,39 @@ public actor AirPrintIPPServer {
             IPPAttribute(name: "media-type", value: .keyword(type)),
         ])
     }
+
+    /// Convert a `Foundation.Date` into an RFC 2579 / RFC 8010 §3.9 UTC ``IPPDateTime``.
+    private func makeIPPDateTime(from date: Date) -> IPPDateTime {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+        let comps = cal.dateComponents([.year, .month, .day, .hour, .minute, .second, .nanosecond], from: date)
+        let deci = UInt8(clamping: (comps.nanosecond ?? 0) / 100_000_000)
+        return IPPDateTime(
+            year: UInt16(clamping: comps.year ?? 2026),
+            month: UInt8(clamping: comps.month ?? 1),
+            day: UInt8(clamping: comps.day ?? 1),
+            hour: UInt8(clamping: comps.hour ?? 0),
+            minute: UInt8(clamping: comps.minute ?? 0),
+            second: UInt8(clamping: comps.second ?? 0),
+            deciseconds: deci,
+            utcDirection: 0x2B, // '+'
+            utcHours: 0,
+            utcMinutes: 0
+        )
+    }
+
+    /// Minimal valid 1x1 gray PNG served at `/printers/<slug>/icon.png` for PWG 5100.14 `printer-icons`.
+    private static let minimalPrinterIconPNG = Data([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x00, 0x00, 0x00, 0x00, 0x3A, 0x7E, 0x9B,
+        0x55, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+        0x54, 0x78, 0x9C, 0x63, 0xB8, 0x00, 0x00, 0x00,
+        0x82, 0x00, 0x81, 0x7D, 0x5F, 0x3C, 0x13, 0x00,
+        0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+        0x42, 0x60, 0x82,
+    ])
 
     private func isSupportedMime(_ mime: String) -> Bool {
         let base = mime.split(separator: ";").first.map(String.init) ?? mime

@@ -476,20 +476,29 @@ public enum AirPrintJobRenderer {
 
         for (index, rawPage) in pages.enumerated() {
             let pageNum = index + 1
-            // Cap LaserWriter raster width to 1200px (mono) or 600px (color) to keep AppleTalk PAP transfer fast.
-            let maxW = colorMode ? 600 : 1200
-            let page = rawPage.width > maxW
-                ? resamplePage(rawPage, maxWidth: maxW, targetDPI: rawPage.dpiX)
-                : rawPage
-
-            // Compute physical points fitting inside US Letter (612 x 792 pt) while preserving aspect ratio.
-            let rawPtW = page.widthPoints
-            let rawPtH = page.heightPoints
+            // Compute original physical page size in PostScript points (1/72 inch) BEFORE
+            // pixel downsampling so 300-DPI AirPrint URF/PWG-Raster US Letter pages
+            // (2550x3300 @ 300 DPI = 612x792 pt) stay full-size on the LaserWriter page
+            // rather than shrinking proportionally with the pixel width cap
+            // (PostScript Language Reference Manual, 2nd Ed., §4.10).
+            let rawPtW = rawPage.widthPoints
+            let rawPtH = rawPage.heightPoints
             let scale = min(1.0, min(612.0 / max(1.0, rawPtW), 792.0 / max(1.0, rawPtH)))
             let drawW = rawPtW * scale
             let drawH = rawPtH * scale
             let originX = (612.0 - drawW) * 0.5
             let originY = (792.0 - drawH) * 0.5
+
+            // Cap LaserWriter raster width to 1200px (mono) or 600px (color) to keep AppleTalk PAP transfer fast,
+            // scaling the resampled page's effective DPI proportionally to preserve physical dimensions.
+            let maxW = colorMode ? 600 : 1200
+            let page: RasterPage
+            if rawPage.width > maxW {
+                let effectiveDPI = max(1, Int((Double(rawPage.dpiX) * Double(maxW) / Double(rawPage.width)).rounded()))
+                page = resamplePage(rawPage, maxWidth: maxW, targetDPI: effectiveDPI)
+            } else {
+                page = rawPage
+            }
 
             if colorMode {
                 let rowBytes = page.width * 3

@@ -289,6 +289,22 @@ struct AirPrintJobRendererTests {
         )
         #expect(passthrough.wireData == rawPS)
     }
+
+    @Test("Preserves full US Letter physical page dimensions (612x792 pt) when downsampling 300-DPI AirPrint rasters for LaserWriter")
+    func preservesPhysicalPageSizeWhenDownsamplingForLaserWriter() {
+        // 300-DPI US Letter page: 2550x3300 px = 8.5 x 11.0 in = 612 x 792 PostScript points.
+        let letter300 = RasterPage(width: 2550, height: 3300, dpiX: 300, dpiY: 300)
+
+        let monoPS = String(decoding: AirPrintJobRenderer.encodePagesAsPostScript([letter300], title: "Letter Mono", colorMode: false), as: UTF8.self)
+        #expect(monoPS.contains("0.00 0.00 translate"))
+        #expect(monoPS.contains("612.00 792.00 scale"))
+        #expect(monoPS.contains("1200 1553 1 [1200 0 0 -1553 0 1553]"))
+
+        let colorPS = String(decoding: AirPrintJobRenderer.encodePagesAsPostScript([letter300], title: "Letter Color", colorMode: true), as: UTF8.self)
+        #expect(colorPS.contains("0.00 0.00 translate"))
+        #expect(colorPS.contains("612.00 792.00 scale"))
+        #expect(colorPS.contains("600 776 8 [600 0 0 -776 0 776]"))
+    }
 }
 
 // MARK: - 4. AirPrint Bonjour TXT Record & PAP Status Mapping Tests
@@ -313,7 +329,7 @@ struct AirPrintAdvertisementTests {
         #expect(dict["qtotal"] == "1")
         #expect(dict["rp"] == "printers/office-laserwriter")
         #expect(dict["ty"] == "Office LaserWriter")
-        #expect(dict["pdl"] == "application/pdf,image/urf,image/pwg-raster,application/postscript,text/plain")
+        #expect(dict["pdl"] == "application/pdf,image/urf,image/pwg-raster,image/jpeg,application/postscript,text/plain")
         #expect(dict["URF"] == "V1.4,CP1,W8,RS300,DM1")
         #expect(dict["Color"] == "F")
         #expect(dict["Duplex"] == "F")
@@ -1022,5 +1038,232 @@ struct AirPrintIPPServerIntegrationTests {
 
         await bridge.stop()
         await papServer.stop()
+    }
+
+    @Test("Enforces RFC 8011 request validation, Get-Jobs default requested-attributes, PWG 5100.12/14 attributes, and per-printer FIFO PAP serialization")
+    func rfc8011ConformanceAndFIFOQueue() async throws {
+        actor ConcurrencyTracker {
+            var active = 0
+            var maxObserved = 0
+            var order: [Int32] = []
+            func begin(_ id: Int32) {
+                active += 1
+                if active > maxObserved { maxObserved = active }
+                order.append(id)
+            }
+            func end() {
+                active -= 1
+            }
+            func stats() -> (maxObserved: Int, order: [Int32]) {
+                (maxObserved, order)
+            }
+        }
+        let tracker = ConcurrencyTracker()
+
+        let monoPrinter = AirPrintBridgedPrinterConfig(
+            displayName: "Lab LaserWriter",
+            appleTalkTarget: "Lab LaserWriter:LaserWriter",
+            printerType: .laserWriter,
+            address: "65280.50.251",
+            colorSupported: false,
+            enabled: true
+        )
+        let colorPrinter = AirPrintBridgedPrinterConfig(
+            displayName: "Lab DeskWriter",
+            appleTalkTarget: "Lab DeskWriter:DeskWriter",
+            printerType: .deskWriter,
+            address: "65280.51.251",
+            colorSupported: true,
+            enabled: true
+        )
+        let config = try AirPrintBridgeConfiguration.build(
+            bindHost: "127.0.0.1",
+            port: 0,
+            enableBonjour: false,
+            printers: [monoPrinter, colorPrinter]
+        )
+
+        let bridge = AirPrintBridge(
+            configuration: config,
+            deliverJob: { job in
+                await tracker.begin(job.jobID)
+                try await Task.sleep(for: .milliseconds(60))
+                await tracker.end()
+                return (job.documentData.count, "Delivered \(job.jobID)")
+            }
+        )
+        let port = try await bridge.start()
+        defer { Task { await bridge.stop() } }
+
+        let lwPath = "/printers/lab-laserwriter"
+        let lwURI = "ipp://127.0.0.1:\(port)\(lwPath)"
+        let dwPath = "/printers/lab-deskwriter"
+        let dwURI = "ipp://127.0.0.1:\(port)\(dwPath)"
+
+        // 1. RFC 8011 §4.1.1: request-id == 0 -> client-error-bad-request
+        let badReqID = IPPMessage(version: .v2_0, operation: .getPrinterAttributes, requestID: 0, groups: [makeOpGroup(uri: lwURI)])
+        let badReqIDResp = try IPPMessage.decode(from: try await sendLoopbackHTTP(port: port, method: .POST, path: lwPath, body: badReqID.encode()).body)
+        #expect(badReqIDResp.statusCode == .clientErrorBadRequest)
+        #expect(badReqIDResp.printerAttributes == nil)
+
+        // 2. RFC 8011 §4.1.4: missing operation attributes / wrong ordering -> client-error-bad-request
+        let noOpGroup = IPPMessage(version: .v2_0, operation: .getPrinterAttributes, requestID: 1, groups: [])
+        let noOpResp = try IPPMessage.decode(from: try await sendLoopbackHTTP(port: port, method: .POST, path: lwPath, body: noOpGroup.encode()).body)
+        #expect(noOpResp.statusCode == .clientErrorBadRequest)
+
+        let reversedOpGroup = IPPMessage(
+            version: .v2_0,
+            operation: .getPrinterAttributes,
+            requestID: 2,
+            groups: [IPPAttributeGroup(tag: .operationAttributes, attributes: [
+                IPPAttribute(name: "attributes-natural-language", value: .naturalLanguage("en")),
+                IPPAttribute(name: "attributes-charset", value: .charset("utf-8")),
+                IPPAttribute(name: "printer-uri", value: .uri(lwURI)),
+            ])]
+        )
+        let reversedResp = try IPPMessage.decode(from: try await sendLoopbackHTTP(port: port, method: .POST, path: lwPath, body: reversedOpGroup.encode()).body)
+        #expect(reversedResp.statusCode == .clientErrorBadRequest)
+
+        // 3. RFC 8011 §4.2: missing printer-uri -> client-error-bad-request
+        let noURI = IPPMessage(
+            version: .v2_0,
+            operation: .getPrinterAttributes,
+            requestID: 3,
+            groups: [IPPAttributeGroup(tag: .operationAttributes, attributes: [
+                IPPAttribute(name: "attributes-charset", value: .charset("utf-8")),
+                IPPAttribute(name: "attributes-natural-language", value: .naturalLanguage("en")),
+            ])]
+        )
+        let noURIResp = try IPPMessage.decode(from: try await sendLoopbackHTTP(port: port, method: .POST, path: lwPath, body: noURI.encode()).body)
+        #expect(noURIResp.statusCode == .clientErrorBadRequest)
+
+        // 4. PWG 5100.12 §6.2 & PWG 5100.14 §5.2 attributes (mono vs color) + icon.png HTTP GET
+        let gpaMono = try IPPMessage.decode(from: try await sendLoopbackHTTP(
+            port: port,
+            method: .POST,
+            path: lwPath,
+            body: IPPMessage(version: .v2_0, operation: .getPrinterAttributes, requestID: 4, groups: [makeOpGroup(uri: lwURI)]).encode()
+        ).body)
+        let monoAttrs = try #require(gpaMono.printerAttributes)
+        #expect(monoAttrs.stringValue(for: "output-bin-default") == "face-down")
+        #expect(monoAttrs.attribute(named: "media-size-supported") != nil)
+        #expect(monoAttrs.intValue(for: "pages-per-minute") == 8)
+        #expect(monoAttrs.attribute(named: "pages-per-minute-color") == nil)
+        #expect(monoAttrs.stringValues(for: "document-format-supported").contains("image/jpeg"))
+        #expect(monoAttrs.stringValue(for: "printer-device-id")?.contains("MFG:Apple;") == true)
+        #expect(monoAttrs.attribute(named: "printer-config-change-date-time") != nil)
+        #expect(monoAttrs.attribute(named: "printer-icons") != nil)
+
+        let gpaColor = try IPPMessage.decode(from: try await sendLoopbackHTTP(
+            port: port,
+            method: .POST,
+            path: dwPath,
+            body: IPPMessage(version: .v2_0, operation: .getPrinterAttributes, requestID: 5, groups: [makeOpGroup(uri: dwURI)]).encode()
+        ).body)
+        let colorAttrs = try #require(gpaColor.printerAttributes)
+        #expect(colorAttrs.intValue(for: "pages-per-minute-color") != nil)
+
+        let iconHTTP = try await sendLoopbackHTTP(port: port, method: .GET, path: "\(lwPath)/icon.png")
+        #expect(iconHTTP.status == .ok)
+        #expect(iconHTTP.body.starts(with: Data([0x89, 0x50, 0x4E, 0x47])))
+
+        // 5. RFC 8011 §3.3.1.1: Send-Document missing `last-document` -> client-error-bad-request
+        let cjResp = try IPPMessage.decode(from: try await sendLoopbackHTTP(
+            port: port,
+            method: .POST,
+            path: lwPath,
+            body: IPPMessage(version: .v2_0, operation: .createJob, requestID: 6, groups: [makeOpGroup(uri: lwURI)]).encode()
+        ).body)
+        let cjID = try #require(cjResp.jobAttributes?.intValue(for: "job-id"))
+        // RFC 8011 §4.3.14.6–§4.3.14.7: Get-Job-Attributes on an unstarted job MUST return
+        // `time-at-processing = no-value` and `time-at-completed = no-value`.
+        let gjaUnstarted = try IPPMessage.decode(from: try await sendLoopbackHTTP(
+            port: port,
+            method: .POST,
+            path: lwPath,
+            body: IPPMessage(version: .v2_0, operation: .getJobAttributes, requestID: 60, groups: [makeOpGroup(uri: lwURI, extra: [IPPAttribute(name: "job-id", value: .integer(cjID))])]).encode()
+        ).body)
+        #expect(gjaUnstarted.jobAttributes?.attribute(named: "time-at-processing")?.values == [.noValue])
+        #expect(gjaUnstarted.jobAttributes?.attribute(named: "time-at-completed")?.values == [.noValue])
+        let missingLastDoc = IPPMessage(
+            version: .v2_0,
+            operation: .sendDocument,
+            requestID: 7,
+            groups: [makeOpGroup(uri: lwURI, extra: [
+                IPPAttribute(name: "job-id", value: .integer(cjID)),
+                IPPAttribute(name: "document-format", value: .mimeMediaType("text/plain")),
+            ])],
+            data: Data("hi".utf8)
+        )
+        let missingLastResp = try IPPMessage.decode(from: try await sendLoopbackHTTP(port: port, method: .POST, path: lwPath, body: missingLastDoc.encode()).body)
+        #expect(missingLastResp.statusCode == .clientErrorBadRequest)
+        // Cancel open Create-Job cleanly
+        _ = try await sendLoopbackHTTP(
+            port: port,
+            method: .POST,
+            path: lwPath,
+            body: IPPMessage(version: .v2_0, operation: .cancelJob, requestID: 8, groups: [makeOpGroup(uri: lwURI, extra: [IPPAttribute(name: "job-id", value: .integer(cjID))])]).encode()
+        )
+
+        // 6. Per-printer FIFO serialization: submit 3 concurrent jobs back-to-back
+        var submittedIDs: [Int32] = []
+        for idx in 0..<3 {
+            let pReq = IPPMessage(
+                version: .v2_0,
+                operation: .printJob,
+                requestID: Int32(20 + idx),
+                groups: [makeOpGroup(uri: lwURI, extra: [
+                    IPPAttribute(name: "job-name", value: .nameWithoutLanguage("Burst \(idx + 1)")),
+                    IPPAttribute(name: "document-format", value: .mimeMediaType("text/plain")),
+                ])],
+                data: Data("Burst job \(idx + 1)\n".utf8)
+            )
+            let pResp = try IPPMessage.decode(from: try await sendLoopbackHTTP(port: port, method: .POST, path: lwPath, body: pReq.encode()).body)
+            #expect(pResp.statusCode == .successfulOK)
+            submittedIDs.append(try #require(pResp.jobAttributes?.intValue(for: "job-id")))
+        }
+
+        // Wait for all 3 queued jobs to finish serially
+        for _ in 0..<80 {
+            let stats = await tracker.stats()
+            if stats.order.count == 3 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let stats = await tracker.stats()
+        #expect(stats.maxObserved == 1)
+        #expect(stats.order == submittedIDs)
+
+        // 7. RFC 8011 §3.2.6.1: Get-Jobs without requested-attributes returns ONLY job-uri & job-id
+        let gjDefaultReq = IPPMessage(
+            version: .v2_0,
+            operation: .getJobs,
+            requestID: 30,
+            groups: [makeOpGroup(uri: lwURI, extra: [IPPAttribute(name: "which-jobs", value: .keyword("completed"))])]
+        )
+        let gjDefaultResp = try IPPMessage.decode(from: try await sendLoopbackHTTP(port: port, method: .POST, path: lwPath, body: gjDefaultReq.encode()).body)
+        #expect(gjDefaultResp.statusCode == .successfulOK)
+        let defaultGroups = gjDefaultResp.groups.filter { $0.tag == .jobAttributes }
+        #expect(defaultGroups.count >= 3)
+        for group in defaultGroups {
+            let attrNames = Set(group.attributes.map(\.name))
+            #expect(attrNames == Set(["job-uri", "job-id"]))
+        }
+
+        // And Get-Jobs with requested-attributes=all returns full job attributes
+        let gjAllReq = IPPMessage(
+            version: .v2_0,
+            operation: .getJobs,
+            requestID: 31,
+            groups: [makeOpGroup(uri: lwURI, extra: [
+                IPPAttribute(name: "which-jobs", value: .keyword("completed")),
+                IPPAttribute(name: "requested-attributes", value: .keyword("all")),
+            ])]
+        )
+        let gjAllResp = try IPPMessage.decode(from: try await sendLoopbackHTTP(port: port, method: .POST, path: lwPath, body: gjAllReq.encode()).body)
+        let allGroup = try #require(gjAllResp.groups.first(where: { $0.tag == .jobAttributes }))
+        #expect(allGroup.attribute(named: "job-state") != nil)
+        #expect(allGroup.attribute(named: "job-name") != nil)
+
+        await bridge.stop()
     }
 }
