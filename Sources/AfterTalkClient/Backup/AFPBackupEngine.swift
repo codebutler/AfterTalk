@@ -781,8 +781,17 @@ public enum AFPBackupEngine {
         return trimmed.hasPrefix("/") ? trimmed : "/" + trimmed
     }
 
+    /// Convert a single Classic Mac AFP filename or folder component into a safe local POSIX
+    /// filename component without splitting on embedded forward slashes (`/`).
+    ///
+    /// Per *Inside AppleTalk, Second Edition* (1990), Chapter 13 (pp. 13-14–13-16), Classic Mac
+    /// HFS/AFP uses `:` as the path separator and allows `/` freely inside individual filenames
+    /// (for example, Mac OS 9 Installer's `"Log File (12/26/26 12.42 PM)"`). Passing a single
+    /// component into `AFPPath(raw)` would split on `/` and discard everything before the last
+    /// slash; constructing `AFPPath(components: [raw])` preserves the entire component via the
+    /// canonical HFS↔POSIX `/`↔`:` translation.
     static func sanitizeLocalComponent(_ raw: String, fallback: String) -> String {
-        let afpLocal = AFPPath(raw).localName
+        let afpLocal = AFPPath(components: [raw]).localName
         let cleaned = ClassicMacPath.sanitizeFilename(afpLocal)
         var out = ""
         out.reserveCapacity(cleaned.count)

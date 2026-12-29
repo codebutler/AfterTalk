@@ -321,4 +321,27 @@ struct TimbuktuProtocolTests {
         await c2.close()
         await s2.close()
     }
+
+    #if !os(WASI)
+    @Test("TimbuktuTCPIPTransportProvider.sendTransaction times out cleanly without deadlocking on EventLoop teardown")
+    func testTCPIPUDPTransactionTimeoutDoesNotDeadlockOnCleanup() async throws {
+        // Bind an ephemeral localhost UDP socket that never replies so the port is deterministically
+        // silent (avoiding collisions with any real Timbuktu service on UDP 407).
+        let provider = TimbuktuTCPIPTransportProvider(host: "127.0.0.1", udpPort: 1)
+        let start = ContinuousClock.now
+        do {
+            _ = try await provider.sendTransaction(
+                TimbuktuWire.encodeInfoQuery(service: .observe),
+                timeout: .milliseconds(300)
+            )
+            Issue.record("Expected TimbuktuError.timeout on silent UDP port")
+        } catch TimbuktuError.timeout {
+            // Expected — must throw cleanly without double-closing channel on shut-down EventLoop.
+        }
+        let elapsed = ContinuousClock.now - start
+        // Generous upper bound for heavily loaded 3-core parallel CI runners;
+        // before the double-teardown fix this call deadlocked indefinitely.
+        #expect(elapsed < .seconds(30))
+    }
+    #endif
 }

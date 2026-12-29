@@ -58,11 +58,16 @@ extension TalkCommand {
             let timeoutMs = max(500, Int((timeout * 1000.0).rounded()))
             let probeTimeout = Duration.milliseconds(timeoutMs)
 
-            let effectiveMode = tcp
-                ? "tcp"
-                : (parent.transport?.lowercased() ?? NetworkInterfaces.detectTransport(from: target))
-
-            let isTCP = effectiveMode == "tcp"
+            let isTCP = Self.shouldUseTCP(
+                explicitTCPFlag: tcp,
+                explicitTransport: parent.transport,
+                hasAppleTalkTransportOption: parent.interface != nil
+                    || parent.ltoudp
+                    || parent.ltoudpGroup != nil
+                    || parent.serialDevice != nil
+                    || parent.aurp != nil,
+                target: target
+            )
             var probeTarget: RemoteHostProbeTarget
             var ioFactory: RemoteHostDatagramIOFactory? = nil
 
@@ -202,6 +207,45 @@ extension TalkCommand {
                 }
             }
             return ProcessInfo.processInfo.environment["AFTERTALK_PASSWORD"] ?? ""
+        }
+
+        /// Decide whether `aft talk info <target>` should probe over TCP/IP or AppleTalk.
+        ///
+        /// Precedence:
+        /// 1. Explicit `--tcp` or `--transport tcp` always selects TCP/IP.
+        /// 2. Any explicit AppleTalk transport option (`--transport ethertalk|ltoudp|tashtalk|aurp`,
+        ///    `--interface`, `--ltoudp`, `--ltoudp-group`, `--serial-device`, `--aurp`) always selects
+        ///    AppleTalk so NBP names (e.g., `AfterTalk-922`) and 2-part AppleTalk node addresses
+        ///    (`65280.128`) are never misrouted to TCP/IP.
+        /// 3. Valid 2-part (`net.node`) or 3-part (`net.node.socket`) AppleTalk addresses and NBP
+        ///    entity specifications (`object:type@zone`) default to AppleTalk.
+        /// 4. Otherwise fall back to `NetworkInterfaces.detectTransport(from:)`.
+        static func shouldUseTCP(
+            explicitTCPFlag: Bool,
+            explicitTransport: String?,
+            hasAppleTalkTransportOption: Bool,
+            target: String
+        ) -> Bool {
+            if explicitTCPFlag {
+                return true
+            }
+            if let explicit = explicitTransport?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+               !explicit.isEmpty {
+                return explicit == "tcp"
+            }
+            if hasAppleTalkTransportOption {
+                return false
+            }
+            // Recognize both 3-part (net.node.socket) and 2-part (net.node) AppleTalk addresses.
+            if (try? AddressParser.parseAddress(target)) != nil
+                || (try? AddressParser.parseAddressWithoutSocket(target)) != nil {
+                return false
+            }
+            // Recognize explicit NBP zone qualification (`Mac9@Zone` or `Mac9:AFPServer@*`).
+            if target.contains("@") {
+                return false
+            }
+            return NetworkInterfaces.detectTransport(from: target) == "tcp"
         }
 
         private static func splitHostPort(_ raw: String, defaultPort: UInt16) -> (String, UInt16) {
