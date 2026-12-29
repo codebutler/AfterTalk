@@ -8,7 +8,8 @@
 // - `aft mac decode <input> [--output-dir <dir>]`
 // - `aft mac diskimage list <image> [--path <dir>]`
 // - `aft mac diskimage extract <image> <innerPath> [--output <path>]`
-// - `aft mac resources <file> [--type <4cc>] [--id <int16>]`
+// - `aft mac resources <file> [--type <4cc>] [--id <int16>] [--disasm] [--export <path>]`
+// - `aft mac disasm <file> [--type <4cc>] [--id <int16>] [--output <path>]`
 // - `aft mac icon <file> [--size <16|32>] [--output <png>]`
 // - `aft mac macpaint <file> [--output <png>]`
 // - `aft mac hypercard <file> [--card <n>] [--scripts] [--export-png <png>] [--export-scripts <txt>]`
@@ -29,6 +30,7 @@ struct MacCommand: AsyncParsableCommand {
             Decode.self,
             DiskImage.self,
             Resources.self,
+            Disasm.self,
             Icon.self,
             MacPaint.self,
             HyperCard.self,
@@ -504,7 +506,7 @@ struct MacCommand: AsyncParsableCommand {
     struct Resources: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "resources",
-            abstract: "List or decode resources (STR , STR#, vers, TEXT, PICT, snd , styl, etc.) from a local file, .bin, or .hqx"
+            abstract: "List, decode, disassemble, or export Classic Mac resources (DLOG/DITL, MENU, CURS, PAT , cicn, NFNT, clut, vers, SIZE, cfrg, CODE, PICT, snd , etc.)"
         )
 
         @OptionGroup var parent: MacCommand
@@ -512,11 +514,20 @@ struct MacCommand: AsyncParsableCommand {
         @Argument(help: "Path to a local file, raw resource fork, AppleDouble sidecar, MacBinary (.bin), or BinHex (.hqx)")
         var file: String
 
-        @Option(name: [.short, .long], help: "Filter and decode resources of a specific 4-character type (e.g. 'vers', 'STR ', 'STR#', 'TEXT', 'PICT', 'snd ', 'styl')")
+        @Option(name: [.short, .long], help: "Filter and decode resources of a specific 4-character type (e.g. 'DLOG', 'CODE', 'vers', 'PICT', 'snd ', 'cicn')")
         var type: String?
 
         @Option(name: .long, help: "Filter to a specific signed 16-bit resource ID")
         var id: Int16?
+
+        @Flag(name: .long, help: "Force Motorola 68000 disassembly of the matching resource(s)")
+        var disasm: Bool = false
+
+        @Flag(name: .long, help: "Show raw hex dump instead of structured decoding")
+        var hex: Bool = false
+
+        @Option(name: [.short, .long], help: "Export the first matching resource (.wav for snd , .png for visual resources, .s for 68K code, .txt or raw .bin)")
+        var export: String?
 
         func run() async throws {
             parent.root.globalOptions.configureLogging()
@@ -545,7 +556,63 @@ struct MacCommand: AsyncParsableCommand {
                 return
             }
 
-            let dumpPayloads = (type != nil || id != nil)
+            if let exportPath = export, !exportPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                guard let first = filtered.first else { return }
+                let outURL = MacCommandHelpers.expandURL(exportPath)
+                let typeStr = first.type.stringValue
+                let ext = outURL.pathExtension.lowercased()
+                let decoded = MacResourceDecoder.decode(
+                    type: typeStr,
+                    id: first.id,
+                    data: first.data,
+                    allResources: allResources,
+                    pairedDataFork: loaded.dataFork
+                )
+
+                let payload: Data
+                let kindDesc: String
+                if ext == "bin" || ext == "raw" {
+                    payload = first.data
+                    kindDesc = "raw bytes"
+                } else if ext == "wav", case .sound(let snd) = decoded {
+                    payload = snd.wavData()
+                    kindDesc = "WAV audio"
+                } else if ext == "png", let decoded, let png = MacResourceDecoder.exportPNG(for: decoded) {
+                    payload = png
+                    kindDesc = "PNG image"
+                } else if ext == "s" || disasm {
+                    let asm = Mac68KDisassembler.disassemble(first.data, resourceType: typeStr, resourceID: first.id).formattedAssembly()
+                    payload = Data(asm.utf8)
+                    kindDesc = "68K disassembly"
+                } else if hex {
+                    payload = Data(MacResourceDecoder.formatHexDump(first.data, limit: first.data.count).utf8)
+                    kindDesc = "hex dump"
+                } else if let decoded {
+                    if case .sound(let snd) = decoded, ext.isEmpty {
+                        payload = snd.wavData()
+                        kindDesc = "WAV audio"
+                    } else if let png = MacResourceDecoder.exportPNG(for: decoded), ext == "png" {
+                        payload = png
+                        kindDesc = "PNG image"
+                    } else {
+                        payload = Data(MacResourceDecoder.formatText(for: decoded).utf8)
+                        kindDesc = "decoded text"
+                    }
+                } else {
+                    payload = first.data
+                    kindDesc = "raw bytes"
+                }
+
+                try FileManager.default.createDirectory(
+                    at: outURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try payload.write(to: outURL, options: .atomic)
+                print("Exported '\(typeStr)' ID \(first.id) (\(kindDesc), \(payload.count) bytes) -> \(outURL.path)")
+                return
+            }
+
+            let dumpPayloads = (type != nil || id != nil || disasm || hex)
             if !dumpPayloads {
                 print("Resources in \(loaded.displayName.sanitizedForDisplay()) (\(filtered.count) total):")
                 MacCommandHelpers.printResourceSummary(filtered)
@@ -556,11 +623,103 @@ struct MacCommand: AsyncParsableCommand {
                 let typeStr = res.type.stringValue
                 let nameSuffix = res.name.map { " \"\($0.sanitizedForDisplay())\"" } ?? ""
                 print("=== '\(typeStr)' ID \(res.id)\(nameSuffix) (\(res.data.count) bytes) ===")
-                MacCommandHelpers.printDecodedResource(
-                    type: typeStr,
-                    data: res.data,
-                    pairedDataFork: loaded.dataFork
+                if hex {
+                    print(MacResourceDecoder.formatHexDump(res.data, limit: res.data.count))
+                } else if disasm {
+                    let d = Mac68KDisassembler.disassemble(res.data, resourceType: typeStr, resourceID: res.id)
+                    print(d.formattedAssembly())
+                } else {
+                    MacCommandHelpers.printDecodedResource(
+                        type: typeStr,
+                        id: res.id,
+                        data: res.data,
+                        allResources: allResources,
+                        pairedDataFork: loaded.dataFork
+                    )
+                }
+            }
+        }
+    }
+
+    // MARK: - `aft mac disasm`
+
+    struct Disasm: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "disasm",
+            abstract: "Disassemble Motorola 68000 code resources (CODE, DRVR, WDEF, CDEF, MDEF, LDEF, INIT, cdev) with Classic Mac A-line trap names"
+        )
+
+        @OptionGroup var parent: MacCommand
+
+        @Argument(help: "Path to a local file, raw resource fork, AppleDouble sidecar, MacBinary (.bin), or BinHex (.hqx)")
+        var file: String
+
+        @Option(name: [.short, .long], help: "4-character code resource type (default: all 68K code resource types)")
+        var type: String?
+
+        @Option(name: .long, help: "Specific signed 16-bit resource ID")
+        var id: Int16?
+
+        @Option(name: .long, help: "Maximum number of decoded instructions per resource (default: 2000)")
+        var maxInstructions: Int = 2000
+
+        @Option(name: [.short, .long], help: "Optional output .s assembly file path")
+        var output: String?
+
+        func run() async throws {
+            parent.root.globalOptions.configureLogging()
+            let url = MacCommandHelpers.expandURL(file)
+            let loaded = try MacCommandHelpers.loadForks(from: url)
+
+            guard !loaded.resourceFork.isEmpty else {
+                throw ValidationError("No resource fork found in '\(url.lastPathComponent)'.")
+            }
+            guard let allResources = ResourceFork.parse(loaded.resourceFork) else {
+                throw ValidationError("Failed to parse Classic Mac resource fork in '\(url.lastPathComponent)'.")
+            }
+
+            let matching = allResources.filter { res in
+                let t = res.type.stringValue
+                if let type, !type.isEmpty {
+                    if t != type { return false }
+                } else if !Mac68KDisassembler.isCodeResourceType(t) {
+                    return false
+                }
+                if let id, res.id != id { return false }
+                return true
+            }.sorted { lhs, rhs in
+                if lhs.type.stringValue != rhs.type.stringValue {
+                    return lhs.type.stringValue < rhs.type.stringValue
+                }
+                return lhs.id < rhs.id
+            }
+
+            guard !matching.isEmpty else {
+                throw ValidationError("No matching 68K code resources found in '\(url.lastPathComponent)'.")
+            }
+
+            var sections: [String] = []
+            for res in matching {
+                let disasm = Mac68KDisassembler.disassemble(
+                    res.data,
+                    resourceType: res.type.stringValue,
+                    resourceID: res.id,
+                    maxInstructions: max(1, maxInstructions)
                 )
+                sections.append(disasm.formattedAssembly())
+            }
+            let combined = sections.joined(separator: "\n\n")
+
+            if let output, !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let outURL = MacCommandHelpers.expandURL(output)
+                try FileManager.default.createDirectory(
+                    at: outURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try Data(combined.utf8).write(to: outURL, options: .atomic)
+                print("Disassembled \(matching.count) resource(s) -> \(outURL.path)")
+            } else {
+                print(combined)
             }
         }
     }
@@ -1000,128 +1159,24 @@ private enum MacCommandHelpers {
         }
     }
 
-    static func printDecodedResource(type: String, data: Data, pairedDataFork: Data) {
-        switch type {
-        case "STR ":
-            // Inside Macintosh: More Macintosh Toolbox Ch. 1 — Pascal string (1-byte length + MacRoman bytes)
-            if let lenByte = data.first {
-                let len = min(Int(lenByte), max(0, data.count - 1))
-                let slice = data.safeSubdata(offset: 1, length: len) ?? Data()
-                let text = MacRomanCodec.decode(slice) ?? ""
-                print(text)
-                return
-            }
-
-        case "STR#":
-            // Inside Macintosh: More Macintosh Toolbox Ch. 1 — UInt16 count + sequential Pascal strings
-            if data.count >= 2 {
-                let count = Int(data.readUInt16(at: 0))
-                var offset = 2
-                if count > 0 {
-                    for index in 1...count {
-                        guard offset < data.count, let lenByte = data.byte(at: offset) else { break }
-                        offset += 1
-                        let len = Int(lenByte)
-                        guard offset + len <= data.count,
-                              let slice = data.safeSubdata(offset: offset, length: len) else { break }
-                        let text = MacRomanCodec.decode(slice) ?? ""
-                        print("  [\(index)] \(text)")
-                        offset += len
-                    }
-                }
-                return
-            }
-
-        case "vers":
-            // Inside Macintosh: Macintosh Toolbox Essentials Ch. 7 — NumVersion (4B) + region (2B) + 2 Pascal strings
-            if data.count >= 7 {
-                let majorBCD = data.byte(at: 0) ?? 0
-                let minorBCD = data.byte(at: 1) ?? 0
-                let stage = data.byte(at: 2) ?? 0
-                let nonRel = data.byte(at: 3) ?? 0
-                let region = data.readUInt16(at: 4)
-                let shortLen = Int(data.byte(at: 6) ?? 0)
-                let shortStr: String
-                if 7 + shortLen <= data.count, let sData = data.safeSubdata(offset: 7, length: shortLen) {
-                    shortStr = MacRomanCodec.decode(sData) ?? ""
-                } else {
-                    shortStr = ""
-                }
-                let longOff = 7 + shortLen
-                let longStr: String
-                if longOff < data.count {
-                    let longLen = Int(data.byte(at: longOff) ?? 0)
-                    if longOff + 1 + longLen <= data.count,
-                       let lData = data.safeSubdata(offset: longOff + 1, length: longLen) {
-                        longStr = MacRomanCodec.decode(lData) ?? ""
-                    } else {
-                        longStr = ""
-                    }
-                } else {
-                    longStr = ""
-                }
-                print("  Numeric:       0x\(String(majorBCD, radix: 16, uppercase: true)).0x\(String(minorBCD, radix: 16, uppercase: true)) (stage 0x\(String(stage, radix: 16, uppercase: true)), rev \(nonRel), region \(region))")
-                print("  Short Version: \(shortStr)")
-                if !longStr.isEmpty {
-                    print("  Long Version:  \(longStr)")
-                }
-                return
-            }
-
-        case "TEXT":
-            let decoded = (MacRomanCodec.decode(data) ?? String(decoding: data, as: UTF8.self))
-                .replacingOccurrences(of: "\r\n", with: "\n")
-                .replacingOccurrences(of: "\r", with: "\n")
-            print(decoded)
+    static func printDecodedResource(
+        type: String,
+        id: Int16,
+        data: Data,
+        allResources: [ResourceFork.Resource],
+        pairedDataFork: Data
+    ) {
+        if let decoded = MacResourceDecoder.decode(
+            type: type,
+            id: id,
+            data: data,
+            allResources: allResources,
+            pairedDataFork: pairedDataFork
+        ) {
+            print(MacResourceDecoder.formatText(for: decoded))
             return
-
-        case "PICT":
-            if let pict = MacPICTDecoder.decode(data, hasFileHeader: false) {
-                let vLabel = pict.isExtendedV2 ? "v2 Extended" : "v\(pict.version)"
-                print("  QuickDraw PICT \(vLabel): \(pict.width)x\(pict.height) px (\(pict.opcodeCount) opcodes)")
-                if let embedded = pict.embeddedImageFormat {
-                    print("  Embedded: \(embedded) (\(pict.embeddedImageData?.count ?? 0) bytes)")
-                }
-                if !pict.extractedText.isEmpty {
-                    print("  Extracted Text:")
-                    for line in pict.extractedText {
-                        print("    \(line.sanitizedForDisplay())")
-                    }
-                }
-                return
-            }
-
-        case "snd ":
-            if let snd = MacSoundDecoder.decode(data) {
-                print("  Sound Manager Format \(snd.format) (\(snd.headerKind.rawValue)): \(snd.encoding)")
-                print("  Sample Rate: \(String(format: "%.1f", snd.sampleRate)) Hz  Channels: \(snd.channels)  Bits: \(snd.bitsPerSample)")
-                print("  Frames:      \(snd.frameCount)  Duration: \(String(format: "%.3f", snd.duration)) s")
-                return
-            }
-
-        case "styl":
-            if !pairedDataFork.isEmpty,
-               let styled = MacStyledTextDecoder.decode(textData: pairedDataFork, stylData: data) {
-                print("  Styled Text (\(styled.runs.count) run\(styled.runs.count == 1 ? "" : "s")):")
-                for (idx, run) in styled.runs.enumerated() {
-                    let preview = run.text.replacingOccurrences(of: "\n", with: "\\n")
-                    print("    [\(idx)] \(run.style.fontName) \(run.style.fontSize)pt \(run.style.face.label) \(run.style.color.hexString): \"\(preview)\"")
-                }
-                return
-            }
-            if let records = MacStyledTextDecoder.parseStyleRecords(data) {
-                print("  Style Table (\(records.count) record\(records.count == 1 ? "" : "s")):")
-                for (idx, rec) in records.enumerated() {
-                    print("    [\(idx)] offset=\(rec.startChar) \(rec.fontName) \(rec.fontSize)pt \(rec.face.label) \(rec.color.hexString)")
-                }
-                return
-            }
-
-        default:
-            break
         }
-
-        printHexDump(data, indent: "  ")
+        print(MacResourceDecoder.formatHexDump(data, limit: data.count))
     }
 
     static func printHexDump(_ data: Data, indent: String = "") {
