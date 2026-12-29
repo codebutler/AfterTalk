@@ -810,6 +810,122 @@ struct P2PAutoLANBridgeTests {
         #expect(!userSnapAfter.ports.contains { $0.kind == .p2p }, "P2PRouterPort must be cleanly detached when P2P stops")
     }
 
+    @Test("Rapid start/disconnect/stop races never leave a lingering P2PRouterPort on a user router")
+    func rapidTeardownNeverLeavesLingeringP2PRouterPort() async throws {
+        let lanSwitch = AutoBridgeTestSwitch()
+        let userMac: [UInt8] = [0x02, 0xCC, 0x10, 0x00, 0x00, 0x02]
+        let userDev = lanSwitch.attachDevice(mac: userMac)
+        defer { userDev.close() }
+
+        let userPortCfg = RouterPortConfig(
+            id: "user-en0",
+            kind: .etherTalk,
+            interface: "en0",
+            seedMode: .seed,
+            networkRange: AppleTalkNetworkRange(start: 260, end: 265),
+            zones: ["UserZone"],
+            defaultZone: "UserZone"
+        )
+        let userRouter = AppleTalkRouter(
+            config: AppleTalkRouterConfig(ports: [userPortCfg]),
+            ports: [EtherTalkRouterPort(config: userPortCfg, device: userDev, mac: userMac, probeCount: 2, probeInterval: .milliseconds(5))]
+        )
+        try await userRouter.start()
+        defer { Task { await userRouter.stop() } }
+
+        let signalingHub = InMemorySignalingHub()
+        let peerNetwork = InMemoryPeerNetwork()
+        let idA = try NodeIdentity()
+        let idB = try NodeIdentity()
+        let storeA = TrustStore(storageURL: nil)
+        let storeB = TrustStore(storageURL: nil)
+
+        _ = storeA.recordIncomingRequest(
+            peerID: idB.peerID,
+            encryptionPublicKeyHex: idB.encryptionPublicKey.p2pHexString,
+            displayName: "Peer B",
+            zoneName: "PeerBZone",
+            note: "",
+            inviteToken: nil,
+            privacyPolicy: .directoryAndCodes
+        )
+        _ = storeA.approveIncoming(
+            peerID: idB.peerID,
+            permissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: true)
+        )
+        _ = storeB.recordIncomingRequest(
+            peerID: idA.peerID,
+            encryptionPublicKeyHex: idA.encryptionPublicKey.p2pHexString,
+            displayName: "Host A",
+            zoneName: "UserZone",
+            note: "",
+            inviteToken: nil,
+            privacyPolicy: .directoryAndCodes
+        )
+        _ = storeB.approveIncoming(
+            peerID: idA.peerID,
+            permissions: PeerPermissions(allowAppleShare: true, allowPrinting: false, allowRouterBridge: false)
+        )
+
+        let managerA = P2PManager(
+            identity: idA,
+            trustStore: storeA,
+            config: P2PNodeConfig(displayName: "Host A", zoneName: "UserZone", visibility: .unlisted, powDifficulty: 4),
+            signaling: InMemorySignalingClient(hub: signalingHub),
+            inMemoryPeerNetwork: peerNetwork,
+            enableSTUN: false
+        )
+        let managerB = P2PManager(
+            identity: idB,
+            trustStore: storeB,
+            config: P2PNodeConfig(
+                displayName: "Peer B",
+                zoneName: "PeerBZone",
+                visibility: .unlisted,
+                powDifficulty: 4,
+                autoLANBridge: P2PAutoLANBridgeConfig(enabled: false)
+            ),
+            signaling: InMemorySignalingClient(hub: signalingHub),
+            inMemoryPeerNetwork: peerNetwork,
+            enableSTUN: false
+        )
+
+        await managerA.attachRouter(userRouter)
+        defer { Task { await managerB.stop() } }
+
+        // Exercise repeated concurrent start + immediate disconnect/stop teardown races.
+        for iteration in 0..<15 {
+            async let startA: Void = managerA.start()
+            async let startB: Void = managerB.start()
+            _ = await (startA, startB)
+
+            if iteration % 2 == 0 {
+                let deadline = ContinuousClock.now + .seconds(2)
+                while ContinuousClock.now < deadline {
+                    if (await userRouter.snapshot()).ports.contains(where: { $0.kind == .p2p }) {
+                        break
+                    }
+                    try await Task.sleep(for: .milliseconds(2))
+                }
+            }
+
+            // Race disconnectPeer and stop against any in-flight router port attachment.
+            async let disc: Void = managerA.disconnectPeer(peerID: idB.peerID)
+            async let stopA: Void = managerA.stop()
+            _ = await (disc, stopA)
+            await managerB.stop()
+
+            let immediateSnap = await userRouter.snapshot()
+            #expect(immediateSnap.isRunning == true)
+            #expect(!immediateSnap.ports.contains { $0.kind == .p2p }, "Iteration \(iteration): P2PRouterPort lingered immediately after stop()")
+
+            // Ensure no delayed/in-flight task re-attaches a port after stop() returned.
+            try await Task.sleep(for: .milliseconds(10))
+            let settledSnap = await userRouter.snapshot()
+            #expect(!settledSnap.ports.contains { $0.kind == .p2p }, "Iteration \(iteration): P2PRouterPort re-attached after stop()")
+        }
+    }
+
     // MARK: - 5. Auto-Teardown, Opt-Out & Graceful Standalone Fallback
 
     @Test("Auto-bridge tears down when Bridge is turned off on all peers, respects opt-out, and falls back gracefully on interface open failure")

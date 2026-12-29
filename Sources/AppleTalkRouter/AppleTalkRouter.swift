@@ -80,6 +80,10 @@ public actor AppleTalkRouter {
     // MARK: - Lifecycle
 
     private var lifecycleGeneration: UInt64 = 0
+    /// Per-port monotonic generation incremented synchronously on every `detachPort(id:)`,
+    /// preventing a concurrent `attachPort` suspended at `port.open(...)` from registering
+    /// a zombie port after `detachPort(id:)` has already returned.
+    private var portDetachGenerations: [String: UInt64] = [:]
 
     public func start() async throws {
         guard !isRunning else { return }
@@ -265,6 +269,7 @@ public actor AppleTalkRouter {
         guard isRunning, lifecycleGeneration == gen else {
             throw RouterConfigError.invalidPortSpec("Router stopped during port attach")
         }
+        let portDetachGen = portDetachGenerations[port.id] ?? 0
 
         let addr = try await port.open(
             onPacket: { [weak self] packet in
@@ -283,17 +288,22 @@ public actor AppleTalkRouter {
             }
         )
 
-        guard isRunning, lifecycleGeneration == gen else {
+        guard isRunning,
+              lifecycleGeneration == gen,
+              (portDetachGenerations[port.id] ?? 0) == portDetachGen else {
             await port.close()
-            throw RouterConfigError.invalidPortSpec("Router stopped during port attach")
+            throw RouterConfigError.invalidPortSpec("Router stopped or port detached during attach")
         }
 
         // If another attachPort for the same ID completed while we were suspended, replace it cleanly.
         if activePorts[port.id] != nil {
+            let beforeReplaceGen = portDetachGenerations[port.id] ?? 0
             await detachPort(id: port.id)
-            guard isRunning, lifecycleGeneration == gen else {
+            guard isRunning,
+                  lifecycleGeneration == gen,
+                  (portDetachGenerations[port.id] ?? 0) == beforeReplaceGen &+ 1 else {
                 await port.close()
-                throw RouterConfigError.invalidPortSpec("Router stopped during port attach")
+                throw RouterConfigError.invalidPortSpec("Router stopped or port detached during attach")
             }
         }
 
@@ -332,6 +342,9 @@ public actor AppleTalkRouter {
 
     /// Dynamically detach and close a port, withdrawing its routes/zones and notifying peers.
     public func detachPort(id portID: String) async {
+        // Bump synchronously before any `await` so any concurrent `attachPort` suspended
+        // in `port.open(...)` aborts instead of inserting a zombie port after detach returns.
+        portDetachGenerations[portID, default: 0] &+= 1
         softSeedTasks[portID]?.cancel()
         softSeedTasks.removeValue(forKey: portID)
         nonSeedBootstrapTasks[portID]?.cancel()
