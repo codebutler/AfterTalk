@@ -2360,6 +2360,17 @@ public enum NetworkMapLayoutEngine {
         let snapped = gwTopCenters.first { abs($0) <= topDownSnapThreshold }
         let hubDropX = (snapped ?? 0.0).rounded()
 
+        // Align Level-1 hub card center to `hubDropX` so the trunk exits dead-center AND straight!
+        placed[0] = NetworkMapNodeLayout(
+            node: snapshot.hub,
+            rect: NetworkMapRect(
+                x: (hubDropX - hubSize.width * 0.5).rounded(),
+                y: 0,
+                width: hubSize.width,
+                height: hubSize.height
+            )
+        )
+
         // Top trunk drop from hub bottom to distribution bar (solid neutral)
         let trunkBaseEdge = NetworkMapEdge(
             id: "trunk:td:hub-drop",
@@ -2716,6 +2727,17 @@ public enum NetworkMapLayoutEngine {
         }
         let snapped = gwCenters.first { abs($0) <= leftRightSnapThreshold }
         let hubDropY = (snapped ?? 0.0).rounded()
+
+        // Align Level-1 hub card center to `hubDropY` so the trunk exits dead-center AND straight!
+        placed[0] = NetworkMapNodeLayout(
+            node: snapshot.hub,
+            rect: NetworkMapRect(
+                x: 0,
+                y: (hubDropY - hubSize.height * 0.5).rounded(),
+                width: hubSize.width,
+                height: hubSize.height
+            )
+        )
 
         // Horizontal trunk exit from Hub right edge to vertical distribution bar
         let hubExitEdge = NetworkMapEdge(

@@ -400,20 +400,24 @@ final class NetworkMapModelTests: XCTestCase {
             XCTAssertEqual(seg.points[1].x, ethGw.rect.minX + NetworkMapLayoutEngine.spineOffsetX, accuracy: 0.5)
         }
 
-        // Verify Center Snap-Align: LocalTalk gateway sits right near x=0, so hub drop X snaps to its exact top center!
+        // Verify Center Snap-Align: LocalTalk gateway sits right near x=0, so both hub card center & drop X snap cleanly!
+        let tdHub = td.nodes.first { $0.node.kind == .hub }!
         let ltGw = td.nodes.first { $0.node.title == "LocalTalk" }!
         let hubDropEdge = td.edges.first { $0.id == "trunk:td:hub-drop" }!
         XCTAssertLessThanOrEqual(abs(ltGw.rect.midX), NetworkMapLayoutEngine.topDownSnapThreshold)
         XCTAssertEqual(hubDropEdge.points[0].x, ltGw.rect.midX, accuracy: 0.5, "Hub drop must snap to nearby gateway center with ZERO micro-jog!")
+        XCTAssertEqual(tdHub.rect.midX, hubDropEdge.points[0].x, accuracy: 0.5, "Hub card must shift to match hubDropX so the trunk exits dead-center!")
 
         // Verify Left-to-Right vertical center snap-align too
         let lr = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: .leftToRight)
         assertStrictlyOrthogonalEdges(lr)
         assertZeroNodeOverlaps(lr)
+        let lrHub = lr.nodes.first { $0.node.kind == .hub }!
         let lrHubExit = lr.edges.first { $0.id == "trunk:lr:hub-exit" }!
         let lrGateways = lr.nodes.filter { $0.node.kind.isGateway }
         if let near = lrGateways.first(where: { abs($0.rect.midY) <= NetworkMapLayoutEngine.leftRightSnapThreshold }) {
             XCTAssertEqual(lrHubExit.points[0].y, near.rect.midY, accuracy: 0.5)
+            XCTAssertEqual(lrHub.rect.midY, lrHubExit.points[0].y, accuracy: 0.5, "Hub card must shift to match hubDropY so the trunk exits dead-center!")
         }
 
         // Verify strict Level-3 column/row alignment across mixed 1-device and multi-device gateways!
