@@ -385,8 +385,11 @@ Inspect, encode, decode, and extract Classic Mac files locally without a network
 | `aft mac decode` | `aft mac decode <input> [-o <output-dir>] [-r, --recursive] [--max-depth <4>]` | Decode `.bin`, `.hqx`, `.sit`, or `.zip` preserving forks and FinderInfo (pass `-r`/`--recursive` to peel all nested archive & disk-image layers) |
 | `aft mac diskimage list` | `aft mac diskimage list <image> [-p <path>]` | List files and folders inside a Classic HFS disk image |
 | `aft mac diskimage extract` | `aft mac diskimage extract <image> <innerPath> [-o <output>]` | Extract a file from an HFS disk image preserving forks and FinderInfo |
-| `aft mac resources` | `aft mac resources <file> [-t <4CC>] [--id <int16>]` | List or decode resources (`STR `, `STR#`, `vers`, `TEXT`, `PICT`, `snd `, `styl`, etc.) |
+| `aft mac resources` | `aft mac resources <file> [-t <4CC>] [--id <int16>] [--disasm] [--hex] [-e <path>]` | List, decode, disassemble, or export resources (`DLOG`/`DITL`, `ALRT`, `WIND`, `MENU`/`MBAR`, `CURS`/`crsr`, `PAT `/`ppat`, `cicn`, `NFNT`/`FONT`, `clut`/`pltt`, `vers`, `STR `/`STR#`, `BNDL`/`FREF`, `SIZE`, `cfrg`, `CODE`/`DRVR`, `PICT`, `snd `, `styl`, `TEXT`) |
+| `aft mac disasm` | `aft mac disasm <file> [-t <4CC>] [--id <int16>] [--max-instructions <n>] [-o <file.s>]` | Disassemble Motorola 68000 code resources (`CODE` 0/segments, `DRVR`, `WDEF`, `CDEF`, `MDEF`, `LDEF`, `INIT`, `cdev`) with Classic Mac A-line OS/Toolbox trap annotations |
 | `aft mac icon` | `aft mac icon <file> [-s <16\|32>] [-o <png>]` | Render a file’s Classic Mac icon (`icl8`/`icl4`/`ICN#`/`ics8`/`ics4`/`ics#`) to PNG |
+| `aft mac macpaint` | `aft mac macpaint <file> [-o <png>]` | Inspect a Classic MacPaint (`PNTG`) bitmap and optionally export to PNG |
+| `aft mac hypercard` | `aft mac hypercard <file> [-c <n>] [--scripts] [--export-png <png>] [--export-scripts <txt>]` | Inspect a HyperCard 1.x/2.x (`STAK`) stack, render card PNGs, and dump HyperTalk scripts |
 
 ---
 

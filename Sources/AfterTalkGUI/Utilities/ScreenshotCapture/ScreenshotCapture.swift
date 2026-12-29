@@ -116,6 +116,8 @@ enum ScreenshotCapture {
                 await runMacPaintHyperCardCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_QUICKLOOK_CAPTURE"] == "1" {
                 await runQuickLookCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_RESEDIT_CAPTURE"] == "1" {
+                await runResEditCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_VIEWERS_CAPTURE"] == "1" {
                 await runRichViewersCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_ARCHIVES_CAPTURE"] == "1" {

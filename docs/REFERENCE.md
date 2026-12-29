@@ -829,9 +829,22 @@ aft mac decode ClassicApp.img.sit.bin.hqx --recursive --max-depth 4 --output-dir
 aft mac diskimage list System75.dsk
 aft mac diskimage extract System75.dsk "System Folder/SimpleText" --output ./SimpleText
 
-# List or decode Classic Mac resources (STR, STR#, vers, TEXT, PICT, snd, styl) & export icons as PNG
+# List, decode, disassemble, or export Classic Mac resources (DLOG/DITL, ALRT, WIND, MENU/MBAR,
+# CURS/crsr, PAT /ppat, cicn/ICN#/icl8/icl4/ics8, NFNT/FONT, clut/pltt, vers, STR /STR#,
+# BNDL/FREF, SIZE, cfrg, CODE/DRVR/WDEF/CDEF/MDEF/LDEF/INIT/cdev, PICT, snd , styl, TEXT)
 aft mac resources SimpleText.bin
+aft mac resources SimpleText.bin --type DLOG --id 128
 aft mac resources SimpleText.bin --type vers --id 1
+aft mac resources SimpleText.bin --type CURS --id 128 --export cursor.png
+aft mac resources SimpleText.bin --type "snd " --id 128 --export chime.wav
+aft mac resources SimpleText.bin --type CODE --id 1 --disasm --export main.s
+
+# Disassemble Motorola 68000 code resources (CODE 0 Jump Table, CODE segments, DRVR, WDEF/CDEF/INIT/cdev)
+# with Classic Mac A-line Toolbox & OS trap annotations
+aft mac disasm SimpleText.bin
+aft mac disasm SimpleText.bin --type CODE --id 1 --max-instructions 2000 --output main.s
+
+# Export Classic Mac family icons as PNG
 aft mac icon SimpleText.bin --size 32 --output icon.png
 
 # Inspect & export MacPaint ('PNTG') bitmaps and HyperCard 1.x/2.x ('STAK') stacks (cards & HyperTalk scripts)

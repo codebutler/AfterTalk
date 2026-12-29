@@ -57,19 +57,17 @@ final class DiskImageSession: Identifiable {
         quickLook.fileName
     }
 
-    /// Inline Resource Viewer (ResEdit-style)
-    @State var showResourceViewer: Bool = false
-    @State var resourceViewerFileName: String = ""
-    @State var resourceViewerSelectedTypeIndex: Int32 = 0
-    @State var resourceViewerSelectedResIndex: Int32 = 0
-    @State var resourceViewerShowHex: Bool = false
-    private(set) var resourceViewerParsed: [ResourceFork.Resource] = []
-    private(set) var resourceViewerTypes: [(type: String, count: Int)] = []
-    private(set) var resourceViewerSelectedHex: String = ""
-    private(set) var resourceViewerSelectedDecoded: String = ""
-    var resourceViewerPreviewTextureID: ImTextureID = ImTextureID_Invalid
-    var resourceViewerPreviewImageSize: ImVec2 = ImVec2(0, 0)
-    private var lastSelectedResKey: String = ""
+    /// Shared ResEdit-style Resource Viewer controller
+    let resourceViewer = ResourceViewerState()
+
+    var showResourceViewer: Bool {
+        get { resourceViewer.isOpen }
+        set {
+            if !newValue { resourceViewer.close() } else { resourceViewer.isOpen = true }
+        }
+    }
+
+    var resourceViewerFileName: String { resourceViewer.fileName }
 
     /// Demo/QA hook for automated screenshot capture to open a context menu on a specific node.
     var demoOpenContextMenuNodeID: UInt32? = nil
@@ -116,7 +114,7 @@ final class DiskImageSession: Identifiable {
 
     func close() {
         quickLook.close()
-        destroyResourcePreviewTexture()
+        resourceViewer.close()
         for (_, tex) in iconTextures {
             DeferredActionQueue.shared.enqueue {
                 CImGui_DestroyTexture(tex)
@@ -394,92 +392,16 @@ final class DiskImageSession: Identifiable {
 
     func openResourceViewer(for item: AFPFileInfo) {
         guard !item.isDirectory, let hfsItem = volume.item(nodeID: item.nodeID) else { return }
-        destroyResourcePreviewTexture()
         do {
             let data = try volume.readResourceFork(of: hfsItem)
-            resourceViewerFileName = item.name
-            resourceViewerSelectedTypeIndex = 0
-            resourceViewerSelectedResIndex = 0
-            lastSelectedResKey = ""
-            if let parsed = ResourceFork.parse(data), !parsed.isEmpty {
-                resourceViewerParsed = parsed
-                var counts: [String: Int] = [:]
-                for r in parsed { counts[r.type.stringValue, default: 0] += 1 }
-                resourceViewerTypes = counts
-                    .map { (type: $0.key, count: $0.value) }
-                    .sorted { $0.type.localizedCaseInsensitiveCompare($1.type) == .orderedAscending }
-                updateSelectedResourcePreview()
-            } else {
-                resourceViewerParsed = []
-                resourceViewerTypes = []
-                resourceViewerSelectedHex = Self.hexDump(data, limit: 8192)
-                resourceViewerSelectedDecoded = ""
-            }
-            showResourceViewer = true
+            resourceViewer.load(data: data, fileName: item.name)
         } catch {
             onError?(error.localizedDescription)
         }
     }
 
-    func resourcesForSelectedType() -> [ResourceFork.Resource] {
-        let idx = Int(resourceViewerSelectedTypeIndex)
-        guard idx >= 0, idx < resourceViewerTypes.count else { return [] }
-        let typeStr = resourceViewerTypes[idx].type
-        return resourceViewerParsed.filter { $0.type.stringValue == typeStr }.sorted { $0.id < $1.id }
-    }
-
-    func updateSelectedResourcePreview() {
-        let list = resourcesForSelectedType()
-        guard !list.isEmpty else {
-            lastSelectedResKey = ""
-            resourceViewerSelectedHex = ""
-            resourceViewerSelectedDecoded = ""
-            destroyResourcePreviewTexture()
-            return
-        }
-        if resourceViewerSelectedResIndex < 0 || Int(resourceViewerSelectedResIndex) >= list.count {
-            resourceViewerSelectedResIndex = 0
-        }
-        let res = list[Int(resourceViewerSelectedResIndex)]
-        let key = "\(res.type.stringValue)#\(res.id)"
-        guard key != lastSelectedResKey else { return }
-        lastSelectedResKey = key
-
-        destroyResourcePreviewTexture()
-        resourceViewerSelectedHex = Self.hexDump(res.data, limit: 8192)
-        resourceViewerSelectedDecoded = Self.decodeResourceText(res)
-
-        let typeStr = res.type.stringValue
-        if ["ICN#", "icl8", "icl4", "ics#", "ics8", "ics4"].contains(typeStr) {
-            let maskType = typeStr.hasPrefix("ics") ? "ics#" : "ICN#"
-            let maskData = (typeStr == maskType)
-                ? nil
-                : resourceViewerParsed.first { $0.type.stringValue == maskType && $0.id == res.id }?.data
-            if let icon = MacIconParser.parseIcon(data: res.data, type: typeStr, maskData: maskData) {
-                let bytes = [UInt8](icon.rgba)
-                let tex = bytes.withUnsafeBufferPointer { ptr in
-                    CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(icon.width), Int32(icon.height))
-                }
-                if tex != ImTextureID_Invalid {
-                    resourceViewerPreviewTextureID = tex
-                    resourceViewerPreviewImageSize = ImVec2(Float(icon.width), Float(icon.height))
-                }
-            }
-        }
-    }
-
     func closeResourceViewer() {
-        showResourceViewer = false
-        destroyResourcePreviewTexture()
-    }
-
-    private func destroyResourcePreviewTexture() {
-        if resourceViewerPreviewTextureID != ImTextureID_Invalid {
-            let tex = resourceViewerPreviewTextureID
-            resourceViewerPreviewTextureID = ImTextureID_Invalid
-            resourceViewerPreviewImageSize = ImVec2(0, 0)
-            DeferredActionQueue.shared.enqueue { CImGui_DestroyTexture(tex) }
-        }
+        resourceViewer.close()
     }
 
     // MARK: - Extraction & Export
@@ -687,64 +609,5 @@ final class DiskImageSession: Identifiable {
             return "Untitled"
         }
         return cleaned
-    }
-
-    private static func decodeResourceText(_ res: ResourceFork.Resource) -> String {
-        switch res.type.stringValue {
-        case "TEXT":
-            return (MacRomanCodec.decode(res.data) ?? "")
-                .replacingOccurrences(of: "\r\n", with: "\n")
-                .replacingOccurrences(of: "\r", with: "\n")
-        case "STR ":
-            guard !res.data.isEmpty else { return "(empty)" }
-            let len = Int(res.data[0])
-            guard 1 + len <= res.data.count else { return "(truncated)" }
-            return MacRomanCodec.decode(res.data.subdata(in: 1..<(1 + len))) ?? ""
-        case "STR#":
-            guard res.data.count >= 2 else { return "(empty)" }
-            let count = Int(res.data.readUInt16(at: 0))
-            var offset = 2
-            var lines: [String] = []
-            for idx in 1...max(1, min(count, 2000)) {
-                guard offset < res.data.count else { break }
-                let len = Int(res.data[offset]); offset += 1
-                guard offset + len <= res.data.count else { break }
-                let str = MacRomanCodec.decode(res.data.subdata(in: offset..<(offset + len))) ?? ""
-                offset += len
-                lines.append("[\(idx)] \(str)")
-            }
-            return lines.joined(separator: "\n")
-        default:
-            return ""
-        }
-    }
-
-    private static func hexDump(_ data: Data, limit: Int = 4096) -> String {
-        let displaySize = min(data.count, limit)
-        var lines: [String] = []
-        var offset = 0
-        while offset < displaySize {
-            let lineEnd = min(offset + 16, displaySize)
-            let bytes = data[offset..<lineEnd]
-            var line = String(format: "%04X: ", offset)
-            for (i, b) in bytes.enumerated() {
-                line += String(format: "%02X ", b)
-                if i == 7 { line += " " }
-            }
-            let missing = 16 - bytes.count
-            if missing > 0 {
-                for i in 0..<missing {
-                    line += "   "
-                    if bytes.count + i == 7 { line += " " }
-                }
-            }
-            line += " "
-            for b in bytes {
-                line += (b >= 0x20 && b <= 0x7E) ? String(UnicodeScalar(b)) : "."
-            }
-            lines.append(line)
-            offset += 16
-        }
-        return lines.joined(separator: "\n")
     }
 }
