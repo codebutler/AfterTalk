@@ -329,7 +329,7 @@ extension ScreenshotCapture {
             await waitFrames(350)
             await snap("03-network-map-leftright-\(suffix).png", in: outputDir, focusedOnly: true)
 
-            // 3b/3c. Direct P2P (Tight Dots) vs Relayed P2P (Wide Dots) side-by-side comparison
+            // 3b/3c. Direct P2P (Dashed) vs Relayed P2P (Dotted) side-by-side comparison
             seedCanonicalMockTopology(appState: appState, includeRelayedPeer: true)
             appState.setNetworkMapOrientation(.topDown, persist: false)
             appState.networkMapState.requestFit()
