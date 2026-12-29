@@ -126,6 +126,9 @@ public struct P2PSnapshot: Equatable, Sendable {
     public let connectionStates: [String: PeerConnectionState]
     public let activeAliases: [String: [NetworkRangeAlias]]
     public let activeGuestPeerIDs: [String]
+    /// Per-peer monotonic RX+TX frame counters keyed by peer ID (populated from browser P2P
+    /// bridge `rxFrames + txFrames` on WASI and P2P port counters when available natively).
+    public let peerPacketCounts: [String: UInt64]
     /// Cumulative always-on low-latency DDP priority queue telemetry across P2P links.
     public let ddpPriorityStats: P2PGameModeQueueStats
     /// Live status of the automatic safe `.softSeed` local AppleTalk LAN bridge.
@@ -166,6 +169,7 @@ public struct P2PSnapshot: Equatable, Sendable {
         connectionStates: [String: PeerConnectionState] = [:],
         activeAliases: [String: [NetworkRangeAlias]] = [:],
         activeGuestPeerIDs: [String] = [],
+        peerPacketCounts: [String: UInt64] = [:],
         ddpPriorityStats: P2PGameModeQueueStats = P2PGameModeQueueStats(),
         autoLANBridgeStatus: P2PAutoLANBridgeStatus = .standby
     ) {
@@ -185,6 +189,7 @@ public struct P2PSnapshot: Equatable, Sendable {
         self.connectionStates = connectionStates
         self.activeAliases = activeAliases
         self.activeGuestPeerIDs = activeGuestPeerIDs
+        self.peerPacketCounts = peerPacketCounts
         self.ddpPriorityStats = ddpPriorityStats
         self.autoLANBridgeStatus = autoLANBridgeStatus
     }
@@ -2502,6 +2507,7 @@ public actor P2PManager {
 
         var connStates: [String: PeerConnectionState] = [:]
         var guestPeerIDs: [String] = []
+        var peerPackets: [String: UInt64] = [:]
         var mergedDir: [String: DirectoryPeerCard] = nostrDirectoryCards
         let trustedIDs = Set(trustStore.trustedPeers.map(\.peerID))
 
@@ -2509,6 +2515,7 @@ public actor P2PManager {
             connStates[peer.peerID] = peer.relayed
                 ? .connectedRelayed(latencyMs: peer.latencyMs)
                 : .connectedDirect(latencyMs: peer.latencyMs ?? (peer.transport == "broadcast-channel" ? 1 : nil))
+            peerPackets[peer.peerID] = UInt64(max(0, peer.rxFrames)) &+ UInt64(max(0, peer.txFrames))
             if !trustedIDs.contains(peer.peerID) {
                 guestPeerIDs.append(peer.peerID)
             }
@@ -2546,6 +2553,7 @@ public actor P2PManager {
             connectionStates: connStates,
             activeAliases: [:],
             activeGuestPeerIDs: guestPeerIDs,
+            peerPacketCounts: peerPackets,
             autoLANBridgeStatus: config.autoLANBridge.enabled ? .standby : .disabled
         )
     }

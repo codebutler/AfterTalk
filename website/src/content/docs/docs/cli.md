@@ -145,7 +145,7 @@ Inside `aft afp connect` (or passed to `--command`), the following commands are 
 
 Run a headless AppleShare / AFP 1.1–3.2 server over EtherTalk, LToUDP, TashTalk, and/or TCP/IP (with Bonjour and SLP discovery).
 
-- **Required:** `-v, --volume <local_path:VolumeName>` (repeatable)
+- **Volumes (at least one required):** `-v, --volume <local_path:VolumeName>`, `--image <path[:VolumeName]>` (read-only classic disk images), or `--proxy-volume <afp://[user[:pass]@]host[:port]/VolumeName[?name=DisplayName&ro=1]>` (bridged remote AFP-over-TCP servers with zero host mounting) — all repeatable
 - **Identity & network:** `--name <AfterTalk>`, `--transport <ethertalk|ltoudp|tashtalk|tcp>`, `-i, --interface`, `--ltoudp`, `--serial-device`, `--local-node`, `--network <65280>`, `--tcp`, `--tcp-only`, `--tcp-host <0.0.0.0>`, `--tcp-port <548>` (`--port`), `--no-bonjour`, `--no-slp`
 - **Access & policies:** `--read-only`, `--time-machine`, `--quota-mb <mb>`, `--auth-user <user>`, `--auth-pass <pass>` (or `AFTERTALK_SERVER_PASSWORD`), `--no-guest`, `--allow-change-password` / `--no-allow-change-password`, `--login-message <text>`, `--min-password-length <n>`, `--disallow-same-password`
 - **Real-hardware quirk guards:** `--legacy-volume-cap <none|2gb|4gb>`, `--uam-policy <uniform|strict-tcp|modern-tcp>`, `--appletalk-uams <list>`, `--tcp-uams <list>`, `--mac-encoding <macroman|shift-jis>`, `--unicode-normalization <nfc|nfd|preserve>`, `--fix-a-fork`
@@ -155,7 +155,8 @@ AFTERTALK_SERVER_PASSWORD="secret" aft afp serve \
   --interface en0 --tcp --name "Archive Server" \
   --auth-user alex --no-guest \
   --volume "$HOME/VintageApps:Vintage Apps" \
-  --volume "$HOME/DropBox:Drop Box"
+  --volume "$HOME/DropBox:Drop Box" \
+  --proxy-volume "afp://alex:secret@192.168.1.50/Macintosh%20HD?name=Snow+Leopard+HD&ro=1"
 ```
 
 ### `aft afp unpack`
@@ -343,15 +344,16 @@ aft macip start --interface en0 --subnet 192.168.199.0/24 --dns 1.1.1.1
 
 ## `aft router` — Phase 2 AppleTalk Internet Router
 
-Route AppleTalk between Ethernet, TashTalk LocalTalk, LocalTalk over UDP, and AURP tunnels.
+Route AppleTalk between Ethernet, zero-root UDP Ethernet (QEMU), TashTalk LocalTalk, LocalTalk over UDP, and AURP tunnels.
 
 - **`aft router start`**:
-  - `-p, --port <spec>` (repeatable): `<iface>:<start-end>:<zone[,zone2]>`, `<iface>:nonseed` (bootstraps via ZIP `GetNetInfo`), `ltoudp:<net>:<zone>`, `tashtalk[@<serial-dev>|auto]:<net>:<zone>`, or `udp://<host>:<port>:<start-end>:<zone>`
+  - `-p, --port <spec>` (repeatable): `<iface>:<start-end>:<zone[,zone2]>`, `<iface>:nonseed` (bootstraps via ZIP `GetNetInfo`), `udp://<host>:<port>:<start-end>:<zone>` / `udp-eth://<host>:<port>:<start-end>:<zone>` / `udp-eth@<host>:<port>:<start-end>:<zone>` (zero-root QEMU UDP Ethernet Phase 2 port; also supports `localHost:localPort@remoteHost:remotePort` and `:nonseed` / `:softseed`), `ltoudp:<net>:<zone>`, or `tashtalk[@<serial-dev>|auto]:<net>:<zone>`
   - `--aurp-peer <host[:port]>` (repeatable), `--aurp-local-port <387>`, `--aurp-passive`, `--phase1-transition`, `--no-tashtalk-hotplug`, `--status-interval <15>` (`0` = topology changes only)
 
 ```bash
 aft router start \
   --port en0:100-105:Studio \
+  --port udp-eth://127.0.0.1:15000:110-115:QEMU \
   --port ltoudp:200:Workshop \
   --aurp-peer globaltalk.example.com:387
 ```

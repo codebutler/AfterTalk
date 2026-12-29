@@ -28,7 +28,7 @@ extension GUIMCPBackend {
 
     private static func canonicalGUIServiceID(for kind: String) -> String? {
         switch kind.lowercased() {
-        case "afp_server": return "gui:file_sharing"
+        case "afp_server", "file_sharing": return "gui:file_sharing"
         case "backup": return "gui:backup"
         case "print_server", "print", "lpr": return "gui:print_sharing"
         case "airprint_bridge", "airprint": return "gui:airprint_bridge"
@@ -45,6 +45,7 @@ extension GUIMCPBackend {
 
     private static func canonicalKind(for kind: String?) -> String? {
         guard let k = kind?.lowercased(), !k.isEmpty else { return nil }
+        if k == "file_sharing" { return "afp_server" }
         if k == "lpr" || k == "print" { return "print_server" }
         if k == "airprint" { return "airprint_bridge" }
         return k
@@ -161,7 +162,22 @@ extension GUIMCPBackend {
                         svc.serverName = parsed.config.serverName
                     }
                     if !parsed.volumes.isEmpty {
+                        svc.proxyVolumePasswords.removeAll()
                         svc.volumes = try parsed.volumes.map { volSpec in
+                            if volSpec.isRemoteAFP, let proxyCfg = volSpec.remoteAFPConfig {
+                                let sanitized = proxyCfg.withoutSecrets()
+                                let vol = SharedVolumeConfig(
+                                    name: sanitized.effectiveDisplayName,
+                                    path: sanitized.formattedURL(includeCredentials: false),
+                                    kind: .remoteAFP,
+                                    isReadOnly: volSpec.readOnly,
+                                    remoteAFPConfig: sanitized
+                                )
+                                if !sanitized.isGuest, let pwd = proxyCfg.password, !pwd.isEmpty {
+                                    svc.proxyVolumePasswords[vol.id] = pwd
+                                }
+                                return vol
+                            }
                             let resolvedName: String
                             if volSpec.isDiskImage && volSpec.name.isEmpty {
                                 let probed = try AFPVolumeFactory.probeDiskImage(at: volSpec.localPath)

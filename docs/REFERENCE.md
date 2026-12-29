@@ -377,7 +377,7 @@ In AfterTalk, configure the built-in MCP bridge, open **Agent Instructions…** 
 
 ### Built-in AppleTalk Router (`aft router`)
 
-Bridge EtherTalk (Phase 2 802.3 LLC/SNAP and optional Phase 1 Ethernet II `0x809B` / `0x80F3`), LocalTalk over UDP (LToUDP), **TashTalk USB LocalTalk**, AURP (RFC 1504), and dynamic Peer-to-Peer ports into one multi-zone AppleTalk internet. Non-extended LocalTalk ports (`ltoudp`, `tashtalk`) automatically serve Phase 1 non-extended RTMP (3-byte tuples) and single-zone ZIP replies while translating routes and NBP lookups bidirectionally with Phase 2 ports; pass `--phase1-transition` to also serve EtherTalk Phase 1 Ethernet II framing on Ethernet ports:
+Bridge EtherTalk (Phase 2 802.3 LLC/SNAP and optional Phase 1 Ethernet II `0x809B` / `0x80F3`), **UDP Ethernet (QEMU)** (`udp-eth` zero-root raw L2 Ethernet over IPv4 UDP for QEMU `-netdev dgram` & `l2_hub.py`), LocalTalk over UDP (LToUDP), **TashTalk USB LocalTalk**, AURP (RFC 1504), ARAP dial-in, and dynamic Peer-to-Peer ports into one multi-zone AppleTalk internet. Non-extended LocalTalk ports (`ltoudp`, `tashtalk`) automatically serve Phase 1 non-extended RTMP (3-byte tuples) and single-zone ZIP replies while translating routes and NBP lookups bidirectionally with Phase 2 ports; pass `--phase1-transition` to also serve EtherTalk Phase 1 Ethernet II framing on Ethernet and UDP Ethernet ports:
 
 ```bash
 # Seed EtherTalk (nets 100–105, zones Engineering & QA) + bridge LToUDP (net 200)
@@ -403,9 +403,9 @@ aft router start \
   --port en0:nonseed \
   --aurp-peer air.globaltalk.example:387
 
-# Bridge two rootless QEMU L2 hubs (multi-zone lab with zero sudo)
+# Bridge a zero-root QEMU Classic Mac VM (`-netdev dgram` / `l2_hub.py`) to LToUDP or another QEMU hub
 aft router start \
-  --port udp://127.0.0.1:15000:100-105:ZoneA \
+  --port udp-eth://127.0.0.1:15000:100-105:ZoneA \
   --port udp://127.0.0.1:15001:200-205:ZoneB
 ```
 
@@ -738,7 +738,7 @@ AFP login greetings, live server broadcast messages, and server shutdown countdo
 
 ### AFP Server (`aft afp serve`)
 
-Share local directories (`--volume local_path:VolumeName`) and live **read-only classic Mac disk images** (`--image path[:VolumeName]` for `.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2, and Disk Copy 6.x NDIF) over native EtherTalk, LToUDP, AFP-over-TCP (DSI, port 548), or **AppleTalk + TCP/IP simultaneously**. Disk image volumes preserve HFS CNIDs, data & resource forks, 32-byte FinderInfo, creation/modification/backup dates, and blessed System Folder metadata, advertise `kReadOnly`, reject writes with `kFPVolLocked` (`-5031`, or `kFPAccessDenied` `-5000` on AFP 1.1), and support `FPCatSearch` / `FPCatSearchExt`:
+Share local directories (`--volume local_path:VolumeName`), live **read-only classic Mac disk images** (`--image path[:VolumeName]` for `.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2, and Disk Copy 6.x NDIF), and **bridged remote AFP-over-TCP (DSI) volumes** (`--proxy-volume afp://[user[:pass]@]host[:port]/VolumeName[?name=DisplayName&ro=1]`) over native EtherTalk, LToUDP, AFP-over-TCP (DSI, port 548), or **AppleTalk + TCP/IP simultaneously**. Bridged remote AFP volumes (`RemoteAFPProxyVolume`) connect directly to upstream TCP-only AFP servers (Mac OS X 10.6+, Netatalk, NAS) with **zero host OS mounting**, preserving both data and resource forks, 32-byte FinderInfo, timestamps, and node IDs, with transparent upstream TCP reconnect recovery. Disk image volumes preserve HFS CNIDs, data & resource forks, 32-byte FinderInfo, creation/modification/backup dates, and blessed System Folder metadata, advertise `kReadOnly`, reject writes with `kFPVolLocked` (`-5031`, or `kFPAccessDenied` `-5000` on AFP 1.1), and support `FPCatSearch` / `FPCatSearchExt`:
 
 ```bash
 # EtherTalk only
@@ -752,6 +752,13 @@ aft afp serve --transport ethertalk --interface vmenet0 --tcp \
   --image ~/Images/MacOS922.iso \
   --image ~/Images/DiskTools.dsk:"Disk Tools" \
   --image ~/Images/GamesHD.hda
+
+# Bridge an AFP-over-TCP-only server (e.g. Mac OS X 10.6 Snow Leopard or Netatalk NAS) to Classic Macs
+# over AppleTalk with zero host OS mounting (supports Guest, Cleartext, Randnum, DHCAST128, and DHX2 upstream)
+aft afp serve --transport ethertalk --interface vmenet0 \
+  --name "Snow Leopard Bridge" \
+  --proxy-volume "afp://alex:secret@192.168.1.50/Macintosh%20HD?name=Snow+Leopard+HD" \
+  --proxy-volume "afp://192.168.1.20/Archive?name=NAS+Archive&ro=1"
 
 # EtherTalk + TCP/IP (port 548) simultaneously (Classic Macs auto-upgrade to TCP/IP)
 aft afp serve --transport ethertalk --interface vmenet0 --tcp \

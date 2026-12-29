@@ -307,6 +307,18 @@ final class WASIVirtualEnvironment {
     nonisolated(unsafe) static var ethTxCount: UInt64 = 0
     nonisolated(unsafe) static var ethRxCount: UInt64 = 0
 
+    /// Tracks whether the Network Map canvas is currently visible so incoming/outgoing
+    /// EtherTalk frames only wake the browser renderer when activity pulses can be seen.
+    nonisolated(unsafe) static var isNetworkMapVisible: Bool = true
+
+    /// Throttled O(1) wakeup signaling that fresh EtherTalk traffic arrived while the
+    /// Network Map is visible so pulses animate immediately even with a stationary cursor.
+    nonisolated static func markTrafficDirtyIfMapVisible() {
+        if isNetworkMapVisible && !Application.hasPendingRedraw {
+            Application.requestRedraw()
+        }
+    }
+
     /// When `true` (browser desktop virtual LAN demo), AfterTalk registers as `"AfterTalk"`
     /// on the shared L2 switch and keeps Chooser front-and-center for live Classic Macs.
     /// When `false` (standalone `scripts/wasm/gui/`), AfterTalk auto-opens `Macintosh HD`
@@ -331,6 +343,7 @@ final class WASIVirtualEnvironment {
     /// Capacity 1024 accommodates rapid multi-machine AppleTalk bursts and ANA 32-packet screen updates.
     nonisolated static let frameDevice: QueuedFrameDevice = QueuedFrameDevice(capacity: 1024) { frame in
         WASIVirtualEnvironment.ethTxCount &+= 1
+        WASIVirtualEnvironment.markTrafficDirtyIfMapVisible()
         WASIVirtualEnvironment.routerFrameTap?.deliver(frame)
         frame.withUnsafeBytes { buf in
             aftertalk_eth_tx(buf.baseAddress, Int32(buf.count))
@@ -341,6 +354,7 @@ final class WASIVirtualEnvironment {
     /// L2 switch (`aftertalk_eth_tx`) and directly into `frameDevice` (AfterTalk's own node).
     nonisolated static func transmitFromRouterTap(_ frame: Data) {
         ethTxCount &+= 1
+        markTrafficDirtyIfMapVisible()
         frameDevice.deliver(frame)
         frame.withUnsafeBytes { buf in
             aftertalk_eth_tx(buf.baseAddress, Int32(buf.count))
@@ -382,6 +396,7 @@ final class WASIVirtualEnvironment {
     /// optional WASI ARAP router bridge tap when active).
     nonisolated static func receiveEthernetFrame(_ frame: Data) {
         ethRxCount &+= 1
+        markTrafficDirtyIfMapVisible()
         frameDevice.deliver(frame)
         routerFrameTap?.deliver(frame)
     }
@@ -393,6 +408,11 @@ final class WASIVirtualEnvironment {
         boundAppState = appState
         guard !booted else { return }
         booted = true
+
+        // Wake the renderer cleanly whenever real DDP frames flow on our virtual EtherTalk node.
+        Self.node.setTrafficObserver {
+            WASIVirtualEnvironment.markTrafficDirtyIfMapVisible()
+        }
 
         // Wire browser P2P fabric (`BroadcastChannel` multi-tab + WebRTC) into `P2PManager`.
         WASIP2PBridge.installHooks()

@@ -38,6 +38,10 @@ enum AFPCommand: UInt8 {
     case openDir = 25
     case closeDir = 3
     case enumerate = 9
+    /// `FPEnumerateExt` (`afpEnumerateExt`, `0x42`) — AFP 3.0+ extended directory enumeration with UTF-8 names and 2-byte entry sizes (*Apple Filing Protocol Reference*).
+    case enumerateExt = 66
+    /// `FPEnumerateExt2` (`afpEnumerateExt2`, `0x44`) — AFP 3.1+ extended directory enumeration with 32-bit `StartIndex` and `MaxReplySize` (*Apple Filing Protocol Reference*).
+    case enumerateExt2 = 68
     case createDir = 6
     case getFileDirParams = 34
     case setFileDirParams = 35
@@ -55,7 +59,11 @@ enum AFPCommand: UInt8 {
     case openFork = 26
     case closeFork = 4
     case read = 27
+    /// `FPReadExt` (`afpReadExt`, `0x3C`) — AFP 3.0+ 64-bit fork read (*Apple Filing Protocol Reference*).
+    case readExt = 60
     case write = 33
+    /// `FPWriteExt` (`afpWriteExt`, `0x3D`) — AFP 3.0+ 64-bit fork write (*Apple Filing Protocol Reference*).
+    case writeExt = 61
     case flushFork = 11
     case getForkParams = 14
     case setForkParams = 31
@@ -69,6 +77,10 @@ enum AFPCommand: UInt8 {
     case catSearch = 43
     /// `FPCatSearchExt` (`afpCatSearchExt`, `0x43`) — AFP 3.0+ extended catalog search with UTF-8 names and 64-bit fork sizes (*Apple Filing Protocol Reference*).
     case catSearchExt = 67
+    /// `FPSyncDir` (`afpSyncDir`, `0x4E`) — AFP 3.2+ durable directory metadata sync (*Apple Filing Protocol Reference*).
+    case syncDir = 78
+    /// `FPSyncFork` (`afpSyncFork`, `0x4F`) — AFP 3.2+ durable fork data/metadata sync (*Apple Filing Protocol Reference*).
+    case syncFork = 79
 
     // Desktop Database Commands
     case openDT = 48      // 0x30 - Open desktop database
@@ -154,8 +166,14 @@ public struct AFPCommandBuilder {
     // MARK: - AFP String Types
 
     /// Write a Pascal-style string (length byte + string)
-    /// Uses MacRoman encoding for Classic Mac OS compatibility
-    mutating func writePascalString(_ string: String) {
+    /// Uses MacRoman encoding for Classic Mac OS compatibility, or UTF-8 when `useUTF8` is `true` (AFP 3.0+).
+    mutating func writePascalString(_ string: String, useUTF8: Bool = false) {
+        if useUTF8 {
+            let encoded = Array(string.utf8.prefix(255))
+            writeUInt8(UInt8(encoded.count))
+            writeBytes(encoded)
+            return
+        }
         let encoded = MacRomanCodec.encodeWithReplacement(string)
         let length = min(encoded.count, 255)
         writeUInt8(UInt8(length))
@@ -177,7 +195,13 @@ public struct AFPCommandBuilder {
         data.append(encoded.prefix(length))
     }
 
-    /// Write an AFP pathname (type byte + name)
+    /// Write an AFP pathname (`PathType` + encoded pathname).
+    ///
+    /// Wire layouts:
+    /// - Type `1` (`kFPShortName`, *Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-17): `type(1) | len(1) | MacRoman`
+    /// - Type `2` (`kFPLongName`, *Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-17): `type(1) | len(1) | MacRoman`
+    /// - Type `3` (`kFPUTF8Name`, *Apple Filing Protocol Reference* AFP 3.0+, "Pathname"):
+    ///   `type(1)=0x03 | TextEncodingHint(4)=0x08000103 | len(2 BE) | NFD UTF-8 bytes`
     mutating func writePathname(_ path: String, type: PathnameType = .shortName) {
         writeUInt8(type.rawValue)
 
@@ -188,8 +212,12 @@ public struct AFPCommandBuilder {
             // Long name: up to 255 chars, MacRoman
             writePascalString(path)
         case .utf8Name:
-            // Not used for AFP 2.x, but included for completeness
-            writePascalString(path)
+            // AFP 3.0+ UTF-8 pathname: 4-byte TextEncodingHint (Mac OS UTF-8 = 0x08000103)
+            // + 2-byte big-endian byte length + NFD-normalized UTF-8 bytes.
+            writeUInt32(0x0800_0103)
+            let utf8Bytes = Array(UnicodeCanonicalNormalizer.toNFD(path).utf8.prefix(Int(UInt16.max)))
+            writeUInt16(UInt16(utf8Bytes.count))
+            writeBytes(utf8Bytes)
         }
     }
 
@@ -517,10 +545,10 @@ extension AFPCommandBuilder {
 
     /// FPOpenVol - Open a volume
     /// Note: VolumeName is a Pascal string, NOT an AFP pathname (no type byte)
-    static func openVolume(name: String, bitmap: VolumeBitmap = .basic, password: String? = nil) -> Data {
+    static func openVolume(name: String, bitmap: VolumeBitmap = .basic, password: String? = nil, useUTF8: Bool = false) -> Data {
         var cmd = AFPCommandBuilder(command: .openVol)
         cmd.writeUInt16(bitmap.rawValue)
-        cmd.writePascalString(name)  // Just Pascal string, no pathname type byte
+        cmd.writePascalString(name, useUTF8: useUTF8)  // Just Pascal string, no pathname type byte
 
         if let password = password {
             cmd.padToEven()
@@ -545,6 +573,21 @@ extension AFPCommandBuilder {
         return cmd.build()
     }
 
+    /// `FPFlush` (`0x0A`) — Flush buffered volume writes/metadata (*Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-77).
+    static func flush(volumeID: UInt16) -> Data {
+        var cmd = AFPCommandBuilder(command: .flush)
+        cmd.writeUInt16(volumeID)
+        return cmd.build()
+    }
+
+    /// `FPSyncDir` (`0x4E`, AFP 3.2+) — Durably sync directory metadata (*Apple Filing Protocol Reference*).
+    static func syncDir(volumeID: UInt16, directoryID: UInt32) -> Data {
+        var cmd = AFPCommandBuilder(command: .syncDir)
+        cmd.writeUInt16(volumeID)
+        cmd.writeUInt32(directoryID)
+        return cmd.build()
+    }
+
     // MARK: - Directory Commands
 
     /// FPEnumerate - List directory contents
@@ -560,7 +603,8 @@ extension AFPCommandBuilder {
                           reqCount: UInt16 = 100,
                           startIndex: UInt16 = 1,
                           maxReplySize: UInt16 = AFPConstants.enumerateMaxReplySize,
-                          path: String = "") -> Data {
+                          path: String = "",
+                          pathType: PathnameType = .longName) -> Data {
         var cmd = AFPCommandBuilder(command: .enumerate)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
@@ -569,8 +613,54 @@ extension AFPCommandBuilder {
         cmd.writeUInt16(reqCount)
         cmd.writeUInt16(startIndex)
         cmd.writeUInt16(maxReplySize)
-        cmd.writePathname(path, type: .longName)
+        cmd.writePathname(path, type: pathType)
         cmd.padToEven()  // AFP 2.x requires even-byte alignment
+        return cmd.build()
+    }
+
+    /// `FPEnumerateExt` (`0x42`, AFP 3.0+) — Extended directory enumeration supporting UTF-8 names and 2-byte entry sizes
+    /// (*Apple Filing Protocol Reference*, `FPEnumerateExt`).
+    static func enumerateExt(volumeID: UInt16,
+                             directoryID: UInt32,
+                             fileBitmap: FileBitmap,
+                             directoryBitmap: FileBitmap,
+                             reqCount: UInt16 = 100,
+                             startIndex: UInt16 = 1,
+                             maxReplySize: UInt16 = AFPConstants.enumerateMaxReplySize,
+                             path: String = "",
+                             pathType: PathnameType = .utf8Name) -> Data {
+        var cmd = AFPCommandBuilder(command: .enumerateExt)
+        cmd.writeUInt16(volumeID)
+        cmd.writeUInt32(directoryID)
+        cmd.writeUInt16(fileBitmap.rawValue)
+        cmd.writeUInt16(directoryBitmap.rawValue)
+        cmd.writeUInt16(reqCount)
+        cmd.writeUInt16(startIndex)
+        cmd.writeUInt16(maxReplySize)
+        cmd.writePathname(path, type: pathType)
+        return cmd.build()
+    }
+
+    /// `FPEnumerateExt2` (`0x44`, AFP 3.1+) — Extended directory enumeration with 32-bit `StartIndex` and `MaxReplySize`
+    /// (*Apple Filing Protocol Reference*, `FPEnumerateExt2`).
+    static func enumerateExt2(volumeID: UInt16,
+                              directoryID: UInt32,
+                              fileBitmap: FileBitmap,
+                              directoryBitmap: FileBitmap,
+                              reqCount: UInt16 = 100,
+                              startIndex: Int32 = 1,
+                              maxReplySize: Int32 = 65_536,
+                              path: String = "",
+                              pathType: PathnameType = .utf8Name) -> Data {
+        var cmd = AFPCommandBuilder(command: .enumerateExt2)
+        cmd.writeUInt16(volumeID)
+        cmd.writeUInt32(directoryID)
+        cmd.writeUInt16(fileBitmap.rawValue)
+        cmd.writeUInt16(directoryBitmap.rawValue)
+        cmd.writeUInt16(reqCount)
+        cmd.writeInt32(startIndex)
+        cmd.writeInt32(maxReplySize)
+        cmd.writePathname(path, type: pathType)
         return cmd.build()
     }
 
@@ -579,13 +669,14 @@ extension AFPCommandBuilder {
                                   directoryID: UInt32,
                                   fileBitmap: FileBitmap,
                                   directoryBitmap: FileBitmap,
-                                  path: String) -> Data {
+                                  path: String,
+                                  pathType: PathnameType = .longName) -> Data {
         var cmd = AFPCommandBuilder(command: .getFileDirParams)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
         cmd.writeUInt16(fileBitmap.rawValue)
         cmd.writeUInt16(directoryBitmap.rawValue)
-        cmd.writePathname(path, type: .longName)
+        cmd.writePathname(path, type: pathType)
         cmd.padToEven()  // AFP 2.x requires even-byte alignment
         return cmd.build()
     }
@@ -593,11 +684,12 @@ extension AFPCommandBuilder {
     /// FPCreateDir - Create a directory
     static func createDirectory(volumeID: UInt16,
                                  directoryID: UInt32,
-                                 name: String) -> Data {
+                                 name: String,
+                                 pathType: PathnameType = .longName) -> Data {
         var cmd = AFPCommandBuilder(command: .createDir)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
-        cmd.writePathname(name, type: .longName)
+        cmd.writePathname(name, type: pathType)
         cmd.padToEven()  // AFP 2.x requires even-byte alignment
         return cmd.build()
     }
@@ -609,13 +701,13 @@ extension AFPCommandBuilder {
     static func createFile(volumeID: UInt16,
                            directoryID: UInt32,
                            name: String,
-                           softCreate: Bool = true) -> Data {
+                           softCreate: Bool = true,
+                           pathType: PathnameType = .longName) -> Data {
         var cmd = AFPCommandBuilder(commandRaw: .createFile)
         cmd.writeUInt8(softCreate ? 0x00 : 0x80)  // Flag: 0x00=soft create, 0x80=hard create
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
-        // Use longName (type 2) for better compatibility with Classic Mac OS
-        cmd.writePathname(name, type: .longName)
+        cmd.writePathname(name, type: pathType)
         cmd.padToEven()  // AFP 2.x requires even-byte alignment
         return cmd.build()
     }
@@ -623,11 +715,12 @@ extension AFPCommandBuilder {
     /// FPDelete - Delete a file or empty directory
     static func delete(volumeID: UInt16,
                        directoryID: UInt32,
-                       path: String) -> Data {
+                       path: String,
+                       pathType: PathnameType = .longName) -> Data {
         var cmd = AFPCommandBuilder(command: .delete)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
-        cmd.writePathname(path, type: .longName)
+        cmd.writePathname(path, type: pathType)
         cmd.padToEven()  // AFP 2.x requires even-byte alignment
         return cmd.build()
     }
@@ -636,12 +729,13 @@ extension AFPCommandBuilder {
     static func rename(volumeID: UInt16,
                        directoryID: UInt32,
                        oldPath: String,
-                       newName: String) -> Data {
+                       newName: String,
+                       pathType: PathnameType = .longName) -> Data {
         var cmd = AFPCommandBuilder(command: .rename)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
-        cmd.writePathname(oldPath, type: .longName)
-        cmd.writePathname(newName, type: .longName)
+        cmd.writePathname(oldPath, type: pathType)
+        cmd.writePathname(newName, type: pathType)
         cmd.padToEven()  // AFP 2.x requires even-byte alignment
         return cmd.build()
     }
@@ -652,14 +746,15 @@ extension AFPCommandBuilder {
                               destDirectoryID: UInt32,
                               sourcePath: String,
                               destPath: String = "",
-                              newName: String) -> Data {
+                              newName: String,
+                              pathType: PathnameType = .longName) -> Data {
         var cmd = AFPCommandBuilder(command: .moveAndRename)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(sourceDirectoryID)
         cmd.writeUInt32(destDirectoryID)
-        cmd.writePathname(sourcePath, type: .longName)
-        cmd.writePathname(destPath, type: .longName)
-        cmd.writePathname(newName, type: .longName)
+        cmd.writePathname(sourcePath, type: pathType)
+        cmd.writePathname(destPath, type: pathType)
+        cmd.writePathname(newName, type: pathType)
         cmd.padToEven()
         return cmd.build()
     }
@@ -673,12 +768,13 @@ extension AFPCommandBuilder {
                                   creationDate: Date? = nil,
                                   modificationDate: Date? = nil,
                                   backupDate: Date? = nil,
-                                  finderInfo: Data? = nil) -> Data {
+                                  finderInfo: Data? = nil,
+                                  pathType: PathnameType = .longName) -> Data {
         var cmd = AFPCommandBuilder(command: .setFileDirParams)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
         cmd.writeUInt16(bitmap.rawValue)
-        cmd.writePathname(path, type: .longName)
+        cmd.writePathname(path, type: pathType)
         cmd.padToEven()
 
         // Write parameters in bitmap order (bits 0, 1 = attributes, parentDirID not writable)
@@ -708,12 +804,13 @@ extension AFPCommandBuilder {
                               path: String,
                               isDirectory: Bool,
                               attributes: AFPFileInfo.FileAttributes,
-                              set: Bool) -> Data {
+                              set: Bool,
+                              pathType: PathnameType = .longName) -> Data {
         var cmd = AFPCommandBuilder(command: isDirectory ? .setDirParams : .setFileParams)
         cmd.writeUInt16(volumeID)
         cmd.writeUInt32(directoryID)
         cmd.writeUInt16(FileBitmap.attributes.rawValue)
-        cmd.writePathname(path, type: .longName)
+        cmd.writePathname(path, type: pathType)
         cmd.padToEven()
         let mask = attributes.rawValue & ~AFPFileInfo.FileAttributes.setClear.rawValue
         let wireValue: UInt16 = set ? (mask | AFPFileInfo.FileAttributes.setClear.rawValue) : mask
@@ -729,7 +826,8 @@ extension AFPCommandBuilder {
                           directoryID: UInt32,
                           path: String,
                           resourceFork: Bool = false,
-                          accessMode: ForkAccessMode) -> Data {
+                          accessMode: ForkAccessMode,
+                          pathType: PathnameType = .longName) -> Data {
         var cmd = AFPCommandBuilder(commandRaw: .openFork)
 
         var flags: UInt8 = 0
@@ -747,7 +845,7 @@ extension AFPCommandBuilder {
         cmd.writeUInt16(forkBitmap)
 
         cmd.writeUInt16(accessMode.rawValue)
-        cmd.writePathname(path, type: .longName)
+        cmd.writePathname(path, type: pathType)
         cmd.padToEven()  // AFP 2.x requires even-byte alignment
         return cmd.build()
     }
@@ -756,6 +854,14 @@ extension AFPCommandBuilder {
     static func closeFork(forkRefNum: UInt16) -> Data {
         var cmd = AFPCommandBuilder(command: .closeFork)
         cmd.writeUInt16(forkRefNum)
+        return cmd.build()
+    }
+
+    /// `FPGetForkParms` (`0x0E`) — Retrieve live open-fork parameters (*Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-89).
+    static func getForkParams(forkRefNum: UInt16, bitmap: FileBitmap) -> Data {
+        var cmd = AFPCommandBuilder(command: .getForkParams)
+        cmd.writeUInt16(forkRefNum)
+        cmd.writeUInt16(bitmap.rawValue)
         return cmd.build()
     }
 
@@ -774,6 +880,15 @@ extension AFPCommandBuilder {
         return cmd.build()
     }
 
+    /// `FPReadExt` (`0x3C`, AFP 3.0+) — 64-bit fork read (*Apple Filing Protocol Reference*).
+    static func readExt(forkRefNum: UInt16, offset: Int64, length: Int64) -> Data {
+        var cmd = AFPCommandBuilder(command: .readExt)
+        cmd.writeUInt16(forkRefNum)
+        cmd.writeInt64(offset)
+        cmd.writeInt64(length)
+        return cmd.build()
+    }
+
     /// FPWrite - Write to a fork (32-bit offset/length for AFP 2.x)
     /// Note: The actual data is sent via DSI Write, not in this command
     /// Note: FPWrite has Flag byte immediately after command (no padding)
@@ -789,9 +904,27 @@ extension AFPCommandBuilder {
         return cmd.build()
     }
 
+    /// `FPWriteExt` (`0x3D`, AFP 3.0+) — 64-bit fork write header (body sent via DSI Write;
+    /// *Apple Filing Protocol Reference*).
+    static func writeExt(forkRefNum: UInt16, offset: Int64, length: Int64, flag: UInt8 = 0) -> Data {
+        var cmd = AFPCommandBuilder(commandRaw: .writeExt)
+        cmd.writeUInt8(flag)
+        cmd.writeUInt16(forkRefNum)
+        cmd.writeInt64(offset)
+        cmd.writeInt64(length)
+        return cmd.build()
+    }
+
     /// FPFlushFork - Flush fork to disk
     static func flushFork(forkRefNum: UInt16) -> Data {
         var cmd = AFPCommandBuilder(command: .flushFork)
+        cmd.writeUInt16(forkRefNum)
+        return cmd.build()
+    }
+
+    /// `FPSyncFork` (`0x4F`, AFP 3.2+) — Durably sync fork data and metadata (*Apple Filing Protocol Reference*).
+    static func syncFork(forkRefNum: UInt16) -> Data {
+        var cmd = AFPCommandBuilder(command: .syncFork)
         cmd.writeUInt16(forkRefNum)
         return cmd.build()
     }
@@ -1011,14 +1144,19 @@ extension AFPCommandBuilder {
 extension AFPCommandBuilder {
 
     /// Parse FPGetSrvrParms response - returns list of volume names
-    static func parseServerParams(data: Data) throws -> (serverTime: Date, volumes: [(name: String, hasPassword: Bool)]) {
-        let result = try AFPBinaryDecoder.parseServerParams(data)
+    static func parseServerParams(data: Data, useUTF8: Bool = false) throws -> (serverTime: Date, volumes: [(name: String, hasPassword: Bool)]) {
+        let result = try AFPBinaryDecoder.parseServerParams(data, useUTF8: useUTF8)
         return (serverTime: result.serverTime, volumes: result.volumes)
     }
 
     /// Parse FPOpenVol response - returns volume ID and parameters
-    static func parseOpenVolume(data: Data, bitmap: VolumeBitmap) throws -> AFPVolumeInfo {
-        return try AFPBinaryDecoder.parseOpenVolume(data, bitmap: bitmap)
+    static func parseOpenVolume(data: Data, bitmap: VolumeBitmap, useUTF8: Bool = false) throws -> AFPVolumeInfo {
+        return try AFPBinaryDecoder.parseOpenVolume(data, bitmap: bitmap, useUTF8: useUTF8)
+    }
+
+    /// Parse `FPGetForkParms` (`0x0E`) reply extracting the requested fork length (32-bit or 64-bit).
+    static func parseGetForkLength(data: Data) throws -> Int64 {
+        return try AFPBinaryDecoder.parseGetForkLength(data)
     }
 
     /// Parse FPOpenFork response - returns fork reference number

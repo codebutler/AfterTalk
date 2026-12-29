@@ -15,7 +15,8 @@ public import AppleTalkCore
 
 private let routerLogger = Logger(label: "com.codebutler.aftertalk.router")
 
-/// Built-in Phase 2 AppleTalk Internet Router bridging EtherTalk, LToUDP, and AURP ports.
+/// Built-in Phase 2 AppleTalk Internet Router bridging EtherTalk, UDP Ethernet (QEMU),
+/// LToUDP, TashTalk, ARAP, P2P, and AURP ports.
 public actor AppleTalkRouter {
     private struct ActivePort {
         let port: any RouterPort
@@ -65,7 +66,7 @@ public actor AppleTalkRouter {
     private var softSeedTasks: [String: Task<Void, Never>] = [:]
     private var nonSeedBootstrapTasks: [String: Task<Void, Never>] = [:]
 
-    /// Create a router from `AppleTalkRouterConfig` (spawns live EtherTalk/LToUDP/AURP ports on `start()`),
+    /// Create a router from `AppleTalkRouterConfig` (spawns live EtherTalk/UDP Ethernet/LToUDP/TashTalk/AURP ports on `start()`),
     /// or inject custom `RouterPort` instances for deterministic in-memory multi-port testing.
     public init(config: AppleTalkRouterConfig, ports: [any RouterPort]? = nil) {
         self.config = config
@@ -437,6 +438,11 @@ public actor AppleTalkRouter {
             switch cfg.kind {
             case .etherTalk:
                 ports.append(EtherTalkRouterPort(
+                    config: cfg,
+                    phase1TransitionEnabled: cfg.phase1TransitionEnabled || config.phase1TransitionRouting
+                ))
+            case .udpEthernet:
+                ports.append(UDPEthernetRouterPort(
                     config: cfg,
                     phase1TransitionEnabled: cfg.phase1TransitionEnabled || config.phase1TransitionRouting
                 ))

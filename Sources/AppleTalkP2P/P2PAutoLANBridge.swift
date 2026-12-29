@@ -306,15 +306,18 @@ public enum P2PAutoLANBridgeBuilder {
                     defaultZone: resolvedZone
                 ))
             } else {
-                // Extended Phase 2 EtherTalk (raw Ethernet or rootless `udp://` L2 Ethernet).
+                // Extended Phase 2 EtherTalk (raw Ethernet or rootless `udp://`/`udp-eth://` L2 Ethernet).
                 let range = claimDisjointRange(
                     preferredStart: nextEthStart,
                     width: P2PAutoLANBridgeConfig.defaultExtendedRangeWidth
                 )
                 nextEthStart = range.end &+ 5
+                let kind: RouterPortKind = UDPEthernetSpec.isUDPEthernetInterface(iface)
+                    ? .udpEthernet
+                    : .etherTalk
                 ports.append(RouterPortConfig(
                     id: iface,
-                    kind: .etherTalk,
+                    kind: kind,
                     interface: iface,
                     seedMode: .softSeed,
                     networkRange: range,

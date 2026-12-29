@@ -140,6 +140,7 @@ final class NetworkMapViewState {
 
     // Live packet pulses & 5x5 transceiver LEDs (strictly 0% idle CPU when counters are quiet)
     private var lastNodeCounters: [String: UInt64] = [:]
+    private var lastNodeDirectionalCounters: [String: (rx: UInt64, tx: UInt64)] = [:]
     private(set) var activePulses: [NetworkMapPacketPulse] = []
     private(set) var nodeLEDs: [String: (mode: NetworkMapLEDMode, remaining: Double)] = [:]
     private var pendingReturnPulses: [(delay: Double, nodeID: String, fabric: NetworkMapFabric, path: [NetworkMapPoint])] = []
@@ -147,13 +148,16 @@ final class NetworkMapViewState {
     private static let pulseSpeedWorldPerSecond: Double = 260.0
 
     /// True whenever an active pulse, LED blink, or smooth camera pan needs animation frames; false at rest (0% idle CPU).
-    var hasActiveAnimations: Bool {
+    var needsAnimationFrame: Bool {
         !activePulses.isEmpty
             || !nodeLEDs.isEmpty
             || !pendingReturnPulses.isEmpty
             || targetPanX != nil
             || targetPanY != nil
     }
+
+    /// Backwards-compatible alias for `needsAnimationFrame`.
+    var hasActiveAnimations: Bool { needsAnimationFrame }
 
     /// Cancels any active smooth-scroll camera transition (called on manual pan, scroll, pinch, or Fit).
     func cancelSmoothPan() {
@@ -374,24 +378,137 @@ final class NetworkMapViewState {
             nodeLEDs = nextLEDs
         }
 
-        // 4. Spawn new pulses ONLY when real `packetCounter` increments on a device/gateway node
-        for node in snapshot.nodes where node.kind != .hub {
-            let count = node.packetCounter
-            if let prev = lastNodeCounters[node.id], count > prev {
+        // 4. Spawn new pulses ONLY when real `packetCounter` / directional RX/TX counters increment.
+        // Process Level-3 device nodes first so we know which parent gateways already had child
+        // pulses traversing their trunk this frame (avoiding stacked duplicate trunk pulses while
+        // still blinking the gateway's transceiver LED cleanly).
+        var childTrafficByParent: [String: (rx: UInt64, tx: UInt64, total: UInt64)] = [:]
+
+        for node in snapshot.nodes where node.kind.isDevice {
+            let total = node.packetCounter
+            let rx = node.rxPacketCounter
+            let tx = node.txPacketCounter
+            let prevTotal = lastNodeCounters[node.id]
+            let prevDir = lastNodeDirectionalCounters[node.id]
+
+            if let prevTotal, total > prevTotal {
+                let totalDelta = total - prevTotal
+                let rxDelta = (prevDir != nil && rx > prevDir!.rx) ? (rx - prevDir!.rx) : 0
+                let txDelta = (prevDir != nil && tx > prevDir!.tx) ? (tx - prevDir!.tx) : 0
+
+                if let parentID = node.parentID {
+                    var acc = childTrafficByParent[parentID] ?? (0, 0, 0)
+                    acc.rx &+= rxDelta
+                    acc.tx &+= txDelta
+                    acc.total &+= totalDelta
+                    childTrafficByParent[parentID] = acc
+                }
+
                 if let path = layout.wirePath(fromHubTo: node.id), path.count >= 2 {
-                    let reverse = ((count - prev) & 1) == 1
-                    spawnPulse(
-                        path: path,
-                        fabric: node.fabric,
-                        fromID: reverse ? node.id : NetworkMapSnapshot.hubNodeID,
-                        toID: reverse ? NetworkMapSnapshot.hubNodeID : node.id,
-                        reverse: reverse
-                    )
+                    if txDelta > 0 || rxDelta > 0 {
+                        if txDelta > 0 {
+                            spawnPulse(
+                                path: path,
+                                fabric: node.fabric,
+                                fromID: NetworkMapSnapshot.hubNodeID,
+                                toID: node.id,
+                                reverse: false
+                            )
+                            if let parentID = node.parentID {
+                                blinkLED(nodeID: parentID, mode: .tx)
+                            }
+                        }
+                        if rxDelta > 0 {
+                            spawnPulse(
+                                path: path,
+                                fabric: node.fabric,
+                                fromID: node.id,
+                                toID: NetworkMapSnapshot.hubNodeID,
+                                reverse: true
+                            )
+                            if let parentID = node.parentID {
+                                blinkLED(nodeID: parentID, mode: .rx)
+                            }
+                        }
+                    } else {
+                        let reverse = (totalDelta & 1) == 1
+                        spawnPulse(
+                            path: path,
+                            fabric: node.fabric,
+                            fromID: reverse ? node.id : NetworkMapSnapshot.hubNodeID,
+                            toID: reverse ? NetworkMapSnapshot.hubNodeID : node.id,
+                            reverse: reverse
+                        )
+                        if let parentID = node.parentID {
+                            blinkLED(nodeID: parentID, mode: reverse ? .rx : .tx)
+                        }
+                    }
                 } else {
-                    blinkLED(nodeID: node.id, mode: .rx)
+                    blinkLED(nodeID: node.id, mode: rxDelta > 0 ? .rx : .tx)
                 }
             }
-            lastNodeCounters[node.id] = count
+
+            lastNodeCounters[node.id] = total
+            lastNodeDirectionalCounters[node.id] = (rx: rx, tx: tx)
+        }
+
+        // Process Level-2 gateway nodes for broadcast, router, or P2P traffic not already pulsed by a child device
+        for node in snapshot.nodes where node.kind.isGateway {
+            let total = node.packetCounter
+            let rx = node.rxPacketCounter
+            let tx = node.txPacketCounter
+            let prevTotal = lastNodeCounters[node.id]
+            let prevDir = lastNodeDirectionalCounters[node.id]
+
+            if let prevTotal, total > prevTotal {
+                let totalDelta = total - prevTotal
+                let rxDelta = (prevDir != nil && rx > prevDir!.rx) ? (rx - prevDir!.rx) : 0
+                let txDelta = (prevDir != nil && tx > prevDir!.tx) ? (tx - prevDir!.tx) : 0
+                let child = childTrafficByParent[node.id] ?? (0, 0, 0)
+
+                let unaccountedRx = rxDelta > child.rx ? (rxDelta - child.rx) : 0
+                let unaccountedTx = txDelta > child.tx ? (txDelta - child.tx) : 0
+                let unaccountedTotal = totalDelta > child.total ? (totalDelta - child.total) : 0
+
+                if unaccountedTx > 0 || unaccountedRx > 0 || (rxDelta == 0 && txDelta == 0 && unaccountedTotal > 0) {
+                    if let path = layout.wirePath(fromHubTo: node.id), path.count >= 2 {
+                        if unaccountedTx > 0 || unaccountedRx > 0 {
+                            if unaccountedTx > 0 {
+                                spawnPulse(
+                                    path: path,
+                                    fabric: node.fabric,
+                                    fromID: NetworkMapSnapshot.hubNodeID,
+                                    toID: node.id,
+                                    reverse: false
+                                )
+                            }
+                            if unaccountedRx > 0 {
+                                spawnPulse(
+                                    path: path,
+                                    fabric: node.fabric,
+                                    fromID: node.id,
+                                    toID: NetworkMapSnapshot.hubNodeID,
+                                    reverse: true
+                                )
+                            }
+                        } else {
+                            let reverse = (unaccountedTotal & 1) == 1
+                            spawnPulse(
+                                path: path,
+                                fabric: node.fabric,
+                                fromID: reverse ? node.id : NetworkMapSnapshot.hubNodeID,
+                                toID: reverse ? NetworkMapSnapshot.hubNodeID : node.id,
+                                reverse: reverse
+                            )
+                        }
+                    } else {
+                        blinkLED(nodeID: node.id, mode: unaccountedRx > 0 ? .rx : .tx)
+                    }
+                }
+            }
+
+            lastNodeCounters[node.id] = total
+            lastNodeDirectionalCounters[node.id] = (rx: rx, tx: tx)
         }
     }
 }
@@ -420,8 +537,32 @@ extension AppState {
         return "AfterTalk"
     }
 
+    /// Reads live per-interface and per-peer DDP traffic counts from the active AppleTalk stack
+    /// (`WASIVirtualEnvironment.node` on WASI `wasm0`, or `AppleTalkInterfaceTrafficRegistry` natively).
+    private func liveTrafficSnapshot(forInterface interfaceName: String) -> AppleTalkTrafficSnapshot {
+        let trimmed = interfaceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return AppleTalkTrafficSnapshot() }
+        #if os(WASI)
+        if trimmed.caseInsensitiveCompare("wasm0") == .orderedSame {
+            return WASIVirtualEnvironment.node.trafficSnapshot
+        }
+        #endif
+        return AppleTalkInterfaceTrafficRegistry.shared.snapshot(forInterface: trimmed)
+    }
+
     /// Builds a deduplicated, active-only, strict 3-level `NetworkMapSnapshot` from every active AfterTalk transport & service.
     func buildNetworkMapSnapshot() -> NetworkMapSnapshot {
+        // Cache live per-interface DDP traffic snapshots once per build pass (O(1) lookup per node).
+        var trafficByInterface: [String: AppleTalkTrafficSnapshot] = [:]
+        func trafficSnapshot(for iface: String) -> AppleTalkTrafficSnapshot {
+            let key = iface.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !key.isEmpty else { return AppleTalkTrafficSnapshot() }
+            if let cached = trafficByInterface[key] { return cached }
+            let snap = liveTrafficSnapshot(forInterface: iface)
+            trafficByInterface[key] = snap
+            return snap
+        }
+
         // 1. Active services running on this local AfterTalk hub
         var activeHubServices: [String] = []
         var hubCapabilities: [NetworkMapServiceCapability] = []
@@ -494,6 +635,9 @@ extension AppState {
             guard !lower.hasPrefix("aurp:"), !lower.hasPrefix("p2p:"), !lower.hasPrefix("arap:") else { return }
             guard seenPortIfaces.insert(lower).inserted else { return }
 
+            let routerPort = routerPortsByIface[lower]
+            let isUDPEthernet = UDPEthernetSpec.isUDPEthernetInterface(trimmed)
+                || routerPort?.kind == .udpEthernet
             let fabric = NetworkMapSnapshot.fabric(forInterface: trimmed)
             let label: String
             switch fabric {
@@ -506,18 +650,31 @@ extension AppState {
                     label = "LocalTalk"
                 }
             case .etherTalk:
-                label = "EtherTalk (\(trimmed))"
+                if isUDPEthernet {
+                    let shortEndpoint: String
+                    if lower.hasPrefix(UDPEthernetSpec.interfacePrefix) {
+                        shortEndpoint = String(trimmed.dropFirst(UDPEthernetSpec.interfacePrefix.count))
+                    } else if lower.hasPrefix(UDPEthernetSpec.aliasPrefix) {
+                        shortEndpoint = String(trimmed.dropFirst(UDPEthernetSpec.aliasPrefix.count))
+                    } else {
+                        shortEndpoint = trimmed
+                    }
+                    label = "UDP Ethernet (\(shortEndpoint))"
+                } else {
+                    label = "EtherTalk (\(trimmed))"
+                }
             default:
                 label = NetworkInterfaceDisplay.shortLabel(for: trimmed)
             }
 
-            let routerPort = routerPortsByIface[lower]
             var netSummary: String? = nil
             if let range = routerPort?.networkRange {
                 netSummary = range.start == range.end ? "Net \(range.start)" : "Net \(range.start)–\(range.end)"
             } else if let rInfo = nbpBrowser.routerInfo(for: trimmed) {
                 let range = rInfo.networkRange
                 netSummary = range.start == range.end ? "Net \(range.start)" : "Net \(range.start)–\(range.end)"
+            } else if isUDPEthernet {
+                netSummary = "QEMU UDP"
             } else if TashTalkConstants.isTashTalkInterface(trimmed),
                       let devPath = TashTalkConstants.parseSpec(trimmed) {
                 netSummary = TashTalkConstants.shortDeviceName(for: devPath)
@@ -525,13 +682,20 @@ extension AppState {
                 netSummary = "Multicast UDP"
             }
 
-            var pktCount: UInt64 = 0
+            var portRx: UInt64 = 0
+            var portTx: UInt64 = 0
+            let liveTraffic = trafficSnapshot(for: trimmed)
+            portRx &+= liveTraffic.rxPackets
+            portTx &+= liveTraffic.txPackets
             if let rp = routerPort {
-                pktCount &+= rp.rxPackets &+ rp.txPackets
+                portRx &+= rp.rxPackets
+                portTx &+= rp.txPackets
             }
             if macIPGatewayService.isRunning && macIPGatewayService.boundInterface.caseInsensitiveCompare(trimmed) == .orderedSame {
-                pktCount &+= macIPGatewayService.totalPacketsRx &+ macIPGatewayService.totalPacketsTx
+                portRx &+= macIPGatewayService.totalPacketsRx
+                portTx &+= macIPGatewayService.totalPacketsTx
             }
+            let pktCount = portRx &+ portTx
 
             localPorts.append(NetworkMapPortInput(
                 id: "port:\(fabric.rawValue):\(lower)",
@@ -540,7 +704,9 @@ extension AppState {
                 interfaceName: trimmed,
                 networkSummary: netSummary,
                 isActive: isActive,
-                packetCounter: pktCount
+                packetCounter: pktCount,
+                rxPacketCounter: portRx,
+                txPacketCounter: portTx
             ))
         }
 
@@ -551,7 +717,7 @@ extension AppState {
         for iface in browseInterfaces {
             appendLocalPort(iface: iface, isActive: appleTalkBrowsingMode == 1)
         }
-        for rp in effectiveRouterSnap.ports where rp.isActive && (rp.kind == .etherTalk || rp.kind == .ltoUDP || rp.kind == .tashTalk) {
+        for rp in effectiveRouterSnap.ports where rp.isActive && (rp.kind == .etherTalk || rp.kind == .udpEthernet || rp.kind == .ltoUDP || rp.kind == .tashTalk) {
             appendLocalPort(iface: rp.interface, isActive: true)
         }
 
@@ -624,6 +790,7 @@ extension AppState {
             let key = "\(iface.lowercased())|\(entry.object.lowercased())|\(entry.type.lowercased())|\(entry.network).\(entry.node).\(entry.socket)"
             guard seenEntityKeys.insert(key).inserted else { return }
             let hint = knownAFPMachineByName[entry.object.lowercased()]
+            let peerCounts = trafficSnapshot(for: iface).counts(forNetwork: entry.network, node: entry.node)
             let papProduct = (lwDiagProduct?.printerID == entry.id) ? lwDiagProduct?.product : nil
             nbpInputs.append(NetworkMapNBPEntityInput(
                 id: entry.id,
@@ -639,7 +806,10 @@ extension AppState {
                 osVersion: hint?.osVersion,
                 machineType: hint?.machineType,
                 papProduct: papProduct,
-                afpVersions: hint?.afpVersions ?? []
+                afpVersions: hint?.afpVersions ?? [],
+                packetCounter: peerCounts.totalPackets,
+                rxPacketCounter: peerCounts.rxPackets,
+                txPacketCounter: peerCounts.txPackets
             ))
         }
 
@@ -651,6 +821,7 @@ extension AppState {
             let key = "\(iface.lowercased())|\(ent.object.lowercased())|\(ent.type.lowercased())|\(ent.network).\(ent.node).\(ent.socket)"
             guard seenEntityKeys.insert(key).inserted else { continue }
             let hint = knownAFPMachineByName[ent.object.lowercased()]
+            let peerCounts = trafficSnapshot(for: iface).counts(forNetwork: ent.network, node: ent.node)
             nbpInputs.append(NetworkMapNBPEntityInput(
                 id: ent.id,
                 object: ent.object,
@@ -664,7 +835,10 @@ extension AppState {
                 isPrinter: ClassicPrinterType.from(nbpType: ent.type) != nil,
                 osVersion: hint?.osVersion,
                 machineType: hint?.machineType,
-                afpVersions: hint?.afpVersions ?? []
+                afpVersions: hint?.afpVersions ?? [],
+                packetCounter: peerCounts.totalPackets,
+                rxPacketCounter: peerCounts.rxPackets,
+                txPacketCounter: peerCounts.txPackets
             ))
         }
 
@@ -733,6 +907,14 @@ extension AppState {
             let machineModel = matchedANA?.inventory?.machineModel ?? hint?.machineType
             let macAddress = matchedANA?.inventory?.macAddress
 
+            let resolvedIface = rawIface.isEmpty ? selectedInterfaceName : rawIface
+            let peerCounts: AppleTalkPacketCounts = {
+                if let net, let nd {
+                    return trafficSnapshot(for: resolvedIface).counts(forNetwork: net, node: nd)
+                }
+                return AppleTalkPacketCounts()
+            }()
+
             return NetworkMapRemoteHostInput(
                 id: host.id,
                 name: host.name,
@@ -741,14 +923,17 @@ extension AppState {
                 node: nd,
                 ipAddress: ip,
                 port: host.anaEndpoint?.port ?? host.timbuktuEndpoint?.port ?? host.programLinkingEndpoint?.port,
-                interfaceName: rawIface.isEmpty ? selectedInterfaceName : rawIface,
+                interfaceName: resolvedIface,
                 hasANA: host.anaEndpoint != nil,
                 hasTimbuktu: host.timbuktuEndpoint != nil,
                 hasPPC: host.programLinkingEndpoint != nil,
                 osVersionBCD: nil,
                 osVersion: osVersion,
                 machineModel: machineModel,
-                macAddress: (macAddress?.isEmpty == false) ? macAddress : nil
+                macAddress: (macAddress?.isEmpty == false) ? macAddress : nil,
+                packetCounter: peerCounts.totalPackets,
+                rxPacketCounter: peerCounts.rxPackets,
+                txPacketCounter: peerCounts.txPackets
             )
         }
 
@@ -851,10 +1036,12 @@ extension AppState {
                         }
                     }
                 }
-                let pktCount = (
+                let routerPkt = (
                     routerPortsByID["p2p-\(peer.peerID.prefix(12).lowercased())"]
                         ?? routerPortsByID["p2p:\(peer.peerID.lowercased())"]
                 ).map { $0.rxPackets &+ $0.txPackets } ?? 0
+                let bridgePkt = p2pSnap.peerPacketCounts[peer.peerID] ?? p2pSnap.peerPacketCounts[peer.peerID.lowercased()] ?? 0
+                let pktCount = max(routerPkt, bridgePkt)
                 let hosted = extractPeerHostedServices(peerID: peer.peerID, displayName: peer.displayName)
 
                 p2pInputs.append(NetworkMapP2PPeerInput(
@@ -893,6 +1080,9 @@ extension AppState {
                     }
                 }()
                 let guestName = card?.displayName ?? "Guest Peer"
+                let guestRouterPkt = routerPortsByID["p2p:\(guestID.lowercased())"].map { $0.rxPackets &+ $0.txPackets } ?? 0
+                let guestBridgePkt = p2pSnap.peerPacketCounts[guestID] ?? p2pSnap.peerPacketCounts[guestID.lowercased()] ?? 0
+                let guestPktCount = max(guestRouterPkt, guestBridgePkt)
                 let hosted = extractPeerHostedServices(peerID: guestID, displayName: guestName)
                 p2pInputs.append(NetworkMapP2PPeerInput(
                     peerID: guestID,
@@ -908,7 +1098,8 @@ extension AppState {
                     hostedAppleTalkNode: hosted.node,
                     hostedInterfaceName: hosted.interfaceName,
                     hostedAFPServerID: hosted.afpServerID,
-                    hostedPrinterID: hosted.printerID
+                    hostedPrinterID: hosted.printerID,
+                    packetCounter: guestPktCount
                 ))
             }
         }
@@ -983,12 +1174,15 @@ extension AppState {
         allZones.remove("*")
         allZones.remove("")
 
+        let localTrafficTotal = trafficByInterface.values.reduce(UInt64(0)) { $0 &+ $1.totalPackets }
+        let p2pTrafficTotal = p2pInputs.reduce(UInt64(0)) { $0 &+ $1.packetCounter }
+
         let input = NetworkMapInput(
             hubName: resolvedNetworkMapHubName(),
             hubAddress: hubAddress,
             activeHubServices: activeHubServices,
             hubCapabilities: hubCapabilities,
-            hubPacketCounter: hubPacketCounter,
+            hubPacketCounter: hubPacketCounter &+ localTrafficTotal &+ p2pTrafficTotal,
             localPorts: localPorts,
             nbpEntities: nbpInputs,
             tcpServers: tcpInputs,

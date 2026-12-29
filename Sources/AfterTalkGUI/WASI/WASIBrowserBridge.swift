@@ -964,6 +964,29 @@ func wasi_gui_frame(
     }
 }
 
+/// Returns `1` while the GUI has active animations (Network Map packet pulses,
+/// transceiver LEDs, or smooth camera panning) or new EtherTalk network traffic
+/// pending a redraw, and `0` when completely idle (enabling 0% idle CPU rendering).
+@_expose(wasm, "wasi_gui_needs_animation_frame")
+@_cdecl("wasi_gui_needs_animation_frame")
+func wasi_gui_needs_animation_frame() -> Int32 {
+    guard wasiRuntimeReady else { return 0 }
+    if Application.hasPendingRedraw {
+        return 1
+    }
+    return MainActor.assumeIsolated {
+        if Application.needsAnimationFrame {
+            return 1
+        }
+        if let appState = wasiAppState,
+           appState.isNetworkMapVisible,
+           appState.networkMapState.needsAnimationFrame {
+            return 1
+        }
+        return 0
+    }
+}
+
 /// Synchronously flushes `UserDefaults.standard` to the WASI VFS so the browser host
 /// can commit dirty VFS files to IndexedDB on `visibilitychange`, `pagehide`, or handoff.
 @_expose(wasm, "aftertalk_flush_persistence")

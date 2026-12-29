@@ -81,6 +81,11 @@ final class AppState {
     var isChooserBodyVisible: Bool {
         showMainWindow && !isMainWindowCompact
     }
+
+    /// True when the unified main window is open and actively displaying the Network Map canvas.
+    var isNetworkMapVisible: Bool {
+        showMainWindow && !isMainWindowCompact && mainWindowViewMode == .map
+    }
     @State var showAppleShareActivity: Bool = false
     @State var showBackupActivity: Bool = false
     @State var showPrinters: Bool = false

@@ -23,10 +23,12 @@ friends over the internet. Automate with AI agents and AppleScript.
 
 ## File sharing
 
-Choose a folder or classic disk image (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`) on your
-modern computer and open it on your vintage Mac. Add or change shared folders and read-only
-disk images while you work. You can also browse your vintage Mac’s disks in AfterTalk’s
-classic Platinum windows, in Finder on macOS 26 or later, or in your Linux file manager.
+Choose a folder, classic disk image (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`), or
+**remote AFP-over-TCP server** (Mac OS X 10.6+, Netatalk, or NAS — bridged directly with
+zero host OS mounting) and open it on your vintage Mac or across P2P links. Add or change
+shared folders, read-only disk images, and bridged TCP volumes while you work. You can also
+browse your vintage Mac’s disks in AfterTalk’s classic Platinum windows, in Finder on macOS
+26 or later, or in your Linux file manager.
 
 Classic apps keep their icons and the information they need to run. You can unpack old
 archives, browse disk images and save a whole app as a single file for safekeeping.
@@ -158,7 +160,7 @@ Linking and Remote Control setup), install the official [Agent Skill](skills/aft
 
 | Capability | Reference |
 | --- | --- |
-| File sharing (AFP 1.1–3.2 client & server, live shared folders & read-only classic disk images, native Time Machine `_adisk._tcp` targets) | [AFP Client](docs/REFERENCE.md#afp-client-aft-afp-connect) · [AFP Server](docs/REFERENCE.md#afp-server-aft-afp-serve) |
+| File sharing (AFP 1.1–3.2 client & server, live shared folders, read-only classic disk images, AFP-over-AppleTalk to AFP-over-TCP proxy volumes, native Time Machine `_adisk._tcp` targets) | [AFP Client](docs/REFERENCE.md#afp-client-aft-afp-connect) · [AFP Server](docs/REFERENCE.md#afp-server-aft-afp-serve) |
 | Scheduled incremental AFP backups (timestamped hard-linked snapshots, dual-fork + FinderInfo preservation, JSON manifests, overdue health alerts) | [Scheduled Backups (`aft afp backup`)](docs/REFERENCE.md#scheduled-incremental-afp-backups-aft-afp-backup) |
 | Native Finder mounts (macOS FSKit & Linux FUSE 3) | [macOS FSKit](docs/REFERENCE.md#fskit-extension-macos-26) · [Linux FUSE 3](docs/REFERENCE.md#mounting-afp-volumes-on-linux-fuse-3) |
 | AppleTalk, LPR & AirPrint printing (virtual & physical printers, AirPrint/IPP 2.0 bridge, LaserWriter Utility) | [AppleTalk Printing (`aft print`)](docs/REFERENCE.md#appletalk-printing-aft-print) |
@@ -169,7 +171,7 @@ Linking and Remote Control setup), install the official [Agent Skill](skills/aft
 | MacIP Gateway (IPv4 NAT over AppleTalk for MacTCP & Open Transport) | [MacIP Gateway (`aft macip`)](docs/REFERENCE.md#macip-gateway-aft-macip) |
 | Internet Peering / Trusted Peers (serverless encrypted P2P AppleTalk with automatic low-latency game DDP priority) | [Serverless P2P Trusted Peers (`aft p2p`)](docs/REFERENCE.md#serverless-p2p-trusted-peers-aft-p2p) |
 | AppleTalk discovery, live Network Map (vintage Mac & printer icons, drag-and-drop upload/print/share, active LAN game lobbies & Remote Computer Get Info `⌘I`), zones, AEP ping & Packet Monitor | [AppleTalk Operations (`aft talk`)](docs/REFERENCE.md#appletalk-operations-aft-talk) |
-| AppleTalk Phase 1 ↔ Phase 2 Router (EtherTalk, LToUDP, TashTalk, AURP) | [AppleTalk Router (`aft router`)](docs/REFERENCE.md#built-in-appletalk-router-aft-router) |
+| AppleTalk Phase 1 ↔ Phase 2 Router (EtherTalk, UDP Ethernet / QEMU, LToUDP, TashTalk, AURP) | [AppleTalk Router (`aft router`)](docs/REFERENCE.md#built-in-appletalk-router-aft-router) |
 | Dial-In Server (ARAP 1.0/2.0 & PPP with auto-detection) | [ARAP & PPP Dial-In (`aft talk arap`)](docs/REFERENCE.md#appletalk-operations-aft-talk) |
 | Classic Mac & Apple II NetBoot Server (PowerPC BSDP/TFTP/AFP + Apple IIgs/IIe `a2boot` ATP & AFP 1.1/2.0) | [Classic Mac & Apple II NetBoot (`aft netboot`)](docs/REFERENCE.md#classic-mac-netboot-server-aft-netboot) |
 | Network Time Server (TimeLord & SNTP/NTP) | [Network Time Server (`aft time`)](docs/REFERENCE.md#network-time-server-aft-time) |

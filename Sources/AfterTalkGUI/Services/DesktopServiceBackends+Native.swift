@@ -2203,7 +2203,8 @@ extension FileSharingService {
             serverVol = try AFPVolumeFactory.makeVolume(
                 from: vol,
                 volumeID: vid,
-                forceReadOnly: effectiveReadOnly
+                forceReadOnly: effectiveReadOnly,
+                remotePassword: vol.isRemoteAFP ? resolveProxyPassword(for: vol.id) : nil
             )
         } catch {
             errorMessage = PlatinumForm.friendlyError(error)
@@ -2241,7 +2242,8 @@ extension FileSharingService {
                 createdVol = try AFPVolumeFactory.makeVolume(
                     from: vol,
                     volumeID: nextVolID,
-                    forceReadOnly: effectiveRO
+                    forceReadOnly: effectiveRO,
+                    remotePassword: vol.isRemoteAFP ? resolveProxyPassword(for: vol.id) : nil
                 )
             } catch {
                 errorMessage = PlatinumForm.friendlyError(error)

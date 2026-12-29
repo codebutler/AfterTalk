@@ -24,7 +24,7 @@ extension SettingsScreen {
         if router.isRunning {
             let snap = router.snapshot
             title = "AppleTalk Router is on."
-            subtitle = "\(PlatinumForm.plural(snap.ports.count, "port")) · \(PlatinumForm.plural(snap.routes.count, "route")) · \(PlatinumForm.plural(snap.zones.count, "zone")) · Forwarded: \(snap.stats.totalForwarded) · Dropped: \(snap.stats.totalDropped)"
+            subtitle = "\(PlatinumForm.plural(snap.ports.count, "port")), \(PlatinumForm.plural(snap.routes.count, "route")), \(PlatinumForm.plural(snap.zones.count, "zone")), Forwarded: \(snap.stats.totalForwarded), Dropped: \(snap.stats.totalDropped)"
             control = .running { [self] in router.stop() }
         } else if router.isStarting {
             title = "Starting AppleTalk Router..."
@@ -40,7 +40,7 @@ extension SettingsScreen {
                 let modeLabel = autoBridge.joinedExistingRouter ? "non-seed" : "soft-seed"
                 subtitle = "Auto-bridging \(ifaces) for Peer Sharing (\(modeLabel)), click Start to use custom ports."
             } else {
-                subtitle = "Bridge EtherTalk, LocalTalk over UDP, TashTalk, and AURP into one AppleTalk internet."
+                subtitle = "Bridge EtherTalk, UDP Ethernet, LocalTalk, TashTalk, and AURP into one AppleTalk internet."
             }
             control = .stopped(canStart: !router.ports.isEmpty) { [self] in
                 router.ensureDefaultPorts(defaultInterface: appState.selectedInterfaceName)
@@ -107,7 +107,7 @@ extension SettingsScreen {
                     return hasNetRow ? 133 : 107
                 }
                 return hasNetRow ? 107 : 81
-            case .etherTalk, .ltoUDP:
+            case .etherTalk, .udpEthernet, .ltoUDP:
                 return hasNetRow ? 107 : 81
             case .aurp, .p2p, .arap:
                 return 81
@@ -125,7 +125,7 @@ extension SettingsScreen {
                 outerSize: ImVec2(innerWidth, tableHeight)
             ) { [self] in
                 TableSetupColumn("Port", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 112)
+                TableSetupColumn("Type", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 136)
                 TableSetupColumn("Mode", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 68)
                 TableSetupColumn("Network", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 78)
                 TableSetupColumn("Zones", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
@@ -386,7 +386,7 @@ extension SettingsScreen {
         let boxWidth = max(320, width)
         let innerWidth = boxWidth - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Type:", "Interface:", "Multicast:", "USB Device:", "Device Path:", "Mode:", "Network:", "Zones:"],
+            labels: ["Type:", "Interface:", "UDP Endpoint:", "Multicast:", "USB Device:", "Device Path:", "Mode:", "Network:", "Zones:"],
             startX: 0,
             gap: 10
         )
@@ -394,7 +394,7 @@ extension SettingsScreen {
         PlatinumGroupBox("Port Settings", width: boxWidth) { [self] in
             BeginDisabled(!editable) { [self] in
                 // Row 1: Type + Mode (AURP tunnels live in the AURP Tunnels tab; P2P / ARAP are dynamic)
-                let editableKinds: [RouterPortKind] = [.etherTalk, .ltoUDP, .tashTalk]
+                let editableKinds: [RouterPortKind] = [.etherTalk, .udpEthernet, .ltoUDP, .tashTalk]
                 let kindIndex = Binding<Int32>(
                     get: { Int32(editableKinds.firstIndex(of: router.ports[index].kind) ?? 0) },
                     set: { newVal in
@@ -406,6 +406,14 @@ extension SettingsScreen {
                             case .etherTalk:
                                 if p.interface.isEmpty || p.interface.contains(":") || p.interface.hasPrefix("/") {
                                     p.interface = appState.selectedInterfaceName
+                                }
+                            case .udpEthernet:
+                                if !UDPEthernetSpec.isUDPEthernetInterface(p.interface) {
+                                    p.interface = "udp://127.0.0.1:15000"
+                                }
+                                if p.rangeEnd.trimmingCharacters(in: .whitespaces).isEmpty || p.rangeEnd == p.rangeStart,
+                                   let startNum = Int(p.rangeStart), startNum >= 1, startNum <= 65274 {
+                                    p.rangeEnd = "\(startNum + 5)"
                                 }
                             case .ltoUDP:
                                 p.interface = "\(LToUDPConstants.defaultMulticastGroup):\(LToUDPConstants.defaultPort)"
@@ -497,6 +505,13 @@ extension SettingsScreen {
                         InputTextWithHint("##srport_iface_txt", hint: "en0", text: ifaceBinding)
                     }
 
+                case .udpEthernet:
+                    Text("UDP Endpoint:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: labelColX)
+                    SetNextItemWidth(min(300, endpointWidth))
+                    InputTextWithHint("##srport_udpeth", hint: "udp://127.0.0.1:15000", text: ifaceBinding)
+                        .tooltip("Zero-root QEMU -netdev dgram / l2_hub.py endpoint: udp://<host>:<port> or udp://<localHost>:<localPort>@<remoteHost>:<remotePort>.")
+
                 case .ltoUDP:
                     Text("Multicast:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: labelColX)
@@ -530,7 +545,7 @@ extension SettingsScreen {
                         pickerWidth: pickerW,
                         pathFieldWidth: min(pickerW + 8 + refreshW, endpointWidth),
                         refreshWidth: refreshW,
-                        trailingCaption: "1 Mbps · 8N1 · RTS/CTS",
+                        trailingCaption: "1 Mbps, 8N1, RTS/CTS",
                         onRefresh: { [self] in
                             appState.refreshSerialDevices()
                             return appState.availableSerialDevices
@@ -577,11 +592,12 @@ extension SettingsScreen {
                         set: { val in router.updatePort(at: index) { $0.zones = val } }
                     )
 
+                    let isExtendedPort = (draft.kind == .etherTalk || draft.kind == .udpEthernet)
                     Text("Network:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: labelColX)
                     SetNextItemWidth(68)
                     InputText("##srport_start", text: startBinding)
-                    if draft.kind == .etherTalk {
+                    if isExtendedPort {
                         SameLine(spacing: 6)
                         Text("to").alignTextToFramePadding()
                         SameLine(spacing: 6)
@@ -590,10 +606,10 @@ extension SettingsScreen {
                     }
 
                     SameLine(spacing: 16)
-                    let isNonExtended = (draft.kind == .ltoUDP || draft.kind == .tashTalk)
+                    let isNonExtended = !isExtendedPort
                     Text(isNonExtended ? "Zone:" : "Zones:").alignTextToFramePadding()
                     SameLine(spacing: 8)
-                    let zonesW = max(120, innerWidth - labelColX - (draft.kind == .etherTalk ? 228 : 132))
+                    let zonesW = max(120, innerWidth - labelColX - (isExtendedPort ? 228 : 132))
                     SetNextItemWidth(zonesW)
                     InputTextWithHint(
                         "##srport_zones",

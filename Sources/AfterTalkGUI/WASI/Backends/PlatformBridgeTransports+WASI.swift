@@ -104,7 +104,7 @@ extension PlatformBridge {
                     localPort: cfg.localPort
                 )
                 built.append(AURPRouterPort(config: cfg, link: link, passiveOnly: cfg.passiveOnly))
-            case .ltoUDP, .tashTalk, .p2p, .arap:
+            case .udpEthernet, .ltoUDP, .tashTalk, .p2p, .arap:
                 break
             }
         }
