@@ -166,6 +166,7 @@ public enum NetworkMapIconKind: String, Codable, Sendable, Hashable {
     case arapClient
     case macSystem6
     case macSystem7
+    case macOS8
     case macOS9
     case fileServer
     case printer
@@ -434,11 +435,11 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
 
     /// Frameless 16x16 service icons rendered inside this node card.
     /// - Dedicated printers suppress the redundant mini printer icon so the card centers cleanly.
-    /// - Macs sharing a printer and the Local Hub include `.pap` alongside other active services.
-    /// - Gateways render clean Icon + Title with no mini service icons.
+    /// - Macs sharing a printer, the Local Hub, and P2P peers hosting AfterTalk services include their active services.
+    /// - Non-peer gateways (EtherTalk, LocalTalk, AURP, ARAP) render clean Icon + Title with no mini service icons.
     /// - Combined `.ana` + `.timbuktu` collapses to one Remote Control icon slot.
     public var visibleCardServices: [NetworkMapServiceCapability] {
-        guard !kind.isGateway else { return [] }
+        guard !kind.isGateway || kind == .p2pPeer else { return [] }
         if isDedicatedPrinter { return [] }
 
         var result: [NetworkMapServiceCapability] = []
@@ -601,6 +602,7 @@ public struct NetworkMapNBPEntityInput: Sendable, Equatable {
     public let interfaceName: String
     public let isAFP: Bool
     public let isPrinter: Bool
+    public let osVersion: String?
     public let machineType: String?
     public let afpVersions: [String]
     public let supportedUAMs: [String]
@@ -616,6 +618,7 @@ public struct NetworkMapNBPEntityInput: Sendable, Equatable {
         interfaceName: String,
         isAFP: Bool = false,
         isPrinter: Bool = false,
+        osVersion: String? = nil,
         machineType: String? = nil,
         afpVersions: [String] = [],
         supportedUAMs: [String] = []
@@ -630,6 +633,7 @@ public struct NetworkMapNBPEntityInput: Sendable, Equatable {
         self.interfaceName = interfaceName
         self.isAFP = isAFP
         self.isPrinter = isPrinter
+        self.osVersion = osVersion
         self.machineType = machineType
         self.afpVersions = afpVersions
         self.supportedUAMs = supportedUAMs
@@ -751,6 +755,12 @@ public struct NetworkMapP2PPeerInput: Sendable, Equatable {
     public let stateLabel: String
     public let virtualNetworks: [UInt16]
     public let remoteZones: [String]
+    public let hostedServices: [NetworkMapServiceCapability]
+    public let hostedAppleTalkNetwork: UInt16?
+    public let hostedAppleTalkNode: UInt8?
+    public let hostedInterfaceName: String?
+    public let hostedAFPServerID: String?
+    public let hostedPrinterID: String?
     public let packetCounter: UInt64
 
     public init(
@@ -763,6 +773,12 @@ public struct NetworkMapP2PPeerInput: Sendable, Equatable {
         stateLabel: String = "",
         virtualNetworks: [UInt16] = [],
         remoteZones: [String] = [],
+        hostedServices: [NetworkMapServiceCapability] = [],
+        hostedAppleTalkNetwork: UInt16? = nil,
+        hostedAppleTalkNode: UInt8? = nil,
+        hostedInterfaceName: String? = nil,
+        hostedAFPServerID: String? = nil,
+        hostedPrinterID: String? = nil,
         packetCounter: UInt64 = 0
     ) {
         self.peerID = peerID
@@ -774,6 +790,12 @@ public struct NetworkMapP2PPeerInput: Sendable, Equatable {
         self.stateLabel = stateLabel
         self.virtualNetworks = virtualNetworks
         self.remoteZones = remoteZones
+        self.hostedServices = hostedServices
+        self.hostedAppleTalkNetwork = hostedAppleTalkNetwork
+        self.hostedAppleTalkNode = hostedAppleTalkNode
+        self.hostedInterfaceName = hostedInterfaceName
+        self.hostedAFPServerID = hostedAFPServerID
+        self.hostedPrinterID = hostedPrinterID
         self.packetCounter = packetCounter
     }
 }
@@ -1010,7 +1032,9 @@ extension NetworkMapSnapshot {
                 return .macSystem6
             case 0x07:
                 return .macSystem7
-            case 0x08, 0x09:
+            case 0x08:
+                return .macOS8
+            case 0x09:
                 return .macOS9
             default:
                 break
@@ -1022,8 +1046,11 @@ extension NetworkMapSnapshot {
             if os.contains("mac os x") || os.contains("os x") || os.contains("macos") || os.contains("10.") {
                 return .fileServer
             }
-            if os.contains("mac os 9") || os.contains("mac os 8") || os.contains("os 9") || os.contains("os 8") {
+            if os.contains("mac os 9") || os.contains("os 9") {
                 return .macOS9
+            }
+            if os.contains("mac os 8") || os.contains("os 8") || os.contains("system 8") {
+                return .macOS8
             }
             if os.contains("system 7") || os.contains("mac os 7") {
                 return .macSystem7
@@ -1467,6 +1494,7 @@ extension NetworkMapSnapshot {
                 titlePriority: priority,
                 afpServerID: cap == .afp ? entity.id : nil,
                 printerID: cap == .pap ? entity.id : nil,
+                osVersion: entity.osVersion,
                 machineType: entity.machineType,
                 afpVersions: entity.afpVersions,
                 supportedUAMs: entity.supportedUAMs
@@ -1824,6 +1852,12 @@ extension NetworkMapSnapshot {
                 return mode
             }()
 
+            let peerATAddr: String? = {
+                if let net = peer.hostedAppleTalkNetwork, let nd = peer.hostedAppleTalkNode {
+                    return "\(net).\(nd)"
+                }
+                return nil
+            }()
             let peerNode = NetworkMapNode(
                 id: peerNodeID,
                 kind: .p2pPeer,
@@ -1832,12 +1866,20 @@ extension NetworkMapSnapshot {
                 title: peer.displayName,
                 subtitle: peerSub,
                 zone: peer.zoneName.isEmpty ? "*" : peer.zoneName,
+                appleTalkAddress: peerATAddr,
+                appleTalkNetwork: peer.hostedAppleTalkNetwork,
+                appleTalkNode: peer.hostedAppleTalkNode,
+                interfaceName: peer.hostedInterfaceName ?? "p2p:\(peer.peerID)",
                 latencyMs: peer.latencyMs,
                 isRelayed: peer.isRelayed,
                 connectionStateLabel: peerSub,
+                services: peer.hostedServices,
+                rawServiceNames: peer.hostedServices.map(\.displayName),
                 parentID: Self.hubNodeID,
                 isOnline: true,
                 packetCounter: peer.packetCounter,
+                afpServerID: peer.hostedAFPServerID,
+                printerID: peer.hostedPrinterID,
                 p2pPeerID: peer.peerID
             )
             nodes.append(peerNode)
@@ -1866,7 +1908,7 @@ extension NetworkMapSnapshot {
                         packetCounter: dev.packetCounter &+ peer.packetCounter
                     ))
                 }
-            } else if !peer.remoteZones.isEmpty {
+            } else if peer.hostedServices.isEmpty && !peer.remoteZones.isEmpty {
                 for rz in peer.remoteZones.sorted() {
                     let rzID = "remzone:\(peerNodeID):\(rz.lowercased())"
                     let rzNode = NetworkMapNode(
@@ -2276,7 +2318,7 @@ public struct NetworkMapLayout: Equatable, Sendable, Codable {
 public enum NetworkMapLayoutEngine {
     // Card dimensions (logical points — zero subtext on cards!)
     public static let hubSize = (width: 192.0, height: 50.0)
-    public static let gatewaySize = (width: 158.0, height: 38.0)
+    public static let gatewaySize = (width: 184.0, height: 46.0)
     public static let deviceSize = (width: 166.0, height: 48.0)
 
     // Orthogonal tree spacing
@@ -2357,7 +2399,7 @@ public enum NetworkMapLayoutEngine {
             if n == 0 {
                 mode = .empty
                 width = gatewaySize.width
-            } else if n == 1 {
+            } else if singleBranch && n == 1 {
                 mode = .single
                 width = max(gatewaySize.width, deviceSize.width)
             } else if singleBranch && n <= 5 {
@@ -2365,7 +2407,7 @@ public enum NetworkMapLayoutEngine {
                 mode = .hrow
                 width = max(gatewaySize.width, Double(n) * deviceSize.width + Double(n - 1) * colGap)
             } else {
-                // Multi-fabric (or 6+ devices on one fabric): uniform 1-column left-rail tree
+                // Multi-fabric (or 6+ devices on one fabric): uniform 1-column left-rail tree for ALL n >= 1
                 mode = .spine
                 width = max(gatewaySize.width, spineDeviceIndentX + deviceSize.width)
             }
@@ -3003,6 +3045,15 @@ public enum NetworkMapLayoutEngine {
         for node in snapshot.nodes where node.kind.isDevice {
             if let pid = node.parentID {
                 result[pid, default: []].append(node)
+            }
+        }
+        // Always order computers first and dedicated printers after, alphabetically within each group
+        for key in result.keys {
+            result[key]?.sort { lhs, rhs in
+                if lhs.isDedicatedPrinter != rhs.isDedicatedPrinter {
+                    return !lhs.isDedicatedPrinter
+                }
+                return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
             }
         }
         return result

@@ -286,6 +286,7 @@ extension AppState {
     }
 
     func restartDiscovery() {
+        guard !ScreenshotCapture.isInteractiveMockMode else { return }
         stopAppleTalkDiscovery()
         startDiscovery()
         if isChooserBodyVisible && selectedChooserService == .remoteControl && !anaService.isDemoMode && !ppcService.isDemoMode {
@@ -294,6 +295,7 @@ extension AppState {
     }
 
     func autoStartDiscoveryIfNeeded() {
+        guard !ScreenshotCapture.isInteractiveMockMode else { return }
         guard !hasAutoStartedDiscovery else { return }
         hasAutoStartedDiscovery = true
         startBonjourDiscovery()
@@ -303,6 +305,7 @@ extension AppState {
     }
 
     func startBonjourDiscovery() {
+        guard !ScreenshotCapture.isInteractiveMockMode else { return }
         bonjourBrowser.start()
         isBonjourDiscovering = bonjourBrowser.isBrowsing
         slpBrowser.start()
@@ -317,6 +320,7 @@ extension AppState {
     }
 
     func startDiscovery() {
+        guard !ScreenshotCapture.isInteractiveMockMode else { return }
         guard appleTalkBrowsingMode == 1 else { return }
         let targets = browseInterfaces
         guard !targets.isEmpty else {

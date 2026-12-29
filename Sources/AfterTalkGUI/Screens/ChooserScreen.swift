@@ -241,6 +241,7 @@ struct ChooserBodyView: Screen {
             .typeAheadLabels { i in zones[i] }
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(6, 4))
     }
 
     @UIBuilder private func renderServiceTile(
@@ -408,6 +409,7 @@ struct ChooserBodyView: Screen {
             }
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(6, 4))
     }
 
     private struct LiveNameCollisionInfo {
@@ -592,6 +594,7 @@ struct ChooserBodyView: Screen {
             }
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(6, 4))
     }
 
     // MARK: - Unified Remote Control Computer List (ANA/ARD + Program Linking)
@@ -633,6 +636,7 @@ struct ChooserBodyView: Screen {
                 }
             }
             .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+            .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(6, 4))
         } else {
             var countsByName: [String: Int] = [:]
             for h in hosts {

@@ -41,9 +41,18 @@ final class PlatinumMetalView: NSView {
         layer.framebufferOnly = true
         layer.displaySyncEnabled = false
         layer.isOpaque = true
+        // Prevent CoreAnimation from ever stretching the previous Metal drawable during fast resize
+        layer.contentsGravity = .topLeft
+        layer.actions = [
+            "bounds": NSNull(),
+            "position": NSNull(),
+            "contents": NSNull(),
+            "drawableSize": NSNull(),
+        ]
         self.metalLayer = layer
         super.init(frame: frame)
         self.wantsLayer = true
+        self.layerContentsPlacement = .topLeft
         self.layerContentsRedrawPolicy = .duringViewResize
         syncMetalLayerSize()
     }
@@ -210,6 +219,9 @@ final class MacNativeWindowHost: NativeWindowHost {
     private var appActiveState: Bool = true
     private var activeObserver: NSObjectProtocol?
     private var resignObserver: NSObjectProtocol?
+    /// Synchronous single-frame render hook invoked on every drag step during native live resize
+    /// so window contents never stretch or lag behind the window frame.
+    var onLiveResizeRender: (() -> Void)?
 
     /// Active host reference used by the C pre-handle event callback.
     private static weak var activeHost: MacNativeWindowHost?
@@ -666,8 +678,15 @@ final class MacNativeWindowHost: NativeWindowHost {
             Unmanaged.passUnretained(encoder as MTLRenderCommandEncoder).toOpaque()
         )
         encoder.endEncoding()
-        cmdBuf.present(drawable)
-        cmdBuf.commit()
+        if metalView.metalLayer.presentsWithTransaction {
+            // Synchronous transaction-bound present during live window resize: zero frame stretching.
+            cmdBuf.commit()
+            cmdBuf.waitUntilScheduled()
+            drawable.present()
+        } else {
+            cmdBuf.present(drawable)
+            cmdBuf.commit()
+        }
         mac.hasPresentedFirstFrame = true
     }
 
@@ -841,6 +860,12 @@ final class MacNativeWindowHost: NativeWindowHost {
               let window = handle.window,
               let view = handle.metalView else { return false }
 
+        // Forward native macOS trackpad pinch-to-zoom magnification gestures to SwiftImGui
+        if event.type == .magnify {
+            UI.addPinchMagnification(Float(event.magnification))
+            return false
+        }
+
         // Dismiss open menu/combo popups when clicking inside a different window.
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
             if NativeWindowManager.shared.hasOpenMenuOrComboPopup,
@@ -894,6 +919,8 @@ final class MacNativeWindowHost: NativeWindowHost {
     }
 
     /// Runs a smooth native bottom-right resize loop anchoring the top-left corner of `handle.window`.
+    /// Uses `CATransaction` + `presentsWithTransaction` + synchronous frame rendering on every drag step
+    /// so Metal drawables always match the exact live window dimensions with zero stretching.
     private func runNativeGrowBoxResizeLoop(handle: MacNativeWindowHandle, initialEvent: NSEvent) {
         guard let window = handle.window, let metalView = handle.metalView else { return }
         let startMouse = NSEvent.mouseLocation
@@ -904,6 +931,11 @@ final class MacNativeWindowHost: NativeWindowHost {
         let maxW = handle.constraints.maxWidth > 0 ? CGFloat(handle.constraints.maxWidth) : CGFloat(100_000)
         let maxH = handle.constraints.maxHeight > 0 ? CGFloat(handle.constraints.maxHeight) : CGFloat(100_000)
 
+        metalView.metalLayer.presentsWithTransaction = true
+        defer {
+            metalView.metalLayer.presentsWithTransaction = false
+        }
+
         while true {
             guard let nextEvent = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) else {
                 break
@@ -911,17 +943,39 @@ final class MacNativeWindowHost: NativeWindowHost {
             if nextEvent.type == .leftMouseUp {
                 break
             }
+            // Coalesce any queued drag events so fast drags never fall behind the cursor
+            var latestEvent = nextEvent
+            while let coalesced = window.nextEvent(
+                matching: [.leftMouseDragged, .leftMouseUp],
+                until: .distantPast,
+                inMode: .eventTracking,
+                dequeue: true
+            ) {
+                latestEvent = coalesced
+                if coalesced.type == .leftMouseUp {
+                    break
+                }
+            }
+            if latestEvent.type == .leftMouseUp {
+                break
+            }
+
             let mouse = NSEvent.mouseLocation
             let dx = mouse.x - startMouse.x
             let dy = startMouse.y - mouse.y // dragging down increases height
             let newW = min(maxW, max(minW, (startFrame.size.width + dx).rounded()))
             let newH = min(maxH, max(minH, (startFrame.size.height + dy).rounded()))
             let newFrame = NSRect(x: startFrame.origin.x, y: topLeftY - newH, width: newW, height: newH)
-            window.setFrame(newFrame, display: true)
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            window.setFrame(newFrame, display: false)
             handle.frame = newFrame
             handle.currentSize = ImVec2(Float(newW), Float(newH))
             metalView.frame = NSRect(origin: .zero, size: newFrame.size)
             metalView.syncMetalLayerSize()
+            onLiveResizeRender?()
+            CATransaction.commit()
             window.invalidateShadow()
         }
     }

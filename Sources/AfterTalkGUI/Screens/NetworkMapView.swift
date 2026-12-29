@@ -42,24 +42,35 @@ struct NetworkMapView: Screen {
             orientation: mapState.orientation
         )
 
-        // Keep selection valid across live refreshes
+        // Keep selection & focused service icon valid across live refreshes
         let selectedNode: NetworkMapNode? = {
             guard let id = mapState.selectedNodeID else { return nil }
             if let found = snapshot.node(withID: id) {
+                if let cap = mapState.focusedServiceCapability,
+                   !found.visibleCardServices.contains(cap) {
+                    mapState.focusedServiceCapability = nil
+                }
                 return found
             }
             mapState.selectedNodeID = nil
+            mapState.focusedServiceCapability = nil
             return nil
         }()
-
-        // Keyboard shortcuts while main window is focused in Map mode
-        handleKeyboardNavigation(snapshot: snapshot, layout: layout, selectedNode: selectedNode)
 
         // Frameless edge-to-edge 2x2 dither Network Map canvas filling the entire area
         // beneath the unified top toolbar (zero bottom footer bar, zero dividers!).
         ContentRegion { [self] avail in
             let canvasH = max(180, avail.y)
             let canvasW = max(320, avail.x)
+            let viewportSize = ImVec2(canvasW, canvasH)
+
+            // Keyboard accessibility (Arrows locked to Map; Tab/Shift+Tab cycle nodes + lil service icons & bridge cleanly to/from Toolbar)
+            handleKeyboardNavigation(
+                snapshot: snapshot,
+                layout: layout,
+                selectedNode: selectedNode,
+                viewportSize: viewportSize
+            )
 
             renderMapCanvas(
                 snapshot: snapshot,
@@ -74,15 +85,83 @@ struct NetworkMapView: Screen {
         renderNodeContextMenu(snapshot: snapshot, layout: layout)
     }
 
-    // MARK: - Keyboard Accessibility (Spatial Arrows, Tab, Enter, Cmd+I, Shift+F10, Esc, +/-/0)
+    // MARK: - Keyboard Accessibility (Spatial Arrows, Tab + Service Icons, Toolbar Handoff, Smooth-Scroll)
+
+    private enum FocusTarget: Equatable {
+        case node(String)
+        case serviceIcon(nodeID: String, capability: NetworkMapServiceCapability)
+
+        var nodeID: String {
+            switch self {
+            case .node(let id): return id
+            case .serviceIcon(let id, _): return id
+            }
+        }
+
+        var capability: NetworkMapServiceCapability? {
+            switch self {
+            case .node: return nil
+            case .serviceIcon(_, let cap): return cap
+            }
+        }
+    }
+
+    /// Flat reading-order focus sequence: each node card followed by its clickable mini service icons.
+    private func buildFocusTargets(layout: NetworkMapLayout) -> [FocusTarget] {
+        var targets: [FocusTarget] = []
+        targets.reserveCapacity(layout.nodes.count * 2)
+        for item in layout.nodes {
+            targets.append(.node(item.id))
+            for cap in item.node.visibleCardServices {
+                targets.append(.serviceIcon(nodeID: item.id, capability: cap))
+            }
+        }
+        return targets
+    }
+
+    private func applyFocusTarget(
+        _ target: FocusTarget,
+        layout: NetworkMapLayout,
+        viewportSize: ImVec2
+    ) {
+        mapState.selectedNodeID = target.nodeID
+        mapState.focusedServiceCapability = target.capability
+        mapState.isKeyboardFocusVisible = true
+        mapState.ensureNodeVisible(target.nodeID, layout: layout, viewport: viewportSize)
+    }
 
     @UIBuilder private func handleKeyboardNavigation(
         snapshot: NetworkMapSnapshot,
         layout: NetworkMapLayout,
-        selectedNode: NetworkMapNode?
+        selectedNode: NetworkMapNode?,
+        viewportSize: ImVec2
     ) -> Void {
+        let popupOpen = ImGui.IsPopupOpen("", ImGuiPopupFlags(ImGuiPopupFlags_AnyPopupId.rawValue))
+        let windowActive = UI.isWindowActive
+        let toolbarHasFocus = CImGui_HasVisibleNavFocusOnControl()
+            && (mapState.focusSentinelID == 0 || CImGui_GetNavId() != mapState.focusSentinelID)
+
+        // When the Map owns keyboard focus (no toolbar widget focused, no popup open), claim Arrow keys & Tab
+        // via SetKeyOwner so Dear ImGui's NavUpdate never steals Arrows up into the toolbar, while our
+        // Tab handler can step through nodes + lil service icons and hand focus back to the toolbar at ends.
+        let mapOwnsKeyboard = windowActive && !popupOpen && !toolbarHasFocus && mapState.justExitedMapFrames == 0
+        let _ = {
+            if mapState.justExitedMapFrames > 0 {
+                mapState.justExitedMapFrames -= 1
+            }
+            if mapOwnsKeyboard {
+                CImGui_ClaimNavKey(ImGuiKey_LeftArrow)
+                CImGui_ClaimNavKey(ImGuiKey_RightArrow)
+                CImGui_ClaimNavKey(ImGuiKey_UpArrow)
+                CImGui_ClaimNavKey(ImGuiKey_DownArrow)
+                CImGui_ClaimNavKey(ImGuiKey_Tab)
+            }
+        }()
+
         KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), suppressWhenControlFocused: true) { [self] in
-            if mapState.selectedNodeID != nil {
+            if mapState.focusedServiceCapability != nil {
+                mapState.focusedServiceCapability = nil
+            } else if mapState.selectedNodeID != nil {
                 mapState.selectedNodeID = nil
                 mapState.isKeyboardFocusVisible = false
             }
@@ -90,18 +169,42 @@ struct NetworkMapView: Screen {
         KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
             if let node = selectedNode {
                 mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
-                state.triggerPrimaryActionForNetworkMapNode(node)
+                if let cap = mapState.focusedServiceCapability {
+                    triggerServiceIconAction(capability: cap, on: node)
+                } else {
+                    state.triggerPrimaryActionForNetworkMapNode(node)
+                }
             }
         }
         KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), suppressWhenControlFocused: true) { [self] in
             if let node = selectedNode {
                 mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
-                state.triggerPrimaryActionForNetworkMapNode(node)
+                if let cap = mapState.focusedServiceCapability {
+                    triggerServiceIconAction(capability: cap, on: node)
+                } else {
+                    state.triggerPrimaryActionForNetworkMapNode(node)
+                }
+            }
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_Space.rawValue), suppressWhenControlFocused: true) { [self] in
+            if let node = selectedNode, let cap = mapState.focusedServiceCapability {
+                mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
+                triggerServiceIconAction(capability: cap, on: node)
             }
         }
         KeyboardShortcut(ImGuiKey(ImGuiKey_I.rawValue), modifiers: .command) { [self] in
             if let node = selectedNode {
                 state.openNetworkMapInspector(for: node)
+            }
+        }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_O.rawValue), modifiers: .command) { [self] in
+            if let node = selectedNode {
+                mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
+                if let cap = mapState.focusedServiceCapability {
+                    triggerServiceIconAction(capability: cap, on: node)
+                } else {
+                    state.triggerPrimaryActionForNetworkMapNode(node)
+                }
             }
         }
         KeyboardShortcut(ImGuiKey(ImGuiKey_R.rawValue), modifiers: .command) { [self] in
@@ -112,6 +215,7 @@ struct NetworkMapView: Screen {
         KeyboardShortcut(ImGuiKey(ImGuiKey_F10.rawValue), modifiers: .shift, suppressWhenControlFocused: true) { [self] in
             if let node = selectedNode ?? snapshot.nodes.first {
                 mapState.selectedNodeID = node.id
+                mapState.focusedServiceCapability = nil
                 mapState.isKeyboardFocusVisible = true
                 mapState.contextMenuNodeID = node.id
                 mapState.pendingOpenContextMenu = true
@@ -120,48 +224,65 @@ struct NetworkMapView: Screen {
         KeyboardShortcut(ImGuiKey(ImGuiKey_Menu.rawValue), suppressWhenControlFocused: true) { [self] in
             if let node = selectedNode ?? snapshot.nodes.first {
                 mapState.selectedNodeID = node.id
+                mapState.focusedServiceCapability = nil
                 mapState.isKeyboardFocusVisible = true
                 mapState.contextMenuNodeID = node.id
                 mapState.pendingOpenContextMenu = true
             }
         }
 
-        // Spatial arrow navigation (orientation-aware!)
+        // Spatial arrow navigation (orientation-aware, smooth-scrolls target into view, never leaves map!)
         KeyboardShortcut(ImGuiKey(ImGuiKey_UpArrow.rawValue), suppressWhenControlFocused: true) { [self] in
-            navigateSpatially(direction: .up, layout: layout)
+            if mapOwnsKeyboard {
+                navigateSpatially(direction: .up, layout: layout, viewportSize: viewportSize)
+            }
         }
         KeyboardShortcut(ImGuiKey(ImGuiKey_DownArrow.rawValue), suppressWhenControlFocused: true) { [self] in
-            navigateSpatially(direction: .down, layout: layout)
+            if mapOwnsKeyboard {
+                navigateSpatially(direction: .down, layout: layout, viewportSize: viewportSize)
+            }
         }
         KeyboardShortcut(ImGuiKey(ImGuiKey_LeftArrow.rawValue), suppressWhenControlFocused: true) { [self] in
-            navigateSpatially(direction: .left, layout: layout)
+            if mapOwnsKeyboard {
+                navigateSpatially(direction: .left, layout: layout, viewportSize: viewportSize)
+            }
         }
         KeyboardShortcut(ImGuiKey(ImGuiKey_RightArrow.rawValue), suppressWhenControlFocused: true) { [self] in
-            navigateSpatially(direction: .right, layout: layout)
+            if mapOwnsKeyboard {
+                navigateSpatially(direction: .right, layout: layout, viewportSize: viewportSize)
+            }
         }
 
-        // Reading-order Tab / Shift+Tab cycling
+        // Reading-order Tab / Shift+Tab cycling across nodes + lil service icons, exiting cleanly to Toolbar at ends!
         KeyboardShortcut(ImGuiKey(ImGuiKey_Tab.rawValue), suppressWhenControlFocused: true) { [self] in
-            cycleSelection(forward: true, layout: layout)
+            if mapOwnsKeyboard {
+                stepTabTarget(forward: true, layout: layout, viewportSize: viewportSize)
+            }
         }
         KeyboardShortcut(ImGuiKey(ImGuiKey_Tab.rawValue), modifiers: .shift, suppressWhenControlFocused: true) { [self] in
-            cycleSelection(forward: false, layout: layout)
+            if mapOwnsKeyboard {
+                stepTabTarget(forward: false, layout: layout, viewportSize: viewportSize)
+            }
         }
 
         // Zoom shortcuts (+, -, 0)
         KeyboardShortcut(ImGuiKey(ImGuiKey_Equal.rawValue), suppressWhenControlFocused: true) { [self] in
+            mapState.cancelSmoothPan()
             mapState.zoom = min(2.2, mapState.zoom * 1.18)
             mapState.hasManualCamera = true
         }
         KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadAdd.rawValue), suppressWhenControlFocused: true) { [self] in
+            mapState.cancelSmoothPan()
             mapState.zoom = min(2.2, mapState.zoom * 1.18)
             mapState.hasManualCamera = true
         }
         KeyboardShortcut(ImGuiKey(ImGuiKey_Minus.rawValue), suppressWhenControlFocused: true) { [self] in
+            mapState.cancelSmoothPan()
             mapState.zoom = max(0.32, mapState.zoom / 1.18)
             mapState.hasManualCamera = true
         }
         KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadSubtract.rawValue), suppressWhenControlFocused: true) { [self] in
+            mapState.cancelSmoothPan()
             mapState.zoom = max(0.32, mapState.zoom / 1.18)
             mapState.hasManualCamera = true
         }
@@ -175,27 +296,65 @@ struct NetworkMapView: Screen {
 
     private enum NavDirection { case up, down, left, right }
 
-    private func cycleSelection(forward: Bool, layout: NetworkMapLayout) {
-        let ordered = layout.nodes
-        guard !ordered.isEmpty else { return }
-        mapState.isKeyboardFocusVisible = true
-        guard let curID = mapState.selectedNodeID,
-              let idx = ordered.firstIndex(where: { $0.id == curID }) else {
-            mapState.selectedNodeID = forward ? ordered.first?.id : ordered.last?.id
+    private func stepTabTarget(forward: Bool, layout: NetworkMapLayout, viewportSize: ImVec2) {
+        let targets = buildFocusTargets(layout: layout)
+        guard !targets.isEmpty else { return }
+
+        let currentTarget: FocusTarget? = {
+            guard let id = mapState.selectedNodeID else { return nil }
+            if let cap = mapState.focusedServiceCapability {
+                return .serviceIcon(nodeID: id, capability: cap)
+            }
+            return .node(id)
+        }()
+
+        guard let cur = currentTarget, let idx = targets.firstIndex(of: cur) else {
+            if let firstOrLast = forward ? targets.first : targets.last {
+                applyFocusTarget(firstOrLast, layout: layout, viewportSize: viewportSize)
+            }
             return
         }
-        let nextIdx = forward
-            ? (idx + 1) % ordered.count
-            : (idx - 1 + ordered.count) % ordered.count
-        mapState.selectedNodeID = ordered[nextIdx].id
+
+        if forward {
+            if idx + 1 < targets.count {
+                applyFocusTarget(targets[idx + 1], layout: layout, viewportSize: viewportSize)
+            } else {
+                // Hit last map target -> hand keyboard focus directly to the first Toolbar button (`Connect...`)!
+                mapState.isKeyboardFocusVisible = false
+                mapState.focusedServiceCapability = nil
+                mapState.justExitedMapFrames = 2
+                if mapState.firstToolbarNavID != 0 {
+                    CImGui_FocusControlInCurrentScope(mapState.firstToolbarNavID)
+                }
+            }
+        } else {
+            if idx > 0 {
+                applyFocusTarget(targets[idx - 1], layout: layout, viewportSize: viewportSize)
+            } else {
+                // Hit first map target with Shift+Tab -> hand keyboard focus directly to the last Toolbar button (`Chooser`)!
+                mapState.isKeyboardFocusVisible = false
+                mapState.focusedServiceCapability = nil
+                mapState.justExitedMapFrames = 2
+                if mapState.lastToolbarNavID != 0 {
+                    CImGui_FocusControlInCurrentScope(mapState.lastToolbarNavID)
+                }
+            }
+        }
     }
 
-    private func navigateSpatially(direction: NavDirection, layout: NetworkMapLayout) {
+    private func navigateSpatially(
+        direction: NavDirection,
+        layout: NetworkMapLayout,
+        viewportSize: ImVec2
+    ) {
         guard !layout.nodes.isEmpty else { return }
         mapState.isKeyboardFocusVisible = true
+        mapState.focusedServiceCapability = nil
         guard let curID = mapState.selectedNodeID,
               let current = layout.nodes.first(where: { $0.id == curID }) else {
-            mapState.selectedNodeID = layout.nodes.first?.id
+            if let first = layout.nodes.first {
+                applyFocusTarget(.node(first.id), layout: layout, viewportSize: viewportSize)
+            }
             return
         }
 
@@ -206,20 +365,20 @@ struct NetworkMapView: Screen {
 
         if isTopDown {
             if direction == .down, let firstChild = children.first {
-                mapState.selectedNodeID = firstChild.id
+                applyFocusTarget(.node(firstChild.id), layout: layout, viewportSize: viewportSize)
                 return
             }
             if direction == .up, current.node.kind.isGateway, let parent {
-                mapState.selectedNodeID = parent.id
+                applyFocusTarget(.node(parent.id), layout: layout, viewportSize: viewportSize)
                 return
             }
         } else {
             if direction == .right, let firstChild = children.first {
-                mapState.selectedNodeID = firstChild.id
+                applyFocusTarget(.node(firstChild.id), layout: layout, viewportSize: viewportSize)
                 return
             }
             if direction == .left, let parent {
-                mapState.selectedNodeID = parent.id
+                applyFocusTarget(.node(parent.id), layout: layout, viewportSize: viewportSize)
                 return
             }
         }
@@ -250,7 +409,7 @@ struct NetworkMapView: Screen {
         }
 
         if let bestID {
-            mapState.selectedNodeID = bestID
+            applyFocusTarget(.node(bestID), layout: layout, viewportSize: viewportSize)
         }
     }
 
@@ -277,11 +436,13 @@ struct NetworkMapView: Screen {
             mapState.lastOrientation = layout.orientation
         }
 
-        // Lightweight zero-idle-CPU packet pulse & LED update
+        // Lightweight zero-idle-CPU packet pulse, LED & smooth keyboard-focus camera update
+        let dt = UI.io.pointee.DeltaTime
+        mapState.tickSmoothCamera(deltaTime: dt)
         mapState.updateTrafficPulses(
             snapshot: snapshot,
             layout: layout,
-            deltaTime: UI.io.pointee.DeltaTime
+            deltaTime: dt
         )
 
         let isDark = UI.isDarkMode
@@ -294,9 +455,19 @@ struct NetworkMapView: Screen {
             maxY: origin.y + viewportSize.y
         )
 
-        // Compute bottom-right orientation toggle + crisp pixel-icon zoom controls inside canvas
-        let zoomButtons = zoomButtonRects(in: viewportRect)
-        let orientButtons = orientationButtonRects(leftOf: zoomButtons)
+        // Capture parent window draw list so the horizontal scrollbar can render cleanly
+        // inside the Platinum WDEF 15pt bottom bar directly beside the bottom-right grow grippy!
+        let parentDrawList = ImGui.GetWindowDrawList()
+
+        // Compute live Platinum CDEF 24 scrollbar geometry (shown only when zoomed/panned content extends off-screen)
+        let scrollbars = computeScrollbarLayout(bounds: layout.bounds, viewport: viewportRect)
+
+        // Handle pointer interaction on the bottom WDEF horizontal scrollbar (outside Child's TapArea rect)
+        handleBottomWDEFScrollbarInput(scrollbars: scrollbars, isActiveWindow: isActiveWindow)
+
+        // Compute bottom-left orientation toggle + crisp pixel-icon zoom controls inside canvas
+        let orientButtons = orientationButtonRects(in: viewportRect)
+        let zoomButtons = zoomButtonRects(rightOf: orientButtons)
 
         // Precompute exact screen rects for every node card + every mini service icon inside it
         let screenNodes: [RenderedNodeInfo] = layout.nodes.map { item in
@@ -339,6 +510,7 @@ struct NetworkMapView: Screen {
                         selectedNodeID: selectedNodeID,
                         orientButtons: orientButtons,
                         zoomButtons: zoomButtons,
+                        scrollbars: scrollbars,
                         isDark: isDark,
                         isActiveWindow: isActiveWindow
                     )
@@ -347,22 +519,26 @@ struct NetworkMapView: Screen {
             .onHover { [self] hovered in
                 handleViewportHoverAndWheel(
                     hovered: hovered,
-                    viewportRect: viewportRect
+                    viewportRect: viewportRect,
+                    scrollbars: scrollbars
                 )
             }
             .onMouseDown { [self] in
                 handleViewportMouseDown(
                     screenNodes: screenNodes,
                     orientButtons: orientButtons,
-                    zoomButtons: zoomButtons
+                    zoomButtons: zoomButtons,
+                    scrollbars: scrollbars
                 )
             }
             .onTap { [self] in
                 handleViewportTap(
                     viewportRect: viewportRect,
+                    layout: layout,
                     screenNodes: screenNodes,
                     orientButtons: orientButtons,
                     zoomButtons: zoomButtons,
+                    scrollbars: scrollbars,
                     bounds: layout.bounds
                 )
             }
@@ -382,6 +558,48 @@ struct NetworkMapView: Screen {
                     zoomButtons: zoomButtons
                 )
             }
+
+            // 1x1 Tab focus sentinel bridging Toolbar <-> Network Map cleanly in BOTH directions.
+            // When Tabbing past the last toolbar button (or Shift+Tabbing before Connect...), ImGui lands here;
+            // we immediately intercept it and focus the first (or last) Network Map target!
+            SetCursorPos(ImVec2(0, 0))
+            let _ = {
+                _ = ImGui.InvisibleButton(
+                    "##network_map_focus_entry",
+                    ImVec2(1, 1),
+                    ImGuiButtonFlags(ImGuiButtonFlags_EnableNav.rawValue)
+                )
+                let sentinelID = ImGui.GetItemID()
+                mapState.focusSentinelID = sentinelID
+                if mapState.justExitedMapFrames == 0 && CImGui_IsNavFocusOnItem(sentinelID) {
+                    let targets = buildFocusTargets(layout: layout)
+                    let enterFromEnd = UI.io.pointee.KeyShift
+                    CImGui_CancelNavMoveThisFrame()
+                    if let target = enterFromEnd ? targets.last : targets.first {
+                        applyFocusTarget(target, layout: layout, viewportSize: viewportSize)
+                    }
+                }
+            }()
+        }
+
+        // Draw horizontal scrollbar directly inside the Platinum WDEF 15pt bottom bar next to the grow grippy
+        if let h = scrollbars.horizontal, let pDL = parentDrawList {
+            CImGui_DrawListPushClipRect(pDL, h.barRect.minX, h.barRect.minY, h.barRect.maxX, h.barRect.maxY, false)
+            platinum_draw_scrollbar(
+                pDL,
+                Int32(h.barRect.minX.rounded()),
+                Int32(h.barRect.minY.rounded()),
+                Int32(h.barRect.maxX.rounded()),
+                Int32(h.barRect.maxY.rounded()),
+                1, // 1 = horizontal
+                h.grabMin,
+                h.grabMax,
+                isActiveWindow,
+                mapState.draggingScrollbarAxis == 1,
+                0,
+                isActiveWindow
+            )
+            CImGui_DrawListPopClipRect(pDL)
         }
     }
 
@@ -412,9 +630,7 @@ struct NetworkMapView: Screen {
         Popup(Self.contextMenuPopupID) { [self] in
             if let targetID = mapState.contextMenuNodeID,
                let node = snapshot.node(withID: targetID) {
-                WithFont(AppFonts.charcoalSmall ?? AppFonts.charcoal) {
-                    TextDisabled(node.title)
-                }
+                MenuItem(node.title, enabled: false)
                 Separator()
 
                 switch node.kind {
@@ -444,6 +660,21 @@ struct NetworkMapView: Screen {
                     }
 
                 case .p2pPeer:
+                    if node.supportsAFP {
+                        MenuItem("Browse Files (AFP)", shortcut: "Cmd+O") {
+                            mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
+                            state.connectNetworkMapNodeAFP(node)
+                        }
+                    }
+                    if node.supportsPrinting {
+                        MenuItem("Print Document...") {
+                            mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
+                            state.printToNetworkMapNode(node)
+                        }
+                    }
+                    if node.supportsAFP || node.supportsPrinting {
+                        Separator()
+                    }
                     MenuItem("Rescan Remote Zones") {
                         mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                         state.rescanP2PPeerZonesFromNetworkMap(node)
@@ -481,7 +712,7 @@ struct NetworkMapView: Screen {
 
                 case .localDevice, .remoteDevice, .arapClient:
                     if node.isDedicatedPrinter {
-                        MenuItem("Print Document...") {
+                        MenuItem("Print Document...", shortcut: "Cmd+O") {
                             mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                             state.printToNetworkMapNode(node)
                         }
@@ -500,7 +731,7 @@ struct NetworkMapView: Screen {
                         }
                     } else {
                         if node.supportsAFP {
-                            MenuItem("Browse Files (AFP)") {
+                            MenuItem("Browse Files (AFP)", shortcut: "Cmd+O") {
                                 mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                                 state.connectNetworkMapNodeAFP(node)
                             }
@@ -603,30 +834,184 @@ struct NetworkMapView: Screen {
         let leftToRight: ScreenRect
     }
 
-    private func zoomButtonRects(in rect: ScreenRect) -> ZoomButtonRects {
-        let btnH: Float = 22
+    private struct ScrollbarAxisLayout {
+        let barRect: ScreenRect
+        let grabMin: Float
+        let grabMax: Float
+        let unionMin: Float
+        let unionMax: Float
+        let viewSpan: Float
+        let trackPixels: Float
+    }
+
+    private struct ScrollbarLayout {
+        static let thickness: Float = 15
+        let horizontal: ScrollbarAxisLayout?
+        let vertical: ScrollbarAxisLayout?
+        let cornerRect: ScreenRect?
+
+        func contains(_ pt: ImVec2) -> Bool {
+            (horizontal?.barRect.contains(pt) ?? false)
+                || (vertical?.barRect.contains(pt) ?? false)
+                || (cornerRect?.contains(pt) ?? false)
+        }
+    }
+
+    private func computeScrollbarLayout(
+        bounds: NetworkMapRect,
+        viewport: ScreenRect
+    ) -> ScrollbarLayout {
+        // In Fit-to-Window auto-camera mode, the entire map is framed in view -> never show scrollbars!
+        guard mapState.hasManualCamera else {
+            return ScrollbarLayout(horizontal: nil, vertical: nil, cornerRect: nil)
+        }
+        let z = max(0.1, mapState.zoom)
+        let marginWorld: Float = 14.0
+        let contentMinX = Float(bounds.minX) - marginWorld
+        let contentMaxX = Float(bounds.maxX) + marginWorld
+        let contentMinY = Float(bounds.minY) - marginWorld
+        let contentMaxY = Float(bounds.maxY) + marginWorld
+
+        let viewW = viewport.width / z
+        let viewH = viewport.height / z
+        let viewMinX = mapState.panX - viewW * 0.5
+        let viewMaxX = mapState.panX + viewW * 0.5
+        let viewMinY = mapState.panY - viewH * 0.5
+        let viewMaxY = mapState.panY + viewH * 0.5
+
+        let showH = (contentMinX < viewMinX - 2.0) || (contentMaxX > viewMaxX + 2.0)
+        let showV = (contentMinY < viewMinY - 2.0) || (contentMaxY > viewMaxY + 2.0)
+        guard showH || showV else {
+            return ScrollbarLayout(horizontal: nil, vertical: nil, cornerRect: nil)
+        }
+
+        let thick = ScrollbarLayout.thickness
+
+        // Horizontal scrollbar lives directly inside the Platinum WDEF 15pt bottom bar,
+        // flush to the left of the 15x15 bottom-right grow-box resizer grippy.
+        var hLayout: ScrollbarAxisLayout? = nil
+        if showH {
+            let unionMinX = min(contentMinX, viewMinX)
+            let unionMaxX = max(contentMaxX, viewMaxX)
+            let totalX = max(1.0, unionMaxX - unionMinX)
+            let bar = ScreenRect(
+                minX: viewport.minX,
+                minY: viewport.maxY,
+                maxX: viewport.maxX - thick,
+                maxY: viewport.maxY + thick
+            )
+            let trackPx = max(24.0, bar.width - 32.0)
+            hLayout = ScrollbarAxisLayout(
+                barRect: bar,
+                grabMin: min(1.0, max(0.0, (viewMinX - unionMinX) / totalX)),
+                grabMax: min(1.0, max(0.0, (viewMaxX - unionMinX) / totalX)),
+                unionMin: unionMinX,
+                unionMax: unionMaxX,
+                viewSpan: viewW,
+                trackPixels: trackPx
+            )
+        }
+
+        // Vertical scrollbar hugs the right edge and stops flush on top of the 15x15 grow grippy.
+        var vLayout: ScrollbarAxisLayout? = nil
+        if showV {
+            let unionMinY = min(contentMinY, viewMinY)
+            let unionMaxY = max(contentMaxY, viewMaxY)
+            let totalY = max(1.0, unionMaxY - unionMinY)
+            let bar = ScreenRect(
+                minX: viewport.maxX - thick,
+                minY: viewport.minY,
+                maxX: viewport.maxX,
+                maxY: viewport.maxY
+            )
+            let trackPx = max(24.0, bar.height - 32.0)
+            vLayout = ScrollbarAxisLayout(
+                barRect: bar,
+                grabMin: min(1.0, max(0.0, (viewMinY - unionMinY) / totalY)),
+                grabMax: min(1.0, max(0.0, (viewMaxY - unionMinY) / totalY)),
+                unionMin: unionMinY,
+                unionMax: unionMaxY,
+                viewSpan: viewH,
+                trackPixels: trackPx
+            )
+        }
+
+        return ScrollbarLayout(horizontal: hLayout, vertical: vLayout, cornerRect: nil)
+    }
+
+    private func handleBottomWDEFScrollbarInput(
+        scrollbars: ScrollbarLayout,
+        isActiveWindow: Bool
+    ) {
+        guard isActiveWindow else { return }
+        let mouse = UI.mousePos
+        let leftDown = UI.isMouseDown(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue))
+        let leftClicked = ImGui.IsMouseClicked(0, false)
+
+        if mapState.draggingScrollbarAxis == 1 {
+            if leftDown, let h = scrollbars.horizontal {
+                let dx = mouse.x - mapState.scrollbarDragStartMouse.x
+                let worldSpan = max(1.0, h.unionMax - h.unionMin)
+                let minPan = h.unionMin + h.viewSpan * 0.5
+                let maxPan = h.unionMax - h.viewSpan * 0.5
+                let target = mapState.scrollbarDragStartPan.x + (dx / h.trackPixels) * worldSpan
+                mapState.panX = min(maxPan, max(minPan, target))
+                mapState.hasManualCamera = true
+            } else if !leftDown {
+                mapState.draggingScrollbarAxis = nil
+            }
+            return
+        }
+
+        if leftClicked, let h = scrollbars.horizontal, h.barRect.contains(mouse) {
+            mapState.cancelSmoothPan()
+            let arrowW: Float = 16
+            let trackMin = h.barRect.minX + arrowW
+            let trackMax = h.barRect.maxX - arrowW
+            let thumbMin = trackMin + h.grabMin * max(1, trackMax - trackMin)
+            let thumbMax = trackMin + h.grabMax * max(1, trackMax - trackMin)
+            if mouse.x < trackMin {
+                mapState.panX -= 56.0 / max(0.2, mapState.zoom)
+                mapState.hasManualCamera = true
+            } else if mouse.x > trackMax {
+                mapState.panX += 56.0 / max(0.2, mapState.zoom)
+                mapState.hasManualCamera = true
+            } else if mouse.x >= thumbMin && mouse.x <= thumbMax {
+                mapState.draggingScrollbarAxis = 1
+                mapState.scrollbarDragStartMouse = mouse
+                mapState.scrollbarDragStartPan = ImVec2(mapState.panX, mapState.panY)
+            } else {
+                let step = h.viewSpan * 0.75
+                mapState.panX += (mouse.x < thumbMin ? -step : step)
+                mapState.hasManualCamera = true
+            }
+        }
+    }
+
+    private func orientationButtonRects(in rect: ScreenRect) -> OrientationButtonRects {
+        let btnH: Float = 24
+        let segW: Float = 26
+        let totalW = segW * 2
+        let x0 = (rect.minX + 10).rounded(.down)
+        let y0 = (rect.maxY - 10 - btnH).rounded(.down)
+        return OrientationButtonRects(
+            container: ScreenRect(minX: x0, minY: y0, maxX: x0 + totalW, maxY: y0 + btnH),
+            topDown: ScreenRect(minX: x0, minY: y0, maxX: x0 + segW, maxY: y0 + btnH),
+            leftToRight: ScreenRect(minX: x0 + segW, minY: y0, maxX: x0 + totalW, maxY: y0 + btnH)
+        )
+    }
+
+    private func zoomButtonRects(rightOf orient: OrientationButtonRects) -> ZoomButtonRects {
+        let btnH: Float = orient.container.height
         let btnW: Float = 26
         let totalW = btnW * 3
-        let x0 = (rect.maxX - 10 - totalW).rounded(.down)
-        let y0 = (rect.maxY - 10 - btnH).rounded(.down)
+        let x0 = (orient.container.maxX + 6).rounded(.down)
+        let y0 = orient.container.minY
         return ZoomButtonRects(
             container: ScreenRect(minX: x0, minY: y0, maxX: x0 + totalW, maxY: y0 + btnH),
             zoomOut: ScreenRect(minX: x0, minY: y0, maxX: x0 + btnW, maxY: y0 + btnH),
             fit: ScreenRect(minX: x0 + btnW, minY: y0, maxX: x0 + btnW * 2, maxY: y0 + btnH),
             zoomIn: ScreenRect(minX: x0 + btnW * 2, minY: y0, maxX: x0 + totalW, maxY: y0 + btnH)
-        )
-    }
-
-    private func orientationButtonRects(leftOf zoom: ZoomButtonRects) -> OrientationButtonRects {
-        let btnH: Float = zoom.container.height
-        let segW: Float = 26
-        let totalW = segW * 2
-        let x0 = (zoom.container.minX - 6 - totalW).rounded(.down)
-        let y0 = zoom.container.minY
-        return OrientationButtonRects(
-            container: ScreenRect(minX: x0, minY: y0, maxX: x0 + totalW, maxY: y0 + btnH),
-            topDown: ScreenRect(minX: x0, minY: y0, maxX: x0 + segW, maxY: y0 + btnH),
-            leftToRight: ScreenRect(minX: x0 + segW, minY: y0, maxX: x0 + totalW, maxY: y0 + btnH)
         )
     }
 
@@ -639,17 +1024,14 @@ struct NetworkMapView: Screen {
     }
 
     private func worldToScreen(_ rect: NetworkMapRect, viewport: ScreenRect) -> ScreenRect {
+        // Unified exact floating-point camera projection (zero per-edge rounding drift during pan & zoom!)
         let p0 = worldToScreen(NetworkMapPoint(x: rect.minX, y: rect.minY), viewport: viewport)
         let p1 = worldToScreen(NetworkMapPoint(x: rect.maxX, y: rect.maxY), viewport: viewport)
-        return ScreenRect(
-            minX: p0.x.rounded(.down),
-            minY: p0.y.rounded(.down),
-            maxX: p1.x.rounded(.down),
-            maxY: p1.y.rounded(.down)
-        )
+        return ScreenRect(minX: p0.x, minY: p0.y, maxX: p1.x, maxY: p1.y)
     }
 
-    /// Computes exact screen bounding rects for the frameless 14x14/16x16 service icons inside a node card.
+    /// Computes exact screen bounding rects for the frameless service icons inside a node card
+    /// using the exact same linear camera scale `z` as the card itself so nothing swims during zoom/pan.
     private func computeServiceIconRects(
         for node: NetworkMapNode,
         in card: ScreenRect
@@ -659,21 +1041,22 @@ struct NetworkMapView: Screen {
 
         let z = mapState.zoom
         let isHub = (node.kind == .hub)
-        let padX = max(5.0, (8.0 * z).rounded())
-        let mainIconDim = max(16.0, min(32.0, ((isHub ? 30.0 : 26.0) * z).rounded()))
-        let textX = (card.minX + padX + mainIconDim + max(5.0, (7.0 * z).rounded())).rounded()
-        let titleFontSize = max(9.5, min(14.5, (isHub ? 13.5 : 12.5) * z))
-        let svcDim = max(11.0, min(16.0, (14.0 * z).rounded()))
-        let svcGap = max(3.0, (5.0 * z).rounded())
-        let rowGap = max(2.0, (3.0 * z).rounded())
+        let isGateway = node.kind.isGateway
+        let padX: Float = 8.0 * z
+        let mainIconDim: Float = (isHub ? 30.0 : (isGateway ? 24.0 : 26.0)) * z
+        let textX = card.minX + padX + mainIconDim + 7.0 * z
+        let titleFontSize: Float = (isHub ? 13.5 : 12.5) * z
+        let svcDim: Float = 14.0 * z
+        let svcGap: Float = 5.0 * z
+        let rowGap: Float = 3.0 * z
         let totalContentH = titleFontSize + rowGap + svcDim
-        let startY = (card.minY + (card.height - totalContentH) * 0.5).rounded()
-        let iconY = (startY + titleFontSize + rowGap).rounded()
+        let startY = card.minY + (card.height - totalContentH) * 0.5
+        let iconY = startY + titleFontSize + rowGap
 
         var out: [(NetworkMapServiceCapability, ScreenRect)] = []
         var cx = textX
         for cap in svcs {
-            if cx + svcDim > card.maxX - 4 { break }
+            if cx + svcDim > card.maxX - 4.0 * z { break }
             out.append((cap, ScreenRect(minX: cx, minY: iconY, maxX: cx + svcDim, maxY: iconY + svcDim)))
             cx += svcDim + svcGap
         }
@@ -694,10 +1077,36 @@ struct NetworkMapView: Screen {
 
     private func handleViewportHoverAndWheel(
         hovered: Bool,
-        viewportRect: ScreenRect
+        viewportRect: ScreenRect,
+        scrollbars: ScrollbarLayout
     ) {
         let mouse = UI.mousePos
         let leftDown = UI.isMouseDown(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue))
+
+        if let sbAxis = mapState.draggingScrollbarAxis {
+            if leftDown {
+                if sbAxis == 1, let h = scrollbars.horizontal {
+                    let dx = mouse.x - mapState.scrollbarDragStartMouse.x
+                    let worldSpan = max(1.0, h.unionMax - h.unionMin)
+                    let minPan = h.unionMin + h.viewSpan * 0.5
+                    let maxPan = h.unionMax - h.viewSpan * 0.5
+                    let target = mapState.scrollbarDragStartPan.x + (dx / h.trackPixels) * worldSpan
+                    mapState.panX = min(maxPan, max(minPan, target))
+                    mapState.hasManualCamera = true
+                } else if sbAxis == 0, let v = scrollbars.vertical {
+                    let dy = mouse.y - mapState.scrollbarDragStartMouse.y
+                    let worldSpan = max(1.0, v.unionMax - v.unionMin)
+                    let minPan = v.unionMin + v.viewSpan * 0.5
+                    let maxPan = v.unionMax - v.viewSpan * 0.5
+                    let target = mapState.scrollbarDragStartPan.y + (dy / v.trackPixels) * worldSpan
+                    mapState.panY = min(maxPan, max(minPan, target))
+                    mapState.hasManualCamera = true
+                }
+            } else {
+                mapState.draggingScrollbarAxis = nil
+            }
+            return
+        }
 
         if mapState.isDraggingPan {
             if leftDown {
@@ -706,6 +1115,7 @@ struct NetworkMapView: Screen {
                 if dx * dx + dy * dy > 9 {
                     mapState.didDragBeyondThreshold = true
                     mapState.hasManualCamera = true
+                    mapState.cancelSmoothPan()
                 }
                 if mapState.didDragBeyondThreshold {
                     mapState.panX = mapState.dragStartPan.x - dx / max(0.1, mapState.zoom)
@@ -719,14 +1129,33 @@ struct NetworkMapView: Screen {
         guard hovered else { return }
 
         // Trackpad & scroll-wheel ergonomics:
+        // - Native macOS trackpad pinch-to-zoom (`NSEventTypeMagnify`) ZOOMS anchored around the cursor!
+        // - Ctrl+Scroll / Cmd+Scroll ZOOMS anchored cleanly around the cursor!
         // - Two-finger scroll (MouseWheel / MouseWheelH WITHOUT Ctrl/Cmd) PANS smoothly in X & Y!
-        // - Pinch-to-zoom / Ctrl+Scroll / Cmd+Scroll ZOOMS anchored cleanly around the cursor!
+        let pinchDelta = UI.consumePinchMagnification()
         let io = UI.io.pointee
         let wheelY = io.MouseWheel
         let wheelX = io.MouseWheelH
         let isZoomGesture = io.KeyCtrl || io.KeySuper
 
-        if isZoomGesture && abs(wheelY) > 0.001 {
+        if abs(pinchDelta) > 0.0001 {
+            mapState.cancelSmoothPan()
+            let oldZoom = mapState.zoom
+            let clamped = min(max(pinchDelta, -0.5), 0.5)
+            let factor = max(0.5, min(2.0, 1.0 + clamped))
+            let newZoom = min(2.2, max(0.32, oldZoom * factor))
+            if abs(newZoom - oldZoom) > 0.0001 {
+                let cx = viewportRect.minX + viewportRect.size.x * 0.5
+                let cy = viewportRect.minY + viewportRect.size.y * 0.5
+                let worldMouseX = mapState.panX + (mouse.x - cx) / oldZoom
+                let worldMouseY = mapState.panY + (mouse.y - cy) / oldZoom
+                mapState.zoom = newZoom
+                mapState.panX = worldMouseX - (mouse.x - cx) / newZoom
+                mapState.panY = worldMouseY - (mouse.y - cy) / newZoom
+                mapState.hasManualCamera = true
+            }
+        } else if isZoomGesture && abs(wheelY) > 0.001 {
+            mapState.cancelSmoothPan()
             let oldZoom = mapState.zoom
             let clampedDelta = min(max(wheelY, -3.0), 3.0)
             let factor: Float = clampedDelta >= 0
@@ -744,6 +1173,7 @@ struct NetworkMapView: Screen {
                 mapState.hasManualCamera = true
             }
         } else if abs(wheelX) > 0.001 || abs(wheelY) > 0.001 {
+            mapState.cancelSmoothPan()
             let panStep: Float = 40.0 / max(0.2, mapState.zoom)
             mapState.panX -= wheelX * panStep
             mapState.panY -= wheelY * panStep
@@ -754,11 +1184,64 @@ struct NetworkMapView: Screen {
     private func handleViewportMouseDown(
         screenNodes: [RenderedNodeInfo],
         orientButtons: OrientationButtonRects,
-        zoomButtons: ZoomButtonRects
+        zoomButtons: ZoomButtonRects,
+        scrollbars: ScrollbarLayout
     ) {
         let mouse = UI.mousePos
         mapState.didDragBeyondThreshold = false
-        if zoomButtons.container.contains(mouse)
+        if let h = scrollbars.horizontal, h.barRect.contains(mouse) {
+            mapState.cancelSmoothPan()
+            mapState.isDraggingPan = false
+            let arrowW: Float = 16
+            let trackMin = h.barRect.minX + arrowW
+            let trackMax = h.barRect.maxX - arrowW
+            let thumbMin = trackMin + h.grabMin * max(1, trackMax - trackMin)
+            let thumbMax = trackMin + h.grabMax * max(1, trackMax - trackMin)
+            if mouse.x < trackMin {
+                mapState.panX -= 56.0 / max(0.2, mapState.zoom)
+                mapState.hasManualCamera = true
+            } else if mouse.x > trackMax {
+                mapState.panX += 56.0 / max(0.2, mapState.zoom)
+                mapState.hasManualCamera = true
+            } else if mouse.x >= thumbMin && mouse.x <= thumbMax {
+                mapState.draggingScrollbarAxis = 1
+                mapState.scrollbarDragStartMouse = mouse
+                mapState.scrollbarDragStartPan = ImVec2(mapState.panX, mapState.panY)
+            } else {
+                // Page scroll toward click point
+                let step = h.viewSpan * 0.75
+                mapState.panX += (mouse.x < thumbMin ? -step : step)
+                mapState.hasManualCamera = true
+            }
+            return
+        }
+        if let v = scrollbars.vertical, v.barRect.contains(mouse) {
+            mapState.cancelSmoothPan()
+            mapState.isDraggingPan = false
+            let arrowH: Float = 16
+            let trackMin = v.barRect.minY + arrowH
+            let trackMax = v.barRect.maxY - arrowH
+            let thumbMin = trackMin + v.grabMin * max(1, trackMax - trackMin)
+            let thumbMax = trackMin + v.grabMax * max(1, trackMax - trackMin)
+            if mouse.y < trackMin {
+                mapState.panY -= 56.0 / max(0.2, mapState.zoom)
+                mapState.hasManualCamera = true
+            } else if mouse.y > trackMax {
+                mapState.panY += 56.0 / max(0.2, mapState.zoom)
+                mapState.hasManualCamera = true
+            } else if mouse.y >= thumbMin && mouse.y <= thumbMax {
+                mapState.draggingScrollbarAxis = 0
+                mapState.scrollbarDragStartMouse = mouse
+                mapState.scrollbarDragStartPan = ImVec2(mapState.panX, mapState.panY)
+            } else {
+                let step = v.viewSpan * 0.75
+                mapState.panY += (mouse.y < thumbMin ? -step : step)
+                mapState.hasManualCamera = true
+            }
+            return
+        }
+        if scrollbars.cornerRect?.contains(mouse) == true
+            || zoomButtons.container.contains(mouse)
             || orientButtons.container.contains(mouse) {
             mapState.isDraggingPan = false
             return
@@ -774,14 +1257,22 @@ struct NetworkMapView: Screen {
 
     private func handleViewportTap(
         viewportRect: ScreenRect,
+        layout: NetworkMapLayout,
         screenNodes: [RenderedNodeInfo],
         orientButtons: OrientationButtonRects,
         zoomButtons: ZoomButtonRects,
+        scrollbars: ScrollbarLayout,
         bounds: NetworkMapRect
     ) {
         let mouse = UI.mousePos
-        // Pointer click always clears keyboard-only focus ring (`focus-visible`)!
+        // Pointer click on the map clears keyboard-only focus ring, service-icon focus, and any toolbar widget NavFocus!
         mapState.isKeyboardFocusVisible = false
+        mapState.focusedServiceCapability = nil
+        CImGui_CancelNavMoveThisFrame()
+
+        if scrollbars.contains(mouse) {
+            return
+        }
 
         if mapState.didDragBeyondThreshold {
             mapState.didDragBeyondThreshold = false
@@ -796,24 +1287,72 @@ struct NetworkMapView: Screen {
             return
         }
         if zoomButtons.zoomOut.contains(mouse) {
+            mapState.cancelSmoothPan()
             mapState.zoom = max(0.32, mapState.zoom / 1.18)
             mapState.hasManualCamera = true
             return
         }
         if zoomButtons.fit.contains(mouse) {
+            mapState.cancelSmoothPan()
             mapState.hasManualCamera = false
             mapState.fit(bounds: bounds, in: viewportRect.size)
             return
         }
         if zoomButtons.zoomIn.contains(mouse) {
+            mapState.cancelSmoothPan()
             mapState.zoom = min(2.2, mapState.zoom * 1.18)
             mapState.hasManualCamera = true
             return
+        }
+        // Check if clicking one of the mini 14x14 service icons inside a node card -> launch that service's default action!
+        for entry in screenNodes.reversed() {
+            guard entry.rect.contains(mouse) else { continue }
+            for (cap, iconRect) in entry.serviceIconRects where iconRect.contains(mouse) {
+                let node = entry.layout.node
+                mapState.selectedNodeID = node.id
+                mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
+                triggerServiceIconAction(capability: cap, on: node)
+                return
+            }
+            break
         }
         if let hit = hitTestNode(at: mouse, screenNodes: screenNodes) {
             mapState.selectedNodeID = hit.id
         } else {
             mapState.selectedNodeID = nil
+        }
+    }
+
+    /// Launches the default action for a clicked mini service icon inside a Network Map node card.
+    private func triggerServiceIconAction(
+        capability: NetworkMapServiceCapability,
+        on node: NetworkMapNode
+    ) {
+        if node.kind == .hub {
+            switch capability {
+            case .afp: state.openAppleShareSettingsWindow()
+            case .pap: state.openPrintersWindow()
+            case .macIP: state.openMacIPSettingsWindow()
+            case .time: state.openTimeSettingsWindow()
+            case .router: state.openRouterSettingsWindow()
+            case .p2p: state.openP2PSettingsWindow()
+            case .ana, .timbuktu, .ppc, .workstation, .other:
+                state.openSettingsWindow()
+            }
+            return
+        }
+
+        switch capability {
+        case .afp:
+            state.connectNetworkMapNodeAFP(node)
+        case .pap:
+            state.printToNetworkMapNode(node)
+        case .ana, .timbuktu:
+            state.openRemoteControlForNetworkMapNode(node)
+        case .ppc:
+            state.openProgramLinkingForNetworkMapNode(node)
+        case .macIP, .time, .router, .p2p, .workstation, .other:
+            state.openNetworkMapInspector(for: node)
         }
     }
 
@@ -902,6 +1441,8 @@ struct NetworkMapView: Screen {
             return icons.macSystem6_32 != ImTextureID_Invalid ? icons.macSystem6_32 : icons.monitor32
         case .macSystem7:
             return icons.macSystem7_32 != ImTextureID_Invalid ? icons.macSystem7_32 : icons.monitor32
+        case .macOS8:
+            return icons.finder32 != ImTextureID_Invalid ? icons.finder32 : icons.macOS9_32
         case .macOS9:
             return icons.macOS9_32 != ImTextureID_Invalid ? icons.macOS9_32 : icons.monitor32
         case .fileServer:
@@ -950,6 +1491,7 @@ struct NetworkMapView: Screen {
         selectedNodeID: String?,
         orientButtons: OrientationButtonRects,
         zoomButtons: ZoomButtonRects,
+        scrollbars: ScrollbarLayout,
         isDark: Bool,
         isActiveWindow: Bool
     ) {
@@ -958,72 +1500,100 @@ struct NetworkMapView: Screen {
         let x1 = rect.maxX.rounded(.down)
         let y1 = rect.maxY.rounded(.down)
 
-        // 1. Frameless edge-to-edge Classic Mac 2x2 Dither canvas background (tiled 128x128 texture)
+        // 1. Frameless edge-to-edge Classic Mac 2x2 Dither canvas background (crisp 1:1 screen-space dither)
         CImGui_DrawListPushClipRect(dl, x0, y0, x1, y1, true)
         drawClassicMacDitherBackground(dl: dl, x0: x0, y0: y0, x1: x1, y1: y1, isDark: isDark)
 
-        // 2. Pixel-crisp 90° orthogonal wires (zero 1px corner notches, symmetric per-segment dashes/dots)
+        // Emit ALL world-space map geometry (wires, tap dots, pulses, cards, icons, LEDs, AND text)
+        // in crisp 1.0x world coordinates, then apply ONE unified GPU vertex affine transform so
+        // every glyph and pixel pans & zooms as a single rigid sheet with zero jumping or swimming!
+        let worldVtxStart = CImGui_DrawListGetVtxCount(dl)
+
+        // 2. Pixel-crisp 90° orthogonal wires in 1.0x world space
         for edgeLayout in layout.edges {
-            drawOrthogonalEdge(
+            drawOrthogonalEdgeWorld(
                 dl: dl,
                 edgeLayout: edgeLayout,
-                viewport: rect,
                 isDark: isDark
             )
         }
 
-        // 3. Crisp 5x5 pixel square tap dots at EVERY device tap point along fabric spines (never on top trunk!)
-        let dotSide = max(4.0, (5.0 * mapState.zoom).rounded())
-        let dotHalf = (dotSide * 0.5).rounded(.down)
+        // 3. Crisp 5x5 pixel square tap dots at EVERY device tap point along fabric spines (1.0x world space)
+        let dotHalf: Float = 2.5
         for dot in layout.tapDots {
-            let sp = worldToScreen(NetworkMapPoint(x: dot.x, y: dot.y), viewport: rect)
-            let sx = sp.x.rounded()
-            let sy = sp.y.rounded()
+            let sx = Float(dot.x)
+            let sy = Float(dot.y)
             let col = fabricColor(dot.fabric, dark: isDark)
             CImGui_DrawListAddRectFilled(
                 dl,
                 sx - dotHalf,
                 sy - dotHalf,
-                sx - dotHalf + dotSide,
-                sy - dotHalf + dotSide,
+                sx + dotHalf,
+                sy + dotHalf,
                 col
             )
         }
 
-        // 4. Live hard-edged 6x6 pixel square packet pulses gliding along exact 90° wires
+        // 4. Live hard-edged 6x6 pixel square packet pulses gliding along exact 90° wires (1.0x world space)
         for pulse in mapState.activePulses {
             let worldPt = NetworkMapLayout.interpolate(path: pulse.path, at: pulse.progress)
-            let sp = worldToScreen(worldPt, viewport: rect)
-            let px = sp.x.rounded()
-            let py = sp.y.rounded()
+            let px = Float(worldPt.x)
+            let py = Float(worldPt.y)
             let col = fabricColor(pulse.fabric, dark: isDark)
             let white = IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
-            // Hard-edged 6x6 square + crisp 1px white border (zero soft blur halo!)
             CImGui_DrawListAddRectFilled(dl, px - 4, py - 4, px + 4, py + 4, white)
             CImGui_DrawListAddRectFilled(dl, px - 3, py - 3, px + 3, py + 3, col)
         }
 
-        // 5. Ultra-clean Platinum node cards (zero subtext, zero hover flash, frameless service icons, 5x5 LED)
+        // 5. Ultra-clean Platinum node cards in 1.0x world space
         for entry in screenNodes {
             let node = entry.layout.node
             let isSelected = (node.id == selectedNodeID)
-            let showKeyboardFocus = isSelected && mapState.isKeyboardFocusVisible && isActiveWindow
-            drawNodeCard(
+            let focusedSvc: NetworkMapServiceCapability? =
+                (isSelected && mapState.isKeyboardFocusVisible && isActiveWindow)
+                ? mapState.focusedServiceCapability
+                : nil
+            let showCardFocus = isSelected && mapState.isKeyboardFocusVisible && isActiveWindow && focusedSvc == nil
+            drawNodeCardWorld(
                 dl: dl,
-                entry: entry,
+                layoutNode: entry.layout,
                 isSelected: isSelected,
-                showKeyboardFocus: showKeyboardFocus,
+                showKeyboardFocus: showCardFocus,
+                focusedServiceCapability: focusedSvc,
                 ledMode: mapState.nodeLEDs[node.id]?.mode,
                 isDark: isDark,
                 isActiveWindow: isActiveWindow
             )
         }
 
-        // 6. Compact Platinum orientation toggle (`Top-Down` | `Left-to-Right`) beside zoom strip
-        drawOrientationControls(dl: dl, buttons: orientButtons, isDark: isDark)
+        // Transform ALL world-space vertices (cards, borders, icons, LEDs, wires, AND text glyphs) together!
+        let cx = rect.minX + rect.size.x * 0.5
+        let cy = rect.minY + rect.size.y * 0.5
+        CImGui_DrawListTransformVertices(dl, worldVtxStart, cx, cy, mapState.panX, mapState.panY, mapState.zoom)
 
-        // 7. Crisp pixel-icon zoom controls (`Zoom Out` | `Fit to Window` | `Zoom In`) inside canvas
-        drawZoomControls(dl: dl, buttons: zoomButtons, isDark: isDark)
+        // 6. Compact Platinum orientation toggle (`Top-Down` | `Left-to-Right`) beside zoom strip
+        drawOrientationControls(dl: dl, buttons: orientButtons, isDark: isDark, isActiveWindow: isActiveWindow)
+
+        // 7. Crisp Classic Mac Platinum icon zoom controls (`Zoom Out` | `Fit to Window` | `Zoom In`) inside canvas
+        drawZoomControls(dl: dl, buttons: zoomButtons, isDark: isDark, isActiveWindow: isActiveWindow)
+
+        // 7b. Vertical CDEF 24 Platinum scrollbar hugs the right edge (horizontal lives in bottom WDEF bar)
+        if let v = scrollbars.vertical {
+            platinum_draw_scrollbar(
+                dl,
+                Int32(v.barRect.minX.rounded()),
+                Int32(v.barRect.minY.rounded()),
+                Int32(v.barRect.maxX.rounded()),
+                Int32(v.barRect.maxY.rounded()),
+                0, // 0 = vertical
+                v.grabMin,
+                v.grabMax,
+                isActiveWindow,
+                mapState.draggingScrollbarAxis == 0,
+                0,
+                isActiveWindow
+            )
+        }
 
         // 8. Instant Classic Mac Platinum tooltip for service icons, orientation, and zoom buttons
         drawHoverTooltipIfNeeded(
@@ -1066,10 +1636,9 @@ struct NetworkMapView: Screen {
         }
     }
 
-    private func drawOrthogonalEdge(
+    private func drawOrthogonalEdgeWorld(
         dl: UnsafeMutablePointer<ImDrawList>,
         edgeLayout: NetworkMapEdgeLayout,
-        viewport: ScreenRect,
         isDark: Bool
     ) {
         let pts = edgeLayout.points
@@ -1077,41 +1646,36 @@ struct NetworkMapView: Screen {
         let color = edgeLayout.edge.isTrunk
             ? trunkColor(dark: isDark)
             : fabricColor(edgeLayout.edge.fabric, dark: isDark)
-        let stroke = max(2.0, (2.0 * mapState.zoom).rounded())
-        let halfLo = (stroke * 0.5).rounded(.down)
-        let halfHi = stroke - halfLo
+        let half: Float = 1.0
 
         for i in 0..<(pts.count - 1) {
-            let sp0 = worldToScreen(pts[i], viewport: viewport)
-            let sp1 = worldToScreen(pts[i + 1], viewport: viewport)
-            let ax = sp0.x.rounded()
-            let ay = sp0.y.rounded()
-            let bx = sp1.x.rounded()
-            let by = sp1.y.rounded()
+            let ax = Float(pts[i].x)
+            let ay = Float(pts[i].y)
+            let bx = Float(pts[i + 1].x)
+            let by = Float(pts[i + 1].y)
 
             switch edgeLayout.edge.style {
             case .solid:
-                // Exact half-stroke corner overlap via AddRectFilled -> ZERO 1px corner notches!
                 if abs(ay - by) <= 0.5 {
-                    let minX = min(ax, bx) - halfLo
-                    let maxX = max(ax, bx) + halfHi
-                    CImGui_DrawListAddRectFilled(dl, minX, ay - halfLo, maxX, ay + halfHi, color)
+                    let minX = min(ax, bx) - half
+                    let maxX = max(ax, bx) + half
+                    CImGui_DrawListAddRectFilled(dl, minX, ay - half, maxX, ay + half, color)
                 } else {
-                    let minY = min(ay, by) - halfLo
-                    let maxY = max(ay, by) + halfHi
-                    CImGui_DrawListAddRectFilled(dl, ax - halfLo, minY, ax + halfHi, maxY, color)
+                    let minY = min(ay, by) - half
+                    let maxY = max(ay, by) + half
+                    CImGui_DrawListAddRectFilled(dl, ax - half, minY, ax + half, maxY, color)
                 }
 
             case .dashed:
                 drawSymmetricPatternSegment(
                     dl: dl,
                     ax: ax, ay: ay, bx: bx, by: by,
-                    targetPeriod: 8.0 * mapState.zoom,
-                    gap: max(2.5, 3.5 * mapState.zoom),
+                    targetPeriod: 8.0,
+                    gap: 3.5,
                     minCount: 2,
-                    minMark: 2.2,
-                    halfLo: halfLo,
-                    halfHi: halfHi,
+                    minMark: 2.0,
+                    halfLo: half,
+                    halfHi: half,
                     color: color
                 )
 
@@ -1119,12 +1683,12 @@ struct NetworkMapView: Screen {
                 drawSymmetricPatternSegment(
                     dl: dl,
                     ax: ax, ay: ay, bx: bx, by: by,
-                    targetPeriod: 5.0 * mapState.zoom,
-                    gap: max(2.0, 2.5 * mapState.zoom),
+                    targetPeriod: 5.0,
+                    gap: 2.5,
                     minCount: 3,
-                    minMark: 1.5,
-                    halfLo: halfLo,
-                    halfHi: halfHi,
+                    minMark: 1.4,
+                    halfLo: half,
+                    halfHi: half,
                     color: color
                 )
             }
@@ -1162,8 +1726,8 @@ struct NetworkMapView: Screen {
 
         let start = isHorizontal ? min(ax, bx) : min(ay, by)
         for i in 0..<count {
-            let s0 = (start + Float(i) * (mark + gap)).rounded()
-            let s1 = (start + Float(i) * (mark + gap) + mark).rounded()
+            let s0 = start + Float(i) * (mark + gap)
+            let s1 = s0 + mark
             guard s1 > s0 else { continue }
             if isHorizontal {
                 CImGui_DrawListAddRectFilled(dl, s0, ay - halfLo, s1, ay + halfHi, color)
@@ -1187,23 +1751,22 @@ struct NetworkMapView: Screen {
         return IM_COL32(r, g, b, 0xFF)
     }
 
-    private func drawNodeCard(
+    private func drawNodeCardWorld(
         dl: UnsafeMutablePointer<ImDrawList>,
-        entry: RenderedNodeInfo,
+        layoutNode: NetworkMapNodeLayout,
         isSelected: Bool,
         showKeyboardFocus: Bool,
+        focusedServiceCapability: NetworkMapServiceCapability?,
         ledMode: NetworkMapLEDMode?,
         isDark: Bool,
         isActiveWindow: Bool
     ) {
-        let node = entry.layout.node
-        let card = entry.rect
-        let x0 = card.minX
-        let y0 = card.minY
-        let x1 = card.maxX
-        let y1 = card.maxY
-        let h = card.height
-        let z = mapState.zoom
+        let node = layoutNode.node
+        let x0 = Float(layoutNode.rect.minX)
+        let y0 = Float(layoutNode.rect.minY)
+        let x1 = Float(layoutNode.rect.maxX)
+        let y1 = Float(layoutNode.rect.maxY)
+        let h = y1 - y0
 
         let isHub = (node.kind == .hub)
         let isGateway = node.kind.isGateway
@@ -1211,12 +1774,7 @@ struct NetworkMapView: Screen {
         // 1px stepped pixel-notched Classic Mac OS 9 drop shadow (zero anti-aliased rounding!)
         let dropX: Float = 2.0
         let dropY: Float = 2.0
-        let dropCol: ImU32
-        if isHub && !isDark {
-            dropCol = IM_COL32(0x22, 0x35, 0x77, 0x48)
-        } else {
-            dropCol = isDark ? IM_COL32(0x00, 0x00, 0x00, 0x72) : IM_COL32(0x00, 0x00, 0x00, 0x29)
-        }
+        let dropCol: ImU32 = isDark ? IM_COL32(0x00, 0x00, 0x00, 0x72) : IM_COL32(0x00, 0x00, 0x00, 0x29)
         // Notched shadow rectangle omitting the 4 single corner pixels
         CImGui_DrawListAddRectFilled(dl, x0 + dropX + 1, y0 + dropY, x1 + dropX - 1, y1 + dropY, dropCol)
         CImGui_DrawListAddRectFilled(dl, x0 + dropX, y0 + dropY + 1, x1 + dropX, y1 + dropY - 1, dropCol)
@@ -1230,7 +1788,45 @@ struct NetworkMapView: Screen {
         let titleCol: ImU32
 
         if isSelected {
-            if isActiveWindow {
+            if isGateway {
+                // Preserve the gateway's fabric-tinted Platinum surface (slightly brightened when selected)
+                // so LocalTalk stays warm amber, EtherTalk stays cool blue, and P2P stays soft violet!
+                let fcU32 = fabricColor(node.fabric, dark: isDark)
+                let fcRGB: (Float, Float, Float) = (
+                    Float(fcU32 & 0xFF) / 255.0,
+                    Float((fcU32 >> 8) & 0xFF) / 255.0,
+                    Float((fcU32 >> 16) & 0xFF) / 255.0
+                )
+                let gwBase: (Float, Float, Float) = isDark
+                    ? (0x2B as Float / 255.0, 0x2E as Float / 255.0, 0x38 as Float / 255.0)
+                    : (0xF4 as Float / 255.0, 0xF4 as Float / 255.0, 0xF7 as Float / 255.0)
+                fillCol = blendU32(base: gwBase, tint: fcRGB, factor: isDark ? 0.22 : 0.16)
+                if isActiveWindow {
+                    let acc = UI.platinumHighlightColor
+                    let accentRGB = (acc.x, acc.y, acc.z)
+                    if isDark {
+                        let brightAccent: (Float, Float, Float) = (
+                            min(1.0, acc.x * 1.15 + 0.22),
+                            min(1.0, acc.y * 1.15 + 0.22),
+                            min(1.0, acc.z * 1.15 + 0.22)
+                        )
+                        borderCol = blendU32(base: brightAccent, tint: brightAccent, factor: 1.0)
+                        topLeftBevel = blendU32(base: gwBase, tint: brightAccent, factor: 0.32)
+                        botRightBevel = IM_COL32(0x00, 0x00, 0x00, 0x66)
+                        titleCol = IM_COL32(0xF6, 0xF8, 0xFF, 0xFF)
+                    } else {
+                        borderCol = blendU32(base: (0.0, 0.0, 0.0), tint: accentRGB, factor: 0.85)
+                        topLeftBevel = IM_COL32(0xFF, 0xFF, 0xFF, 0xCC)
+                        botRightBevel = blendU32(base: gwBase, tint: fcRGB, factor: 0.36)
+                        titleCol = IM_COL32(0x0E, 0x16, 0x33, 0xFF)
+                    }
+                } else {
+                    borderCol = isDark ? IM_COL32(0x6E, 0x72, 0x86, 0xFF) : IM_COL32(0x66, 0x66, 0x6E, 0xFF)
+                    topLeftBevel = isDark ? IM_COL32(0xFF, 0xFF, 0xFF, 0x1A) : IM_COL32(0xFF, 0xFF, 0xFF, 0xB3)
+                    botRightBevel = isDark ? IM_COL32(0x00, 0x00, 0x00, 0x59) : IM_COL32(0x00, 0x00, 0x00, 0x1F)
+                    titleCol = isDark ? IM_COL32(0xDC, 0xDF, 0xEA, 0xFF) : IM_COL32(0x22, 0x22, 0x28, 0xFF)
+                }
+            } else if isActiveWindow {
                 let acc = UI.platinumHighlightColor
                 let accentRGB = (acc.x, acc.y, acc.z)
                 if isDark {
@@ -1263,11 +1859,21 @@ struct NetworkMapView: Screen {
         } else {
             if isHub {
                 fillCol = isDark ? IM_COL32(0x2B, 0x32, 0x4D, 0xFF) : IM_COL32(0xE6, 0xE8, 0xF2, 0xFF)
-                borderCol = isDark ? IM_COL32(0x7B, 0x9B, 0xFF, 0xFF) : IM_COL32(0x22, 0x35, 0x77, 0xFF)
-                topLeftBevel = isDark ? IM_COL32(0xFF, 0xFF, 0xFF, 0x1A) : IM_COL32(0xFF, 0xFF, 0xFF, 0xBF)
-                botRightBevel = isDark ? IM_COL32(0x00, 0x00, 0x00, 0x59) : IM_COL32(0x22, 0x35, 0x77, 0x40)
+                borderCol = isDark ? IM_COL32(0x55, 0x5A, 0x6E, 0xFF) : IM_COL32(0x22, 0x22, 0x22, 0xFF)
+                topLeftBevel = isDark ? IM_COL32(0xFF, 0xFF, 0xFF, 0x1A) : IM_COL32(0xFF, 0xFF, 0xFF, 0xB3)
+                botRightBevel = isDark ? IM_COL32(0x00, 0x00, 0x00, 0x59) : IM_COL32(0x00, 0x00, 0x00, 0x1F)
             } else if isGateway {
-                fillCol = isDark ? IM_COL32(0x25, 0x27, 0x30, 0xFF) : IM_COL32(0xEC, 0xEC, 0xEF, 0xFF)
+                // Subtle fabric-matched Platinum surface tint (11% Light / 15% Dark) with identical neutral border
+                let fcU32 = fabricColor(node.fabric, dark: isDark)
+                let fcRGB: (Float, Float, Float) = (
+                    Float(fcU32 & 0xFF) / 255.0,
+                    Float((fcU32 >> 8) & 0xFF) / 255.0,
+                    Float((fcU32 >> 16) & 0xFF) / 255.0
+                )
+                let gwBase: (Float, Float, Float) = isDark
+                    ? (0x25 as Float / 255.0, 0x27 as Float / 255.0, 0x30 as Float / 255.0)
+                    : (0xEC as Float / 255.0, 0xEC as Float / 255.0, 0xEF as Float / 255.0)
+                fillCol = blendU32(base: gwBase, tint: fcRGB, factor: isDark ? 0.15 : 0.11)
                 borderCol = isDark ? IM_COL32(0x4E, 0x52, 0x66, 0xFF) : IM_COL32(0x55, 0x55, 0x55, 0xFF)
                 topLeftBevel = isDark ? IM_COL32(0xFF, 0xFF, 0xFF, 0x1A) : IM_COL32(0xFF, 0xFF, 0xFF, 0xB3)
                 botRightBevel = isDark ? IM_COL32(0x00, 0x00, 0x00, 0x59) : IM_COL32(0x00, 0x00, 0x00, 0x1F)
@@ -1304,24 +1910,21 @@ struct NetworkMapView: Screen {
             CImGui_DrawListAddRectFilled(dl, x1, y0 - 1, x1 + 2, y1 + 1, ringCol)
         }
 
-        // 7x7 pixelated circle Classic Mac LED jewel in top-right corner (`led-pixelcircle`, zero anti-aliasing!)
+        // 7x7 pixelated circle Classic Mac LED jewel in exact 1.0x world space (transformed with card!)
         drawPixelCircleLED(
             dl: dl,
-            x: (x1 - 5.0 - 7.0).rounded(),
-            y: (y0 + 4.0).rounded(),
+            x: x1 - 12.0,
+            y: y0 + 4.0,
+            pixelScale: 1.0,
             mode: ledMode,
             isDark: isDark
         )
 
-        // Clip interior icon + title + frameless service icons
-        CImGui_DrawListPushClipRect(dl, x0 + 3, y0 + 2, x1 - 3, y1 - 2, true)
-
-        // Left pixel-art 32x32 icon (uniform 24x24 for all Level-2 gateways, 8px horizontal padding, 7px gap!)
-        let padX = max(5.0, (8.0 * z).rounded())
+        // Left pixel-art 32x32 icon in 1.0x world space (transformed coherently with card!)
+        let padX: Float = 8.0
         let baseIconDim: Float = isHub ? 30.0 : (isGateway ? 24.0 : 26.0)
-        let iconDim = max(16.0, min(32.0, (baseIconDim * z).rounded()))
-        let iconX = (x0 + padX).rounded()
-        let iconY = (y0 + (h - iconDim) * 0.5).rounded()
+        let iconX = x0 + padX
+        let iconY = y0 + (h - baseIconDim) * 0.5
         let tex = Self.iconTexture(for: node.icon, dark: isDark)
         if tex != ImTextureID_Invalid {
             CImGui_DrawListAddImage(
@@ -1329,52 +1932,66 @@ struct NetworkMapView: Screen {
                 tex,
                 iconX,
                 iconY,
-                iconX + iconDim,
-                iconY + iconDim,
+                iconX + baseIconDim,
+                iconY + baseIconDim,
                 IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
             )
         }
 
-        // Right column: Title ONLY + optional row of frameless 14x14/16x16 service icons (ZERO subtext!)
-        let textX = (iconX + iconDim + max(5.0, (7.0 * z).rounded())).rounded()
-        // Reserve 15px on top-right so title never collides with the 7x7 pixel-circle LED jewel
-        let textAvailW = max(18.0, (x1 - 15.0) - textX)
-
-        let titleFont = isHub ? (AppFonts.charcoalSmall ?? AppFonts.charcoal) : (AppFonts.charcoalSmall ?? AppFonts.charcoal)
-        let titleFontSize = max(9.5, min(14.5, (isHub ? 13.5 : 12.5) * z))
-        let hasSvcs = !entry.serviceIconRects.isEmpty
+        // Right column: Title + optional frameless 14x14 service icons in exact 1.0x world space!
+        let textX = iconX + baseIconDim + 7.0
+        let titleFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
+        let baseTitleSize: Float = isHub ? 13.5 : 12.5
+        let svcs = node.visibleCardServices
+        let hasSvcs = !svcs.isEmpty
+        let svcDim: Float = 14.0
+        let svcGap: Float = 5.0
+        let rowGap: Float = 3.0
 
         let titleY: Float
-        if hasSvcs, let firstSvc = entry.serviceIconRects.first {
-            let rowGap = max(2.0, (3.0 * z).rounded())
-            titleY = (firstSvc.rect.minY - rowGap - titleFontSize).rounded()
+        let svcIconY: Float
+        if hasSvcs {
+            let totalContentH = baseTitleSize + rowGap + svcDim
+            titleY = y0 + (h - totalContentH) * 0.5
+            svcIconY = titleY + baseTitleSize + rowGap
         } else {
-            titleY = (y0 + (h - titleFontSize) * 0.5).rounded()
+            titleY = y0 + (h - baseTitleSize) * 0.5
+            svcIconY = 0
         }
 
-        let scaleRatio = titleFontSize / 13.0
-        let clippedTitle = truncateText(node.title, maxWidth: textAvailW / max(0.2, scaleRatio), font: titleFont)
+        let worldTextAvailW = max(18.0, Float(layoutNode.rect.width) - 8.0 - baseIconDim - 7.0 - 15.0)
+        let baseScaleRatio = baseTitleSize / 13.0
+        let clippedTitle = truncateText(node.title, maxWidth: worldTextAvailW / baseScaleRatio, font: titleFont)
         clippedTitle.withCString { cstr in
-            CImGui_DrawListAddText(dl, titleFont, titleFontSize, textX, titleY, titleCol, cstr)
+            CImGui_DrawListAddTextUnclipped(dl, titleFont, baseTitleSize, textX, titleY, titleCol, cstr)
         }
 
-        // Frameless 14x14/16x16 Platinum service icons (5px spacing, ZERO gray border box!)
-        for (cap, sRect) in entry.serviceIconRects {
-            let svcTex = Self.serviceIconTexture(for: cap, node: node)
-            if svcTex != ImTextureID_Invalid {
-                CImGui_DrawListAddImage(
-                    dl,
-                    svcTex,
-                    sRect.minX,
-                    sRect.minY,
-                    sRect.maxX,
-                    sRect.maxY,
-                    IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
-                )
+        if hasSvcs {
+            var sx = textX
+            for cap in svcs {
+                if sx + svcDim > x1 - 4.0 { break }
+                let svcTex = Self.serviceIconTexture(for: cap, node: node)
+                if svcTex != ImTextureID_Invalid {
+                    if focusedServiceCapability == cap {
+                        let ringCol = UI.colorU32(UI.platinumFocusRingColor)
+                        CImGui_DrawListAddRectFilled(dl, sx - 2, svcIconY - 2, sx + svcDim + 2, svcIconY - 1, ringCol)
+                        CImGui_DrawListAddRectFilled(dl, sx - 2, svcIconY + svcDim + 1, sx + svcDim + 2, svcIconY + svcDim + 2, ringCol)
+                        CImGui_DrawListAddRectFilled(dl, sx - 2, svcIconY - 1, sx - 1, svcIconY + svcDim + 1, ringCol)
+                        CImGui_DrawListAddRectFilled(dl, sx + svcDim + 1, svcIconY - 1, sx + svcDim + 2, svcIconY + svcDim + 1, ringCol)
+                    }
+                    CImGui_DrawListAddImage(
+                        dl,
+                        svcTex,
+                        sx,
+                        svcIconY,
+                        sx + svcDim,
+                        svcIconY + svcDim,
+                        IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
+                    )
+                }
+                sx += svcDim + svcGap
             }
         }
-
-        CImGui_DrawListPopClipRect(dl)
     }
 
     /// Draws the exact 7x7 pixelated circle Classic Mac LED jewel (`led-pixelcircle`, zero anti-aliasing):
@@ -1385,6 +2002,7 @@ struct NetworkMapView: Screen {
         dl: UnsafeMutablePointer<ImDrawList>,
         x: Float,
         y: Float,
+        pixelScale s: Float,
         mode: NetworkMapLEDMode?,
         isDark: Bool
     ) {
@@ -1412,167 +2030,161 @@ struct NetworkMapView: Screen {
             }
         }
 
-        // Outer 7x7 stepped 1px ring (exact `led-pixelcircle` geometry)
-        CImGui_DrawListAddRectFilled(dl, x + 2, y + 0, x + 5, y + 1, outline) // y=0, x=2..4
-        CImGui_DrawListAddRectFilled(dl, x + 2, y + 6, x + 5, y + 7, outline) // y=6, x=2..4
-        CImGui_DrawListAddRectFilled(dl, x + 1, y + 1, x + 2, y + 2, outline) // (1,1)
-        CImGui_DrawListAddRectFilled(dl, x + 5, y + 1, x + 6, y + 2, outline) // (5,1)
-        CImGui_DrawListAddRectFilled(dl, x + 1, y + 5, x + 2, y + 6, outline) // (1,5)
-        CImGui_DrawListAddRectFilled(dl, x + 5, y + 5, x + 6, y + 6, outline) // (5,5)
-        CImGui_DrawListAddRectFilled(dl, x + 0, y + 2, x + 1, y + 5, outline) // x=0, y=2..4
-        CImGui_DrawListAddRectFilled(dl, x + 6, y + 2, x + 7, y + 5, outline) // x=6, y=2..4
+        // Outer 7x7 stepped ring scaled smoothly in exact lockstep with camera zoom
+        CImGui_DrawListAddRectFilled(dl, x + 2 * s, y + 0 * s, x + 5 * s, y + 1 * s, outline)
+        CImGui_DrawListAddRectFilled(dl, x + 2 * s, y + 6 * s, x + 5 * s, y + 7 * s, outline)
+        CImGui_DrawListAddRectFilled(dl, x + 1 * s, y + 1 * s, x + 2 * s, y + 2 * s, outline)
+        CImGui_DrawListAddRectFilled(dl, x + 5 * s, y + 1 * s, x + 6 * s, y + 2 * s, outline)
+        CImGui_DrawListAddRectFilled(dl, x + 1 * s, y + 5 * s, x + 2 * s, y + 6 * s, outline)
+        CImGui_DrawListAddRectFilled(dl, x + 5 * s, y + 5 * s, x + 6 * s, y + 6 * s, outline)
+        CImGui_DrawListAddRectFilled(dl, x + 0 * s, y + 2 * s, x + 1 * s, y + 5 * s, outline)
+        CImGui_DrawListAddRectFilled(dl, x + 6 * s, y + 2 * s, x + 7 * s, y + 5 * s, outline)
 
         // Inner stepped fill
-        CImGui_DrawListAddRectFilled(dl, x + 2, y + 1, x + 5, y + 2, fill)    // y=1, x=2..4
-        CImGui_DrawListAddRectFilled(dl, x + 1, y + 2, x + 6, y + 5, fill)    // y=2..4, x=1..5
-        CImGui_DrawListAddRectFilled(dl, x + 2, y + 5, x + 5, y + 6, fill)    // y=5, x=2..4
+        CImGui_DrawListAddRectFilled(dl, x + 2 * s, y + 1 * s, x + 5 * s, y + 2 * s, fill)
+        CImGui_DrawListAddRectFilled(dl, x + 1 * s, y + 2 * s, x + 6 * s, y + 5 * s, fill)
+        CImGui_DrawListAddRectFilled(dl, x + 2 * s, y + 5 * s, x + 5 * s, y + 6 * s, fill)
 
         // Crisp 1x1 specular highlight glint at (x+2, y+2)
-        CImGui_DrawListAddRectFilled(dl, x + 2, y + 2, x + 3, y + 3, glint)
+        CImGui_DrawListAddRectFilled(dl, x + 2 * s, y + 2 * s, x + 3 * s, y + 3 * s, glint)
     }
 
-    // MARK: - Compact Orientation Toggle & Pixel-Icon Zoom Controls
+    // MARK: - Compact Orientation Toggle & Classic Mac Platinum Icon Zoom Controls
 
-    private enum ZoomIconKind {
-        case zoomOut
-        case fit
-        case zoomIn
+    private func drawBevelIconSegment(
+        dl: UnsafeMutablePointer<ImDrawList>,
+        rect r: ScreenRect,
+        icon: ImTextureID,
+        isSelected: Bool,
+        isLeftCap: Bool,
+        isDark: Bool,
+        isActiveWindow: Bool
+    ) {
+        let l = Int32(r.minX.rounded())
+        let t = Int32(r.minY.rounded())
+        let rr = Int32(r.maxX.rounded())
+        let b = Int32(r.maxY.rounded())
+
+        platinum_draw_bevel_button(dl, l, t, rr, b, isActiveWindow, isSelected && isActiveWindow, isSelected, 0)
+
+        if isSelected && isActiveWindow {
+            let accent = UI.platinumHighlightColor
+            let acc = (accent.x, accent.y, accent.z)
+            let fillCol: ImU32
+            let tlShadow: ImU32
+            let brHighlight: ImU32
+
+            if isDark {
+                let darkBase: (Float, Float, Float) = (0.145, 0.155, 0.200)
+                let darkShade: (Float, Float, Float) = (0.075, 0.082, 0.110)
+                let brightAcc: (Float, Float, Float) = (
+                    min(1.0, acc.0 * 1.15 + 0.18),
+                    min(1.0, acc.1 * 1.15 + 0.18),
+                    min(1.0, acc.2 * 1.15 + 0.18)
+                )
+                fillCol = blendU32(base: darkBase, tint: acc, factor: 0.36)
+                tlShadow = blendU32(base: darkShade, tint: acc, factor: 0.20)
+                brHighlight = blendU32(base: darkBase, tint: brightAcc, factor: 0.44)
+            } else {
+                let lightPressed: (Float, Float, Float) = (0.76, 0.77, 0.80)
+                let darkEdge: (Float, Float, Float) = (0.34, 0.35, 0.40)
+                let lightEdge: (Float, Float, Float) = (0.94, 0.95, 0.98)
+                fillCol = blendU32(base: lightPressed, tint: acc, factor: 0.36)
+                tlShadow = blendU32(base: darkEdge, tint: acc, factor: 0.42)
+                brHighlight = blendU32(base: lightEdge, tint: acc, factor: 0.20)
+            }
+
+            let ix0 = r.minX + 1
+            let iy0 = r.minY + 1
+            let ix1 = r.maxX - 1
+            let iy1 = r.maxY - 1
+            CImGui_DrawListAddRectFilled(dl, ix0, iy0, ix1, iy1, fillCol)
+            CImGui_DrawListAddRectFilled(dl, ix0, iy0, ix1, iy0 + 1, tlShadow)
+            CImGui_DrawListAddRectFilled(dl, ix0, iy0, ix0 + 1, iy1, tlShadow)
+            CImGui_DrawListAddRectFilled(dl, ix0 + 1, iy1 - 1, ix1, iy1, brHighlight)
+            CImGui_DrawListAddRectFilled(dl, ix1 - 1, iy0 + 1, ix1, iy1, brHighlight)
+        }
+
+        if !isLeftCap {
+            let seamCol: ImU32 = !isActiveWindow
+                ? (isDark ? IM_COL32(0x46, 0x48, 0x52, 0xFF) : IM_COL32(0x99, 0x99, 0x99, 0xFF))
+                : (isDark ? IM_COL32(0x12, 0x13, 0x18, 0xFF) : IM_COL32(0x44, 0x44, 0x44, 0xFF))
+            CImGui_DrawListAddRectFilled(dl, r.minX, r.minY + 1, r.minX + 1, r.maxY - 1, seamCol)
+        }
+
+        if icon != ImTextureID_Invalid {
+            let iconSize: Float = 16
+            let pressShift: Float = (isSelected && isActiveWindow) ? 1.0 : 0.0
+            let ix = (r.minX + (r.width - iconSize) * 0.5).rounded() + pressShift
+            let iy = (r.minY + (r.height - iconSize) * 0.5).rounded() + pressShift
+            let iconTint: ImU32 = !isActiveWindow ? 0x99FFFFFF : 0xFFFFFFFF
+            CImGui_DrawListAddImage(dl, icon, ix, iy, ix + iconSize, iy + iconSize, iconTint)
+        }
     }
 
     private func drawOrientationControls(
         dl: UnsafeMutablePointer<ImDrawList>,
         buttons: OrientationButtonRects,
-        isDark: Bool
+        isDark: Bool,
+        isActiveWindow: Bool
     ) {
-        let items: [(ScreenRect, NetworkMapOrientation, Bool)] = [
-            (buttons.topDown, .topDown, true),
-            (buttons.leftToRight, .leftToRight, false),
-        ]
-        let borderCol: ImU32 = isDark ? IM_COL32(0x55, 0x5A, 0x6E, 0xFF) : IM_COL32(0x77, 0x77, 0x77, 0xFF)
-
-        for (r, orient, isFirst) in items {
-            let isSelected = (mapState.orientation == orient)
-            let fillCol: ImU32
-            let hiCol: ImU32
-            let shCol: ImU32
-            let glyphCol: ImU32
-
-            if isSelected {
-                fillCol = isDark ? IM_COL32(0x1C, 0x1E, 0x26, 0xF5) : IM_COL32(0xC4, 0xC4, 0xCC, 0xF5)
-                hiCol = isDark ? IM_COL32(0x12, 0x14, 0x1A, 0xFF) : IM_COL32(0x88, 0x88, 0x90, 0xFF)
-                shCol = isDark ? IM_COL32(0x3A, 0x3D, 0x4A, 0xFF) : IM_COL32(0xEC, 0xEC, 0xF0, 0xFF)
-                glyphCol = isDark ? IM_COL32(0xFF, 0xFF, 0xFF, 0xFF) : IM_COL32(0x00, 0x00, 0x00, 0xFF)
-            } else {
-                fillCol = isDark ? IM_COL32(0x28, 0x2A, 0x32, 0xF0) : IM_COL32(0xEC, 0xEC, 0xEE, 0xF0)
-                hiCol = isDark ? IM_COL32(0x46, 0x48, 0x54, 0xFF) : IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
-                shCol = isDark ? IM_COL32(0x16, 0x18, 0x1E, 0xFF) : IM_COL32(0xAA, 0xAA, 0xB2, 0xFF)
-                glyphCol = isDark ? IM_COL32(0xB8, 0xBD, 0xCE, 0xFF) : IM_COL32(0x33, 0x33, 0x3A, 0xFF)
-            }
-
-            CImGui_DrawListAddRectFilled(dl, r.minX, r.minY, r.maxX, r.maxY, fillCol)
-            CImGui_DrawListAddLine(dl, r.minX + 1, r.minY + 1.5, r.maxX - 1, r.minY + 1.5, hiCol, 1.0)
-            CImGui_DrawListAddLine(dl, r.minX + 1, r.maxY - 1.5, r.maxX - 1, r.maxY - 1.5, shCol, 1.0)
-            CImGui_DrawListAddLine(dl, r.minX, r.minY + 0.5, r.maxX, r.minY + 0.5, borderCol, 1.0)
-            CImGui_DrawListAddLine(dl, r.minX, r.maxY - 0.5, r.maxX, r.maxY - 0.5, borderCol, 1.0)
-            if isFirst {
-                CImGui_DrawListAddLine(dl, r.minX + 0.5, r.minY, r.minX + 0.5, r.maxY, borderCol, 1.0)
-            }
-            CImGui_DrawListAddLine(dl, r.maxX - 0.5, r.minY, r.maxX - 0.5, r.maxY, borderCol, 1.0)
-
-            // Crisp integer-pixel-snapped mini tree icon (12x12)
-            let cx = ((r.minX + r.maxX) * 0.5).rounded()
-            let cy = ((r.minY + r.maxY) * 0.5).rounded() + (isSelected ? 1.0 : 0.0)
-            if orient == .topDown {
-                // Top node box
-                CImGui_DrawListAddRectFilled(dl, cx - 3, cy - 6, cx + 3, cy - 3, glyphCol)
-                // Vertical drop + horizontal bar + 2 vertical drops
-                CImGui_DrawListAddRectFilled(dl, cx - 1, cy - 3, cx + 1, cy, glyphCol)
-                CImGui_DrawListAddRectFilled(dl, cx - 5, cy, cx + 5, cy + 1, glyphCol)
-                CImGui_DrawListAddRectFilled(dl, cx - 5, cy, cx - 4, cy + 3, glyphCol)
-                CImGui_DrawListAddRectFilled(dl, cx + 4, cy, cx + 5, cy + 3, glyphCol)
-                // Two bottom nodes
-                CImGui_DrawListAddRectFilled(dl, cx - 6, cy + 3, cx - 2, cy + 6, glyphCol)
-                CImGui_DrawListAddRectFilled(dl, cx + 2, cy + 3, cx + 6, cy + 6, glyphCol)
-            } else {
-                // Left node box
-                CImGui_DrawListAddRectFilled(dl, cx - 6, cy - 3, cx - 3, cy + 3, glyphCol)
-                // Horizontal stem + vertical bar + 2 horizontal taps
-                CImGui_DrawListAddRectFilled(dl, cx - 3, cy - 1, cx, cy + 1, glyphCol)
-                CImGui_DrawListAddRectFilled(dl, cx, cy - 5, cx + 1, cy + 5, glyphCol)
-                CImGui_DrawListAddRectFilled(dl, cx, cy - 5, cx + 3, cy - 4, glyphCol)
-                CImGui_DrawListAddRectFilled(dl, cx, cy + 4, cx + 3, cy + 5, glyphCol)
-                // Two right nodes
-                CImGui_DrawListAddRectFilled(dl, cx + 3, cy - 6, cx + 6, cy - 2, glyphCol)
-                CImGui_DrawListAddRectFilled(dl, cx + 3, cy + 2, cx + 6, cy + 6, glyphCol)
-            }
-        }
+        let icons = SystemIconTextures.shared
+        drawBevelIconSegment(
+            dl: dl,
+            rect: buttons.topDown,
+            icon: icons.mapTopDown16(dark: isDark),
+            isSelected: mapState.orientation == .topDown,
+            isLeftCap: true,
+            isDark: isDark,
+            isActiveWindow: isActiveWindow
+        )
+        drawBevelIconSegment(
+            dl: dl,
+            rect: buttons.leftToRight,
+            icon: icons.mapLeftRight16(dark: isDark),
+            isSelected: mapState.orientation == .leftToRight,
+            isLeftCap: false,
+            isDark: isDark,
+            isActiveWindow: isActiveWindow
+        )
     }
 
     private func drawZoomControls(
         dl: UnsafeMutablePointer<ImDrawList>,
         buttons: ZoomButtonRects,
-        isDark: Bool
+        isDark: Bool,
+        isActiveWindow: Bool
     ) {
-        let items: [(ScreenRect, ZoomIconKind, Bool)] = [
-            (buttons.zoomOut, .zoomOut, true),
-            (buttons.fit, .fit, false),
-            (buttons.zoomIn, .zoomIn, false),
-        ]
-        let borderCol: ImU32 = isDark ? IM_COL32(0x55, 0x5A, 0x6E, 0xFF) : IM_COL32(0x77, 0x77, 0x77, 0xFF)
-        let glyphCol: ImU32 = isDark ? IM_COL32(0xEC, 0xEE, 0xF4, 0xFF) : IM_COL32(0x11, 0x11, 0x11, 0xFF)
-        let fillCol: ImU32 = isDark ? IM_COL32(0x28, 0x2A, 0x32, 0xF0) : IM_COL32(0xEC, 0xEC, 0xEE, 0xF0)
-        let hiCol: ImU32 = isDark ? IM_COL32(0x46, 0x48, 0x54, 0xFF) : IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
-        let shCol: ImU32 = isDark ? IM_COL32(0x16, 0x18, 0x1E, 0xFF) : IM_COL32(0xAA, 0xAA, 0xB2, 0xFF)
-
-        for (r, kind, isFirst) in items {
-            CImGui_DrawListAddRectFilled(dl, r.minX, r.minY, r.maxX, r.maxY, fillCol)
-            CImGui_DrawListAddLine(dl, r.minX + 1, r.minY + 1.5, r.maxX - 1, r.minY + 1.5, hiCol, 1.0)
-            CImGui_DrawListAddLine(dl, r.minX + 1, r.maxY - 1.5, r.maxX - 1, r.maxY - 1.5, shCol, 1.0)
-            CImGui_DrawListAddLine(dl, r.minX, r.minY + 0.5, r.maxX, r.minY + 0.5, borderCol, 1.0)
-            CImGui_DrawListAddLine(dl, r.minX, r.maxY - 0.5, r.maxX, r.maxY - 0.5, borderCol, 1.0)
-            if isFirst {
-                CImGui_DrawListAddLine(dl, r.minX + 0.5, r.minY, r.minX + 0.5, r.maxY, borderCol, 1.0)
-            }
-            CImGui_DrawListAddLine(dl, r.maxX - 0.5, r.minY, r.maxX - 0.5, r.maxY, borderCol, 1.0)
-
-            // Crisp 12x12 integer-pixel-snapped icon centered in the Platinum button
-            let ix = ((r.minX + r.maxX) * 0.5 - 6.0).rounded()
-            let iy = ((r.minY + r.maxY) * 0.5 - 6.0).rounded()
-
-            switch kind {
-            case .zoomOut, .zoomIn:
-                // 9x9 stepped circular lens ring (center at (4, 4), 100% crisp integer pixels)
-                CImGui_DrawListAddRectFilled(dl, ix + 2, iy + 0, ix + 7, iy + 1, glyphCol) // top
-                CImGui_DrawListAddRectFilled(dl, ix + 2, iy + 8, ix + 7, iy + 9, glyphCol) // bottom
-                CImGui_DrawListAddRectFilled(dl, ix + 0, iy + 2, ix + 1, iy + 7, glyphCol) // left
-                CImGui_DrawListAddRectFilled(dl, ix + 8, iy + 2, ix + 9, iy + 7, glyphCol) // right
-                CImGui_DrawListAddRectFilled(dl, ix + 1, iy + 1, ix + 2, iy + 2, glyphCol) // TL corner
-                CImGui_DrawListAddRectFilled(dl, ix + 7, iy + 1, ix + 8, iy + 2, glyphCol) // TR corner
-                CImGui_DrawListAddRectFilled(dl, ix + 1, iy + 7, ix + 2, iy + 8, glyphCol) // BL corner
-                CImGui_DrawListAddRectFilled(dl, ix + 7, iy + 7, ix + 8, iy + 8, glyphCol) // BR corner
-                // Crisp 45-degree stepped magnifying glass handle
-                CImGui_DrawListAddRectFilled(dl, ix + 8, iy + 8, ix + 10, iy + 10, glyphCol)
-                CImGui_DrawListAddRectFilled(dl, ix + 9, iy + 9, ix + 11, iy + 11, glyphCol)
-                CImGui_DrawListAddRectFilled(dl, ix + 10, iy + 10, ix + 12, iy + 12, glyphCol)
-                // Centered '-' bar inside lens (and vertical stem for '+')
-                CImGui_DrawListAddRectFilled(dl, ix + 2, iy + 4, ix + 7, iy + 5, glyphCol)
-                if kind == .zoomIn {
-                    CImGui_DrawListAddRectFilled(dl, ix + 4, iy + 2, ix + 5, iy + 7, glyphCol)
-                }
-
-            case .fit:
-                // 4-corner frame brackets (4px arms) + centered 2x2 focus square
-                CImGui_DrawListAddRectFilled(dl, ix + 0, iy + 0, ix + 4, iy + 1, glyphCol)  // TL horiz
-                CImGui_DrawListAddRectFilled(dl, ix + 0, iy + 0, ix + 1, iy + 4, glyphCol)  // TL vert
-                CImGui_DrawListAddRectFilled(dl, ix + 8, iy + 0, ix + 12, iy + 1, glyphCol) // TR horiz
-                CImGui_DrawListAddRectFilled(dl, ix + 11, iy + 0, ix + 12, iy + 4, glyphCol) // TR vert
-                CImGui_DrawListAddRectFilled(dl, ix + 0, iy + 11, ix + 4, iy + 12, glyphCol) // BL horiz
-                CImGui_DrawListAddRectFilled(dl, ix + 0, iy + 8, ix + 1, iy + 12, glyphCol)  // BL vert
-                CImGui_DrawListAddRectFilled(dl, ix + 8, iy + 11, ix + 12, iy + 12, glyphCol) // BR horiz
-                CImGui_DrawListAddRectFilled(dl, ix + 11, iy + 8, ix + 12, iy + 12, glyphCol) // BR vert
-                CImGui_DrawListAddRectFilled(dl, ix + 5, iy + 5, ix + 7, iy + 7, glyphCol)   // center 2x2
-            }
-        }
+        let icons = SystemIconTextures.shared
+        let mouse = UI.mousePos
+        let leftDown = UI.isMouseDown(ImGuiMouseButton(ImGuiMouseButton_Left.rawValue))
+        drawBevelIconSegment(
+            dl: dl,
+            rect: buttons.zoomOut,
+            icon: icons.mapZoomOut16(dark: isDark),
+            isSelected: leftDown && buttons.zoomOut.contains(mouse),
+            isLeftCap: true,
+            isDark: isDark,
+            isActiveWindow: isActiveWindow
+        )
+        drawBevelIconSegment(
+            dl: dl,
+            rect: buttons.fit,
+            icon: icons.mapZoomFit16(dark: isDark),
+            isSelected: leftDown && buttons.fit.contains(mouse),
+            isLeftCap: false,
+            isDark: isDark,
+            isActiveWindow: isActiveWindow
+        )
+        drawBevelIconSegment(
+            dl: dl,
+            rect: buttons.zoomIn,
+            icon: icons.mapZoomIn16(dark: isDark),
+            isSelected: leftDown && buttons.zoomIn.contains(mouse),
+            isLeftCap: false,
+            isDark: isDark,
+            isActiveWindow: isActiveWindow
+        )
     }
 
     // MARK: - Instant Classic Mac Platinum Tooltip (Service Icons, Orientation & Zoom Controls)
@@ -1586,10 +2198,29 @@ struct NetworkMapView: Screen {
         zoomButtons: ZoomButtonRects,
         isDark: Bool
     ) {
+        // When keyboard-tabbing onto a mini service icon, show its 1-line Platinum tooltip even without mouse hover!
+        if mapState.isKeyboardFocusVisible,
+           let selID = mapState.selectedNodeID,
+           let focusedCap = mapState.focusedServiceCapability,
+           let entry = screenNodes.first(where: { $0.layout.id == selID }),
+           let (_, iconRect) = entry.serviceIconRects.first(where: { $0.capability == focusedCap }) {
+            let detail = Self.serviceTooltipDetail(for: entry.layout.node, capability: focusedCap, snapshot: snapshot)
+            drawPlatinumTooltip(
+                dl: dl,
+                anchor: iconRect,
+                bounds: canvasRect,
+                icon: ImTextureID_Invalid,
+                title: detail.title,
+                subtitle: "",
+                isDark: isDark
+            )
+            return
+        }
+
         let mouse = UI.mousePos
         guard canvasRect.contains(mouse) else { return }
 
-        // Orientation button tooltips
+        // Orientation button tooltips (concise 1-line text)
         if orientButtons.topDown.contains(mouse) {
             drawPlatinumTooltip(
                 dl: dl,
@@ -1597,7 +2228,7 @@ struct NetworkMapView: Screen {
                 bounds: canvasRect,
                 icon: ImTextureID_Invalid,
                 title: "Top-Down Layout",
-                subtitle: "Switch layout orientation (Top-Down tree)",
+                subtitle: "",
                 isDark: isDark
             )
             return
@@ -1609,13 +2240,13 @@ struct NetworkMapView: Screen {
                 bounds: canvasRect,
                 icon: ImTextureID_Invalid,
                 title: "Left-to-Right Layout",
-                subtitle: "Switch layout orientation (Left-to-Right tree)",
+                subtitle: "",
                 isDark: isDark
             )
             return
         }
 
-        // Zoom control tooltips
+        // Zoom control tooltips (concise 1-line text)
         if zoomButtons.zoomOut.contains(mouse) {
             drawPlatinumTooltip(
                 dl: dl,
@@ -1623,7 +2254,7 @@ struct NetworkMapView: Screen {
                 bounds: canvasRect,
                 icon: ImTextureID_Invalid,
                 title: "Zoom Out (-)",
-                subtitle: "Zoom out on the Network Map",
+                subtitle: "",
                 isDark: isDark
             )
             return
@@ -1635,7 +2266,7 @@ struct NetworkMapView: Screen {
                 bounds: canvasRect,
                 icon: ImTextureID_Invalid,
                 title: "Fit to Window (0)",
-                subtitle: "Center and fit all nodes in view",
+                subtitle: "",
                 isDark: isDark
             )
             return
@@ -1647,7 +2278,7 @@ struct NetworkMapView: Screen {
                 bounds: canvasRect,
                 icon: ImTextureID_Invalid,
                 title: "Zoom In (+)",
-                subtitle: "Zoom in on the Network Map",
+                subtitle: "",
                 isDark: isDark
             )
             return
@@ -1658,14 +2289,15 @@ struct NetworkMapView: Screen {
             guard entry.rect.contains(mouse) else { continue }
             for (cap, iconRect) in entry.serviceIconRects {
                 if iconRect.contains(mouse) {
+                    ImGui.SetMouseCursor(ImGuiMouseCursor(ImGuiMouseCursor_Hand.rawValue))
                     let detail = Self.serviceTooltipDetail(for: entry.layout.node, capability: cap, snapshot: snapshot)
                     drawPlatinumTooltip(
                         dl: dl,
                         anchor: iconRect,
                         bounds: canvasRect,
-                        icon: Self.serviceIconTexture(for: cap, node: entry.layout.node),
+                        icon: ImTextureID_Invalid,
                         title: detail.title,
-                        subtitle: detail.subtitle,
+                        subtitle: "",
                         isDark: isDark
                     )
                     return

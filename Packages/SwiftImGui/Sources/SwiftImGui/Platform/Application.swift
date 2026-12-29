@@ -201,16 +201,21 @@ public final class Application {
             iniFilename: Self.iniFilePath()
         )
 
+        let renderNativeFrame: @MainActor () -> Void = {
+            ImGuiBootstrap.prepareFrame()
+            NativeWindowManager.shared.beginFrame()
+            scene.render()
+            WindowFocusTracker.shared.endFrame()
+            NativeWindowManager.shared.endFrame()
+        }
+        macHost.onLiveResizeRender = renderNativeFrame
+
         let renderInterval: TimeInterval = isHeadless
             ? HeadlessCaptureConfig.headlessFrameInterval
             : (1.0 / 60.0)
         let renderTimer = Timer(timeInterval: renderInterval, repeats: true) { _ in
             MainActor.assumeIsolated {
-                ImGuiBootstrap.prepareFrame()
-                NativeWindowManager.shared.beginFrame()
-                scene.render()
-                WindowFocusTracker.shared.endFrame()
-                NativeWindowManager.shared.endFrame()
+                renderNativeFrame()
             }
         }
         RunLoop.current.add(renderTimer, forMode: .common)

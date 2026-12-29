@@ -401,19 +401,22 @@ final class AppState {
 
         #if os(macOS)
         // Observe macOS network interface/link changes automatically via SCDynamicStore
-        let monitor = DarwinNetworkInterfaceMonitor { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let previous = self.availableInterfaces
-                NetworkInterfaceDisplay.invalidateCache()
-                self.refreshInterfaces()
-                if self.availableInterfaces != previous && self.appleTalkBrowsingMode == 1 && self.isChooserBodyVisible {
-                    self.restartDiscovery()
+        // (disabled in interactive mock mode so real NIC/Bonjour/AppleTalk events never leak in)
+        if !ScreenshotCapture.isInteractiveMockMode {
+            let monitor = DarwinNetworkInterfaceMonitor { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let previous = self.availableInterfaces
+                    NetworkInterfaceDisplay.invalidateCache()
+                    self.refreshInterfaces()
+                    if self.availableInterfaces != previous && self.appleTalkBrowsingMode == 1 && self.isChooserBodyVisible {
+                        self.restartDiscovery()
+                    }
                 }
             }
+            monitor.start()
+            networkMonitor = monitor
         }
-        monitor.start()
-        networkMonitor = monitor
         #endif
     }
 
@@ -712,6 +715,10 @@ final class AppState {
 
     /// Start every background service whose persisted `autoStart` / `isEnabled` state is true.
     func startPersistedBackgroundServices() {
+        if ProcessInfo.processInfo.environment["AFTERTALK_MOCK"] == "1"
+            || CommandLine.arguments.contains("--mock") {
+            return
+        }
         if availableInterfaces.isEmpty {
             refreshInterfaces()
         }

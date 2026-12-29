@@ -41,8 +41,8 @@ struct MainWindowScreen: Screen {
             pinned: state.pinnedToolbarServices,
             states: serviceStates
         )
-        // Reserve 14pt horizontal Platinum WDEF outer frame chrome alongside toolbar width
-        let toolbarMinW = MainToolbarStrip.minimumExpandedWidth(serviceCount: visibleServices.count) + 14
+        // Reserve 20pt horizontal Platinum WDEF outer frame chrome alongside toolbar width so Map | Chooser never clips
+        let toolbarMinW = MainToolbarStrip.minimumExpandedWidth(serviceCount: visibleServices.count) + 20
         let minExpandedW: Float = max(580, toolbarMinW)
         let restoreSizeNow = !isCompact && state.pendingMainWindowSizeRestore
         let targetExpandedSize = ImVec2(

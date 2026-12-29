@@ -97,7 +97,10 @@ MainActor.assumeIsolated {
     #if os(macOS)
     // Confirm quit when File Sharing or Virtual LaserWriter is actively running
     Application.onShouldTerminate = {
-        guard !HeadlessCaptureConfig.isCaptureOrCheckActive(),
+        let isMockMode = ProcessInfo.processInfo.environment["AFTERTALK_MOCK"] == "1"
+            || CommandLine.arguments.contains("--mock")
+        guard !isMockMode,
+              !HeadlessCaptureConfig.isCaptureOrCheckActive(),
               !appState.skipQuitConfirmationForRelaunch,
               appState.hasActiveBackgroundServices else { return .terminateNow }
         let alert = NSAlert()
@@ -190,7 +193,7 @@ MainActor.assumeIsolated {
                 appState.fileSharingService.p2pManagerProvider = { [weak appState] in
                     appState?.p2pService.manager
                 }
-                if !appState.showWidgetGallery && !isWaylandDemo {
+                if !appState.showWidgetGallery && !isWaylandDemo && !ScreenshotCapture.isInteractiveMockMode {
                     appState.sendLaunchTelemetryIfNeeded()
                     appState.checkForUpdatesOnLaunchIfNeeded()
                     if let resumeStep = appState.consumePendingApplicationsResume() {
@@ -281,7 +284,21 @@ MainActor.assumeIsolated {
             NativeMenuItem("New Folder...", shortcut: "n", isEnabled: hasBrowser) {
                 appState.focusedSession?.showNewFolderDialog = true
             }
-            NativeMenuItem("Open", shortcut: "o", isEnabled: hasSelection) {
+            let hasMapSelection: () -> Bool = {
+                guard case .mainWindow = appState._focusedWindow else { return false }
+                return appState.mainWindowViewMode == .map
+                    && !appState.isMainWindowCompact
+                    && appState.networkMapState.selectedNodeID != nil
+            }
+            NativeMenuItem("Open", shortcut: "o", isEnabled: { hasSelection() || hasMapSelection() }) {
+                if hasMapSelection(),
+                   let selID = appState.networkMapState.selectedNodeID {
+                    let snap = appState.buildNetworkMapSnapshot()
+                    if let node = snap.node(withID: selID) {
+                        appState.triggerPrimaryActionForNetworkMapNode(node)
+                        return
+                    }
+                }
                 guard let session = appState.focusedSession else { return }
                 for item in session.selectedItems {
                     if item.isDirectory {
@@ -294,7 +311,15 @@ MainActor.assumeIsolated {
             NativeMenuItem("Open Enclosing Folder", shortcut: upArrowShortcut, isEnabled: canOpenParent) {
                 appState.focusedSession?.openEnclosingFolder(appState: appState)
             }
-            NativeMenuItem("Get Info", shortcut: "i", isEnabled: hasBrowser) {
+            NativeMenuItem("Get Info", shortcut: "i", isEnabled: { hasBrowser() || hasMapSelection() }) {
+                if hasMapSelection(),
+                   let selID = appState.networkMapState.selectedNodeID {
+                    let snap = appState.buildNetworkMapSnapshot()
+                    if let node = snap.node(withID: selID) {
+                        appState.openNetworkMapInspector(for: node)
+                        return
+                    }
+                }
                 if let session = appState.focusedSession {
                     if session.selectedItems.isEmpty {
                         appState.openConnectionInfo(for: session)
@@ -942,7 +967,7 @@ MainActor.assumeIsolated {
                 appState.fileSharingService.p2pManagerProvider = { [weak appState] in
                     appState?.p2pService.manager
                 }
-                if !appState.showWidgetGallery && !isWaylandDemo {
+                if !appState.showWidgetGallery && !isWaylandDemo && !ScreenshotCapture.isInteractiveMockMode {
                     appState.sendLaunchTelemetryIfNeeded()
                     appState.checkForUpdatesOnLaunchIfNeeded()
                     if let resumeStep = appState.consumePendingApplicationsResume() {

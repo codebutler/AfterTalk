@@ -27,7 +27,7 @@ struct ServerAddressDialog: Screen {
 
     @UIBuilder var body: Void {
         if state.showServerAddressModal {
-            Window("Server Address\(AfterTalkWindowID.serverAddress)",
+            Window("Connect To Server\(AfterTalkWindowID.serverAddress)",
                    open: state.$showServerAddressModal,
                    size: ImVec2(dialogWidth, 0),
                    sizeCondition: .always,

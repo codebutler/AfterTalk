@@ -83,6 +83,9 @@ private struct ToolbarViewModeSegmentedToggle: Screen {
             TapArea("##tb_view_mode_chooser", size: ImVec2(segW, h))
                 .onTap { appState.setMainWindowViewMode(.chooser) }
                 .tooltip("Chooser (⌘2)")
+            let _ = {
+                appState.networkMapState.lastToolbarNavID = ImGui.GetItemID()
+            }()
         }
     }
 
@@ -190,7 +193,11 @@ struct MainToolbarStrip: Screen {
     static let buttonSize = ImVec2(48, 42)
     static let padX: Float = 6
     static let padY: Float = 4
-    static let stripHeight: Float = buttonSize.y + padY * 2 // 50pt
+    /// Height of the compact toolbar strip (no bottom separator).
+    static let compactStripHeight: Float = buttonSize.y + padY * 2 // 50pt
+    /// Height of the expanded toolbar strip including the crisp 2pt Platinum CDEF 21 bottom border.
+    static let expandedStripHeight: Float = buttonSize.y + padY * 2 + 2 // 52pt
+    static let stripHeight: Float = expandedStripHeight
     static let connectGap: Float = 10
     static let utilitiesGap: Float = 10
     static let modeToggleGap: Float = 8
@@ -202,24 +209,29 @@ struct MainToolbarStrip: Screen {
     )
 
     /// Minimum expanded main-window content width needed to fit all visible toolbar buttons
-    /// plus right-aligned Utilities and the `Map | Chooser` segmented toggle on one clean row.
+    /// (`[Connect][Mounts][Utilities]` + `[Services...]` + right-aligned `[Map | Chooser]`) on one row.
     static func minimumExpandedWidth(serviceCount: Int) -> Float {
-        let leftGroupW = buttonSize.x + connectGap + Float(1 + serviceCount) * buttonSize.x
-        let rightGroupW = buttonSize.x + modeToggleGap + ToolbarViewModeSegmentedToggle.totalWidth
+        let toolsGroupW = buttonSize.x * 3 // Connect... + Mounts + Utilities
+        let servicesGroupW = Float(serviceCount) * buttonSize.x
+        let leftGroupW = toolsGroupW + (serviceCount > 0 ? connectGap + servicesGroupW : 0)
+        let rightGroupW = ToolbarViewModeSegmentedToggle.totalWidth
         return (padX * 2 + leftGroupW + utilitiesGap + rightGroupW).rounded(.up)
     }
 
     @UIBuilder var body: Void {
         let icons = SystemIconTextures.shared
         let btnSize = Self.buttonSize
-        let leftGroupW = btnSize.x + Self.connectGap + Float(1 + visibleServices.count) * btnSize.x
-        let rightGroupW: Float = isCompact
-            ? btnSize.x
-            : (btnSize.x + Self.modeToggleGap + ToolbarViewModeSegmentedToggle.totalWidth)
+        let toolsGroupW = btnSize.x * 3 // Connect... + Mounts + Utilities
+        let servicesGroupW = Float(visibleServices.count) * btnSize.x
+        let leftGroupW = toolsGroupW + (visibleServices.isEmpty ? 0 : Self.connectGap + servicesGroupW)
+        let rightGroupW: Float = isCompact ? 0 : ToolbarViewModeSegmentedToggle.totalWidth
 
+        let currentStripHeight = isCompact ? Self.compactStripHeight : Self.expandedStripHeight
+        let availW = UI.contentRegionAvail.x
+        let minNeededW = (Self.padX * 2 + leftGroupW + (isCompact ? 0 : Self.utilitiesGap + rightGroupW)).rounded(.up)
         let stripWidth: Float = isCompact
-            ? max(Self.minCompactStripWidth, (Self.padX * 2 + leftGroupW + Self.utilitiesGap + rightGroupW).rounded(.up))
-            : max(UI.contentRegionAvail.x, (Self.padX * 2 + leftGroupW + Self.utilitiesGap + rightGroupW).rounded(.up))
+            ? max(Self.minCompactStripWidth, minNeededW)
+            : max(availW, minNeededW)
 
         let rightClusterX = max(
             Self.padX + leftGroupW + Self.utilitiesGap,
@@ -228,7 +240,7 @@ struct MainToolbarStrip: Screen {
 
         Child(
             "##main_toolbar_strip",
-            size: ImVec2(stripWidth, Self.stripHeight),
+            size: ImVec2(stripWidth, currentStripHeight),
             childFlags: 0,
             windowFlags: nonScrollingChildFlags
         ) { [self] in
@@ -246,7 +258,7 @@ struct MainToolbarStrip: Screen {
 
             let rowY = Self.padY
 
-            // 1. Far left: Connect to Server... (32x32 Classic Mac Server + Green Plus, Cmd+K)
+            // 1. Far-left group: Connect to Server... (Cmd+K) + Mounts + Utilities
             SetCursorPos(ImVec2(Self.padX, rowY))
             PlatinumBevelButton(
                 "tb_connect",
@@ -259,9 +271,11 @@ struct MainToolbarStrip: Screen {
                     appState.openServerAddressModal()
                 }
             )
+            let _ = {
+                appState.networkMapState.firstToolbarNavID = ImGui.GetItemID()
+            }()
 
-            // 2. Middle-left (after clean gap): Mounts + 1:1 visible service buttons
-            let mountsX = Self.padX + btnSize.x + Self.connectGap
+            let mountsX = Self.padX + btnSize.x
             SetCursorPos(ImVec2(mountsX, rowY))
             PlatinumBevelButton(
                 "tb_finder",
@@ -273,25 +287,8 @@ struct MainToolbarStrip: Screen {
                 renderMountsMenuItems()
             }
 
-            ForEachIndex(visibleServices.indices) { i in
-                let service = visibleServices[i]
-                let state = serviceStates[service] ?? .stopped
-                let btnX = mountsX + Float(i + 1) * btnSize.x
-                SetCursorPos(ImVec2(btnX, rowY))
-                PlatinumBevelButton(
-                    "tb_\(service.rawValue)",
-                    icon: icons.serviceIcon32(for: service, active: state.isActiveForIcon),
-                    iconSize: 32,
-                    size: btnSize,
-                    badgeCount: state.pendingBadgeCount,
-                    tooltip: serviceTooltip(service, state: state)
-                ) { [self] in
-                    renderServiceMenuItems(service, state: state)
-                }
-            }
-
-            // 3. Right-aligned: Utilities gear + (when expanded) icon-only Map | Chooser toggle
-            SetCursorPos(ImVec2(rightClusterX, rowY))
+            let utilitiesX = Self.padX + btnSize.x * 2
+            SetCursorPos(ImVec2(utilitiesX, rowY))
             PlatinumBevelButton(
                 "tb_utilities",
                 icon: icons.utilities32,
@@ -302,14 +299,59 @@ struct MainToolbarStrip: Screen {
                 renderUtilitiesMenuItems()
             }
 
+            // 2. Separate hosted-services group (after clean gap)
+            let servicesStartX = Self.padX + btnSize.x * 3 + Self.connectGap
+            ForEachIndex(visibleServices.indices) { i in
+                let service = visibleServices[i]
+                let state = serviceStates[service] ?? .stopped
+                let btnX = servicesStartX + Float(i) * btnSize.x
+                SetCursorPos(ImVec2(btnX, rowY))
+                PlatinumBevelButton(
+                    "tb_\(service.rawValue)",
+                    icon: icons.serviceIcon32(for: service, active: state.isActiveForIcon),
+                    iconSize: 32,
+                    size: btnSize,
+                    badgeCount: state.pendingBadgeCount,
+                    statusDot: serviceStatusDot(state),
+                    tooltip: serviceTooltip(service, state: state)
+                ) { [self] in
+                    renderServiceMenuItems(service, state: state)
+                }
+            }
+
+            // 3. Right-aligned (when expanded): icon-only Map | Chooser toggle
             if !isCompact {
-                let toggleX = rightClusterX + btnSize.x + Self.modeToggleGap
-                SetCursorPos(ImVec2(toggleX, rowY))
+                SetCursorPos(ImVec2(rightClusterX, rowY))
                 ToolbarViewModeSegmentedToggle(appState: appState)
+
+                // Crisp Classic Mac OS 9 CDEF 21 window-header separation bar between toolbar and canvas
+                if let dl = ImGui.GetWindowDrawList() {
+                    let wp = ImGui.GetWindowPos()
+                    let yBevel = (wp.y + currentStripHeight - 2).rounded()
+                    let yBorder = (wp.y + currentStripHeight - 1).rounded()
+                    let isDark = UI.isDarkMode
+                    let winActive = UI.isWindowActive
+                    let bevelCol: ImU32 = isDark
+                        ? IM_COL32(0x1C, 0x1E, 0x28, 0xFF)
+                        : IM_COL32(0xBB, 0xBB, 0xBB, 0xFF)
+                    let borderCol: ImU32 = !winActive
+                        ? (isDark ? IM_COL32(0x36, 0x38, 0x44, 0xFF) : IM_COL32(0x77, 0x77, 0x77, 0xFF))
+                        : (isDark ? IM_COL32(0x0E, 0x10, 0x16, 0xFF) : IM_COL32(0x00, 0x00, 0x00, 0xFF))
+                    CImGui_DrawListAddRectFilled(dl, wp.x, yBevel, wp.x + stripWidth, yBevel + 1, bevelCol)
+                    CImGui_DrawListAddRectFilled(dl, wp.x, yBorder, wp.x + stripWidth, yBorder + 1, borderCol)
+                }
             }
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(0, 0, 0, 0))
         .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(0, 0))
+    }
+
+    /// Only show a top-right status LED when a service is NOT healthy/running (i.e. error, starting, or stopped).
+    private func serviceStatusDot(_ state: ToolbarServiceRuntimeState) -> PlatinumStatusDot? {
+        if state.hasError { return .error }
+        if state.isStarting { return .starting }
+        if !state.isRunning { return .inactive }
+        return nil
     }
 
     private func serviceTooltip(_ service: ToolbarServiceButton, state: ToolbarServiceRuntimeState) -> String {
