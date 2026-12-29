@@ -110,6 +110,8 @@ enum ScreenshotCapture {
                 await runAppleShareLiveCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_DISK_IMAGE_SHARING_CAPTURE"] == "1" {
                 await runDiskImageSharingCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_REMOTE_AFP_PROXY_CAPTURE"] == "1" {
+                await runRemoteAFPProxyCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_SERVER_MESSAGES_CAPTURE"] == "1" {
                 await runServerMessagesCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_MACPAINT_HYPERCARD_CAPTURE"] == "1" {

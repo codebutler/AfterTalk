@@ -1073,6 +1073,45 @@ public actor AFPClient {
 
     // MARK: - Volume Operations
 
+    /// Pathname wire type selected for the negotiated AFP version (`kFPUTF8Name` on AFP 3.0+,
+    /// `kFPLongName` on AFP 1.1–2.x; *Apple Filing Protocol Reference*, "Pathname").
+    private var preferredPathnameType: PathnameType {
+        negotiatedVersion >= .afp30 ? .utf8Name : .longName
+    }
+
+    /// File parameter bitmap selected for `FPEnumerate*` / `FPGetFileDirParms` based on the
+    /// negotiated AFP version (requesting UTF-8 names and 64-bit fork lengths on AFP 3.0+,
+    /// plus FinderInfo and BackupDate on all versions).
+    private var preferredFileBitmap: FileBitmap {
+        if negotiatedVersion >= .afp30 {
+            return [
+                .attributes, .parentDirID, .creationDate, .modificationDate,
+                .backupDate, .finderInfo, .nodeID,
+                .extDataForkLength, .utf8Name, .extResourceForkLength,
+            ]
+        }
+        return [
+            .attributes, .parentDirID, .creationDate, .modificationDate,
+            .backupDate, .finderInfo, .longName, .nodeID,
+            .dataForkLength, .resourceForkLength,
+        ]
+    }
+
+    /// Directory parameter bitmap selected for `FPEnumerate*` / `FPGetFileDirParms` based on
+    /// the negotiated AFP version.
+    private var preferredDirectoryBitmap: FileBitmap {
+        if negotiatedVersion >= .afp30 {
+            return [
+                .attributes, .parentDirID, .creationDate, .modificationDate,
+                .backupDate, .finderInfo, .nodeID, .offspringCount, .utf8Name,
+            ]
+        }
+        return [
+            .attributes, .parentDirID, .creationDate, .modificationDate,
+            .backupDate, .finderInfo, .longName, .nodeID, .offspringCount,
+        ]
+    }
+
     /// Get list of available volumes
     public func getVolumes() async throws -> [(name: String, hasPassword: Bool)] {
         guard isLoggedIn else {
@@ -1082,7 +1121,7 @@ public actor AFPClient {
         let cmd = AFPCommandBuilder.getServerParams()
         let response = try await transport.sendAFPCommand(cmd)
 
-        let result = try AFPCommandBuilder.parseServerParams(data: response)
+        let result = try AFPCommandBuilder.parseServerParams(data: response, useUTF8: negotiatedVersion >= .afp30)
         return result.volumes
     }
 
@@ -1096,18 +1135,21 @@ public actor AFPClient {
 
         // Use minimal bitmap for better compatibility with older servers
         let bitmap: VolumeBitmap = [.volumeID, .attributes, .name]
+        let useUTF8 = negotiatedVersion >= .afp30
         logger.debug("Opening volume '\(name)' with password: \(password != nil)")
 
         let cmd = AFPCommandBuilder.openVolume(
             name: name,
             bitmap: bitmap,
-            password: password
+            password: password,
+            useUTF8: useUTF8
         )
         let response = try await transport.sendAFPCommand(cmd)
 
         let volumeInfo = try AFPCommandBuilder.parseOpenVolume(
             data: response,
-            bitmap: bitmap
+            bitmap: bitmap,
+            useUTF8: useUTF8
         )
 
         openVolumes[volumeInfo.volumeID] = volumeInfo
@@ -1134,44 +1176,152 @@ public actor AFPClient {
         return openVolumes[volumeID]
     }
 
-    /// Get fresh volume parameters from server (includes free/total bytes)
+    /// Get fresh volume parameters from server (includes free/total bytes and AFP 2.2+ 64-bit sizes)
     public func getVolumeParams(_ volumeID: UInt16) async throws -> AFPVolumeInfo {
         guard openVolumes[volumeID] != nil else {
             throw AFPError.afpError(code: AFPResultCode.paramErr.rawValue)
         }
 
-        // Only request .blockSize on AFP 2.2+ (AFP 2.0/2.1 servers reject bit 11 with kFPBitmapErr)
+        // Only request .extBytesFree/.extBytesTotal/.blockSize on AFP 2.2+ (AFP 2.0/2.1 servers reject bits 9..11 with kFPBitmapErr)
         var bitmap: VolumeBitmap = [
             .volumeID, .attributes,
-            .bytesFree, .bytesTotal,
-            .creationDate, .modificationDate
+            .creationDate, .modificationDate, .backupDate
         ]
         if negotiatedVersion >= .afp22 {
+            bitmap.insert(.extBytesFree)
+            bitmap.insert(.extBytesTotal)
             bitmap.insert(.blockSize)
+        } else {
+            bitmap.insert(.bytesFree)
+            bitmap.insert(.bytesTotal)
         }
 
         let cmd = AFPCommandBuilder.getVolumeParams(volumeID: volumeID, bitmap: bitmap)
         let response = try await transport.sendAFPCommand(cmd)
 
-        return try AFPCommandBuilder.parseOpenVolume(data: response, bitmap: bitmap)
+        return try AFPCommandBuilder.parseOpenVolume(data: response, bitmap: bitmap, useUTF8: negotiatedVersion >= .afp30)
+    }
+
+    /// Flush buffered writes and metadata for an open volume (`FPFlush`, `0x0A`;
+    /// *Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-77).
+    public func flushVolume(_ volumeID: UInt16) async throws {
+        let cmd = AFPCommandBuilder.flush(volumeID: volumeID)
+        _ = try await transport.sendAFPCommand(cmd)
+    }
+
+    /// Durably commit directory metadata to stable storage (`FPSyncDir`, `0x4E`, AFP 3.2+;
+    /// *Apple Filing Protocol Reference*). Gracefully falls back to `FPFlush` when the server
+    /// negotiated `< AFP 3.2` or returns `kFPCallNotSupported (-5024)`.
+    public func syncDirectory(volumeID: UInt16, directoryID: UInt32) async throws {
+        if negotiatedVersion >= .afp32 {
+            let cmd = AFPCommandBuilder.syncDir(volumeID: volumeID, directoryID: directoryID)
+            do {
+                _ = try await transport.sendAFPCommand(cmd)
+                return
+            } catch AFPError.afpError(let code, _) where code == AFPResultCode.callNotSupported.rawValue {
+                // Fall back to FPFlush on AFP 3.2 servers that do not implement FPSyncDir.
+            }
+        }
+        try await flushVolume(volumeID)
     }
 
     // MARK: - Directory Operations
 
-    /// Enumerate directory contents (handles pagination automatically)
+    /// Enumerate directory contents (handles pagination automatically).
+    ///
+    /// Uses `FPEnumerateExt2` (`0x44`) on AFP 3.1+, `FPEnumerateExt` (`0x42`) on AFP 3.0, and
+    /// classic `FPEnumerate` (`0x09`) on AFP 1.1–2.2 so UTF-8 names (>31 chars, Unicode) and
+    /// 64-bit fork lengths round-trip losslessly against modern Mac OS X / Netatalk servers.
     public func enumerate(
         volumeID: UInt16,
         directoryID: UInt32,
+        path: String = "",
         startIndex: UInt16 = 1
     ) async throws -> [AFPFileInfo] {
+        let fileBitmap = preferredFileBitmap
+        let dirBitmap = preferredDirectoryBitmap
+        let pathType = preferredPathnameType
         let reqCount: UInt16 = 100
         var allItems: [AFPFileInfo] = []
+
+        if negotiatedVersion >= .afp31 {
+            // AFP 3.1+: FPEnumerateExt2 with 32-bit StartIndex and 2-byte StructSize entries.
+            var currentIndex = Int32(startIndex)
+            while true {
+                let cmd = AFPCommandBuilder.enumerateExt2(
+                    volumeID: volumeID,
+                    directoryID: directoryID,
+                    fileBitmap: fileBitmap,
+                    directoryBitmap: dirBitmap,
+                    reqCount: reqCount,
+                    startIndex: currentIndex,
+                    maxReplySize: 65_536,
+                    path: path,
+                    pathType: pathType
+                )
+                do {
+                    let response = try await transport.sendAFPCommand(cmd)
+                    var items = try parseEnumerateExtResponse(response)
+                    if items.isEmpty { break }
+                    for i in items.indices where items[i].parentDirectoryID == 0 {
+                        items[i].parentDirectoryID = directoryID
+                    }
+                    allItems.append(contentsOf: items)
+                    let (nextIndex, overflow) = currentIndex.addingReportingOverflow(Int32(items.count))
+                    if overflow { break }
+                    currentIndex = nextIndex
+                } catch let error as AFPError {
+                    if case .afpError(let code, _) = error,
+                       code == AFPResultCode.objectNotFound.rawValue {
+                        break
+                    }
+                    throw error
+                }
+            }
+            return allItems
+        }
+
+        if negotiatedVersion >= .afp30 {
+            // AFP 3.0: FPEnumerateExt with 16-bit StartIndex and 2-byte StructSize entries.
+            var currentIndex = startIndex
+            while allItems.count < Int(UInt16.max) {
+                let cmd = AFPCommandBuilder.enumerateExt(
+                    volumeID: volumeID,
+                    directoryID: directoryID,
+                    fileBitmap: fileBitmap,
+                    directoryBitmap: dirBitmap,
+                    reqCount: reqCount,
+                    startIndex: currentIndex,
+                    maxReplySize: AFPConstants.enumerateMaxReplySize,
+                    path: path,
+                    pathType: pathType
+                )
+                do {
+                    let response = try await transport.sendAFPCommand(cmd)
+                    var items = try parseEnumerateExtResponse(response)
+                    if items.isEmpty { break }
+                    for i in items.indices where items[i].parentDirectoryID == 0 {
+                        items[i].parentDirectoryID = directoryID
+                    }
+                    allItems.append(contentsOf: items)
+                    guard let count16 = UInt16(exactly: items.count) else { break }
+                    let (nextIndex, overflow) = currentIndex.addingReportingOverflow(count16)
+                    if overflow { break }
+                    currentIndex = nextIndex
+                } catch let error as AFPError {
+                    if case .afpError(let code, _) = error,
+                       code == AFPResultCode.objectNotFound.rawValue {
+                        break
+                    }
+                    throw error
+                }
+            }
+            return allItems
+        }
+
+        // AFP 1.1–2.2: Classic FPEnumerate with 1-byte entry length.
         var currentIndex = startIndex
 
-        // Loop to handle pagination - AFP may return fewer items than reqCount
-        // due to MaxReplySize limits, so continue as long as we get ANY items.
-        // Bounded: AFP 2.x indexes a directory with a UInt16, so a server
-        // that keeps answering cannot make this loop forever or overflow.
         // Over AppleTalk/ASP, cap MaxReplySize to the ASP reply quantum (4624 B = 8 × 578 B,
         // Inside AppleTalk, 2nd Ed., Ch. 11 p. 11-11 & Ch. 13 pp. 13-73–13-74) for strict
         // AFP 2.0/2.1 ASP servers (e.g., Apple A/UX 3.1.1 / AppleShare 3.x afpd).
@@ -1182,25 +1332,26 @@ public actor AFPClient {
             let cmd = AFPCommandBuilder.enumerate(
                 volumeID: volumeID,
                 directoryID: directoryID,
-                fileBitmap: .classicFile,
-                directoryBitmap: .classicDirectory,
+                fileBitmap: fileBitmap,
+                directoryBitmap: dirBitmap,
                 reqCount: reqCount,
                 startIndex: currentIndex,
                 maxReplySize: maxReplySize,
-                path: ""
+                path: path,
+                pathType: pathType
             )
 
             do {
                 let response = try await transport.sendAFPCommand(cmd)
-                var items = try parseEnumerateResponse(response, fileBitmap: .classicFile, dirBitmap: .classicDirectory)
+                var items = try parseEnumerateResponse(response, fileBitmap: fileBitmap, dirBitmap: dirBitmap)
 
                 // No more items - we're done
                 if items.isEmpty {
                     break
                 }
 
-                // Set the parent directory ID for each item (parseEnumerateResponse doesn't know this)
-                for i in items.indices {
+                // Set the parent directory ID for each item if server omitted it
+                for i in items.indices where items[i].parentDirectoryID == 0 {
                     items[i].parentDirectoryID = directoryID
                 }
 
@@ -1235,16 +1386,19 @@ public actor AFPClient {
         directoryID: UInt32,
         path: String
     ) async throws -> AFPFileInfo {
+        let fileBitmap = preferredFileBitmap
+        let dirBitmap = preferredDirectoryBitmap
         let cmd = AFPCommandBuilder.getFileDirParams(
             volumeID: volumeID,
             directoryID: directoryID,
-            fileBitmap: .classicFile,
-            directoryBitmap: .classicDirectory,
-            path: path
+            fileBitmap: fileBitmap,
+            directoryBitmap: dirBitmap,
+            path: path,
+            pathType: preferredPathnameType
         )
 
         let response = try await transport.sendAFPCommand(cmd)
-        return try parseFileDirParams(response, fileBitmap: .classicFile, dirBitmap: .classicDirectory)
+        return try parseFileDirParams(response, fileBitmap: fileBitmap, dirBitmap: dirBitmap)
     }
 
     /// Set file or directory parameters (e.g., FinderInfo, timestamps)
@@ -1255,7 +1409,8 @@ public actor AFPClient {
         path: String,
         finderInfo: FinderInfo? = nil,
         creationDate: Date? = nil,
-        modificationDate: Date? = nil
+        modificationDate: Date? = nil,
+        backupDate: Date? = nil
     ) async throws {
         guard !readOnly else { throw AFPError.readOnlyMode }
 
@@ -1264,6 +1419,7 @@ public actor AFPClient {
         if finderInfo != nil { bitmap.insert(.finderInfo) }
         if creationDate != nil { bitmap.insert(.creationDate) }
         if modificationDate != nil { bitmap.insert(.modificationDate) }
+        if backupDate != nil { bitmap.insert(.backupDate) }
 
         guard !bitmap.isEmpty else {
             logger.warning("setFileDirParams called with no parameters for '\(path)'")
@@ -1277,7 +1433,9 @@ public actor AFPClient {
             bitmap: bitmap,
             creationDate: creationDate,
             modificationDate: modificationDate,
-            finderInfo: finderInfo?.data
+            backupDate: backupDate,
+            finderInfo: finderInfo?.data,
+            pathType: preferredPathnameType
         )
 
         _ = try await transport.sendAFPCommand(cmd)
@@ -1302,7 +1460,8 @@ public actor AFPClient {
             path: path,
             isDirectory: isDirectory,
             attributes: attributes,
-            set: set
+            set: set,
+            pathType: preferredPathnameType
         )
 
         _ = try await transport.sendAFPCommand(cmd)
@@ -1320,7 +1479,8 @@ public actor AFPClient {
         let cmd = AFPCommandBuilder.createDirectory(
             volumeID: volumeID,
             directoryID: directoryID,
-            name: name
+            name: name,
+            pathType: preferredPathnameType
         )
 
         let response = try await transport.sendAFPCommand(cmd)
@@ -1353,7 +1513,8 @@ public actor AFPClient {
             volumeID: volumeID,
             directoryID: directoryID,
             name: name,
-            softCreate: !hardCreate
+            softCreate: !hardCreate,
+            pathType: preferredPathnameType
         )
 
         _ = try await transport.sendAFPCommand(cmd)
@@ -1371,7 +1532,8 @@ public actor AFPClient {
         let cmd = AFPCommandBuilder.delete(
             volumeID: volumeID,
             directoryID: directoryID,
-            path: path
+            path: path,
+            pathType: preferredPathnameType
         )
 
         _ = try await transport.sendAFPCommand(cmd)
@@ -1391,7 +1553,8 @@ public actor AFPClient {
             volumeID: volumeID,
             directoryID: directoryID,
             oldPath: oldPath,
-            newName: newName
+            newName: newName,
+            pathType: preferredPathnameType
         )
 
         _ = try await transport.sendAFPCommand(cmd)
@@ -1415,7 +1578,8 @@ public actor AFPClient {
             destDirectoryID: destDirectoryID,
             sourcePath: sourcePath,
             destPath: destPath,
-            newName: newName
+            newName: newName,
+            pathType: preferredPathnameType
         )
 
         _ = try await transport.sendAFPCommand(cmd)
@@ -1442,7 +1606,8 @@ public actor AFPClient {
             directoryID: directoryID,
             path: path,
             resourceFork: resourceFork,
-            accessMode: accessMode
+            accessMode: accessMode,
+            pathType: preferredPathnameType
         )
 
         let response = try await transport.sendAFPCommand(cmd)
@@ -1469,6 +1634,115 @@ public actor AFPClient {
 
         openForks.removeValue(forKey: forkRefNum)
         logger.debug("Closed fork \(forkRefNum)")
+    }
+
+    /// Query the current byte length of an open fork via `FPGetForkParms` (`0x0E`;
+    /// *Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-89; *Apple Filing Protocol Reference* AFP 3.0+).
+    public func getForkLength(_ forkRefNum: UInt16, resourceFork: Bool? = nil) async throws -> Int64 {
+        let isResourceFork = resourceFork ?? openForks[forkRefNum]?.isResourceFork ?? false
+        let bitmap: FileBitmap
+        if negotiatedVersion >= .afp30 {
+            bitmap = isResourceFork ? .extResourceForkLength : .extDataForkLength
+        } else {
+            bitmap = isResourceFork ? .resourceForkLength : .dataForkLength
+        }
+        let cmd = AFPCommandBuilder.getForkParams(forkRefNum: forkRefNum, bitmap: bitmap)
+        let response = try await transport.sendAFPCommand(cmd)
+        return try AFPCommandBuilder.parseGetForkLength(data: response)
+    }
+
+    /// Read data from an open fork using 64-bit `FPReadExt` (`0x3C`) on AFP 3.0+ or
+    /// 32-bit `FPRead` (`0x1B`) on AFP 1.1–2.2, automatically chunking large reads.
+    public func readExt(forkRefNum: UInt16, offset: Int64, length: Int32) async throws -> Data {
+        guard offset >= 0 else {
+            throw AFPError.afpError(code: AFPResultCode.paramErr.rawValue)
+        }
+        guard length > 0 else { return Data() }
+
+        guard negotiatedVersion >= .afp30 else {
+            guard let offset32 = Int32(exactly: offset) else {
+                throw AFPError.afpError(code: AFPResultCode.paramErr.rawValue)
+            }
+            return try await read(forkRefNum: forkRefNum, offset: offset32, length: length)
+        }
+
+        var result = Data()
+        var currentOffset = offset
+        let endOffset = offset + Int64(length)
+
+        while currentOffset < endOffset {
+            let remaining = endOffset - currentOffset
+            let cmd = AFPCommandBuilder.readExt(
+                forkRefNum: forkRefNum,
+                offset: currentOffset,
+                length: remaining
+            )
+
+            let chunk: Data
+            do {
+                chunk = try await transport.sendAFPCommand(cmd)
+            } catch AFPError.afpError(let code, let payload) {
+                if code == AFPResultCode.eofErr.rawValue {
+                    result.append(payload.prefix(Int(remaining)))
+                    break
+                }
+                throw AFPError.afpError(code: code, payload: payload)
+            }
+
+            if chunk.isEmpty {
+                break
+            }
+
+            let taken = chunk.prefix(Int(remaining))
+            result.append(taken)
+            currentOffset += Int64(taken.count)
+        }
+
+        return result
+    }
+
+    /// Write data to an open fork using 64-bit `FPWriteExt` (`0x3D`) on AFP 3.0+ or
+    /// 32-bit `FPWrite` (`0x21`) on AFP 1.1–2.2, chunking writes to `maximumWriteSize`.
+    public func writeExt(forkRefNum: UInt16, offset: Int64, data: Data) async throws -> Int64 {
+        guard !readOnly else { throw AFPError.readOnlyMode }
+        guard offset >= 0 else {
+            throw AFPError.afpError(code: AFPResultCode.paramErr.rawValue)
+        }
+        guard !data.isEmpty else { return offset }
+
+        let maxChunk = max(1, await transport.maximumWriteSize)
+        var currentOffset = offset
+        var cursor = data.startIndex
+
+        while cursor < data.endIndex {
+            let end = data.index(cursor, offsetBy: min(maxChunk, data.distance(from: cursor, to: data.endIndex)))
+            let slice = Data(data[cursor..<end])
+
+            if negotiatedVersion >= .afp30 {
+                let cmd = AFPCommandBuilder.writeExt(
+                    forkRefNum: forkRefNum,
+                    offset: currentOffset,
+                    length: Int64(slice.count)
+                )
+                let response = try await transport.sendAFPWrite(cmd, writeData: slice)
+                if response.count >= 8 {
+                    let hi = UInt64(response.readUInt32(at: 0)) << 32
+                    let lo = UInt64(response.readUInt32(at: 4))
+                    currentOffset = Int64(bitPattern: hi | lo)
+                } else {
+                    currentOffset += Int64(slice.count)
+                }
+            } else {
+                guard let off32 = Int32(exactly: currentOffset) else {
+                    throw AFPError.afpError(code: AFPResultCode.paramErr.rawValue)
+                }
+                let lastWritten = try await write(forkRefNum: forkRefNum, offset: off32, data: slice)
+                currentOffset = Int64(lastWritten)
+            }
+            cursor = end
+        }
+
+        return currentOffset
     }
 
     /// Read data from an open fork
@@ -1549,6 +1823,22 @@ public actor AFPClient {
     public func flushFork(_ forkRefNum: UInt16) async throws {
         let cmd = AFPCommandBuilder.flushFork(forkRefNum: forkRefNum)
         _ = try await transport.sendAFPCommand(cmd)
+    }
+
+    /// Durably commit an open fork to stable storage (`FPSyncFork`, `0x4F`, AFP 3.2+;
+    /// *Apple Filing Protocol Reference*). Gracefully falls back to `FPFlushFork` when the
+    /// server negotiated `< AFP 3.2` or returns `kFPCallNotSupported (-5024)`.
+    public func syncFork(_ forkRefNum: UInt16) async throws {
+        if negotiatedVersion >= .afp32 {
+            let cmd = AFPCommandBuilder.syncFork(forkRefNum: forkRefNum)
+            do {
+                _ = try await transport.sendAFPCommand(cmd)
+                return
+            } catch AFPError.afpError(let code, _) where code == AFPResultCode.callNotSupported.rawValue {
+                // Fall back to FPFlushFork on AFP 3.2 servers that do not implement FPSyncFork.
+            }
+        }
+        try await flushFork(forkRefNum)
     }
 
     /// Set fork parameters (e.g., fork length for truncation).
@@ -1847,6 +2137,54 @@ public actor AFPClient {
 
     // MARK: - Response Parsing
 
+    /// Parse `FPEnumerateExt` (`0x42`) / `FPEnumerateExt2` (`0x44`) reply blocks
+    /// (*Apple Filing Protocol Reference*, AFP 3.0+): 2-byte big-endian `StructSize` per entry
+    /// followed by `FileDirFlag(1) | Pad(1) | Parameters...`.
+    private func parseEnumerateExtResponse(_ data: Data) throws -> [AFPFileInfo] {
+        return try data.withParserSpan { input in
+            let returnedFileBitmap = FileBitmap(rawValue: try UInt16(parsingBigEndian: &input))
+            let returnedDirBitmap = FileBitmap(rawValue: try UInt16(parsingBigEndian: &input))
+            let actualCount = try UInt16(parsingBigEndian: &input)
+
+            var items: [AFPFileInfo] = []
+            items.reserveCapacity(Int(actualCount))
+
+            for _ in 0..<actualCount {
+                guard input.count >= 4 else { break }
+                let entryStartPos = input.startPosition
+                let structSize = Int(try UInt16(parsingBigEndian: &input))
+                guard structSize >= 4 else {
+                    throw AFPError.protocolError("Invalid FPEnumerateExt struct size: \(structSize)")
+                }
+                let bodyLen = structSize - 2
+                guard input.count >= bodyLen else { break }
+
+                let entryBytes = try Data(parsing: &input, byteCount: bodyLen)
+                let info = try entryBytes.withParserSpan { entrySpan -> AFPFileInfo in
+                    guard let firstByte = entryBytes.first else {
+                        throw AFPError.protocolError("Empty FPEnumerateExt entry")
+                    }
+                    let isDirectory = (firstByte & 0x80) != 0
+                    let bitmap = isDirectory ? returnedDirBitmap : returnedFileBitmap
+                    return try parseFileInfo(
+                        input: &entrySpan,
+                        bitmap: bitmap,
+                        isDirectory: isDirectory,
+                        hasPadByte: true,
+                        baseOffset: 0
+                    )
+                }
+                items.append(info)
+
+                let nextPos = entryStartPos + structSize
+                if input.startPosition != nextPos {
+                    input = try input.seeking(toAbsoluteOffset: nextPos)
+                }
+            }
+            return items
+        }
+    }
+
     private func parseEnumerateResponse(
         _ data: Data,
         fileBitmap: FileBitmap,
@@ -2008,20 +2346,74 @@ public actor AFPClient {
             if bitmap.contains(.offspringCount) {
                 info.offspringCount = try UInt16(parsingBigEndian: &input)
             }
+            if bitmap.contains(.ownerID) {
+                _ = try UInt32(parsingBigEndian: &input)
+            }
+            if bitmap.contains(.groupID) {
+                _ = try UInt32(parsingBigEndian: &input)
+            }
+            if bitmap.contains(.accessRights) {
+                _ = try UInt32(parsingBigEndian: &input)
+            }
         } else {
             if bitmap.contains(.dataForkLength) {
                 info.dataForkLength = Int64(try UInt32(parsingBigEndian: &input))
             }
+            // Bit 10: Resource Fork Length (file only, UInt32)
+            if bitmap.contains(.resourceForkLength) {
+                info.resourceForkLength = Int64(try UInt32(parsingBigEndian: &input))
+            }
+            // Bit 11 (AFP 3.0+): Extended 64-bit Data Fork Length
+            if bitmap.contains(.extDataForkLength) {
+                info.dataForkLength = Int64(bitPattern: try UInt64(parsingBigEndian: &input))
+            }
+            // Bit 12 (AFP 3.0+): Launch Limit (UInt16)
+            if bitmap.contains(.launchLimit) {
+                _ = try UInt16(parsingBigEndian: &input)
+            }
         }
 
-        // Bit 10: Resource Fork Length (file only, UInt32)
-        if !isDirectory && bitmap.contains(.resourceForkLength) {
-            info.resourceForkLength = Int64(try UInt32(parsingBigEndian: &input))
+        // Bit 13 (0x2000): On AFP 3.0+, 6-byte UTF8Name slot (2B BE offset + 4B zero pad);
+        // on AFP 2.x, 6-byte ProDOS Info (Apple Filing Protocol Reference, "File/Directory Parameters").
+        var utf8NameOffset: UInt16 = 0
+        if bitmap.contains(.utf8Name) {
+            if negotiatedVersion >= .afp30 {
+                utf8NameOffset = try UInt16(parsingBigEndian: &input)
+                _ = try Data(parsing: &input, byteCount: 4)
+            } else {
+                _ = try Data(parsing: &input, byteCount: 6)
+            }
         }
 
-        // Now read variable-length name data using the offset
-        // Offset is from the start of fixed params (after pad byte)
-        if longNameOffset > 0 {
+        // Bit 14 (0x4000, AFP 3.0+ files only): Extended 64-bit Resource Fork Length
+        if !isDirectory && bitmap.contains(.extResourceForkLength) {
+            info.resourceForkLength = Int64(bitPattern: try UInt64(parsingBigEndian: &input))
+        }
+
+        // Bit 15 (0x8000, AFP 3.0+): 16-byte UNIX Privileges (UID, GID, Permissions, UA_Permissions)
+        if negotiatedVersion >= .afp30 && bitmap.contains(.unixPrivileges) {
+            let uid = try UInt32(parsingBigEndian: &input)
+            let gid = try UInt32(parsingBigEndian: &input)
+            let permissions = try UInt32(parsingBigEndian: &input)
+            let accessRights = try UInt32(parsingBigEndian: &input)
+            info.unixPermissions = AFPFileInfo.UnixPermissions(
+                uid: uid,
+                gid: gid,
+                permissions: permissions,
+                accessRights: accessRights
+            )
+        }
+
+        // Read variable-length name data using the offset (relative to fixedParamsStart).
+        // Prefer AFP 3.0+ UTF8Name when present (preserves full >31-char & Unicode names),
+        // normalizing NFD wire bytes to NFC.
+        if utf8NameOffset > 0 {
+            var nameSpan = try input.seeking(toAbsoluteOffset: fixedParamsStart + Int(utf8NameOffset))
+            _ = try UInt32(parsingBigEndian: &nameSpan) // 4-byte TextEncodingHint
+            let nameLen = Int(try UInt16(parsingBigEndian: &nameSpan))
+            let rawUTF8 = try Data(parsing: &nameSpan, byteCount: nameLen)
+            info.name = UnicodeCanonicalNormalizer.toNFC(String(decoding: rawUTF8, as: UTF8.self))
+        } else if longNameOffset > 0 {
             var nameSpan = try input.seeking(toAbsoluteOffset: fixedParamsStart + Int(longNameOffset))
             info.name = try String(parsingMacRomanPascal: &nameSpan)
         } else if shortNameOffset > 0 {

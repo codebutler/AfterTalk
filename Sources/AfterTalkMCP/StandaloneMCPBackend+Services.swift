@@ -103,13 +103,23 @@ extension StandaloneMCPBackend {
             packetBuffer.task = task
             services[sid] = ManagedServiceEntry(id: sid, kind: "packet_monitor", startedAt: Date(), handle: .packetMonitor)
 
-        case "afp_server":
+        case "afp_server", "file_sharing":
             let parsed = try MCPServiceConfigParser.parseAFPServer(
                 cfg,
                 defaultInterface: configuration.defaultInterface
             )
             let volumes: [any AFPServerVolume] = try parsed.volumes.enumerated().map { idx, vol in
                 let vid = UInt16(idx + 1)
+                if vol.isRemoteAFP, let proxyCfg = vol.remoteAFPConfig {
+                    return RemoteAFPProxyVolume(
+                        config: proxyCfg,
+                        volumeID: vid,
+                        forceReadOnly: vol.readOnly,
+                        legacyVolumeSizeCap: vol.legacyVolumeSizeCap,
+                        macEncoding: parsed.config.macEncoding,
+                        unicodeNormalization: parsed.config.unicodeNormalization
+                    )
+                }
                 if vol.isDiskImage {
                     return try AFPVolumeFactory.makeDiskImageVolume(
                         at: vol.localPath,
@@ -148,6 +158,20 @@ extension StandaloneMCPBackend {
                 throw err
             }
             let actualTCPPort = await server.boundTCPPort ?? parsed.config.tcpPort
+            let proxySummaries: [Value] = volumes.compactMap { vol in
+                guard vol.isRemoteAFP, let cfg = vol.remoteAFPConfig else { return nil }
+                return .object([
+                    "volume_id": .int(Int(vol.volumeID)),
+                    "display_name": .string(vol.name),
+                    "host": .string(cfg.host),
+                    "port": .int(Int(cfg.port)),
+                    "volume": .string(cfg.remoteVolume),
+                    "is_guest": .bool(cfg.isGuest),
+                    "username": cfg.isGuest ? .null : .string(cfg.username),
+                    "read_only": .bool(vol.isReadOnly),
+                    "url": .string(cfg.formattedURL(includeCredentials: false)),
+                ])
+            }
             let summary: Value = .object([
                 "server_name": .string(parsed.config.serverName),
                 "enable_appletalk": .bool(parsed.config.enableAppleTalk),
@@ -167,6 +191,7 @@ extension StandaloneMCPBackend {
                 "tcp_uams": .array(parsed.config.advertisedUAMs(for: .localLAN, transport: .tcp).map { .string($0) }),
                 "appletalk_uams": .array(parsed.config.advertisedUAMs(for: .localLAN, transport: .etherTalk).map { .string($0) }),
                 "volumes": .array(volumes.map { .string($0.name) }),
+                "proxy_volumes": .array(proxySummaries),
             ])
             services[sid] = ManagedServiceEntry(id: sid, kind: "afp_server", startedAt: Date(), handle: .afpServer(server: server, task: task, configSummary: summary))
 
@@ -443,10 +468,27 @@ extension StandaloneMCPBackend {
             return await packetsResourceSnapshot()
         case .afpServer(let server, _, let summary):
             let activeSessions = await server.sessions()
+            let activeVols = await server.activeVolumes()
+            let proxyVols: [Value] = activeVols.compactMap { v in
+                guard v.isRemoteAFP, let cfg = v.remoteAFPConfig else { return nil }
+                return .object([
+                    "volume_id": .int(Int(v.volumeID)),
+                    "display_name": .string(v.name),
+                    "host": .string(cfg.host),
+                    "port": .int(Int(cfg.port)),
+                    "volume": .string(cfg.remoteVolume),
+                    "is_guest": .bool(cfg.isGuest),
+                    "username": cfg.isGuest ? .null : .string(cfg.username),
+                    "read_only": .bool(v.isReadOnly),
+                    "url": .string(cfg.formattedURL(includeCredentials: false)),
+                ])
+            }
             return .object([
                 "service_id": .string(serviceID),
                 "kind": .string("afp_server"),
                 "config": summary,
+                "volumes": .array(activeVols.map { .string($0.name) }),
+                "proxy_volumes": .array(proxyVols),
                 "active_sessions": .array(activeSessions.map { s in
                     .object([
                         "id": .int(Int(s.id)),
@@ -592,39 +634,99 @@ extension StandaloneMCPBackend {
             ])
 
         case (.afpServer(let server, _, _), "list_volumes"):
-            let vols = await server.activeVolumes().map { v in
-                Value.object([
+            let vols = await server.activeVolumes().map { v -> Value in
+                let kindRaw: String
+                if v.isRemoteAFP {
+                    kindRaw = AFPSharedVolumeKind.remoteAFP.rawValue
+                } else if v.isDiskImage {
+                    kindRaw = AFPSharedVolumeKind.diskImage.rawValue
+                } else {
+                    kindRaw = AFPSharedVolumeKind.folder.rawValue
+                }
+                var dict: [String: Value] = [
                     "volume_id": .int(Int(v.volumeID)),
                     "name": .string(v.name),
-                    "kind": .string(v.isDiskImage ? AFPSharedVolumeKind.diskImage.rawValue : AFPSharedVolumeKind.folder.rawValue),
+                    "kind": .string(kindRaw),
                     "is_disk_image": .bool(v.isDiskImage),
+                    "is_remote_afp": .bool(v.isRemoteAFP),
                     "is_read_only": .bool(v.isReadOnly),
                     "time_machine": .bool(v.isTimeMachineTarget),
                     "quota_mb": v.quotaMegabytes.map { .int(Int(clamping: $0)) } ?? .null,
                     "legacy_volume_cap": .string(v.legacyVolumeSizeCap.rawValue),
                     "fix_a_fork": .bool(v.autoRestoreTypeCreator),
                     "p2p_audience": .string(v.access.p2pAudience.rawValue),
-                ])
+                ]
+                if v.isRemoteAFP, let cfg = v.remoteAFPConfig {
+                    dict["remote_afp"] = .object([
+                        "host": .string(cfg.host),
+                        "port": .int(Int(cfg.port)),
+                        "volume": .string(cfg.remoteVolume),
+                        "is_guest": .bool(cfg.isGuest),
+                        "username": cfg.isGuest ? .null : .string(cfg.username),
+                        "url": .string(cfg.formattedURL(includeCredentials: false)),
+                    ])
+                }
+                return .object(dict)
             }
             return .object(["service_id": .string(serviceID), "count": .int(vols.count), "volumes": .array(vols)])
 
         case (.afpServer(let server, _, _), "add_volume"):
+            let explicitKind = p["kind"]?.stringValue?.lowercased()
+            let audience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:)) ?? .localLANOnly
+            let allowGuest = await server.config.allowGuest
+
+            if explicitKind == "remote_afp" || explicitKind == "proxy" || p["host"] != nil || p["url"] != nil {
+                let parsedProxy = try MCPServiceConfigParser.parseProxyVolumeValue(.object(p))
+                guard let proxyCfg = parsedProxy.remoteAFPConfig else {
+                    throw AfterTalkMCPError.invalidArgument("Invalid remote_afp proxy volume parameters.")
+                }
+                let vid = await server.allocateVolumeID()
+                let proxyVol = RemoteAFPProxyVolume(
+                    config: proxyCfg,
+                    volumeID: vid,
+                    forceReadOnly: parsedProxy.readOnly,
+                    legacyVolumeSizeCap: parsedProxy.legacyVolumeSizeCap,
+                    macEncoding: await server.config.macEncoding,
+                    unicodeNormalization: await server.config.unicodeNormalization
+                )
+                let access = AFPVolumeAccess(
+                    guestAllowed: allowGuest,
+                    guestReadOnly: proxyVol.isReadOnly,
+                    p2pAudience: audience
+                )
+                await server.addVolume(proxyVol, access: access)
+                return .object([
+                    "service_id": .string(serviceID),
+                    "volume_id": .int(Int(vid)),
+                    "name": .string(proxyVol.name),
+                    "kind": .string(AFPSharedVolumeKind.remoteAFP.rawValue),
+                    "is_remote_afp": .bool(true),
+                    "is_read_only": .bool(proxyVol.isReadOnly),
+                    "p2p_audience": .string(audience.rawValue),
+                    "remote_afp": .object([
+                        "host": .string(proxyCfg.host),
+                        "port": .int(Int(proxyCfg.port)),
+                        "volume": .string(proxyCfg.remoteVolume),
+                        "is_guest": .bool(proxyCfg.isGuest),
+                        "username": proxyCfg.isGuest ? .null : .string(proxyCfg.username),
+                        "url": .string(proxyCfg.formattedURL(includeCredentials: false)),
+                    ]),
+                    "ok": .bool(true),
+                ])
+            }
+
             let explicitImagePath = p["image_path"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let rawPath = (explicitImagePath ?? p["local_path"]?.stringValue ?? p["path"]?.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !rawPath.isEmpty else {
-                throw AfterTalkMCPError.invalidArgument("'local_path' (or 'image_path' / 'path') is required for add_volume.")
+                throw AfterTalkMCPError.invalidArgument("'local_path', 'image_path', or remote AFP 'host'+'volume'/'url' is required for add_volume.")
             }
             let localPath = MCPPathNormalizer.expandLocalPath(rawPath)
-            let explicitKind = p["kind"]?.stringValue?.lowercased()
             let wantsDiskImage = (explicitImagePath != nil && !explicitImagePath!.isEmpty)
                 || explicitKind == "disk_image"
                 || explicitKind == "image"
                 || p["image"]?.boolValue == true
                 || p["is_disk_image"]?.boolValue == true
                 || AFPVolumeFactory.isDiskImageFile(at: localPath)
-
-            let audience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:)) ?? .localLANOnly
-            let allowGuest = await server.config.allowGuest
 
             if wantsDiskImage {
                 let rawName = p["name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)

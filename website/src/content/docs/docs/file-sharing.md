@@ -11,7 +11,7 @@ Share one or more local folders as AppleShare volumes for System 6 through Mac O
 
 1. Open **Settings → AppleShare** (click **Stop** first if the server is already running).
 2. Set **Server Name** (for example `AfterTalk`) and choose the transport(s) under **Share on**.
-3. Under **Shared Folders**, add each local folder and set its **Volume Name** and optional per-folder read-only or peer access rules.
+3. Under **Shared Volumes**, add local folders (**Add Folder…**), read-only classic disk images (**Add Image…**), or bridged AFP-over-TCP servers (**Remote AFP…**, for example Mac OS X 10.6+ or Netatalk NAS — with zero host OS mounting, Keychain password storage, and lossless dual-fork and FinderInfo preservation), and configure each volume’s name, read-only setting, and peer access rules.
 4. Under **Access**, configure a **Username** and **Password** (or enable **Allow guests** for open read/write or read-only shares), then click **Start**.
 5. For TCP/IP clients (Mac OS 7.5+ with [AppleShare Client 3.7](https://macintoshgarden.org/apps/appleshare-client-372)+ and Mac OS X), enable **Enable TCP/IP** (port `548`), **Advertise via SLP** (Mac OS 8.5–9 Network Browser), and **Advertise via Bonjour** (Mac OS X).
 
@@ -40,7 +40,13 @@ Click **Activity…** in **Settings → AppleShare** (or choose **Activity…** 
 ```bash
 aft afp serve --interface en0 --tcp --name AfterTalk --read-only \
   --volume "$HOME/Shared Files:Shared Files"
+
+# Bridge an AFP-over-TCP-only server (Mac OS X 10.6+, Netatalk, NAS) to Classic Macs over AppleTalk
+aft afp serve --interface en0 --name "Snow Leopard Bridge" \
+  --proxy-volume "afp://alex:secret@192.168.1.50/Macintosh%20HD?name=Snow+Leopard+HD"
 ```
+
+- **AppleTalk-to-TCP AFP proxy volumes (`--proxy-volume` / **Remote AFP…**):** Bridge AFP-over-TCP-only servers (such as Mac OS X 10.6+ Snow Leopard or Netatalk TCP / NAS boxes) directly to System 6–Mac OS 9, Apple IIgs, and P2P friends with **zero host OS mounting**. Both data and resource forks, 32-byte FinderInfo, timestamps, and node IDs pass through losslessly over AFP with automatic upstream UAM negotiation (`DHX2`, `DHCAST128`, Randnum, Cleartext, or Guest) and transparent upstream TCP reconnect recovery.
 
 For real vintage hardware deployments, `aft afp serve` also includes built-in classic AFP compatibility guards:
 

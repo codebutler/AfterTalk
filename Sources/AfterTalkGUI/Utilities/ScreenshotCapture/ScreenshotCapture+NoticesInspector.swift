@@ -621,4 +621,133 @@ extension ScreenshotCapture {
         Application.quit()
     }
 
+    /// Captures Settings → AppleShare and the Add/Edit Remote AFP Volume dialog in Light and Dark
+    /// Platinum showing a bridged AFP-over-TCP volume alongside a local folder and classic disk image.
+    static func runRemoteAFPProxyCaptureSequence(appState: AppState, outputDir: URL) async {
+        let initialAppearance = appState.appearanceOverride
+        let sharing = appState.fileSharingService
+        let savedVolumes = sharing.volumes
+        let savedRunning = sharing.isRunning
+        let savedReadOnly = sharing.readOnly
+        let savedAllowGuest = sharing.allowGuest
+        let savedServerName = sharing.serverName
+        let savedTCPAddress = sharing.boundTCPAddress
+        let savedSelectedIdx = sharing.selectedVolumeIndex
+
+        appState.showMainWindow = false
+        appState.selectScheme(10) // Lavender Platinum
+        appState.p2pService.seedDemo()
+
+        let snowLeopardCfg = RemoteAFPProxyConfig(
+            host: "snowleopard.local",
+            port: 548,
+            remoteVolume: "Macintosh HD",
+            displayName: "Snow Leopard HD",
+            isGuest: false,
+            username: "alex",
+            isReadOnly: false
+        )
+        let nasCfg = RemoteAFPProxyConfig(
+            host: "192.168.1.20",
+            port: 548,
+            remoteVolume: "RetroArchive",
+            displayName: "NAS Archive",
+            isGuest: true,
+            isReadOnly: true
+        )
+
+        sharing.serverName = "Macintosh Quadra"
+        sharing.enableTCP = true
+        sharing.boundTCPAddress = "192.168.1.42"
+        sharing.allowGuest = true
+        sharing.authUsername = "admin"
+        sharing.readOnly = false
+        sharing.isRunning = true
+        sharing.volumes = [
+            SharedVolumeConfig(
+                name: "Software Archive",
+                path: "/Users/Shared/Software Archive",
+                kind: .folder,
+                p2pAudience: .trustedReadOnly
+            ),
+            SharedVolumeConfig(
+                name: "Mac OS 9.2.2 Install",
+                path: "/Users/Shared/Images/MacOS922.iso",
+                kind: .diskImage,
+                p2pAudience: .localLANOnly
+            ),
+            SharedVolumeConfig(
+                name: snowLeopardCfg.effectiveDisplayName,
+                path: snowLeopardCfg.formattedURL(includeCredentials: false),
+                kind: .remoteAFP,
+                p2pAudience: .trustedReadWrite,
+                isReadOnly: false,
+                remoteAFPConfig: snowLeopardCfg
+            ),
+            SharedVolumeConfig(
+                name: nasCfg.effectiveDisplayName,
+                path: nasCfg.formattedURL(includeCredentials: false),
+                kind: .remoteAFP,
+                p2pAudience: .trustedReadOnly,
+                isReadOnly: true,
+                remoteAFPConfig: nasCfg
+            ),
+        ]
+        sharing.selectedVolumeIndex = 2 // Highlight "Snow Leopard HD" TCP Bridge
+
+        appState.selectedSettingsTab = 2 // AppleShare
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+
+        // 1. Light Platinum: Settings -> AppleShare with bridged TCP AFP volumes
+        appState.appearanceOverride = .light
+        appState.applyCurrentAppearance()
+        await waitFrames(450)
+        await snap("settings-appleshare-proxy-light.png", in: outputDir, focusedOnly: true)
+
+        // 2. Light Platinum: Add Remote AFP Volume modal dialog
+        sharing.openAddProxyVolumeModal()
+        sharing.proxyHost = "snowleopard.local"
+        sharing.proxyPort = "548"
+        sharing.proxyRemoteVolume = "Macintosh HD"
+        sharing.proxyDisplayName = "Snow Leopard HD"
+        sharing.proxyIsGuest = false
+        sharing.proxyUsername = "alex"
+        sharing.proxyPassword = "demo-password"
+        sharing.proxyIsReadOnly = false
+        sharing.proxyP2PAudienceIndex = 1 // Trusted Peers (Read-Only)
+        await waitFrames(450)
+        await snap("settings-appleshare-proxy-dialog-light.png", in: outputDir, focusedOnly: false)
+
+        // 3. Dark Platinum: Add Remote AFP Volume modal dialog
+        appState.appearanceOverride = .dark
+        appState.applyCurrentAppearance()
+        await waitFrames(450)
+        await snap("settings-appleshare-proxy-dialog-dark.png", in: outputDir, focusedOnly: false)
+
+        NativeWindowManager.shared.dismissAllModals()
+        sharing.showProxyVolumeModal = false
+        sharing.proxyPassword = ""
+        await waitFrames(250)
+
+        // 4. Dark Platinum: Settings -> AppleShare with bridged TCP AFP volumes
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(450)
+        await snap("settings-appleshare-proxy-dark.png", in: outputDir, focusedOnly: true)
+
+        // Restore state
+        appState.showSettings = false
+        sharing.volumes = savedVolumes
+        sharing.isRunning = savedRunning
+        sharing.readOnly = savedReadOnly
+        sharing.allowGuest = savedAllowGuest
+        sharing.serverName = savedServerName
+        sharing.boundTCPAddress = savedTCPAddress
+        sharing.selectedVolumeIndex = savedSelectedIdx
+        appState.appearanceOverride = initialAppearance
+        appState.applyCurrentAppearance()
+        await waitFrames(150)
+        Application.quit()
+    }
+
 }

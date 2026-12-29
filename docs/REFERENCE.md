@@ -728,7 +728,7 @@ AFP login greetings, live server broadcast messages, and server shutdown countdo
 
 ### AFP Server (`aft afp serve`)
 
-Share local directories (`--volume local_path:VolumeName`) and live **read-only classic Mac disk images** (`--image path[:VolumeName]` for `.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2, and Disk Copy 6.x NDIF) over native EtherTalk, LToUDP, AFP-over-TCP (DSI, port 548), or **AppleTalk + TCP/IP simultaneously**. Disk image volumes preserve HFS CNIDs, data & resource forks, 32-byte FinderInfo, creation/modification/backup dates, and blessed System Folder metadata, advertise `kReadOnly`, reject writes with `kFPVolLocked` (`-5031`, or `kFPAccessDenied` `-5000` on AFP 1.1), and support `FPCatSearch` / `FPCatSearchExt`:
+Share local directories (`--volume local_path:VolumeName`), live **read-only classic Mac disk images** (`--image path[:VolumeName]` for `.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, Disk Copy 4.2, and Disk Copy 6.x NDIF), and **bridged remote AFP-over-TCP (DSI) volumes** (`--proxy-volume afp://[user[:pass]@]host[:port]/VolumeName[?name=DisplayName&ro=1]`) over native EtherTalk, LToUDP, AFP-over-TCP (DSI, port 548), or **AppleTalk + TCP/IP simultaneously**. Bridged remote AFP volumes (`RemoteAFPProxyVolume`) connect directly to upstream TCP-only AFP servers (Mac OS X 10.6+, Netatalk, NAS) with **zero host OS mounting**, preserving both data and resource forks, 32-byte FinderInfo, timestamps, and node IDs, with transparent upstream TCP reconnect recovery. Disk image volumes preserve HFS CNIDs, data & resource forks, 32-byte FinderInfo, creation/modification/backup dates, and blessed System Folder metadata, advertise `kReadOnly`, reject writes with `kFPVolLocked` (`-5031`, or `kFPAccessDenied` `-5000` on AFP 1.1), and support `FPCatSearch` / `FPCatSearchExt`:
 
 ```bash
 # EtherTalk only
@@ -742,6 +742,13 @@ aft afp serve --transport ethertalk --interface vmenet0 --tcp \
   --image ~/Images/MacOS922.iso \
   --image ~/Images/DiskTools.dsk:"Disk Tools" \
   --image ~/Images/GamesHD.hda
+
+# Bridge an AFP-over-TCP-only server (e.g. Mac OS X 10.6 Snow Leopard or Netatalk NAS) to Classic Macs
+# over AppleTalk with zero host OS mounting (supports Guest, Cleartext, Randnum, DHCAST128, and DHX2 upstream)
+aft afp serve --transport ethertalk --interface vmenet0 \
+  --name "Snow Leopard Bridge" \
+  --proxy-volume "afp://alex:secret@192.168.1.50/Macintosh%20HD?name=Snow+Leopard+HD" \
+  --proxy-volume "afp://192.168.1.20/Archive?name=NAS+Archive&ro=1"
 
 # EtherTalk + TCP/IP (port 548) simultaneously (Classic Macs auto-upgrade to TCP/IP)
 aft afp serve --transport ethertalk --interface vmenet0 --tcp \

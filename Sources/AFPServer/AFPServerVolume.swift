@@ -211,6 +211,10 @@ public protocol AFPServerVolume: Sendable {
     /// Whether this volume is backed by a read-only classic Mac disk image (`.dsk`, `.img`,
     /// `.iso`, `.toast`, `.hda`, `.smi`, NDIF) rather than a host directory.
     var isDiskImage: Bool { get }
+    /// Whether this volume proxies an upstream AFP-over-TCP (DSI) server without host mounting.
+    var isRemoteAFP: Bool { get }
+    /// Non-secret upstream proxy configuration when ``isRemoteAFP`` is `true`, otherwise `nil`.
+    var remoteAFPConfig: RemoteAFPProxyConfig? { get }
     /// Whether this volume is advertised as an Apple Time Machine AFP target (`_adisk._tcp.`).
     var isTimeMachineTarget: Bool { get }
     /// Optional volume size cap in megabytes (1 MiB = 1,048,576 bytes).
@@ -267,6 +271,8 @@ public protocol AFPServerVolume: Sendable {
 
 extension AFPServerVolume {
     public var isDiskImage: Bool { false }
+    public var isRemoteAFP: Bool { false }
+    public var remoteAFPConfig: RemoteAFPProxyConfig? { nil }
     public var isTimeMachineTarget: Bool { false }
     public var quotaMegabytes: UInt64? { nil }
     public var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap { .none }

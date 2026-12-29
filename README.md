@@ -23,10 +23,12 @@ friends over the internet. Automate with AI agents and AppleScript.
 
 ## File sharing
 
-Choose a folder or classic disk image (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`) on your
-modern computer and open it on your vintage Mac. Add or change shared folders and read-only
-disk images while you work. You can also browse your vintage Mac’s disks in AfterTalk’s
-classic Platinum windows, in Finder on macOS 26 or later, or in your Linux file manager.
+Choose a folder, classic disk image (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`), or
+**remote AFP-over-TCP server** (Mac OS X 10.6+, Netatalk, or NAS — bridged directly with
+zero host OS mounting) and open it on your vintage Mac or across P2P links. Add or change
+shared folders, read-only disk images, and bridged TCP volumes while you work. You can also
+browse your vintage Mac’s disks in AfterTalk’s classic Platinum windows, in Finder on macOS
+26 or later, or in your Linux file manager.
 
 Classic apps keep their icons and the information they need to run. You can unpack old
 archives, browse disk images and save a whole app as a single file for safekeeping.
@@ -153,7 +155,7 @@ Linking and Remote Control setup), install the official [Agent Skill](skills/aft
 
 | Capability | Reference |
 | --- | --- |
-| File sharing (AFP 1.1–3.2 client & server, live shared folders & read-only classic disk images, native Time Machine `_adisk._tcp` targets) | [AFP Client](docs/REFERENCE.md#afp-client-aft-afp-connect) · [AFP Server](docs/REFERENCE.md#afp-server-aft-afp-serve) |
+| File sharing (AFP 1.1–3.2 client & server, live shared folders, read-only classic disk images, AFP-over-AppleTalk to AFP-over-TCP proxy volumes, native Time Machine `_adisk._tcp` targets) | [AFP Client](docs/REFERENCE.md#afp-client-aft-afp-connect) · [AFP Server](docs/REFERENCE.md#afp-server-aft-afp-serve) |
 | Native Finder mounts (macOS FSKit & Linux FUSE 3) | [macOS FSKit](docs/REFERENCE.md#fskit-extension-macos-26) · [Linux FUSE 3](docs/REFERENCE.md#mounting-afp-volumes-on-linux-fuse-3) |
 | AppleTalk, LPR & AirPrint printing (virtual & physical printers, AirPrint/IPP 2.0 bridge, LaserWriter Utility) | [AppleTalk Printing (`aft print`)](docs/REFERENCE.md#appletalk-printing-aft-print) |
 | Remote control — ANA 4.0 / ARD 1.x (Observe, Control, Lock, Chat, Copy Items, Quit, Audio Announce/Talk, Share Screen) | [Apple Network Assistant (`aft ana`)](docs/REFERENCE.md#apple-network-assistant-aft-ana) |
