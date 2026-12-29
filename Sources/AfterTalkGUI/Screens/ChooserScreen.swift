@@ -611,9 +611,16 @@ struct ChooserBodyView: Screen {
                 }
                 .rowContextMenu { [self] i in
                     if i >= 0 && i < printers.count {
+                        let p = printers[i]
                         MenuItem("Print File...") {
                             state.selectPrinter(at: Int32(i))
                             state.printFileToSelectedPrinter()
+                        }
+                        if p.type.caseInsensitiveCompare("LaserWriter") == .orderedSame {
+                            MenuItem("LaserWriter Utility...") {
+                                state.selectPrinter(at: Int32(i))
+                                state.openLaserWriterUtilityWindow(for: p)
+                            }
                         }
                         MenuItem("Refresh Status") {
                             state.selectPrinter(at: Int32(i))
@@ -935,18 +942,22 @@ struct ChooserBodyView: Screen {
 
         case .printers:
             let hasPrinter = (state.selectedPrinter != nil)
+            let isLaserWriter = state.selectedPrinter?.type.caseInsensitiveCompare("LaserWriter") == .orderedSame
             let canRefresh = hasPrinter && !state.isQueryingPrinterStatus && !state.isSendingPrintJob
             let canPrint = hasPrinter && !state.isSendingPrintJob
             DialogButtonBar(
                 trailing: [
-                    DialogButton("Refresh Status", minWidth: 124, enabled: canRefresh) { [self] in
+                    DialogButton("Utility...", minWidth: 82, enabled: isLaserWriter) { [self] in
+                        state.openLaserWriterUtilityWindow(for: state.selectedPrinter)
+                    },
+                    DialogButton("Refresh Status", minWidth: 112, enabled: canRefresh) { [self] in
                         state.refreshSelectedPrinterStatus()
                     },
-                    DialogButton("Print File...", minWidth: 104, enabled: canPrint, isDefault: canPrint) { [self] in
+                    DialogButton("Print File...", minWidth: 98, enabled: canPrint, isDefault: canPrint) { [self] in
                         state.printFileToSelectedPrinter()
                     },
                 ],
-                spacing: 12
+                spacing: 8
             )
 
         case .remoteControl:

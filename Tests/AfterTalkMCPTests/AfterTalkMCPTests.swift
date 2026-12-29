@@ -73,6 +73,7 @@ struct AfterTalkMCPTests {
         #expect(toolNames.contains("mac_encode_archive"))
         #expect(toolNames.contains("print_printers"))
         #expect(toolNames.contains("print_send"))
+        #expect(toolNames.contains("print_utility"))
         #expect(toolNames.contains("service_list"))
         #expect(toolNames.contains("service_start"))
         #expect(toolNames.contains("p2p_status"))
@@ -1527,6 +1528,7 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func queryTime(protocolMode: String, target: String?, transport: TransportSpec?, zone: String?, port: UInt16?, ntpVersion: UInt8?, localTime: Bool, timeoutSeconds: Double) async throws -> Value { .object([:]) }
     func queryPrinters(printer: String?, transport: TransportSpec?, zone: String?, printerTypes: [String]?, queryStatus: Bool) async throws -> Value { .object([:]) }
     func sendPrintJob(printer: String, localPath: String?, textContent: String?, postscriptContent: String?, printerType: String?, transport: TransportSpec?, zone: String?, color: Bool) async throws -> Value { .object([:]) }
+    func laserWriterUtility(printer: String, action: String, params: [String: Value]?, transport: TransportSpec?, zone: String?) async throws -> Value { .object([:]) }
     func listServices(kind: String?) async -> Value { .object([:]) }
     func startService(kind: String, config: [String: Value]?, serviceID: String?) async throws -> Value { .object([:]) }
     func stopService(serviceID: String, graceSeconds: Int?, message: String?) async throws -> Value { .object([:]) }

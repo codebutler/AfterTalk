@@ -153,6 +153,10 @@ extension AppState {
         case .printers:
             showPrinters = false
             _focusedWindow = nil
+        case .laserWriterUtility:
+            showLaserWriterUtility = false
+            laserWriterUtility.stop()
+            _focusedWindow = nil
         case .mountedVolumes:
             showMountedVolumes = false
             _focusedWindow = nil
@@ -227,7 +231,7 @@ extension AppState {
     }
 
     var hasAnyUtilityWindowOpen: Bool {
-        showWidgetGallery || showSetupWizard || showAbout || showUpdateDialog || showCustomizeToolbar || showSettings || showAppleShareActivity || showPrinters
+        showWidgetGallery || showSetupWizard || showAbout || showUpdateDialog || showCustomizeToolbar || showSettings || showAppleShareActivity || showPrinters || showLaserWriterUtility
             || networkMapState.isInspectorOpen
             || showMountedVolumes || showAppleTalkTools || showRouterActivity || showP2PActivity
             || showProgramLinking || showScriptEditor || showHelperMonitor || showRetroProxyLog
@@ -390,6 +394,22 @@ extension AppState {
         }
         showPrinters = true
         SetWindowFocus.now(AfterTalkWindowID.printers)
+    }
+
+    func openLaserWriterUtilityWindow(for printer: DiscoveredServer? = nil) {
+        if availableInterfaces.isEmpty {
+            refreshInterfaces()
+        }
+        if appleTalkBrowsingMode == 1 && !isDiscovering {
+            startDiscovery()
+        }
+        showLaserWriterUtility = true
+        if let printer {
+            laserWriterUtility.selectPrinter(printer, appState: self)
+        } else {
+            laserWriterUtility.refreshAll(appState: self)
+        }
+        SetWindowFocus.now(AfterTalkWindowID.laserWriterUtility)
     }
 
     func openMacIPLeasesWindow() {

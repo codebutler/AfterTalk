@@ -1036,6 +1036,24 @@ public actor PAPClient {
         flowQuantum: UInt8 = PAPConstants.defaultFlowQuantum,
         statusHandler: (@Sendable (String) -> Void)? = nil
     ) async throws -> Data {
+        try await sendQuery(
+            query,
+            to: sls,
+            flowQuantum: flowQuantum,
+            statusHandler: statusHandler,
+            progress: nil
+        )
+    }
+
+    /// Send a bidirectional PostScript query or `exitserver` administrative payload over PAP
+    /// with optional upload progress reporting, returning the printer's `%stdout`/`%stderr` reply.
+    public func sendQuery(
+        _ query: Data,
+        to sls: AppleTalkAddress? = nil,
+        flowQuantum: UInt8 = PAPConstants.defaultFlowQuantum,
+        statusHandler: (@Sendable (String) -> Void)? = nil,
+        progress: (@Sendable (Int, Int) -> Void)?
+    ) async throws -> Data {
         var openedHere = false
         if connection == nil {
             guard let sls else { throw PAPError.notConnected }
@@ -1047,7 +1065,7 @@ public actor PAPClient {
         do {
             let response: Data = try await withThrowingTaskGroup(of: Data?.self) { group in
                 group.addTask {
-                    try await conn.writeAll(query, eof: true)
+                    try await conn.writeAll(query, eof: true, progress: progress)
                     return nil
                 }
                 group.addTask {

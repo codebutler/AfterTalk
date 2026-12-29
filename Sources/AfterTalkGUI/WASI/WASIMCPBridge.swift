@@ -1590,6 +1590,7 @@ final class WASIMCPBridge {
             case "mcp_settings": appState.openMCPSettingsWindow()
             case "appletalk_tools": appState.openAppleTalkToolsWindow()
             case "script_editor": appState.openScriptEditorWindow()
+            case "laserwriter_utility", "printer_utility": appState.openLaserWriterUtilityWindow()
             case "about": appState.openAboutDialog()
             default:
                 throw WASIMCPError.invalidArgument("Unknown window '\(win)'.")
@@ -1604,6 +1605,9 @@ final class WASIMCPBridge {
             case "settings": appState.showSettings = false
             case "appletalk_tools": appState.showAppleTalkTools = false
             case "script_editor": appState.showScriptEditor = false
+            case "laserwriter_utility", "printer_utility":
+                appState.showLaserWriterUtility = false
+                appState.laserWriterUtility.stop()
             case "about": appState.showAbout = false
             default:
                 throw WASIMCPError.invalidArgument("Unknown window '\(win)'.")

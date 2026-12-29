@@ -578,6 +578,9 @@ MainActor.assumeIsolated {
             NativeMenuItem("Printing Activity...") {
                 appState.openPrintersWindow()
             }
+            NativeMenuItem("LaserWriter Utility...") {
+                appState.openLaserWriterUtilityWindow()
+            }
             NativeMenuItem("Printing Settings...") {
                 appState.openPrintingSettingsWindow()
             }

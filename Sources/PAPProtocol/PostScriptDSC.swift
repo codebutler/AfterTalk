@@ -182,6 +182,12 @@ public struct PostScriptPrinterProfile: Equatable, Sendable {
     public var supportsBinaryPostScript: Bool
     public var isSpooler: Bool
     public var fonts: [String]
+    /// Initial simulated engine lifetime page count (`statusdict/pagecount`).
+    public var pageCount: Int
+    /// Total PostScript VM in bytes (`vmstatus` maximum).
+    public var vmTotalBytes: Int
+    /// Whether power-on startup page printing is enabled (`statusdict/dostartpage`).
+    public var doStartPage: Bool
 
     public init(
         product: String = "LaserWriter 16/600 PS",
@@ -196,7 +202,10 @@ public struct PostScriptPrinterProfile: Equatable, Sendable {
         duplex: String = "None",
         supportsBinaryPostScript: Bool = true,
         isSpooler: Bool = false,
-        fonts: [String] = PostScriptPrinterProfile.laserWriter35Fonts
+        fonts: [String] = PostScriptPrinterProfile.laserWriter35Fonts,
+        pageCount: Int = 1_247,
+        vmTotalBytes: Int = 16_777_216,
+        doStartPage: Bool = false
     ) {
         self.product = product
         self.version = version
@@ -211,6 +220,9 @@ public struct PostScriptPrinterProfile: Equatable, Sendable {
         self.supportsBinaryPostScript = supportsBinaryPostScript
         self.isSpooler = isSpooler
         self.fonts = fonts
+        self.pageCount = pageCount
+        self.vmTotalBytes = vmTotalBytes
+        self.doStartPage = doStartPage
     }
 
     public static let laserWriter16_600PS = PostScriptPrinterProfile()

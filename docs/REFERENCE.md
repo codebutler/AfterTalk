@@ -577,11 +577,20 @@ aft print serve --ltoudp --name "Virtual LaserWriter" --cups-printer My_Printer
 
 # List local CUPS printer queues available for --cups-printer forwarding
 aft print cups
+
+# LaserWriter Utility over PAP (PostScript printer diagnostics, config, fonts & console)
+aft print utility info --interface vmenet0 --printer "LaserWriter 16/600 PS"
+aft print utility fonts --interface vmenet0 --printer "LaserWriter 16/600 PS"
+aft print utility startup-page --interface vmenet0 --printer "LaserWriter 16/600 PS" --disable
+aft print utility rename "Studio LaserWriter" --interface vmenet0 --printer "LaserWriter 16/600 PS"
+aft print utility download-font Garamond.pfb --interface vmenet0 --printer "LaserWriter 16/600 PS" --destination ram
+aft print utility exec "statusdict begin pagecount == end" --interface vmenet0 --printer "LaserWriter 16/600 PS"
+aft print utility exec --interface vmenet0 --printer "LaserWriter 16/600 PS"   # interactive PostScript REPL
 ```
 
 > **Color StyleWriter / GrayShare scope:** Virtual Color StyleWriter / GrayShare runs over **ADSP** (`Printer Share` v1.1.3 12-opcode RPC `0x00..0x17`), advertises authentic spaceless NBP types (`ColorStyleWriter2400`, `StyleWriter1200`, `ColorStyleWriterPro`), receives dual-fork QuickDraw `strm` spool files (`Indx`/`Shpe`/`Text`/`BitM`/`PixM`/etc. + resources) preserved losslessly as `.swraw`, and renders diagnostic plain-text or PCL3 streams to PDF/PNG.
 
-In AfterTalk, discovered AppleTalk printers appear in **Chooser → Printers** with live status and file printing, simultaneous virtual printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, **Color StyleWriter**, and **LPR**) plus the ImageWriter green-bar paper option are configured in **Settings → Printing**, and live virtual printer status & recent print jobs are monitored in the dedicated **Printing Activity** window (accessible from the floating toolbar or **Settings → Printing → Activity…**).
+In AfterTalk, discovered AppleTalk printers appear in **Chooser → Printers** with live status, file printing, and **LaserWriter Utility…** (diagnostics, startup page toggle, NBP printer rename, `.pfa`/`.pfb`/Classic Mac `LWFN` font downloader, and interactive PostScript Console). Simultaneous virtual printers (**LaserWriter**, **ImageWriter II**, **ImageWriter LQ**, **HP DeskWriter**, **Color StyleWriter**, and **LPR**) plus the ImageWriter green-bar paper option are configured in **Settings → Printing**, and live virtual printer status & recent print jobs are monitored in the dedicated **Printing Activity** window (accessible from the floating toolbar or **Settings → Printing → Activity…**).
 
 ### Program Linking / Remote Apple Events (`aft ppc`)
 

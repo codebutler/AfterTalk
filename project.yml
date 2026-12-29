@@ -674,6 +674,7 @@ targets:
           - "-strict-memory-safety"
     dependencies:
       - target: AppleTalkCore
+      - target: ClassicMacArchives
       - target: Utilities
       - package: swift-log
         product: Logging

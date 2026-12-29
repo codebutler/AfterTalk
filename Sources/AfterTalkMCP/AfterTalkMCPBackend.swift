@@ -298,6 +298,13 @@ public protocol AfterTalkMCPBackend: Sendable {
         zone: String?,
         color: Bool
     ) async throws -> Value
+    func laserWriterUtility(
+        printer: String,
+        action: String,
+        params: [String: Value]?,
+        transport: TransportSpec?,
+        zone: String?
+    ) async throws -> Value
 
     // MARK: Unified Managed Service Lifecycle (All 10 Daemons)
     func listServices(kind: String?) async -> Value

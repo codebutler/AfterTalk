@@ -353,13 +353,18 @@ struct PrintingActivityScreen: Screen {
             Spacing()
 
             let canOpenJob = (printing.selectedJob?.outputPath != nil)
-            let leadingButtons: [DialogButton] = destKind != .cupsPrinter
-                ? [
+            var leadingButtons: [DialogButton] = [
+                DialogButton("LaserWriter Utility...", minWidth: 136) { [self] in
+                    appState.openLaserWriterUtilityWindow()
+                }
+            ]
+            if destKind != .cupsPrinter {
+                leadingButtons.append(
                     DialogButton("Open Folder", minWidth: 96) { [self] in
                         printing.openOutputFolder()
                     }
-                ]
-                : []
+                )
+            }
             DialogButtonBar(
                 leading: leadingButtons,
                 trailing: [

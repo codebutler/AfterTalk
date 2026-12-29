@@ -82,6 +82,7 @@ extension AppState {
             case .settings: return "settings"
             case .appleShareActivity: return "appleshare_activity"
             case .printers: return "printers"
+            case .laserWriterUtility: return "laserwriter_utility"
             case .mountedVolumes: return "mounted_volumes"
             case .appleTalkTools: return "appletalk_tools"
             case .routerActivity: return "router_activity"
@@ -152,6 +153,7 @@ extension AppState {
                 "settings_tab": .int(Int(selectedSettingsTab)),
                 "appleshare_activity": .bool(showAppleShareActivity),
                 "printers": .bool(showPrinters),
+                "laserwriter_utility": .bool(showLaserWriterUtility),
                 "mounted_volumes": .bool(showMountedVolumes),
                 "appletalk_tools": .bool(showAppleTalkTools),
                 "router_activity": .bool(showRouterActivity),
@@ -274,6 +276,7 @@ extension AppState {
         case "settings": openSettingsWindow()
         case "appleshare_activity": openAppleShareActivityWindow()
         case "printers", "printing_activity": openPrintersWindow()
+        case "laserwriter_utility", "printer_utility": openLaserWriterUtilityWindow()
         case "mounted_volumes": openMountedVolumesWindow()
         case "appletalk_tools", "network_inspector": openNetworkInspectorWindow()
         case "packet_monitor": openPacketMonitorWindow()
@@ -324,6 +327,9 @@ extension AppState {
                 case "mcp_agent_instructions", "agent_instructions": closeMCPAgentInstructions()
                 case "appleshare_activity": showAppleShareActivity = false
                 case "printers", "printing_activity": showPrinters = false
+                case "laserwriter_utility", "printer_utility":
+                    showLaserWriterUtility = false
+                    laserWriterUtility.stop()
                 case "mounted_volumes": showMountedVolumes = false
                 case "appletalk_tools", "packet_monitor": showAppleTalkTools = false
                 case "appletalk_router", "router", "router_activity": showRouterActivity = false

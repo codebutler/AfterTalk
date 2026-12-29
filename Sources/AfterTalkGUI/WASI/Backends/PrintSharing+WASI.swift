@@ -45,6 +45,18 @@ func aftertalk_open_printers() {
     _ = WASIReactorExecutor.shared.poll(budget: 1_000)
 }
 
+/// Opens and focuses AfterTalk's LaserWriter Utility window (used by browser demo
+/// actions and automated screenshot verification).
+@_expose(wasm, "aftertalk_open_laserwriter_utility")
+@_cdecl("aftertalk_open_laserwriter_utility")
+func aftertalk_open_laserwriter_utility() {
+    guard wasiRuntimeReady else { return }
+    MainActor.assumeIsolated {
+        wasiAppState?.openLaserWriterUtilityWindow()
+    }
+    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+}
+
 /// Updates the status of an in-flight browser print job after Ghostscript WASM conversion.
 ///
 /// - `status`: `0` = converting, `1` = PDF ready, `< 0` = conversion error.
