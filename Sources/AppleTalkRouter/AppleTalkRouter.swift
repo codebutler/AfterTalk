@@ -903,7 +903,7 @@ public actor AppleTalkRouter {
         target: RouterPortDeliveryTarget
     ) async {
         guard let ingress = activePorts[ingressPortID],
-              var egress = activePorts[egressPortID] else {
+              let egress = activePorts[egressPortID] else {
             recordDrop(on: ingressPortID)
             return
         }
@@ -922,9 +922,11 @@ public actor AppleTalkRouter {
 
         do {
             try await egress.port.sendDDP(datagram, target: target)
-            egress.txPackets += 1
-            egress.forwardedPackets += 1
-            activePorts[egressPortID] = egress
+            // Mutate `activePorts[egressPortID]` in-place AFTER the `await` suspension point so
+            // concurrent actor-reentrant updates (`rxPackets`, `droppedPackets`, `txPackets`,
+            // `policy`) on the same port are never clobbered by a stale pre-`await` struct copy.
+            activePorts[egressPortID]?.txPackets += 1
+            activePorts[egressPortID]?.forwardedPackets += 1
             totalForwarded += 1
         } catch {
             recordDrop(on: ingressPortID)
@@ -932,11 +934,11 @@ public actor AppleTalkRouter {
     }
 
     private func transmit(_ datagram: DDPDatagram, outPort portID: String, target: RouterPortDeliveryTarget) async {
-        guard var active = activePorts[portID] else { return }
+        guard let port = activePorts[portID]?.port else { return }
         do {
-            try await active.port.sendDDP(datagram, target: target)
-            active.txPackets += 1
-            activePorts[portID] = active
+            try await port.sendDDP(datagram, target: target)
+            // Mutate in-place after `await` so concurrent counter/policy updates are preserved.
+            activePorts[portID]?.txPackets += 1
         } catch {
             routerLogger.debug("TX failed on port '\(portID)': \(error.localizedDescription)")
         }

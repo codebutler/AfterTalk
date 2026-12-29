@@ -1957,7 +1957,9 @@ struct AppleTalkRouterEndToEndTests {
             from: localMacAddr
         )
 
-        // Wait for all allowed DDP & NBP deliveries to complete
+        // Wait for all allowed DDP & NBP deliveries AND rejected-packet drop accounting to complete
+        // (on slow 3-core CI runners, individual `Task { await self?.handleIncomingPacket(...) }`
+        // tasks for dropped packets may finish slightly after allowed deliveries).
         let deliverDeadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < deliverDeadline {
             let p2pRx = await p2pPort.receivedDDPs()
@@ -1975,7 +1977,11 @@ struct AppleTalkRouterEndToEndTests {
             let hasP2PLkUpHome = responderLock.withLock {
                 nbpLkUpsOnEn0.contains { $0.zone == "Home" && $0.tuple.network == 200 && $0.tuple.node == 10 }
             }
-            if hasLocalToP2P && hasUnnumberedToP2P && hasLocalNbpToP2P && hasP2PToLocalMac && hasP2PLkUpHome {
+            let snapNow = await router.snapshot()
+            let p2pDrops = snapNow.ports.first(where: { $0.id == "p2p-peer" })?.droppedPackets ?? 0
+            let en0Drops = snapNow.ports.first(where: { $0.id == "en0" })?.droppedPackets ?? 0
+            if hasLocalToP2P && hasUnnumberedToP2P && hasLocalNbpToP2P && hasP2PToLocalMac && hasP2PLkUpHome
+                && p2pDrops >= 2 && en0Drops >= 2 {
                 break
             }
             try await Task.sleep(for: .milliseconds(15))
