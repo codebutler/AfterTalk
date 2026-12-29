@@ -58,13 +58,25 @@ public actor LocalMCPHTTPServer {
         self.makeServer = makeServer
     }
 
+    private var isStarting = false
+    private var lifecycleGeneration: UInt64 = 0
+
     public func start() async throws {
-        guard !isRunning else { return }
+        guard !isRunning, !isStarting else { return }
         let isLoopback = bindHost == "127.0.0.1" || bindHost == "::1" || bindHost.lowercased() == "localhost"
         if !isLoopback && (bearerToken == nil || bearerToken!.isEmpty) {
             throw AfterTalkMCPError.invalidArgument(
                 "Binding MCP HTTP to non-loopback address '\(bindHost)' requires a bearer token."
             )
+        }
+
+        isStarting = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        defer {
+            if lifecycleGeneration == gen {
+                isStarting = false
+            }
         }
 
         var statelessValidators: [any HTTPRequestValidator] = [
@@ -77,13 +89,16 @@ public actor LocalMCPHTTPServer {
         }
         let stateless = StatelessHTTPServerTransport(validators: statelessValidators)
         let sServer = await makeServer("HTTP \(bindHost):\(port)")
+        guard lifecycleGeneration == gen else {
+            throw CancellationError()
+        }
         try await sServer.start(transport: stateless)
-        self.statelessTransport = stateless
-        self.statelessServer = sServer
+        guard lifecycleGeneration == gen else {
+            await sServer.stop()
+            throw CancellationError()
+        }
 
         let elg = MultiThreadedEventLoopGroup(numberOfThreads: 2)
-        self.group = elg
-
         let hostRef = self
         let bootstrap = ServerBootstrap(group: elg)
             .serverChannelOption(ChannelOptions.backlog, value: 64)
@@ -94,15 +109,32 @@ public actor LocalMCPHTTPServer {
                 }
             }
 
-        let boundChannel = try await bootstrap.bind(host: bindHost, port: port).get()
-        self.channel = boundChannel
-        self.boundPort = boundChannel.localAddress?.port ?? port
-        self.isRunning = true
-        logger.info("AfterTalk MCP HTTP listening on http://\(bindHost):\(boundPort)/mcp")
+        do {
+            let boundChannel = try await bootstrap.bind(host: bindHost, port: port).get()
+            guard lifecycleGeneration == gen else {
+                try? await boundChannel.close().get()
+                await sServer.stop()
+                try? await elg.shutdownGracefully()
+                throw CancellationError()
+            }
+            self.statelessTransport = stateless
+            self.statelessServer = sServer
+            self.group = elg
+            self.channel = boundChannel
+            self.boundPort = boundChannel.localAddress?.port ?? port
+            self.isRunning = true
+            logger.info("AfterTalk MCP HTTP listening on http://\(bindHost):\(boundPort)/mcp")
+        } catch {
+            await sServer.stop()
+            try? await elg.shutdownGracefully()
+            throw error
+        }
     }
 
     public func stop() async {
-        guard isRunning else { return }
+        lifecycleGeneration &+= 1
+        isStarting = false
+        guard isRunning || channel != nil || statelessServer != nil || group != nil else { return }
         isRunning = false
         if let ch = channel {
             try? await ch.close().get()
@@ -179,8 +211,12 @@ public actor LocalMCPHTTPServer {
             validators.insert(OriginValidator.localhost(port: boundPort), at: 0)
         }
 
+        let gen = lifecycleGeneration
         let transport = StatefulHTTPServerTransport(validators: validators)
         let server = await makeServer("HTTP \(bindHost):\(boundPort)")
+        guard isRunning, lifecycleGeneration == gen else {
+            return .error(statusCode: 503, .internalError("Server is shutting down."))
+        }
         do {
             try await server.start(transport: transport)
         } catch {
@@ -188,6 +224,10 @@ public actor LocalMCPHTTPServer {
         }
 
         let response = await transport.handleRequest(request)
+        guard isRunning, lifecycleGeneration == gen else {
+            await server.stop()
+            return .error(statusCode: 503, .internalError("Server is shutting down."))
+        }
         if let id = response.headers[HTTPHeaderName.sessionID], case .stream = response.body {
             sessions[id] = SessionEntry(server: server, transport: transport, inFlight: 1)
             return tracked(response) { await self.finishInFlight(id) }

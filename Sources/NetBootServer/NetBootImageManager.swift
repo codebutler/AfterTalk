@@ -1034,14 +1034,29 @@ public actor NetBootServerCoordinator {
         return NetBootIPv4(127, 0, 0, 1)
     }
 
+    private var isStarting = false
+    private var lifecycleGeneration: UInt64 = 0
+
     /// Start enabled NetBoot subsystems (PowerPC TFTP/BSDP/AFP-TCP and/or Apple II `a2boot`
     /// + AppleTalk AFP 1.1/2.0), rolling back cleanly on any startup error.
     public func start() async throws -> NetBootServerSnapshot {
         if isRunning {
             return await snapshot()
         }
+        guard !isStarting else {
+            throw CancellationError()
+        }
+        isStarting = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        defer {
+            if lifecycleGeneration == gen {
+                isStarting = false
+            }
+        }
 
         let images = configuration.enablePowerPCNetBoot ? await imageManager.discoverImages() : []
+        guard lifecycleGeneration == gen else { throw CancellationError() }
         self.discoveredImages = images
 
         var startedAFP: AFPServerCore?
@@ -1263,6 +1278,10 @@ public actor NetBootServerCoordinator {
                 }
             }
 
+            guard lifecycleGeneration == gen else {
+                throw CancellationError()
+            }
+
             self.afpServer = startedAFP
             self.afpTask = startedAFPTask
             self.tftpServer = startedTFTP
@@ -1306,6 +1325,8 @@ public actor NetBootServerCoordinator {
 
     /// Stop all running PowerPC and Apple II NetBoot subsystems gracefully.
     public func stop() async {
+        lifecycleGeneration &+= 1
+        isStarting = false
         isRunning = false
         if let a2Core = apple2AFPServer {
             apple2AFPServer = nil

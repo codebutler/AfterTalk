@@ -215,15 +215,15 @@ struct StopOrderTests {
     @Test("Commands that arrive after the stop began are answered ServerGoingDown")
     func lateCommandsGoingDown() async throws {
         let lan = ClosureSwitch()
-        let alphaNode = lan.node(1), cNode = lan.node(3)
-        defer { [alphaNode, cNode].forEach { $0.close() } }
+        let alphaNode = lan.node(1), cNode = lan.node(3), dNode = lan.node(4)
+        defer { [alphaNode, cNode, dNode].forEach { $0.close() } }
         let gate = Gate(), log = ForkLog(), events = EventLog()
         let volume = GatedVolume(inner: MemoryVolume(name: "Shared", volumeID: 1, files: ["A": Data("a".utf8)]), gate: gate, log: log)
         let (core, task, address) = try await startAlpha(alphaNode, volume: volume, events: events)
         // Two sessions: one holds the stop (its fork close waits for the
         // host), the other sends a command once the stop began.
         let holder = try await NodeClient.open(on: cNode, to: address)
-        let late = try await NodeClient.open(on: lan.node(4), to: address)
+        let late = try await NodeClient.open(on: dNode, to: address)
         let ref = try await holder.session.openFork("A", accessMode: .readWrite)
         let holderSession = holder.session
         let closing = Task { try await holderSession.closeFork(ref) }

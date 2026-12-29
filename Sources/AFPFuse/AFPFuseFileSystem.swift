@@ -590,8 +590,13 @@ public actor AFPFuseFileSystem {
                         }
                     }
                 }
-                item.dataForkLength = newSize
-                cache.upsert(item)
+                if var fresh = cache.get(fuseNodeID: header.nodeid) {
+                    fresh.dataForkLength = newSize
+                    cache.upsert(fresh)
+                    item = fresh
+                } else {
+                    item.dataForkLength = newSize
+                }
             }
 
             // Modification timestamp
@@ -609,8 +614,13 @@ public actor AFPFuseFileSystem {
                         modificationDate: newMtime
                     )
                 }
-                item.modificationDate = newMtime
-                cache.upsert(item)
+                if var fresh = cache.get(fuseNodeID: header.nodeid) {
+                    fresh.modificationDate = newMtime
+                    cache.upsert(fresh)
+                    item = fresh
+                } else {
+                    item.modificationDate = newMtime
+                }
             }
 
             // Mode write-bit maps to AFP writeInhibit (Classic Mac Locked bit) on files
@@ -628,12 +638,21 @@ public actor AFPFuseFileSystem {
                             set: !wantWritable
                         )
                     }
-                    if wantWritable {
-                        item.attributes.remove(.writeInhibit)
+                    if var fresh = cache.get(fuseNodeID: header.nodeid) {
+                        if wantWritable {
+                            fresh.attributes.remove(.writeInhibit)
+                        } else {
+                            fresh.attributes.insert(.writeInhibit)
+                        }
+                        cache.upsert(fresh)
+                        item = fresh
                     } else {
-                        item.attributes.insert(.writeInhibit)
+                        if wantWritable {
+                            item.attributes.remove(.writeInhibit)
+                        } else {
+                            item.attributes.insert(.writeInhibit)
+                        }
                     }
-                    cache.upsert(item)
                 }
             }
 
@@ -802,9 +821,10 @@ public actor AFPFuseFileSystem {
                 return (ref, gen)
             }
 
-            if wantsTrunc {
-                item.dataForkLength = 0
-                cache.upsert(item)
+            if wantsTrunc, var fresh = cache.get(fuseNodeID: header.nodeid) {
+                fresh.dataForkLength = 0
+                cache.upsert(fresh)
+                item = fresh
             }
 
             let fh = allocateHandleID()
@@ -1269,7 +1289,7 @@ public actor AFPFuseFileSystem {
         guard let req = FuseSetxattrIn.decode(from: payload) else {
             return FuseOutHeader.encodeError(unique: header.unique, errno: .einval)
         }
-        guard var item = cache.get(fuseNodeID: header.nodeid) else {
+        guard let item = cache.get(fuseNodeID: header.nodeid) else {
             return FuseOutHeader.encodeError(unique: header.unique, errno: .enoent)
         }
 
@@ -1290,8 +1310,10 @@ public actor AFPFuseFileSystem {
                         finderInfo: fi
                     )
                 }
-                item.finderInfo = fi
-                cache.upsert(item)
+                if var fresh = cache.get(fuseNodeID: header.nodeid) {
+                    fresh.finderInfo = fi
+                    cache.upsert(fresh)
+                }
                 return FuseOutHeader.encodeSuccess(unique: header.unique)
 
             case AFPFuseXattrName.resourceFork:
@@ -1323,8 +1345,10 @@ public actor AFPFuseFileSystem {
                         throw error
                     }
                 }
-                item.resourceForkLength = Int64(req.value.count)
-                cache.upsert(item)
+                if var fresh = cache.get(fuseNodeID: header.nodeid) {
+                    fresh.resourceForkLength = Int64(req.value.count)
+                    cache.upsert(fresh)
+                }
                 return FuseOutHeader.encodeSuccess(unique: header.unique)
 
             default:
@@ -1342,7 +1366,7 @@ public actor AFPFuseFileSystem {
         guard let name = payload.readCString(at: 0) else {
             return FuseOutHeader.encodeError(unique: header.unique, errno: .einval)
         }
-        guard var item = cache.get(fuseNodeID: header.nodeid) else {
+        guard let item = cache.get(fuseNodeID: header.nodeid) else {
             return FuseOutHeader.encodeError(unique: header.unique, errno: .enoent)
         }
 
@@ -1367,8 +1391,10 @@ public actor AFPFuseFileSystem {
                     throw error
                 }
             }
-            item.resourceForkLength = 0
-            cache.upsert(item)
+            if var fresh = cache.get(fuseNodeID: header.nodeid) {
+                fresh.resourceForkLength = 0
+                cache.upsert(fresh)
+            }
             return FuseOutHeader.encodeSuccess(unique: header.unique)
         } catch {
             return encodeAFPError(error, unique: header.unique)

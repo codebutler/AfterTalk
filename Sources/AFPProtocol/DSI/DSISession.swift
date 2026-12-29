@@ -120,10 +120,21 @@ public actor DSISession: AFPTransport {
 
     // MARK: - Connection Lifecycle
 
+    private var isConnecting = false
+
     /// Connect to the AFP server
     public func connect() async throws {
-        guard !isConnected else {
+        guard !isConnected, !isConnecting else {
             throw DSIError.alreadyConnected
+        }
+
+        isConnecting = true
+        connectionGeneration &+= 1
+        let gen = connectionGeneration
+        defer {
+            if connectionGeneration == gen {
+                isConnecting = false
+            }
         }
 
         #if os(macOS)
@@ -132,11 +143,14 @@ public actor DSISession: AFPTransport {
         logger.info("Connecting via frame transport")
 
         try await frameTransport.connect()
-        connectionGeneration &+= 1
+        guard connectionGeneration == gen else {
+            await frameTransport.disconnect()
+            throw DSIError.connectionClosed
+        }
         isConnected = true
 
         // Start background recv loop to process incoming frames for this generation
-        startRecvLoop(generation: connectionGeneration)
+        startRecvLoop(generation: gen)
 
         logger.info("Connection established")
     }
@@ -178,6 +192,9 @@ public actor DSISession: AFPTransport {
         logger.debug("Disconnecting")
 
         connectionGeneration &+= 1
+        let wasConnected = isConnected
+        isConnecting = false
+        isConnected = false
 
         // Cancel background tasks first
         tickleTask?.cancel()
@@ -185,18 +202,17 @@ public actor DSISession: AFPTransport {
         recvTask?.cancel()
         recvTask = nil
 
+        // Fail pending requests immediately so callers do not stall during teardown
+        failAllPendingRequests(with: DSIError.connectionClosed)
+
         // Send close session packet (fire and forget)
-        if isConnected {
+        if wasConnected {
             let packet = DSIPacketBuilder.closeSessionPacket()
             try? await frameTransport.send(packet)
         }
 
         // Close the connection
         await frameTransport.disconnect()
-        isConnected = false
-
-        // Cancel pending request timeouts and fail pending requests
-        failAllPendingRequests(with: DSIError.connectionClosed)
 
         // Reset request ID for fresh connection
         requestID = 0

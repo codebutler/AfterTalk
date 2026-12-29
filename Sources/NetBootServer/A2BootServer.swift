@@ -358,6 +358,9 @@ public actor AppleTalkDatagramMultiplexer {
         self.ownsIO = ownsIO
     }
 
+    private var isStarting = false
+    private var lifecycleGeneration: UInt64 = 0
+
     /// Start the underlying AppleTalk transport, acquire a node address once, and begin
     /// routing incoming DDP datagrams and answering NBP NIS lookups on socket 2.
     @discardableResult
@@ -365,9 +368,22 @@ public actor AppleTalkDatagramMultiplexer {
         if let existing = nodeAddress, isRunning {
             return existing
         }
+        guard !isStarting else { throw AppleTalkNodeError.closed }
+        isStarting = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        defer {
+            if lifecycleGeneration == gen {
+                isStarting = false
+            }
+        }
 
         if ownsIO {
             try await io.open(interface: interface, promiscuous: true)
+        }
+        guard lifecycleGeneration == gen else {
+            if ownsIO { await io.close() }
+            throw CancellationError()
         }
 
         let acquired: AppleTalkAddress
@@ -387,6 +403,10 @@ public actor AppleTalkDatagramMultiplexer {
             )
             acquired = addr
             self.learnedLocalZone = discovery.myZone
+        }
+        guard lifecycleGeneration == gen else {
+            if ownsIO { await io.close() }
+            throw CancellationError()
         }
 
         self.nodeAddress = acquired
@@ -421,6 +441,8 @@ public actor AppleTalkDatagramMultiplexer {
 
     /// Stop the receive pump, detach all child sockets, and close the underlying transport if owned.
     public func stop() async {
+        lifecycleGeneration &+= 1
+        isStarting = false
         isRunning = false
         pumpTask?.cancel()
         pumpTask = nil
@@ -744,6 +766,9 @@ public actor A2BootServer {
     /// Bound AppleTalk internet socket address while running, or `nil` when stopped.
     public var listeningAddress: AppleTalkAddress? { serverAddress }
 
+    private var isStarting = false
+    private var lifecycleGeneration: UInt64 = 0
+
     /// Start the `a2boot` responder, bind its ATP socket (default socket `3`), register NBP
     /// entities (`"Apple //gs"`, `"Apple //e Boot"`, `"ProDOS16 Image"` for loaded files),
     /// and begin answering Apple II boot-block ATP requests.
@@ -756,6 +781,15 @@ public actor A2BootServer {
                 socket: configuration.socket ?? A2BootConstants.defaultSocket
             )
         }
+        guard !isStarting else { throw CancellationError() }
+        isStarting = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        defer {
+            if lifecycleGeneration == gen {
+                isStarting = false
+            }
+        }
 
         let primaryName = NBPNameMatcher.fitted(configuration.serverName)
         let nbpZone = configuration.zone.isEmpty ? "*" : configuration.zone
@@ -765,6 +799,10 @@ public actor A2BootServer {
         case .node(let node):
             isStandaloneRawMode = false
             let socket = try await node.openSocket(configuration.socket ?? A2BootConstants.defaultSocket)
+            guard lifecycleGeneration == gen else {
+                await socket.close()
+                throw CancellationError()
+            }
             for nbpType in typesToRegister {
                 try socket.registerNBPName(object: primaryName, type: nbpType, zone: nbpZone)
             }
@@ -790,6 +828,10 @@ public actor A2BootServer {
                 if ownsIO {
                     try await io.open(interface: interface, promiscuous: true)
                 }
+                guard lifecycleGeneration == gen else {
+                    if ownsIO { await io.close() }
+                    throw CancellationError()
+                }
                 let acquired: AppleTalkAddress
                 if let preferred = preferredAddress {
                     try await io.setLocalAddress(network: preferred.network, node: preferred.node)
@@ -807,6 +849,10 @@ public actor A2BootServer {
                     )
                     acquired = addr
                     self.learnedLocalZone = discovery.myZone
+                }
+                guard lifecycleGeneration == gen else {
+                    if ownsIO { await io.close() }
+                    throw CancellationError()
                 }
                 self.serverIO = io
                 self.serverAddress = AppleTalkAddress(
@@ -834,6 +880,8 @@ public actor A2BootServer {
 
     /// Stop the `a2boot` responder, clear XO RspCB cache, and release the socket.
     public func stop() async {
+        lifecycleGeneration &+= 1
+        isStarting = false
         guard isRunning || serverIO != nil else { return }
         isRunning = false
 
@@ -1087,6 +1135,7 @@ public actor A2BootServer {
                 var prog = activeStages[stageKey] ?? ClientStageProgress(blocksServed: 0, bytesServed: 0, startedAt: now)
                 if request.blockNumber == 0 {
                     prog = ClientStageProgress(blocksServed: 1, bytesServed: UInt64(A2BootConstants.blockSize), startedAt: now)
+                    activeStages[stageKey] = prog
                     let rec = A2BootActivityRecord(
                         id: nextActivityID,
                         timestamp: now,
@@ -1104,8 +1153,8 @@ public actor A2BootServer {
                 } else {
                     prog.blocksServed &+= 1
                     prog.bytesServed &+= UInt64(A2BootConstants.blockSize)
+                    activeStages[stageKey] = prog
                 }
-                activeStages[stageKey] = prog
             }
 
         case .eof(let partial):

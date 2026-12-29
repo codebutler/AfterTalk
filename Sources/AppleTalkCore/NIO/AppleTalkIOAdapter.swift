@@ -46,11 +46,17 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
         }
     }
 
+    private var openGeneration: UInt64 = 0
+
     public func open(interface: String, promiscuous: Bool) async throws {
         logger.debug("AppleTalkIOAdapter opening on \(interface)")
 
         // Close any previously open resources before re-opening
         await close()
+        let gen: UInt64 = stateLock.withLock {
+            openGeneration &+= 1
+            return openGeneration
+        }
 
         let spec = AppleTalkInterfaceSpec.parse(interface)
 
@@ -61,6 +67,11 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
             enableSNAPFilter: true
         )
         logger.debug("Raw Ethernet device opened, fd=\(rawDevice.fileDescriptor)")
+
+        guard stateLock.withLock({ openGeneration == gen }) else {
+            rawDevice.close()
+            throw CancellationError()
+        }
 
         // Get our MAC address; close rawDevice on failure so FD isn't leaked
         let sourceMac: [UInt8]
@@ -78,13 +89,19 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
 
         // Create and start the channel
         let chan = AppleTalkIOChannel(device: rawDevice, sourceMac: sourceMac)
-        stateLock.withLock {
+        let installed: Bool = stateLock.withLock {
+            guard openGeneration == gen else { return false }
             self.device = rawDevice
             self.channel = chan
             self.isOpen = true
             if let localAddress = self.localAddress {
                 chan.setLocalAddress(localAddress)
             }
+            return true
+        }
+        guard installed else {
+            rawDevice.close()
+            throw CancellationError()
         }
 
         chan.start()
@@ -112,13 +129,19 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
             self?.logger.debug("Adapter read task ended after \(packetCount) packets")
         }
 
-        stateLock.withLock {
+        let keepTask: Bool = stateLock.withLock {
+            guard openGeneration == gen else { return false }
             self.readTask = task
+            return true
+        }
+        if !keepTask {
+            task.cancel()
         }
     }
 
     public func close() async {
         let (task, chan, dev) = stateLock.withLock { () -> (Task<Void, Never>?, AppleTalkIOChannel?, (any RawEthernetIO)?) in
+            openGeneration &+= 1
             let t = readTask
             let c = channel
             let d = device

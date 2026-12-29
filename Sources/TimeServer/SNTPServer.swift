@@ -8,6 +8,7 @@
 
 #if !os(WASI)
 public import Foundation
+import Dispatch
 import Logging
 import NIOCore
 import NIOPosix
@@ -275,6 +276,9 @@ public actor SNTPServer {
     /// Actual bound UDP port while running, or `nil` when stopped.
     public var boundPort: UInt16? { boundPortValue }
 
+    private var isStarting = false
+    private var lifecycleGeneration: UInt64 = 0
+
     /// Start listening on UDP `configuration.host:configuration.port` and return the actual bound port.
     ///
     /// Idempotent when already running. Translates POSIX `EACCES`/`EPERM` and `EADDRINUSE`
@@ -283,6 +287,18 @@ public actor SNTPServer {
     public func start() async throws -> UInt16 {
         if isRunning, let port = boundPortValue {
             return port
+        }
+        guard !isStarting else {
+            throw SNTPServerError.bindFailed(port: configuration.port, underlying: "SNTPServer start already in progress")
+        }
+
+        isStarting = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        defer {
+            if lifecycleGeneration == gen {
+                isStarting = false
+            }
         }
 
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
@@ -306,17 +322,26 @@ public actor SNTPServer {
             }
         }
 
-        let bootstrap = DatagramBootstrap(group: group)
-            .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+        // Enable SO_REUSEADDR only for explicit non-zero ports (e.g. UDP 123); leave it disabled
+        // for ephemeral `port == 0` so Linux `udp_lib_get_port()` never collides concurrent sockets.
+        var bootstrap = DatagramBootstrap(group: group)
             .channelInitializer { channel in
                 channel.pipeline.addHandler(handler)
             }
+        if configuration.port != 0 {
+            bootstrap = bootstrap.channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+        }
 
         do {
             let boundChannel = try await bootstrap.bind(
                 host: configuration.host,
                 port: Int(configuration.port)
             ).get()
+            guard lifecycleGeneration == gen else {
+                try? await boundChannel.close().get()
+                try? await group.shutdownGracefully()
+                throw CancellationError()
+            }
 
             let actualPort = UInt16(boundChannel.localAddress?.port ?? Int(configuration.port))
             self.eventLoopGroup = group
@@ -330,12 +355,15 @@ public actor SNTPServer {
             return actualPort
         } catch {
             try? await group.shutdownGracefully()
+            if error is CancellationError { throw error }
             throw Self.classifyBindError(error, port: configuration.port)
         }
     }
 
     /// Stop listening, close the UDP channel, and gracefully shut down the NIO event loop group.
     public func stop() async {
+        lifecycleGeneration &+= 1
+        isStarting = false
         guard isRunning || channel != nil || eventLoopGroup != nil else { return }
         isRunning = false
 

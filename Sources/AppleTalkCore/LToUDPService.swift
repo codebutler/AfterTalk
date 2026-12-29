@@ -233,8 +233,13 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
 
     public init() {}
 
-    /// Bind the LToUDP multicast socket on `group:port`, joining both the default LAN
-    /// interface and `127.0.0.1` loopback, and start dispatching received datagrams.
+    /// Bind the LToUDP multicast socket on `group:port` (`239.192.76.84:1954` by default),
+    /// joining both the default LAN interface and `127.0.0.1` loopback, and start dispatching
+    /// received datagrams via `onPacket`.
+    ///
+    /// Enables `SO_REUSEADDR` and `SO_REUSEPORT` only when `port != 0` so multiple LToUDP
+    /// peers (e.g. Mini vMac + AfterTalk) can share well-known port `1954` while ephemeral
+    /// `port == 0` bindings remain exclusively owned on Linux (`net/ipv4/udp.c` `udp_lib_get_port()`).
     public func open(group: String, port: UInt16, onPacket: @escaping @Sendable (Data) -> Void) throws {
         #if canImport(Darwin)
         let sockFD = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
@@ -247,14 +252,19 @@ public final class LToUDPMulticastSocket: @unchecked Sendable {
 
         var loFD: Int32 = -1
         do {
-            var reuse: Int32 = 1
-            guard unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
-                throw LToUDPError.socketFailed(operation: "SO_REUSEADDR", errno: errno)
-            }
+            // Only enable SO_REUSEADDR + SO_REUSEPORT for explicit non-zero ports (e.g. LToUDP
+            // port 1954 multicast sharing with Mini vMac/Basilisk II); leave both disabled on
+            // ephemeral `port == 0` so Linux `udp_lib_get_port()` never collides concurrent sockets.
+            if port != 0 {
+                var reuse: Int32 = 1
+                guard unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+                    throw LToUDPError.socketFailed(operation: "SO_REUSEADDR", errno: errno)
+                }
 
-            // SO_REUSEPORT lets multiple LToUDP processes (e.g. Mini vMac + AfterTalk) share port 1954.
-            var reusePort: Int32 = 1
-            _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &reusePort, socklen_t(MemoryLayout<Int32>.size))
+                // SO_REUSEPORT lets multiple LToUDP processes (e.g. Mini vMac + AfterTalk) share port 1954.
+                var reusePort: Int32 = 1
+                _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &reusePort, socklen_t(MemoryLayout<Int32>.size))
+            }
 
             var bindAddr = sockaddr_in()
             #if canImport(Darwin)
@@ -639,8 +649,19 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
 
     // MARK: - AppleTalkDatagramIO
 
+    private var isOpening = false
+    private var openGeneration: UInt64 = 0
+
     public func open(interface: String, promiscuous: Bool) async throws {
-        guard !isOpen else { return }
+        guard !isOpen, !isOpening else { return }
+        isOpening = true
+        openGeneration &+= 1
+        let gen = openGeneration
+        defer {
+            if openGeneration == gen {
+                isOpening = false
+            }
+        }
 
         // Allow interface string like "ltoudp://239.192.76.84:1954" to override defaults
         if bus == nil, let parsed = LToUDPConstants.parseSpec(interface) {
@@ -651,6 +672,10 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
         let stream: AsyncStream<Data>
         if let bus {
             let sub = await bus.subscribe()
+            guard openGeneration == gen else {
+                await bus.unsubscribe(sub.id)
+                throw CancellationError()
+            }
             self.busSubscriptionID = sub.id
             stream = sub.stream
         } else {
@@ -686,6 +711,7 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
 
         do {
             let acquired = try await acquireNodeID()
+            guard isOpen, openGeneration == gen else { throw CancellationError() }
             let initialNet = localAddress?.network ?? routerInfo?.networkRange.start ?? 0
             self.localAddress = AppleTalkAddress(network: initialNet, node: acquired, socket: 0)
             // Per Inside AppleTalk, 2nd Ed., Ch. 5 (pp. 5-12–5-13, "RTMP Request Packet"),
@@ -697,11 +723,14 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
             if initialNet == 0 && routerInfo == nil {
                 try? await probeLocalTalkRouter(sourceNode: acquired)
             }
+            guard isOpen, openGeneration == gen else { throw CancellationError() }
             let net = localAddress?.network ?? routerInfo?.networkRange.start ?? 0
             self.localAddress = AppleTalkAddress(network: net, node: acquired, socket: 0)
             ltoUDPLogger.info("LToUDP opened on \(group):\(port) — acquired node \(net).\(acquired) (senderID=0x\(String(senderID, radix: 16)))")
         } catch {
-            await close()
+            if openGeneration == gen {
+                await close()
+            }
             throw error
         }
     }
@@ -727,6 +756,8 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
     }
 
     public func close() async {
+        openGeneration &+= 1
+        isOpening = false
         isOpen = false
         probingNode = nil
 

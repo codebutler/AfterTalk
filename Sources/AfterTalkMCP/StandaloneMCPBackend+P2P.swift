@@ -148,12 +148,18 @@ extension StandaloneMCPBackend {
     public func p2pConfigure(params: [String: Value]) async throws -> Value {
         let mgr = try ensureP2PManager()
         if let enabled = params["enabled"]?.boolValue {
+            p2pDesiredEnabled = enabled
             if enabled && !p2pStarted {
                 await mgr.start()
-                p2pStarted = true
+                if p2pDesiredEnabled && !isShuttingDown {
+                    p2pStarted = true
+                } else {
+                    await mgr.stop()
+                    p2pStarted = false
+                }
             } else if !enabled && p2pStarted {
-                await mgr.stop()
                 p2pStarted = false
+                await mgr.stop()
             }
         }
         if let visStr = params["visibility"]?.stringValue, let vis = PeerVisibility(rawValue: visStr.lowercased()) {

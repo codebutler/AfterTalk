@@ -88,7 +88,12 @@ extension AFPSessionHandler {
                 allowed: [.accessDenied],
                 isOpenVol: true
             )
-            if response.errorCode == 0 { openVolumes.insert(entry.volumeID) }
+            if response.errorCode == 0 {
+                guard shared.volume(id: entry.volumeID) != nil else {
+                    return .error(AFPServerResultCode.objectNotFound.rawValue)
+                }
+                openVolumes.insert(entry.volumeID)
+            }
             return response
         } catch {
             return .error(AFPServerResultCode.paramErr.rawValue)

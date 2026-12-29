@@ -72,6 +72,7 @@ final class ANAShareScreenGUIState {
     var shareSession: ANAShareScreenSession?
     var activeCaptureStream: ANAHostCaptureStream?
     var shareTask: Task<Void, Never>?
+    var shareGeneration: UInt64 = 0
     var sourceRefreshTask: Task<Void, Never>?
 
     var sourceKind: ANAShareScreenSourceKind {
@@ -265,6 +266,7 @@ extension ANAService {
     /// Stop any active Share Screen broadcast cleanly.
     func stopShareScreen() {
         let state = shareScreen
+        state.shareGeneration &+= 1
         state.activeCaptureStream?.stop()
         state.activeCaptureStream = nil
         state.shareTask?.cancel()
@@ -322,8 +324,12 @@ extension ANAService {
             return sources[clamped].id
         }()
 
+        state.shareGeneration &+= 1
+        let gen = state.shareGeneration
         state.shareTask = Task { @MainActor [weak self, weak machine] in
             guard let self, let machine else { return }
+            var localShare: ANAShareScreenSession?
+            var localCapture: ANAHostCaptureStream?
             do {
                 switch sourceKind {
                 case .hostDisplay, .hostWindow:
@@ -344,6 +350,11 @@ extension ANAService {
                         options: options,
                         sourceSize: sourceDims
                     )
+                    localShare = share
+                    guard !Task.isCancelled, self.shareScreen.shareGeneration == gen else {
+                        await share.stop()
+                        return
+                    }
                     self.shareScreen.shareSession = share
 
                     let captureConfig = ANAHostCaptureConfiguration(
@@ -355,12 +366,18 @@ extension ANAService {
                         queueDepth: 3
                     )
                     let captureStream = try await ANAHostScreenCapture.startStream(configuration: captureConfig)
+                    localCapture = captureStream
+                    guard !Task.isCancelled, self.shareScreen.shareGeneration == gen else {
+                        captureStream.stop()
+                        await share.stop()
+                        return
+                    }
                     self.shareScreen.activeCaptureStream = captureStream
 
                     let targetName = machine.endpoint.name
                     try await share.stream(from: captureStream) { [weak self] s in
                         await MainActor.run {
-                            guard let self else { return }
+                            guard let self, self.shareScreen.shareGeneration == gen else { return }
                             self.shareScreen.activeStats = s
                             self.shareScreen.statusSummary =
                                 "Sharing to \"\(targetName)\" (\(s.targetWidth)×\(s.targetHeight), \(s.framesSent) frames)"
@@ -376,18 +393,24 @@ extension ANAService {
                         options: options,
                         sourceSize: (firstImage.width, firstImage.height)
                     )
+                    localShare = share
+                    guard !Task.isCancelled, self.shareScreen.shareGeneration == gen else {
+                        await share.stop()
+                        return
+                    }
                     self.shareScreen.shareSession = share
                     _ = try await share.sendFrame(firstImage, forceKeyFrame: true)
 
                     var lastKeepalive = ContinuousClock.now
-                    while !Task.isCancelled {
+                    while !Task.isCancelled && self.shareScreen.shareGeneration == gen {
                         guard await share.active else { break }
                         let s = await share.stats
+                        guard !Task.isCancelled, self.shareScreen.shareGeneration == gen else { break }
                         self.shareScreen.activeStats = s
                         self.shareScreen.statusSummary =
                             "Sharing image to \"\(machine.endpoint.name)\" (\(s.targetWidth)×\(s.targetHeight))"
                         try await Task.sleep(for: .milliseconds(500))
-                        guard !Task.isCancelled else { break }
+                        guard !Task.isCancelled, self.shareScreen.shareGeneration == gen else { break }
                         guard await share.active else { break }
                         if ContinuousClock.now - lastKeepalive >= .seconds(5) {
                             try? await share.sendKeepalive()
@@ -408,19 +431,25 @@ extension ANAService {
                         options: options,
                         sourceSize: (firstImage.width, firstImage.height)
                     )
+                    localShare = share
+                    guard !Task.isCancelled, self.shareScreen.shareGeneration == gen else {
+                        await share.stop()
+                        return
+                    }
                     self.shareScreen.shareSession = share
                     _ = try await share.sendFrame(firstImage, forceKeyFrame: true)
 
                     let interval = Duration.milliseconds(max(33, Int((1000.0 / options.framesPerSecond).rounded())))
                     var lastKeepalive = ContinuousClock.now
-                    while !Task.isCancelled {
+                    while !Task.isCancelled && self.shareScreen.shareGeneration == gen {
                         guard await share.active else { break }
                         let s = await share.stats
+                        guard !Task.isCancelled, self.shareScreen.shareGeneration == gen else { break }
                         self.shareScreen.activeStats = s
                         self.shareScreen.statusSummary =
                             "Sharing to \"\(machine.endpoint.name)\" (\(s.targetWidth)×\(s.targetHeight), \(s.framesSent) frames)"
                         try await Task.sleep(for: interval)
-                        guard !Task.isCancelled else { break }
+                        guard !Task.isCancelled, self.shareScreen.shareGeneration == gen else { break }
                         guard await share.active else { break }
                         guard let curWin = self.remoteWindows.first(where: { $0.id == winID && $0.isOpen }),
                               let curFB = curWin.framebuffer else {
@@ -437,8 +466,16 @@ extension ANAService {
                     self.finishShareScreenCleanup(session: share, machine: machine)
                 }
             } catch is CancellationError {
-                // Clean cancellation handled by `stopShareScreen()`.
+                localCapture?.stop()
+                if let localShare {
+                    await localShare.stop()
+                }
             } catch {
+                localCapture?.stop()
+                if let localShare {
+                    await localShare.stop()
+                }
+                guard self.shareScreen.shareGeneration == gen else { return }
                 self.shareScreen.activeCaptureStream?.stop()
                 self.shareScreen.activeCaptureStream = nil
                 self.shareScreen.errorMessage = PlatinumForm.friendlyError(error)

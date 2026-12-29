@@ -464,14 +464,37 @@ final class WASIMCPBridge {
         let node = WASIVirtualEnvironment.node
         _ = try await node.start()
 
-        let liveTuples = (try? await node.lookup(
-            object: nbpObject,
-            type: nbpType,
-            zone: zone,
-            timeout: .milliseconds(Int((timeoutSec * 1000.0).rounded())),
-            interval: .milliseconds(350),
-            limit: 128
-        )) ?? []
+        // When a local router advertises multiple zones (e.g., bridged P2P peers on `wasm0`)
+        // and the caller requested wildcard zone `"*"`, query every discovered zone so remote
+        // P2P servers are returned immediately via NBP `BrRq -> FwdReq -> LkUp`.
+        var queryZones: [String] = [zone]
+        if zone == "*", node.router != nil {
+            if let zoneRes = try? await node.discoverRouterAndZones(
+                probeTimeout: .milliseconds(200),
+                queryTimeout: .milliseconds(450)
+            ), !zoneRes.zones.isEmpty {
+                queryZones = zoneRes.zones
+            } else if let known = boundAppState?.nbpBrowser.availableZones, !known.isEmpty {
+                queryZones = known
+            }
+        }
+
+        let perZoneMs = max(350, Int((timeoutSec * 1000.0 / Double(max(1, queryZones.count))).rounded()))
+        var liveTuples: [(tuple: NBPTuple, resolvedZone: String)] = []
+        for qz in queryZones {
+            let found = (try? await node.lookup(
+                object: nbpObject,
+                type: nbpType,
+                zone: qz,
+                timeout: .milliseconds(perZoneMs),
+                interval: .milliseconds(min(350, max(150, perZoneMs / 2))),
+                limit: 128
+            )) ?? []
+            for t in found {
+                let rz = (t.zone == "*" && qz != "*") ? qz : t.zone
+                liveTuples.append((t, rz))
+            }
+        }
 
         // Merge with recently cached NBPBrowseService entries matching the requested filter
         // so servers already discovered on the virtual LAN never flake out between ticks.
@@ -485,12 +508,14 @@ final class WASIMCPBridge {
         }
 
         var merged: [String: EntryRecord] = [:]
-        for t in liveTuples {
-            let key = "\(t.object.lowercased()):\(t.type.lowercased())@\(t.zone.lowercased())#\(t.network).\(t.node).\(t.socket)"
+        for item in liveTuples {
+            let t = item.tuple
+            let rz = item.resolvedZone
+            let key = "\(t.object.lowercased()):\(t.type.lowercased())@\(rz.lowercased())#\(t.network).\(t.node).\(t.socket)"
             merged[key] = EntryRecord(
                 object: t.object,
                 type: t.type,
-                zone: t.zone,
+                zone: rz,
                 network: t.network,
                 node: t.node,
                 socket: t.socket
@@ -834,7 +859,7 @@ final class WASIMCPBridge {
     private func handleAFPVolumes(args: [String: WASIJSONValue]) async throws -> WASIMCPCallResult {
         let sid = try reqString(args, "session_id")
         let action = (try reqString(args, "action")).lowercased()
-        guard var managed = afpSessions[sid] else {
+        guard let managed = afpSessions[sid] else {
             throw WASIMCPError.sessionNotFound(sid)
         }
 
@@ -851,9 +876,10 @@ final class WASIMCPBridge {
         case "open":
             let vol = try reqString(args, "volume")
             try await managed.session.openVolume(vol)
-            if !managed.openedVolumes.contains(where: { $0.caseInsensitiveCompare(vol) == .orderedSame }) {
-                managed.openedVolumes.append(vol)
-                afpSessions[sid] = managed
+            if var fresh = afpSessions[sid],
+               !fresh.openedVolumes.contains(where: { $0.caseInsensitiveCompare(vol) == .orderedSame }) {
+                fresh.openedVolumes.append(vol)
+                afpSessions[sid] = fresh
             }
             return .successJSON(.object([
                 "session_id": .string(sid),
@@ -864,8 +890,10 @@ final class WASIMCPBridge {
         case "close":
             let vol = try reqString(args, "volume")
             try await managed.session.closeVolume(vol)
-            managed.openedVolumes.removeAll { $0.caseInsensitiveCompare(vol) == .orderedSame }
-            afpSessions[sid] = managed
+            if var fresh = afpSessions[sid] {
+                fresh.openedVolumes.removeAll { $0.caseInsensitiveCompare(vol) == .orderedSame }
+                afpSessions[sid] = fresh
+            }
             return .successJSON(.object([
                 "session_id": .string(sid),
                 "volume": .string(vol),
@@ -1020,15 +1048,14 @@ final class WASIMCPBridge {
         let overwrite = args["overwrite"]?.boolValue ?? false
         let createParents = args["create_parents"]?.boolValue ?? false
 
-        guard var managed = afpSessions[sid] else {
+        guard let managed = afpSessions[sid] else {
             throw WASIMCPError.sessionNotFound(sid)
         }
         if managed.readOnly {
             throw WASIMCPError.readOnlyMode("afp_write_file")
         }
         if let vol = args["volume"]?.stringValue, !vol.isEmpty {
-            try await ensureVolumeOpen(vol, on: &managed)
-            afpSessions[sid] = managed
+            try await ensureVolumeOpen(vol, sessionID: sid)
         }
 
         let payloadData: Data
@@ -1078,15 +1105,14 @@ final class WASIMCPBridge {
         let action = (try reqString(args, "action")).lowercased()
         let path = Self.normalizeAFPPath(try reqString(args, "path"))
 
-        guard var managed = afpSessions[sid] else {
+        guard let managed = afpSessions[sid] else {
             throw WASIMCPError.sessionNotFound(sid)
         }
         if managed.readOnly {
             throw WASIMCPError.readOnlyMode("afp_manage_entry")
         }
         if let vol = args["volume"]?.stringValue, !vol.isEmpty {
-            try await ensureVolumeOpen(vol, on: &managed)
-            afpSessions[sid] = managed
+            try await ensureVolumeOpen(vol, sessionID: sid)
         }
 
         switch action {
@@ -1837,13 +1863,12 @@ final class WASIMCPBridge {
         let path = targetObj?["path"]?.stringValue ?? args["path"]?.stringValue ?? "/"
 
         if let sid, !sid.isEmpty {
-            guard var managed = afpSessions[sid] else {
+            guard let managed = afpSessions[sid] else {
                 throw WASIMCPError.sessionNotFound(sid)
             }
             let volName: String
             if let v = requestedVolume, !v.isEmpty {
-                try await ensureVolumeOpen(v, on: &managed)
-                afpSessions[sid] = managed
+                try await ensureVolumeOpen(v, sessionID: sid)
                 volName = v
             } else if let existing = managed.openedVolumes.first {
                 volName = existing
@@ -1852,11 +1877,13 @@ final class WASIMCPBridge {
                 guard let first = vols.first else {
                     throw WASIMCPError.notFound("No AFP volumes available on '\(managed.serverName)'.")
                 }
-                try await ensureVolumeOpen(first.name, on: &managed)
-                afpSessions[sid] = managed
+                try await ensureVolumeOpen(first.name, sessionID: sid)
                 volName = first.name
             }
-            return (managed, volName, path, false)
+            guard let fresh = afpSessions[sid] else {
+                throw WASIMCPError.sessionNotFound(sid)
+            }
+            return (fresh, volName, path, false)
         }
 
         // Convenience shorthand: allow `server` + optional `volume` + optional `credentials` without manual `afp_connect`.
@@ -1907,10 +1934,19 @@ final class WASIMCPBridge {
         throw WASIMCPError.invalidArgument("Provide 'session_id' (from afp_connect), 'target', or 'server'.")
     }
 
-    private func ensureVolumeOpen(_ volumeName: String, on managed: inout ManagedAFPSession) async throws {
+    private func ensureVolumeOpen(_ volumeName: String, sessionID: String) async throws {
+        guard let managed = afpSessions[sessionID] else {
+            throw WASIMCPError.sessionNotFound(sessionID)
+        }
         if !managed.openedVolumes.contains(where: { $0.caseInsensitiveCompare(volumeName) == .orderedSame }) {
             try await managed.session.openVolume(volumeName)
-            managed.openedVolumes.append(volumeName)
+            guard var fresh = afpSessions[sessionID] else {
+                throw WASIMCPError.sessionNotFound(sessionID)
+            }
+            if !fresh.openedVolumes.contains(where: { $0.caseInsensitiveCompare(volumeName) == .orderedSame }) {
+                fresh.openedVolumes.append(volumeName)
+                afpSessions[sessionID] = fresh
+            }
         }
     }
 

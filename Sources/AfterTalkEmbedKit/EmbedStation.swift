@@ -60,6 +60,8 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
         public var node = AppleTalkNode.Limits()
         /// The server's session maintenance (tickles, timeout).
         public var serverTiming = ASPServerTiming.standard
+        /// Maximum data-fork bytes `clientRead` returns whole (defaults to `EmbedStation.maxWholeRead` = 16 MiB).
+        public var maxWholeRead = EmbedStation.maxWholeRead
         public init() {}
     }
 
@@ -158,8 +160,9 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
         let node = self.node, device = self.device
         Task {
             for session in open {
-                await session.transport?.closeNow()
-                session.socket?.closeNow()
+                let (transport, socket) = session.attached
+                await transport?.closeNow()
+                socket?.closeNow()
             }
             if let (core, task) = core {
                 await core.stop(replyTimeout: .milliseconds(Int64(Self.defaultReplyTimeoutMs)))
@@ -265,7 +268,10 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
                 let handle = try input.u32()
                 let session = try clientSession(handle)
                 let rest = input
-                return await session.perform(id: id, timeoutSuspects: node) { afp in try await Self.performClientOp(op, rest, on: afp) }
+                let maxWholeRead = options.maxWholeRead
+                return await session.perform(id: id, timeoutSuspects: node) { afp in
+                    try await Self.performClientOp(op, rest, on: afp, maxWholeRead: maxWholeRead)
+                }
             case _ where EmbedClientOps.handles(op):
                 let handle = try input.u32()
                 let session = try clientSession(handle)
@@ -338,7 +344,12 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
         AppleTalkAddress(network: try input.u16(), node: try input.u8(), socket: try input.u8())
     }
 
-    private static func performClientOp(_ op: EmbedOp, _ input: RecordReader, on session: AFPSession) async throws -> [UInt8] {
+    private static func performClientOp(
+        _ op: EmbedOp,
+        _ input: RecordReader,
+        on session: AFPSession,
+        maxWholeRead: Int
+    ) async throws -> [UInt8] {
         var input = input
         var output = RecordWriter()
         switch op {
@@ -371,7 +382,7 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
             // larger files are read with clientForkRead.
             // Only the data fork, through bounded ranged reads with a running
             // total, whatever size the server reports.
-            let data = try await EmbedClientOps.readWholeDataFork(try input.string(), limit: EmbedStation.maxWholeRead, on: session)
+            let data = try await EmbedClientOps.readWholeDataFork(try input.string(), limit: maxWholeRead, on: session)
             output.bytes(data)
         case .clientWrite:
             let path = try input.string()
@@ -654,7 +665,7 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
             // an OpenSess we gave up on is listened for a little longer, so
             // a late reply's session is closed too. The failure is reported
             // now; the socket goes when that is settled.
-            let transport = session.transport, socket = session.socket
+            let (transport, socket) = session.attached
             Task {
                 await transport?.closeAfterLateReplies()
                 socket?.closeNow()
@@ -674,8 +685,9 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
         }
         let afp = session.end(failing: "the session was disconnected")
         if let afp { await afp.disconnect() }
-        await session.transport?.close()
-        session.socket?.closeNow()
+        let (transport, socket) = session.attached
+        await transport?.close()
+        socket?.closeNow()
     }
 
     private func sessionLost(_ handle: UInt32, _ loss: ASPSessionLoss) {
@@ -692,8 +704,9 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
         Task {
             // Silence: the server's hardware address may be stale.
             if loss == .timedOut { await node.invalidateMapping(for: server) }
-            await session.transport?.close()
-            session.socket?.closeNow()
+            let (transport, socket) = session.attached
+            await transport?.close()
+            socket?.closeNow()
         }
     }
 
@@ -786,8 +799,8 @@ final class ClientSession: @unchecked Sendable {
     private var state = EmbedSessionState.connecting
     private var name = ""
     private var afp: AFPSession?
-    private(set) var transport: AppleTalkTransport?
-    private(set) var socket: AppleTalkSocket?
+    private var _transport: AppleTalkTransport?
+    private var _socket: AppleTalkSocket?
     private var pending: [UInt32: PendingRequest] = [:]
     private var tail: Task<Void, Never>?
     private var ended: String?
@@ -798,11 +811,14 @@ final class ClientSession: @unchecked Sendable {
     }
 
     var snapshot: Snapshot { lock.withLock { Snapshot(state: state, name: name) } }
+    var attached: (transport: AppleTalkTransport?, socket: AppleTalkSocket?) {
+        lock.withLock { (_transport, _socket) }
+    }
 
     func attach(transport: AppleTalkTransport, socket: AppleTalkSocket) {
         lock.withLock {
-            self.transport = transport
-            self.socket = socket
+            self._transport = transport
+            self._socket = socket
         }
     }
 

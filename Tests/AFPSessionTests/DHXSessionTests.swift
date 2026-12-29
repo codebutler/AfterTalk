@@ -174,6 +174,7 @@ struct DHXSessionTests {
         #expect(await session.isLoggedIn)
         let volumes = try await session.listVolumes()
         #expect(volumes.count == 1)
-        #expect(volumes[0].name == "TimeShare")
+        let firstVolume = try #require(volumes.first)
+        #expect(firstVolume.name == "TimeShare")
     }
 }

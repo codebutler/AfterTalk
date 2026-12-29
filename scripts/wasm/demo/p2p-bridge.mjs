@@ -279,6 +279,9 @@ export class BrowserP2PBridge {
     this.roomName = opts.roomName || 'aftertalk-lan';
     this.onEvent = opts.onEvent ?? null;
     this.onInboxMessage = opts.onInboxMessage ?? null;
+    this.routedLinkMode = Boolean(opts.routedLinkMode);
+    this.onPeerDDP = opts.onPeerDDP ?? null;
+    this.onPeerControl = opts.onPeerControl ?? null;
 
     this._BroadcastChannel = opts.BroadcastChannelImpl !== undefined
       ? opts.BroadcastChannelImpl
@@ -340,6 +343,63 @@ export class BrowserP2PBridge {
 
     this._lastOfferCode = '';
     this._lastAnswerCode = '';
+  }
+
+  /**
+   * Switches this bridge into WASI-routed link mode (`Issue #397`), delivering raw
+   * Long-Header DDP (`"ddp"`) and JSON `P2PControlMessage` (`"ctrl"`) payloads straight
+   * into WASI `P2PManager` (`PeerChannelLinkFanout` -> `P2PRouterPort` / `P2PAppleTalkService`
+   * -> `AppleTalkRouter` on `wasm0`) instead of attaching raw peer ports directly onto
+   * `L2EthernetSwitch`.
+   */
+  enableRoutedLinkMode({ onPeerDDP, onPeerControl } = {}) {
+    this.routedLinkMode = true;
+    this.onPeerDDP = onPeerDDP ?? null;
+    this.onPeerControl = onPeerControl ?? null;
+    for (const peer of this.peers.values()) {
+      if (peer.detachSwitch) {
+        try { peer.detachSwitch(); } catch {}
+        peer.detachSwitch = null;
+      }
+    }
+  }
+
+  /**
+   * Sends one raw Long-Header AppleTalk DDP datagram (`13...599` bytes) from WASI
+   * `P2PRouterPort` / `P2PAppleTalkService` to `peerId`.
+   */
+  sendPeerDDP(peerId, bytes) {
+    if (!this.running || !(bytes instanceof Uint8Array) || bytes.byteLength < 13) return false;
+    const key = String(peerId || '').toLowerCase();
+    const peer = this.peers.get(key) || this.peers.get(peerId);
+    if (!peer || typeof peer.sendDDP !== 'function') return false;
+    peer.txFrames++;
+    peer.txBytes += bytes.byteLength;
+    this.stats.txFrames++;
+    this.stats.txBytes += bytes.byteLength;
+    try {
+      peer.sendDDP(bytes);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Sends one UTF-8 JSON `P2PControlMessage` payload from WASI `P2PRouterPort` /
+   * `P2PManager` to `peerId`.
+   */
+  sendPeerControl(peerId, bytes) {
+    if (!this.running || !(bytes instanceof Uint8Array) || bytes.byteLength === 0) return false;
+    const key = String(peerId || '').toLowerCase();
+    const peer = this.peers.get(key) || this.peers.get(peerId);
+    if (!peer || typeof peer.sendControl !== 'function') return false;
+    try {
+      peer.sendControl(bytes);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -924,12 +984,23 @@ export class BrowserP2PBridge {
   }
 
   _attachDataChannel(session, dc, channelKind) {
+    if (!session.pendingDdp) session.pendingDdp = [];
+    if (!session.pendingCtrl) session.pendingCtrl = [];
     let handledOpen = false;
     const handleOpen = () => {
       if (handledOpen || dc.readyState !== 'open') return;
       handledOpen = true;
       if (channelKind === 'ctrl') {
-        // Send standard `P2PControlMessage.hello` JSON so native `P2PRouterPort` learns our virtual net
+        if (this.routedLinkMode) {
+          // Flush any control frames (`hello`, `routesSync`) queued by WASI `P2PRouterPort`
+          // while `"ctrl"` was finishing DCEP OPEN; WASI owns the control protocol.
+          const queued = session.pendingCtrl.splice(0, session.pendingCtrl.length);
+          for (const msg of queued) {
+            try { dc.send(msg); } catch {}
+          }
+          return;
+        }
+        // Standalone JS mode: send standard `P2PControlMessage.hello` JSON so native `P2PRouterPort` learns our virtual net
         try {
           const hello = JSON.stringify({
             hello: {
@@ -945,7 +1016,7 @@ export class BrowserP2PBridge {
         return;
       }
 
-      // `ddp` DataChannel is open -> attach peer port to L2EthernetSwitch (raw DDP <-> EtherTalk Phase 2)
+      // `ddp` DataChannel is open
       const vMac = peerVirtualMac(session.peerID);
       const remotePubBytes = hexToBytes(session.peerID);
       const remoteKnownAddrs = new Set();
@@ -959,6 +1030,22 @@ export class BrowserP2PBridge {
         this._removePeer(session.peerID);
       }
 
+      const sendRawDDP = (rawDdp) => {
+        if (dc.readyState === 'open') {
+          dc.send(rawDdp);
+        } else if (session.pendingDdp.length < 64) {
+          session.pendingDdp.push(rawDdp.slice());
+        }
+      };
+      const sendCtrlBytes = (ctrlBytes) => {
+        const ctrlCh = session.ctrlDc;
+        if (ctrlCh && ctrlCh.readyState === 'open') {
+          ctrlCh.send(ctrlBytes);
+        } else if (session.pendingCtrl.length < 64) {
+          session.pendingCtrl.push(ctrlBytes.slice());
+        }
+      };
+
       const peer = this._ensurePeer({
         peerId: session.peerID,
         encryptionPublicKeyHex: session.encryptionPublicKeyHex,
@@ -969,6 +1056,8 @@ export class BrowserP2PBridge {
         virtualMac: vMac,
         remoteKnownAddrs,
         sessionNonce: session.sessionNonce,
+        sendDDP: sendRawDDP,
+        sendControl: sendCtrlBytes,
         sendFrame: (ethFrame) => {
           if (dc.readyState !== 'open') return;
           // 1. Intercept AARP Request targeting this peer's remote AppleTalk address -> proxy-answer AARP!
@@ -996,6 +1085,12 @@ export class BrowserP2PBridge {
           this._closeWebRTCSession(session);
         },
       });
+      if (this.routedLinkMode && session.pendingDdp.length > 0) {
+        const queued = session.pendingDdp.splice(0, session.pendingDdp.length);
+        for (const pkt of queued) {
+          try { dc.send(pkt); } catch {}
+        }
+      }
       this._emitEvent({ type: 'peer_connected', peer: this._serializePeer(peer), snapshot: this.snapshot() });
     };
 
@@ -1007,6 +1102,9 @@ export class BrowserP2PBridge {
           const bytes = ev.data instanceof Uint8Array
             ? ev.data
             : (ev.data instanceof ArrayBuffer ? new Uint8Array(ev.data) : textEncoder.encode(String(ev.data)));
+          if (this.routedLinkMode) {
+            this.onPeerControl?.(session.peerID, bytes);
+          }
           const ctrl = JSON.parse(textDecoder.decode(bytes));
           const hello = ctrl?.hello;
           if (hello && typeof hello.virtualNetwork === 'number' && typeof hello.localNode === 'number') {
@@ -1026,6 +1124,16 @@ export class BrowserP2PBridge {
       if (bytes.byteLength < 13) return;
       const peer = this.peers.get(session.peerID);
       if (!peer) return;
+
+      if (this.routedLinkMode) {
+        peer.lastSeen = Date.now();
+        peer.rxFrames++;
+        peer.rxBytes += bytes.byteLength;
+        this.stats.rxFrames++;
+        this.stats.rxBytes += bytes.byteLength;
+        this.onPeerDDP?.(session.peerID, bytes);
+        return;
+      }
 
       // Learn remote (srcNet, srcNode) from raw long-header DDP bytes 6..7 and 9
       const srcNet = (bytes[6] << 8) | bytes[7];
@@ -1094,13 +1202,32 @@ export class BrowserP2PBridge {
 
     const offerId = generateRandomHex(8);
     const pc = new this._RTCPeerConnection({ iceServers: this.iceServers });
-    const dc = pc.createDataChannel('aftertalk-l2', { ordered: false, maxRetransmits: 0 });
-    dc.binaryType = 'arraybuffer';
-
-    const pending = { id: offerId, pc, dc, remotePeerId: null, createdAt: Date.now() };
-    this._pendingWebRTC.set(offerId, pending);
-
-    this._wireManualDataChannel(pending, dc);
+    if (this.routedLinkMode) {
+      const ddpDc = pc.createDataChannel('ddp', { ordered: false, maxRetransmits: 0 });
+      ddpDc.binaryType = 'arraybuffer';
+      const ctrlDc = pc.createDataChannel('ctrl', { ordered: true });
+      ctrlDc.binaryType = 'arraybuffer';
+      const pending = {
+        id: offerId,
+        pc,
+        dc: ddpDc,
+        ddpDc,
+        ctrlDc,
+        pendingDdp: [],
+        pendingCtrl: [],
+        remotePeerId: null,
+        createdAt: Date.now(),
+      };
+      this._pendingWebRTC.set(offerId, pending);
+      this._wireManualRoutedChannel(pending, ddpDc, 'ddp');
+      this._wireManualRoutedChannel(pending, ctrlDc, 'ctrl');
+    } else {
+      const dc = pc.createDataChannel('aftertalk-l2', { ordered: false, maxRetransmits: 0 });
+      dc.binaryType = 'arraybuffer';
+      const pending = { id: offerId, pc, dc, remotePeerId: null, createdAt: Date.now() };
+      this._pendingWebRTC.set(offerId, pending);
+      this._wireManualDataChannel(pending, dc);
+    }
 
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
@@ -1134,6 +1261,10 @@ export class BrowserP2PBridge {
         id: decoded.offerId || generateRandomHex(8),
         pc,
         dc: null,
+        ddpDc: null,
+        ctrlDc: null,
+        pendingDdp: [],
+        pendingCtrl: [],
         remotePeerId: decoded.peerId,
         remoteDisplayName: decoded.displayName || 'Remote Peer',
         remoteZoneName: decoded.zoneName || 'AfterTalk',
@@ -1141,9 +1272,17 @@ export class BrowserP2PBridge {
       };
       this._pendingWebRTC.set(pending.id, pending);
       pc.ondatachannel = (ev) => {
-        pending.dc = ev.channel;
-        pending.dc.binaryType = 'arraybuffer';
-        this._wireManualDataChannel(pending, ev.channel);
+        const ch = ev.channel;
+        ch.binaryType = 'arraybuffer';
+        const label = String(ch.label || '').toLowerCase();
+        if (this.routedLinkMode && (label === 'ddp' || label === 'ctrl')) {
+          if (label === 'ddp') pending.ddpDc = ch;
+          else pending.ctrlDc = ch;
+          this._wireManualRoutedChannel(pending, ch, label);
+        } else {
+          pending.dc = ch;
+          this._wireManualDataChannel(pending, ch);
+        }
       };
 
       await pc.setRemoteDescription({ type: 'offer', sdp: decoded.sdp });
@@ -1175,6 +1314,79 @@ export class BrowserP2PBridge {
     await pending.pc.setRemoteDescription({ type: 'answer', sdp: decoded.sdp });
     this._emitEvent({ type: 'answer_accepted', peerId: decoded.peerId, snapshot: this.snapshot() });
     return { kind: 'connected', peerId: decoded.peerId };
+  }
+
+  _wireManualRoutedChannel(pending, dc, kind) {
+    let handledOpen = false;
+    const handleOpen = () => {
+      if (handledOpen || dc.readyState !== 'open') return;
+      handledOpen = true;
+      if (kind === 'ctrl') {
+        const queued = pending.pendingCtrl.splice(0, pending.pendingCtrl.length);
+        for (const msg of queued) {
+          try { dc.send(msg); } catch {}
+        }
+        return;
+      }
+      const remoteId = (pending.remotePeerId || `rtc-${pending.id.slice(0, 8)}`).toLowerCase();
+      const peer = this._ensurePeer({
+        peerId: remoteId,
+        displayName: pending.remoteDisplayName || 'WebRTC Peer',
+        zoneName: pending.remoteZoneName || 'AfterTalk',
+        transport: 'webrtc-manual',
+        rawDdpMode: true,
+        sendDDP: (rawDdp) => {
+          if (dc.readyState === 'open') dc.send(rawDdp);
+          else if (pending.pendingDdp.length < 64) pending.pendingDdp.push(rawDdp.slice());
+        },
+        sendControl: (ctrlBytes) => {
+          if (pending.ctrlDc && pending.ctrlDc.readyState === 'open') pending.ctrlDc.send(ctrlBytes);
+          else if (pending.pendingCtrl.length < 64) pending.pendingCtrl.push(ctrlBytes.slice());
+        },
+        sendFrame: () => {},
+        close: () => {
+          try { pending.ddpDc?.close(); } catch {}
+          try { pending.ctrlDc?.close(); } catch {}
+          try { pending.pc.close(); } catch {}
+        },
+      });
+      if (pending.pendingDdp.length > 0) {
+        const queued = pending.pendingDdp.splice(0, pending.pendingDdp.length);
+        for (const pkt of queued) {
+          try { dc.send(pkt); } catch {}
+        }
+      }
+      this._pendingWebRTC.delete(pending.id);
+      this._emitEvent({ type: 'peer_connected', peer: this._serializePeer(peer), snapshot: this.snapshot() });
+    };
+    dc.onopen = handleOpen;
+    dc.onmessage = (ev) => {
+      const remoteId = (pending.remotePeerId || `rtc-${pending.id.slice(0, 8)}`).toLowerCase();
+      const bytes = ev.data instanceof Uint8Array
+        ? ev.data
+        : (ev.data instanceof ArrayBuffer ? new Uint8Array(ev.data) : textEncoder.encode(String(ev.data)));
+      if (kind === 'ctrl') {
+        this.onPeerControl?.(remoteId, bytes);
+        return;
+      }
+      if (bytes.byteLength < 13) return;
+      const peer = this.peers.get(remoteId);
+      if (peer) {
+        peer.lastSeen = Date.now();
+        peer.rxFrames++;
+        peer.rxBytes += bytes.byteLength;
+        this.stats.rxFrames++;
+        this.stats.rxBytes += bytes.byteLength;
+      }
+      this.onPeerDDP?.(remoteId, bytes);
+    };
+    dc.onclose = () => {
+      const remoteId = (pending.remotePeerId || `rtc-${pending.id.slice(0, 8)}`).toLowerCase();
+      if (kind === 'ddp' && this.peers.get(remoteId)?.transport === 'webrtc-manual') {
+        this._removePeer(remoteId);
+      }
+    };
+    if (dc.readyState === 'open') queueMicrotask(handleOpen);
   }
 
   _wireManualDataChannel(pending, dc) {
@@ -1280,25 +1492,46 @@ export class BrowserP2PBridge {
   _handleBroadcastMessage(msg) {
     if (!this.running || !msg || msg.peerId === this.peerId) return;
 
+    const makeBroadcastPeer = (info) => this._ensurePeer({
+      peerId: info.peerId,
+      encryptionPublicKeyHex: info.encryptionPublicKeyHex || '',
+      displayName: info.displayName || 'Browser Tab Peer',
+      zoneName: info.zoneName || 'AfterTalk',
+      transport: 'broadcast-channel',
+      rawDdpMode: this.routedLinkMode,
+      sendDDP: (payload) => {
+        if (!this._channel) return;
+        this._channel.postMessage({
+          type: 'ddp',
+          peerId: this.peerId,
+          targetPeerId: info.peerId,
+          payload,
+        });
+      },
+      sendControl: (payload) => {
+        if (!this._channel) return;
+        this._channel.postMessage({
+          type: 'ctrl',
+          peerId: this.peerId,
+          targetPeerId: info.peerId,
+          payload,
+        });
+      },
+      sendFrame: (frame) => {
+        if (!this._channel) return;
+        this._channel.postMessage({
+          type: 'eth',
+          peerId: this.peerId,
+          targetPeerId: info.peerId,
+          frame,
+        });
+      },
+      close: () => {},
+    });
+
     if (msg.type === 'hello' || msg.type === 'hello-ack') {
       const isNew = !this.peers.has(msg.peerId);
-      const peer = this._ensurePeer({
-        peerId: msg.peerId,
-        encryptionPublicKeyHex: msg.encryptionPublicKeyHex || '',
-        displayName: msg.displayName || 'Browser Tab Peer',
-        zoneName: msg.zoneName || 'AfterTalk',
-        transport: 'broadcast-channel',
-        sendFrame: (frame) => {
-          if (!this._channel) return;
-          this._channel.postMessage({
-            type: 'eth',
-            peerId: this.peerId,
-            targetPeerId: msg.peerId,
-            frame,
-          });
-        },
-        close: () => {},
-      });
+      const peer = makeBroadcastPeer(msg);
       peer.displayName = msg.displayName || peer.displayName;
       peer.zoneName = msg.zoneName || peer.zoneName;
       peer.lastSeen = Date.now();
@@ -1326,25 +1559,35 @@ export class BrowserP2PBridge {
       return;
     }
 
-    if (msg.type === 'eth' && msg.frame) {
+    if (msg.type === 'ddp' && msg.payload) {
+      if (msg.targetPeerId && msg.targetPeerId !== this.peerId) return;
+      const bytes = msg.payload instanceof Uint8Array ? msg.payload : new Uint8Array(msg.payload);
+      if (bytes.byteLength < 13) return;
+      const peer = this.peers.get(msg.peerId) || makeBroadcastPeer(msg);
+      peer.lastSeen = Date.now();
+      peer.rxFrames++;
+      peer.rxBytes += bytes.byteLength;
+      this.stats.rxFrames++;
+      this.stats.rxBytes += bytes.byteLength;
+      this.onPeerDDP?.(msg.peerId, bytes);
+      return;
+    }
+
+    if (msg.type === 'ctrl' && msg.payload) {
+      if (msg.targetPeerId && msg.targetPeerId !== this.peerId) return;
+      const bytes = msg.payload instanceof Uint8Array ? msg.payload : new Uint8Array(msg.payload);
+      if (bytes.byteLength === 0) return;
+      const peer = this.peers.get(msg.peerId) || makeBroadcastPeer(msg);
+      peer.lastSeen = Date.now();
+      this.onPeerControl?.(msg.peerId, bytes);
+      return;
+    }
+
+    if (msg.type === 'eth' && msg.frame && !this.routedLinkMode) {
       if (msg.targetPeerId && msg.targetPeerId !== this.peerId) return;
       const bytes = msg.frame instanceof Uint8Array ? msg.frame : new Uint8Array(msg.frame);
       if (!this.peers.has(msg.peerId)) {
-        this._ensurePeer({
-          peerId: msg.peerId,
-          displayName: 'Browser Tab Peer',
-          zoneName: 'AfterTalk',
-          transport: 'broadcast-channel',
-          sendFrame: (frame) => {
-            this._channel?.postMessage({
-              type: 'eth',
-              peerId: this.peerId,
-              targetPeerId: msg.peerId,
-              frame,
-            });
-          },
-          close: () => {},
-        });
+        makeBroadcastPeer(msg);
       }
       this._deliverRemoteFrame(msg.peerId, bytes);
     }
@@ -1387,6 +1630,8 @@ export class BrowserP2PBridge {
     virtualMac = null,
     remoteKnownAddrs = null,
     sessionNonce = null,
+    sendDDP = null,
+    sendControl = null,
     sendFrame,
     close,
   }) {
@@ -1415,21 +1660,25 @@ export class BrowserP2PBridge {
       rxFrames: 0,
       txBytes: 0,
       rxBytes: 0,
+      sendDDP,
+      sendControl,
       sendFrame,
       close,
       detachSwitch: null,
     };
-    peer.detachSwitch = this.ethSwitch.attach(portId, (frame) => {
-      if (!this.running) return;
-      if (this._injectingFromPeer) return;
-      peer.txFrames++;
-      peer.txBytes += frame.byteLength;
-      this.stats.txFrames++;
-      this.stats.txBytes += frame.byteLength;
-      try {
-        peer.sendFrame(frame);
-      } catch {}
-    });
+    if (!this.routedLinkMode && this.ethSwitch) {
+      peer.detachSwitch = this.ethSwitch.attach(portId, (frame) => {
+        if (!this.running) return;
+        if (this._injectingFromPeer) return;
+        peer.txFrames++;
+        peer.txBytes += frame.byteLength;
+        this.stats.txFrames++;
+        this.stats.txBytes += frame.byteLength;
+        try {
+          peer.sendFrame(frame);
+        } catch {}
+      });
+    }
     this.peers.set(peerId, peer);
     return peer;
   }

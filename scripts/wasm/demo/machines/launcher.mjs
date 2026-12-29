@@ -28,22 +28,37 @@ export async function fetchBinaryWithProgress(url, label, onProgress) {
     return buf;
   }
   const reader = res.body.getReader();
-  const chunks = [];
+  // Write directly into a single pre-allocated buffer when Content-Length is known,
+  // avoiding a 2x transient memory spike when multiple Classic Mac disk images finish
+  // downloading simultaneously. Fall back to chunk concatenation only if the stream
+  // exceeds the declared Content-Length.
+  let out = new Uint8Array(total);
+  let overflowChunks = null;
   let loaded = 0;
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
-    chunks.push(value);
+    if (!overflowChunks && loaded + value.byteLength <= out.byteLength) {
+      out.set(value, loaded);
+    } else {
+      if (!overflowChunks) {
+        overflowChunks = [out.subarray(0, loaded)];
+      }
+      overflowChunks.push(value);
+    }
     loaded += value.byteLength;
     onProgress?.(label, loaded, total);
   }
-  const out = new Uint8Array(loaded);
+  if (!overflowChunks) {
+    return loaded === out.byteLength ? out : out.subarray(0, loaded);
+  }
+  const merged = new Uint8Array(loaded);
   let off = 0;
-  for (const c of chunks) {
-    out.set(c, off);
+  for (const c of overflowChunks) {
+    merged.set(c, off);
     off += c.byteLength;
   }
-  return out;
+  return merged;
 }
 
 export function createMachineLauncher({

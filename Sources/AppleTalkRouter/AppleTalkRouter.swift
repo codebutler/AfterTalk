@@ -79,6 +79,8 @@ public actor AppleTalkRouter {
 
     // MARK: - Lifecycle
 
+    private var lifecycleGeneration: UInt64 = 0
+
     public func start() async throws {
         guard !isRunning else { return }
         try config.validate()
@@ -91,6 +93,8 @@ public actor AppleTalkRouter {
         }
 
         isRunning = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
         startedAt = Date()
         activePorts.removeAll()
         portOrder.removeAll()
@@ -99,6 +103,7 @@ public actor AppleTalkRouter {
 
         do {
             for port in portsToOpen {
+                guard isRunning, lifecycleGeneration == gen else { return }
                 let addr = try await port.open(
                     onPacket: { [weak self] packet in
                         Task { await self?.handleIncomingPacket(packet) }
@@ -115,6 +120,10 @@ public actor AppleTalkRouter {
                         )
                     }
                 )
+                guard isRunning, lifecycleGeneration == gen else {
+                    await port.close()
+                    return
+                }
 
                 let alreadyLearnedExterior = port.config.kind.isExterior
                     && routingTable.entries.contains { $0.portID == port.id }
@@ -146,18 +155,22 @@ public actor AppleTalkRouter {
                 portOrder.append(port.id)
             }
         } catch {
-            await stop()
+            if lifecycleGeneration == gen {
+                await stop()
+            }
             throw error
         }
 
         // Kick off non-seed and soft-seed discovery probes
         for portID in portOrder {
+            guard isRunning, lifecycleGeneration == gen else { return }
             guard let active = activePorts[portID], !active.port.config.kind.isExterior else { continue }
             switch active.port.config.seedMode {
             case .seed:
                 break
             case .nonSeed:
                 await sendInitialDiscoveryProbes(on: portID)
+                guard isRunning, lifecycleGeneration == gen, activePorts[portID] != nil else { continue }
                 // tashrouter #6: Non-seed Ethernet ports keep retrying ZIP GetNetInfo (and
                 // LocalTalk ports retry RTMP Request) until an existing seed router answers.
                 let interval = config.nonSeedProbeInterval
@@ -171,6 +184,7 @@ public actor AppleTalkRouter {
                 }
             case .softSeed:
                 await sendInitialDiscoveryProbes(on: portID)
+                guard isRunning, lifecycleGeneration == gen, activePorts[portID] != nil else { continue }
                 let timeout = config.softSeedProbeTimeout
                 softSeedTasks[portID] = Task { [weak self] in
                     let deadline = ContinuousClock.now + timeout
@@ -196,14 +210,17 @@ public actor AppleTalkRouter {
             }
         }
 
+        guard isRunning, lifecycleGeneration == gen else { return }
         // Broadcast initial RTMP Data immediately on seeded ports so stations learn routes right away
         await broadcastRTMPDataAllPorts()
+        guard isRunning, lifecycleGeneration == gen else { return }
         startPeriodicTimers()
 
         routerLogger.info("AppleTalkRouter started with \(portOrder.count) port(s)")
     }
 
     public func stop() async {
+        lifecycleGeneration &+= 1
         isRunning = false
         startedAt = nil
 
@@ -241,8 +258,12 @@ public actor AppleTalkRouter {
         guard isRunning else {
             throw RouterConfigError.invalidPortSpec("Router is not running")
         }
+        let gen = lifecycleGeneration
         if activePorts[port.id] != nil {
             await detachPort(id: port.id)
+        }
+        guard isRunning, lifecycleGeneration == gen else {
+            throw RouterConfigError.invalidPortSpec("Router stopped during port attach")
         }
 
         let addr = try await port.open(
@@ -262,6 +283,20 @@ public actor AppleTalkRouter {
             }
         )
 
+        guard isRunning, lifecycleGeneration == gen else {
+            await port.close()
+            throw RouterConfigError.invalidPortSpec("Router stopped during port attach")
+        }
+
+        // If another attachPort for the same ID completed while we were suspended, replace it cleanly.
+        if activePorts[port.id] != nil {
+            await detachPort(id: port.id)
+            guard isRunning, lifecycleGeneration == gen else {
+                await port.close()
+                throw RouterConfigError.invalidPortSpec("Router stopped during port attach")
+            }
+        }
+
         let alreadyLearnedExterior = port.config.kind.isExterior
             && routingTable.entries.contains { $0.portID == port.id }
         var active = ActivePort(
@@ -280,7 +315,9 @@ public actor AppleTalkRouter {
         }
 
         activePorts[port.id] = active
-        portOrder.append(port.id)
+        if !portOrder.contains(port.id) {
+            portOrder.append(port.id)
+        }
         if !port.config.kind.isExterior, active.isSeeded, let range = active.networkRange {
             await pushExteriorLocalSegmentUpdate(
                 for: range,
@@ -328,14 +365,34 @@ public actor AppleTalkRouter {
         activePorts[portID] = active
     }
 
-    /// Returns all AppleTalk network ranges currently present in the routing table,
-    /// optionally excluding routes owned by `excludingPort` so P2P Network Number Remapping
-    /// (`docs/P2P_PROTOCOL.md` §7.1) does not collide with its own previously installed ranges.
-    public func usedNetworkRanges(excludingPort: String? = nil) -> [AppleTalkNetworkRange] {
-        if let excludingPort {
-            return routingTable.entries.filter { $0.portID != excludingPort }.map(\.networkRange)
+    /// Returns all AppleTalk network ranges currently claimed by this router
+    /// (used by P2P Network Number Remapping to pick collision-free alias ranges,
+    /// `docs/P2P_PROTOCOL.md` §7.1).
+    ///
+    /// Includes both active routing table entries (optionally excluding `excludingPortID`'s
+    /// own previous remappings so subsequent `routesSync` updates preserve sticky aliases)
+    /// and any configured local `.seed`/`.softSeed` port cable ranges that have not finished
+    /// probing yet, preventing an exterior peer from claiming a local port's fallback range
+    /// as an identity mapping during `.softSeed` startup.
+    public func usedNetworkRanges(excludingPortID: String? = nil) -> [AppleTalkNetworkRange] {
+        var ranges: [AppleTalkNetworkRange] = []
+        for entry in routingTable.entries {
+            if let excludingPortID, entry.portID == excludingPortID {
+                continue
+            }
+            ranges.append(entry.networkRange)
         }
-        return routingTable.entries.map(\.networkRange)
+        for active in activePorts.values where !active.port.config.kind.isExterior {
+            if let excludingPortID, active.port.id == excludingPortID {
+                continue
+            }
+            if active.port.config.seedMode != .nonSeed,
+               let configured = active.port.config.networkRange,
+               !ranges.contains(configured) {
+                ranges.append(configured)
+            }
+        }
+        return ranges
     }
 
     /// Returns a point-in-time snapshot of unicast `(source -> destination)` DDP flows

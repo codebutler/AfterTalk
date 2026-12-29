@@ -30,6 +30,8 @@ public actor AFPSession {
     private var currentVolumeName: String?
     private var currentPath: [String] = []
     private var currentDirectoryID: UInt32 = 2  // Root
+    private var lifecycleGeneration: UInt64 = 0
+    private var navigationGeneration: UInt64 = 0
 
     public init(config: AFPSessionConfig, transport: any AFPTransport) {
         self.config = config
@@ -41,7 +43,12 @@ public actor AFPSession {
     /// Connect to the AFP server (network only, no authentication)
     public func connect() async throws {
         guard !_isConnected else { return }
+        let gen = lifecycleGeneration
         try await client.connect()
+        guard lifecycleGeneration == gen else {
+            await client.disconnect()
+            throw AFPSessionError.notConnected
+        }
         _isConnected = true
         logger.info("Connected to server")
     }
@@ -49,8 +56,12 @@ public actor AFPSession {
     /// Login with username and password
     public func login(username: String, password: String) async throws {
         guard _isConnected else { throw AFPSessionError.notConnected }
-        _loggedInUsername = username
+        let gen = lifecycleGeneration
         try await client.login(username: username, password: password)
+        guard lifecycleGeneration == gen, _isConnected else {
+            throw AFPSessionError.notConnected
+        }
+        _loggedInUsername = username
         _isLoggedIn = true
         if readOnly {
             await client.setReadOnly(true)
@@ -62,8 +73,12 @@ public actor AFPSession {
     /// verbatim (see `AFPClient.login(method:user:password:)`).
     public func login(method: AFPLoginMethod, user: [UInt8], password: [UInt8]) async throws {
         guard _isConnected else { throw AFPSessionError.notConnected }
-        _loggedInUsername = MacRomanCodec.decode(user) ?? String(decoding: user, as: UTF8.self)
+        let gen = lifecycleGeneration
         try await client.login(method: method, user: user, password: password)
+        guard lifecycleGeneration == gen, _isConnected else {
+            throw AFPSessionError.notConnected
+        }
+        _loggedInUsername = MacRomanCodec.decode(user) ?? String(decoding: user, as: UTF8.self)
         _isLoggedIn = true
         if readOnly {
             await client.setReadOnly(true)
@@ -73,7 +88,11 @@ public actor AFPSession {
     /// Login as guest
     public func loginGuest() async throws {
         guard _isConnected else { throw AFPSessionError.notConnected }
+        let gen = lifecycleGeneration
         try await client.loginGuest()
+        guard lifecycleGeneration == gen, _isConnected else {
+            throw AFPSessionError.notConnected
+        }
         _loggedInUsername = nil
         _isLoggedIn = true
         if readOnly {
@@ -99,15 +118,23 @@ public actor AFPSession {
 
     /// Disconnect from the server
     public func disconnect() async {
-        // Close all volumes
-        for volumeName in openVolumes.keys {
-            try? await closeVolume(volumeName)
-        }
-
-        await client.disconnect()
+        lifecycleGeneration &+= 1
+        navigationGeneration &+= 1
+        let volumesToClose = Array(openVolumes.values)
+        openVolumes.removeAll()
+        currentVolumeName = nil
+        currentPath = []
+        currentDirectoryID = 2
         _isConnected = false
         _isLoggedIn = false
         _loggedInUsername = nil
+
+        // Best-effort close all previously open volumes before tearing down transport
+        for volume in volumesToClose {
+            try? await client.closeVolume(volume.volumeID)
+        }
+
+        await client.disconnect()
         logger.info("Disconnected")
     }
 
@@ -225,8 +252,13 @@ public actor AFPSession {
         guard _isLoggedIn else {
             throw AFPSessionError.notLoggedIn
         }
-
+        let gen = lifecycleGeneration
         let volumeID = try await client.openVolume(name: name, password: password)
+        guard lifecycleGeneration == gen, _isLoggedIn else {
+            try? await client.closeVolume(volumeID)
+            throw AFPSessionError.notLoggedIn
+        }
+        navigationGeneration &+= 1
         openVolumes[name] = OpenVolume(name: name, volumeID: volumeID)
         currentVolumeName = name
         currentPath = []
@@ -242,9 +274,12 @@ public actor AFPSession {
         }
 
         try await client.closeVolume(volume.volumeID)
-        openVolumes.removeValue(forKey: name)
+        if openVolumes[name]?.volumeID == volume.volumeID {
+            openVolumes.removeValue(forKey: name)
+        }
 
         if currentVolumeName == name {
+            navigationGeneration &+= 1
             currentVolumeName = nil
             currentPath = []
             currentDirectoryID = 2
@@ -284,10 +319,14 @@ public actor AFPSession {
 
         // Handle root
         if path == "/" || path.isEmpty {
+            navigationGeneration &+= 1
             currentPath = []
             currentDirectoryID = 2
             return
         }
+
+        let startLifecycleGen = lifecycleGeneration
+        let startNavGen = navigationGeneration
 
         // Parse path
         let components = parsePath(path)
@@ -327,6 +366,16 @@ public actor AFPSession {
             }
         }
 
+        // Re-verify session, active volume, and navigation epoch after `await` so a concurrent
+        // volume switch, close, disconnect, or newer `changeDirectory` is never clobbered.
+        guard lifecycleGeneration == startLifecycleGen,
+              currentVolumeName == volumeName,
+              openVolumes[volumeName]?.volumeID == volume.volumeID,
+              navigationGeneration == startNavGen else {
+            return
+        }
+
+        navigationGeneration &+= 1
         currentPath = newPath
         currentDirectoryID = dirID
     }

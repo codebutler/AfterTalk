@@ -19,6 +19,7 @@ import Foundation
 import Logging
 
 #if !os(WASI)
+import Dispatch
 import NIOCore
 import NIOPosix
 #if canImport(Darwin)
@@ -389,11 +390,17 @@ public actor TFTPServer {
     /// Actual bound UDP listening port while running, or `nil` when stopped.
     public var boundPort: UInt16? { boundPortValue }
 
+    private var isStarting = false
+    private var lifecycleGeneration: UInt64 = 0
+
     /// Start listening on UDP `configuration.host:configuration.port` and return the actual bound port.
     @discardableResult
     public func start() async throws -> UInt16 {
         if isRunning, let port = boundPortValue {
             return port
+        }
+        guard !isStarting else {
+            throw TFTPServerError.bindFailed(port: configuration.port, underlying: "TFTPServer start already in progress")
         }
 
         // Verify root directory exists and is a directory before binding UDP port 69.
@@ -403,6 +410,15 @@ public actor TFTPServer {
             throw TFTPServerError.invalidRootDirectory(configuration.rootDirectory.path)
         }
 
+        isStarting = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        defer {
+            if lifecycleGeneration == gen {
+                isStarting = false
+            }
+        }
+
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let handler = TFTPListenerHandler { [weak self] remoteAddress, payload in
             Task { [weak self] in
@@ -410,17 +426,26 @@ public actor TFTPServer {
             }
         }
 
-        let bootstrap = DatagramBootstrap(group: group)
-            .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+        // Enable SO_REUSEADDR only for explicit non-zero ports (e.g. UDP 69); leave it disabled
+        // for ephemeral `port == 0` so Linux `udp_lib_get_port()` never collides concurrent sockets.
+        var bootstrap = DatagramBootstrap(group: group)
             .channelInitializer { channel in
                 channel.pipeline.addHandler(handler)
             }
+        if configuration.port != 0 {
+            bootstrap = bootstrap.channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+        }
 
         do {
             let bound = try await bootstrap.bind(
                 host: configuration.host,
                 port: Int(configuration.port)
             ).get()
+            guard lifecycleGeneration == gen else {
+                try? await bound.close().get()
+                try? await group.shutdownGracefully()
+                throw CancellationError()
+            }
             let actualPort = UInt16(bound.localAddress?.port ?? Int(configuration.port))
             self.eventLoopGroup = group
             self.listenerChannel = bound
@@ -432,12 +457,15 @@ public actor TFTPServer {
             return actualPort
         } catch {
             try? await group.shutdownGracefully()
+            if error is CancellationError { throw error }
             throw Self.classifyBindError(error, port: configuration.port)
         }
     }
 
     /// Stop listening and gracefully shut down the NIO event loop group (closing all active TIDs).
     public func stop() async {
+        lifecycleGeneration &+= 1
+        isStarting = false
         guard isRunning || listenerChannel != nil || eventLoopGroup != nil else { return }
         isRunning = false
 

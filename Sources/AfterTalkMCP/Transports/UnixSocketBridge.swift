@@ -357,6 +357,8 @@ public actor UnixSocketListener {
     private var listenHandle: OwnedSocketFD?
     private var cancelContinuation: CheckedContinuation<Void, Never>?
     private var clientTasks: [UUID: (task: Task<Void, Never>, transport: UnixSocketTransport)] = [:]
+    private var isStarting = false
+    private var lifecycleGeneration: UInt64 = 0
     public private(set) var isListening = false
 
     public init(socketPath: String) {
@@ -367,7 +369,15 @@ public actor UnixSocketListener {
     public func start(
         onClient: @escaping @Sendable (UnixSocketTransport, String) async -> Void
     ) async throws {
-        guard !isListening else { return }
+        guard !isListening, !isStarting else { return }
+        isStarting = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        defer {
+            if lifecycleGeneration == gen {
+                isStarting = false
+            }
+        }
 
         let url = URL(fileURLWithPath: socketPath)
         let dir = url.deletingLastPathComponent()
@@ -383,7 +393,13 @@ public actor UnixSocketListener {
             if await UnixSocketStdioProxy.canConnectAsync(socketPath: socketPath) {
                 throw AfterTalkMCPError.operationFailed("Another AfterTalk MCP server is already listening at \(socketPath).")
             }
+            guard lifecycleGeneration == gen else {
+                throw CancellationError()
+            }
             try? FileManager.default.removeItem(atPath: socketPath)
+        }
+        guard lifecycleGeneration == gen else {
+            throw CancellationError()
         }
 
         #if canImport(Darwin)
@@ -519,6 +535,8 @@ public actor UnixSocketListener {
 
     /// Stops listening, closes all connected client sockets, and unlinks `socketPath`.
     public func stop() async {
+        lifecycleGeneration &+= 1
+        isStarting = false
         guard isListening else { return }
         isListening = false
         if let source = acceptSource {

@@ -174,12 +174,30 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
 
     // MARK: - AppleTalkDatagramIO
 
+    private var isOpening = false
+    private var openGeneration: UInt64 = 0
+
     public func open(interface: String, promiscuous: Bool) async throws {
-        guard !isOpen else { return }
+        guard !isOpen, !isOpening else { return }
+        self.isOpening = true
         self.isClosing = false
+        self.openGeneration &+= 1
+        let gen = openGeneration
+        defer {
+            if openGeneration == gen {
+                self.isOpening = false
+            }
+        }
 
         let targetStream = try await createSerialStream(forInterface: interface)
+        guard !isClosing, openGeneration == gen else {
+            throw CancellationError()
+        }
         try await targetStream.open()
+        guard !isClosing, openGeneration == gen else {
+            await targetStream.close()
+            throw CancellationError()
+        }
         self.stream = targetStream
         self.rxDecoder.reset()
         self.isOpen = true
@@ -192,8 +210,10 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
             // 1. Return TashTalk PIC UART state machine to a known command state
             //    and clear its node-ID bitmap before probing.
             try await targetStream.write(TashTalkFrameCodec.encodeResetSequence())
+            guard isOpen, !isClosing, openGeneration == gen else { throw CancellationError() }
             self.activeBitmap = TashTalkNodeBitmap()
             try await targetStream.write(TashTalkFrameCodec.encodeSetNodeIDs(activeBitmap))
+            guard isOpen, !isClosing, openGeneration == gen else { throw CancellationError() }
 
             // 2. Start RX reader loop (observes EOF for graceful USB hotplug recovery)
             startRXLoop(for: targetStream)
@@ -204,6 +224,7 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
 
             // 3. Acquire an unused LocalTalk node ID via LLAP ENQ/ACK
             let nodeID = try await acquireNodeID()
+            guard isOpen, !isClosing, openGeneration == gen else { throw CancellationError() }
             self.localAddress = AppleTalkAddress(network: 0, node: nodeID, socket: 0)
 
             // 4. Program TashTalk's 256-bit node-ID bitmap so firmware handles RTS/CTS & ENQ defense
@@ -211,13 +232,17 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
 
             tashTalkLogger.info("TashTalk opened on \(targetStream.deviceDescription) with LLAP node \(nodeID)")
         } catch {
-            await close()
+            if openGeneration == gen {
+                await close()
+            }
             throw error
         }
     }
 
     public func close() async {
         // Cancel reconnect & RX tasks first so closing while USB is unplugged never locks up (tashrouter #12).
+        openGeneration &+= 1
+        isOpening = false
         isClosing = true
         isOpen = false
         linkState = .disconnected
@@ -349,6 +374,10 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
 
             do {
                 let reopened = try await reopenSerialStreamForHotplug()
+                guard !Task.isCancelled && isOpen && !isClosing else {
+                    await reopened.close()
+                    return
+                }
                 if hotplugPolicy.verifySelfIDOnReconnect {
                     guard let verified = await TashTalkDiscovery.probe(
                         stream: reopened,
@@ -357,23 +386,38 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
                         attempt += 1
                         continue
                     }
+                    guard !Task.isCancelled && isOpen && !isClosing else {
+                        await reopened.close()
+                        return
+                    }
                     self.detectedSelfID = verified
                 }
 
                 try await reopened.open()
+                guard !Task.isCancelled && isOpen && !isClosing else {
+                    await reopened.close()
+                    return
+                }
                 self.stream = reopened
                 self.rxDecoder.reset()
                 try await reopened.write(TashTalkFrameCodec.encodeResetSequence())
                 try await reopened.write(TashTalkFrameCodec.encodeSetNodeIDs(TashTalkNodeBitmap()))
+                guard !Task.isCancelled && isOpen && !isClosing else {
+                    self.stream = nil
+                    await reopened.close()
+                    return
+                }
                 startRXLoop(for: reopened)
                 try? await reopened.write(TashTalkFrameCodec.encodeSelfIDQuery())
 
                 // Re-program our previously acquired LLAP node ID (or re-acquire if none yet)
                 if localAddress == nil {
                     let nodeID = try await acquireNodeID()
+                    guard !Task.isCancelled && isOpen && !isClosing else { return }
                     self.localAddress = AppleTalkAddress(network: 0, node: nodeID, socket: 0)
                 }
                 try await syncNodeBitmapToHardware()
+                guard !Task.isCancelled && isOpen && !isClosing else { return }
 
                 self.reconnectCount &+= 1
                 self.linkState = .connected

@@ -213,6 +213,9 @@ final class AppleTalkResolverService {
     @State var errorMessage: String = ""
 
     private var resolveTask: Task<Void, Never>?
+    private var lookupGeneration: UInt64 = 0
+    private var zonesGeneration: UInt64 = 0
+    private var resolveGeneration: UInt64 = 0
 
     // MARK: - NBP Lookup (`aft talk discover`)
 
@@ -224,6 +227,8 @@ final class AppleTalkResolverService {
         let ifaceLabel = transport.displayLabel
 
         lookupTask?.cancel()
+        lookupGeneration &+= 1
+        let gen = lookupGeneration
         isLookingUp = true
         lookupError = ""
         lookupResults = []
@@ -237,6 +242,7 @@ final class AppleTalkResolverService {
             do {
                 try await io.open(interface: ifaceSpec, promiscuous: true)
                 isOpen = true
+                guard !Task.isCancelled, self.lookupGeneration == gen else { throw CancellationError() }
 
                 let (local, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
                     interface: ifaceSpec,
@@ -245,6 +251,7 @@ final class AppleTalkResolverService {
                     fetchZoneList: false,
                     probeTimeout: .milliseconds(350)
                 )
+                guard !Task.isCancelled, self.lookupGeneration == gen else { throw CancellationError() }
 
                 let router = discovery.router
                 let effectiveZone = router?.effectiveNBPZone(for: zone) ?? (zone.isEmpty ? "*" : zone)
@@ -282,7 +289,7 @@ final class AppleTalkResolverService {
                 let initialDeadline = Date().addingTimeInterval(3.5)
 
                 // Respect live changes to `self.lookupWatch` during an active search
-                while !Task.isCancelled && (self.lookupWatch || Date() < initialDeadline) {
+                while !Task.isCancelled && self.lookupGeneration == gen && (self.lookupWatch || Date() < initialDeadline) {
                     if Date().timeIntervalSince(lastLookup) >= 1.5 {
                         for dest in destinations {
                             try await io.sendDDP(
@@ -296,6 +303,7 @@ final class AppleTalkResolverService {
                     }
 
                     if let datagram = try await io.readDDP() {
+                        guard !Task.isCancelled, self.lookupGeneration == gen else { break }
                         if datagram.protocolType == DDPConstants.protocolNBP {
                             let tuples = NBPParser.parseLookupReply(datagram.payload)
                             for tuple in tuples {
@@ -319,22 +327,31 @@ final class AppleTalkResolverService {
                         try await Task.sleep(for: .milliseconds(10))
                     }
                 }
-                let count = self.lookupResults.count
-                self.lookupStatus = "Found \(PlatinumForm.plural(count, "service"))."
+                if self.lookupGeneration == gen {
+                    let count = self.lookupResults.count
+                    self.lookupStatus = "Found \(PlatinumForm.plural(count, "service"))."
+                }
             } catch is CancellationError {
-                self.lookupStatus = "Stopped."
+                if self.lookupGeneration == gen {
+                    self.lookupStatus = "Stopped."
+                }
             } catch {
-                self.lookupError = PlatinumForm.friendlyError(error)
-                self.lookupStatus = "Lookup failed."
+                if self.lookupGeneration == gen {
+                    self.lookupError = PlatinumForm.friendlyError(error)
+                    self.lookupStatus = "Lookup failed."
+                }
             }
             if isOpen {
                 await io.close()
             }
-            self.isLookingUp = false
+            if self.lookupGeneration == gen {
+                self.isLookingUp = false
+            }
         }
     }
 
     func stopLookup() {
+        lookupGeneration &+= 1
         lookupTask?.cancel()
         lookupTask = nil
         isLookingUp = false
@@ -348,6 +365,8 @@ final class AppleTalkResolverService {
         let localOnly = zonesLocalOnly
 
         zonesTask?.cancel()
+        zonesGeneration &+= 1
+        let gen = zonesGeneration
         isQueryingZones = true
         zonesError = ""
         zonesRouterSummary = ""
@@ -364,6 +383,7 @@ final class AppleTalkResolverService {
             do {
                 try await io.open(interface: ifaceSpec, promiscuous: true)
                 isOpen = true
+                guard !Task.isCancelled, self.zonesGeneration == gen else { throw CancellationError() }
 
                 let (localAddr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
                     interface: ifaceSpec,
@@ -374,6 +394,7 @@ final class AppleTalkResolverService {
                     probeTimeout: .milliseconds(700),
                     queryTimeout: .milliseconds(1300)
                 )
+                guard !Task.isCancelled, self.zonesGeneration == gen else { throw CancellationError() }
 
                 if let router = discovery.router {
                     let phase = router.isExtended ? "Phase 2 extended" : "Phase 1"
@@ -397,19 +418,26 @@ final class AppleTalkResolverService {
                     self.zonesStatus = "No AppleTalk router found (single-segment network)."
                 }
             } catch is CancellationError {
-                self.zonesStatus = "Stopped."
+                if self.zonesGeneration == gen {
+                    self.zonesStatus = "Stopped."
+                }
             } catch {
-                self.zonesError = PlatinumForm.friendlyError(error)
-                self.zonesStatus = "Zone query failed."
+                if self.zonesGeneration == gen {
+                    self.zonesError = PlatinumForm.friendlyError(error)
+                    self.zonesStatus = "Zone query failed."
+                }
             }
             if isOpen {
                 await io.close()
             }
-            self.isQueryingZones = false
+            if self.zonesGeneration == gen {
+                self.isQueryingZones = false
+            }
         }
     }
 
     func stopZoneQuery() {
+        zonesGeneration &+= 1
         zonesTask?.cancel()
         zonesTask = nil
         isQueryingZones = false
@@ -456,6 +484,8 @@ final class AppleTalkResolverService {
         let ifaceLabel = transport.displayLabel
 
         resolveTask?.cancel()
+        resolveGeneration &+= 1
+        let gen = resolveGeneration
         isResolving = true
         errorMessage = ""
         resolvedAddress = ""
@@ -469,6 +499,7 @@ final class AppleTalkResolverService {
             do {
                 try await io.open(interface: ifaceSpec, promiscuous: true)
                 isOpen = true
+                guard !Task.isCancelled, self.resolveGeneration == gen else { throw CancellationError() }
 
                 let parsedAddress: AppleTalkAddress
                 let displayAddress: String
@@ -502,6 +533,7 @@ final class AppleTalkResolverService {
                         fetchZoneList: false,
                         probeTimeout: .milliseconds(350)
                     )
+                    guard !Task.isCancelled, self.resolveGeneration == gen else { throw CancellationError() }
                     var local = acquired
                     if !(io is any AppleTalkSelfAddressingIO) && localNode != 1 {
                         local = AppleTalkAddress(network: local.network, node: localNode, socket: 0)
@@ -519,11 +551,14 @@ final class AppleTalkResolverService {
                         timeout: .seconds(3),
                         retryInterval: .seconds(1)
                     )
+                    guard !Task.isCancelled, self.resolveGeneration == gen else { throw CancellationError() }
 
                     guard let tuple = tuples.first else {
                         self.outputLines.append("\(fullName) -> not found")
                         await io.close()
-                        self.isResolving = false
+                        if self.resolveGeneration == gen {
+                            self.isResolving = false
+                        }
                         return
                     }
 
@@ -532,12 +567,15 @@ final class AppleTalkResolverService {
                     self.outputLines.append("\(fullName) -> \(displayAddress)")
                 }
 
+                guard !Task.isCancelled, self.resolveGeneration == gen else { throw CancellationError() }
                 self.resolvedAddress = displayAddress
                 if let localIO = io as? LocalAppleTalkService {
                     if let mac = try await localIO.resolveMACAddress(for: parsedAddress, timeoutSeconds: 2.0) {
+                        guard !Task.isCancelled, self.resolveGeneration == gen else { throw CancellationError() }
                         self.resolvedMAC = mac
                         self.outputLines.append("AARP: \(displayAddress) -> \(mac)")
                     } else {
+                        guard !Task.isCancelled, self.resolveGeneration == gen else { throw CancellationError() }
                         self.resolvedMAC = "No reply"
                         self.outputLines.append("AARP: \(displayAddress) -> no reply")
                     }
@@ -549,22 +587,29 @@ final class AppleTalkResolverService {
                     self.outputLines.append("AARP: Not applicable over \(transport.displayLabel)")
                 }
             } catch is CancellationError {
-                self.outputLines.append("(cancelled)")
+                if self.resolveGeneration == gen {
+                    self.outputLines.append("(cancelled)")
+                }
             } catch {
-                let friendly = PlatinumForm.friendlyError(error)
-                self.errorMessage = friendly
-                self.outputLines.append("Error: \(friendly)")
+                if self.resolveGeneration == gen {
+                    let friendly = PlatinumForm.friendlyError(error)
+                    self.errorMessage = friendly
+                    self.outputLines.append("Error: \(friendly)")
+                }
             }
             if isOpen {
                 await io.close()
             }
-            self.isResolving = false
+            if self.resolveGeneration == gen {
+                self.isResolving = false
+            }
         }
     }
 
     func cancel() {
         stopLookup()
         stopZoneQuery()
+        resolveGeneration &+= 1
         resolveTask?.cancel()
         resolveTask = nil
         isResolving = false

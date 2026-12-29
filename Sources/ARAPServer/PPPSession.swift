@@ -382,14 +382,26 @@ public actor PPPSession {
         )
     }
 
+    private var isStarting = false
+
     /// Open the stream and begin Hayes AT / PPP LCP negotiation.
     public func start() async throws {
-        guard readTask == nil, !isStopped else { return }
+        guard readTask == nil, !isStarting, !isStopped else { return }
+        isStarting = true
+        defer { isStarting = false }
 
         try await stream.open()
+        guard !isStopped else {
+            await stream.close()
+            return
+        }
         let initBytes = modem.initialOutboundBytes()
         if !initBytes.isEmpty {
             try await stream.write(initBytes)
+        }
+        guard !isStopped else {
+            await stream.close()
+            return
         }
 
         if configuration.modemMode == .directRawMNP4 {
@@ -401,9 +413,17 @@ public actor PPPSession {
         } else {
             phase = .awaitingCarrier
         }
+        guard !isStopped else {
+            await stream.close()
+            return
+        }
         publishSnapshot()
 
         let incoming = await stream.incomingBytes()
+        guard !isStopped else {
+            await stream.close()
+            return
+        }
         readTask = Task { [weak self] in
             for await chunk in incoming {
                 guard let self, !Task.isCancelled else { break }

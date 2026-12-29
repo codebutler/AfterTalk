@@ -59,6 +59,7 @@ public actor ASPClient {
 
     private let timing: ASPSessionTiming
     private var lossHandler: (@Sendable (ASPSessionLoss) -> Void)?
+    private var sessionGeneration: UInt64 = 0
 
     public init(
         dispatcher: AppleTalkPacketDispatcher, serverSLS: AppleTalkAddress, sourceSocket: UInt8,
@@ -76,6 +77,8 @@ public actor ASPClient {
     static let lateOpenSessionWindow: Duration = .seconds(10)
 
     func openSession(retryPolicy: ATPRetryPolicy = .default) async throws {
+        sessionGeneration &+= 1
+        let gen = sessionGeneration
         logger.debug("openSession: sending to serverSLS \(serverSLS.network).\(serverSLS.node).\(serverSLS.socket)")
         // Use ASPPacketBuilder for user bytes construction (no code duplication)
         let userBytes = ASPPacketBuilder.openSessionUserBytes(wssSocket: sourceSocket)
@@ -101,19 +104,34 @@ public actor ASPClient {
             throw AFPError.protocolError("ASP OpenSess failed: \(parsed.error)")
         }
 
+        guard sessionGeneration == gen else {
+            let sss = AppleTalkAddress(network: serverSLS.network, node: serverSLS.node, socket: parsed.sss)
+            let closeBytes = ASPPacketBuilder.closeSessionUserBytes(sessionID: parsed.sessionID)
+            _ = try? await atpClient.sendRequestWithoutWait(
+                destination: sss, userBytes: closeBytes, payload: Data(), exactlyOnce: false,
+                bitmap: ATPPacketBuilder.bitmapSingle, expectsResponse: false
+            )
+            throw CancellationError()
+        }
+
+        let openedSSS = AppleTalkAddress(network: serverSLS.network, node: serverSLS.node, socket: parsed.sss)
         sessionID = parsed.sessionID
-        serverSSS = AppleTalkAddress(network: serverSLS.network, node: serverSLS.node, socket: parsed.sss)
+        serverSSS = openedSSS
         sequenceCounter.reset()
 
         // Tell dispatcher our session ID and the SSS so background handlers
         // accept session requests only from the server that owns the session.
         await dispatcher.setSessionID(parsed.sessionID)
-        await dispatcher.setServerSessionSocket(serverSSS!)
+        await dispatcher.setServerSessionSocket(openedSSS)
+
+        guard sessionGeneration == gen else {
+            throw CancellationError()
+        }
 
         // Start tickle timer to keep session alive
         startTickleTimer()
 
-        logger.info("session opened: SSS=\(serverSSS!), sessionID=\(sessionID)")
+        logger.info("session opened: SSS=\(openedSSS), sessionID=\(sessionID)")
     }
 
     /// An OpenSessReply arrived after we gave up: the server opened a
@@ -164,6 +182,7 @@ public actor ASPClient {
     /// Start the tickle timer to keep the ASP session alive.
     /// Per ASP spec: tickle every 30 seconds, session times out after 2 minutes without any packets.
     private func startTickleTimer() {
+        tickleTask?.cancel()
         let timing = self.timing
         tickleTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -203,12 +222,14 @@ public actor ASPClient {
 
     /// Stop tickling without telling the server (the session is gone).
     func abandon() {
+        sessionGeneration &+= 1
         tickleTask?.cancel()
         tickleTask = nil
         lossHandler = nil
     }
 
     func closeSession() async throws {
+        sessionGeneration &+= 1
         // Stop tickle timer
         tickleTask?.cancel()
         tickleTask = nil
@@ -224,6 +245,7 @@ public actor ASPClient {
 
     /// CloseSess sent once, not waited for (a station going away).
     func closeSessionNow() async {
+        sessionGeneration &+= 1
         tickleTask?.cancel()
         tickleTask = nil
         lossHandler = nil

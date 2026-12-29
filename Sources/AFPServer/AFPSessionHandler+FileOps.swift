@@ -72,6 +72,13 @@ extension AFPSessionHandler {
                 accessMode: accessMode
             )
 
+            // Re-verify the volume is still open and mounted after suspension so a concurrent
+            // `invalidateVolume` / live share removal never leaves an orphaned fork handle.
+            guard openVolumes.contains(entry.volumeID), shared.volume(id: entry.volumeID) != nil else {
+                try? await handle.close()
+                return r(.paramErr)
+            }
+
             let forkRef = allocateForkRef()
             openedRef = forkRef
             openForks[forkRef] = OpenFork(

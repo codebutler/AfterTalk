@@ -10,12 +10,12 @@ Every cryptographic derivation, Nostr event envelope, JSON schema, WebRTC DataCh
 | **Trust Store & AFP Share ACLs** | `Sources/AppleTalkP2P/TrustStore.swift`, `Sources/AFPServer/AFPServerConfig.swift`, `Sources/AFPServer/AFPServerTransport.swift` | `Sources/AppleTalkP2P/TrustStore.swift` (compiled into WASI) |
 | **Nostr / Trystero Signaling** | `Sources/AppleTalkP2P/SignalingModels.swift`, `Sources/AppleTalkP2P/TrysteroSignaling.swift` | `scripts/wasm/demo/p2p-nostr.mjs`, `scripts/wasm/demo/p2p-crypto.mjs` |
 | **WebRTC DataChannel Transport** | `Sources/AppleTalkP2P/WebRTCDataChannelTransport.swift`, `Sources/AppleTalkP2P/PeerTransportModels.swift`, `Sources/AppleTalkP2P/PeerTransport.swift` | `scripts/wasm/demo/p2p-bridge.mjs` |
-| **Bridge, Control Channel & Filter** | `Sources/AppleTalkP2P/P2PAppleTalkBridge.swift` | `scripts/wasm/demo/p2p-bridge.mjs` |
-| **Low-Latency DDP Priority Queue** | `Sources/AppleTalkP2P/P2PGameModeScheduler.swift` | — (native egress scheduler) |
-| **Network Number Remapping** | `Sources/AppleTalkP2P/NetworkNumberRemapper.swift` | — (native router & standalone bridge) |
-| **Orchestration & WASI Bridge** | `Sources/AppleTalkP2P/P2PManager.swift` | `Sources/AppleTalkP2P/P2PManager.swift` (`#if os(WASI)`), `Sources/AfterTalkGUI/WASI/WASIVNetBridge.swift`, `scripts/wasm/demo/aftertalk-host.mjs` |
-| **Router Exterior Port & Isolation** | `Sources/AppleTalkRouter/AppleTalkRouter.swift`, `Sources/AppleTalkRouter/RouterConfiguration.swift` | — |
-| **Golden Vectors & Interop Tests** | `Tests/AppleTalkP2PTests/AppleTalkP2PTests.swift`, `Tests/AppleTalkP2PTests/LiveP2PIntegrationTests.swift` | `scripts/wasm/demo/p2p-crypto.test.mjs`, `scripts/wasm/demo/p2p-nostr.test.mjs`, `scripts/wasm/demo/p2p-bridge.test.mjs`, `scripts/wasm/demo/verify-p2p-interop.mjs` |
+| **Bridge, Control Channel & Filter** | `Sources/AppleTalkP2P/P2PAppleTalkBridge.swift` | `Sources/AppleTalkP2P/P2PAppleTalkBridge.swift` (compiled into WASI), `scripts/wasm/demo/p2p-bridge.mjs` |
+| **Low-Latency DDP Priority Queue** | `Sources/AppleTalkP2P/P2PGameModeScheduler.swift` | `Sources/AppleTalkP2P/P2PGameModeScheduler.swift` (compiled into WASI) |
+| **Network Number Remapping** | `Sources/AppleTalkP2P/NetworkNumberRemapper.swift` | `Sources/AppleTalkP2P/NetworkNumberRemapper.swift` (compiled into WASI) |
+| **Orchestration & WASI Bridge** | `Sources/AppleTalkP2P/P2PManager.swift` | `Sources/AppleTalkP2P/P2PManager.swift` (`#if os(WASI)`), `Sources/AfterTalkGUI/WASI/WASIVNetBridge.swift`, `Sources/AfterTalkGUI/WASI/WASIVirtualEnvironment.swift`, `scripts/wasm/demo/aftertalk-host.mjs` |
+| **Router Exterior Port & Isolation** | `Sources/AppleTalkRouter/AppleTalkRouter.swift`, `Sources/AppleTalkRouter/RouterConfiguration.swift` | `Sources/AppleTalkRouter/AppleTalkRouter.swift`, `Sources/AppleTalkRouter/RouterPort.swift` (safe `.softSeed` `wasm0` bridge) |
+| **Golden Vectors & Interop Tests** | `Tests/AppleTalkP2PTests/AppleTalkP2PTests.swift`, `Tests/AppleTalkP2PTests/LiveP2PIntegrationTests.swift`, `Tests/AppleTalkP2PTests/P2PWebDemoWasm0BridgeTests.swift` | `scripts/wasm/demo/p2p-crypto.test.mjs`, `scripts/wasm/demo/p2p-nostr.test.mjs`, `scripts/wasm/demo/p2p-bridge.test.mjs`, `scripts/wasm/demo/verify-p2p-interop.mjs` |
 
 ---
 
@@ -56,17 +56,18 @@ Derivations from `seed` (32 bytes):
 | **Short Fingerprint** | `H = SHA256(signingPublicKey)`; `UPPER_HEX(H[0..1]) + "-" + UPPER_HEX(H[2..3])` | `XXXX-XXXX` (e.g., `FE81-2C12`) |
 | **Default Virtual Network** | `H = SHA256(UTF8("aftertalk.net.v1:") \|\| signingPublicKey)`; `10000 + (UInt16_BE(H[0..1]) % 55000)` | `UInt16` in `10000...64999` |
 | **Default Virtual Node** | `H = SHA256(UTF8("aftertalk.node.v1:") \|\| signingPublicKey)`; `1 + (H[0] % 253)` | `UInt8` in `1...253` |
-| **Browser Default Display Name** | Strip non-hex from `fingerprint`, uppercase, right-pad to 8 hex chars; `adj = ADJECTIVES[hi16 % 64]`, `noun = NOUNS[lo16 % 64]`, suffix = `hex8[0..4]` → `"<adj> <noun> <4HEX>"` | `<= 27` ASCII bytes (fits 31-byte NBP/AFP limit) |
+| **Browser Default Display Name** | Strip non-hex ASCII chars from `fingerprint`, uppercase, take first 4 hex chars right-padded with `'0'` → `"AfterTalk-<4HEX>"` | `14` ASCII bytes (e.g., `AfterTalk-FE81`; fits 31-byte NBP/AFP limit) |
 
 #### Cross-Language Golden Vector (`seed = 0x07 × 32`)
 
-Verified identically in `Tests/AppleTalkP2PTests/AppleTalkP2PTests.swift` and `scripts/wasm/demo/p2p-nostr.test.mjs`:
+Verified identically in `Tests/AppleTalkP2PTests/AppleTalkP2PTests.swift`, `scripts/wasm/demo/p2p-crypto.test.mjs`, and `scripts/wasm/demo/p2p-nostr.test.mjs`:
 
 - `seedHex`: `0707070707070707070707070707070707070707070707070707070707070707`
 - `peerID`: `ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c`
 - `encryptionPublicKeyHex`: `bc4633967198cd9bc70812b93977bcd444c0a5db1bff5978fa1e78552e995403`
 - `peerCode`: `aft1af9xcclzn3fq40h42pa3xtk9lx25wa4wh6l8hyjzrm4xj9zx6gktc33njece3nvmcuyp9wfew77dg3xq5hd3hl6e0rapu7z496v4gqcfyrukf`
 - `fingerprint`: `FE81-2C12`
+- `defaultBrowserDisplayName`: `AfterTalk-FE81`
 - `defaultVirtualNetwork`: `44644`
 
 ### 2.2 Bech32 Peer Codes (`aft1...`) & Invite URIs
@@ -417,21 +418,20 @@ In the browser `/demo/`, `BrowserP2PBridge` connects the in-browser `L2EthernetS
 - **Virtual Switch Port & Split-Horizon Loop Prevention:**
   - Each connected peer attaches to `L2EthernetSwitch` as port `p2p:<peerId>` with a deterministic locally-administered virtual MAC `02:AF:<peerID[0..3]>` (or FNV-1a fallback).
   - `_injectingFromPeer` prevents frames injected from a remote peer from reflecting back out to peers.
-- **EtherTalk Phase 2 ↔ Raw DDP Adaptation (on `"ddp"` DataChannel):**
-  - **Outbound (Browser Switch → WebRTC `"ddp"`):**
-    1. **Proxy AARP:** Intercepts IEEE 802.3 LLC/SNAP AARP Requests (`AA AA 03 00 00 00 80 F3`, `hwType = 0x0001`, `protoType = 0x809B`, `opcode = 1`). If `targetNet.targetNode` is in `peer.remoteKnownAddrs` (seeded with `defaultVirtualNetwork.defaultVirtualNode`, updated by `"ctrl"` `hello` and observed inbound DDP source addresses), synthesizes a 60-byte AARP Response (`opcode = 2`) claiming the peer's virtual MAC and injects it directly back into `L2EthernetSwitch`.
-    2. **EtherTalk Strip:** Recognizes IEEE 802.3 LLC/SNAP EtherTalk Phase 2 DDP frames (`length <= 1500`, SNAP header `AA AA 03 08 00 07 80 9B`), extracts the raw Long-Header DDP payload (clamped to the DDP header's 10-bit length field), records `(srcNet, srcNode) → srcMac` in `_localAppleTalkMacs`, and sends the raw DDP `Uint8Array` over `"ddp"`.
-  - **Inbound (WebRTC `"ddp"` → Browser Switch):**
-    1. Validates length `>= 13` bytes.
-    2. Learns remote `(srcNet, srcNode)` from DDP bytes `6..7` and `9` into `peer.remoteKnownAddrs`.
-    3. Looks up destination MAC in `_localAppleTalkMacs["dstNet.dstNode"]`; uses EtherTalk multicast `09:00:07:FF:FF:FF` when `dstNode == 0xFF` or unknown.
-    4. Wraps raw DDP into an IEEE 802.3 + LLC/SNAP EtherTalk Phase 2 frame (padded to minimum 60 bytes) with source MAC = peer's virtual MAC and injects it into `L2EthernetSwitch`.
-- **Optional Same-Browser Multi-Tab Shortcut & Legacy Copy/Paste:**
-  - Same-origin tabs also discover each other offline via `BroadcastChannel("aftertalk-demo-p2p-v1:<roomName>")` (`hello` / `hello-ack` / `eth` / `bye`, 3-second heartbeat, 12-second stale pruning) exchanging full L2 frames.
-  - Manual copy/paste SDP peering (`aftertalk-offer:<base64url>` / `aftertalk-answer:<base64url>`) over a single `"aftertalk-l2"` DataChannel remains supported for air-gapped or relay-less testing.
+- **WASI Routed `wasm0` Bridging (`routedLinkMode`, Web Demo Default):**
+  - When `aftertalk-host.mjs` connects `BrowserP2PBridge` to `AfterTalkGUI.wasm`, it enables `routedLinkMode` (`enableRoutedLinkMode({ onPeerDDP, onPeerControl })`). Instead of attaching raw peer ports directly onto `L2EthernetSwitch`, `BrowserP2PBridge` forwards raw Long-Header DDP (`"ddp"`) and UTF-8 JSON `P2PControlMessage` (`"ctrl"`) payloads straight into WASI `P2PManager` (`WASIBrowserPeerChannelLink` → `PeerChannelLinkFanout`).
+  - During boot (`WASIVirtualEnvironment.boot`), WASI `P2PManager` starts an automatic safe `.softSeed` `AppleTalkRouter` on `wasm0` backed by an `EtherTalkRouterPort` on a dedicated `QueuedFrameDevice` tap with a distinct locally administered Ethernet MAC (`02:AF:7B:...`, preventing self-echo loops with `WASIVirtualEnvironment.node`'s `02:AF:7A:...`). Both AfterTalk's own node and booted System 6.0.8 / System 7.5.5 Classic Mac VMs acquire directly routable Phase 2 addresses inside the seeded `wasm0` cable range (`100...105`) and a unique per-browser zone name (derived from the peer's deterministic retro handle).
+  - **Per-peer policy routing inside WASI `P2PManager`:**
+    1. **Bridged peers** (same-browser `BroadcastChannel` tabs, explicit manual SDP peers, and Nostr WebRTC Trusted Peers with `allowRouterBridge == true`) attach as live `P2PRouterPort` exterior ports on `wasm0`'s `AppleTalkRouter` — giving booted Classic Macs full ZIP zone discovery, NBP `BrRq → FwdReq → LkUp → LkUp-Reply` browsing, automatic `NetworkNumberRemapper` collision avoidance (even when two browsers boot identical `100-105` LANs), always-on `P2PGameModeScheduler` prioritization, and cross-fabric Network Map routed flow telemetry.
+    2. **Host-only standalone peers** (Internet Nostr Public Guests and Trusted Peers with `allowRouterBridge == false`) attach strictly to `P2PAppleTalkService` via `PeerChannelLinkFanout` and are bridged solely to `WASIVirtualEnvironment.node` (`standaloneP2PVirtualMAC = 02:AF:7C:...`), keeping local `wasm0` Classic Mac VMs 100% isolated from unbridged guests while preserving direct Chooser/AFP/WebMCP access to AfterTalk's own services.
+- **Standalone JS Mode (Fallback / Unit Tests without WASI Router):**
+  - When `routedLinkMode` is `false` (standalone JS harnesses/tests), `BrowserP2PBridge` performs EtherTalk Phase 2 ↔ raw DDP adaptation and proxy AARP directly against `L2EthernetSwitch` (`"ddp"` DataChannel) and sends a minimal `"ctrl"` `hello` JSON message.
+- **Optional Same-Browser Multi-Tab Shortcut & Manual Copy/Paste SDP:**
+  - Same-origin tabs also discover each other offline via `BroadcastChannel("aftertalk-demo-p2p-v1:<roomName>")` (`hello` / `hello-ack` / `ddp` / `ctrl` / `bye` in `routedLinkMode`, or `eth` in standalone JS mode; 3-second heartbeat, 12-second stale pruning).
+  - Manual copy/paste SDP peering (`aftertalk-offer:<base64url>` / `aftertalk-answer:<base64url>`) opens standard `"ddp"` + `"ctrl"` DataChannels in `routedLinkMode` (or legacy `"aftertalk-l2"` in standalone JS mode) for air-gapped or relay-less testing.
 - **WASI C-ABI Bridge (`WASIVNetBridge.swift` ↔ `aftertalk-host.mjs`):**
-  - WASI → JS imports: `aftertalk_p2p_start`, `aftertalk_p2p_update_config`, `aftertalk_p2p_stop`, `aftertalk_p2p_action` (`send_trust_request`, `connect_public_guest`, `accept_public_guest`, `approve_request`, `connect_trusted`, `revoke_peer`, `disconnect_peer`), `aftertalk_p2p_accept_signal`.
-  - JS → WASI exports: `handleIdentityJSON`, `handleStateJSON` (peers, verified directory cards, per-relay statuses), `handleInboxJSON` (unsealed & signature-verified `SignedInboxMessage` delivery into WASI `P2PManager`).
+  - WASI → JS imports: `aftertalk_p2p_start`, `aftertalk_p2p_update_config`, `aftertalk_p2p_stop`, `aftertalk_p2p_action` (`send_trust_request`, `connect_public_guest`, `accept_public_guest`, `approve_request`, `connect_trusted`, `revoke_peer`, `disconnect_peer`), `aftertalk_p2p_accept_signal`, `aftertalk_p2p_send_ddp`, `aftertalk_p2p_send_ctrl`.
+  - JS → WASI exports: `aftertalk_p2p_set_identity_json`, `aftertalk_p2p_on_state_json` (peers, verified directory cards, per-relay statuses), `aftertalk_p2p_on_inbox_json` (unsealed & signature-verified `SignedInboxMessage` delivery into WASI `P2PManager`), `aftertalk_p2p_on_ddp_rx`, `aftertalk_p2p_on_ctrl_rx`.
 
 ---
 
@@ -828,5 +828,3 @@ Alice's Mac SE/30 now opens an ASP/AFP session directly to `40000.77:250`, and e
 - **DDP-Only Tunneling (Non-Goal: Raw TCP/IP):** AfterTalk P2P tunnels AppleTalk Layer-3 DDP datagrams only. AFP-over-TCP (DSI port 548), HTTP, and general IPv4/IPv6 traffic are intentionally out of scope.
 - **No Transitive Multi-Hop P2P Mesh:** Exterior-to-exterior transit (`.p2p ↔ .p2p`, `.p2p ↔ .aurp`) is unconditionally disabled to preserve pairwise trust boundaries and prevent GlobalTalk routing loops.
 - **Browser WASI Identity Backup Export/Import:** `.aftkey` PBKDF2 + AES-GCM export/import is currently supported only in native Swift builds (`P2PIdentityError.unavailableOnWASI` on WASI).
-- **Web Demo `wasm0` Bridging Enhancements:** Tighter integration between browser `/demo/` P2P peers and the WASI `wasm0` router/virtual-network stack is tracked in GitHub issue **#397**.
-- **Automatic Local LAN Bridge Provisioning:** Automatic `.softSeed` local LAN router startup when enabling `allowRouterBridge` for a Trusted Peer is tracked in GitHub issue **#399**.

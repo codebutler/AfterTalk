@@ -61,11 +61,19 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
 
     // MARK: - DSIFrameTransport
 
-    public func connect() async throws {
-        guard !isConnected else { return }
+    private var isConnecting = false
 
+    public func connect() async throws {
+        guard !isConnected, !isConnecting else { return }
+
+        isConnecting = true
         connectionGeneration &+= 1
         let gen = connectionGeneration
+        defer {
+            if connectionGeneration == gen {
+                isConnecting = false
+            }
+        }
         channelError = nil
         frameQueue.removeAll()
 
@@ -88,14 +96,20 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
             }
 
         do {
+            let newChannel: any Channel
             if let socketPath = unixSocketPath {
                 #if os(macOS)
                 unsafe os_log(.error, log: nioLog, "NIO DSI: Unix socket: %{public}@", socketPath)
                 #endif
-                channel = try await bootstrap.connect(unixDomainSocketPath: socketPath).get()
+                newChannel = try await bootstrap.connect(unixDomainSocketPath: socketPath).get()
             } else {
-                channel = try await bootstrap.connect(host: host, port: Int(port)).get()
+                newChannel = try await bootstrap.connect(host: host, port: Int(port)).get()
             }
+            guard connectionGeneration == gen else {
+                try? await newChannel.close()
+                throw DSIError.connectionClosed
+            }
+            channel = newChannel
             isConnected = true
             logger.info("Connected to \(self.host):\(self.port)")
         } catch {
@@ -139,11 +153,13 @@ public actor NIODSIFrameTransport: DSIFrameTransport {
         logger.debug("Disconnecting from \(self.host)")
 
         connectionGeneration &+= 1
+        isConnecting = false
+        isConnected = false
 
         // Close channel
-        try? await channel?.close()
+        let existingChannel = channel
         channel = nil
-        isConnected = false
+        try? await existingChannel?.close()
         channelError = nil
         frameQueue.removeAll()
 

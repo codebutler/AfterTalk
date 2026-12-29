@@ -356,19 +356,36 @@ public actor ARAPSession {
         )
     }
 
+    private var isStarting = false
+
     /// Start processing the underlying serial/TCP byte stream until disconnect or cancellation.
     public func start() async throws {
-        guard runTask == nil, !isStopped else { return }
+        guard runTask == nil, !isStarting, !isStopped else { return }
+        isStarting = true
+        defer { isStarting = false }
+
         try await stream.open()
+        guard !isStopped else {
+            await stream.close()
+            return
+        }
 
         // Send physical modem init command if configured for real-modem answer mode.
         let initBytes = modem.initialOutboundBytes()
         if !initBytes.isEmpty {
             try await sendRawBytes(initBytes)
         }
+        guard !isStopped else {
+            await stream.close()
+            return
+        }
 
         notifyUpdate()
         let incoming = await stream.incomingBytes()
+        guard !isStopped else {
+            await stream.close()
+            return
+        }
         runTask = Task { [weak self] in
             for await chunk in incoming {
                 guard !Task.isCancelled, let self else { break }

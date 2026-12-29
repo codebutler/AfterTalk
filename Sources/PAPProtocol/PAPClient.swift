@@ -319,10 +319,13 @@ public actor PAPConnection {
         return max(1, count)
     }
 
+    private var isClosing = false
+
     /// Close the connection cleanly, sending `CloseConn` to the peer and cancelling all pending
     /// transactions (`SendData`, `Tickle`).
     public func close() async {
-        guard !isClosed else { return }
+        guard !isClosed, !isClosing else { return }
+        isClosing = true
         let tid = allocateTID()
         closeReplyTID = tid
 
@@ -883,6 +886,9 @@ public actor PAPClient {
 
     // MARK: - Open / Read / Write / Close
 
+    private var isOpening = false
+    private var openGeneration: UInt64 = 0
+
     /// Open a PAP connection to `sls`, handling `OpenConn` retries (5x at 2s) and
     /// `PrinterBusy` backoff with incrementing `WaitTime` and live status callbacks.
     @discardableResult
@@ -893,7 +899,15 @@ public actor PAPClient {
         maxBusyRetries: Int = 15,
         statusHandler: (@Sendable (String) -> Void)? = nil
     ) async throws -> PAPOpenResult {
-        guard connection == nil else { throw PAPError.alreadyConnected }
+        guard connection == nil, !isOpening else { throw PAPError.alreadyConnected }
+        isOpening = true
+        openGeneration &+= 1
+        let gen = openGeneration
+        defer {
+            if openGeneration == gen {
+                isOpening = false
+            }
+        }
 
         let clampedQuantum = PAPATPControl.clampFlowQuantum(flowQuantum)
         let (io, localSocket, ownsSocket) = try await acquireSocket()
@@ -974,6 +988,10 @@ public actor PAPClient {
                         timing: timing
                     )
                     await conn.start()
+                    guard openGeneration == gen, connection == nil else {
+                        await conn.close()
+                        throw PAPError.connectionClosed
+                    }
                     self.connection = conn
                     return PAPOpenResult(
                         connID: connID,
@@ -1011,6 +1029,8 @@ public actor PAPClient {
     }
 
     public func close() async {
+        openGeneration &+= 1
+        isOpening = false
         guard let conn = connection else { return }
         connection = nil
         await conn.close()

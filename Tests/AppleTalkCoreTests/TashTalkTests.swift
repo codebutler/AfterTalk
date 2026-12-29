@@ -509,8 +509,9 @@ struct TashTalkTests {
         let rxReply = try #require(await readUntilMatch(from: nodeA) { $0.protocolType == DDPConstants.protocolNBP })
         let tuples = NBPParser.parseLookupReply(rxReply.payload)
         #expect(tuples.count == 1)
-        #expect(tuples[0].object == "Macintosh SE")
-        #expect(tuples[0].node == 140)
+        let firstTuple = try #require(tuples.first)
+        #expect(firstTuple.object == "Macintosh SE")
+        #expect(firstTuple.node == 140)
     }
 
     private func readUntilMatch(

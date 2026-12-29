@@ -143,50 +143,75 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         return sourceMac.bytes
     }
 
+    private var isOpening = false
+    private var openGeneration: UInt64 = 0
+
     public func open(interface: String, promiscuous: Bool) async throws {
         if injected { return }
         #if os(WASI)
         throw AppleTalkIOError.rawDevicesUnavailable
         #else
+        guard device == nil, !isOpening else { return }
+        isOpening = true
+        openGeneration &+= 1
+        let gen = openGeneration
+        defer {
+            if openGeneration == gen {
+                isOpening = false
+            }
+        }
         logger.debug(">>> LocalAppleTalkService opening on \(interface) <<<")
         let spec = AppleTalkInterfaceSpec.parse(interface)
         let openedDevice = try await PlatformFactory.createRawEthernetDeviceAsync(
             interface: spec.sendInterface,
             promiscuous: promiscuous
         )
+        guard openGeneration == gen else {
+            openedDevice.close()
+            throw CancellationError()
+        }
+        let mac: MacAddress
         do {
-            let resolvedMac: MacAddress
             if let deviceMac = openedDevice.hardwareAddressBytes {
-                resolvedMac = MacAddress(bytes: deviceMac)
+                mac = MacAddress(bytes: deviceMac)
             } else {
-                resolvedMac = try MacAddress(bytes: PlatformFactory.macAddress(for: spec.sendInterface))
+                mac = try MacAddress(bytes: PlatformFactory.macAddress(for: spec.sendInterface))
             }
-            let openedReceiveDevice: (any RawFrameDevice)?
-            if let receiveInterface = spec.receiveInterface {
-                openedReceiveDevice = try await PlatformFactory.createRawEthernetDeviceAsync(
+        } catch {
+            // Never leak `openedDevice`'s file descriptor if MAC lookup fails.
+            openedDevice.close()
+            throw error
+        }
+        var openedReceiveDevice: (any RawFrameDevice)?
+        if let receiveInterface = spec.receiveInterface {
+            do {
+                let rxDev = try await PlatformFactory.createRawEthernetDeviceAsync(
                     interface: receiveInterface,
                     promiscuous: false,
                     enableSNAPFilter: true
                 )
-            } else {
-                openedReceiveDevice = nil
+                guard openGeneration == gen else {
+                    rxDev.close()
+                    openedDevice.close()
+                    throw CancellationError()
+                }
+                openedReceiveDevice = rxDev
+            } catch {
+                // Never leak `openedDevice`'s file descriptor if receive-device open fails.
+                openedDevice.close()
+                throw error
             }
-            device = openedDevice
-            sourceMac = resolvedMac
-            receiveDevice = openedReceiveDevice
-            trackedInterface = interface
-        } catch {
-            // Never leak `openedDevice`'s file descriptor if MAC lookup or receive-device open fails.
-            openedDevice.close()
-            device = nil
-            receiveDevice = nil
-            sourceMac = nil
-            throw error
         }
+        device = openedDevice
+        sourceMac = mac
+        receiveDevice = openedReceiveDevice
+        trackedInterface = interface
         #endif
     }
 
     public func close() async {
+        openGeneration &+= 1
+        isOpening = false
         if !injected {
             device?.close()
             receiveDevice?.close()

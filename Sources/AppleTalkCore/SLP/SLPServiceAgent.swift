@@ -392,6 +392,11 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
     }
 
     /// Bind UDP `port`, join `multicastGroups`, and begin event-driven delivery to `onPacket`.
+    ///
+    /// Enables `SO_REUSEADDR` and `SO_REUSEPORT` only when binding an explicit static port
+    /// (such as well-known UDP `427` per RFC 2165 §3.6 / RFC 2608 §6.1) so multiple SLP
+    /// listeners can share multicast reception. When `port == 0`, both options remain off so
+    /// Linux (`net/ipv4/udp.c` `udp_lib_get_port()`) guarantees an exclusively owned ephemeral port.
     func open(
         port: UInt16,
         multicastGroups: [String],
@@ -407,13 +412,17 @@ final class SLPServiceAgentSocket: @unchecked Sendable {
         }
 
         do {
-            // SO_REUSEADDR + SO_REUSEPORT allow coexisting with other SLP listeners; SO_BROADCAST
-            // satisfies RFC 2165 §3.6.1.1 / RFC 2608 §6.1 broadcast reception.
+            // Only enable SO_REUSEADDR + SO_REUSEPORT for explicit non-zero ports (e.g. UDP 427
+            // multicast sharing); leave both off for ephemeral `port == 0` so Linux's
+            // `udp_lib_get_port()` never assigns the same ephemeral UDP port to concurrent sockets.
+            // SO_BROADCAST satisfies RFC 2165 §3.6.1.1 / RFC 2608 §6.1 broadcast reception.
             var one: Int32 = 1
-            guard unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
-                throw SLPAgentError.socketFailed(operation: "SO_REUSEADDR", errno: errno)
+            if port != 0 {
+                guard unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+                    throw SLPAgentError.socketFailed(operation: "SO_REUSEADDR", errno: errno)
+                }
+                _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &one, socklen_t(MemoryLayout<Int32>.size))
             }
-            _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &one, socklen_t(MemoryLayout<Int32>.size))
             _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_BROADCAST, &one, socklen_t(MemoryLayout<Int32>.size))
             // Enable multicast loopback on the SA socket as well (Darwin `ip(4)` uses `u_char`,
             // Linux `ip(7)` uses `int`) for consistent same-host multicast delivery.

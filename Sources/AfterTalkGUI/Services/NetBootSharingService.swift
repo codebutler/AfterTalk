@@ -521,18 +521,30 @@ final class NetBootSharingService {
             return A2BootTransportFactory.makeDatagramIO(for: iface)
         }
 
+        runToken &+= 1
+        let myToken = runToken
+        let priorStop = pendingStopTask
+
         serviceTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            if let priorStop {
+                await priorStop.value
+            }
+            guard let self, self.runToken == myToken, !Task.isCancelled else { return }
             let coord = NetBootServerCoordinator(configuration: config, appleTalkIOFactory: ioFactory)
             do {
                 let initial = try await coord.start()
+                guard self.runToken == myToken, !Task.isCancelled else {
+                    await coord.stop()
+                    return
+                }
                 self.coordinator = coord
                 self.isStarting = false
                 self.isRunning = true
                 self.applySnapshot(initial)
 
-                while !Task.isCancelled && self.isRunning {
+                while !Task.isCancelled && self.runToken == myToken && self.isRunning {
                     let snap = await coord.snapshot()
+                    guard !Task.isCancelled, self.runToken == myToken, self.isRunning else { break }
                     self.applySnapshot(snap)
                     try? await Task.sleep(for: .milliseconds(500))
                 }
@@ -540,9 +552,12 @@ final class NetBootSharingService {
                 await coord.stop()
             } catch {
                 await coord.stop()
-                self.errorMessage = error.localizedDescription
+                if self.runToken == myToken && !Task.isCancelled {
+                    self.errorMessage = error.localizedDescription
+                }
             }
 
+            guard self.runToken == myToken else { return }
             self.coordinator = nil
             self.isStarting = false
             self.isRunning = false
@@ -560,7 +575,11 @@ final class NetBootSharingService {
         }
     }
 
+    private var runToken: UInt64 = 0
+    private var pendingStopTask: Task<Void, Never>?
+
     func stop(persistStop: Bool = true) {
+        runToken &+= 1
         if persistStop {
             autoStart = false
             persistConfig()
@@ -578,7 +597,7 @@ final class NetBootSharingService {
         let active = coordinator
         coordinator = nil
         if let active {
-            Task {
+            pendingStopTask = Task {
                 await active.stop()
             }
         }

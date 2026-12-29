@@ -1079,6 +1079,8 @@ extension AppState {
                     }
                 }()
 
+                let routerPortID = "p2p-\(peer.peerID.prefix(12).lowercased())"
+                let legacyPortID = "p2p:\(peer.peerID.lowercased())"
                 var vNets: [UInt16] = []
                 if let aliases = p2pSnap.activeAliases[peer.peerID] {
                     for alias in aliases {
@@ -1089,9 +1091,17 @@ extension AppState {
                         }
                     }
                 }
+                var remoteZoneSet: [String] = []
+                if !peer.zoneName.isEmpty { remoteZoneSet.append(peer.zoneName) }
+                for route in effectiveRouterSnap.routes
+                    where route.portID.lowercased() == routerPortID || route.portID.lowercased() == legacyPortID {
+                    for z in route.zones where !z.isEmpty && !remoteZoneSet.contains(where: { AppleTalkNameCodec.equalsCaseInsensitive($0, z) }) {
+                        remoteZoneSet.append(z)
+                    }
+                }
                 let routerPkt = (
-                    routerPortsByID["p2p-\(peer.peerID.prefix(12).lowercased())"]
-                        ?? routerPortsByID["p2p:\(peer.peerID.lowercased())"]
+                    routerPortsByID[routerPortID]
+                        ?? routerPortsByID[legacyPortID]
                 ).map { $0.rxPackets &+ $0.txPackets } ?? 0
                 let bridgePkt = p2pSnap.peerPacketCounts[peer.peerID] ?? p2pSnap.peerPacketCounts[peer.peerID.lowercased()] ?? 0
                 let pktCount = max(routerPkt, bridgePkt)
@@ -1106,7 +1116,7 @@ extension AppState {
                     latencyMs: latencyMs,
                     stateLabel: label,
                     virtualNetworks: vNets,
-                    remoteZones: peer.zoneName.isEmpty ? [] : [peer.zoneName],
+                    remoteZones: remoteZoneSet,
                     hostedServices: hosted.services,
                     hostedAppleTalkNetwork: hosted.network,
                     hostedAppleTalkNode: hosted.node,
@@ -1117,7 +1127,7 @@ extension AppState {
                 ))
             }
 
-            // Include active public/browser guest peers as well
+            // Include active public/browser guest and same-browser room peers as well
             for guestID in p2pSnap.activeGuestPeerIDs where !seenPeerIDs.contains(guestID) {
                 let connState = p2pSnap.connectionStates[guestID] ?? .connectedDirect(latencyMs: nil)
                 guard connState.isConnected else { continue }
@@ -1133,19 +1143,43 @@ extension AppState {
                     }
                 }()
                 let guestName = card?.displayName ?? "Guest Peer"
-                let guestRouterPkt = routerPortsByID["p2p:\(guestID.lowercased())"].map { $0.rxPackets &+ $0.txPackets } ?? 0
+                let guestRouterPortID = "p2p-\(guestID.prefix(12).lowercased())"
+                let guestLegacyPortID = "p2p:\(guestID.lowercased())"
+                var guestVNets: [UInt16] = []
+                if let aliases = p2pSnap.activeAliases[guestID] ?? p2pSnap.activeAliases[guestID.lowercased()] {
+                    for alias in aliases {
+                        let start = alias.localAliasRange.start
+                        let end = min(alias.localAliasRange.end, start &+ 16)
+                        if start <= end {
+                            for n in start...end { guestVNets.append(n) }
+                        }
+                    }
+                }
+                var guestZones: [String] = []
+                if let z = card?.zoneName, !z.isEmpty { guestZones.append(z) }
+                for route in effectiveRouterSnap.routes
+                    where route.portID.lowercased() == guestRouterPortID || route.portID.lowercased() == guestLegacyPortID {
+                    for z in route.zones where !z.isEmpty && !guestZones.contains(where: { AppleTalkNameCodec.equalsCaseInsensitive($0, z) }) {
+                        guestZones.append(z)
+                    }
+                }
+                let guestRouterPkt = (
+                    routerPortsByID[guestRouterPortID]
+                        ?? routerPortsByID[guestLegacyPortID]
+                ).map { $0.rxPackets &+ $0.txPackets } ?? 0
                 let guestBridgePkt = p2pSnap.peerPacketCounts[guestID] ?? p2pSnap.peerPacketCounts[guestID.lowercased()] ?? 0
                 let guestPktCount = max(guestRouterPkt, guestBridgePkt)
                 let hosted = extractPeerHostedServices(peerID: guestID, displayName: guestName)
                 p2pInputs.append(NetworkMapP2PPeerInput(
                     peerID: guestID,
                     displayName: guestName,
-                    zoneName: card?.zoneName ?? "",
+                    zoneName: guestZones.first ?? card?.zoneName ?? "",
                     isConnected: true,
                     isRelayed: isRelayed,
                     latencyMs: latencyMs,
                     stateLabel: label,
-                    remoteZones: (card?.zoneName.isEmpty == false) ? [card!.zoneName] : [],
+                    virtualNetworks: guestVNets,
+                    remoteZones: guestZones,
                     hostedServices: hosted.services,
                     hostedAppleTalkNetwork: hosted.network,
                     hostedAppleTalkNode: hosted.node,
@@ -1223,7 +1257,7 @@ extension AppState {
         // 10. Aggregate known zones
         var allZones = Set<String>(nbpBrowser.availableZones)
         for z in networkInspector.inspection.zones { allZones.insert(z) }
-        for z in rSnap.zones { allZones.insert(z.zoneName) }
+        for z in effectiveRouterSnap.zones { allZones.insert(z.zoneName) }
         allZones.remove("*")
         allZones.remove("")
 

@@ -102,50 +102,39 @@ struct P2PIdentityTests {
         #expect(built!.frame.contains("\"sig\":"))
     }
 
-    @Test("Deterministic browser display name matches JS golden vectors and 64x64 bounds")
+    @Test("Deterministic browser display name matches JS golden vectors and AfterTalk-<4HEX> bounds")
     func defaultBrowserDisplayNameParityAndBounds() throws {
         // Exact cross-language golden vectors verified in `scripts/wasm/demo/p2p-crypto.test.mjs`.
-        #expect(NodeIdentity.defaultBrowserDisplayName(fingerprint: "A7F2-91C4") == "Ruby PowerMac A7F2")
-        #expect(NodeIdentity.defaultBrowserDisplayName(fingerprint: "a7f2-91c4") == "Ruby PowerMac A7F2")
-        #expect(NodeIdentity.defaultBrowserDisplayName(fingerprint: "a7f291c4") == "Ruby PowerMac A7F2")
-        #expect(NodeIdentity.defaultBrowserDisplayName(fingerprint: "0000-0000") == "Amber Quadra 0000")
-        #expect(NodeIdentity.defaultBrowserDisplayName(fingerprint: "FFFF-FFFF") == "Violet Timbuktu FFFF")
-        #expect(NodeIdentity.defaultBrowserDisplayName(fingerprint: "1234-5678") == "Sage Clarus 1234")
+        #expect(NodeIdentity.defaultBrowserDisplayName(fingerprint: "A7F2-91C4") == "AfterTalk-A7F2")
+        #expect(NodeIdentity.defaultBrowserDisplayName(fingerprint: "a7f2-91c4") == "AfterTalk-A7F2")
+        #expect(NodeIdentity.defaultBrowserDisplayName(fingerprint: "a7f291c4") == "AfterTalk-A7F2")
+        #expect(NodeIdentity.defaultBrowserDisplayName(fingerprint: "0000-0000") == "AfterTalk-0000")
+        #expect(NodeIdentity.defaultBrowserDisplayName(fingerprint: "FFFF-FFFF") == "AfterTalk-FFFF")
+        #expect(NodeIdentity.defaultBrowserDisplayName(fingerprint: "1234-5678") == "AfterTalk-1234")
+
+        // Short, empty, and non-hex inputs strip non-hex chars and right-pad with '0' to 4 hex digits.
+        #expect(NodeIdentity.defaultBrowserDisplayName(fingerprint: "") == "AfterTalk-0000")
+        #expect(NodeIdentity.defaultBrowserDisplayName(fingerprint: "ab") == "AfterTalk-AB00")
+        #expect(NodeIdentity.defaultBrowserDisplayName(fingerprint: "---z!g1c") == "AfterTalk-1C00")
+        #expect(NodeIdentity.defaultBrowserDisplayName(fingerprint: "xyz") == "AfterTalk-0000")
 
         // Golden seed 0x07 * 32 -> fingerprint "FE81-2C12"
         let golden = try NodeIdentity(seed: Data(repeating: 0x07, count: 32))
         #expect(golden.fingerprint == "FE81-2C12")
-        #expect(golden.defaultBrowserDisplayName == "Aqua MacTV FE81")
+        #expect(golden.defaultBrowserDisplayName == "AfterTalk-FE81")
         #expect(golden.defaultBrowserDisplayName == NodeIdentity.defaultBrowserDisplayName(fingerprint: golden.fingerprint))
 
-        // Exhaustively verify all 64x64 word combinations: format, no parens, uniqueness, <= 31 ASCII bytes.
-        let adjs = NodeIdentity.browserDisplayAdjectives
-        let nouns = NodeIdentity.browserDisplayNouns
-        #expect(adjs.count == 64)
-        #expect(nouns.count == 64)
-        #expect(Set(adjs).count == 64)
-        #expect(Set(nouns).count == 64)
-
-        let pattern = try Regex("^[A-Za-z0-9]+ [A-Za-z0-9]+ [0-9A-F]{4}$")
-        for a in 0..<64 {
-            for n in 0..<64 {
-                let hiHex = String(format: "%04X", a)
-                let loHex = String(format: "%04X", n)
-                let name = NodeIdentity.defaultBrowserDisplayName(fingerprint: "\(hiHex)-\(loHex)")
-                #expect(name == "\(adjs[a]) \(nouns[n]) \(hiHex)")
-                #expect(!name.contains("(") && !name.contains(")"))
-                #expect(name.wholeMatch(of: pattern) != nil)
-                #expect(name.utf8.count <= 31)
-                #expect(name.utf8.allSatisfy { $0 < 128 })
-            }
-        }
-
-        // Distinct identities produce distinct names.
+        // Verify strict ASCII format, exact 14-byte length (<= 31-byte NBP/AFP limit), and uniqueness.
+        let pattern = try Regex("^AfterTalk-[0-9A-F]{4}$")
         var generated = Set<String>()
         for i: UInt8 in 1...16 {
             let id = try NodeIdentity(seed: Data(repeating: i, count: 32))
             let handle = id.defaultBrowserDisplayName
             #expect(handle.wholeMatch(of: pattern) != nil)
+            #expect(handle.utf8.count == 14)
+            #expect(handle.utf8.count <= 31)
+            #expect(handle.utf8.allSatisfy { $0 < 128 })
+            #expect(!handle.contains("(") && !handle.contains(")"))
             #expect(handle != "AfterTalk Browser")
             generated.insert(handle)
         }

@@ -340,6 +340,9 @@ final class P2PService {
         }
     }
 
+    private var lifecycleGeneration: UInt64 = 0
+    private var lifecycleTask: Task<Void, Never>?
+
     func start() {
         demoMode = false
         isEnabled = true
@@ -354,13 +357,24 @@ final class P2PService {
         }
         let cfg = buildNodeConfig()
 
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
+        let previousTask = lifecycleTask
+
         ensureNotificationListener(for: mgr)
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+        lifecycleTask = Task { @MainActor [weak self] in
+            await previousTask?.value
+            guard let self, self.lifecycleGeneration == gen else { return }
             await mgr.updateConfig { $0 = cfg }
+            guard self.lifecycleGeneration == gen else { return }
             await mgr.start()
+            guard self.lifecycleGeneration == gen else {
+                await mgr.stop()
+                return
+            }
             self.isStarting = false
             let initialSnap = await mgr.snapshot()
+            guard self.lifecycleGeneration == gen else { return }
             self.applySnapshot(initialSnap)
             self.appendLog(
                 category: "Service",
@@ -371,6 +385,8 @@ final class P2PService {
     }
 
     func stop(persistStop: Bool = true) {
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
         if persistStop {
             isEnabled = false
             persistPreferences()
@@ -381,11 +397,13 @@ final class P2PService {
         autoBridgeRouterSnapshot = nil
         appendLog(category: "Service", target: snapshot.fingerprint.isEmpty ? displayName : snapshot.fingerprint, message: "Peer Sharing stopped.")
         guard let mgr = manager else { return }
-        Task { @MainActor [weak self] in
+        let previousTask = lifecycleTask
+        lifecycleTask = Task { @MainActor [weak self] in
+            await previousTask?.value
+            guard let self, self.lifecycleGeneration == gen else { return }
             await mgr.stop()
-            if let self {
-                self.snapshot = await mgr.snapshot()
-            }
+            guard self.lifecycleGeneration == gen else { return }
+            self.snapshot = await mgr.snapshot()
         }
     }
 

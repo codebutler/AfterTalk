@@ -34,6 +34,8 @@ struct UnifiedTimeSyncRow: Sendable, Equatable, Identifiable {
 @MainActor
 final class TimeServerService {
     private static let defaultsKey = "AfterTalkGUI.TimeServerConfig.v1"
+    var runToken: UInt64 = 0
+    var pendingStopTask: Task<Void, Never>?
 
     @State var enableTimeLord: Bool = TimeServerServiceConfiguration.Defaults.enableTimeLord
     @State var serverName: String = TimeLordServerConfiguration.defaultServerName()

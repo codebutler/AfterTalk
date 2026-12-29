@@ -670,16 +670,22 @@ public actor NostrRelayPool: SignalingTransport {
         self.relayStatusMap = initialMap
     }
 
+    private var lifecycleGeneration: UInt64 = 0
+
     public func start() async {
         guard !isRunning else { return }
         isRunning = true
+        lifecycleGeneration &+= 1
+        let gen = lifecycleGeneration
         await withTaskGroup(of: Void.self) { group in
             for url in relayURLs {
                 group.addTask {
-                    await self.connectRelay(url)
+                    await self.connectRelay(url, expectedGeneration: gen)
                 }
             }
         }
+        guard isRunning, lifecycleGeneration == gen else { return }
+        maintainTask?.cancel()
         maintainTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15))
@@ -690,6 +696,7 @@ public actor NostrRelayPool: SignalingTransport {
     }
 
     public func stop() async {
+        lifecycleGeneration &+= 1
         isRunning = false
         maintainTask?.cancel()
         maintainTask = nil
@@ -780,13 +787,15 @@ public actor NostrRelayPool: SignalingTransport {
 
     private func reconnectDisconnectedRelays() async {
         guard isRunning else { return }
+        let gen = lifecycleGeneration
         for url in relayURLs {
+            guard isRunning, lifecycleGeneration == gen else { return }
             if let ch = channels[url], ch.isActive { continue }
-            await connectRelay(url)
+            await connectRelay(url, expectedGeneration: gen)
         }
     }
 
-    private func connectRelay(_ urlString: String) async {
+    private func connectRelay(_ urlString: String, expectedGeneration: UInt64? = nil) async {
         guard let url = URL(string: urlString),
               let host = url.host,
               let scheme = url.scheme?.lowercased(),
@@ -866,6 +875,11 @@ public actor NostrRelayPool: SignalingTransport {
                 }
 
             let rawChannel = try await bootstrap.connect(host: host, port: port).get()
+            guard isRunning, expectedGeneration == nil || lifecycleGeneration == expectedGeneration else {
+                try? await rawChannel.close().get()
+                wsPromise.fail(ChannelError.eof)
+                return
+            }
             rawChannel.closeFuture.whenComplete { _ in
                 wsPromise.fail(ChannelError.eof)
             }
@@ -877,6 +891,10 @@ public actor NostrRelayPool: SignalingTransport {
                     timer.cancel()
                     cont.resume(with: result)
                 }
+            }
+            guard isRunning, expectedGeneration == nil || lifecycleGeneration == expectedGeneration else {
+                try? await upgraded.close().get()
+                return
             }
             channels[urlString] = upgraded
             let prevConnected = relayStatusMap[urlString]

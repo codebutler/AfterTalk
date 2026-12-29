@@ -82,10 +82,10 @@ struct RouterProtocolAuditTests {
         let parsedZones = try #require(ZIPParser.parseATPQueryReply(zipReply.payload))
         #expect(parsedZones.zones == ["ZoneA"], "GetLocalZones must return requestor's network (100 -> ZoneA)")
 
-        // Verify usedNetworkRanges(excludingPort:) excludes only the specified port
+        // Verify usedNetworkRanges(excludingPortID:) excludes only the specified port
         let allRanges = await router.usedNetworkRanges()
         #expect(allRanges.count == 2)
-        let withoutB = await router.usedNetworkRanges(excludingPort: "b")
+        let withoutB = await router.usedNetworkRanges(excludingPortID: "b")
         #expect(withoutB == [AppleTalkNetworkRange(start: 100, end: 100)])
 
         await router.stop()

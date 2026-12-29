@@ -58,6 +58,11 @@ public actor XPCDDPDatagramIO: AppleTalkSelfAddressingIO {
             throw error
         }
 
+        guard xpcConnection === conn else {
+            conn.invalidate()
+            throw XPCError.connectionInvalidated
+        }
+
         localAddress = AppleTalkAddress(
             network: result.network,
             node: result.node,

@@ -121,6 +121,9 @@ public actor UDPEthernetRouterPort: RouterPort {
     /// For live sockets (when no `device` was injected), DNS/endpoint resolution runs off
     /// Swift's cooperative thread pool via ``UDPEthernetDevice/openAsync(spec:enableSNAPFilter:)``,
     /// and the resulting non-blocking UDP socket is monitored via kqueue/epoll (`RawFrameSource`).
+    private var isOpening = false
+    private var openGeneration: UInt64 = 0
+
     public func open(
         onPacket: @escaping @Sendable (IncomingRouterPacket) -> Void,
         onExteriorEvent: @escaping @Sendable (ExteriorPortRoutingEvent) async -> Void,
@@ -128,6 +131,17 @@ public actor UDPEthernetRouterPort: RouterPort {
     ) async throws -> AppleTalkAddress {
         if isOpen, let innerPort {
             return await innerPort.currentAddress()
+        }
+        guard !isOpening else {
+            throw AppleTalkIOError.deviceNotOpen
+        }
+        isOpening = true
+        openGeneration &+= 1
+        let gen = openGeneration
+        defer {
+            if openGeneration == gen {
+                isOpening = false
+            }
         }
 
         let dev: any RawFrameDevice
@@ -163,6 +177,10 @@ public actor UDPEthernetRouterPort: RouterPort {
                 spec: parsedSpec,
                 enableSNAPFilter: true
             )
+            guard openGeneration == gen else {
+                udpDev.close()
+                throw CancellationError()
+            }
             dev = udpDev
             macBytes = injectedMac ?? udpDev.hardwareAddress
             self.activeBoundLocalPort = udpDev.boundLocalPort
@@ -189,6 +207,10 @@ public actor UDPEthernetRouterPort: RouterPort {
                 onExteriorEvent: onExteriorEvent,
                 exportRoutesAndZones: exportRoutesAndZones
             )
+            guard openGeneration == gen else {
+                await inner.close()
+                throw CancellationError()
+            }
             self.innerPort = inner
             self.activeHardwareAddress = macBytes
             self.isOpen = true
@@ -248,6 +270,8 @@ public actor UDPEthernetRouterPort: RouterPort {
     /// Closes the underlying `RawFrameSource` / `UDPEthernetDevice` (sending `AFTL2BYE` to any
     /// attached `l2_hub.py` switch), cancels AARP waiters, and releases all socket descriptors.
     public func close() async {
+        openGeneration &+= 1
+        isOpening = false
         isOpen = false
         let inner = innerPort
         innerPort = nil

@@ -21,6 +21,7 @@
 public import FoundationEssentials
 #else
 public import Foundation
+import Dispatch
 import NIOCore
 import NIOPosix
 #endif
@@ -650,8 +651,8 @@ public final class TimbuktuTCPIPTransportProvider: TimbuktuTransportProvider, @u
     public func sendTransaction(_ payload: Data, timeout: Duration) async throws -> Data {
         // Resolve hostname off Swift's cooperative pool BEFORE allocating the EventLoopGroup
         // so blocking `getaddrinfo(3)` never starves cooperative threads and DNS errors never leak `group`.
-        let hostToResolve = host
-        let portToResolve = Int(udpPort)
+        let hostToResolve = self.host
+        let portToResolve = Int(self.udpPort)
         let remoteAddr: SocketAddress = try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
@@ -662,14 +663,14 @@ public final class TimbuktuTCPIPTransportProvider: TimbuktuTransportProvider, @u
             }
         }
         let bindHost = remoteAddr.protocol == .inet6 ? "::" : "0.0.0.0"
-
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let queue = NIOInboundQueue()
 
         let channel: any Channel
         do {
+            // Leave SO_REUSEADDR disabled when binding ephemeral port `0` so Linux's
+            // `udp_lib_get_port()` guarantees exclusive port ownership across concurrent clients.
             channel = try await DatagramBootstrap(group: group)
-                .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
                 .channelInitializer { ch in
                     ch.pipeline.addHandler(TimbuktuUDPHandler(queue: queue, expectedRemote: remoteAddr))
                 }

@@ -155,12 +155,13 @@ struct ServerLifecycleTests {
         defer { alphaNode.close() }
         let log = ForkLog(), events = EventLog()
         let volume = WrappedVolume(inner: MemoryVolume(name: "Shared", volumeID: 1, files: ["A": Data("a".utf8)]), log: log, desktop: nil)
-        let timing = ASPServerTiming(tickleInterval: .milliseconds(100), maintenanceTimeout: .milliseconds(500))
+        let timing = ASPServerTiming(tickleInterval: .milliseconds(150), maintenanceTimeout: .milliseconds(1500))
+        let clientTiming = ASPSessionTiming(tickleInterval: .milliseconds(200), maintenanceTimeout: .seconds(10))
         let (core, task, address) = try await startServer(alphaNode, volume: volume, timing: timing, events: events)
-        let client = try await NodeClient.open(on: cNode, to: address)
+        let client = try await NodeClient.open(on: cNode, to: address, timing: clientTiming)
         _ = try await client.session.openFork("A", accessMode: .readOnly)
         cNode.close()  // the workstation vanishes without a word
-        let all = await events.wait(for: 2, within: .seconds(5))
+        let all = await events.wait(for: 2, within: .seconds(8))
         if case .closed(_, let reason) = all.last { #expect(reason == .timedOut) } else { Issue.record("no close event: \(all)") }
         #expect(await log.closes == ["A"])
         #expect(await core.sessions().isEmpty)

@@ -296,9 +296,13 @@ public actor ANASession {
         return try await sendStatusRPC(handlerID: ANAOpcodes.fileCopyControl, payload: payload)
     }
 
+    internal var isDisconnecting = false
+    internal var isStartingChat = false
+
     /// Gracefully send `0x7D02` logout (one-way, 0 B payload) and close the transport.
     public func disconnect() async {
-        guard !isClosed else { return }
+        guard !isClosed, !isDisconnecting else { return }
+        isDisconnecting = true
         if let shareSession = activeShareScreenSession {
             await shareSession.stop()
         }
@@ -329,7 +333,7 @@ public actor ANASession {
 
     /// Send a one-way authenticated datagram without awaiting a reply (used by Text Chat `sub=3`/`sub=4`).
     internal func sendOneWayDatagram(_ datagram: ANADatagram) async throws {
-        guard !isClosed else { throw ANAClientError.sessionClosed }
+        guard !isClosed, !isDisconnecting else { throw ANAClientError.sessionClosed }
         try await transport.send(datagram)
     }
 
@@ -375,7 +379,7 @@ public actor ANASession {
         isRPCReply: Bool,
         key: UInt16
     ) async throws -> Data {
-        guard !isClosed else { throw ANAClientError.sessionClosed }
+        guard !isClosed, !isDisconnecting else { throw ANAClientError.sessionClosed }
         let timeout = self.requestTimeout
         let xport = self.transport
 
