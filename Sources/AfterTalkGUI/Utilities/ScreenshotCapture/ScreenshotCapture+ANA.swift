@@ -361,7 +361,7 @@ extension ScreenshotCapture {
             tb.remoteWindows.removeAll()
         }
 
-        // 2. ANA / ARD Remote Control (Mac OS 9.2.2 capture): Light & Dark with active recording
+        // 2. ANA / ARD Remote Control (Mac OS 9.2.2 capture): Light & Dark idle and active recording
         if let first = ana.machines.first {
             appState.selectAppearanceMode(.light)
             ana.openRemoteScreen(for: first, controlMode: true, useHelper: false)
@@ -377,9 +377,19 @@ extension ScreenshotCapture {
                 try? fb.replaceRGBA(decoded.rgba, width: decoded.width, height: decoded.height)
                 anaWin.uploadFramebuffer(fb)
                 anaWin.frameCount = 1
-                anaWin.capture.seedRecordingForScreenshot(elapsedSeconds: 12, frameCount: 48)
             }
             await waitFrames(350)
+            await snap("ana-remote-control-light.png", in: outputDir, focusedOnly: true)
+
+            appState.selectAppearanceMode(.dark)
+            await waitFrames(300)
+            await snap("ana-remote-control-dark.png", in: outputDir, focusedOnly: true)
+
+            if let anaWin = ana.remoteWindows.last {
+                anaWin.capture.seedRecordingForScreenshot(elapsedSeconds: 12, frameCount: 48)
+            }
+            appState.selectAppearanceMode(.light)
+            await waitFrames(300)
             await snap("ana-remote-recording-light.png", in: outputDir, focusedOnly: true)
 
             appState.selectAppearanceMode(.dark)
