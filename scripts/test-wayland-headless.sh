@@ -15,7 +15,7 @@
 #                         (default: website/public/gui/<appearance>/linux-nautilus-mounted.png)
 #   --hero                Capture the 4-window README/website hero layout matching
 #                         docs/screenshots/aftertalk-action.png (2720x1530 HiDPI)
-#                         with real GNOME Files (Nautilus) showing PowerMac G4 HD,
+#                         with real GNOME Files (Nautilus) showing Quadra 800 HD,
 #                         plus standalone window-only Nautilus PNGs for docs
 #   --appearance <mode>   Platinum appearance for --hero: light (default) or dark
 #   --skip-build          Skip `swift build` and `swift test --filter SwiftImGuiTests`
@@ -433,46 +433,50 @@ echo "==> Sway ready (WAYLAND_DISPLAY=$WAYLAND_DISPLAY)"
 if [[ "$HERO_MODE" == "1" ]]; then
   command -v nautilus >/dev/null 2>&1 || { echo "Error: nautilus not found for --hero mode" >&2; exit 1; }
   CLEAN_HOME="$WORK_DIR/home"
-  STAGE_HD_DIR="$WORK_DIR/stage/PowerMac G4 HD"
+  STAGE_HD_DIR="$WORK_DIR/stage/Quadra 800 HD"
   mkdir -p \
     "$CLEAN_HOME/.config/gtk-4.0" \
     "$CLEAN_HOME/.config/gtk-3.0" \
+    "$STAGE_HD_DIR/Apple Extras" \
+    "$STAGE_HD_DIR/Applications" \
     "$STAGE_HD_DIR/System Folder" \
-    "$STAGE_HD_DIR/Applications (Mac OS 9)" \
-    "$STAGE_HD_DIR/Documents" \
     "$STAGE_HD_DIR/Utilities"
 
-  # Populate identical Classic Mac items with valid MIME magic bytes so GNOME Files
-  # renders genuine native Yaru folder, document, application, and video icons.
+  # Populate identical Mac OS 8.1 items with valid MIME magic bytes so GNOME Files
+  # renders genuine native Yaru folder, text document, video, audio, and application icons.
   python3 - "$STAGE_HD_DIR" <<'PY'
 import os, struct, sys
 
 root = sys.argv[1]
 # Plain text document -> Yaru text document icon
-with open(os.path.join(root, "QuickTime READ ME"), "w", encoding="utf-8") as f:
-    f.write("QuickTime 4.1.2 for Mac OS 9\n\nWelcome to QuickTime.\n")
+with open(os.path.join(root, "About Mac OS 8.1 Update"), "w", encoding="utf-8") as f:
+    f.write("About Mac OS 8.1 Update\n\nWelcome to Mac OS 8.1 on Macintosh Quadra 800.\n")
 
 # Minimal valid QuickTime movie header (ftypqt  ) -> Yaru video icon
 ftyp = struct.pack(">I4s4sI4s", 20, b"ftyp", b"qt  ", 0x20050300, b"qt  ")
-with open(os.path.join(root, "Sample Movie"), "wb") as f:
+with open(os.path.join(root, "Apple Video Player"), "wb") as f:
     f.write(ftyp + struct.pack(">I4s", 8, b"moov"))
+
+# Minimal valid AIFF audio header -> Yaru audio icon
+aiff = struct.pack(">4sI4s", b"FORM", 4, b"AIFF")
+with open(os.path.join(root, "AppleCD Audio Player"), "wb") as f:
+    f.write(aiff)
 
 # Minimal valid ELF executable header -> Yaru application/executable icon
 elf_hdr = (
     b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 8 +
     struct.pack("<HHIQQQIHHHHHH", 2, 62, 1, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0)
 )
-for app_name in ("SimpleText", "Disk Copy"):
-    p = os.path.join(root, app_name)
-    with open(p, "wb") as f:
-        f.write(elf_hdr)
-    os.chmod(p, 0o755)
+p = os.path.join(root, "Drive Setup")
+with open(p, "wb") as f:
+    f.write(elf_hdr)
+os.chmod(p, 0o755)
 PY
 
-  # Mount PowerMac G4 HD via real kernel FUSE 3 (fuse.aftertalk) under /media/<user>/PowerMac G4 HD
-  # so GIO (GUnixVolumeMonitor) & Ubuntu Files (Nautilus) automatically display PowerMac G4 HD
+  # Mount Quadra 800 HD via real kernel FUSE 3 (fuse.aftertalk) under /media/<user>/Quadra 800 HD
+  # so GIO (GUnixVolumeMonitor) & Ubuntu Files (Nautilus) automatically display Quadra 800 HD
   # as a mounted volume in the sidebar (with drive icon & eject button) and root the path bar
-  # directly at [drive icon] PowerMac G4 HD with zero clipped "Home /".
+  # directly at [drive icon] Quadra 800 HD with zero clipped "Home /".
   MAC_HD_DIR="$STAGE_HD_DIR"
   if [[ -c /dev/fuse ]] && pkg-config --exists fuse3 && command -v clang >/dev/null 2>&1; then
     FUSE_HELPER="$WORK_DIR/fuse_stage"
@@ -540,15 +544,15 @@ int main(int argc, char *argv[]) {
 }
 FUSEC
     if clang "$WORK_DIR/fuse_stage.c" $(pkg-config --cflags --libs fuse3) -o "$FUSE_HELPER" 2>/dev/null; then
-      MEDIA_MOUNT="/media/$(id -un)/PowerMac G4 HD"
+      MEDIA_MOUNT="/media/$(id -un)/Quadra 800 HD"
       mkdir -p "$MEDIA_MOUNT"
-      "$FUSE_HELPER" "$STAGE_HD_DIR" -f -o ro,subtype=aftertalk,fsname=PowerMacG4 "$MEDIA_MOUNT" >"$WORK_DIR/fuse.log" 2>&1 &
+      "$FUSE_HELPER" "$STAGE_HD_DIR" -f -o ro,subtype=aftertalk,fsname=Quadra800 "$MEDIA_MOUNT" >"$WORK_DIR/fuse.log" 2>&1 &
       FUSE_PID=$!
       for _ in $(seq 1 30); do
-        if grep -q "PowerMac\\\\040G4\\\\040HD" /proc/self/mountinfo 2>/dev/null; then
+        if grep -q "Quadra\\\\040800\\\\040HD" /proc/self/mountinfo 2>/dev/null; then
           FUSE_MOUNT_DIR="$MEDIA_MOUNT"
           MAC_HD_DIR="$MEDIA_MOUNT"
-          echo "==> Mounted PowerMac G4 HD via FUSE 3 (fuse.aftertalk) at $MEDIA_MOUNT"
+          echo "==> Mounted Quadra 800 HD via FUSE 3 (fuse.aftertalk) at $MEDIA_MOUNT"
           break
         fi
         sleep 0.1
@@ -585,7 +589,7 @@ windowcontrols button { min-width: 20px; margin-left: 1px; margin-right: 1px; }
 CSS
 
   # Allow real Nautilus 46 to size cleanly to the 673x320 top-right hero slot (matching
-  # macOS Finder's exact 673x320 rect and 14px wallpaper gap above PowerMac G4 — Control)
+  # macOS Finder's exact 673x320 rect and 14px wallpaper gap above Quadra 800)
   # in desktop mode (sidebar + top headerbar, no overflowing mobile bottom bar) via GLib's
   # official G_RESOURCE_OVERLAYS mechanism.
   NAUTILUS_UI_OVERLAY="$WORK_DIR/nautilus-window.ui"
@@ -706,8 +710,8 @@ def walk(n):
 walk(tree)
 if hero:
     ok = (
-        {"AfterTalk", "Peers Activity", "PowerMac G4 — Control"}.issubset(aftertalk_names)
-        and any("PowerMac G4 HD" in nm for nm in nautilus_names)
+        {"AfterTalk", "Peers Activity", "Quadra 800"}.issubset(aftertalk_names)
+        and any("Quadra 800 HD" in nm for nm in nautilus_names)
     )
 else:
     ok = {"Macintosh HD", "AfterTalk", "SimpleText Info"}.issubset(aftertalk_names)
@@ -738,18 +742,18 @@ if [[ "$HERO_MODE" == "1" ]]; then
   # Arrange the 4 native Wayland windows into the exact 2x2 hero layout matching aftertalk-action.png:
   # Logical canvas is 1360x765 (2720x1530 at scale 2); y positions are below the 26px top bar.
   #   Left column  (x=14,  w=644): AfterTalk (y_ws=14, h=444), Peers Activity (y_ws=472, h=360)
-  #   Right column (x=673, w=673): Nautilus PowerMac G4 HD (y_ws=14, h=320), PowerMac G4 — Control (y_ws=348)
+  #   Right column (x=673, w=673): Nautilus Quadra 800 HD (y_ws=14, h=320), Quadra 800 (y_ws=348)
   sleep 1.0
   swaymsg '[app_id="aftertalk" title="^Peers Activity$"] resize set width 644 px height 360 px, move position 14 px 472 px' >/dev/null
   swaymsg '[app_id="org.gnome.Nautilus"] resize set width 673 px height 320 px, move position 673 px 14 px' >/dev/null
-  swaymsg '[app_id="aftertalk" title="^PowerMac G4 — Control$"] move position 673 px 348 px' >/dev/null
+  swaymsg '[app_id="aftertalk" title="^Quadra 800$"] move position 673 px 348 px' >/dev/null
   swaymsg '[app_id="aftertalk" title="^AfterTalk$"] resize set width 644 px height 444 px, move position 14 px 14 px' >/dev/null
 
   # Set back-to-front stacking order and leave Ubuntu Files (Nautilus) actively focused
   # so the native file browser shows active headerbar & window chrome in a single live grim shot.
   swaymsg '[app_id="aftertalk" title="^Peers Activity$"] focus' >/dev/null
   sleep 0.15
-  swaymsg '[app_id="aftertalk" title="^PowerMac G4 — Control$"] focus' >/dev/null
+  swaymsg '[app_id="aftertalk" title="^Quadra 800$"] focus' >/dev/null
   sleep 0.15
   swaymsg '[app_id="aftertalk" title="^AfterTalk$"] focus' >/dev/null
   sleep 0.15
@@ -769,16 +773,16 @@ def walk(node):
         for c in node.get(k, []):
             walk(c)
 walk(tree)
-for key in ("aftertalk:AfterTalk", "aftertalk:Peers Activity", "aftertalk:PowerMac G4 — Control"):
+for key in ("aftertalk:AfterTalk", "aftertalk:Peers Activity", "aftertalk:Quadra 800"):
     if key not in found:
         print(f"FAIL: Missing window {key!r} in Sway tree: {found}", file=sys.stderr)
         sys.exit(1)
     if found[key][0] != "xdg_shell":
         print(f"FAIL: Window {key!r} shell={found[key][0]!r}, expected xdg_shell", file=sys.stderr)
         sys.exit(1)
-naut = [k for k in found if k.startswith("org.gnome.Nautilus:") and "PowerMac G4 HD" in k]
+naut = [k for k in found if k.startswith("org.gnome.Nautilus:") and "Quadra 800 HD" in k]
 if not naut:
-    print(f"FAIL: Missing Nautilus PowerMac G4 HD window in Sway tree: {found}", file=sys.stderr)
+    print(f"FAIL: Missing Nautilus Quadra 800 HD window in Sway tree: {found}", file=sys.stderr)
     sys.exit(1)
 if found[naut[0]][0] != "xdg_shell":
     print(f"FAIL: Nautilus shell={found[naut[0]][0]!r}, expected xdg_shell", file=sys.stderr)
@@ -865,7 +869,7 @@ tree = json.load(open(sys.argv[1]))
 rect = None
 def walk(node):
     global rect
-    if node.get("app_id") == "org.gnome.Nautilus" and "PowerMac G4 HD" in (node.get("name") or ""):
+    if node.get("app_id") == "org.gnome.Nautilus" and "Quadra 800 HD" in (node.get("name") or ""):
         rect = node.get("rect")
         return
     for k in ("nodes", "floating_nodes"):

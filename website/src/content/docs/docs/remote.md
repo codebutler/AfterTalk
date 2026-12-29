@@ -95,6 +95,14 @@ Choose **Quit Applications…** to send a Quit Apple Event to every running appl
 
 *(Hosts that also advertise `PPCToolBox` include **Program Linking…** in the same menu.)*
 
+### Clipboard sync
+
+Exchange text and QuickDraw `PICT` / PNG graphics directly between your modern desktop clipboard and a vintage Mac’s Scrap Manager (`'TEXT'` MacRoman + CR ↔ UTF-8 + LF, `'PICT'` ↔ PNG, `'utxt'`/`'utf8'`, and raw Scrap Manager flavors):
+
+- **Timbuktu Pro 3–5 (Service 4):** Native bidirectional clipboard sync over AppleTalk or TCP/IP using the **Clipboard** controls in the remote window (**Pull**, **Push**, **Type** in Control Mode, and **Auto-Sync**).
+- **ANA & ARD 1.x:** Use **Type** (or **Type Clipboard as Keystrokes**) in Control Mode to inject clipboard text as ADB keystrokes — and whenever a companion [Program Linking](/AfterTalk/docs/linking/#clipboard-sync) (`PPCToolBox`) host is discovered for the same Mac, AfterTalk automatically unlocks native **Pull**, **Push**, and **Auto-Sync** too.
+- **Network Map & Edit menu:** Right-click any capable Mac on the **Network Map** (or open its **Get Info → Actions** menu), or use the global **Edit** menu (**Pull Clipboard from Mac**, **Push Clipboard to Mac**, **Type Clipboard as Keystrokes**).
+
 ## Run from Terminal
 
 Replace `en0` with your AppleTalk interface (or pass `--transport udp` for ANA/ARD and `--transport tcp` for Timbuktu):
@@ -103,6 +111,8 @@ Replace `en0` with your AppleTalk interface (or pass `--transport udp` for ANA/A
 aft ana list --interface en0
 aft ana observe --transport udp 192.168.1.50 --password-stdin --out mac9.png
 aft timbuktu list --interface en0
+aft timbuktu clipboard get --interface en0 "Macintosh SE/30"
+aft timbuktu clipboard set --interface en0 "Macintosh SE/30" "Hello from AfterTalk"
 ```
 
 See [`aft ana` & `aft timbuktu`](/AfterTalk/docs/cli/#aft-ana--aft-timbuktu--remote-control--administration) in the [CLI reference](/AfterTalk/docs/cli/) for all 25 ANA/ARD subcommands (including Wake-on-LAN via `aft ana wol`) and Timbuktu subcommands.

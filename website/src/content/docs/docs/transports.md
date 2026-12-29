@@ -83,13 +83,13 @@ aft talk discover --ltoudp --all
 
 Macs running **Mac OS 7.5 through 9** (with [Open Transport](https://macintoshgarden.org/apps/open-transport) and [AppleShare Client 3.7](https://macintoshgarden.org/apps/appleshare-client-372) or later) and **Mac OS X 10.0 through 10.6** can also share files over standard TCP/IP on port `548`, without AppleTalk.
 
-- In AfterTalk’s **Chooser**, click **Server Address…**, choose **TCP/IP**, and enter the Mac’s IP address or hostname.
+- Click **Connect to Server…** (**⌘K**) on AfterTalk’s top toolbar, choose **TCP/IP**, and enter the Mac’s IP address or hostname.
 - To let vintage Macs connect to AfterTalk’s shared folders over TCP/IP, select **Enable TCP/IP** under **Settings → AppleShare** (and optionally **Advertise via SLP** for Mac OS 8.5–9 Network Browser or **Advertise via Bonjour** for Mac OS X).
 
 ![Server Address dialog in AfterTalk configured to connect to a vintage Mac over TCP/IP on port 548](/AfterTalk/gui/light/server-address-tcp.png)
 ![Server Address dialog in AfterTalk configured to connect to a vintage Mac over TCP/IP on port 548](/AfterTalk/gui/dark/server-address-tcp.png)
 
-*Connecting directly over TCP/IP from Chooser → Server Address…*
+*Connecting directly over TCP/IP from Connect to Server… (⌘K)*
 
 ![Mac OS 9.2.2 TCP/IP control panel connected via Ethernet using DHCP](/AfterTalk/classic/tcpip-ethernet.png)
 

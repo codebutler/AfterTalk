@@ -119,7 +119,13 @@ struct P2PActivityScreen: Screen {
             let aliases = snap.activeAliases[peer.peerID] ?? []
             let netDetail: String = {
                 if let remapped = aliases.first(where: { !$0.isIdentity }) {
-                    return "Net \(remapped.remoteRange.start)–\(remapped.remoteRange.end) to \(remapped.localAliasRange.start)–\(remapped.localAliasRange.end)"
+                    let remoteDesc = remapped.remoteRange.start == remapped.remoteRange.end
+                        ? "\(remapped.remoteRange.start)"
+                        : "\(remapped.remoteRange.start)–\(remapped.remoteRange.end)"
+                    let aliasDesc = remapped.localAliasRange.start == remapped.localAliasRange.end
+                        ? "\(remapped.localAliasRange.start)"
+                        : "\(remapped.localAliasRange.start)–\(remapped.localAliasRange.end)"
+                    return "Net \(remoteDesc) to \(aliasDesc)"
                 }
                 var perms: [String] = []
                 if peer.permissions.allowAppleShare { perms.append("AppleShare") }
@@ -183,11 +189,11 @@ struct P2PActivityScreen: Screen {
                     flags: PlatinumForm.tableFlags,
                     outerSize: ImVec2(tableW, tableH)
                 ) { [self] in
-                    TableSetupColumn("Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.24)
-                    TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.13)
-                    TableSetupColumn("Connection", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.31)
-                    TableSetupColumn("Role", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 56)
-                    TableSetupColumn("Services / Alias", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.32)
+                    TableSetupColumn("Peer", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.29)
+                    TableSetupColumn("Zone", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.12)
+                    TableSetupColumn("Connection", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.30)
+                    TableSetupColumn("Role", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 52)
+                    TableSetupColumn("Services / Alias", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.29)
                     TableSetupScrollFreeze(cols: 0, rows: 1)
                     TableHeadersRow()
 

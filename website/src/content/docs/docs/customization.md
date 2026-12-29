@@ -17,12 +17,18 @@ Open **Settings → Application → Appearance** to configure how AfterTalk look
 
 *Settings → Application → Appearance in AfterTalk*
 
-## Customize toolbar
+## Unified toolbar & Customize Toolbar
 
-Click **Customize Toolbar…** in **Settings → Application → Appearance** (or choose **View → Customize Toolbar…**) to pick which service buttons stay pinned on the AfterTalk toolbar.
+The main AfterTalk window features a unified 48×42 icon-only Platinum top toolbar:
+
+- **Tools (left):** **Connect to Server…** (**⌘K**), **Mounts** (mounted volumes and Finder/FUSE integration settings), and **Utilities** (**Network Inspector…**, **Packet Monitor…**, **Program Linking…**, **Script Editor…**, **LaserWriter Utility…**, **Helper Monitor…**, **Customize Toolbar…**, and **Settings…**).
+- **Hosted services (middle):** 1:1 icon buttons for your services. Running services display in crisp full color with no status dot; a small top-right indicator dot appears only when a service is **stopped** (dimmed icon + gray dot), **starting** (amber dot), or has an **error** (red dot).
+- **View switcher (right):** Icon-only **Map | Chooser** toggle (**⌘1** / **⌘2**). Press **⌘0** (or click the window’s titlebar zoom box) to collapse the window into compact mini toolbar mode using the same icon buttons.
+
+Click **Customize Toolbar…** in **Settings → Application → Appearance**, choose **View → Customize Toolbar…**, or right-click the toolbar strip to pick which service buttons stay pinned:
 
 - **Pinned by default:** `File Sharing`, `Print Server`, and `Peers`.
-- **Automatic visibility:** Unchecked services (`Proxy`, `Router`, `MacIP`, `Time`, `NetBoot`, `Dial-In`, and `MCP`) still appear automatically on the toolbar whenever they are running.
+- **Automatic visibility:** Unchecked services (`Proxy`, `Router`, `MacIP`, `Time`, `NetBoot`, `Dial-In`, and `MCP`) still appear automatically on the toolbar whenever they are running, starting, errored, or have pending approvals.
 - Click **Reset to Defaults** to restore the default pinned buttons.
 
 ![Customize Toolbar dialog in AfterTalk with checkboxes for pinning service buttons to the toolbar](/AfterTalk/gui/light/customize-toolbar.png)

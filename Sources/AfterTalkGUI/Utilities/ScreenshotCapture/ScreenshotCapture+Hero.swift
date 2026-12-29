@@ -448,11 +448,11 @@ extension ScreenshotCapture {
     ///   1. Unified `AfterTalk` (48x42 icon-only toolbar + live Network Map showing My AfterTalk,
     ///      EtherTalk, LocalTalk, and Alice's MacBook Pro with OS-era Classic Mac & printer icons)
     ///   2. `Peers Activity` (deterministic Peer ID `A7F2-91C4`, 2 peers online, 3 relays connected)
-    ///   3. `PowerMac G4 — Control` (current Remote Control toolbar + genuine Mac OS 9.2.2 screen)
+    ///   3. `Quadra 800` (current Remote Control toolbar + genuine Mac OS 8.1 screen)
     ///
-    /// The top-right `Macintosh HD` slot is intentionally left to the real native OS file
+    /// The top-right `Quadra 800 HD` slot is intentionally left to the real native OS file
     /// manager (macOS Finder on macOS, GNOME Files / Nautilus on Linux) — no Platinum
-    /// `Macintosh HD` browser window and no Get Info dialog are opened here.
+    /// `Quadra 800 HD` browser window and no Get Info dialog are opened here.
     static func configureAlignedHeroState(appState: AppState) async {
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
         appState.showSetupWizard = false
@@ -469,50 +469,50 @@ extension ScreenshotCapture {
         // 2. Peers Activity window (deterministic Peer ID, 2 peers online, 3 relays connected)
         appState.showP2PActivity = true
 
-        // 3. PowerMac G4 — Control window with genuine Mac OS 9.2.2 framebuffer
+        // 3. Quadra 800 remote screen window with genuine Mac OS 8.1 framebuffer
         let ana = appState.anaService
         ana.remoteWindows.removeAll()
         ana.isDemoMode = true
-        let g4Endpoint = ANAClientEndpoint(
-            name: "PowerMac G4",
+        let q800Endpoint = ANAClientEndpoint(
+            name: "Quadra 800",
             nbpType: ANAConstants.primaryNBPType,
-            zone: "Engineering",
-            address: AppleTalkAddress(network: 200, node: 142, socket: ANAConstants.ddpSocket),
-            interface: "eth0"
+            zone: "Studio",
+            address: AppleTalkAddress(network: 100, node: 42, socket: ANAConstants.ddpSocket),
+            interface: "en0"
         )
-        let g4Inv = ANAInventoryReport(
-            computerName: "PowerMac G4",
-            machineModel: "Power Mac G4",
-            cpuDescription: "PowerPC G4 @ 400 MHz",
-            ramMegabytes: 256,
-            osVersion: "Mac OS 9.2.2",
-            networkAssistantVersion: "Network Assistant Client 4.0.3",
-            appleTalkAddress: "200.142.39",
+        let q800Inv = ANAInventoryReport(
+            computerName: "Quadra 800",
+            machineModel: "Macintosh Quadra 800",
+            cpuDescription: "Motorola 68040 @ 33 MHz",
+            ramMegabytes: 64,
+            osVersion: "Mac OS 8.1",
+            networkAssistantVersion: "Network Assistant Client 3.6.1",
+            appleTalkAddress: "100.42.39",
             ipAddress: "192.168.1.42",
-            macAddress: "00:0A:95:20:01:42",
+            macAddress: "08:00:07:12:34:81",
             screenWidth: 800,
             screenHeight: 600,
-            colorDepthBits: 32,
+            colorDepthBits: 24,
             frontmostApplication: "Finder",
             runningApplications: ["Finder", "SimpleText"],
-            mountedVolumes: ["PowerMac G4 HD"],
+            mountedVolumes: ["Quadra 800 HD"],
             uptimeSeconds: 18_420,
             isScreenLocked: false,
             curtainMessage: ""
         )
-        let g4Machine = ANALabMachine(
-            endpoint: g4Endpoint,
-            inventory: g4Inv,
+        let q800Machine = ANALabMachine(
+            endpoint: q800Endpoint,
+            inventory: q800Inv,
             statusText: "Controlling",
             isScreenLocked: false,
             curtainMessage: "",
             desktopTheme: 0
         )
-        ana.openRemoteScreen(for: g4Machine, controlMode: true, useHelper: false)
+        ana.openRemoteScreen(for: q800Machine, controlMode: true, useHelper: false)
         if let anaWin = ana.remoteWindows.last,
            let decoded = TimbuktuService.loadRealCapturePNG(
                envKey: "AFTERTALK_ANA_CAPTURE_PNG",
-               fallbackRelativePath: "website/public/classic/hero-macos9-finder.png"
+               fallbackRelativePath: "website/public/classic/hero-macos81-quadra800.png"
            ) ?? TimbuktuService.loadRealCapturePNG(
                envKey: "AFTERTALK_ANA_CAPTURE_PNG",
                fallbackRelativePath: "website/public/classic/file-sharing.png"
@@ -532,9 +532,9 @@ extension ScreenshotCapture {
         SetWindowFocus.now(AfterTalkWindowID.main)
     }
 
-    /// Populates the 3 AfterTalk hero windows (unified AfterTalk Chooser, Peers Activity,
-    /// and PowerMac G4 — Control) without exiting, for native Linux Wayland (Sway + grim)
-    /// Light & Dark captures alongside real GNOME Files (Nautilus) showing `Macintosh HD`.
+    /// Populates the 3 AfterTalk hero windows (unified AfterTalk Network Map, Peers Activity,
+    /// and Quadra 800) without exiting, for native Linux Wayland (Sway + grim)
+    /// Light & Dark captures alongside real GNOME Files (Nautilus) showing `Quadra 800 HD`.
     static func setupWaylandHeroDemo(appState: AppState) async {
         await configureAlignedHeroState(appState: appState)
     }
@@ -542,8 +542,8 @@ extension ScreenshotCapture {
     /// Captures the exact same 3 AfterTalk hero windows as Retina Metal PNGs on macOS
     /// (`aligned-aftertalk.png`, `aligned-peers.png`, `aligned-remote.png`) sized to the
     /// exact logical pixel dimensions used on Linux Wayland (`644x444`, `644x360`, and
-    /// `PowerMac G4 — Control`'s natural `673`-wide frame), ready for compositing with a
-    /// real captured macOS Finder `Macintosh HD` window.
+    /// `Quadra 800`'s natural `673`-wide frame), ready for compositing with a
+    /// real captured macOS Finder `Quadra 800 HD` window.
     static func runAlignedHeroCaptureSequence(appState: AppState, outputDir: URL) async {
         await configureAlignedHeroState(appState: appState)
 

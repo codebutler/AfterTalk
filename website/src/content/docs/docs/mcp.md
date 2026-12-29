@@ -3,7 +3,7 @@ title: MCP & AI assistants
 description: Connect Claude Code, Claude Desktop, Codex, Cursor, VS Code, or any Model Context Protocol (MCP) assistant to AfterTalk.
 ---
 
-AfterTalk exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server so AI assistants can discover vintage Macs, run unified multi-protocol host probes (`talk_probe` across NBP, AARP/OUI, AEP, AFP, ANA, Timbuktu, Program Linking, PAP, and optional deep Finder Apple Events), browse and transfer files, inspect resource forks, recursively unpack nested Classic Mac archives (`.hqx`, `.bin`, `.sit`, `.zip`, `.dsk`/`.img`/`.smi`) via `mac_unpack_archive`, manage host services (including PowerPC and Apple IIgs/IIe `a2boot` NetBoot via `service_start` / `service_status` / `service_action`), print, and run AppleScript — with per-client approval and optional Read-Only Mode.
+AfterTalk exposes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server with **65 native tools across 6 profiles**, **16 `aftertalk://` resources and URI templates**, and **7 guided prompts** so AI assistants can discover vintage Macs, run unified multi-protocol host probes (`talk_probe`), browse and transfer files, inspect resource forks and disassemble 68K code, decode Classic Mac media (MacPaint, HyperCard, PICT), recursively unpack nested archives (`mac_unpack_archive`), run LaserWriter Utility diagnostics, sync clipboards, manage host services (including live disk image and bridged remote AFP-over-TCP proxy volumes, Time Machine targets, Scheduled Backups, AirPrint IPP 2.0 Bridge, PowerPC and Apple IIgs/IIe `a2boot` NetBoot, and Phase 1/2 + `udp-eth` routing), control remote screens, run AppleScript, and inspect or drive the local AfterTalk desktop app — with per-client approval and optional Read-Only Mode.
 
 > **Archive unpacking over MCP:** In the `core` profile, `mac_unpack_archive` supports read-only dry-run inspection (omit `destination` or pass `"dry_run": true`) to report the unwrapped layer chain, fork sizes, and HFS Type/Creator codes even in **Read-Only Mode**, or writes the unpacked dual-fork Classic Mac tree directly to an `afp` or `local` `FileTarget` destination when mutating tools are permitted.
 
@@ -135,6 +135,28 @@ For clients that connect over Streamable HTTP, turn on **Local HTTP Endpoint** i
 http://127.0.0.1:8748/mcp
 ```
 
+## Available tools, profiles & resources
+
+Pass `--profile <all|core|services|p2p|mounts|remote|gui>` to restrict which tool groups are exposed (defaults to `all`). Adding `--read-only` disables all mutating operations across every profile.
+
+### Tool profiles (65 native tools)
+
+| Profile | Tools | Capabilities |
+| --- | --- | --- |
+| **`core`** *(29)* | `talk_list_interfaces`, `talk_zones`, `talk_discover`, `talk_probe`, `time_query`, `talk_sniff`, `talk_packets`, `talk_decode_packet`, `app_update_check`; `afp_connect`, `afp_change_password`, `afp_disconnect`, `afp_volumes`, `afp_ls`, `afp_stat`, `afp_read_file`, `afp_write_file`, `afp_transfer`, `afp_manage_entry`; `mac_metadata`, `mac_list_resources`, `mac_read_resource`, `mac_get_icon`, `mac_encode_archive`, `mac_unpack_archive`, `mac_decode_media`; `print_printers`, `print_send`, `print_utility` | AppleTalk/SLP/Bonjour discovery (including `--games`), unified multi-protocol host probing (`talk_probe`), AEP ping/jitter, AARP resolve, live packet capture/dissection, AFP file transfer (`disk_image` and `archive` targets), ResEdit resource inspection & 68K disassembly, icons, lossless `maczip`/`macbinary`/`binhex` encoding, recursive archive unpacking (`mac_unpack_archive`), **MacPaint (`PNTG`) / HyperCard (`STAK`) / `PICT` decoding** (`mac_decode_media`), printing (including 4-color `color` mode), and **LaserWriter Utility over PAP** (`print_utility`). |
+| **`services`** *(5)* | `service_list`, `service_start`, `service_stop`, `service_status`, `service_action` | Start, inspect, and control host services (`afp_server`, `backup`, `print_server`, `airprint_bridge`, `lpr`, `router`, `macip`, `time_server`, `netboot`, `retro_proxy`, `arap`, `packet_monitor`, `adsp_bridge`). Supports live read-only disk image volumes, bridged remote AFP-over-TCP proxy volumes, Time Machine `_adisk._tcp`, Scheduled Backups, AirPrint IPP 2.0 Bridge, PowerPC & Apple IIgs/IIe `a2boot` NetBoot, Phase 1 ↔ Phase 2 transition + `udp-eth` QEMU routing, and unified ARAP/PPP dial-in. |
+| **`p2p`** *(3)* | `p2p_status`, `p2p_configure`, `p2p_peer` | Manage Internet Peering identity, visibility, invites, trust approvals, permissions, per-folder ACLs, DDP priority queue telemetry, and automatic safe soft-seed local LAN bridging (`auto_lan_bridge`). |
+| **`mounts`** *(3)* | `mount_list`, `mount_volume`, `unmount_volume` | List, mount, and unmount vintage Mac volumes via macOS FSKit or Linux FUSE 3. |
+| **`remote`** *(22)* | `ppc_list_ports`, `ppc_get_dictionary`, `ppc_send_event`, `ppc_clipboard_get`, `ppc_clipboard_set`, `applescript_run`; `ana_discover`, `ana_command`, `ana_screenshot`, `ana_input`, `ana_share_screen`, `ana_copy_items`, `ana_quit_apps`, `ana_announce_audio`, `ana_chat`; `timbuktu_discover`, `timbuktu_info`, `timbuktu_screenshot`, `timbuktu_input`, `timbuktu_flashnote`, `timbuktu_clipboard_get`, `timbuktu_clipboard_set` | Program Linking & AppleScript, bidirectional Classic Mac clipboard sync (`ppc_clipboard_*` and `timbuktu_clipboard_*` for text + `PICT`/PNG), and full ANA/ARD 1.x & Timbuktu Pro remote observation, input (including special ADB key combos), screen projection, file push, chat, audio, and FlashNotes. |
+| **`gui`** *(3)* | `gui_get_state`, `gui_dispatch`, `gui_screenshot` | Inspect and drive the local AfterTalk desktop app — including Network Map (`set_main_view`, `network_map.set_orientation`, `network_map.select_node`, `network_map.open_inspector`), Spacebar Quick Look (`quick_look`), LaserWriter Utility, Remote Control actions (`remote_send_key`, `remote_screenshot`, `remote_record_start`, `remote_record_stop`), and focused-window clipboard actions (`clipboard_pull`, `clipboard_push`, `clipboard_type`). |
+
+### Resources & guided prompts
+
+- **10 static `aftertalk://` resources:** `capabilities`, `interfaces`, `saved-servers`, `sessions`, `transfers`, `services`, `packets`, `network/topology`, `p2p/state`, and `gui/state`.
+- **6 parameterized URI templates:** `sessions/{session_id}/messages`, `services/{service_id}/snapshot`, `packets/{packet_id}`, `gui/state/{+path}`, `afp/{session_id}/{volume}/{+path}`, and `diskimage/{encoded_path}/{+inner_path}`.
+- **7 guided prompts:** `explore_appletalk_network`, `inspect_classic_mac_app`, `diagnose_appletalk_issue`, `install_vintage_software`, `bridge_local_macs_with_peer`, `script_classic_mac_app`, and `test_classic_mac_build`.
+- **Browser WebMCP (`/demo/`):** The interactive WebAssembly demo also exposes a 20-tool subset (`navigator.modelContext`), including `ppc_list_ports`, `gui_state`, and `gui_action` (with Network Map, Quick Look, and LaserWriter Utility support).
+
 ## Classic Mac resource inspection & 68K disassembly
 
 Through `mac_list_resources` and `mac_read_resource` (working uniformly across live AFP files, local files, HFS disk images, and `.bin`/`.hqx`/`.sit` archives), AI assistants can inspect Classic Mac resource forks in structured form:
@@ -142,7 +164,6 @@ Through `mac_list_resources` and `mac_read_resource` (working uniformly across l
 - **Structured ResEdit decoding (`format: "auto"`):** Decodes `DLOG`/`DITL`, `ALRT`, `WIND`, `MENU`/`MBAR`, `clut`/`pltt`, `vers`, `STR `/`STR#`, `BNDL`/`FREF`, `SIZE`, `cfrg`, `styl`, and `TEXT` directly into JSON alongside formatted text summaries.
 - **Inline media (`format: "auto"` or `"media"`):** Returns PNG `ImageContent` for `PICT`, `cicn`, `CURS`/`crsr`, `PAT `/`ppat`, `NFNT`/`FONT`, and classic icon families (`ICN#`/`icl8`/`icl4`/`ics8`/`ics4`/`ics#`), plus WAV `AudioContent` for `'snd '` sound resources.
 - **Motorola 68000 disassembly (`format: "auto"` or `"disasm"`):** Disassembles `CODE` (Jump Tables and segments), `DRVR`, `WDEF`, `CDEF`, `MDEF`, `LDEF`, `INIT`, and `cdev` resources with Classic Mac A-line OS/Toolbox trap names and MacsBug symbols.
-
 ## Agent Skill
 
 Install AfterTalk’s official [Agent Skill](https://github.com/codebutler/AfterTalk/tree/main/skills/aftertalk) so your assistant knows Classic Mac workflows out of the box — including network discovery, preserving resource forks and Type/Creator codes, recommending [Program Linking](/AfterTalk/docs/linking/) and [Remote Control](/AfterTalk/docs/remote/) (Apple Network Assistant or Timbuktu Pro) for full automation, and falling back cleanly to the `aft` CLI:

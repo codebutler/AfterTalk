@@ -56,6 +56,13 @@ AfterTalk highlights the syntax as you type. Click **Check Syntax**, then **Run*
 
 A script can pass **Check Syntax** and still fail if the application doesn’t support a command. Check its dictionary first.
 
+## Clipboard sync
+
+Program Linking also powers native bidirectional clipboard sync over AppleTalk ADSP and Mac OS 9 `eppc://` (via Standard Additions `'Jons'/'gClp'` & `'pClp'`, with automatic Core Suite `'pcli'` fallback for System 7.5–8.1):
+
+- **Program Linking window:** Under **Remote Actions → Clipboard Sync**, click **Pull Clipboard** or **Push Clipboard** to transfer text (`'TEXT'` MacRoman + CR ↔ UTF-8 + LF) and graphics (`'PICT'` ↔ PNG) between your desktop and the selected Mac.
+- **Network Map, Remote Control & Edit menu:** The same **Pull Clipboard from Mac** and **Push Clipboard to Mac** actions are available from the **Network Map** context menu and **Get Info → Actions**, from the global **Edit** menu, and automatically inside [ANA / ARD Remote Control](/AfterTalk/docs/remote/#clipboard-sync) windows whenever a companion Program Linking host is discovered on the same Mac.
+
 ## Use Program Linking from Terminal
 
 Replace `en0` with the network interface connected to the Mac, and `Power Mac G4` with a computer name from the first command.
@@ -74,6 +81,11 @@ aft ppc eval --interface en0 --user alex --password-stdin \
 # Run a saved .applescript file using --host (AppleTalk or eppc://)
 aft ppc run Disks.applescript --host eppc://192.168.1.50 \
   --user alex --password-stdin
+
+# Pull or push the vintage Mac's clipboard (text or PNG/PICT)
+aft ppc clipboard get --interface en0 "Power Mac G4" --user alex --password-stdin
+aft ppc clipboard set --host eppc://192.168.1.50 "Hello from AfterTalk" \
+  --user alex --password-stdin
 ```
 
-To check a script’s syntax locally without sending it, add `--check-only` to `aft ppc eval` or `aft ppc run`. See [`aft ppc`](/AfterTalk/docs/cli/#aft-ppc--program-linking--applescript) in the [CLI reference](/AfterTalk/docs/cli/) for all Program Linking flags and subcommands.
+To check a script’s syntax locally without sending it, add `--check-only` to `aft ppc eval` or `aft ppc run`. See [`aft ppc`](/AfterTalk/docs/cli/#aft-ppc--program-linking--applescript) in the [CLI reference](/AfterTalk/docs/cli/) for all Program Linking and clipboard flags and subcommands.

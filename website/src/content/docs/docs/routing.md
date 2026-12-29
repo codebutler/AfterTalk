@@ -1,16 +1,16 @@
 ---
 title: AppleTalk Router
-description: Route AppleTalk between local networks and tunnel AppleTalk over IP with AURP and GlobalTalk.
+description: Route AppleTalk between Phase 1 and Phase 2 local networks and tunnel AppleTalk over IP with AURP and GlobalTalk.
 ---
 
-AfterTalk can route AppleTalk between local networks — including physical Ethernet, zero-root **UDP Ethernet (QEMU)** virtual switches, LocalTalk cables, and LocalTalk over UDP — and tunnel AppleTalk over IP with **AURP** or **Internet Peering**. Macs on each network can use the file servers and printers on the other, and each network appears as a zone in the Chooser.
+AfterTalk can route AppleTalk between local networks — bridging non-extended **Phase 1** LocalTalk or EtherTalk Phase 1 segments transparently with extended **Phase 2** Ethernet and zero-root **UDP Ethernet (QEMU)** virtual switches — and tunnel AppleTalk over IP with **AURP** or **Internet Peering**. Macs on each network can use the file servers and printers on the other, and each network appears as a zone in the Chooser.
 
-## Network numbers & zone names
+## Network numbers, Phase 1/2 & zone names
 
-Before configuring ports, it helps to know the three concepts AppleTalk routers use:
+Before configuring ports, it helps to know the concepts AppleTalk routers use:
 
-- **Network numbers (and ranges):** Every AppleTalk network segment needs a unique network number between `1` and `65279`. **LocalTalk** uses a single number (for example `200`), while **EtherTalk Phase 2** uses a range (for example `100–105`, where each number holds up to 253 devices). Never assign overlapping numbers to two ports on the same router.
-- **Zone names:** Friendly labels — such as `Studio`, `Workshop`, or `Engineering` — that group Macs, file servers, and printers in the Classic Mac **Chooser**. Each network segment gets a default zone, and EtherTalk segments can carry multiple zones.
+- **Network numbers (and ranges):** Every AppleTalk network segment needs a unique network number between `1` and `65279`. Non-extended **Phase 1** networks (such as **LocalTalk**) use a single network number (for example `200`) and a single zone name, while extended **EtherTalk Phase 2** uses a cable range (for example `100–105`, where each number holds up to 253 devices) and can carry multiple zones. Never assign overlapping numbers to two ports on the same router.
+- **Zone names:** Friendly labels — such as `Studio`, `Workshop`, or `Engineering` — that group Macs, file servers, and printers in the Classic Mac **Chooser**.
 - **Seed, Soft-Seed & Non-Seed:** Choose **Seed** when AfterTalk is the only router on that cable, **Non-Seed** to learn network numbers and zones from an existing router, or **Soft-Seed** to learn from an existing router if one is present and seed your configured values otherwise.
 
 ## Connect local networks
@@ -18,13 +18,20 @@ Before configuring ports, it helps to know the three concepts AppleTalk routers 
 1. Open **Settings → Router → Ports**. If the router is running, click **Stop** before editing.
 2. Select an existing port or click **Add Port**. For the Ethernet side, choose **EtherTalk** under **Type** and select the wired **Interface**.
 3. For a network you’re setting up from scratch, set **Mode** to **Seed**. Give this port a **Network** range, such as `100` to `105`, and a zone name such as `Studio`.
-4. Add a second port. For a USB LocalTalk adapter, choose **TashTalk (LocalTalk)** and select the **USB Device**. For an emulator using **LocalTalk over UDP**, match its multicast address and port. For a zero-root QEMU Classic Mac VM (`-netdev dgram` / `l2_hub.py`), choose **UDP Ethernet (QEMU)**, enter its **UDP Endpoint** (such as `udp://127.0.0.1:15000`), and assign a Phase 2 network range (such as `110` to `115`) and zone. Assign a different network number to every port, such as `200` for LocalTalk.
+4. Add a second port. For a USB LocalTalk adapter, choose **TashTalk (LocalTalk)** and select the **USB Device**. For an emulator using **LocalTalk over UDP**, match its multicast address and port. For a zero-root QEMU Classic Mac VM (`-netdev dgram` / `l2_hub.py`), choose **UDP Ethernet (QEMU)**, enter its **UDP Endpoint** (such as `udp://127.0.0.1:15000`), and assign a Phase 2 network range (such as `110` to `115`) and zone. Assign a different single network number to each Phase 1 LocalTalk port, such as `200`, and a zone such as `Workshop`.
 5. Click **Start**, then **Activity…** to check the ports and zones. On the vintage Mac, open the Chooser, select AppleShare, and look for a server in the other zone.
 
-![Router settings in AfterTalk with an EtherTalk port and a LocalTalk over UDP port](/AfterTalk/gui/light/12a-router-ports.png)
-![Router settings in AfterTalk with an EtherTalk port and a LocalTalk over UDP port](/AfterTalk/gui/dark/12a-router-ports.png)
+![Router settings in AfterTalk with an EtherTalk port, a LocalTalk over UDP port, and Phase 1 transition routing enabled](/AfterTalk/gui/light/12a-router-ports.png)
+![Router settings in AfterTalk with an EtherTalk port, a LocalTalk over UDP port, and Phase 1 transition routing enabled](/AfterTalk/gui/dark/12a-router-ports.png)
 
-*Router ports in AfterTalk*
+*Router ports and Phase 1 transition routing in AfterTalk*
+
+### Phase 1 ↔ Phase 2 transition routing
+
+AfterTalk includes built-in AppleTalk Phase 1 ↔ Phase 2 transition routing so older System 6 / Phase 1 Macs can interoperate seamlessly with Phase 2 networks:
+
+- **LocalTalk ports are Phase 1 automatically:** **TashTalk (LocalTalk)** and **LocalTalk over UDP** ports always run as non-extended Phase 1 networks (single network number, single zone) and translate transparently to extended Phase 2 EtherTalk, AURP, and [Internet Peering](/AfterTalk/docs/peers/) segments.
+- **EtherTalk Phase 1 on Ethernet:** Enable **Phase 1 transition routing** under **Settings → Router → Ports** to serve **EtherTalk Phase 1** (Ethernet II `0x809B` DDP / `0x80F3` AARP) alongside Phase 2 (IEEE 802.3 LLC/SNAP) on your Ethernet ports.
 
 ### Join a network that already has a router
 
@@ -47,19 +54,19 @@ To connect directly with another AfterTalk user without manual port forwarding, 
 
 ## Monitor ports, routes & zones
 
-Click **Activity…** in **Settings → Router** (or choose **Activity…** from the toolbar’s **Router** menu) to open **Router Activity**. Inspect live port status and packet counters under **Ports**, learned RTMP/AURP networks under **Routing Table**, ZIP zone mappings under **Zones**, and router lifecycle events under **Log**.
+Click **Activity…** in **Settings → Router** (or choose **Activity…** from the toolbar’s **Router** menu) to open **Router Activity**. Inspect live port status, the **Phase** column (`Phase 1`, `Phase 1/2`, or `Phase 2`), and packet counters under **Ports**; learned RTMP/AURP networks and their **Phase** (`Phase 1` or `Phase 2`) under **Routing Table**; ZIP zone mappings under **Zones**; and router lifecycle events under **Log**.
 
-![Router Activity window in AfterTalk showing active EtherTalk, LocalTalk over UDP, and AURP ports with live packet counters](/AfterTalk/gui/light/router-activity.png)
-![Router Activity window in AfterTalk showing active EtherTalk, LocalTalk over UDP, and AURP ports with live packet counters](/AfterTalk/gui/dark/router-activity.png)
+![Router Activity window in AfterTalk showing active EtherTalk, LocalTalk over UDP, and AURP ports with the Phase column and live packet counters](/AfterTalk/gui/light/router-activity.png)
+![Router Activity window in AfterTalk showing active EtherTalk, LocalTalk over UDP, and AURP ports with the Phase column and live packet counters](/AfterTalk/gui/dark/router-activity.png)
 
-*Router Activity showing live ports, routes, zones, and packet counters*
+*Router Activity showing live ports, Phase 1/2 status, routes, zones, and packet counters*
 
 ## Start a router from Terminal
 
-This example joins Ethernet, a zero-root QEMU UDP Ethernet switch, and LocalTalk over UDP. Replace `en0` with your Ethernet interface and use network numbers available in your setup:
+This example joins Ethernet (with EtherTalk Phase 1 transition routing enabled), a zero-root QEMU UDP Ethernet switch, and LocalTalk over UDP. Replace `en0` with your Ethernet interface and use network numbers available in your setup:
 
 ```bash
-aft router start \
+aft router start --phase1-transition \
   --port en0:100-105:Studio \
   --port udp-eth://127.0.0.1:15000:110-115:QEMU \
   --port ltoudp:200:Workshop
@@ -71,4 +78,4 @@ You can also query or connect directly over an AURP peer from any `aft talk`, `a
 aft talk discover --aurp router.example.com --all
 ```
 
-See [`aft router`](/AfterTalk/docs/cli/#aft-router--phase-2-appletalk-internet-router) in the [CLI reference](/AfterTalk/docs/cli/) for all port specifications and AURP peering options.
+See [`aft router`](/AfterTalk/docs/cli/#aft-router--phase-12-appletalk-internet-router) in the [CLI reference](/AfterTalk/docs/cli/) for all port specifications, Phase 1 transition flags, and AURP peering options.

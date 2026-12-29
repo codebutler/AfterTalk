@@ -12,6 +12,8 @@ export const sidebar = [
   {
     label: 'Features',
     items: [
+      'docs/network-map',
+      'docs/chooser',
       'docs/file-sharing',
       'docs/printing',
       'docs/remote',

@@ -66,6 +66,7 @@ class CatalogSchemaTests(unittest.TestCase):
                 "sys761",
                 "macos81",
                 "macos922",
+                "aux311",
                 "macosx104",
                 "a2gs",
                 "wasm",

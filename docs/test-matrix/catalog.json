@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "project": "AfterTalk",
   "title": "AfterTalk Exhaustive Test Matrix",
-  "description": "Declarative test catalog covering all 17 AfterTalk subsystems across modern hosts (macOS, Linux), Phase 3 Vintage LocalTalk 68k (System 6.0.8 via Snow/Mini vMac), Phase 1 m68k Classic Mac QEMU VMs (System 7.5.5, System 7.6.1, Mac OS 8.1 on q800 with ClassicVirtIO), Phase 2 PowerPC Classic Mac QEMU VM (Mac OS 9.2.2 on mac99), Phase 3 Mac OS X PPC QEMU VM (Mac OS X 10.4 Tiger on mac99), Stretch Target Apple IIgs (GS/OS 6.0.1 via GSport/KEGS over LToUDP), and WebAssembly (WASI).",
+  "description": "Declarative test catalog covering all 17 AfterTalk subsystems across modern hosts (macOS, Linux), Phase 3 Vintage LocalTalk 68k (System 6.0.8 via Snow/Mini vMac), Phase 1 m68k Classic Mac QEMU VMs (System 7.5.5, System 7.6.1, Mac OS 8.1 on q800 with ClassicVirtIO), Phase 2 PowerPC Classic Mac QEMU VM (Mac OS 9.2.2 on mac99), Apple A/UX 3.1.1 + AppleShare Pro 1.1 (Quadra 800 in headless Snow Docker over EtherTalk Phase 2), Phase 3 Mac OS X PPC QEMU VM (Mac OS X 10.4 Tiger on mac99), Apple IIgs ROM 03 (diskless a2boot + AFP 2.0 ProDOS/GS/OS via headless GSport over LToUDP), and WebAssembly (WASI).",
   "targets": [
     {
       "id": "host-macos",
@@ -75,6 +75,16 @@
       "description": "Phase 2 PPC: PowerPC G3/G4, sungem Ethernet, OT 2.7.9, AFP 2.2 (DHCAST128), SLPv1/v2, ADSP + eppc:// TCP 3031, Remote Access 3.5/4.0, NetBoot, IE 5/Classilla, ANA/ARD"
     },
     {
+      "id": "aux311",
+      "label": "Apple A/UX 3.1.1",
+      "shortLabel": "A/UX",
+      "group": "classic-aux",
+      "phase": 3,
+      "arch": "m68k (68040)",
+      "machine": "snow-docker (Quadra 800, BuiltInSonic)",
+      "description": "Apple A/UX 3.1.1 (SVR2 mc68040 + System 7.0.1 / AppleShare 3.5 & AppleShare Pro 1.1) verified live in headless Snow Docker over EtherTalk Phase 2: NBP, AEP, bidirectional AFP 2.0/2.1 (all 4 UAMs, FPChangePassword, FPGetSrvrMsg, DTDB, 2 GiB cap, dual-fork, MacRoman, : <-> /), and PAP LaserWriter"
+    },
+    {
       "id": "macosx104",
       "label": "Mac OS X 10.4 Tiger",
       "shortLabel": "10.4",
@@ -86,13 +96,13 @@
     },
     {
       "id": "a2gs",
-      "label": "Apple IIgs (GS/OS 6.0.1)",
+      "label": "Apple IIgs (ROM 03 / ProDOS & GS/OS)",
       "shortLabel": "IIgs",
       "group": "apple-iigs",
       "phase": 3,
       "arch": "65816",
       "machine": "gsport / kegs (LToUDP)",
-      "description": "Stretch Target (Apple IIgs): GS/OS 6.0.1 via GSport / KEGS over LocalTalk over UDP (239.192.76.84:1954), AFP 1.1 + 6-byte ProDOS Info ($0F/$0200, #200), AppleShare IIgs client, NBP, PAP, TimeLord"
+      "description": "Apple IIgs ROM 03 via headless GSport over LocalTalk over UDP (239.192.76.84:1954): live-verified diskless a2boot Stage 0-2 (ProDOS16 Boot Blocks + ProDOS16 Image), AFP 1.1/2.0 + 6-byte ProDOS Info ($0F/$0200) + HasConfigInfo + ASPWrite WSS WriteContinue, BASIC.SYSTEM startup, NBP, PAP, and TimeLord"
     },
     {
       "id": "wasm",
@@ -354,6 +364,7 @@
         "sys761",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104"
       ],
       "defaultStatus": "untested",
@@ -383,6 +394,7 @@
         "sys761",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104",
         "a2gs"
       ],
@@ -441,6 +453,7 @@
         "sys761",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104"
       ],
       "defaultStatus": "untested",
@@ -562,6 +575,7 @@
         "sys761",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104",
         "a2gs"
       ],
@@ -621,6 +635,7 @@
         "sys761",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104",
         "a2gs"
       ],
@@ -657,6 +672,7 @@
         "sys761",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104"
       ],
       "defaultStatus": "untested",
@@ -858,6 +874,7 @@
         "sys761",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104"
       ],
       "defaultStatus": "untested",
@@ -885,6 +902,7 @@
         "sys761",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104"
       ],
       "defaultStatus": "untested",
@@ -938,6 +956,7 @@
         "sys761",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104"
       ],
       "defaultStatus": "untested",
@@ -966,6 +985,7 @@
         "sys761",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104"
       ],
       "defaultStatus": "untested",
@@ -994,6 +1014,7 @@
         "sys761",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104"
       ],
       "defaultStatus": "untested",
@@ -1021,6 +1042,7 @@
         "sys761",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104"
       ],
       "defaultStatus": "untested",
@@ -1048,6 +1070,7 @@
         "sys761",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104"
       ],
       "defaultStatus": "untested",
@@ -1102,6 +1125,7 @@
         "host-macos",
         "host-linux",
         "macos922",
+        "aux311",
         "macosx104"
       ],
       "defaultStatus": "untested",
@@ -1158,6 +1182,7 @@
         "sys761",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104"
       ],
       "defaultStatus": "untested",
@@ -1188,6 +1213,7 @@
         "sys761",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104",
         "a2gs"
       ],
@@ -1217,6 +1243,7 @@
         "sys761",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104",
         "a2gs"
       ],
@@ -1271,6 +1298,7 @@
         "sys761",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104",
         "a2gs"
       ],
@@ -1300,6 +1328,7 @@
         "sys761",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104",
         "a2gs"
       ],
@@ -1328,6 +1357,7 @@
         "sys761",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104",
         "a2gs"
       ],
@@ -1532,6 +1562,34 @@
       ]
     },
     {
+      "id": "AFPS-014",
+      "area": "afp-server",
+      "title": "Bridged remote AFP-over-TCP proxy volumes (RemoteAFPProxyVolume, #403)",
+      "description": "Bridges upstream AFP-over-TCP-only servers (Mac OS X 10.6+, Netatalk, NAS) to Classic Macs over AppleTalk with zero host OS mounting, preserving dual forks, 32-byte FinderInfo, timestamps, and transparent reconnect recovery.",
+      "verification": "RemoteAFPProxyVolumeTests & AFPServerTests pass on macOS/Linux; CLI --proxy-volume, GUI Add -> Remote AFP Server, and MCP proxy_volumes verified.",
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "sys755",
+        "macos81",
+        "macos922",
+        "macosx104",
+        "aux311",
+        "a2gs"
+      ],
+      "defaultStatus": "untested",
+      "command": "swift test --filter RemoteAFPProxyVolumeTests",
+      "swiftTestFilters": [
+        "RemoteAFPProxyVolumeTests"
+      ],
+      "automation": "hybrid",
+      "topology": "shared",
+      "refs": [
+        "#403",
+        "Sources/AFPServer/RemoteAFPProxyVolume.swift"
+      ]
+    },
+    {
       "id": "FS-001",
       "area": "native-mounts",
       "title": "macOS AfterTalkHelper XPC daemon & AfterTalkFS registration",
@@ -1688,6 +1746,7 @@
         "sys761",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104",
         "a2gs"
       ],
@@ -1850,6 +1909,7 @@
         "host-linux",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104"
       ],
       "defaultStatus": "untested",
@@ -1883,6 +1943,29 @@
       "topology": "shared",
       "refs": [
         "README.md"
+      ]
+    },
+    {
+      "id": "PRT-009",
+      "area": "printing",
+      "title": "AirPrint / IPP 2.0 & IPP Everywhere bridge (Apple URF / PWG-Raster -> PAP FIFO, #383/#410)",
+      "description": "Publishes physical AppleTalk printers over IPP 2.0 / IPP Everywhere & Bonjour (_ipp._tcp + _universal._sub._ipp._tcp), decoding Apple URF, PWG-Raster, PDF, PS, PNG, JPEG, and text with FIFO PAP queuing.",
+      "verification": "AirPrintBridgeTests & live CUPS IPP 2.0 / IPP Everywhere conformance tests pass with verified URF page scaling and FIFO PAP serialization.",
+      "targets": [
+        "host-macos",
+        "host-linux"
+      ],
+      "defaultStatus": "untested",
+      "command": "swift test --filter AirPrintBridgeTests",
+      "swiftTestFilters": [
+        "AirPrintBridgeTests"
+      ],
+      "automation": "automated",
+      "topology": "shared",
+      "refs": [
+        "#383",
+        "#410",
+        "Sources/AirPrintBridge/"
       ]
     },
     {
@@ -2048,6 +2131,32 @@
       ]
     },
     {
+      "id": "RTR-007",
+      "area": "router",
+      "title": "Zero-root udp-eth QEMU port, P2P auto-attached .softSeed LAN bridge & Web Demo wasm0 peering (#404/#406/#417)",
+      "description": "Bridges QEMU -netdev dgram VMs via udp-eth router ports, auto-attaches safe .softSeed local LAN bridges for bridged P2P peers without disrupting existing seed routers, and bridges Web Demo virtual Macs (wasm0) across P2P.",
+      "verification": "RouterUDPEthPortTests, P2PAutoLANBridgeTests, and P2PWebDemoWasm0BridgeTests pass cleanly across macOS, Linux, and WASI.",
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "wasm"
+      ],
+      "defaultStatus": "untested",
+      "command": "swift test --filter 'RouterUDPEth|P2PAutoLANBridge|P2PWebDemoWasm0'",
+      "swiftTestFilters": [
+        "P2PAutoLANBridgeTests",
+        "P2PWebDemoWasm0BridgeTests"
+      ],
+      "automation": "automated",
+      "topology": "multi-zone",
+      "refs": [
+        "#404",
+        "#406",
+        "#408",
+        "#417"
+      ]
+    },
+    {
       "id": "MIP-001",
       "area": "macip",
       "title": "IPGATEWAY dotted-decimal NBP reply & dynamic IP lease (IPGP_ASSIGN + opcode 3 IPGP_SERVER)",
@@ -2060,6 +2169,7 @@
         "sys761",
         "macos81",
         "macos922",
+        "aux311",
         "macosx104"
       ],
       "defaultStatus": "untested",
@@ -2818,6 +2928,31 @@
       ]
     },
     {
+      "id": "NBT-006",
+      "area": "netboot",
+      "title": "Apple IIgs / IIe diskless NetBoot (a2boot Stage 0-2 ATP + AFP 2.0 ProDOS startup, #386/#413)",
+      "description": "Responds to Apple IIgs/IIe NBP (Apple //gs, Apple //e Boot, ProDOS16 Image) and ATP 512-byte boot block streaming paired with AppleTalk AFP 1.1/2.0 ProDOS Info and WSS ASP WriteContinue.",
+      "verification": "Verified live end-to-end on diskless Apple IIgs ROM 03 in headless GSport over LToUDP booting through File Server Log On V1.5 into BASIC.SYSTEM with CAT, read HELLO.TXT, and write FROMIIGS.TXT.",
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "a2gs"
+      ],
+      "defaultStatus": "untested",
+      "command": "aft netboot serve --apple2 --boot-dir ~/NetBoot/a2boot --interface ltoudp",
+      "swiftTestFilters": [
+        "A2BootTests",
+        "ASPWriteContinueTests"
+      ],
+      "automation": "hybrid",
+      "topology": "shared",
+      "refs": [
+        "#386",
+        "#413",
+        "Sources/NetBootServer/A2BootServer.swift"
+      ]
+    },
+    {
       "id": "ARP-001",
       "area": "arap",
       "title": "Hayes AT modem emulator (multi-part ATD...;, stock Apple CCL modifiers, RING/ATA/CONNECT)",
@@ -3141,6 +3276,34 @@
       "refs": [
         "#184",
         "#197"
+      ]
+    },
+    {
+      "id": "GUI-009",
+      "area": "platinum-gui",
+      "title": "Live Network Map (orthogonal topology, TX/RX LEDs, Hub & Node A->Node B pulses, hardware icons, drag-and-drop, LAN games)",
+      "description": "Renders the 3-level orthogonal Network Map with unified 48x42 toolbar, solid/dashed/dotted wire styles, 7x7 green TX / amber RX LEDs, 6x6 Hub & direct peer-to-peer packet pulses, vintage Mac/printer silhouettes, drag-and-drop upload/print/share, and active LAN game lobbies.",
+      "verification": "NetworkMapModelTests, headless offscreen Metal Light/Dark QA captures, and Web Demo Playwright smoke tests pass.",
+      "targets": [
+        "host-macos",
+        "host-linux",
+        "wasm"
+      ],
+      "defaultStatus": "untested",
+      "command": "swift test --filter NetworkMapModelTests",
+      "swiftTestFilters": [
+        "NetworkMapModelTests"
+      ],
+      "automation": "automated",
+      "topology": "shared",
+      "refs": [
+        "#369",
+        "#390",
+        "#391",
+        "#392",
+        "#401",
+        "#411",
+        "#418"
       ]
     },
     {
