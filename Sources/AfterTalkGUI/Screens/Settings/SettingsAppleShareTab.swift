@@ -180,7 +180,7 @@ extension SettingsScreen {
                     if sharing.volumes.isEmpty {
                         TableNextRow()
                         TableNextColumn()
-                        TextDisabled("No volumes added. Click Add Folder..., Add Image..., or Remote AFP..., or drop here.")
+                        TextDisabled("No volumes added. Click Add... or drop a folder or disk image here.")
                         TableNextColumn()
                         TableNextColumn()
                         TableNextColumn()
@@ -348,72 +348,53 @@ extension SettingsScreen {
             #else
             let canAddRemoteAFP = true
             #endif
+            let canAddAny = canAddFolder || canAddImage || canAddRemoteAFP
             BeginDisabled(sharing.isStarting) { [self] in
-                BeginDisabled(!canAddFolder) { [self] in
-                    if !canAddFolder {
-                        Button("Add Folder...", size: ImVec2(90, 0)) {}
-                            .tooltip(
-                                "Sharing local folders requires a Chromium browser with the File System Access API. Drag and drop files onto the window to share them in AfterTalk Shared.",
-                                allowWhenDisabled: true
-                            )
-                    } else {
-                        Button("Add Folder...", size: ImVec2(90, 0)) { [self] in
-                            PlatformBridge.pickSharedFolders(readOnly: sharing.readOnly) { picked in
-                                for folder in picked {
-                                    sharing.addVolume(
-                                        name: folder.name,
-                                        path: folder.path,
-                                        isReadOnly: folder.readOnly
-                                    )
-                                }
+                BeginDisabled(!canAddAny) {
+                    Button("Add...##fs_add_volume", size: ImVec2(76, 0)) {
+                        OpenPopup.now("##fs_add_volume_popup")
+                    }
+                    .tooltip("Add a local folder, classic disk image, or bridged remote AFP-over-TCP server.")
+                }
+                Popup("##fs_add_volume_popup") { [self] in
+                    MenuItem("Folder...##fs_add_folder", enabled: canAddFolder) { [self] in
+                        PlatformBridge.pickSharedFolders(readOnly: sharing.readOnly) { picked in
+                            for folder in picked {
+                                sharing.addVolume(
+                                    name: folder.name,
+                                    path: folder.path,
+                                    isReadOnly: folder.readOnly
+                                )
                             }
                         }
                     }
-                }
-                SameLine(spacing: 6)
-                BeginDisabled(!canAddImage) { [self] in
-                    Button("Add Image...", size: ImVec2(86, 0)) { [self] in
+                    MenuItem("Disk Image...##fs_add_image", enabled: canAddImage) { [self] in
                         PlatformBridge.pickDiskImages { urls in
                             for url in urls {
                                 _ = sharing.addDiskImage(url: url)
                             }
                         }
                     }
-                    .tooltip(
-                        canAddImage
-                            ? "Share a classic Mac disk image (.dsk, .img, .iso, .toast, .hda, .smi) as a live read-only AFP volume, or drag and drop images here."
-                            : "Disk image file picking is available in the desktop app.",
-                        allowWhenDisabled: true
-                    )
-                }
-                SameLine(spacing: 6)
-                BeginDisabled(!canAddRemoteAFP) { [self] in
-                    Button("Remote AFP...", size: ImVec2(98, 0)) { [self] in
+                    MenuItem("Remote AFP Server...##fs_add_remote_afp", enabled: canAddRemoteAFP) { [self] in
                         sharing.openAddProxyVolumeModal(compatibleServers: compatibleTCPSavedServers)
                     }
-                    .tooltip(
-                        canAddRemoteAFP
-                            ? "Bridge an AFP-over-TCP server (Mac OS X 10.6+, Netatalk, NAS) to Classic Macs and peers with zero host mounting."
-                            : "Bridging remote AFP-over-TCP volumes is available in the desktop app.",
-                        allowWhenDisabled: true
-                    )
                 }
-                SameLine(spacing: 6)
+                SameLine(spacing: 8)
                 BeginDisabled(!canRemoveSelected) { [self] in
                     if sharing.isRunning && hasSelectedVolume && sharing.volumes.count <= 1 {
-                        Button("Remove", size: ImVec2(66, 0)) { [self] in
+                        Button("Remove", size: ImVec2(74, 0)) { [self] in
                             sharing.removeSelectedVolume()
                         }
                         .tooltip("AppleShare requires at least one shared volume while running.", allowWhenDisabled: true)
                     } else {
-                        Button("Remove", size: ImVec2(66, 0)) { [self] in
+                        Button("Remove", size: ImVec2(74, 0)) { [self] in
                             sharing.removeSelectedVolume()
                         }
                     }
                 }
-                SameLine(spacing: 6)
+                SameLine(spacing: 8)
                 BeginDisabled(!hasSelectedVolume) { [self] in
-                    Button("Edit...", size: ImVec2(58, 0)) { [self] in
+                    Button("Edit...", size: ImVec2(68, 0)) { [self] in
                         let idx = Int(sharing.selectedVolumeIndex)
                         if idx >= 0, idx < sharing.volumes.count, sharing.volumes[idx].isRemoteAFP {
                             sharing.openEditProxyVolumeModal(at: idx, compatibleServers: compatibleTCPSavedServers)

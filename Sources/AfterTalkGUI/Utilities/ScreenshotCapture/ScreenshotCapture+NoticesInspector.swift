@@ -739,6 +739,17 @@ extension ScreenshotCapture {
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
 
+        // 0. Light & Dark Platinum: Settings -> AppleShare with clean Add... popup button + Remove + Edit...
+        appState.appearanceOverride = .light
+        appState.applyCurrentAppearance()
+        await waitFrames(450)
+        await snap("settings-appleshare-proxy-light.png", in: outputDir, focusedOnly: true)
+
+        appState.appearanceOverride = .dark
+        appState.applyCurrentAppearance()
+        await waitFrames(450)
+        await snap("settings-appleshare-proxy-dark.png", in: outputDir, focusedOnly: true)
+
         // 1. Light & Dark Platinum: Add Remote AFP Volume dialog with a compatible Saved Server selected (compact form)
         sharing.openAddProxyVolumeModal(compatibleServers: demoTCPServers)
         sharing.proxyDisplayName = "Snow Leopard HD"
