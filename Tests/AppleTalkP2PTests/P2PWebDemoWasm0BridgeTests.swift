@@ -143,12 +143,14 @@ struct P2PWebDemoWasm0BridgeTests {
             }
         }
 
-        // Wait for both `.softSeed` wasm0 ports to finish seeding `100-105`
-        let seedDeadline = ContinuousClock.now + .seconds(3)
+        // Wait for both `.softSeed` wasm0 ports to finish seeding `100-105` (generous deadline for 3-core CI runners).
+        let seedDeadline = ContinuousClock.now + .seconds(10)
         while ContinuousClock.now < seedDeadline {
             let snapA = await routerA.snapshot()
             let snapB = await routerB.snapshot()
-            if snapA.ports.first?.isSeeded == true && snapB.ports.first?.isSeeded == true {
+            let seededA = snapA.ports.first?.isSeeded == true && snapA.ports.first?.networkRange == sharedRange
+            let seededB = snapB.ports.first?.isSeeded == true && snapB.ports.first?.networkRange == sharedRange
+            if seededA && seededB {
                 break
             }
             try await Task.sleep(for: .milliseconds(25))
@@ -269,20 +271,32 @@ struct P2PWebDemoWasm0BridgeTests {
         try await routerA.attachPort(portA)
         try await routerB.attachPort(portB)
 
-        // Wait for `"ctrl"` `routesSync` + automatic collision-avoiding remapping (`100-105 -> 40000-40005`)!
-        let syncDeadline = ContinuousClock.now + .seconds(5)
+        // Wait for `"ctrl"` `routesSync` + automatic collision-avoiding remapping (`100-105 -> 40000-40005`).
+        // Note: `P2PRouterPort` applies a transient 1-hop fallback alias on `hello` before `routesSync`
+        // arrives with the local `wasm0` cable range `100-105`, so wait specifically for `sharedRange`.
+        let syncDeadline = ContinuousClock.now + .seconds(10)
         var aliasesA: [NetworkRangeAlias] = []
         var aliasesB: [NetworkRangeAlias] = []
+        var matchedAliasA: NetworkRangeAlias?
+        var matchedAliasB: NetworkRangeAlias?
         while ContinuousClock.now < syncDeadline {
             aliasesA = await portA.activeAliases()
             aliasesB = await portB.activeAliases()
-            if !aliasesA.isEmpty && !aliasesB.isEmpty {
+            matchedAliasA = aliasesA.first { $0.remoteRange == sharedRange }
+            matchedAliasB = aliasesB.first { $0.remoteRange == sharedRange }
+            if matchedAliasA != nil && matchedAliasB != nil {
                 break
             }
             try await Task.sleep(for: .milliseconds(25))
         }
-        let aliasA = try #require(aliasesA.first, "Router A must remap colliding remote 100-105 range")
-        let aliasB = try #require(aliasesB.first, "Router B must remap colliding remote 100-105 range")
+        let aliasA = try #require(
+            matchedAliasA,
+            "Router A must remap colliding remote 100-105 range, got: \(aliasesA)"
+        )
+        let aliasB = try #require(
+            matchedAliasB,
+            "Router B must remap colliding remote 100-105 range, got: \(aliasesB)"
+        )
         #expect(aliasA.remoteRange == sharedRange)
         #expect(!aliasA.isIdentity, "Colliding 100-105 range must be remapped to non-overlapping alias pool")
         #expect(aliasA.localAliasRange.start >= NetworkNumberRemapper.aliasPoolStart)
@@ -512,7 +526,7 @@ struct P2PWebDemoWasm0BridgeTests {
         try await routerC.attachPort(portCA)
 
         // Wait for A to learn BOTH B and C, and for B and C to learn A.
-        let deadline = ContinuousClock.now + .seconds(3)
+        let deadline = ContinuousClock.now + .seconds(10)
         while ContinuousClock.now < deadline {
             let snapA = await routerA.snapshot()
             let snapB = await routerB.snapshot()
