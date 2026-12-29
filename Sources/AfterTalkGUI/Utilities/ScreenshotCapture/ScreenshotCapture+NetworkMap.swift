@@ -32,7 +32,7 @@ extension ScreenshotCapture {
     /// transports like ARAP/AURP) without overriding the user's Light/Dark appearance or exiting.
     static func setupInteractiveMockMode(appState: AppState) async {
         seedCanonicalMockTopology(appState: appState)
-        appState.mainWindowExpandedSize = ImVec2(960, 600)
+        appState.mainWindowExpandedSize = ImVec2(752, 524)
         appState.pendingMainWindowSizeRestore = true
         appState.setMainWindowViewMode(.map, persist: false)
         appState.setMainWindowCompact(false, persist: false)
@@ -244,8 +244,8 @@ extension ScreenshotCapture {
         appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned
         seedCanonicalMockTopology(appState: appState)
 
-        // Generous crisp window size showing the clean 4-branch orthogonal tree comfortably
-        appState.mainWindowExpandedSize = ImVec2(960, 600)
+        // Snug crisp window size so the 3-branch orthogonal tree fits at 1.0x zoom with clean breathing room
+        appState.mainWindowExpandedSize = ImVec2(752, 524)
         appState.pendingMainWindowSizeRestore = true
 
         func capturePair(_ suffix: String, mode: AppearanceMode) async {

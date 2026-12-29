@@ -228,7 +228,11 @@ final class NetworkMapModelTests: XCTestCase {
         )
         XCTAssertEqual(
             NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp, .ana], fabric: .etherTalk, osVersionBCD: 0x0860),
-            .macOS9
+            .macOS8
+        )
+        XCTAssertEqual(
+            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .p2p, osVersion: "Mac OS 8.6"),
+            .macOS8
         )
         XCTAssertEqual(
             NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp, .ana], fabric: .etherTalk, osVersionBCD: 0x0922),
