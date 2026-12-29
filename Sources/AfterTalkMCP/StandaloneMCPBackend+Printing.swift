@@ -8,6 +8,7 @@
 #if !os(WASI)
 import Foundation
 public import MCP
+import AfterTalkClient
 import AppleTalkCore
 import PAPProtocol
 
@@ -73,11 +74,16 @@ extension StandaloneMCPBackend {
                     status = nil
                 }
                 await opened.io.close()
+                let hwIcon = VintageHardwareIconCatalog.hardwareIconForPrinter(
+                    nbpTypes: [resolved.nbpType],
+                    displayName: resolved.name
+                )
                 return .object([
                     "printer": .object([
                         "name": .string(resolved.name),
                         "type": .string(resolved.nbpType),
                         "family": family.map { .string($0.rawValue) } ?? .null,
+                        "hardware_icon": .string(hwIcon.rawValue),
                         "transport": .string(family?.transport.rawValue ?? "pap"),
                         "zone": .string(resolved.zone),
                         "address": .string("\(resolved.address.network).\(resolved.address.node).\(resolved.address.socket)"),
@@ -111,10 +117,15 @@ extension StandaloneMCPBackend {
                     } else {
                         status = nil
                     }
+                    let hwIcon = VintageHardwareIconCatalog.hardwareIconForPrinter(
+                        nbpTypes: [tuple.type],
+                        displayName: tuple.object
+                    )
                     results.append(.object([
                         "name": .string(tuple.object),
                         "type": .string(tuple.type),
                         "family": family.map { .string($0.rawValue) } ?? .null,
+                        "hardware_icon": .string(hwIcon.rawValue),
                         "transport": .string(family?.transport.rawValue ?? "pap"),
                         "zone": .string(tuple.zone),
                         "address": .string("\(sls.network).\(sls.node).\(sls.socket)"),
