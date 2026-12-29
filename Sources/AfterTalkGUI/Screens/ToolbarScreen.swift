@@ -1,20 +1,19 @@
 // ToolbarScreen.swift
 // AfterTalkGUI
 //
-// Adaptive Classic Mac OS 9 Platinum top toolbar strip embedded inside the
-// unified main "AfterTalk" window:
+// Unified Classic Mac OS 9 Platinum 48x42 large 32x32 icon-only top toolbar
+// embedded inside the main "AfterTalk" window:
 //
-// - Expanded mode (above the classic 32x32 Chooser body):
-//   Sleek Mac OS 9 Control-Strip / CDEF 2 compact bevel-button bar (28pt tall)
-//   with crisp 16x16 icons + host-oriented Charcoal labels (`Mounts ▾`,
-//   `File Sharing ▾`, `Print Server ▾`, `Peers ▾`, ..., right-aligned `Utilities ▾`),
-//   50% checkerboard disabled 16x16 icons + muted labels when stopped, and
-//   clean multi-row wrapping when many services are pinned.
-//
-// - Zoom-collapsed mode (toolbar-only, Chooser hidden):
-//   Classic larger 48x42 icon-only Platinum bevel buttons with 32x32 icons
-//   (no text labels), 50% checkerboard 32x32 disabled icons when stopped,
-//   classic top-right 3x5 pixel badges, and overflowing 1:1 popup menus.
+// - Identical 48x42 large 32x32 icon-only Platinum bevel buttons in BOTH expanded
+//   mode AND zoom-collapsed mini mode (zero jarring morph on collapse/expand).
+// - Single clean horizontal row:
+//   - Far left (separated by a clean gap): Connect... (`connect_32.png`, Cmd+K)
+//   - Middle-left: Mounts (`finder_32.png`) + pinned/active 1:1 service buttons
+//     with 50% checkerboard disabled 32x32 icons when stopped, crisp 3x5 pixel
+//     badges, hover tooltips, and overflowing 1:1 dropdown popup menus.
+//   - Right-aligned: Utilities (`utilities_32.png`) + (when expanded) icon-only
+//     `Map | Chooser` segmented Platinum bevel toggle (`networkMap_32.png` |
+//     `chooser_32.png`) with pressed accent-tinted active segment.
 //
 // Right-clicking anywhere on the toolbar strip opens Customize Toolbar...
 
@@ -23,6 +22,166 @@ import SwiftImGui
 import CImGui
 import AppleTalkP2P
 
+// MARK: - Icon-Only `Map | Chooser` Segmented Platinum Bevel Toggle
+
+/// 2-segment Classic Mac OS 9 Platinum icon-only bevel toggle (`networkMap_32` | `chooser_32`)
+/// matching the exact 48x42 height and chrome of adjacent `PlatinumBevelButton` controls.
+/// The active half renders pressed with a subtle `PlatinumTheme` accent tint.
+@MainActor
+private struct ToolbarViewModeSegmentedToggle: Screen {
+    static let segmentWidth: Float = 48
+    static let height: Float = 42
+    static let totalWidth: Float = segmentWidth * 2
+
+    let appState: AppState
+
+    @UIBuilder var body: Void {
+        let icons = SystemIconTextures.shared
+        let mode = appState.mainWindowViewMode
+        let isDark = UI.isDarkMode
+        let winActive = UI.isWindowActive
+        let accent = UI.platinumHighlightColor
+        let segW = Self.segmentWidth
+        let h = Self.height
+        let totalW = Self.totalWidth
+
+        Group {
+            let origin = UI.cursorPos
+            Canvas(width: totalW, height: h) { dl, rect in
+                let x0 = rect.minX.rounded()
+                let y0 = rect.minY.rounded()
+                let midX = (x0 + segW).rounded()
+                let x1 = (x0 + totalW).rounded()
+                let y1 = (y0 + h).rounded()
+
+                Self.drawSegment(
+                    dl: dl,
+                    bounds: (x0, y0, midX, y1),
+                    icon: icons.networkMap32,
+                    isSelected: mode == .map,
+                    isLeftCap: true,
+                    winActive: winActive,
+                    isDark: isDark,
+                    accent: accent
+                )
+                Self.drawSegment(
+                    dl: dl,
+                    bounds: (midX, y0, x1, y1),
+                    icon: icons.chooser32,
+                    isSelected: mode == .chooser,
+                    isLeftCap: false,
+                    winActive: winActive,
+                    isDark: isDark,
+                    accent: accent
+                )
+            }
+            SetCursorPos(origin)
+            TapArea("##tb_view_mode_map", size: ImVec2(segW, h))
+                .onTap { appState.setMainWindowViewMode(.map) }
+                .tooltip("Network Map (⌘1)")
+            SetCursorPos(ImVec2(origin.x + segW, origin.y))
+            TapArea("##tb_view_mode_chooser", size: ImVec2(segW, h))
+                .onTap { appState.setMainWindowViewMode(.chooser) }
+                .tooltip("Chooser (⌘2)")
+            let _ = {
+                appState.networkMapState.lastToolbarNavID = ImGui.GetItemID()
+            }()
+        }
+    }
+
+    private static func blendU32(
+        base: (Float, Float, Float),
+        tint: (Float, Float, Float),
+        factor: Float
+    ) -> ImU32 {
+        let t = min(max(factor, 0.0), 1.0)
+        let r = UInt8(min(255, max(0, Int(((base.0 * (1.0 - t) + tint.0 * t) * 255.0).rounded()))))
+        let g = UInt8(min(255, max(0, Int(((base.1 * (1.0 - t) + tint.1 * t) * 255.0).rounded()))))
+        let b = UInt8(min(255, max(0, Int(((base.2 * (1.0 - t) + tint.2 * t) * 255.0).rounded()))))
+        return IM_COL32(r, g, b, 0xFF)
+    }
+
+    private static func drawSegment(
+        dl: UnsafeMutablePointer<ImDrawList>,
+        bounds: (minX: Float, minY: Float, maxX: Float, maxY: Float),
+        icon: ImTextureID,
+        isSelected: Bool,
+        isLeftCap: Bool,
+        winActive: Bool,
+        isDark: Bool,
+        accent: ImVec4
+    ) {
+        let l = Int32(bounds.minX.rounded())
+        let t = Int32(bounds.minY.rounded())
+        let r = Int32(bounds.maxX.rounded())
+        let b = Int32(bounds.maxY.rounded())
+
+        // Base authentic CDEF 2 Platinum bevel button chrome
+        platinum_draw_bevel_button(dl, l, t, r, b, winActive, isSelected && winActive, isSelected, 0)
+
+        // When selected in an active window, apply pressed PlatinumTheme accent tinting inside the bevel
+        if isSelected && winActive {
+            let acc = (accent.x, accent.y, accent.z)
+            let fillCol: ImU32
+            let tlShadow: ImU32
+            let brHighlight: ImU32
+
+            if isDark {
+                let darkBase: (Float, Float, Float) = (0.145, 0.155, 0.200)
+                let darkShade: (Float, Float, Float) = (0.075, 0.082, 0.110)
+                let brightAcc: (Float, Float, Float) = (
+                    min(1.0, acc.0 * 1.15 + 0.18),
+                    min(1.0, acc.1 * 1.15 + 0.18),
+                    min(1.0, acc.2 * 1.15 + 0.18)
+                )
+                fillCol = blendU32(base: darkBase, tint: acc, factor: 0.36)
+                tlShadow = blendU32(base: darkShade, tint: acc, factor: 0.20)
+                brHighlight = blendU32(base: darkBase, tint: brightAcc, factor: 0.44)
+            } else {
+                let lightPressed: (Float, Float, Float) = (0.76, 0.77, 0.80)
+                let darkEdge: (Float, Float, Float) = (0.34, 0.35, 0.40)
+                let lightEdge: (Float, Float, Float) = (0.94, 0.95, 0.98)
+                fillCol = blendU32(base: lightPressed, tint: acc, factor: 0.36)
+                tlShadow = blendU32(base: darkEdge, tint: acc, factor: 0.42)
+                brHighlight = blendU32(base: lightEdge, tint: acc, factor: 0.20)
+            }
+
+            let ix0 = bounds.minX + 1
+            let iy0 = bounds.minY + 1
+            let ix1 = bounds.maxX - 1
+            let iy1 = bounds.maxY - 1
+
+            // Pressed accent-tinted fill
+            CImGui_DrawListAddRectFilled(dl, ix0, iy0, ix1, iy1, fillCol)
+            // Crisp 1px inner recessed bevel (top/left shadow, bottom/right highlight)
+            CImGui_DrawListAddRectFilled(dl, ix0, iy0, ix1, iy0 + 1, tlShadow)
+            CImGui_DrawListAddRectFilled(dl, ix0, iy0, ix0 + 1, iy1, tlShadow)
+            CImGui_DrawListAddRectFilled(dl, ix0 + 1, iy1 - 1, ix1, iy1, brHighlight)
+            CImGui_DrawListAddRectFilled(dl, ix1 - 1, iy0 + 1, ix1, iy1, brHighlight)
+        }
+
+        // Crisp 1px shared center seam uniting the two segments without double-thick borders
+        if !isLeftCap {
+            let seamCol: ImU32 = !winActive
+                ? (isDark ? IM_COL32(0x46, 0x48, 0x52, 0xFF) : IM_COL32(0x99, 0x99, 0x99, 0xFF))
+                : (isDark ? IM_COL32(0x12, 0x13, 0x18, 0xFF) : IM_COL32(0x44, 0x44, 0x44, 0xFF))
+            CImGui_DrawListAddRectFilled(dl, bounds.minX, bounds.minY + 1, bounds.minX + 1, bounds.maxY - 1, seamCol)
+        }
+
+        // Centered 32x32 icon (+1px pressed nudge when selected & active)
+        if icon != ImTextureID_Invalid {
+            let iconSize: Float = 32
+            let pressShift: Float = (isSelected && winActive) ? 1.0 : 0.0
+            let ix = (bounds.minX + (bounds.maxX - bounds.minX - iconSize) * 0.5).rounded() + pressShift
+            let iy = (bounds.minY + (bounds.maxY - bounds.minY - iconSize) * 0.5).rounded() + pressShift
+            let iconTint: ImU32 = !winActive ? 0x99FFFFFF : 0xFFFFFFFF
+            CImGui_DrawListAddImage(dl, icon, ix, iy, ix + iconSize, iy + iconSize, iconTint)
+        }
+    }
+}
+
+// MARK: - Unified 48x42 Icon-Only Main Toolbar Strip
+
 @MainActor
 struct MainToolbarStrip: Screen {
     let appState: AppState
@@ -30,111 +189,58 @@ struct MainToolbarStrip: Screen {
     let visibleServices: [ToolbarServiceButton]
     let serviceStates: [ToolbarServiceButton: ToolbarServiceRuntimeState]
 
-    // Expanded Control-Strip metrics (16x16 icon + label)
-    static let expandedButtonHeight: Float = PlatinumBevelButton.compactHeight // 28pt
-    static let expandedButtonSpacing: Float = 2
-    static let expandedUtilitiesGap: Float = 8
-    static let expandedRowSpacing: Float = 3
-
-    // Zoom-Collapsed classic icon-only toolbar metrics (32x32 icon, no label)
-    static let compactIconButtonSize = ImVec2(48, 42)
-    private static let minCompactIconStripWidth: Float = 196
+    // Unified 48x42 large 32x32 icon-only Platinum bevel button metrics
+    static let buttonSize = ImVec2(48, 42)
+    static let padX: Float = 6
+    static let padY: Float = 4
+    /// Height of the compact toolbar strip (no bottom separator).
+    static let compactStripHeight: Float = buttonSize.y + padY * 2 // 50pt
+    /// Height of the expanded toolbar strip including the crisp 2pt Platinum CDEF 21 bottom border.
+    static let expandedStripHeight: Float = buttonSize.y + padY * 2 + 2 // 52pt
+    static let stripHeight: Float = expandedStripHeight
+    static let connectGap: Float = 10
+    static let utilitiesGap: Float = 10
+    static let modeToggleGap: Float = 8
+    private static let minCompactStripWidth: Float = 240
 
     private let nonScrollingChildFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoScrollbar.rawValue |
         ImGuiWindowFlags_NoScrollWithMouse.rawValue
     )
 
-    private enum StripEntry {
-        case mounts(width: Float)
-        case service(ToolbarServiceButton, width: Float)
-
-        var width: Float {
-            switch self {
-            case .mounts(let w), .service(_, let w): return w
-            }
-        }
-    }
-
-    private struct ExpandedStripLayout {
-        let width: Float
-        let height: Float
-        let rows: [[StripEntry]]
-        let utilitiesWidth: Float
-        let utilitiesX: Float
-    }
-
-    private func computeExpandedLayout(availableWidth: Float, font: UnsafeMutablePointer<ImFont>?) -> ExpandedStripLayout {
-        let mountsW = PlatinumBevelButton.compactWidth(label: "Mounts", iconSize: 16, font: font)
-        let utilitiesW = PlatinumBevelButton.compactWidth(label: "Utilities", iconSize: 16, font: font)
-
-        var entries: [StripEntry] = [.mounts(width: mountsW)]
-        entries.reserveCapacity(1 + visibleServices.count)
-        for service in visibleServices {
-            let state = serviceStates[service] ?? .stopped
-            let w = PlatinumBevelButton.compactWidth(
-                label: service.toolbarLabel,
-                badgeCount: state.pendingBadgeCount,
-                iconSize: 16,
-                font: font
-            )
-            entries.append(.service(service, width: w))
-        }
-
-        let targetWidth = max(560, availableWidth)
-
-        // Pack entries into rows, reserving right-aligned space on row 0 for Utilities ▾.
-        var rows: [[StripEntry]] = [[]]
-        let row0LeftLimit = max(mountsW, targetWidth - utilitiesW - Self.expandedUtilitiesGap)
-        var currentRowWidth: Float = 0
-
-        for entry in entries {
-            let rowIdx = rows.count - 1
-            let limit = (rowIdx == 0) ? row0LeftLimit : targetWidth
-            let extra = rows[rowIdx].isEmpty ? entry.width : (Self.expandedButtonSpacing + entry.width)
-            if !rows[rowIdx].isEmpty && currentRowWidth + extra > limit {
-                rows.append([entry])
-                currentRowWidth = entry.width
-            } else {
-                rows[rowIdx].append(entry)
-                currentRowWidth += extra
-            }
-        }
-
-        let totalHeight = Float(rows.count) * Self.expandedButtonHeight
-            + Float(max(0, rows.count - 1)) * Self.expandedRowSpacing
-        let row0LeftW = rows[0].enumerated().reduce(Float(0)) { acc, pair in
-            acc + (pair.offset > 0 ? Self.expandedButtonSpacing : 0) + pair.element.width
-        }
-        let utilitiesX = max(row0LeftW + Self.expandedUtilitiesGap, (targetWidth - utilitiesW).rounded(.down))
-
-        return ExpandedStripLayout(
-            width: targetWidth,
-            height: totalHeight,
-            rows: rows,
-            utilitiesWidth: utilitiesW,
-            utilitiesX: utilitiesX
-        )
+    /// Minimum expanded main-window content width needed to fit all visible toolbar buttons
+    /// (`[Connect][Mounts][Utilities]` + `[Services...]` + right-aligned `[Map | Chooser]`) on one row.
+    static func minimumExpandedWidth(serviceCount: Int) -> Float {
+        let toolsGroupW = buttonSize.x * 3 // Connect... + Mounts + Utilities
+        let servicesGroupW = Float(serviceCount) * buttonSize.x
+        let leftGroupW = toolsGroupW + (serviceCount > 0 ? connectGap + servicesGroupW : 0)
+        let rightGroupW = ToolbarViewModeSegmentedToggle.totalWidth
+        return (padX * 2 + leftGroupW + utilitiesGap + rightGroupW).rounded(.up)
     }
 
     @UIBuilder var body: Void {
-        if isCompact {
-            renderCompactIconOnlyStrip()
-        } else {
-            renderExpandedControlStrip()
-        }
-    }
-
-    // MARK: - Expanded Mode: Compact 16x16 Icon + Host-Label Control Strip
-
-    @UIBuilder private func renderExpandedControlStrip() -> Void {
         let icons = SystemIconTextures.shared
-        let labelFont = AppFonts.charcoalToolbar ?? AppFonts.charcoal
-        let layout = computeExpandedLayout(availableWidth: UI.contentRegionAvail.x, font: labelFont)
+        let btnSize = Self.buttonSize
+        let toolsGroupW = btnSize.x * 3 // Connect... + Mounts + Utilities
+        let servicesGroupW = Float(visibleServices.count) * btnSize.x
+        let leftGroupW = toolsGroupW + (visibleServices.isEmpty ? 0 : Self.connectGap + servicesGroupW)
+        let rightGroupW: Float = isCompact ? 0 : ToolbarViewModeSegmentedToggle.totalWidth
+
+        let currentStripHeight = isCompact ? Self.compactStripHeight : Self.expandedStripHeight
+        let availW = UI.contentRegionAvail.x
+        let minNeededW = (Self.padX * 2 + leftGroupW + (isCompact ? 0 : Self.utilitiesGap + rightGroupW)).rounded(.up)
+        let stripWidth: Float = isCompact
+            ? max(Self.minCompactStripWidth, minNeededW)
+            : max(availW, minNeededW)
+
+        let rightClusterX = max(
+            Self.padX + leftGroupW + Self.utilitiesGap,
+            (stripWidth - Self.padX - rightGroupW).rounded(.down)
+        )
 
         Child(
             "##main_toolbar_strip",
-            size: ImVec2(layout.width, layout.height),
+            size: ImVec2(stripWidth, currentStripHeight),
             childFlags: 0,
             windowFlags: nonScrollingChildFlags
         ) { [self] in
@@ -150,164 +256,114 @@ struct MainToolbarStrip: Screen {
                 }
             }
 
-            ForEachIndex(layout.rows.indices) { rowIdx in
-                let row = layout.rows[rowIdx]
-                let rowY = Float(rowIdx) * (Self.expandedButtonHeight + Self.expandedRowSpacing)
-                SetCursorPos(ImVec2(0, rowY))
+            let rowY = Self.padY
 
-                ForEachIndex(row.indices) { colIdx in
-                    if colIdx > 0 {
-                        SameLine(spacing: Self.expandedButtonSpacing)
-                    }
-                    switch row[colIdx] {
-                    case .mounts(let width):
-                        renderExpandedMountsButton(icons: icons, width: width, labelFont: labelFont)
-                    case .service(let service, let width):
-                        let state = serviceStates[service] ?? .stopped
-                        renderExpandedServiceButton(
-                            service,
-                            state: state,
-                            icons: icons,
-                            width: width,
-                            labelFont: labelFont
-                        )
-                    }
+            // 1. Far-left group: Connect to Server... (Cmd+K) + Mounts + Utilities
+            SetCursorPos(ImVec2(Self.padX, rowY))
+            PlatinumBevelButton(
+                "tb_connect",
+                icon: icons.connect32,
+                iconSize: 32,
+                size: btnSize,
+                hasPopupArrow: false,
+                tooltip: "Connect to Server… (⌘K)",
+                action: { [self] in
+                    appState.openServerAddressModal()
                 }
+            )
+            let _ = {
+                appState.networkMapState.firstToolbarNavID = ImGui.GetItemID()
+            }()
 
-                // Right-aligned Utilities ▾ sits cleanly on row 0
-                if rowIdx == 0 {
-                    SameLine(offsetFromStartX: layout.utilitiesX)
-                    renderExpandedUtilitiesButton(icons: icons, width: layout.utilitiesWidth, labelFont: labelFont)
-                }
-            }
-        }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(0, 0, 0, 0))
-    }
-
-    // MARK: - Zoom-Collapsed Mode: Classic 32x32 Icon-Only Platinum Toolbar
-
-    @UIBuilder private func renderCompactIconOnlyStrip() -> Void {
-        let icons = SystemIconTextures.shared
-        let btnSize = Self.compactIconButtonSize
-        let totalButtons = 1 + visibleServices.count + 1
-        let stripWidth = max(Self.minCompactIconStripWidth, Float(totalButtons) * btnSize.x)
-
-        Child(
-            "##main_toolbar_strip",
-            size: ImVec2(stripWidth, btnSize.y),
-            childFlags: 0,
-            windowFlags: nonScrollingChildFlags
-        ) { [self] in
-            if let popupID = appState.demoOpenToolbarPopupID {
-                OpenPopup(popupID)
-                let _ = { appState.demoOpenToolbarPopupID = nil }()
-            }
-
-            // Right-clicking anywhere on the toolbar strip opens Customize Toolbar...
-            PopupContextWindow("##toolbar_context_menu", allowOverItems: true) { [self] in
-                MenuItem("Customize Toolbar...") {
-                    appState.openCustomizeToolbarDialog()
-                }
-            }
-
-            // 1. Finder / Mounts (32x32 full color)
+            let mountsX = Self.padX + btnSize.x
+            SetCursorPos(ImVec2(mountsX, rowY))
             PlatinumBevelButton(
                 "tb_finder",
                 icon: icons.finder32,
                 iconSize: 32,
-                size: btnSize
+                size: btnSize,
+                tooltip: "Mounts"
             ) { [self] in
                 renderMountsMenuItems()
             }
 
-            // 2. 1:1 Visible Service Buttons (32x32 full color when active, 50% checkerboard when stopped)
+            let utilitiesX = Self.padX + btnSize.x * 2
+            SetCursorPos(ImVec2(utilitiesX, rowY))
+            PlatinumBevelButton(
+                "tb_utilities",
+                icon: icons.utilities32,
+                iconSize: 32,
+                size: btnSize,
+                tooltip: "Utilities"
+            ) { [self] in
+                renderUtilitiesMenuItems()
+            }
+
+            // 2. Separate hosted-services group (after clean gap)
+            let servicesStartX = Self.padX + btnSize.x * 3 + Self.connectGap
             ForEachIndex(visibleServices.indices) { i in
                 let service = visibleServices[i]
                 let state = serviceStates[service] ?? .stopped
-                SameLine(spacing: 0)
+                let btnX = servicesStartX + Float(i) * btnSize.x
+                SetCursorPos(ImVec2(btnX, rowY))
                 PlatinumBevelButton(
                     "tb_\(service.rawValue)",
                     icon: icons.serviceIcon32(for: service, active: state.isActiveForIcon),
                     iconSize: 32,
                     size: btnSize,
-                    badgeCount: state.pendingBadgeCount
+                    badgeCount: state.pendingBadgeCount,
+                    statusDot: serviceStatusDot(state),
+                    tooltip: serviceTooltip(service, state: state)
                 ) { [self] in
                     renderServiceMenuItems(service, state: state)
                 }
             }
 
-            // 3. Utilities (32x32 full color, right-aligned when strip hits minimum titlebar width)
-            let leftGroupWidth = Float(1 + visibleServices.count) * btnSize.x
-            let utilitiesX = max(leftGroupWidth, (stripWidth - btnSize.x).rounded(.down))
-            SameLine(offsetFromStartX: utilitiesX)
-            PlatinumBevelButton(
-                "tb_utilities",
-                icon: icons.appleTalk32,
-                iconSize: 32,
-                size: btnSize
-            ) { [self] in
-                renderUtilitiesMenuItems()
+            // 3. Right-aligned (when expanded): icon-only Map | Chooser toggle
+            if !isCompact {
+                SetCursorPos(ImVec2(rightClusterX, rowY))
+                ToolbarViewModeSegmentedToggle(appState: appState)
+
+                // Crisp Classic Mac OS 9 CDEF 21 window-header separation bar between toolbar and canvas
+                if let dl = ImGui.GetWindowDrawList() {
+                    let wp = ImGui.GetWindowPos()
+                    let yBevel = (wp.y + currentStripHeight - 2).rounded()
+                    let yBorder = (wp.y + currentStripHeight - 1).rounded()
+                    let isDark = UI.isDarkMode
+                    let winActive = UI.isWindowActive
+                    let bevelCol: ImU32 = isDark
+                        ? IM_COL32(0x1C, 0x1E, 0x28, 0xFF)
+                        : IM_COL32(0xBB, 0xBB, 0xBB, 0xFF)
+                    let borderCol: ImU32 = !winActive
+                        ? (isDark ? IM_COL32(0x36, 0x38, 0x44, 0xFF) : IM_COL32(0x77, 0x77, 0x77, 0xFF))
+                        : (isDark ? IM_COL32(0x0E, 0x10, 0x16, 0xFF) : IM_COL32(0x00, 0x00, 0x00, 0xFF))
+                    CImGui_DrawListAddRectFilled(dl, wp.x, yBevel, wp.x + stripWidth, yBevel + 1, bevelCol)
+                    CImGui_DrawListAddRectFilled(dl, wp.x, yBorder, wp.x + stripWidth, yBorder + 1, borderCol)
+                }
             }
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), ImVec4(0, 0, 0, 0))
+        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(0, 0))
     }
 
-    // MARK: - Expanded Labeled Button Wrappers
-
-    @UIBuilder private func renderExpandedMountsButton(
-        icons: SystemIconTextures,
-        width: Float,
-        labelFont: UnsafeMutablePointer<ImFont>?
-    ) -> Void {
-        PlatinumBevelButton(
-            "tb_finder",
-            label: "Mounts",
-            labelFont: labelFont,
-            icon: icons.finder16,
-            iconSize: 16,
-            size: ImVec2(width, Self.expandedButtonHeight)
-        ) { [self] in
-            renderMountsMenuItems()
-        }
+    /// Only show a top-right status LED when a service is NOT healthy/running (i.e. error, starting, or stopped).
+    private func serviceStatusDot(_ state: ToolbarServiceRuntimeState) -> PlatinumStatusDot? {
+        if state.hasError { return .error }
+        if state.isStarting { return .starting }
+        if !state.isRunning { return .inactive }
+        return nil
     }
 
-    @UIBuilder private func renderExpandedUtilitiesButton(
-        icons: SystemIconTextures,
-        width: Float,
-        labelFont: UnsafeMutablePointer<ImFont>?
-    ) -> Void {
-        PlatinumBevelButton(
-            "tb_utilities",
-            label: "Utilities",
-            labelFont: labelFont,
-            icon: icons.appleTalk16,
-            iconSize: 16,
-            size: ImVec2(width, Self.expandedButtonHeight)
-        ) { [self] in
-            renderUtilitiesMenuItems()
+    private func serviceTooltip(_ service: ToolbarServiceButton, state: ToolbarServiceRuntimeState) -> String {
+        if state.isStarting {
+            return "\(service.toolbarLabel) (Starting…)"
         }
-    }
-
-    @UIBuilder private func renderExpandedServiceButton(
-        _ service: ToolbarServiceButton,
-        state: ToolbarServiceRuntimeState,
-        icons: SystemIconTextures,
-        width: Float,
-        labelFont: UnsafeMutablePointer<ImFont>?
-    ) -> Void {
-        let isActive = state.isActiveForIcon
-        PlatinumBevelButton(
-            "tb_\(service.rawValue)",
-            label: service.toolbarLabel,
-            labelFont: labelFont,
-            dimmedLabel: !isActive,
-            icon: icons.serviceIcon16(for: service, active: isActive),
-            iconSize: 16,
-            size: ImVec2(width, Self.expandedButtonHeight),
-            badgeCount: state.pendingBadgeCount
-        ) { [self] in
-            renderServiceMenuItems(service, state: state)
+        if state.hasError {
+            return "\(service.toolbarLabel) (Error)"
         }
+        return state.isRunning
+            ? "\(service.toolbarLabel) (Running)"
+            : "\(service.toolbarLabel) (Stopped)"
     }
 
     // MARK: - Shared 1:1 Popup Menus

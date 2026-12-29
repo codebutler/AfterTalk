@@ -445,7 +445,8 @@ extension ScreenshotCapture {
 
     /// Configures the deterministic 3-window AfterTalk hero state shared by BOTH macOS
     /// (`aftertalk-action*.png`) and Linux Wayland (`aftertalk-linux*.png`) hero captures:
-    ///   1. Unified `AfterTalk` (toolbar + Chooser, `Engineering` selected, `PowerMac G4` highlighted)
+    ///   1. Unified `AfterTalk` (48x42 icon-only toolbar + live Network Map showing My AfterTalk,
+    ///      EtherTalk, LocalTalk, and Alice's MacBook Pro with OS-era Classic Mac & printer icons)
     ///   2. `Peers Activity` (deterministic Peer ID `A7F2-91C4`, 2 peers online, 3 relays connected)
     ///   3. `PowerMac G4 — Control` (current Remote Control toolbar + genuine Mac OS 9.2.2 screen)
     ///
@@ -455,49 +456,21 @@ extension ScreenshotCapture {
     static func configureAlignedHeroState(appState: AppState) async {
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
         appState.showSetupWizard = false
-        appState.stopDiscovery()
-        appState.bonjourBrowser.seedDemo(servers: [])
-        appState.slpBrowser.seedDemo(servers: [])
-        appState.savedServerStore.seedDemo([])
-        appState.discoveryError = ""
         appState.browserSessions = []
         appState.getInfoWindows = []
 
-        // 1. Unified AfterTalk window: Chooser (AppleShare, 4 zones, Engineering selected,
-        //    PowerMac G4 highlighted) + active File Sharing, Print Server, and Peers [2] toolbar badges.
-        appState.appleTalkBrowsingMode = 1
-        appState.browseScope = .automatic
-        appState.selectedChooserService = .appleShare
-        appState.nbpBrowser.seedDemo(
-            entries: [
-                DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "Engineering", network: 200, node: 88, socket: 254, interface: "eth0"),
-                DiscoveredServer(object: "PowerMac G4", type: "AFPServer", zone: "Engineering", network: 200, node: 142, socket: 254, interface: "eth0"),
-                DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Engineering", network: 200, node: 42, socket: 250, interface: "eth0"),
-            ],
-            statuses: [InterfaceBrowseStatus(interface: "eth0", state: .browsing)],
-            zones: ["Accounting", "Engineering", "Media Lab", "Twilight"],
-            selectedZone: "Engineering"
-        )
-        if let g4Idx = appState.chooserRows.firstIndex(where: { $0.liveDisplayName == "PowerMac G4" }) {
-            appState.selectedChooserIndex = Int32(g4Idx)
-        }
-        appState.syncChooserSelectionIDFromIndex()
-
-        appState.fileSharingService.serverName = "AfterTalk"
-        appState.fileSharingService.volumes = [
-            SharedVolumeConfig(name: "Shared Files", path: "/srv/Shared Files"),
-        ]
-        appState.fileSharingService.isRunning = true
-        appState.printSharingService.printerName = "AfterTalk"
-        appState.printSharingService.isRunning = true
+        // 1. Unified AfterTalk window: canonical 3-branch historically-accurate Network Map + 48x42 icon-only toolbar
+        appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned
+        seedCanonicalMockTopology(appState: appState)
+        appState.setMainWindowViewMode(.map, persist: false)
+        appState.networkMapState.selectedNodeID = nil
+        appState.networkMapState.requestFit()
 
         // 2. Peers Activity window (deterministic Peer ID, 2 peers online, 3 relays connected)
-        appState.p2pService.seedDemo()
         appState.showP2PActivity = true
 
         // 3. PowerMac G4 — Control window with genuine Mac OS 9.2.2 framebuffer
         let ana = appState.anaService
-        ana.stopAll()
         ana.remoteWindows.removeAll()
         ana.isDemoMode = true
         let g4Endpoint = ANAClientEndpoint(
@@ -535,7 +508,6 @@ extension ScreenshotCapture {
             curtainMessage: "",
             desktopTheme: 0
         )
-        ana.machines = [g4Machine]
         ana.openRemoteScreen(for: g4Machine, controlMode: true, useHelper: false)
         if let anaWin = ana.remoteWindows.last,
            let decoded = TimbuktuService.loadRealCapturePNG(
@@ -588,13 +560,10 @@ extension ScreenshotCapture {
         await waitFrames(400)
         // Guard against any late async Bonjour/SLP callbacks from the host LAN.
         appState.stopDiscovery()
+        appState.stopBonjourDiscovery()
         appState.bonjourBrowser.seedDemo(servers: [])
         appState.slpBrowser.seedDemo(servers: [])
-        appState.savedServerStore.seedDemo([])
-        if let g4Idx = appState.chooserRows.firstIndex(where: { $0.liveDisplayName == "PowerMac G4" }) {
-            appState.selectedChooserIndex = Int32(g4Idx)
-        }
-        appState.syncChooserSelectionIDFromIndex()
+        appState.networkMapState.requestFit()
 
         SetWindowFocus.now(AfterTalkWindowID.main)
         await waitFrames(300)

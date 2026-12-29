@@ -334,6 +334,12 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
                     logger.trace("DDP: dropped malformed or bad-checksum EtherTalk frame (\(parsed.payload.count) bytes)")
                     continue
                 }
+                // Wire Doctor guard (`tashrouter #8`): drop bogus Linux 6.9+ 0.0 / 0xFF source
+                // datagrams (*Inside AppleTalk* Ch. 1 p. 1-5, Ch. 4 pp. 4-6–4-7).
+                guard DDPWireDoctor.isValidSource(ddp) else {
+                    logger.trace("DDP: dropped bogus source \(ddp.source.network).\(ddp.source.node) datagram")
+                    continue
+                }
                 let linkSrc: [UInt8]? = frame.count >= 12 ? Array(frame[frame.startIndex + 6..<frame.startIndex + 12]) : nil
                 observePassiveRTMP(ddp)
                 glean(ddp, frame: frame)

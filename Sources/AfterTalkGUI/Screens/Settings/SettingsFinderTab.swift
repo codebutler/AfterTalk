@@ -215,9 +215,9 @@ extension SettingsScreen {
                 get: { appState.autoDecodeArchivesOnUpload },
                 set: { appState.setAutoDecodeArchivesOnUpload($0) }
             )
-            Checkbox("Auto-decode MacBinary (.bin), BinHex (.hqx), and Mac .zip on upload", value: autoDecodeBinding)
+            Checkbox("Auto-unpack Classic Mac archives (.hqx, .bin, .sit, .img/.dsk/.smi, Mac .zip) on upload", value: autoDecodeBinding)
             Caption(
-                "Writes data fork, resource fork, and Classic Mac Type/Creator metadata directly to the AFP server.",
+                "Peels nested Classic Mac archives locally and writes data forks, resource forks, and 32-byte FinderInfo directly onto the AFP volume.",
                 wrapped: true
             )
         }

@@ -116,6 +116,10 @@ bool CImGui_WasLastItemNavJustMovedByTab(void);
 bool CImGui_IsCurrentItemDisabled(void);
 bool CImGui_HasVisibleNavFocusOnControl(void);
 bool CImGui_IsNavFocusOnItem(ImGuiID id);
+void CImGui_CancelNavMoveThisFrame(void);
+void CImGui_ClaimNavKey(ImGuiKey key);
+void CImGui_TriggerTabFromItem(ImGuiID fromItemID, bool forward);
+void CImGui_FocusControlInCurrentScope(ImGuiID targetID);
 bool CImGui_IsCancelKeyPressed(void);
 void CImGui_PushItemFlagNoTabStop(void);
 void CImGui_PopItemFlagNoTabStop(void);
@@ -317,6 +321,49 @@ inline float CImGui_CalcTextWidthRange(const char* text, int byteLength) {
     return ImGui::CalcTextSize(text, text + byteLength, false, -1.0f).x;
 }
 
+// Draw UTF-8 text onto an ImDrawList with explicit font and scalar coordinates, bypassing
+// ImDrawList's CPU screen-space clip cull (used when vertices will be GPU-transformed into screen space).
+inline void CImGui_DrawListAddTextUnclipped(
+    ImDrawList* dl,
+    ImFont* font,
+    float fontSize,
+    float x, float y,
+    ImU32 col,
+    const char* text
+) {
+    if (!dl || !text || text[0] == '\0' || (col & IM_COL32_A_MASK) == 0) return;
+    if (!font) font = ImGui::GetFont();
+    if (!font) return;
+    if (fontSize <= 0.0f) fontSize = ImGui::GetFontSize();
+    const ImVec4 infiniteClip(-1.0e6f, -1.0e6f, 1.0e6f, 1.0e6f);
+    font->RenderText(dl, fontSize, ImVec2(x, y), col, infiniteClip, text, nullptr, 0.0f, 0);
+}
+
+// Current vertex buffer count for world-space GPU affine canvas transforms.
+inline int CImGui_DrawListGetVtxCount(ImDrawList* dl) {
+    return dl ? dl->VtxBuffer.Size : 0;
+}
+
+// Applies a single coherent 2D affine camera transform to every vertex in [startIdx, VtxBuffer.Size)
+// so cards, icons, wires, LEDs, and text glyphs pan & zoom as one rigid high-DPI sheet with zero jitter.
+inline void CImGui_DrawListTransformVertices(
+    ImDrawList* dl,
+    int startIdx,
+    float originX,
+    float originY,
+    float panX,
+    float panY,
+    float zoom
+) {
+    if (!dl || startIdx < 0) return;
+    const int count = dl->VtxBuffer.Size;
+    ImDrawVert* verts = dl->VtxBuffer.Data;
+    for (int i = startIdx; i < count; ++i) {
+        verts[i].pos.x = originX + (verts[i].pos.x - panX) * zoom;
+        verts[i].pos.y = originY + (verts[i].pos.y - panY) * zoom;
+    }
+}
+
 // Push/pop a clip rectangle and draw filled rect/line with scalar coordinates (Swift 6.3 C++ interop safe).
 inline void CImGui_DrawListPushClipRect(ImDrawList* dl, float minX, float minY, float maxX, float maxY, bool intersect) {
     dl->PushClipRect(ImVec2(minX, minY), ImVec2(maxX, maxY), intersect);
@@ -367,6 +414,8 @@ bool CImGui_GetLastInputTextMultilineOverlayInfo(const char* label, CImGui_Multi
 extern "C" {
 #endif
 void ImGui_ImplOSX_Bridge_SetFileDropCallback(void (*callback)(const char* path, void* userWindow));
+void ImGui_ImplOSX_Bridge_SetFileDropWithPositionCallback(void (*callback)(const char* pathsJoined, float x, float y, void* userWindow));
+void ImGui_ImplOSX_Bridge_SetFileDragHoverCallback(void (*callback)(bool active, float x, float y, const char* filenamesJoined, bool hasDirectory, void* userWindow));
 void ImGui_ImplOSX_Bridge_SetPreHandleEventCallback(bool (*callback)(void* nsEvent, void* nsView));
 #ifdef __cplusplus
 }

@@ -700,11 +700,23 @@ async function boot() {
   window.addEventListener('blur', () => exports.wasi_gui_set_focused(0));
 
   // Drag & Drop files onto canvas (.dsk, .img, .sit, .hqx, .bin, or any file)
-  function deliverDroppedFile(name, bytes) {
+  function canvasLocalCoords(e) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: Math.max(0, e.clientX - rect.left),
+      y: Math.max(0, e.clientY - rect.top),
+    };
+  }
+
+  function deliverDroppedFile(name, bytes, coords = null) {
     const nameBytes = encoder.encode(name);
     withWasmBytes(nameBytes, (nPtr, nLen) => {
       withWasmBytes(bytes, (dPtr, dLen) => {
-        exports.wasi_gui_drop_file(nPtr, nLen, dPtr, dLen);
+        if (coords && typeof exports.wasi_gui_drop_file_at === 'function') {
+          exports.wasi_gui_drop_file_at(nPtr, nLen, dPtr, dLen, coords.x, coords.y);
+        } else {
+          exports.wasi_gui_drop_file(nPtr, nLen, dPtr, dLen);
+        }
       });
     });
   }
@@ -714,24 +726,41 @@ async function boot() {
     e.preventDefault();
     dragDepth++;
     if (dropHint) dropHint.classList.add('visible');
+    if (typeof exports.wasi_gui_drag_hover === 'function') {
+      const pt = canvasLocalCoords(e);
+      exports.wasi_gui_drag_hover(1, pt.x, pt.y);
+    }
   });
   window.addEventListener('dragover', (e) => {
     e.preventDefault();
+    if (typeof exports.wasi_gui_drag_hover === 'function') {
+      const pt = canvasLocalCoords(e);
+      exports.wasi_gui_drag_hover(1, pt.x, pt.y);
+    }
   });
   window.addEventListener('dragleave', (e) => {
     e.preventDefault();
     dragDepth = Math.max(0, dragDepth - 1);
-    if (dragDepth === 0 && dropHint) dropHint.classList.remove('visible');
+    if (dragDepth === 0) {
+      if (dropHint) dropHint.classList.remove('visible');
+      if (typeof exports.wasi_gui_drag_hover === 'function') {
+        exports.wasi_gui_drag_hover(0, 0, 0);
+      }
+    }
   });
   window.addEventListener('drop', async (e) => {
     e.preventDefault();
     dragDepth = 0;
     if (dropHint) dropHint.classList.remove('visible');
+    const pt = canvasLocalCoords(e);
+    if (typeof exports.wasi_gui_drag_hover === 'function') {
+      exports.wasi_gui_drag_hover(0, 0, 0);
+    }
     const files = e.dataTransfer?.files;
     if (!files || files.length === 0) return;
     for (const file of files) {
       const buf = new Uint8Array(await file.arrayBuffer());
-      deliverDroppedFile(file.name, buf);
+      deliverDroppedFile(file.name, buf, pt);
     }
   });
 

@@ -18,10 +18,11 @@ concurrency:
 jobs:
   # Fast path-filter job so PRs only boot WASM/website runners for affected
   # changes while emitting `conclusion: skipped` (satisfying GitHub Rulesets
-  # in ~5s) for unaffected required checks. Pushes to `main` and
+  # in ~5s) for unaffected required checks. Matches both website/demo assets
+  # and any Swift/ImGui app source compiled into `AfterTalkGUI.wasm` so every
+  # app PR gets a live interactive web demo preview (and cleans up
+  # `gh-pages/pr-preview/pr-<N>` on `closed`). Pushes to `main` and
   # `workflow_dispatch` always run the full build/deploy pipeline.
-  # Runs on `closed` too so `preview` cleans up `gh-pages/pr-preview/pr-<N>`
-  # only for PRs that touched website/demo paths.
   changes:
     name: Detect website changes
     runs-on: ubuntu-latest
@@ -31,27 +32,46 @@ jobs:
       pull-requests: read
     outputs:
       website: ${{ steps.filter.outputs.website }}
+      app: ${{ steps.filter.outputs.app }}
     steps:
       - name: Filter changed paths
         id: filter
         if: github.event_name == 'pull_request'
         uses: dorny/paths-filter@v3
         with:
+          # Use `every` so negated exclusions on `app` work as intended while
+          # keeping Markdown docs under `website/**` matched by `website`.
+          predicate-quantifier: 'every'
           filters: |
             website:
-              - 'website/**'
-              - 'docs/screenshots/**'
-              - 'docs/test-matrix/**'
-              - 'scripts/build-wasm-demo.sh'
-              - 'scripts/build-wasm-gui.sh'
-              - 'scripts/wasm/demo/**'
-              - 'scripts/wasm/gui/**'
-              - '.github/workflows/pages.yml'
+              - added|copied|deleted|modified|renamed|unmerged:
+                  - 'website/**'
+                  - 'docs/screenshots/**'
+                  - 'docs/test-matrix/**'
+                  - 'scripts/build-wasm-demo.sh'
+                  - 'scripts/build-wasm-gui.sh'
+                  - 'scripts/wasm/demo/**'
+                  - 'scripts/wasm/gui/**'
+                  - '.github/workflows/pages.yml'
+            app:
+              - added|copied|deleted|modified|renamed|unmerged:
+                  - 'Sources/**'
+                  - 'Packages/**'
+                  - 'Package.swift'
+                  - 'Package.resolved'
+              - '!**/*.md'
+              - '!Sources/AfterTalkCLI/**'
+              - '!Sources/AfterTalkFS/**'
+              - '!Sources/AfterTalkHelper/**'
+              - '!Sources/AfterTalkEmbed/**'
+              - '!Sources/AfterTalkEmbedKit/**'
+              - '!Sources/AFPFuse/**'
+              - '!Sources/CCrashSignalHandler/**'
 
   check-wasm-cache:
     name: Check browser demo WASM cache
     needs: changes
-    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || needs.changes.outputs.website == 'true')
+    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || needs.changes.outputs.website == 'true' || needs.changes.outputs.app == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -114,7 +134,7 @@ jobs:
   build-wasm-demo:
     name: Build browser demo (WASI)
     needs: [changes, check-wasm-cache]
-    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || needs.changes.outputs.website == 'true') && needs.check-wasm-cache.outputs.cache-hit != 'true'
+    if: github.event.action != 'closed' && (github.event_name != 'pull_request' || needs.changes.outputs.website == 'true' || needs.changes.outputs.app == 'true') && needs.check-wasm-cache.outputs.cache-hit != 'true'
     runs-on: ubuntu-24.04
     container: swift:6.4.4-noble
     timeout-minutes: 25
@@ -199,7 +219,7 @@ jobs:
       !cancelled() &&
       github.event_name == 'pull_request' &&
       github.event.action != 'closed' &&
-      needs.changes.outputs.website == 'true' &&
+      (needs.changes.outputs.website == 'true' || needs.changes.outputs.app == 'true') &&
       needs.check-wasm-cache.result == 'success' &&
       (needs.build-wasm-demo.result == 'success' || needs.build-wasm-demo.result == 'skipped')
     runs-on: ubuntu-latest
@@ -237,7 +257,7 @@ jobs:
       !cancelled() &&
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      needs.changes.outputs.website == 'true' && (
+      (needs.changes.outputs.website == 'true' || needs.changes.outputs.app == 'true') && (
         github.event.action == 'closed' || (
           needs.check-wasm-cache.result == 'success' &&
           (needs.build-wasm-demo.result == 'success' || needs.build-wasm-demo.result == 'skipped')
@@ -292,12 +312,89 @@ jobs:
         run: bun run check
 
       - name: Deploy or remove PR preview
+        id: pr-preview
         uses: rossjrw/pr-preview-action@v1
         with:
           source-dir: website/dist
           preview-branch: gh-pages
           umbrella-dir: pr-preview
           action: auto
+          comment: false
+
+      - name: Comment PR preview and Web Demo links
+        if: steps.pr-preview.outputs.deployment-action == 'deploy' || steps.pr-preview.outputs.deployment-action == 'remove'
+        uses: actions/github-script@v7
+        env:
+          DEPLOYMENT_ACTION: ${{ steps.pr-preview.outputs.deployment-action }}
+          PREVIEW_URL: ${{ steps.pr-preview.outputs.preview-url }}
+        with:
+          script: |
+            const marker = '<!-- Sticky Pull Request Commentpr-preview -->';
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const action = process.env.DEPLOYMENT_ACTION;
+            const rawUrl = (process.env.PREVIEW_URL || '').trim();
+            const normalizedUrl = rawUrl
+              ? (rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`).replace(/\/?$/, '/')
+              : `https://codebutler.github.io/AfterTalk/pr-preview/pr-${issue_number}/`;
+            const demoUrl = `${normalizedUrl}demo/`;
+            const headSha = (context.payload.pull_request?.head?.sha || context.sha).slice(0, 7);
+            const updatedAt = new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number,
+              per_page: 100,
+            });
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+
+            if (action === 'remove') {
+              if (!existing) return;
+              const body = [
+                '### PR Preview',
+                '',
+                'Preview removed because the pull request was closed.',
+                '',
+                `<sub>Updated ${updatedAt}</sub>`,
+                marker,
+              ].join('\n');
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body,
+              });
+              return;
+            }
+
+            const body = [
+              '### PR Preview',
+              '',
+              `| Preview | Link |`,
+              `| :--- | :--- |`,
+              `| **Interactive Web Demo** | [**Launch Web Demo →**](${demoUrl}) |`,
+              `| **Website & Docs** | [Open Website Preview →](${normalizedUrl}) |`,
+              '',
+              `<sub>Built from commit \`${headSha}\` · Updated ${updatedAt}</sub>`,
+              marker,
+            ].join('\n');
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number,
+                body,
+              });
+            }
 
   deploy:
     needs: [check-wasm-cache, build-wasm-demo]

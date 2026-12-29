@@ -22,48 +22,58 @@ import AppleNetworkAssistant
 import MacIPGateway
 import ARAPServer
 import RetroProxy
+import PPCToolbox
+import TimbuktuProtocol
 
 extension ScreenshotCapture {
-    static func runNetworkMapCaptureSequence(appState: AppState, outputDir: URL) async {
-        let initialAppearance = appState.appearanceOverride
-        let initialViewMode = appState.mainWindowViewMode
-        let savedPinned = appState.pinnedToolbarServices
+    /// Interactive live mock mode (`AFTERTALK_MOCK=1` or `--mock`) & canonical screenshot dataset.
+    /// Populates a clean, recognizable retro-Mac home lab topology using the everyday core transports
+    /// (EtherTalk, LocalTalk/TashTalk, and Direct + Relayed AfterTalk P2P peers — skipping lesser-known
+    /// transports like ARAP/AURP) without overriding the user's Light/Dark appearance or exiting.
+    static func setupInteractiveMockMode(appState: AppState) async {
+        seedCanonicalMockTopology(appState: appState)
+        appState.mainWindowExpandedSize = ImVec2(752, 524)
+        appState.pendingMainWindowSizeRestore = true
+        appState.setMainWindowViewMode(.map, persist: false)
+        appState.setMainWindowCompact(false, persist: false)
+        appState.networkMapState.requestFit()
+        appState.showMainWindow = true
+        await waitFrames(150)
+        SetWindowFocus.now(AfterTalkWindowID.main)
+    }
 
-        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+    /// Canonical shared mock dataset used by both live `--mock` iteration and PR/README screenshots.
+    static func seedCanonicalMockTopology(appState: AppState, includeRelayedPeer: Bool = false) {
         appState.stopDiscovery()
+        appState.stopBonjourDiscovery()
         appState.bonjourBrowser.clearResults()
         appState.slpBrowser.clearResults()
         appState.discoveryError = ""
-        appState.showSettings = false
-        appState.showCustomizeToolbar = false
 
-        // Clean isolated saved servers (zero personal hostnames or IPs!)
         appState.savedServerStore.seedDemo([
             SavedServer(
-                name: "AppleShare IP 6.3",
-                transportType: "tcp",
-                host: "appleshare.local",
+                name: "Macintosh SE/30",
+                transportType: "ethertalk",
+                host: "100.55.254",
                 port: 548,
-                interface: nil,
+                interface: "en0",
                 isGuest: false,
                 username: "macuser",
                 lastVolume: "Macintosh HD"
             ),
             SavedServer(
-                name: "PowerMac 8500",
+                name: "Quadra 800",
                 transportType: "ethertalk",
-                host: "100.55.250",
+                host: "100.42.250",
                 port: 548,
                 interface: "en0",
                 isGuest: true,
                 username: "",
-                lastVolume: "System 8.6"
+                lastVolume: "System 7.5.5"
             ),
         ])
 
-        // Keep the top toolbar crisp and realistic
-        appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned
-        appState.fileSharingService.serverName = "AfterTalk"
+        appState.fileSharingService.serverName = "My AfterTalk"
         appState.fileSharingService.volumes = [
             SharedVolumeConfig(name: "Public", path: "/Users/Shared/Public"),
         ]
@@ -71,9 +81,18 @@ extension ScreenshotCapture {
         appState.printSharingService.isRunning = true
         appState.retroProxyService.seedDemo(mode: .retro)
         appState.timeServerService.isRunning = true
-        appState.mcpService.seedDemo(active: true)
+        appState.mcpService.clearDemo()
+        appState.routerService.clearDemo()
+        appState.arapService.clearDemo()
 
-        // Multi-fabric local ports: EtherTalk (en0) + TashTalk USB LocalTalk
+        // Era-accurate OS/AFP hints so the demo showcases System 6 (B&W), System 7, and Mac OS 8 icons
+        appState.networkMapState.demoDeviceHints = [
+            "macintosh se/30": (osVersion: "System 7.5.5", machineType: "Macintosh SE/30", afpVersions: ["AFPVersion 2.1"]),
+            "quadra 800": (osVersion: "System 7.5.5", machineType: "Macintosh Quadra 800", afpVersions: ["AFPVersion 2.1"]),
+            "mac plus": (osVersion: "System 6.0.8", machineType: "Macintosh Plus", afpVersions: []),
+            "powerbook g3": (osVersion: "Mac OS 8.6", machineType: "PowerBook G3", afpVersions: ["AFP2.2"]),
+        ]
+
         let tashTalkIface = TashTalkConstants.interfaceString(device: "/dev/cu.usbserial-FT1")
         appState.appleTalkBrowsingMode = 1
         appState.browseScope = .automatic
@@ -83,37 +102,48 @@ extension ScreenshotCapture {
         appState.tashTalkDevicePath = "/dev/cu.usbserial-FT1"
         appState.enableLToUDP = false
 
-        // Seed realistic multi-fabric NBP devices:
-        // - EtherTalk (en0): Quadra 800 (AFP + ANA merged into 1 card!), LaserWriter 16/600 PS
-        // - TashTalk USB: Macintosh SE/30 (AFP + MacIP 10.42.0.5 teal pill!)
-        // - P2P Peer (alice): PowerMac G4 on virtual network 41000
-        // - AURP Router: AppleShare IP 6.3 on remote network 4201
+        var demoEntries: [DiscoveredServer] = [
+                // EtherTalk (Studio): Macintosh SE/30, Quadra 800, LaserWriter IIg (built-in AAUI Ethernet, 1991)
+                DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "Studio", network: 100, node: 55, socket: 254, interface: "en0"),
+                DiscoveredServer(object: "Macintosh SE/30", type: "Timbuktu Host", zone: "Studio", network: 100, node: 55, socket: 141, interface: "en0"),
+                DiscoveredServer(object: "Macintosh SE/30", type: "PPCToolBox", zone: "Studio", network: 100, node: 55, socket: 70, interface: "en0"),
+                DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Studio", network: 100, node: 42, socket: 250, interface: "en0"),
+                DiscoveredServer(object: "Quadra 800", type: "Workstation", zone: "Studio", network: 100, node: 42, socket: 4, interface: "en0"),
+                DiscoveredServer(object: "LaserWriter IIg", type: "LaserWriter", zone: "Studio", network: 100, node: 71, socket: 129, interface: "en0"),
+                // LocalTalk (TashTalk USB): Mac Plus (System 6.0.8 B&W + Timbuktu + MacIP), ImageWriter II (AppleTalk Option Card)
+                DiscoveredServer(object: "Mac Plus", type: "Timbuktu Host", zone: "LocalTalk", network: 200, node: 88, socket: 141, interface: tashTalkIface),
+                DiscoveredServer(object: "Mac Plus", type: "Workstation", zone: "LocalTalk", network: 200, node: 88, socket: 4, interface: tashTalkIface),
+                DiscoveredServer(object: "ImageWriter II", type: "ImageWriter", zone: "LocalTalk", network: 200, node: 91, socket: 130, interface: tashTalkIface),
+                // P2P Peer (Direct): Alice's MacBook Pro (hosts AFP + Print) -> PowerBook G3 (Mac OS 8.6)
+                DiscoveredServer(object: "Alice's MacBook Pro", type: "AFPServer", zone: "Alice Lab", network: 41000, node: 1, socket: 250, interface: "p2p:alice-peer-01"),
+                DiscoveredServer(object: "Alice's MacBook Pro", type: "LaserWriter", zone: "Alice Lab", network: 41000, node: 1, socket: 251, interface: "p2p:alice-peer-01"),
+                DiscoveredServer(object: "PowerBook G3", type: "AFPServer", zone: "Alice Lab", network: 41000, node: 12, socket: 254, interface: "p2p:alice-peer-01"),
+            ]
+        var demoZones = ["Studio", "LocalTalk", "Alice Lab"]
+        if includeRelayedPeer {
+            demoEntries.append(
+                DiscoveredServer(object: "Power Mac G4", type: "AFPServer", zone: "Bob Studio", network: 41001, node: 15, socket: 254, interface: "p2p:bob-peer-02")
+            )
+            demoZones.append("Bob Studio")
+        }
+
         appState.nbpBrowser.seedDemo(
-            entries: [
-                DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Engineering", network: 100, node: 42, socket: 250, interface: "en0"),
-                DiscoveredServer(object: "Quadra 800", type: "Workstation", zone: "Engineering", network: 100, node: 42, socket: 4, interface: "en0"),
-                DiscoveredServer(object: "LaserWriter 16/600 PS", type: "LaserWriter", zone: "Engineering", network: 100, node: 71, socket: 129, interface: "en0"),
-                DiscoveredServer(object: "Macintosh SE/30", type: "AFPServer", zone: "LocalTalk", network: 200, node: 88, socket: 254, interface: tashTalkIface),
-                DiscoveredServer(object: "ImageWriter II", type: "ImageWriter", zone: "LocalTalk", network: 200, node: 44, socket: 250, interface: tashTalkIface),
-                DiscoveredServer(object: "PowerMac G4", type: "AFPServer", zone: "Alice Lab", network: 41000, node: 12, socket: 254, interface: "p2p:alice-peer-01"),
-                DiscoveredServer(object: "AppleShare IP 6.3", type: "AFPServer", zone: "GlobalTalk", network: 4201, node: 9, socket: 254, interface: "aurp:air.globaltalk.example:387"),
-            ],
+            entries: demoEntries,
             statuses: [
                 InterfaceBrowseStatus(interface: "en0", state: .browsing),
                 InterfaceBrowseStatus(interface: tashTalkIface, state: .browsing),
             ],
-            zones: ["Engineering", "LocalTalk", "Alice Lab", "GlobalTalk", "Dial-In"],
-            selectedZone: "Engineering"
+            zones: demoZones,
+            selectedZone: "Studio"
         )
 
-        // Merge ANA capability onto Quadra 800 (100.42) so it shows "100.42 · AFP, ANA"
         appState.anaService.isDemoMode = true
         appState.anaService.machines = [
             ANALabMachine(
                 endpoint: ANAClientEndpoint(
                     name: "Quadra 800",
                     nbpType: ANAConstants.primaryNBPType,
-                    zone: "Engineering",
+                    zone: "Studio",
                     address: AppleTalkAddress(network: 100, node: 42, socket: 39),
                     interface: "en0"
                 ),
@@ -121,8 +151,48 @@ extension ScreenshotCapture {
                 isScreenLocked: false
             ),
         ]
+        appState.timbuktuService.isDemoMode = true
+        appState.timbuktuService.hosts = [
+            TimbuktuHostEntry(
+                endpoint: TimbuktuEndpoint(
+                    name: "Macintosh SE/30",
+                    nbpType: "Timbuktu Host",
+                    zone: "Studio",
+                    address: .appleTalk(AppleTalkAddress(network: 100, node: 55, socket: 141)),
+                    interface: "en0"
+                )
+            ),
+            TimbuktuHostEntry(
+                endpoint: TimbuktuEndpoint(
+                    name: "Mac Plus",
+                    nbpType: "Timbuktu Host",
+                    zone: "LocalTalk",
+                    address: .appleTalk(AppleTalkAddress(network: 200, node: 88, socket: 141)),
+                    interface: tashTalkIface
+                )
+            ),
+        ]
+        appState.ppcService.isDemoMode = true
+        appState.ppcService.hosts = [
+            PPCHostEntry(
+                host: PPCHost(
+                    name: "Macintosh SE/30",
+                    zone: "Studio",
+                    address: AppleTalkAddress(network: 100, node: 55, socket: 70)
+                ),
+                interface: "en0"
+            ),
+            PPCHostEntry(
+                host: PPCHost(
+                    name: "Quadra 800",
+                    zone: "Studio",
+                    address: AppleTalkAddress(network: 100, node: 42, socket: 251)
+                ),
+                interface: "en0"
+            ),
+        ]
+        appState.ppcService.manualEPPCHosts = []
 
-        // Seed MacIP lease for Macintosh SE/30 (200.88 -> 10.42.0.5) so it gets the crisp teal MacIP pill!
         let now = Date()
         appState.macIPGatewayService.isRunning = true
         appState.macIPGatewayService.boundInterface = tashTalkIface
@@ -143,13 +213,39 @@ extension ScreenshotCapture {
             ),
         ]
 
-        // Seed 1 connected P2P WebRTC peer ("Alice's PowerBook", Direct · 18 ms)
         let aliceRecord = TrustedPeerRecord(
             peerID: "alice-peer-01",
             encryptionPublicKeyHex: String(repeating: "a", count: 64),
-            displayName: "Alice's PowerBook",
+            displayName: "Alice's MacBook Pro",
             zoneName: "Alice Lab"
         )
+        var trustedPeers = [aliceRecord]
+        var connectionStates: [String: PeerConnectionState] = [
+            "alice-peer-01": .connectedDirect(latencyMs: 18),
+        ]
+        var activeAliases: [String: [NetworkRangeAlias]] = [
+            "alice-peer-01": [
+                NetworkRangeAlias(
+                    remoteRange: AppleTalkNetworkRange(start: 100, end: 100),
+                    localAliasRange: AppleTalkNetworkRange(start: 41000, end: 41000)
+                ),
+            ],
+        ]
+        if includeRelayedPeer {
+            trustedPeers.append(TrustedPeerRecord(
+                peerID: "bob-peer-02",
+                encryptionPublicKeyHex: String(repeating: "b", count: 64),
+                displayName: "Bob's iMac",
+                zoneName: "Bob Studio"
+            ))
+            connectionStates["bob-peer-02"] = .connectedRelayed(latencyMs: 62)
+            activeAliases["bob-peer-02"] = [
+                NetworkRangeAlias(
+                    remoteRange: AppleTalkNetworkRange(start: 100, end: 100),
+                    localAliasRange: AppleTalkNetworkRange(start: 41001, end: 41001)
+                ),
+            ]
+        }
         appState.p2pService.snapshot = P2PSnapshot(
             isRunning: true,
             peerID: "local-peer-00",
@@ -158,126 +254,31 @@ extension ScreenshotCapture {
             virtualNetwork: 40000,
             visibility: .discoverable,
             connectedRelayCount: 2,
-            trustedPeers: [aliceRecord],
-            connectionStates: [
-                "alice-peer-01": .connectedDirect(latencyMs: 18),
-            ],
-            activeAliases: [
-                "alice-peer-01": [
-                    NetworkRangeAlias(
-                        remoteRange: AppleTalkNetworkRange(start: 100, end: 100),
-                        localAliasRange: AppleTalkNetworkRange(start: 41000, end: 41000)
-                    ),
-                ],
-            ]
+            trustedPeers: trustedPeers,
+            connectionStates: connectionStates,
+            activeAliases: activeAliases
         )
+    }
 
-        // Seed RTMP / AURP Router snapshot with AURP tunnel (2 hops -> Net 4200-4210)
-        appState.routerService.isRunning = true
-        appState.routerService.snapshot = RouterSnapshot(
-            isRunning: true,
-            startedAt: now.addingTimeInterval(-1800),
-            ports: [
-                RouterPortSnapshot(
-                    id: "en0",
-                    kind: .etherTalk,
-                    interface: "en0",
-                    seedMode: .softSeed,
-                    isExtended: true,
-                    isActive: true,
-                    isSeeded: true,
-                    address: AppleTalkAddress(network: 100, node: 1, socket: 0),
-                    networkRange: AppleTalkNetworkRange(start: 100, end: 105),
-                    zones: ["Engineering"],
-                    defaultZone: "Engineering",
-                    rxPackets: 1240,
-                    txPackets: 980
-                ),
-                RouterPortSnapshot(
-                    id: "aurp:air.globaltalk.example:387",
-                    kind: .aurp,
-                    interface: "air.globaltalk.example",
-                    seedMode: .nonSeed,
-                    isExtended: true,
-                    isActive: true,
-                    isSeeded: true,
-                    address: nil,
-                    networkRange: nil,
-                    zones: ["GlobalTalk"],
-                    defaultZone: "GlobalTalk",
-                    rxPackets: 420,
-                    txPackets: 390,
-                    forwardedPackets: 610
-                ),
-            ],
-            routes: [
-                RouteTableEntrySnapshot(
-                    networkRange: AppleTalkNetworkRange(start: 100, end: 105),
-                    portID: "en0",
-                    nextHop: nil,
-                    hops: 0,
-                    state: .good,
-                    isExtended: true,
-                    zones: ["Engineering"]
-                ),
-                RouteTableEntrySnapshot(
-                    networkRange: AppleTalkNetworkRange(start: 4200, end: 4210),
-                    portID: "aurp:air.globaltalk.example:387",
-                    nextHop: nil,
-                    hops: 2,
-                    state: .good,
-                    isExtended: true,
-                    zones: ["GlobalTalk"]
-                ),
-            ],
-            zones: [
-                ZoneTableEntrySnapshot(zoneName: "Engineering", networks: [AppleTalkNetworkRange(start: 100, end: 105)], portIDs: ["en0"]),
-                ZoneTableEntrySnapshot(zoneName: "GlobalTalk", networks: [AppleTalkNetworkRange(start: 4200, end: 4210)], portIDs: ["aurp:air.globaltalk.example:387"]),
-            ],
-            stats: RouterStatsSnapshot(totalForwarded: 610, totalDropped: 0, totalLocalDelivered: 1420)
-        )
+    static func runNetworkMapCaptureSequence(appState: AppState, outputDir: URL) async {
+        let initialAppearance = appState.appearanceOverride
+        let initialViewMode = appState.mainWindowViewMode
+        let savedPinned = appState.pinnedToolbarServices
 
-        // Seed 1 active ARAP 2.0 Dial-In client ("PowerBook 1400" at 500.2)
-        appState.arapService.isRunning = true
-        appState.arapService.snapshot = ARAPServerSnapshot(
-            isRunning: true,
-            startedAt: now.addingTimeInterval(-600),
-            protocolMode: .auto,
-            serialDevice: "/dev/cu.usbserial-FT232R",
-            serialActive: true,
-            tcpBoundAddress: "0.0.0.0:2323",
-            tcpBoundPort: 2323,
-            network: 500,
-            zone: "Dial-In",
-            clients: [
-                ARAPClientSnapshot(
-                    id: "pb1400",
-                    transportDescription: "/dev/cu.usbserial-FT232R",
-                    phase: .active,
-                    username: "PowerBook 1400",
-                    isGuest: false,
-                    arapVersion: .v2_0,
-                    assignedAddress: AppleTalkAddress(network: 500, node: 2, socket: 0),
-                    connectSpeed: 57_600,
-                    connectedAt: now.addingTimeInterval(-320),
-                    rxPackets: 240,
-                    txPackets: 310,
-                    rxBytes: 42_000,
-                    txBytes: 88_000,
-                    dialInProtocol: .arap,
-                    authMethod: "DES"
-                ),
-            ],
-            totalSessionsServed: 1
-        )
+        appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.showSettings = false
+        appState.showCustomizeToolbar = false
+        appState.pinnedToolbarServices = ToolbarServiceButton.defaultPinned
+        seedCanonicalMockTopology(appState: appState)
 
-        // Generous crisp window size showing the full multi-fabric orthogonal bus comfortably
-        appState.mainWindowExpandedSize = ImVec2(920, 560)
+        // Snug crisp window size so the 3-branch orthogonal tree fits at 1.0x zoom with clean breathing room
+        appState.mainWindowExpandedSize = ImVec2(752, 524)
         appState.pendingMainWindowSizeRestore = true
 
         func capturePair(_ suffix: String, mode: AppearanceMode) async {
             appState.appearanceOverride = mode
             appState.applyCurrentAppearance()
+            seedCanonicalMockTopology(appState: appState)
             await waitFrames(250)
 
             // 1. Multi-fabric Network Map — Top-Down Overview
@@ -301,10 +302,47 @@ extension ScreenshotCapture {
             await waitFrames(300)
             await snap("02-network-map-selected-\(suffix).png", in: outputDir, focusedOnly: true)
 
+            // 2b. Multi-fabric Network Map — Live Drag-and-Drop Hover Highlights (#359)
+            if let q800 = snapNow.nodes.first(where: { $0.title == "Quadra 800" }) {
+                appState.networkMapState.selectedNodeID = nil
+                appState.networkMapState.demoHoveredDropAction = .uploadToAFPServer(
+                    nodeID: q800.id,
+                    serverName: q800.title,
+                    isInAppCopy: false
+                )
+            }
+            await waitFrames(250)
+            await snap("02b-network-map-drop-upload-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            if let lw = snapNow.nodes.first(where: { $0.title == "LaserWriter IIg" }) {
+                appState.networkMapState.demoHoveredDropAction = .printToPrinter(
+                    nodeID: lw.id,
+                    printerName: lw.title
+                )
+            }
+            await waitFrames(250)
+            await snap("02c-network-map-drop-print-\(suffix).png", in: outputDir, focusedOnly: true)
+            appState.networkMapState.demoHoveredDropAction = nil
+
             // 3. Multi-fabric Network Map — Left-to-Right Orientation
             appState.setNetworkMapOrientation(.leftToRight, persist: false)
             await waitFrames(350)
             await snap("03-network-map-leftright-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            // 3b/3c. Direct P2P (Dashed) vs Relayed P2P (Dotted) side-by-side comparison
+            seedCanonicalMockTopology(appState: appState, includeRelayedPeer: true)
+            appState.setNetworkMapOrientation(.topDown, persist: false)
+            appState.networkMapState.requestFit()
+            await waitFrames(350)
+            await snap("03b-network-map-relayed-topdown-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            appState.setNetworkMapOrientation(.leftToRight, persist: false)
+            appState.networkMapState.requestFit()
+            await waitFrames(350)
+            await snap("03c-network-map-relayed-leftright-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            seedCanonicalMockTopology(appState: appState)
+            await waitFrames(200)
 
             // 4. #349 Capability-Aware Right-Click Context Menu (on Quadra 800)
             appState.setNetworkMapOrientation(.topDown, persist: false)
@@ -327,18 +365,20 @@ extension ScreenshotCapture {
             await snap("05-network-map-inspector-\(suffix).png", in: outputDir, focusedOnly: true)
             appState.closeNetworkMapInspector()
 
-            // 6. Toggled to Classic Chooser via bottom-left `Map | Chooser` toggle
+            // 6. Toggled to Classic Chooser via top-right icon-only `Map | Chooser` toggle
             appState.setNetworkMapOrientation(.topDown, persist: false)
             appState.setMainWindowViewMode(.chooser, persist: false)
             appState.selectChooserService(.appleShare)
             await waitFrames(300)
             await snap("06-network-map-chooser-toggle-\(suffix).png", in: outputDir, focusedOnly: true)
 
-            // 7. Classic Chooser Printers tab showing ImageWriter II + LaserWriter 16/600 PS icons
-            appState.discoveredPrinters = appState.nbpBrowser.laserWriters
-            appState.selectChooserService(.printers)
+            // 7. Zoom-collapsed mini toolbar mode (identical 48x42 buttons, Map|Chooser hidden)
+            appState.setMainWindowCompact(true, persist: false)
+            SetWindowPosition.now(AfterTalkWindowID.main, x: 80, y: 60)
+            SetWindowFocus.now(AfterTalkWindowID.main)
             await waitFrames(300)
-            await snap("07-chooser-printers-\(suffix).png", in: outputDir, focusedOnly: true)
+            await snap("07-toolbar-compact-\(suffix).png", in: outputDir, focusedOnly: true)
+            appState.setMainWindowCompact(false, persist: false)
         }
 
         await capturePair("light", mode: .light)
@@ -358,6 +398,9 @@ extension ScreenshotCapture {
         appState.arapService.clearDemo()
         appState.mcpService.clearDemo()
         appState.anaService.stopAll()
+        appState.ppcService.isDemoMode = false
+        appState.ppcService.hosts = []
+        appState.networkMapState.demoDeviceHints = [:]
         appState.showMainWindow = false
         await waitFrames(150)
         Application.quit()

@@ -74,6 +74,11 @@ final class DiskImageSession: Identifiable {
     /// Demo/QA hook for automated screenshot capture to open a context menu on a specific node.
     var demoOpenContextMenuNodeID: UInt32? = nil
 
+    /// In-app drag-out tracking (dragging HFS items onto the Network Map or an open AFP File Browser window)
+    var dragCandidateNodeID: UInt32? = nil
+    var dragStartGlobalPos: ImVec2 = ImVec2(0, 0)
+    var isDraggingItems: Bool = false
+
     var windowTitle: String {
         if pathComponents.isEmpty {
             return volume.volumeName

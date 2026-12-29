@@ -70,6 +70,9 @@ final class SystemIconTextures {
     private(set) var router32: ImTextureID = ImTextureID_Invalid
     private(set) var modem32: ImTextureID = ImTextureID_Invalid
     private(set) var remoteControl32: ImTextureID = ImTextureID_Invalid
+    private(set) var connect32: ImTextureID = ImTextureID_Invalid
+    private(set) var utilities32: ImTextureID = ImTextureID_Invalid
+    private(set) var networkMap32: ImTextureID = ImTextureID_Invalid
 
     // 32x32 50% checkerboard disabled icons (Classic Mac OS kTransformDisabled)
     private(set) var appleShare32Disabled: ImTextureID = ImTextureID_Invalid
@@ -112,6 +115,22 @@ final class SystemIconTextures {
     private(set) var router16: ImTextureID = ImTextureID_Invalid
     private(set) var modem16: ImTextureID = ImTextureID_Invalid
     private(set) var remoteControl16: ImTextureID = ImTextureID_Invalid
+    private(set) var mapTopDown16: ImTextureID = ImTextureID_Invalid
+    private(set) var mapTopDown16Dark: ImTextureID = ImTextureID_Invalid
+    private(set) var mapLeftRight16: ImTextureID = ImTextureID_Invalid
+    private(set) var mapLeftRight16Dark: ImTextureID = ImTextureID_Invalid
+    private(set) var mapZoomOut16: ImTextureID = ImTextureID_Invalid
+    private(set) var mapZoomOut16Dark: ImTextureID = ImTextureID_Invalid
+    private(set) var mapZoomFit16: ImTextureID = ImTextureID_Invalid
+    private(set) var mapZoomFit16Dark: ImTextureID = ImTextureID_Invalid
+    private(set) var mapZoomIn16: ImTextureID = ImTextureID_Invalid
+    private(set) var mapZoomIn16Dark: ImTextureID = ImTextureID_Invalid
+
+    func mapTopDown16(dark: Bool) -> ImTextureID { (dark && mapTopDown16Dark != ImTextureID_Invalid) ? mapTopDown16Dark : mapTopDown16 }
+    func mapLeftRight16(dark: Bool) -> ImTextureID { (dark && mapLeftRight16Dark != ImTextureID_Invalid) ? mapLeftRight16Dark : mapLeftRight16 }
+    func mapZoomOut16(dark: Bool) -> ImTextureID { (dark && mapZoomOut16Dark != ImTextureID_Invalid) ? mapZoomOut16Dark : mapZoomOut16 }
+    func mapZoomFit16(dark: Bool) -> ImTextureID { (dark && mapZoomFit16Dark != ImTextureID_Invalid) ? mapZoomFit16Dark : mapZoomFit16 }
+    func mapZoomIn16(dark: Bool) -> ImTextureID { (dark && mapZoomIn16Dark != ImTextureID_Invalid) ? mapZoomIn16Dark : mapZoomIn16 }
 
     // 16x16 Remote Control icon-only toolbar sprites (Classic Mac OS 9 Platinum pixel art)
     private(set) var remoteObserve16: ImTextureID = ImTextureID_Invalid
@@ -198,6 +217,9 @@ final class SystemIconTextures {
         router32 = loadIcon("router_32")
         modem32 = loadIcon("modem_32")
         remoteControl32 = loadIcon("remoteControl_32")
+        connect32 = loadIcon("connect_32")
+        utilities32 = loadIcon("utilities_32")
+        networkMap32 = loadIcon("networkMap_32")
 
         // Classic Mac OS kTransformDisabled 50% checkerboard-masked 32x32 service icons
         appleShare32Disabled = loadCheckerboardDisabledIcon("appleShare_32")
@@ -246,6 +268,16 @@ final class SystemIconTextures {
         router16 = loadIcon("router_16")
         modem16 = loadIcon("modem_16")
         remoteControl16 = loadIcon("remoteControl_16")
+        mapTopDown16 = loadIcon("mapTopDown_16")
+        mapTopDown16Dark = loadIcon("mapTopDown_16_dark")
+        mapLeftRight16 = loadIcon("mapLeftRight_16")
+        mapLeftRight16Dark = loadIcon("mapLeftRight_16_dark")
+        mapZoomOut16 = loadIcon("mapZoomOut_16")
+        mapZoomOut16Dark = loadIcon("mapZoomOut_16_dark")
+        mapZoomFit16 = loadIcon("mapZoomFit_16")
+        mapZoomFit16Dark = loadIcon("mapZoomFit_16_dark")
+        mapZoomIn16 = loadIcon("mapZoomIn_16")
+        mapZoomIn16Dark = loadIcon("mapZoomIn_16_dark")
 
         // 16x16 Remote Control icon-only toolbar sprites
         remoteObserve16 = loadIcon("remoteObserve_16")

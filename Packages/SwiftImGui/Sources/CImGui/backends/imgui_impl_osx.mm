@@ -127,13 +127,25 @@ static bool ImGui_ImplOSX_HandleEvent(NSEvent* event, NSView* view);
  and GLFW:
   https://github.com/glfw/glfw/blob/b55a517ae0c7b5127dffa79a64f5406021bf9076/src/cocoa_window.m#L722-L723
  */
-// SWIFTIMGUI_PATCH: Finder file-drop callback & pre-handle native chrome event hook
+// SWIFTIMGUI_PATCH: Finder file-drop + live drag-hover callbacks & pre-handle native chrome event hook
 static void (*g_FileDropCallback)(const char* path, void* userWindow) = nullptr;
+static void (*g_FileDropWithPosCallback)(const char* pathsJoined, float x, float y, void* userWindow) = nullptr;
+static void (*g_FileDragHoverCallback)(bool active, float x, float y, const char* filenamesJoined, bool hasDirectory, void* userWindow) = nullptr;
 static bool (*g_PreHandleEventCallback)(void* nsEvent, void* nsView) = nullptr;
 
 extern "C" void ImGui_ImplOSX_Bridge_SetFileDropCallback(void (*callback)(const char* path, void* userWindow))
 {
     g_FileDropCallback = callback;
+}
+
+extern "C" void ImGui_ImplOSX_Bridge_SetFileDropWithPositionCallback(void (*callback)(const char* pathsJoined, float x, float y, void* userWindow))
+{
+    g_FileDropWithPosCallback = callback;
+}
+
+extern "C" void ImGui_ImplOSX_Bridge_SetFileDragHoverCallback(void (*callback)(bool active, float x, float y, const char* filenamesJoined, bool hasDirectory, void* userWindow))
+{
+    g_FileDragHoverCallback = callback;
 }
 
 extern "C" void ImGui_ImplOSX_Bridge_SetPreHandleEventCallback(bool (*callback)(void* nsEvent, void* nsView))
@@ -150,6 +162,8 @@ extern "C" void ImGui_ImplOSX_Bridge_SetPreHandleEventCallback(bool (*callback)(
     float _posX;
     float _posY;
     NSRect _imeRect;
+    NSString* _dragFilenamesJoined;
+    BOOL _dragHasDirectory;
 }
 
 - (instancetype)initWithFrame:(NSRect)frameRect
@@ -162,26 +176,111 @@ extern "C" void ImGui_ImplOSX_Bridge_SetPreHandleEventCallback(bool (*callback)(
     return self;
 }
 
+- (NSPoint)_imguiDragLocationFromSender:(id<NSDraggingInfo>)sender
+{
+    NSPoint locInView = [self convertPoint:[sender draggingLocation] fromView:nil];
+    CGFloat y = self.isFlipped ? locInView.y : (self.bounds.size.height - locInView.y);
+    return NSMakePoint(locInView.x, y);
+}
+
+- (void)_refreshDragPasteboardSummary:(id<NSDraggingInfo>)sender
+{
+    NSPasteboard* pb = [sender draggingPasteboard];
+    NSArray<NSURL*>* urls = [pb readObjectsForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+    NSMutableArray<NSString*>* names = [NSMutableArray arrayWithCapacity:urls.count];
+    BOOL hasDir = NO;
+    for (NSURL* url in urls)
+    {
+        NSString* name = url.lastPathComponent;
+        if (name.length > 0)
+            [names addObject:name];
+        NSNumber* isDirVal = nil;
+        if ([url getResourceValue:&isDirVal forKey:NSURLIsDirectoryKey error:nil] && isDirVal.boolValue)
+            hasDir = YES;
+    }
+    _dragFilenamesJoined = [names componentsJoinedByString:@"\n"];
+    _dragHasDirectory = hasDir;
+}
+
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender
 {
-    if (!g_FileDropCallback)
+    if (!g_FileDropCallback && !g_FileDropWithPosCallback)
         return NSDragOperationNone;
     NSPasteboard* pb = [sender draggingPasteboard];
-    if ([pb canReadObjectForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}])
-        return NSDragOperationCopy;
-    return NSDragOperationNone;
+    if (![pb canReadObjectForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}])
+        return NSDragOperationNone;
+    [self _refreshDragPasteboardSummary:sender];
+    if (g_FileDragHoverCallback)
+    {
+        NSPoint loc = [self _imguiDragLocationFromSender:sender];
+        g_FileDragHoverCallback(true, (float)loc.x, (float)loc.y, _dragFilenamesJoined.UTF8String, _dragHasDirectory ? true : false, (__bridge void*)self.window);
+    }
+    return NSDragOperationCopy;
+}
+
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender
+{
+    if (!g_FileDropCallback && !g_FileDropWithPosCallback)
+        return NSDragOperationNone;
+    if (g_FileDragHoverCallback)
+    {
+        NSPoint loc = [self _imguiDragLocationFromSender:sender];
+        g_FileDragHoverCallback(true, (float)loc.x, (float)loc.y, _dragFilenamesJoined.UTF8String, _dragHasDirectory ? true : false, (__bridge void*)self.window);
+    }
+    return NSDragOperationCopy;
+}
+
+- (void)draggingExited:(id<NSDraggingInfo>)sender
+{
+    (void)sender;
+    _dragFilenamesJoined = nil;
+    _dragHasDirectory = NO;
+    if (g_FileDragHoverCallback)
+        g_FileDragHoverCallback(false, 0.0f, 0.0f, nullptr, false, (__bridge void*)self.window);
+}
+
+- (void)draggingEnded:(id<NSDraggingInfo>)sender
+{
+    (void)sender;
+    _dragFilenamesJoined = nil;
+    _dragHasDirectory = NO;
+    if (g_FileDragHoverCallback)
+        g_FileDragHoverCallback(false, 0.0f, 0.0f, nullptr, false, (__bridge void*)self.window);
 }
 
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender
 {
-    if (!g_FileDropCallback)
+    if (!g_FileDropCallback && !g_FileDropWithPosCallback)
         return NO;
+    NSPoint loc = [self _imguiDragLocationFromSender:sender];
+    if (g_FileDragHoverCallback)
+        g_FileDragHoverCallback(false, 0.0f, 0.0f, nullptr, false, (__bridge void*)self.window);
+    _dragFilenamesJoined = nil;
+    _dragHasDirectory = NO;
+
     NSPasteboard* pb = [sender draggingPasteboard];
     NSArray<NSURL*>* urls = [pb readObjectsForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
     if (!urls || urls.count == 0)
         return NO;
     if (self.window)
         [self.window makeKeyAndOrderFront:nil];
+
+    if (g_FileDropWithPosCallback)
+    {
+        NSMutableArray<NSString*>* paths = [NSMutableArray arrayWithCapacity:urls.count];
+        for (NSURL* url in urls)
+        {
+            if (url.path.length > 0)
+                [paths addObject:url.path];
+        }
+        if (paths.count > 0)
+        {
+            NSString* joined = [paths componentsJoinedByString:@"\n"];
+            g_FileDropWithPosCallback(joined.UTF8String, (float)loc.x, (float)loc.y, (__bridge void*)self.window);
+        }
+        return YES;
+    }
+
     for (NSURL* url in urls)
     {
         const char* path = url.path.UTF8String;
@@ -889,6 +988,16 @@ static bool ImGui_ImplOSX_HandleEvent(NSEvent* event, NSView* view)
         return io.WantCaptureMouse;
     }
 
+    if (event.type == NSEventTypeMagnify)
+    {
+        NSPoint mousePoint = event.locationInWindow;
+        mousePoint = [view convertPoint:mousePoint fromView:nil];
+        if (![view isFlipped])
+            mousePoint.y = view.bounds.size.height - mousePoint.y;
+        io.AddMousePosEvent((float)mousePoint.x, (float)mousePoint.y);
+        return io.WantCaptureMouse;
+    }
+
     if (event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp)
     {
         if ([event isARepeat])
@@ -955,7 +1064,7 @@ static void ImGui_ImplOSX_AddTrackingArea(NSView* _Nonnull view)
     ImGuiContext* ownerCtx = bd->Context;
     __weak NSView* weakView = view;
     NSEventMask eventMask = 0;
-    eventMask |= NSEventMaskMouseMoved | NSEventMaskScrollWheel;
+    eventMask |= NSEventMaskMouseMoved | NSEventMaskScrollWheel | NSEventMaskMagnify;
     eventMask |= NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp | NSEventMaskLeftMouseDragged;
     eventMask |= NSEventMaskRightMouseDown | NSEventMaskRightMouseUp | NSEventMaskRightMouseDragged;
     eventMask |= NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp | NSEventMaskOtherMouseDragged;
@@ -978,7 +1087,7 @@ static void ImGui_ImplOSX_AddTrackingArea(NSView* _Nonnull view)
                 ImGui::SetCurrentContext(prevCtx);
                 return nil;
             }
-            if (event.type == NSEventTypeMouseMoved || event.type == NSEventTypeScrollWheel)
+            if (event.type == NSEventTypeMouseMoved || event.type == NSEventTypeScrollWheel || event.type == NSEventTypeMagnify)
             {
                 if (curBd) curBd->HadMouseInside = true;
             }

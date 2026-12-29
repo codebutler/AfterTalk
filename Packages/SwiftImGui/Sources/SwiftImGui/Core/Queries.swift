@@ -11,6 +11,66 @@ public enum UI {
         ImGui.GetMousePos()
     }
 
+    /// Global screen pointer coordinates (works across separate native OS windows on macOS/Linux,
+    /// and matches `mousePos` in single-window / WASI mode).
+    @MainActor
+    public static var globalMousePos: ImVec2 {
+        if NativeWindowManager.shared.isEnabled,
+           let globalPt = NativeWindowManager.shared.globalPointerLocation() {
+            return globalPt
+        }
+        return ImGui.GetMousePos()
+    }
+
+    /// Live OS-level external file drag-hover state across macOS, Linux SDL3, and WASI.
+    @MainActor
+    public static var externalFileDragState: ExternalFileDragState {
+        Application.externalFileDragState
+    }
+
+    /// Returns the OS-level external file drag-hover position in the currently rendering window's
+    /// ImGui coordinate space, or `nil` if no external drag is hovering this window.
+    @MainActor
+    public static func externalFileDragPositionInCurrentWindow() -> ImVec2? {
+        let drag = Application.externalFileDragState
+        guard drag.isActive else { return nil }
+        if NativeWindowManager.shared.isEnabled {
+            guard let curKey = NativeWindowManager.shared.currentRenderingWindowKey,
+                  drag.windowKey == curKey else {
+                return nil
+            }
+            return drag.position
+        }
+        return drag.position
+    }
+
+    /// Returns the current mouse pointer position in the currently rendering window's ImGui
+    /// coordinate space even while the mouse button is held down from dragging in another window.
+    @MainActor
+    public static func pointerPositionInCurrentWindow() -> ImVec2? {
+        if NativeWindowManager.shared.isEnabled {
+            guard let curKey = NativeWindowManager.shared.currentRenderingWindowKey else {
+                return nil
+            }
+            return NativeWindowManager.shared.pointerLocation(inWindowKey: curKey)
+        }
+        return ImGui.GetMousePos()
+    }
+
+    /// Returns the currently rendering top-level window's screen bounding rect in global screen
+    /// coordinates (matching `globalMousePos`) across both native multi-window and single-window modes.
+    @MainActor
+    public static func currentWindowScreenRect() -> (minX: Float, minY: Float, maxX: Float, maxY: Float) {
+        let size = ImGui.GetWindowSize()
+        if NativeWindowManager.shared.isEnabled,
+           let curKey = NativeWindowManager.shared.currentRenderingWindowKey,
+           let origin = NativeWindowManager.shared.windowOriginTopLeft(forKey: curKey) {
+            return (minX: origin.x, minY: origin.y, maxX: origin.x + size.x, maxY: origin.y + size.y)
+        }
+        let pos = ImGui.GetWindowPos()
+        return (minX: pos.x, minY: pos.y, maxX: pos.x + size.x, maxY: pos.y + size.y)
+    }
+
     /// Whether a mouse button is currently held down.
     public static func isMouseDown(_ button: ImGuiMouseButton = 0) -> Bool {
         ImGui.IsMouseDown(button)
@@ -117,6 +177,11 @@ public enum UI {
     /// Whether the last item is hovered.
     public static func isItemHovered(_ flags: ImGuiHoveredFlags = 0) -> Bool {
         ImGui.IsItemHovered(flags)
+    }
+
+    /// Whether the last item is active (e.g. mouse button currently held on it).
+    public static var isItemActive: Bool {
+        ImGui.IsItemActive()
     }
 
     /// Whether any widget item is currently hovered.
@@ -416,6 +481,23 @@ public enum UI {
             return ImGui.CalcTextSize(text, nil, false, wrapWidth)
         }
         return ImGui.CalcTextSize(text, nil, false, wrapWidth)
+    }
+
+    @MainActor
+    private static var pendingPinchMagnification: Float = 0
+
+    /// Records a native trackpad pinch-to-zoom magnification delta (e.g. macOS `NSEvent.magnification`).
+    @MainActor
+    public static func addPinchMagnification(_ delta: Float) {
+        pendingPinchMagnification += delta
+    }
+
+    /// Returns and clears any accumulated native trackpad pinch-to-zoom magnification delta for this frame.
+    @MainActor
+    public static func consumePinchMagnification() -> Float {
+        let delta = pendingPinchMagnification
+        pendingPinchMagnification = 0
+        return delta
     }
 
     /// Forward a native macOS Edit menu command (Cut/Copy/Paste/Select All) into Dear ImGui's active text input.

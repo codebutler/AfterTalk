@@ -109,7 +109,7 @@ extension MCPToolRegistrar {
                 requestedType: args["requested_type"]?.stringValue,
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
                 credentials: decodeOpt(CredentialRef.self, args["credentials"]),
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 15.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 15.0
             )
             let extra: [Tool.Content] = png.map { [.image($0, mimeType: "image/png")] } ?? []
             return MCPValueCodec.result(payload, extraContent: extra)
@@ -141,7 +141,7 @@ extension MCPToolRegistrar {
                 imageBase64: args["image_base64"]?.stringValue,
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
                 credentials: decodeOpt(CredentialRef.self, args["credentials"]),
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 15.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 15.0
             ))
         }
 
@@ -169,7 +169,7 @@ extension MCPToolRegistrar {
                 defaultTarget: args["default_target"]?.stringValue,
                 zone: args["zone"]?.stringValue,
                 checkOnly: args["check_only"]?.boolValue ?? false,
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 30.0,
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 30.0,
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
                 credentials: decodeOpt(CredentialRef.self, args["credentials"])
             ))
@@ -192,7 +192,7 @@ extension MCPToolRegistrar {
                 host: args["host"]?.stringValue,
                 port: args["port"]?.intValue.flatMap { UInt16(exactly: $0) },
                 zone: args["zone"]?.stringValue,
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 3.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 3.0
             ))
         }
 
@@ -226,7 +226,7 @@ extension MCPToolRegistrar {
                 params: args["params"]?.objectValue,
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
                 credentials: decodeOpt(CredentialRef.self, args["credentials"]),
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 3.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 3.0
             ))
         }
 
@@ -255,7 +255,7 @@ extension MCPToolRegistrar {
                 keepSession: args["keep_session"]?.boolValue ?? false,
                 refresh: args["refresh"]?.boolValue ?? false,
                 useTileProtocol: args["use_tile_protocol"]?.boolValue,
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 4.0,
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 4.0,
                 maxWidth: args["max_width"]?.intValue,
                 maxHeight: args["max_height"]?.intValue,
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
@@ -313,7 +313,7 @@ extension MCPToolRegistrar {
                 maxHeight: args["max_height"]?.intValue,
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
                 credentials: decodeOpt(CredentialRef.self, args["credentials"]),
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 4.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 4.0
             )
             let extra: [Tool.Content] = png.map { [.image($0, mimeType: "image/png")] } ?? []
             return MCPValueCodec.result(payload, extraContent: extra)
@@ -358,13 +358,13 @@ extension MCPToolRegistrar {
                 windowID: args["window_id"]?.stringValue,
                 windowTitle: args["window_title"]?.stringValue,
                 mode: args["mode"]?.stringValue,
-                fps: args["fps"]?.doubleValue,
-                durationSeconds: args["duration_seconds"]?.doubleValue ?? 3.0,
+                fps: args["fps"]?.numericDoubleValue,
+                durationSeconds: args["duration_seconds"]?.numericDoubleValue ?? 3.0,
                 scaleToFit: args["scale_to_fit"]?.boolValue ?? true,
                 keepSession: args["keep_session"]?.boolValue ?? false,
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
                 credentials: decodeOpt(CredentialRef.self, args["credentials"]),
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 5.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 5.0
             ))
         }
 
@@ -403,7 +403,7 @@ extension MCPToolRegistrar {
                 creator: args["creator"]?.stringValue,
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
                 credentials: decodeOpt(CredentialRef.self, args["credentials"]),
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 10.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 10.0
             ))
         }
 
@@ -428,7 +428,7 @@ extension MCPToolRegistrar {
                 appName: args["app"]?.stringValue,
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
                 credentials: decodeOpt(CredentialRef.self, args["credentials"]),
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 6.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 6.0
             ))
         }
 
@@ -456,15 +456,15 @@ extension MCPToolRegistrar {
                 anaSessionID: args["ana_session_id"]?.stringValue,
                 filePath: args["file_path"]?.stringValue,
                 chime: args["chime"]?.boolValue ?? false,
-                toneHz: args["tone_hz"]?.doubleValue,
-                durationSeconds: args["duration_seconds"]?.doubleValue,
+                toneHz: args["tone_hz"]?.numericDoubleValue,
+                durationSeconds: args["duration_seconds"]?.numericDoubleValue,
                 codec: args["codec"]?.stringValue,
-                sampleRateHz: args["sample_rate_hz"]?.doubleValue,
-                gain: args["gain"]?.doubleValue,
+                sampleRateHz: args["sample_rate_hz"]?.numericDoubleValue,
+                gain: args["gain"]?.numericDoubleValue,
                 paceRealTime: args["pace_real_time"]?.boolValue ?? true,
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
                 credentials: decodeOpt(CredentialRef.self, args["credentials"]),
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 3.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 3.0
             ))
         }
 
@@ -503,11 +503,11 @@ extension MCPToolRegistrar {
                 message: args["message"]?.stringValue,
                 adminName: args["admin_name"]?.stringValue,
                 sinceSequence: args["since_sequence"]?.intValue.flatMap { $0 >= 0 ? UInt64($0) : nil },
-                waitSeconds: args["wait_seconds"]?.doubleValue ?? args["wait_seconds"]?.intValue.map(Double.init),
+                waitSeconds: args["wait_seconds"]?.numericDoubleValue,
                 disconnectSession: args["disconnect_session"]?.boolValue ?? false,
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
                 credentials: decodeOpt(CredentialRef.self, args["credentials"]),
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? args["timeout_seconds"]?.intValue.map(Double.init) ?? 4.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 4.0
             ))
         }
         // MARK: Timbuktu Pro (`timbuktu_*`)
@@ -525,7 +525,7 @@ extension MCPToolRegistrar {
             MCPValueCodec.result(try await backend.timbuktuDiscover(
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
                 zone: args["zone"]?.stringValue,
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 2.5
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 2.5
             ))
         }
 
@@ -547,7 +547,7 @@ extension MCPToolRegistrar {
                 target: try reqString(args, "target"),
                 service: args["service"]?.stringValue,
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 5.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 5.0
             ))
         }
 
@@ -571,7 +571,7 @@ extension MCPToolRegistrar {
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
                 credentials: decodeOpt(CredentialRef.self, args["credentials"]),
                 settleMilliseconds: args["settle_ms"]?.intValue,
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 8.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 8.0
             )
             return MCPValueCodec.result(payload, extraContent: [.image(png, mimeType: "image/png")])
         }
@@ -611,7 +611,7 @@ extension MCPToolRegistrar {
                 settleMilliseconds: args["settle_ms"]?.intValue,
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
                 credentials: decodeOpt(CredentialRef.self, args["credentials"]),
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 8.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 8.0
             )
             let extra: [Tool.Content] = png.map { [.image($0, mimeType: "image/png")] } ?? []
             return MCPValueCodec.result(payload, extraContent: extra)
@@ -639,7 +639,7 @@ extension MCPToolRegistrar {
                 attachments: args["attachments"]?.arrayValue?.compactMap(\.stringValue),
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
                 credentials: decodeOpt(CredentialRef.self, args["credentials"]),
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 10.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 10.0
             ))
         }
 
@@ -661,7 +661,7 @@ extension MCPToolRegistrar {
                 target: try reqString(args, "target"),
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
                 credentials: decodeOpt(CredentialRef.self, args["credentials"]),
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 15.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 15.0
             )
             let extra: [Tool.Content] = png.map { [.image($0, mimeType: "image/png")] } ?? []
             return MCPValueCodec.result(payload, extraContent: extra)
@@ -691,7 +691,7 @@ extension MCPToolRegistrar {
                 imageBase64: args["image_base64"]?.stringValue,
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
                 credentials: decodeOpt(CredentialRef.self, args["credentials"]),
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 15.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 15.0
             ))
         }
     }

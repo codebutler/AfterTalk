@@ -2,6 +2,24 @@
 
 ## Critical Workflow Rules
 
+### Real End-to-End Verification - REQUIRED Before Closing Any Ticket
+**CRITICAL**: Real end-to-end verification is **MANDATORY** before considering any ticket done, merging a feature/fix PR, or closing a GitHub issue. Compiling (`swift build`) and passing mock or in-process loopback unit tests are necessary regression checks, **NEVER** sufficient proof that a ticket is complete.
+
+1. **OS / Emulator / Compatibility / Protocol tickets** (System 6, System 7, Mac OS 8/9, Mac OS X, Apple IIgs/IIe, A/UX 3.1.1, NetBoot, printers, Retro Proxy, ARAP, etc.):
+   - **MUST** be verified live end-to-end against the real guest OS or emulator (QEMU, Snow in headless Linux Docker, GSport/KEGS, or real hardware) with real captured proof (screenshots, logs, packet traces, or test-matrix results).
+   - Spec audits, binary reverse-engineering, and in-process loopback tests alone do **not** complete the ticket.
+2. **Web Demo / WASI tickets**:
+   - **MUST** be tested live in a real headless browser against the built Web Demo (`AfterTalkEmbed.wasm` + booted Classic Mac), verifying the actual rendered UI and behavior end-to-end.
+3. **Desktop GUI / UX tickets**:
+   - **MUST** capture and visually inspect real 2× Retina headless offscreen Metal screenshots (Light & Dark Platinum) of every affected window, dialog, and interactive state.
+4. **Daemon / OS Integration / CLI / MCP tickets** (AirPrint, FUSE, FSKit, backups, serial/TashTalk, etc.):
+   - **MUST** exercise the real end-to-end runtime path (real client, server, daemon, or OS API), not solely mocked unit tests.
+5. **When real end-to-end verification is blocked or pending**:
+   - **NEVER** close the GitHub issue (`Closes #N` / `Fixes #N` is strictly forbidden — use `Part of #N` or `Refs #N` instead).
+   - **NEVER** enable auto-merge or mark the ticket done.
+   - Keep the PR in **Draft** (or explicitly flag the unverified blocker to the user).
+   - **NEVER** advertise the target or feature as verified or supported in `README.md`, `website/`, or the Compatibility Matrix until the live end-to-end run passes.
+
 ### Log File Analysis - ALWAYS Use Subagent
 **IMPORTANT**: When analyzing log files (*.log, debug output, packet captures, etc.):
 1. **NEVER** read large log files directly into the primary context
@@ -42,10 +60,10 @@ Quick reference for which spec to consult:
 1. **NEVER** invent clean-room/placeholder wire protocols, guess undocumented fields, or rely solely on black-box packet sniffing when the original Classic Mac OS binary is available.
 2. **ALWAYS** check `docs/reverse-engineering/` first, and if a protocol or quirk is not yet documented there, decompile and inspect the original Classic Mac OS 68k/PPC/Mach-O binary (system extension, control panel, driver, shared library, or resource `CODE`/`DRVR`/`PDEF`/`dcmp`/PEF fragment extracted from local System 7.x / Mac OS 8.x / Mac OS 9.x / OS X disk images) **before** sniffing or writing protocol code, to confirm exact wire structs, opcodes, auth transforms, padding, and state machines.
 3. **THEN** cross-verify the implementation against live packet captures and real Classic Mac OS VMs in QEMU.
-4. **NEVER** merge or advertise an implementation as interoperable if its wire format has not been verified against authoritative specifications or the original binary; any prototype with unverified framing **MUST** remain a Draft PR with an explicit note.
+4. **NEVER** merge, close the tracking issue, or advertise an implementation as interoperable if its wire format has not been verified against authoritative specifications/the original binary **and** tested live end-to-end against the real target; any unverified prototype **MUST** remain a Draft PR using `Part of #N` / `Refs #N` (never `Closes #N` / `Fixes #N`).
 5. **NEVER treat mock-agent loopback tests as proof of Classic Mac wire compatibility.** Tests written against your own mock client/server prove internal codec round-trip consistency only — they will happily pass on completely invented wire formats (as happened with `"ANA1"`, `'PBLK'`/`'PEND'`, ARAP `0x16 0x10 0x02`, ImageWriter ASCII status, and Mac OS 9's 16-byte inner-SHA1 HMAC bug). Every protocol PR **MUST** include a **Protocol Verification Proof** section in the PR description citing:
-   - Exact authoritative spec sections and/or `docs/reverse-engineering/*.md` binary findings (OS/app version, filename, SHA-256, resource/fragment ID, function symbol/offset), **and/or**
-   - Live packet capture / QEMU interop results against real Classic Mac OS (`Mac7` / `Mac9`).
+   - Exact authoritative spec sections and/or `docs/reverse-engineering/*.md` binary findings (OS/app version, filename, SHA-256, resource/fragment ID, function symbol/offset), **and**
+   - Live end-to-end packet capture / emulator / hardware interop results against the real guest OS (e.g., `Mac7` / `Mac9`, Snow, GSport/KEGS, or real hardware) — required before exiting Draft, enabling auto-merge, or closing the issue (see [Real End-to-End Verification - REQUIRED Before Closing Any Ticket](#real-end-to-end-verification---required-before-closing-any-ticket)).
 6. **Cite binary findings** in your 3-level protocol doc comments (e.g., exact Classic Mac OS version, extension/driver filename, fragment/resource ID, function symbol or offset).
 7. **NEVER commit copyrighted Apple/third-party binaries, ROMs, disk images, or raw Ghidra dumps to git.** Keep all extracted binaries, `.gpr` Ghidra projects, and raw disassembly dumps outside the repo in `~/AfterTalkRE/`. Commit **only** clean-room markdown analysis specs and diff tables under `docs/reverse-engineering/`.
 
@@ -91,11 +109,12 @@ Documentation is mandatory at **all three levels**:
 xcodegen generate
 ```
 
-### Verify Your Work - ALWAYS Test After Changes
-**IMPORTANT**: After implementing or fixing protocol code:
-1. **Build first**: `swift build`
-2. **ALWAYS redirect output to a file** - debug output will destroy context
-3. **Use a subagent to analyze test output** if debugging is needed
+### Verify Your Work - ALWAYS Test End-to-End After Changes
+**IMPORTANT**: Every non-docs change **MUST** pass both build/unit-test checks and the required live end-to-end verification in [Real End-to-End Verification - REQUIRED Before Closing Any Ticket](#real-end-to-end-verification---required-before-closing-any-ticket) before you mark a ticket done, enable auto-merge, or close an issue:
+1. **Build and run unit tests first**: `swift build` and `swift test` (regression checks only — **never** sufficient on their own to close a ticket).
+2. **Run real end-to-end verification** for the target surface (real guest OS/emulator/hardware, live headless browser Web Demo, 2× Retina headless offscreen Metal Light & Dark GUI screenshots, or real daemon/CLI/MCP/OS runtime path) and capture proof (screenshots, logs, packet traces, or test-matrix output). If blocked, keep the PR in **Draft**, use `Part of #N` / `Refs #N` (never `Closes #N` / `Fixes #N`), and do not enable auto-merge.
+3. **ALWAYS redirect verbose command/test output to a file** - debug output will destroy context.
+4. **Use a subagent to analyze test output** if debugging is needed.
 
 ```bash
 # CORRECT - redirect to file, check exit status
@@ -145,22 +164,26 @@ chore: prune stale screenshot fixtures
 4. **Purely non-UI, non-bug-fix PRs** (e.g., docs-only, CI config, internal refactors): must explicitly note `Screenshots / Media: N/A (no UI changes or visual bug fix)` in the PR description.
 
 ### Documentation & Screenshots — Keep In Sync
-**IMPORTANT**: AfterTalk maintains a clean separation between its human-facing front door (`README.md`) and its dense technical, CLI, packaging, and protocol reference (`docs/REFERENCE.md`). Every PR that adds or modifies user-facing features, CLI commands/flags, MCP tools, transports, protocols, services, GUI screens/dialogs, platforms, or library targets:
+**IMPORTANT**: AfterTalk maintains three synced documentation surfaces: the concise human-facing front door (`README.md`), the dense technical/CLI/protocol reference (`docs/REFERENCE.md`), and the public Astro/Starlight documentation site (`website/src/content/docs/docs/` + paired Light/Dark screenshots in `website/public/gui/{light,dark}/`). Every PR that adds or modifies user-facing features, CLI commands/flags, MCP tools, transports, protocols, services, GUI screens/dialogs/shortcuts, platforms, or library targets **MUST** update all applicable surfaces in the **same PR**:
 1. **Keep `README.md` concise and human-readable (~150–200 lines max, leading with file sharing)**:
-   - **Every PR that adds a new top-level capability, protocol, transport, service, or GUI tool MUST update BOTH `README.md` (including the `## All features & reference guides` table, keeping `README.md` concise) AND `docs/REFERENCE.md`.**
+   - **Every PR that adds a new top-level capability, protocol, transport, service, or GUI tool MUST update `README.md` (including the `## All features & reference guides` table, keeping `README.md` concise), `docs/REFERENCE.md`, AND the matching website doc pages.**
    - **NEVER** dump walls of CLI flags, protocol tables, or low-level specs back into `README.md`.
    - Also update `README.md` whenever installation steps, featured workflows, or showcase links/screenshots change.
 2. **Keep `docs/REFERENCE.md` complete and accurate**:
    - Put exhaustive CLI, REPL, protocol, packaging, and project structure details in `docs/REFERENCE.md`.
-   - **MUST** verify every CLI command and flag documented in `README.md` and `docs/REFERENCE.md` matches the actual `ArgumentParser` definitions in `Sources/AfterTalkCLI/`.
-3. **Keep `docs/screenshots/` clean and theme-paired**:
+   - **MUST** verify every CLI command and flag documented in `README.md`, `docs/REFERENCE.md`, and `website/src/content/docs/docs/cli.md` matches the actual `ArgumentParser` definitions in `Sources/AfterTalkCLI/`.
+3. **Keep the Starlight website docs (`website/src/content/docs/docs/`) and screenshots (`website/public/gui/{light,dark}/`) in sync**:
+   - **Every PR that adds or changes a user-facing GUI screen, dialog, toolbar, previewer, service, transport, protocol feature, CLI command/flag, or MCP tool MUST update the corresponding page(s) in `website/src/content/docs/docs/`** (`start.md`, `install.mdx`, `transports.md`, `compatibility.mdx`, `troubleshooting.md`, `file-sharing.md`, `printing.md`, `remote.md`, `linking.md`, `retro-proxy.md`, `peers.md`, `routing.md`, `dial-in.md`, `time.md`, `netboot.md`, `network-tools.md`, `customization.md`, `cli.md`, `mcp.md`, `embed.md`) and `website/src/navigation.mjs` if adding a new page.
+   - **Paired Light & Dark GUI screenshots:** When adding a new GUI window/dialog/previewer or materially changing an existing one, capture and commit paired Light & Dark 2× Retina headless offscreen Metal screenshots under `website/public/gui/light/<name>.png` and `website/public/gui/dark/<name>.png` and embed them in the relevant website guide.
+   - **Verify before pushing:** Run `cd website && bun run build && bun run check` (removing `website/dist` before committing) so links, frontmatter, and assets are guaranteed clean.
+4. **Keep `docs/screenshots/` clean and theme-paired**:
    - Every `AfterTalkGUI` screenshot in `docs/screenshots/` **MUST** be paired in **both Light and Dark Platinum** (`--light` / `--dark`), captured with an isolated clean `$HOME` (no personal servers, IPs, or usernames), and embedded in `README.md` with a theme-aware `<picture>` element.
    - **NEVER fake screenshots or synthesize third-party app windows**: Never paint fake UTM, QEMU, macOS, or third-party app chrome/titlebars, and never present synthetic mock/placeholder framebuffers as real Classic Mac screens.
    - **Compositing real captured windows is allowed**: Composite macOS desktop hero screenshots (`docs/screenshots/aftertalk-action.png` and `aftertalk-action-dark.png`) **MUST** use only **real captured `AfterTalkGUI` windows** — AfterTalk's own Platinum Remote Control window displaying a genuine Classic Mac OS desktop capture alongside Platinum Finder, Chooser, Floating Toolbar, and Get Info — composited cleanly onto a Light/Dark desktop backdrop and menu bar with natural drop shadows.
    - Keep real Classic Mac OS captures unchanged from `docs/test-matrix/artifacts/`.
    - **Modern native Wayland only for Linux screenshots (NEVER X11)**: Every Linux desktop screenshot used in `README.md`, documentation, or PRs **MUST** be captured on a **modern native Wayland** compositor (`SDL_VIDEODRIVER=wayland`, Sway + `grim` via `./scripts/test-wayland-headless.sh`) — **never** X11, XWayland, or XFCE/Xvfb.
    - **Full capture playbook**: See `docs/testing/SCREENSHOTS.md` for exact recipes and pitfalls covering headless offscreen Metal (`AFTERTALK_FORCE_ACTIVE=1`), macOS UTM VM Finder captures (`SSH_ASKPASS_REQUIRE=force` + `open -a Terminal`), Ubuntu 24.04 Nautilus/Wayland Docker Sway (`ADW_DEBUG_COLOR_SCHEME`, FUSE 3 mounted sidebar volume, `G_RESOURCE_OVERLAYS`), headless QEMU Classic Mac OS 9.2.2 captures, and website verification.
-4. Non-user-facing PRs (internal refactors, test-only changes, bug fixes with no user-visible behavior change) do not need `README.md` or `docs/REFERENCE.md` updates.
+5. Non-user-facing PRs (internal refactors, test-only changes, bug fixes with no user-visible behavior change) do not need `README.md`, `docs/REFERENCE.md`, or `website/` doc updates.
 
 ### User-Facing Branding — Never Expose "AfterTalkGUI"
 **IMPORTANT**: Never display `"AfterTalkGUI"` in any user-facing UI, CLI help/output, MCP tool/resource/error text, packaging description, README, or website copy — always refer to the app as `"AfterTalk"` (or `"the AfterTalk desktop app"` when distinguishing from the headless CLI/MCP). Keep `"AfterTalkGUI"` strictly for internal SwiftPM target names, source paths (`Sources/AfterTalkGUI/`), resource bundle names, `UserDefaults` keys, and existing `Application Support/AfterTalkGUI/` storage paths. For app icon, menu bar template icon, favicon, and derived icon regeneration rules, see [`docs/ICONS.md`](docs/ICONS.md).

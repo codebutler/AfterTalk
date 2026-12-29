@@ -13,6 +13,7 @@ import AFPSession
 import AfterTalkClient
 import AppleTalkCore
 import CImGui
+import ClassicMacArchives
 import Shared
 import SwiftImGui
 import Utilities
@@ -35,6 +36,7 @@ extension PlatformBridge {
     nonisolated static var skipsSetupWizardByDefault: Bool { false }
     nonisolated static var supportsDesktopServices: Bool { true }
     nonisolated static var supportsSNTP: Bool { true }
+    nonisolated static var supportsAirPrintBridge: Bool { true }
     #if os(macOS)
     nonisolated static var supportsPrivilegedHelper: Bool { true }
     #else
@@ -572,6 +574,49 @@ extension PlatformBridge {
 
     nonisolated static func finalizeExportDirectory(at url: URL) {
         _ = url
+    }
+
+    /// Read a local file's data fork and optional companion resource fork off the Swift
+    /// cooperative thread pool (checking `maxBytes` before reading into memory).
+    nonisolated static func readLocalFileForksAsync(
+        at url: URL,
+        maxBytes: Int64
+    ) async throws -> (dataFork: Data, resourceFork: Data?) {
+        try await withCheckedThrowingContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let fm = FileManager.default
+                    var isDir: ObjCBool = false
+                    guard fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
+                        throw ClassicMacArchiveError.invalidFormat("Selected item '\(url.lastPathComponent)' is not a regular file")
+                    }
+                    let attrs = try fm.attributesOfItem(atPath: url.path)
+                    let size: Int64 = {
+                        if let n = attrs[.size] as? Int64 { return n }
+                        if let n = attrs[.size] as? UInt64 { return Int64(clamping: n) }
+                        if let n = attrs[.size] as? Int { return Int64(n) }
+                        if let n = attrs[.size] as? NSNumber { return n.int64Value }
+                        return 0
+                    }()
+                    guard size > 0, size <= maxBytes else {
+                        throw ClassicMacArchiveError.archiveLimitExceeded(
+                            "'\(url.lastPathComponent)' is empty or exceeds the \(maxBytes / (1024 * 1024)) MB local unpack limit"
+                        )
+                    }
+                    let dataFork = try Data(contentsOf: url)
+                    var rsrcFork: Data? = MetadataPreserver.readResourceFork(at: url.path)
+                    if rsrcFork == nil || rsrcFork?.isEmpty == true {
+                        if let xattrRsrc = PlatformBridge.readXattr(url.path, name: "com.apple.ResourceFork"),
+                           !xattrRsrc.isEmpty {
+                            rsrcFork = xattrRsrc
+                        }
+                    }
+                    cont.resume(returning: (dataFork, rsrcFork))
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
     }
 
     // MARK: - Image Codecs & Extended Attributes

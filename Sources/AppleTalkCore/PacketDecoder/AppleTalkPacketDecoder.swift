@@ -278,7 +278,7 @@ public enum AppleTalkPacketDecoder {
         interface: String = "",
         id: UInt64 = 0
     ) -> DecodedAppleTalkPacket? {
-        guard frame.count >= 14, let parsed = EtherTalkFramer.parse(frame) else {
+        guard frame.count >= 14, let parsed = EtherTalkFramer.parseDetailed(frame) else {
             return nil
         }
 
@@ -301,7 +301,7 @@ public enum AppleTalkPacketDecoder {
             typeOffset = 16
         }
         let typeOrLen = readUInt16BE(frame, at: typeOffset) ?? 0
-        let isEthernetII = (typeOrLen == EtherTalkConstants.appleTalkPID || typeOrLen == EtherTalkConstants.aarpPID)
+        let isEthernetII = (parsed.framing == .phase1EthernetII)
         let payloadStartInFrame = typeOffset + 2 + (isEthernetII ? 0 : 8)
 
         var l2Details: [(field: String, value: String)] = [
@@ -311,6 +311,9 @@ public enum AppleTalkPacketDecoder {
         ]
         if let vlanID {
             l2Details.append(("VLAN ID", "\(vlanID)"))
+        }
+        if parsed.hadPadded8023Length {
+            l2Details.append(("Wire Doctor", "Tolerated 4-byte-padded 802.3 length (\(typeOrLen)B -> \(8 + parsed.payload.count)B; BlueSCSI-v2 #400)"))
         }
 
         if !parsed.isAppleTalk {

@@ -188,6 +188,8 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
     /// Non-extended LocalTalk ports (`.ltoUDP`, `.tashTalk`) always serve Phase 1 non-extended
     /// RTMP/ZIP automatically regardless of this flag.
     public var phase1TransitionEnabled: Bool
+    /// Enable automatic USB hotplug reconnect recovery on `.tashTalk` ports (`tashrouter #12`).
+    public var tashTalkHotplugEnabled: Bool
     /// Wire-level forwarding and zone-export policy.
     public var forwardingPolicy: PortForwardingPolicy
 
@@ -219,6 +221,7 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
         localPort: UInt16 = AURPConstants.defaultPort,
         passiveOnly: Bool = false,
         phase1TransitionEnabled: Bool = false,
+        tashTalkHotplugEnabled: Bool = true,
         forwardingPolicy: PortForwardingPolicy = .unrestricted
     ) {
         self.id = id ?? "\(kind.rawValue):\(interface)"
@@ -232,12 +235,13 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
         self.localPort = localPort
         self.passiveOnly = passiveOnly
         self.phase1TransitionEnabled = phase1TransitionEnabled
+        self.tashTalkHotplugEnabled = tashTalkHotplugEnabled
         self.forwardingPolicy = forwardingPolicy
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, kind, interface, seedMode, networkRange, zones, defaultZone
-        case preferredNode, localPort, passiveOnly, phase1TransitionEnabled, forwardingPolicy
+        case preferredNode, localPort, passiveOnly, phase1TransitionEnabled, tashTalkHotplugEnabled, forwardingPolicy
     }
 
     public init(from decoder: any Decoder) throws {
@@ -253,6 +257,7 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
         self.localPort = try c.decodeIfPresent(UInt16.self, forKey: .localPort) ?? AURPConstants.defaultPort
         self.passiveOnly = try c.decodeIfPresent(Bool.self, forKey: .passiveOnly) ?? false
         self.phase1TransitionEnabled = try c.decodeIfPresent(Bool.self, forKey: .phase1TransitionEnabled) ?? false
+        self.tashTalkHotplugEnabled = try c.decodeIfPresent(Bool.self, forKey: .tashTalkHotplugEnabled) ?? true
         self.forwardingPolicy = try c.decodeIfPresent(PortForwardingPolicy.self, forKey: .forwardingPolicy) ?? .unrestricted
     }
 
@@ -277,7 +282,7 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
         if kind == .tashTalk {
             let dev = TashTalkConstants.parseSpec(interface) ?? interface.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !dev.isEmpty else {
-                throw RouterConfigError.invalidPortSpec("TashTalk port '\(id)' requires a serial device path.")
+                throw RouterConfigError.invalidPortSpec("TashTalk port '\(id)' requires a serial device path or 'auto'.")
             }
         }
         switch seedMode {
@@ -404,6 +409,11 @@ public struct RouterPortConfig: Identifiable, Equatable, Codable, Sendable {
             }
             iface = "\(parsed.group):\(parsed.port)"
             portID = "ltoudp"
+        } else if lowerHead == "tashtalk" {
+            // Shorthand `tashtalk:300:LocalTalk` or `tashtalk:nonseed` -> auto-discover via TashTalk v2 Self-ID
+            kind = .tashTalk
+            iface = TashTalkConstants.autoDeviceToken
+            portID = "tashtalk:auto"
         } else if lowerHead.hasPrefix("tashtalk@") {
             kind = .tashTalk
             let rest = String(head.dropFirst("tashtalk@".count))
@@ -528,6 +538,8 @@ public struct AppleTalkRouterConfig: Equatable, Sendable {
         public static let rtmpValidityInterval: Duration = .seconds(20)
         public static let zipQueryInterval: Duration = .seconds(10)
         public static let softSeedProbeTimeout: Duration = .milliseconds(1200)
+        /// Retry interval for non-seed Ethernet ZIP `GetNetInfo` / LocalTalk RTMP bootstrap probes (`tashrouter #6`).
+        public static let nonSeedProbeInterval: Duration = .seconds(2)
         public static let phase1TransitionRouting: Bool = false
     }
 
@@ -540,6 +552,8 @@ public struct AppleTalkRouterConfig: Equatable, Sendable {
     public var zipQueryInterval: Duration
     /// Probe timeout before a soft-seed port asserts its own seed configuration.
     public var softSeedProbeTimeout: Duration
+    /// Retry interval for non-seed port bootstrap probes (ZIP `GetNetInfo` on Ethernet, RTMP on LocalTalk; `tashrouter #6`).
+    public var nonSeedProbeInterval: Duration
     /// Enable EtherTalk Phase 1 Ethernet II (`0x809B` DDP / `0x80F3` AARP) transition routing
     /// alongside Phase 2 802.3 LLC/SNAP on Ethernet router ports.
     ///
@@ -553,6 +567,7 @@ public struct AppleTalkRouterConfig: Equatable, Sendable {
         rtmpValidityInterval: Duration = Defaults.rtmpValidityInterval,
         zipQueryInterval: Duration = Defaults.zipQueryInterval,
         softSeedProbeTimeout: Duration = Defaults.softSeedProbeTimeout,
+        nonSeedProbeInterval: Duration = Defaults.nonSeedProbeInterval,
         phase1TransitionRouting: Bool = Defaults.phase1TransitionRouting
     ) {
         self.ports = ports.map { port in
@@ -567,6 +582,7 @@ public struct AppleTalkRouterConfig: Equatable, Sendable {
         self.rtmpValidityInterval = rtmpValidityInterval
         self.zipQueryInterval = zipQueryInterval
         self.softSeedProbeTimeout = softSeedProbeTimeout
+        self.nonSeedProbeInterval = nonSeedProbeInterval
         self.phase1TransitionRouting = phase1TransitionRouting
     }
 
@@ -582,6 +598,7 @@ public struct AppleTalkRouterConfig: Equatable, Sendable {
         rtmpValidityInterval: Duration = Defaults.rtmpValidityInterval,
         zipQueryInterval: Duration = Defaults.zipQueryInterval,
         softSeedProbeTimeout: Duration = Defaults.softSeedProbeTimeout,
+        nonSeedProbeInterval: Duration = Defaults.nonSeedProbeInterval,
         phase1TransitionRouting: Bool = Defaults.phase1TransitionRouting
     ) throws -> AppleTalkRouterConfig {
         var resolved: [RouterPortConfig] = additionalPorts
@@ -603,6 +620,7 @@ public struct AppleTalkRouterConfig: Equatable, Sendable {
             rtmpValidityInterval: rtmpValidityInterval,
             zipQueryInterval: zipQueryInterval,
             softSeedProbeTimeout: softSeedProbeTimeout,
+            nonSeedProbeInterval: nonSeedProbeInterval,
             phase1TransitionRouting: phase1TransitionRouting
         )
         try config.validate()
@@ -756,6 +774,9 @@ public struct RouterStatsSnapshot: Equatable, Sendable {
     public let hopLimitDrops: UInt64
     public let noRouteDrops: UInt64
     public let checksumDrops: UInt64
+    /// Datagrams dropped for invalid source node `0x00` (including Linux 6.9+ `0.0` datagrams,
+    /// `lampmerchant/tashrouter #8`) or broadcast source node `0xFF`.
+    public let bogusSourceDrops: UInt64
 
     public init(
         totalForwarded: UInt64 = 0,
@@ -763,7 +784,8 @@ public struct RouterStatsSnapshot: Equatable, Sendable {
         totalLocalDelivered: UInt64 = 0,
         hopLimitDrops: UInt64 = 0,
         noRouteDrops: UInt64 = 0,
-        checksumDrops: UInt64 = 0
+        checksumDrops: UInt64 = 0,
+        bogusSourceDrops: UInt64 = 0
     ) {
         self.totalForwarded = totalForwarded
         self.totalDropped = totalDropped
@@ -771,6 +793,7 @@ public struct RouterStatsSnapshot: Equatable, Sendable {
         self.hopLimitDrops = hopLimitDrops
         self.noRouteDrops = noRouteDrops
         self.checksumDrops = checksumDrops
+        self.bogusSourceDrops = bogusSourceDrops
     }
 }
 
