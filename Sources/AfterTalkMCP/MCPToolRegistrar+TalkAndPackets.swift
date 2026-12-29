@@ -6,6 +6,7 @@
 
 #if !os(WASI)
 import Foundation
+import AppleTalkCore
 import MCP
 
 extension MCPToolRegistrar {
@@ -14,11 +15,30 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "talk_list_interfaces",
-            description: "List host Ethernet interfaces (with default route & BPF/XPC status) and USB serial devices (for TashTalk LocalTalk and ARAP dial-in). Host-only; requires no software on any remote Mac. Call first when choosing an interface for AppleTalk operations.",
-            inputSchema: objSchema(properties: [:]),
+            description: "List host Ethernet interfaces (with default route & BPF/XPC status) and USB serial devices (for TashTalk LocalTalk and ARAP dial-in). Optionally probes serial devices via TashTalk v2 Self-ID (0x04) when probe_tashtalk=true. Host-only; requires no software on any remote Mac. Call first when choosing an interface for AppleTalk operations.",
+            inputSchema: objSchema(properties: [
+                "probe_tashtalk": ["type": "boolean", "description": "Probe attached USB serial devices via TashTalk v2 Self-ID (0x04) to identify LocalTalk bridges and firmware versions (default false)."],
+            ]),
             annotations: [.readOnly, .idempotent, .closedWorld]
-        )) { _, _ in
-            MCPValueCodec.result(await backend.listInterfaces())
+        )) { args, _ in
+            var value = await backend.listInterfaces()
+            if args["probe_tashtalk"]?.boolValue == true {
+                let bridges = await TashTalkDiscovery.discoverDevices()
+                let encoded: [Value] = bridges.map { bridge in
+                    .object([
+                        "path": .string(bridge.device.path),
+                        "name": .string(bridge.device.name),
+                        "display_label": .string(bridge.displayLabel),
+                        "firmware_version": .string(bridge.selfID.displayVersion),
+                        "raw_identifier": .string("\(bridge.selfID.magic)\(bridge.selfID.rawVersion)"),
+                    ])
+                }
+                if case .object(var dict) = value {
+                    dict["tashtalk_bridges"] = .array(encoded)
+                    value = .object(dict)
+                }
+            }
+            return MCPValueCodec.result(value)
         }
 
         await ctx.add(Tool(
@@ -34,7 +54,7 @@ extension MCPToolRegistrar {
             let val = try await backend.listZones(
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
                 localOnly: args["local_only"]?.boolValue ?? false,
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 2.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 2.0
             )
             return MCPValueCodec.result(val)
         }
@@ -60,7 +80,7 @@ extension MCPToolRegistrar {
                 zone: args["zone"]?.stringValue,
                 probeAFP: args["probe_afp"]?.boolValue ?? true,
                 groupByMachine: args["group_by_machine"]?.boolValue ?? true,
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 3.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 3.0
             )
             return MCPValueCodec.result(val)
         }
@@ -120,7 +140,7 @@ extension MCPToolRegistrar {
                 port: args["port"]?.intValue.flatMap { UInt16(exactly: $0) },
                 ntpVersion: args["ntp_version"]?.intValue.flatMap { UInt8(exactly: $0) },
                 localTime: args["local_time"]?.boolValue ?? false,
-                timeoutSeconds: args["timeout_seconds"]?.doubleValue ?? 3.0
+                timeoutSeconds: args["timeout_seconds"]?.numericDoubleValue ?? 3.0
             )
             return MCPValueCodec.result(val)
         }
@@ -142,7 +162,7 @@ extension MCPToolRegistrar {
                 transport: decodeOpt(TransportSpec.self, args["transport"]),
                 protocols: args["protocols"]?.arrayValue?.compactMap(\.stringValue),
                 maxPackets: min(500, max(1, args["max_packets"]?.intValue ?? 50)),
-                durationSeconds: min(30.0, max(0.2, args["duration_seconds"]?.doubleValue ?? 5.0)),
+                durationSeconds: min(30.0, max(0.2, args["duration_seconds"]?.numericDoubleValue ?? 5.0)),
                 includeHex: args["include_hex"]?.boolValue ?? false,
                 redactCredentials: args["redact_credentials"]?.boolValue ?? true
             )

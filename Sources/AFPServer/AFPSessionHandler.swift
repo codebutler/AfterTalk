@@ -668,7 +668,7 @@ public actor AFPSessionHandler {
         // Directory ID 1 is the root's parent: its one child is the volume
         // (matched with authentic ASIP 6.2.0 MacRoman FastRelString, s1[0x2904c]).
         if directory == 1 {
-            guard case .name(let first)? = steps.first, MacRomanFastRelString.equal(first, entry.name) else {
+            guard case .name(let first)? = steps.first, config.macEncoding.equal(first, entry.name) else {
                 throw AFPVolumeError(.paramErr, "bad pathname")
             }
             directory = 2
@@ -706,7 +706,11 @@ public actor AFPSessionHandler {
         var reader = AFPRequestReader(payload, at: 2)
         let volumeID = try reader.u16()
         let directoryID = try reader.u32()
-        let pathname = try reader.pathname(allowUTF8: isAFP3)
+        let pathname = try reader.pathname(
+            allowUTF8: isAFP3,
+            encoding: config.macEncoding,
+            normalization: config.unicodeNormalization
+        )
         guard let entry = openVolumeEntry(volumeID) else { throw AFPVolumeError(.paramErr) }
         let (directory, name) = try await resolve(entry, directoryID, pathname)
         return (entry, directory, name, reader)

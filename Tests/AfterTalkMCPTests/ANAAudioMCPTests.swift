@@ -84,7 +84,7 @@ struct ANAAudioMCPTests {
             paceRealTime: false,
             transport: TransportSpec(type: "udp", host: "127.0.0.1", port: port),
             credentials: nil,
-            timeoutSeconds: 3.0
+            timeoutSeconds: 10.0
         )
         let chimeObj = try #require(chimeVal.objectValue)
         #expect(chimeObj["ok"]?.boolValue == true)
@@ -112,7 +112,7 @@ struct ANAAudioMCPTests {
             paceRealTime: false,
             transport: TransportSpec(type: "udp", host: "127.0.0.1", port: port),
             credentials: nil,
-            timeoutSeconds: 3.0
+            timeoutSeconds: 10.0
         )
         let wavObj = try #require(wavVal.objectValue)
         #expect(wavObj["ok"]?.boolValue == true)

@@ -120,12 +120,14 @@ public struct TransportSpec: Codable, Equatable, Sendable {
             return (.aurp(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: aurpLocalPort ?? AURPConstants.defaultPort), parsedAddress)
 
         case "tashtalk":
-            let dev = serialDevice ?? SerialPortDiscovery.availableDevices().first?.path
-            guard let dev, !dev.isEmpty else {
-                throw AfterTalkMCPError.invalidArgument("TashTalk transport requires 'serial_device' (no USB serial port auto-detected).")
+            let rawDev = serialDevice?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let rawDev, !rawDev.isEmpty {
+                let normalized = TashTalkConstants.isAutoSpec(rawDev)
+                    ? TashTalkConstants.autoDeviceToken
+                    : (TashTalkConstants.parseSpec(rawDev) ?? rawDev)
+                return (.tashTalk(device: normalized), parsedAddress)
             }
-            let normalized = TashTalkConstants.parseSpec(dev) ?? dev
-            return (.tashTalk(device: normalized), parsedAddress)
+            return (.tashTalk(device: TashTalkConstants.autoDeviceToken), parsedAddress)
 
         default:
             throw AfterTalkMCPError.invalidArgument("Unsupported transport type '\(inferredType)'. Expected tcp, ethertalk, ltoudp, aurp, tashtalk, bonjour, slp, or p2p.")
