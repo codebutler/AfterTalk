@@ -54,6 +54,7 @@ Quick reference for which spec to consult:
 - **AFP commands/responses**: `docs/specs/appletalk/Inside_AppleTalk_Second_Edition_1990_Chapter13_AppleTalk_Filing_Protocol.txt`, `docs/specs/appletalk/AppleTalk_Filing_Protocol_Version_2.1.txt`, and `docs/reverse-engineering/06-afp-appleshare.md` (UAMs, `FPChangePassword`, Attention flags, shutdown cadence, `FastRelString`)
 - **ASP session/write flow**: `docs/specs/appletalk/Inside_AppleTalk_Second_Edition_1990_Chapter11_AppleTalk_Session_Protocol.txt` and `docs/reverse-engineering/09-appletalk-core-aurp.md` (`.XPP` tickle/write quirks)
 - **ATP / ADSP / AARP / DDP / AURP**: `docs/specs/appletalk/Inside_AppleTalk_Second_Edition_1990_Chapter*.txt` (Chapters 2–10) and `docs/reverse-engineering/09-appletalk-core-aurp.md`
+- **AfterTalk P2P AppleTalk Protocol (Nostr/Trystero signaling, WebRTC DataChannels, `"ctrl"`/`"ddp"` framing, network remapping, isolation invariants)**: `docs/P2P_PROTOCOL.md`
 - **Apple Network Assistant (ANA 3.6–4.0) & ARD 1.0–1.2 (`NetCommander`)**: `docs/reverse-engineering/01-ana-ard.md`
 - **TimeLord, InterPoll, MacIP (`IPGATEWAY`) & Apple Internet Router**: `docs/reverse-engineering/02-timelord-interpoll-macip.md`
 - **ARAP 1.0/2.0, MNP4/AR2 & Stock CCL Scripts**: `docs/reverse-engineering/03-arap.md`
