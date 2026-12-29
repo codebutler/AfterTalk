@@ -430,6 +430,69 @@ struct LToUDPTests {
         #expect(status.afpVersions.contains("AFPVersion 2.1"))
     }
 
+    // MARK: - Real POSIX Loopback Multicast Delivery
+
+    @Test("LToUDPMulticastSocket delivers same-host frames via loopback fallback even if LAN multicast is blocked")
+    func realMulticastSocketSameHostLoopback() async throws {
+        // Use a dedicated test port so parallel runs never interfere with standard port 1954.
+        let testPort = UInt16.random(in: 24000...29000)
+        let receiver = LToUDPMulticastSocket()
+        let sender = LToUDPMulticastSocket()
+
+        actor PacketWaiter {
+            var packets: [Data] = []
+            var cont: CheckedContinuation<Data?, Never>?
+            func push(_ data: Data) {
+                packets.append(data)
+                if let c = cont {
+                    cont = nil
+                    c.resume(returning: data)
+                }
+            }
+            func waitFirst() async -> Data? {
+                if let first = packets.first { return first }
+                return await withCheckedContinuation { c in
+                    if let first = packets.first {
+                        c.resume(returning: first)
+                    } else {
+                        cont = c
+                        Task {
+                            try? await Task.sleep(for: .seconds(1))
+                            self.timeout()
+                        }
+                    }
+                }
+            }
+            private func timeout() {
+                if let c = cont {
+                    cont = nil
+                    c.resume(returning: nil)
+                }
+            }
+        }
+
+        let waiter = PacketWaiter()
+        try receiver.open(group: LToUDPConstants.defaultMulticastGroup, port: testPort) { data in
+            Task { await waiter.push(data) }
+        }
+        defer { receiver.close() }
+
+        try sender.open(group: LToUDPConstants.defaultMulticastGroup, port: testPort) { _ in }
+        defer { sender.close() }
+
+        let probe = LToUDPPacket(
+            senderID: 0xA265_0001,
+            destinationNode: 0xFF,
+            sourceNode: 0x7F,
+            lapType: LToUDPConstants.lapDDPShort,
+            payload: Data("LTOUDP-LO-OK".utf8)
+        ).encode()
+
+        try sender.send(probe)
+        let received = await waiter.waitFirst()
+        #expect(received == probe)
+    }
+
     // MARK: - Helpers
 
     private func waitForDatagram(from service: LToUDPService, maxAttempts: Int = 25) async throws -> AppleTalkDatagram? {

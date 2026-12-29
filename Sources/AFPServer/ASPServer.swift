@@ -1558,9 +1558,13 @@ actor ASPServerSessionImpl: AFPServerSession {
 
             if let reqCount = Self.writeDataLength(afpPayload) {
                 if reqCount > 0 {
-                    // Collect write data via WriteContinue
+                    // Collect write data via ASP WriteContinue sent to the workstation's
+                    // WSS (Inside AppleTalk, 2nd Ed., Ch. 11 p. 11-33: SPWrtContinue sends
+                    // an ATP-XO TReq to the WSS registered at OpenSess, NOT to cmd.source,
+                    // which may be a fresh per-request ephemeral socket on Apple IIgs /
+                    // ProDOS16 AppleShare Workstation).
                     writeData = await collectWriteData(
-                        source: cmd.source,
+                        source: workstationSocket,
                         sequence: cmd.sequence,
                         totalSize: reqCount
                     )
@@ -1621,7 +1625,8 @@ actor ASPServerSessionImpl: AFPServerSession {
         guard let transaction = currentTransaction else {
             throw ASPServerError.noTransaction
         }
-        return await collectWriteData(source: transaction.source, sequence: 0, totalSize: bufferSize)
+        // Inside AppleTalk Ch. 11 p. 11-33: SPWrtContinue always targets the session's WSS.
+        return await collectWriteData(source: workstationSocket, sequence: transaction.sequence, totalSize: bufferSize)
     }
 
     public func sendAttention(_ flags: UInt16) async throws {

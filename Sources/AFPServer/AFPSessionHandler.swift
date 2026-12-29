@@ -595,6 +595,7 @@ public actor AFPSessionHandler {
         case 0x4E: return "SyncDir"
         case 0x4F: return "SyncFork"
         case 0x7A: return "Zzzzz"
+        case 0xC0: return "AddIcon"
         default: return "Unknown"
         }
     }
