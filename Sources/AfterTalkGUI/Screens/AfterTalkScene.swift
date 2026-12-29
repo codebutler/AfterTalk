@@ -51,6 +51,9 @@ struct AfterTalkScene: Scene {
                 state.stopDiscovery()
             }
         }
+        if state.networkMapState.isInspectorOpen {
+            NetworkMapInspectorDialog(state: state).render()
+        }
         if state.showCustomizeToolbar {
             CustomizeToolbarDialog(appState: state).render()
         }

@@ -525,6 +525,17 @@ private struct BrowserDesktopScene: Scene {
             if ImGui.MenuItem("Delete...", nil, false, hasSelection && !UI.isWantTextInput) {
                 focusedSession?.showDeleteDialog = true
             }
+            let clipCap = appState.focusedClipboardCapability()
+            ImGui.Separator()
+            if ImGui.MenuItem("Pull Clipboard from Mac", nil, false, clipCap.canPull) {
+                appState.pullFocusedClipboard()
+            }
+            if ImGui.MenuItem("Push Clipboard to Mac", nil, false, clipCap.canPush) {
+                appState.pushFocusedClipboard()
+            }
+            if ImGui.MenuItem("Type Clipboard as Keystrokes", nil, false, clipCap.canType) {
+                appState.typeFocusedClipboard()
+            }
             ImGui.EndMenu()
         }
 

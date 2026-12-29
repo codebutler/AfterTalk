@@ -80,12 +80,14 @@ public enum ClassicMacArchiveFormat: String, Equatable, Hashable, Sendable {
     case stuffIt
     /// Classic HFS disk image — raw HFS, Disk Copy 4.2, or Apple Partition Map (`.dsk`, `.img`, `.smi`).
     case diskImage
+    /// Lossless macOS ZIP archive (`.zip`), optionally carrying `__MACOSX/._*` AppleDouble v2 sidecars.
+    case macZip
 
     /// Detect the format from raw payload bytes and/or filename extension.
     ///
     /// Probes content in descending order of signature specificity (BinHex preamble -> StuffIt magic
-    /// -> HFS/DC42/APM volume -> MacBinary header + CRC/heuristics), falling back to the filename
-    /// extension when `data` is `nil` or unrecognized.
+    /// -> PKZIP header -> HFS/DC42/APM volume -> MacBinary header + CRC/heuristics), falling back to
+    /// the filename extension when `data` is `nil` or unrecognized.
     public static func detect(data: Data? = nil, filename: String? = nil) -> ClassicMacArchiveFormat? {
         if let data {
             if BinHex4.isBinHex(data) {
@@ -93,6 +95,9 @@ public enum ClassicMacArchiveFormat: String, Equatable, Hashable, Sendable {
             }
             if StuffItArchive.isStuffIt(data) {
                 return .stuffIt
+            }
+            if MacZipArchive.isZip(data) {
+                return .macZip
             }
             if HFSVolume.isSupportedDiskImage(data) {
                 return .diskImage
@@ -121,6 +126,9 @@ public enum ClassicMacArchiveFormat: String, Equatable, Hashable, Sendable {
         }
         if lower.hasSuffix(".sit") || lower.hasSuffix(".sitx") || lower.hasSuffix(".sea") {
             return .stuffIt
+        }
+        if lower.hasSuffix(".zip") {
+            return .macZip
         }
         if lower.hasSuffix(".dsk") || lower.hasSuffix(".img") || lower.hasSuffix(".smi") || lower.hasSuffix(".hfv") {
             return .diskImage

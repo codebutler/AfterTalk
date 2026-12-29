@@ -142,6 +142,10 @@ extension PlatformBridge {
         "10.0.2.1"
     }
 
+    static func localSystemDisplayName() -> String {
+        ""
+    }
+
     static func makeAppleTalkDatagramIO(interface: String, replySocket: UInt8, useXPC: Bool) -> any AppleTalkDatagramIO {
         _ = useXPC
         if interface.lowercased().hasPrefix(AURPConstants.interfacePrefix),
@@ -218,6 +222,27 @@ extension PlatformBridge {
         text.withCString { ptr in
             CImGui_SetClipboardText(ptr)
         }
+    }
+
+    static func readClipboardText() -> String? {
+        guard let cStr = CImGui_GetClipboardText() else { return nil }
+        let str = String(cString: cStr)
+        return str.isEmpty ? nil : str
+    }
+
+    static func readClipboardImagePNG() -> Data? {
+        nil
+    }
+
+    static func writeClipboard(text: String?, pngImage: Data?) {
+        if let text {
+            copyToClipboard(text)
+        }
+        _ = pngImage
+    }
+
+    static func clipboardChangeGeneration() -> Int {
+        readClipboardText()?.hashValue ?? 0
     }
 
     static func postNotification(title: String, body: String) {

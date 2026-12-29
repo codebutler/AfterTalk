@@ -578,6 +578,22 @@ struct FileBrowserScreen: Screen {
                             session.extractStuffItItem(item)
                         }
                     }
+                } else if archiveFormat == .macZip {
+                    MenuItem("Unpack Mac .zip...", enabled: !session.isTransferring) { [self] in
+                        let session = self.session
+                        if session.isReadOnly {
+                            PlatformBridge.chooseExportDirectoryAsync(
+                                title: "Unpack Mac .zip Into Folder",
+                                prompt: "Unpack Here"
+                            ) { dirURL in
+                                if let dirURL {
+                                    session.unpackMacZipItem(item, toLocalDirectory: dirURL)
+                                }
+                            }
+                        } else {
+                            session.unpackMacZipItem(item)
+                        }
+                    }
                 } else if archiveFormat == .diskImage {
                     MenuItem("Browse Disk Image...", enabled: !session.isTransferring) { [self] in
                         if let appState {
@@ -599,6 +615,21 @@ struct FileBrowserScreen: Screen {
                     if let url {
                         session.exportAsMacBinary(item, to: url)
                     }
+                }
+            }
+        }
+        MenuItem("Export as Mac .zip...", enabled: !session.isTransferring) { [self] in
+            let session = self.session
+            let defaultZipName: String = {
+                if selected.count == 1, let single = selected.first {
+                    return "\(single.name).zip"
+                }
+                let base = session.windowTitle.isEmpty ? "Archive" : session.windowTitle
+                return "\(base).zip"
+            }()
+            PlatformBridge.chooseSaveURLAsync(title: "Export as Mac .zip", defaultName: defaultZipName) { url in
+                if let url {
+                    session.exportAsMacZip(selected, to: url)
                 }
             }
         }

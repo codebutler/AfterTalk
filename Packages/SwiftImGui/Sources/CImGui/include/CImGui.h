@@ -261,9 +261,13 @@ bool CImGui_WritePNG(const char* path, const void* rgba, int width, int height, 
 }
 #endif
 
-// Cross-platform clipboard setter via Dear ImGui backend (AppKit on macOS, SDL3 on Linux).
+// Cross-platform clipboard getter/setter via Dear ImGui backend (AppKit on macOS, SDL3 on Linux, WASI bridge on web).
 inline void CImGui_SetClipboardText(const char* text) {
     ImGui::SetClipboardText(text);
+}
+
+inline const char* CImGui_GetClipboardText(void) {
+    return ImGui::GetClipboardText();
 }
 
 // Draw a textured quad onto an ImDrawList with scalar coordinates (avoids Swift 6.3

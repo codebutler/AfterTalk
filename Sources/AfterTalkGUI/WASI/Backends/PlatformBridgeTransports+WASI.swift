@@ -421,6 +421,41 @@ extension PlatformBridge {
         return try await client.sendAppleEvent(event, expectReply: true)
     }
 
+    nonisolated static func pullEPPCClipboard(
+        host: String,
+        port: UInt16,
+        targetPort: PPCPortRec,
+        auth: PPCAuth,
+        requestedType: AEFourCC? = nil
+    ) async throws -> MacClipboardContent {
+        if let reason = WASINetworkAddressGuard.rejectionMessage(for: host) {
+            throw PPCError.protocolError(reason)
+        }
+        let stream = try await WASIEPPCByteStream.connect(host: host, port: port)
+        let client = try await EPPCClient.connect(stream: stream)
+        defer { Task { await client.close() } }
+        try await client.startSession(targetPort: targetPort, auth: auth)
+        return try await client.getClipboard(requestedType: requestedType)
+    }
+
+    nonisolated static func pushEPPCClipboard(
+        host: String,
+        port: UInt16,
+        targetPort: PPCPortRec,
+        auth: PPCAuth,
+        content: MacClipboardContent,
+        preferImage: Bool = false
+    ) async throws {
+        if let reason = WASINetworkAddressGuard.rejectionMessage(for: host) {
+            throw PPCError.protocolError(reason)
+        }
+        let stream = try await WASIEPPCByteStream.connect(host: host, port: port)
+        let client = try await EPPCClient.connect(stream: stream)
+        defer { Task { await client.close() } }
+        try await client.startSession(targetPort: targetPort, auth: auth)
+        try await client.setClipboard(content, preferImage: preferImage)
+    }
+
     nonisolated static func openPPCDatagramIO(
         interface: String,
         useXPC: Bool,

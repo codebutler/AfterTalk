@@ -312,7 +312,21 @@ Verified in `FUN_100029fc` (send), `FUN_10002c9c` (`dspWrite`), `FUN_10002df0` (
 
 ---
 
-## 6. Vault Artifacts Produced
+## 6. Standard Additions Clipboard Commands Verification
+
+Verified against macOS `StandardAdditions.osax/Contents/Resources/StandardAdditions.sdef`, Universal Interfaces 3.4.2 `AERegistry.h`, Mac OS 9.2.2 `AppleScript.bin`, and System 7.6.1 `Finder_Scripting_Extension.bin`:
+
+- **Suite vs. Event Codes:** Although the Clipboard Commands dictionary suite carries suite code `'syso'`, the actual Apple Event class and event IDs dispatched by AppleScript (inherited from Jon Pugh's *Jon's Commands* OSAX, licensed into Standard Additions starting in Mac OS 8.5) are:
+  - **`the clipboard`**: event class **`'Jons'`** (`0x4A6F6E73`), event ID **`'gClp'`** (`0x67436C70`), optional parameter **`'rtyp'`** (`typeType`, e.g. `'TEXT'`, `'PICT'`).
+  - **`set the clipboard to`**: event class **`'Jons'`**, event ID **`'pClp'`** (`0x70436C70`), direct object **`'----'`** (`'TEXT'`, `'PICT'`, etc.).
+  - **`clipboard info`**: event class **`'Jons'`**, event ID **`'iClp'`** (`0x69436C70`), optional parameter **`'for '`** (`typeType`), returning a `'list'` of `[typeType, typeLongInteger]` pairs.
+- **Disambiguation (`'gcli'` / `'pcli'`):**
+  - `'gcli'` is `typeClassInfo` (`AERegistry.h:530`, `AppleScript.bin @ 0xb7c2c`, returned by `'core'`/`'qobj'`), **not** a clipboard event.
+  - `'pcli'` is `pClipboard` (`AERegistry.h:452`, `AppleScript.bin @ 0xb7e4a`, `Finder_Scripting_Extension.bin @ 0x22b9`), the Core/Finder application `clipboard` **property** accessed via `'core'`/`'getd'` and `'core'`/`'setd'` (used as a System 7.5–8.1 fallback when `'Jons'` returns `errAEEventNotHandled = -1708`).
+
+---
+
+## 7. Vault Artifacts Produced
 
 - **Extracted binaries & resources:** `~/AfterTalkRE/extracted/04-ppc-eppc/` (`sys761/`, `macos81/`, `macos922/`)
 - **Ghidra projects:** `~/AfterTalkRE/ghidra_projects/04-ppc-eppc/` (`ppc922`, `ppc761`, `aemgr761`, `scod761`, `aemgr922`, `carbon922`)

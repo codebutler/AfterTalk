@@ -6,12 +6,15 @@
 import ArgumentParser
 import Foundation
 import AFPProtocol
+import ClassicMacArchives
 import Shared
 import Utilities
 import AFPSession
 
 struct Get: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "get", abstract: "Download file or directory")
+    @Flag(name: .long, help: "Export as a lossless macOS .zip (__MACOSX AppleDouble) archive")
+    var zip: Bool = false
     @Argument(help: "Remote path") var remotePath: String
     @Argument(help: "Local destination") var localPath: String?
 
@@ -51,16 +54,157 @@ struct Get: AsyncParsableCommand {
 
         // Convert Mac filename to local filesystem name
         let localName = afpPath.localName
-        let targetPath = localPath ?? localName
+        let targetPath = localPath ?? (zip ? "\(localName).zip" : localName)
 
         // Check if it's a directory
         let info = try await state.getFileInfo(afpPath)
+
+        if zip {
+            try await exportAsMacZip(state: state, remotePath: afpPath, info: info, localPath: targetPath)
+            return
+        }
 
         if info.isDirectory {
             try await getDirectoryWithScan(state: state, remotePath: afpPath, localPath: targetPath)
         } else {
             try await getSingleFile(state: state, remotePath: afpPath, localPath: targetPath)
         }
+    }
+
+    /// Export a remote AFP file or directory tree into a lossless macOS `.zip` (`__MACOSX` AppleDouble v2) archive.
+    private func exportAsMacZip(
+        state: CLIState,
+        remotePath: AFPPath,
+        info: AFPFileInfo,
+        localPath: String
+    ) async throws {
+        guard let safeRootName = sanitizeLocalComponent(remotePath.localName) else {
+            throw ValidationError("Invalid remote name '\(remotePath.string)'")
+        }
+
+        var entries: [MacZipEntry] = []
+        var totalDataBytes: Int64 = 0
+        var totalRsrcBytes: Int64 = 0
+        var fileCount = 0
+        var dirCount = 0
+
+        if !info.isDirectory {
+            let result = try await state.downloadFile(remotePath)
+            let entry = MacZipEntry(
+                pathComponents: [safeRootName],
+                isDirectory: false,
+                dataFork: result.data,
+                resourceFork: result.resourceFork,
+                finderInfo: result.finderInfo ?? info.finderInfo,
+                creationDate: info.creationDate,
+                modificationDate: info.modificationDate
+            )
+            entries.append(entry)
+            totalDataBytes = Int64(result.data.count)
+            totalRsrcBytes = Int64(result.resourceFork.count)
+            fileCount = 1
+        } else {
+            let client = await state.afpClient
+            guard let volumeID = await state.currentVolumeID else {
+                throw ValidationError("No AFP volume is currently open.")
+            }
+
+            func readFork(
+                directoryID: UInt32,
+                item: AFPFileInfo,
+                resourceFork: Bool
+            ) async throws -> Data {
+                let forkLen = resourceFork ? item.resourceForkLength : item.dataForkLength
+                guard forkLen > 0 else { return Data() }
+                let totalSize = Int32(clamping: forkLen)
+                let chunkSize: Int32 = 65536
+                let forkRef = try await client.openFork(
+                    volumeID: volumeID,
+                    directoryID: directoryID,
+                    path: item.name,
+                    resourceFork: resourceFork,
+                    accessMode: .readOnly
+                )
+                do {
+                    var out = Data()
+                    out.reserveCapacity(Int(totalSize))
+                    var offset: Int32 = 0
+                    while offset < totalSize {
+                        let toRead = min(chunkSize, totalSize - offset)
+                        let chunk = try await client.read(forkRefNum: forkRef, offset: offset, length: toRead)
+                        if chunk.isEmpty { break }
+                        out.append(chunk)
+                        offset += Int32(chunk.count)
+                    }
+                    try? await client.closeFork(forkRef)
+                    return out
+                } catch {
+                    try? await client.closeFork(forkRef)
+                    throw error
+                }
+            }
+
+            var visited: Set<UInt32> = [info.nodeID]
+            entries.append(MacZipEntry(
+                pathComponents: [safeRootName],
+                isDirectory: true,
+                finderInfo: info.finderInfo,
+                creationDate: info.creationDate,
+                modificationDate: info.modificationDate
+            ))
+            dirCount += 1
+
+            func collectDirectory(directoryID: UInt32, prefix: [String], depth: Int) async throws {
+                guard depth < 64 else { return }
+                let children = try await client.enumerate(volumeID: volumeID, directoryID: directoryID)
+                for child in children {
+                    guard let safeComp = sanitizeLocalComponent(AFPPath(child.name).localName) else { continue }
+                    let components = prefix + [safeComp]
+                    if child.isDirectory {
+                        guard visited.insert(child.nodeID).inserted else { continue }
+                        entries.append(MacZipEntry(
+                            pathComponents: components,
+                            isDirectory: true,
+                            finderInfo: child.finderInfo,
+                            creationDate: child.creationDate,
+                            modificationDate: child.modificationDate
+                        ))
+                        dirCount += 1
+                        try await collectDirectory(directoryID: child.nodeID, prefix: components, depth: depth + 1)
+                    } else {
+                        let dataFork = try await readFork(directoryID: directoryID, item: child, resourceFork: false)
+                        let rsrcFork = try await readFork(directoryID: directoryID, item: child, resourceFork: true)
+                        entries.append(MacZipEntry(
+                            pathComponents: components,
+                            isDirectory: false,
+                            dataFork: dataFork,
+                            resourceFork: rsrcFork,
+                            finderInfo: child.finderInfo,
+                            creationDate: child.creationDate,
+                            modificationDate: child.modificationDate
+                        ))
+                        totalDataBytes += Int64(dataFork.count)
+                        totalRsrcBytes += Int64(rsrcFork.count)
+                        fileCount += 1
+                    }
+                }
+            }
+
+            try await collectDirectory(directoryID: info.nodeID, prefix: [safeRootName], depth: 0)
+        }
+
+        let zipData = try MacZipArchive.encode(entries, compress: true)
+        let outURL = URL(fileURLWithPath: localPath)
+        let parentDir = outURL.deletingLastPathComponent()
+        if !parentDir.path.isEmpty {
+            try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        }
+        try zipData.write(to: outURL, options: .atomic)
+
+        let rsrcInfo = totalRsrcBytes > 0 ? " +\(REPLHelpers.formatSize(totalRsrcBytes)) rsrc" : ""
+        let sidecarCount = entries.filter(\.needsAppleDoubleSidecar).count
+        let adNote = sidecarCount > 0 ? ", \(sidecarCount) __MACOSX sidecar\(sidecarCount == 1 ? "" : "s")" : ""
+        print("Exported Mac .zip: \(localPath) (\(fileCount) file\(fileCount == 1 ? "" : "s"), \(dirCount) folder\(dirCount == 1 ? "" : "s"), \(REPLHelpers.formatSize(totalDataBytes))\(rsrcInfo) -> \(REPLHelpers.formatSize(Int64(zipData.count)))\(adNote))")
     }
 
     /// Download a single file (not part of a directory scan)

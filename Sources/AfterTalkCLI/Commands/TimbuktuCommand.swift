@@ -21,6 +21,7 @@ import AppleTalkCore
 import AFPProtocol
 import TimbuktuProtocol
 import Shared
+import Utilities
 
 struct TimbuktuCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -32,6 +33,7 @@ struct TimbuktuCommand: AsyncParsableCommand {
             Observe.self,
             Input.self,
             FlashNote.self,
+            Clipboard.self,
         ]
     )
 
@@ -574,6 +576,133 @@ struct TimbuktuCommand: AsyncParsableCommand {
                 timeout: .seconds(max(2.0, transport.timeout))
             )
             print("FlashNote delivered to \(host)\(attachments.isEmpty ? "" : " with \(attachments.count) attachment(s)").")
+        }
+    }
+
+    struct Clipboard: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "clipboard",
+            abstract: "Pull or push a remote Classic Mac's clipboard via Timbuktu Pro Service 4",
+            subcommands: [Get.self, Set.self]
+        )
+
+        struct Get: AsyncParsableCommand {
+            static let configuration = CommandConfiguration(
+                commandName: "get",
+                abstract: "Pull text or PICT image from a Timbuktu Pro host's clipboard"
+            )
+
+            @OptionGroup var root: AFTCommand
+            @OptionGroup var transport: TransportOptions
+            @OptionGroup var auth: AuthOptions
+
+            @Argument(help: "Target host: AppleTalk 'net.node.socket', NBP name, or IP/hostname")
+            var host: String
+
+            @Option(name: [.short, .long], help: "Write retrieved text or PNG image to a local file")
+            var out: String?
+
+            func run() async throws {
+                root.globalOptions.configureLogging()
+                let (provider, cleanup) = try await transport.openNodeAndProvider(host: host, mode: root.globalOptions.mode)
+                defer { Task { await cleanup() } }
+
+                let content = try await TimbuktuClient.pullClipboard(
+                    provider: provider,
+                    credentials: await auth.resolveCredentials(),
+                    clientDisplayName: auth.clientName,
+                    timeout: .seconds(max(5.0, transport.timeout))
+                )
+                if content.isEmpty {
+                    print("Remote clipboard is empty.")
+                    return
+                }
+                if let outPath = out {
+                    let url = URL(fileURLWithPath: outPath)
+                    if let png = content.pngImage, content.text == nil || outPath.lowercased().hasSuffix(".png") {
+                        try png.write(to: url)
+                        print("Saved PNG image (\(content.imageWidth ?? 0)x\(content.imageHeight ?? 0), \(png.count) bytes) -> \(outPath)")
+                    } else if let text = content.text {
+                        try Data(text.utf8).write(to: url)
+                        print("Saved UTF-8 text (\(text.count) chars) -> \(outPath)")
+                    } else if let png = content.pngImage {
+                        try png.write(to: url)
+                        print("Saved PNG image (\(png.count) bytes) -> \(outPath)")
+                    }
+                } else if let text = content.text {
+                    print(text)
+                } else if let png = content.pngImage {
+                    print("Remote clipboard contains PICT image (\(content.imageWidth ?? 0)x\(content.imageHeight ?? 0), \(png.count) bytes PNG). Pass --out <file.png> to save.")
+                } else {
+                    print("Remote clipboard: \(content.summaryDescription)")
+                }
+            }
+        }
+
+        struct Set: AsyncParsableCommand {
+            static let configuration = CommandConfiguration(
+                commandName: "set",
+                abstract: "Push UTF-8 text or a PNG/PICT image to a Timbuktu Pro host's clipboard"
+            )
+
+            @OptionGroup var root: AFTCommand
+            @OptionGroup var transport: TransportOptions
+            @OptionGroup var auth: AuthOptions
+
+            @Argument(help: "Target host: AppleTalk 'net.node.socket', NBP name, or IP/hostname")
+            var host: String
+
+            @Argument(help: "UTF-8 text to push to the remote Classic Mac (omit when using --file or --stdin)")
+            var text: String?
+
+            @Option(name: [.short, .long], help: "Read text, PNG, or PICT payload from a local file")
+            var file: String?
+
+            @Flag(name: .long, help: "Read UTF-8 text payload from stdin")
+            var stdin: Bool = false
+
+            func run() async throws {
+                root.globalOptions.configureLogging()
+                let content: MacClipboardContent
+                if let text {
+                    content = MacClipboardContent(text: text)
+                } else if let file {
+                    let data = try Data(contentsOf: URL(fileURLWithPath: file))
+                    if MacPNGDecoder.looksLikePNG(data) {
+                        content = MacClipboardContent(pngImage: data)
+                    } else if MacPICTDecoder.looksLikePICT(data) {
+                        content = MacClipboardContent(rawFlavors: [MacScrapFlavor(type: MacScrapFlavor.typePICT, data: data)])
+                    } else if let str = String(data: data, encoding: .utf8) {
+                        content = MacClipboardContent(text: str)
+                    } else {
+                        throw ValidationError("File is neither PNG, QuickDraw PICT, nor UTF-8 text.")
+                    }
+                } else if stdin {
+                    let data: Data = await withCheckedContinuation { cont in
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            cont.resume(returning: FileHandle.standardInput.readDataToEndOfFile())
+                        }
+                    }
+                    guard let str = String(data: data, encoding: .utf8) else {
+                        throw ValidationError("Stdin is not valid UTF-8 text.")
+                    }
+                    content = MacClipboardContent(text: str)
+                } else {
+                    throw ValidationError("Provide text argument, --file <path>, or --stdin.")
+                }
+
+                let (provider, cleanup) = try await transport.openNodeAndProvider(host: host, mode: root.globalOptions.mode)
+                defer { Task { await cleanup() } }
+
+                try await TimbuktuClient.pushClipboard(
+                    content,
+                    provider: provider,
+                    credentials: await auth.resolveCredentials(),
+                    clientDisplayName: auth.clientName,
+                    timeout: .seconds(max(5.0, transport.timeout))
+                )
+                print("Pushed \(content.summaryDescription) to \(host).")
+            }
         }
     }
 }

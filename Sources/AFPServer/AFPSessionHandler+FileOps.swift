@@ -661,10 +661,26 @@ extension AFPSessionHandler {
     }
 
     /// `FPSyncFork` (`0x4F` / `79`; *Apple Filing Protocol Reference*, AFP 3.2+):
-    /// flush buffered writes for an open fork (`cmd(1) | pad(1) | forkRef(2)`).
+    /// durably commit buffered writes and metadata for an open fork to stable storage
+    /// (`cmd(1) | pad(1) | forkRef(2)`).
+    ///
+    /// Required by Mac OS X 10.5–10.7 Time Machine (`fcntl(F_FULLFSYNC)` on macOS,
+    /// `fsync()` on Linux) to guarantee sparsebundle band durability.
     func handleSyncFork(_ payload: Data) async -> AFPServerResponse {
         guard isAFP3 else { return r(.callNotSupported) }
-        return await handleFlushFork(payload)
+        guard payload.count >= 4 else { return r(.paramErr) }
+        let forkRef = payload.readUInt16(at: 2)
+        logger.debug("SyncFork: ref=\(forkRef)")
+        guard let (fork, _) = await openForkEntry(forkRef) else {
+            return r(.paramErr)
+        }
+        do {
+            try await fork.handle.sync()
+            return .success()
+        } catch {
+            logger.error("SyncFork failed: \(error)")
+            return failure(error)
+        }
     }
 
     /// Handle `FPByteRangeLockExt` (`0x3B` / `59`; *Apple Filing Protocol Reference*, AFP 3.0+).
@@ -767,6 +783,7 @@ extension AFPSessionHandler {
             guard !isReadOnly(entry) else { return r(readOnlyVolumeError) }
             logger.debug("CreateFile: vol=\(entry.volumeID) dir=\(directory)")
             try await entry.volume.createFile(directoryID: directory, name: name)
+            shared.noteCatalogMutation(volumeID: entry.volumeID)
             return .success()
         } catch {
             logger.error("CreateFile failed: \(error)")
@@ -781,6 +798,7 @@ extension AFPSessionHandler {
             guard !isReadOnly(entry) else { return r(readOnlyVolumeError) }
             logger.debug("CreateDir: vol=\(entry.volumeID) dir=\(directory)")
             let newDirID = try await entry.volume.createDirectory(directoryID: directory, name: name)
+            shared.noteCatalogMutation(volumeID: entry.volumeID)
             return .success(Data(newDirID.bigEndianBytes))
         } catch {
             logger.error("CreateDir failed: \(error)")
@@ -796,6 +814,7 @@ extension AFPSessionHandler {
             guard !isReadOnly(entry) else { return r(readOnlyVolumeError) }
             logger.debug("Delete: vol=\(entry.volumeID) dir=\(directory)")
             try await entry.volume.delete(directoryID: directory, path: name)
+            shared.noteCatalogMutation(volumeID: entry.volumeID)
             return .success()
         } catch {
             logger.error("Delete failed: \(error)")
@@ -817,6 +836,7 @@ extension AFPSessionHandler {
             guard !isReadOnly(entry) else { return r(readOnlyVolumeError) }
             logger.debug("Rename: vol=\(entry.volumeID) dir=\(directory)")
             try await entry.volume.rename(directoryID: directory, oldPath: name, newName: newName)
+            shared.noteCatalogMutation(volumeID: entry.volumeID)
             return .success()
         } catch {
             logger.error("Rename failed: \(error)")
@@ -844,6 +864,7 @@ extension AFPSessionHandler {
             let destination = try await lookUp(entry, destinationDir, destinationPath)
             guard destination.isDirectory else { return r(.objectTypeErr) }
             try await entry.volume.move(directoryID: sourceParent, path: sourceName, to: destination.nodeID, newName: newName)
+            shared.noteCatalogMutation(volumeID: entry.volumeID)
             return .success()
         } catch {
             return failure(error)
@@ -889,6 +910,7 @@ extension AFPSessionHandler {
             params.modificationDate = file.modificationDate
             params.finderInfo = file.finderInfo
             try await destination.volume.setFileDirParams(directoryID: parent.nodeID, path: name, params: params)
+            shared.noteCatalogMutation(volumeID: destination.volumeID)
             return .success()
         } catch {
             return failure(error)

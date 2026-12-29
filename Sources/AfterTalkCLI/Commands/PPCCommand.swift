@@ -21,6 +21,7 @@ import AFPProtocol
 import AppleScriptEngine
 import PPCToolbox
 import Shared
+import Utilities
 
 /// Shared transport and authentication options for `aft ppc` subcommands.
 struct PPCTransportOptions: ParsableArguments {
@@ -170,7 +171,7 @@ struct PPCCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "ppc",
         abstract: "Program Linking / PPC Toolbox client (Remote Apple Events over ADSP & eppc://)",
-        subcommands: [Hosts.self, List.self, Send.self, Dictionary.self, Action.self, Eval.self, Run.self]
+        subcommands: [Hosts.self, List.self, Send.self, Dictionary.self, Action.self, Clipboard.self, Eval.self, Run.self]
     )
 
     @OptionGroup var root: AFTCommand
@@ -685,4 +686,239 @@ private func printReply(_ reply: PPCToolbox.AppleEvent) {
 private func pad(_ text: String, to width: Int) -> String {
     if text.count >= width { return text }
     return text + String(repeating: " ", count: width - text.count)
+}
+
+// MARK: - aft ppc clipboard get|set
+
+extension PPCCommand {
+    struct Clipboard: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "clipboard",
+            abstract: "Get or set a remote Classic Mac's clipboard over Program Linking (ADSP & eppc://)",
+            subcommands: [Get.self, Set.self]
+        )
+
+        enum ClipboardTypeArg: String, ExpressibleByArgument, CaseIterable {
+            case auto
+            case text
+            case pict
+        }
+
+        struct Get: AsyncParsableCommand {
+            static let configuration = CommandConfiguration(
+                commandName: "get",
+                abstract: "Pull text or PICT image from a Classic Mac's clipboard (Standard Additions 'Jons'/'gClp')"
+            )
+
+            @OptionGroup var parent: PPCCommand
+            @OptionGroup var tx: PPCTransportOptions
+            @OptionGroup var authOptions: PPCAuthOptions
+
+            @Argument(help: "Host NBP name, net.node.socket address, or eppc://host[:port] URL")
+            var host: String
+
+            @Option(name: .long, help: "Target linkable application (default: Finder)")
+            var app: String = "Finder"
+
+            @Option(name: .long, help: "Preferred flavor: auto, text, or pict (default: auto)")
+            var type: ClipboardTypeArg = .auto
+
+            @Option(name: [.short, .long], help: "Write retrieved text or PNG image to a local file")
+            var out: String?
+
+            @Flag(name: .long, help: "List available Scrap Manager flavors and byte counts ('Jons'/'iClp') instead of fetching data")
+            var info: Bool = false
+
+            func run() async throws {
+                parent.root.globalOptions.configureLogging()
+                try await withPPCSender(
+                    host: host,
+                    appName: app,
+                    tx: tx,
+                    mode: parent.root.globalOptions.mode,
+                    authOptions: authOptions
+                ) { sender in
+                    if info {
+                        let flavors = try await sender.clipboardInfo()
+                        if flavors.isEmpty {
+                            print("Clipboard is empty (no flavors reported).")
+                        } else {
+                            for f in flavors {
+                                print("'\(f.typeCode)'\t\(f.byteSize) bytes")
+                            }
+                        }
+                        return
+                    }
+
+                    let requested: AEFourCC?
+                    switch type {
+                    case .auto: requested = nil
+                    case .text: requested = AEConstants.typeChar
+                    case .pict: requested = AEConstants.typePICT
+                    }
+                    let content = try await sender.getClipboard(requestedType: requested)
+                    if content.isEmpty {
+                        print("Remote clipboard is empty.")
+                        return
+                    }
+
+                    if let outPath = out {
+                        let url = URL(fileURLWithPath: outPath)
+                        if (type == .pict || (type == .auto && content.pngImage != nil && content.text == nil)),
+                           let png = content.pngImage {
+                            try png.write(to: url)
+                            print("Saved PNG image (\(content.imageWidth ?? 0)x\(content.imageHeight ?? 0), \(png.count) bytes) -> \(outPath)")
+                        } else if let text = content.text {
+                            try Data(text.utf8).write(to: url)
+                            print("Saved UTF-8 text (\(text.count) chars) -> \(outPath)")
+                        } else if let png = content.pngImage {
+                            try png.write(to: url)
+                            print("Saved PNG image (\(png.count) bytes) -> \(outPath)")
+                        }
+                    } else if let text = content.text {
+                        print(text)
+                    } else if let png = content.pngImage {
+                        print("Remote clipboard contains PICT image (\(content.imageWidth ?? 0)x\(content.imageHeight ?? 0), \(png.count) bytes PNG). Pass --out <file.png> to save.")
+                    } else {
+                        print("Remote clipboard: \(content.summaryDescription)")
+                    }
+                }
+            }
+        }
+
+        struct Set: AsyncParsableCommand {
+            static let configuration = CommandConfiguration(
+                commandName: "set",
+                abstract: "Push UTF-8 text or a PNG/PICT image to a Classic Mac's clipboard ('Jons'/'pClp')"
+            )
+
+            @OptionGroup var parent: PPCCommand
+            @OptionGroup var tx: PPCTransportOptions
+            @OptionGroup var authOptions: PPCAuthOptions
+
+            @Argument(help: "Host NBP name, net.node.socket address, or eppc://host[:port] URL")
+            var host: String
+
+            @Argument(help: "UTF-8 text to copy to the remote Classic Mac (omit when using --file or --stdin)")
+            var text: String?
+
+            @Option(name: .long, help: "Target linkable application (default: Finder)")
+            var app: String = "Finder"
+
+            @Option(name: [.short, .long], help: "Read text, PNG, or PICT payload from a local file")
+            var file: String?
+
+            @Flag(name: .long, help: "Read UTF-8 text payload from stdin")
+            var stdin: Bool = false
+
+            @Option(name: .long, help: "Input format override: auto, text, or pict (default: auto)")
+            var type: ClipboardTypeArg = .auto
+
+            func run() async throws {
+                parent.root.globalOptions.configureLogging()
+                let content = try await buildClipboardInput(text: text, filePath: file, readStdin: stdin, format: type)
+                try await withPPCSender(
+                    host: host,
+                    appName: app,
+                    tx: tx,
+                    mode: parent.root.globalOptions.mode,
+                    authOptions: authOptions
+                ) { sender in
+                    try await sender.setClipboard(content, preferImage: content.hasImage && !content.hasText)
+                }
+                print("Pushed \(content.summaryDescription) to \(host) (\(app)).")
+            }
+        }
+    }
+}
+
+private func withPPCSender(
+    host: String,
+    appName: String,
+    tx: PPCTransportOptions,
+    mode: RuntimeMode,
+    authOptions: PPCAuthOptions,
+    body: (any PPCAppleEventSender) async throws -> Void
+) async throws {
+    if host.lowercased().hasPrefix("eppc://") {
+        let parsed = try EPPCURL.parse(host)
+        let effectiveApp = parsed.applicationName ?? appName
+        let auth = try await authOptions.resolveAuth(fallbackUser: parsed.username, fallbackPassword: parsed.password)
+        let targetPort = try await EPPCClient.resolvePort(named: effectiveApp, host: parsed.host, port: parsed.port)
+        let client = try await EPPCClient.connect(host: parsed.host, port: parsed.port)
+        defer { Task { await client.close() } }
+        try await client.startSession(targetPort: targetPort, auth: auth)
+        try await body(client)
+        return
+    }
+
+    let auth = try await authOptions.resolveAuth()
+    let replySocket: UInt8 = 0x92
+    let (io, localAddr, _) = try await tx.openDatagramIO(mode: mode, replySocket: replySocket)
+    defer { Task { await io.close() } }
+
+    let targetAddr = try await tx.resolveHostAddress(host, io: io, localAddress: localAddr, replySocket: replySocket)
+    let targetPort = try await PPCClient.resolvePort(
+        named: appName,
+        at: targetAddr,
+        over: io,
+        localSocket: 0x9A
+    )
+    let session = try await PPCClient.connect(
+        to: targetAddr,
+        port: targetPort,
+        auth: auth,
+        over: io,
+        localSocket: replySocket
+    )
+    defer { Task { await session.end() } }
+    try await body(session)
+}
+
+private func buildClipboardInput(
+    text: String?,
+    filePath: String?,
+    readStdin: Bool,
+    format: PPCCommand.Clipboard.ClipboardTypeArg
+) async throws -> MacClipboardContent {
+    if let text {
+        return MacClipboardContent(text: text)
+    }
+    let data: Data
+    if let filePath {
+        data = try Data(contentsOf: URL(fileURLWithPath: filePath))
+    } else if readStdin {
+        // Offload blocking stdin EOF read to a non-cooperative queue per Swift Concurrency rules.
+        data = await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                cont.resume(returning: FileHandle.standardInput.readDataToEndOfFile())
+            }
+        }
+    } else {
+        throw ValidationError("Provide text argument, --file <path>, or --stdin.")
+    }
+
+    switch format {
+    case .text:
+        guard let str = String(data: data, encoding: .utf8) else {
+            throw ValidationError("Input is not valid UTF-8 text.")
+        }
+        return MacClipboardContent(text: str)
+    case .pict:
+        if MacPNGDecoder.looksLikePNG(data) {
+            return MacClipboardContent(pngImage: data)
+        }
+        return MacClipboardContent(rawFlavors: [MacScrapFlavor(type: MacScrapFlavor.typePICT, data: data)])
+    case .auto:
+        if MacPNGDecoder.looksLikePNG(data) {
+            return MacClipboardContent(pngImage: data)
+        }
+        if MacPICTDecoder.looksLikePICT(data) {
+            return MacClipboardContent(rawFlavors: [MacScrapFlavor(type: MacScrapFlavor.typePICT, data: data)])
+        }
+        guard let str = String(data: data, encoding: .utf8) else {
+            throw ValidationError("File is neither PNG, QuickDraw PICT, nor UTF-8 text.")
+        }
+        return MacClipboardContent(text: str)
+    }
 }

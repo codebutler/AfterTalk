@@ -66,6 +66,34 @@ struct SharedConfigAndParityTests {
         #expect(noChg.userStore == nil)
     }
 
+    @Test("MCPServiceConfigParser.parseAFPServer parses per-volume and default Time Machine & quota options")
+    func testMCPAFPServerTimeMachineConfigParsing() throws {
+        let parsed = try MCPServiceConfigParser.parseAFPServer([
+            "server_name": .string("BackupHost"),
+            "enable_tcp": .bool(true),
+            "volumes": .array([
+                .object([
+                    "local_path": .string("/tmp/tm"),
+                    "name": .string("Time Machine"),
+                    "time_machine": .bool(true),
+                    "quota_mb": .int(512_000),
+                ]),
+                .object([
+                    "local_path": .string("/tmp/ro"),
+                    "name": .string("Archive"),
+                    "read_only": .bool(true),
+                    "time_machine": .bool(true), // clamped to false because read_only == true
+                ]),
+            ]),
+        ])
+        #expect(parsed.volumes.count == 2)
+        #expect(parsed.volumes[0].isTimeMachineTarget == true)
+        #expect(parsed.volumes[0].quotaMegabytes == 512_000)
+        #expect(parsed.volumes[1].readOnly == true)
+        #expect(parsed.volumes[1].isTimeMachineTarget == false)
+        #expect(parsed.volumes[1].quotaMegabytes == nil)
+    }
+
     @Test("RetroHTTPProxyConfiguration.build & TLSBridgeRuleBuilder share 0.0.0.0 bind default and validate Wayback dates")
     func testRetroProxyConfigBuilder() throws {
         let cfg = try RetroHTTPProxyConfiguration.build(

@@ -168,14 +168,19 @@ extension AFPSessionHandler {
     }
 
     /// `FPSyncDir` (`0x4E` / `78`; *Apple Filing Protocol Reference*, AFP 3.2+):
-    /// flush directory metadata on an open volume (`cmd(1) | pad(1) | volID(2) | dirID(4)`).
+    /// durably flush directory metadata on an open volume (`cmd(1) | pad(1) | volID(2) | dirID(4)`).
+    ///
+    /// Required by Mac OS X 10.5–10.7 Time Machine to commit `.sparsebundle` directory mutations
+    /// to stable storage (`fcntl(F_FULLFSYNC)` on macOS, `fsync()` on Linux).
     func handleSyncDir(_ payload: Data) async -> AFPServerResponse {
         guard isAFP3 else { return r(.callNotSupported) }
         guard payload.count >= 8 else { return r(.paramErr) }
         let volumeID = payload.readUInt16(at: 2)
+        let directoryID = payload.readUInt32(at: 4)
+        guard directoryID >= 2 else { return r(.paramErr) }
         guard let entry = openVolumeEntry(volumeID) else { return r(.paramErr) }
         do {
-            try await entry.volume.flush()
+            try await entry.volume.syncDirectory(directoryID: directoryID)
             return .success()
         } catch {
             return failure(error)
@@ -253,14 +258,23 @@ extension AFPSessionHandler {
             //   and bit 9 (kNoExchangeFiles 0x0200, since FPExchangeFiles is not implemented).
             var attributes: UInt16
             if isAFP21 {
-                attributes = info.attributes & ~0x0003
-                if isReadOnly(entry) { attributes |= 0x0001 }
-                if access.password != nil { attributes |= 0x0002 }
+                attributes = info.attributes & ~(AFPVolumeAttributes.readOnly | AFPVolumeAttributes.hasVolumePassword)
+                // Advertise kSupportsCatSearch (bit 3 = 0x0008; AFP Version 2.1 p. 8) on all AFP 2.1+
+                // and AFP 3.x volumes so Classic Mac Find File/Sherlock and macOS Finder use server-side
+                // FPCatSearch / FPCatSearchExt automatically.
+                attributes |= AFPVolumeAttributes.supportsCatSearch
+                if isReadOnly(entry) { attributes |= AFPVolumeAttributes.readOnly }
+                if access.password != nil { attributes |= AFPVolumeAttributes.hasVolumePassword }
                 if isAFP3 {
-                    attributes |= 0x0020 | 0x0040 | 0x0200
+                    // Advertise only the AFP 3.0–3.2 volume capabilities AfterTalk genuinely implements:
+                    // UNIX privileges (0x0020), UTF-8 names (0x0040), and NoExchangeFiles (0x0200).
+                    // AFP ACLs/UUIDs (0x0800) are not implemented, matching `_adisk._tcp` `adVF=0x81`.
+                    attributes |= AFPVolumeAttributes.supportsUnixPrivs
+                        | AFPVolumeAttributes.supportsUTF8Names
+                        | AFPVolumeAttributes.noExchangeFiles
                 }
             } else {
-                attributes = isReadOnly(entry) ? 0x0001 : 0x0000
+                attributes = isReadOnly(entry) ? AFPVolumeAttributes.readOnly : 0x0000
             }
             response.append(contentsOf: attributes.bigEndianBytes)
         }
@@ -672,6 +686,7 @@ extension AFPSessionHandler {
                 params.attributes = normalized
             }
             try await entry.volume.setFileDirParams(directoryID: directory, path: name, params: params)
+            shared.noteCatalogMutation(volumeID: entry.volumeID)
             return .success()
         } catch {
             logger.warning("SetFileDirParms failed: \(error)")
@@ -714,8 +729,8 @@ extension AFPSessionHandler {
         if bitmap & 0x0008 != 0 {  // Bit 3: Modification date (4B)
             entry.append(contentsOf: item.modificationDate.bigEndianBytes)
         }
-        if bitmap & 0x0010 != 0 {  // Bit 4: Backup date (4B)
-            entry.append(contentsOf: UInt32(0x80000000).bigEndianBytes)  // Never
+        if bitmap & 0x0010 != 0 {  // Bit 4: Backup date (4B; 0x80000000 = never backed up)
+            entry.append(contentsOf: item.backupDate.bigEndianBytes)
         }
         if bitmap & 0x0020 != 0 {  // Bit 5: FinderInfo (32B)
             entry.append(Self.finderInfo32(item.finderInfo))

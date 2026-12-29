@@ -228,11 +228,13 @@ extension WASIVirtualEnvironment {
 
     private struct NetworkMapStatusSnapshot: Encodable {
         let viewMode: String
+        let orientation: String
         let nodeCount: Int
         let deviceCount: Int
         let zoneCount: Int
         let activeFabrics: [String]
         let nodeTitles: [String]
+        let inspectorOpen: Bool
     }
 
     private struct DemoStatusSnapshot: Encodable {
@@ -513,11 +515,13 @@ extension WASIVirtualEnvironment {
         let mapSnap = appState?.buildNetworkMapSnapshot()
         let networkMapStatus = NetworkMapStatusSnapshot(
             viewMode: appState?.mainWindowViewMode.rawValue ?? "map",
+            orientation: appState?.networkMapState.orientation.rawValue ?? "topDown",
             nodeCount: mapSnap?.nodes.count ?? 0,
             deviceCount: mapSnap?.deviceCount ?? 0,
             zoneCount: mapSnap?.zoneCount ?? 0,
             activeFabrics: mapSnap?.activeFabrics.map(\.rawValue) ?? [],
-            nodeTitles: mapSnap?.nodes.map(\.title) ?? []
+            nodeTitles: mapSnap?.nodes.map(\.title) ?? [],
+            inspectorOpen: appState?.networkMapState.isInspectorOpen ?? false
         )
 
         let snapshot = DemoStatusSnapshot(

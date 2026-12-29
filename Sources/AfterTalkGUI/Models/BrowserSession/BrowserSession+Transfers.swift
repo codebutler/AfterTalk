@@ -419,6 +419,26 @@ extension BrowserSession {
         return nil
     }
 
+    /// Attempt to parse a local `.zip` file containing `__MACOSX` AppleDouble metadata for lossless AFP unpack.
+    /// Returns `nil` for directories, oversized files (>64 MB), or plain `.zip` archives without `__MACOSX`.
+    nonisolated private static func tryDecodeLocalMacZipForUpload(_ url: URL) -> MacZipArchive? {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
+            return nil
+        }
+        guard url.pathExtension.lowercased() == "zip" else { return nil }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = Self.fileSizeAttribute(attrs),
+              size > 0, size <= 64 * 1024 * 1024,
+              let raw = try? Data(contentsOf: url),
+              MacZipArchive.containsMacOSXMetadata(raw),
+              let archive = try? MacZipArchive.parse(raw),
+              !archive.entries.isEmpty else {
+            return nil
+        }
+        return archive
+    }
+
     nonisolated static func uniqueRemoteName(base: String, usedLowercased: inout Set<String>) -> String {
         let sanitized = MacRomanCodec.sanitizeFilename(base, forHFSPlus: false)
         if !usedLowercased.contains(sanitized.lowercased()) {
@@ -631,6 +651,26 @@ extension BrowserSession {
                 file: decoded,
                 remoteName: destName,
                 totalBytes: max(totalBytes, Int64(decoded.dataFork.count + decoded.resourceFork.count)),
+                doneBytes: &doneBytes,
+                onStatus: onStatus
+            )
+            return
+        }
+
+        if autoDecodeArchives, let macZip = Self.tryDecodeLocalMacZipForUpload(localURL) {
+            let stem = localURL.deletingPathExtension().lastPathComponent
+            let wrapperName = stem.isEmpty ? nil : "\(stem) Folder"
+            let zipBytes = macZip.entries.reduce(Int64(0)) {
+                $0 + Int64($1.dataFork.count + $1.resourceFork.count)
+            }
+            try await Self.uploadMacZipArchive(
+                macZip,
+                multiRootWrapperFolderName: wrapperName,
+                client: client,
+                volumeID: volumeID,
+                directoryID: directoryID,
+                usedRootNames: &usedLowercasedNames,
+                totalBytes: max(totalBytes, zipBytes),
                 doneBytes: &doneBytes,
                 onStatus: onStatus
             )

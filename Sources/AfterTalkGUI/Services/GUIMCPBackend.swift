@@ -771,4 +771,20 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
     func timbuktuFlashNote(target: String, message: String, attachments: [String]?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value {
         try await standalone.timbuktuFlashNote(target: target, message: message, attachments: attachments, transport: transport, credentials: credentials, timeoutSeconds: timeoutSeconds)
     }
+
+    func ppcClipboardGet(target: String, portName: String?, requestedType: String?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data?) {
+        try await standalone.ppcClipboardGet(target: target, portName: portName, requestedType: requestedType, transport: transport, credentials: credentials, timeoutSeconds: timeoutSeconds)
+    }
+
+    func ppcClipboardSet(target: String, portName: String?, text: String?, imagePath: String?, imageBase64: String?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value {
+        try await standalone.ppcClipboardSet(target: target, portName: portName, text: text, imagePath: imagePath, imageBase64: imageBase64, transport: transport, credentials: credentials, timeoutSeconds: timeoutSeconds)
+    }
+
+    func timbuktuClipboardGet(target: String, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> (payload: Value, pngData: Data?) {
+        try await standalone.timbuktuClipboardGet(target: target, transport: transport, credentials: credentials, timeoutSeconds: timeoutSeconds)
+    }
+
+    func timbuktuClipboardSet(target: String, text: String?, imagePath: String?, imageBase64: String?, transport: TransportSpec?, credentials: CredentialRef?, timeoutSeconds: Double) async throws -> Value {
+        try await standalone.timbuktuClipboardSet(target: target, text: text, imagePath: imagePath, imageBase64: imageBase64, transport: transport, credentials: credentials, timeoutSeconds: timeoutSeconds)
+    }
 }

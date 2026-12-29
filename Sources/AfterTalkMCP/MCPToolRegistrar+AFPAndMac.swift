@@ -361,12 +361,12 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "mac_encode_archive",
-            description: "Export any Classic Mac FileTarget (preserving data fork, resource fork, and FinderInfo) to a local MacBinary (.bin, v1/v2/v3) or BinHex 4.0 (.hqx) archive on the host. No remote Mac required for local/disk_image/archive sources.",
+            description: "Export any Classic Mac FileTarget (preserving data fork, resource fork, and FinderInfo) to a local MacBinary (.bin, v1/v2/v3), BinHex 4.0 (.hqx), or lossless macOS .zip (__MACOSX AppleDouble) archive on the host. No remote Mac required for local/disk_image/archive sources.",
             inputSchema: objSchema(
                 properties: [
                     "source": fileTargetSchema(),
                     "output_local_path": ["type": "string"],
-                    "format": ["type": "string", "enum": ["macbinary", "binhex"]],
+                    "format": ["type": "string", "enum": ["macbinary", "binhex", "maczip"]],
                     "macbinary_version": ["type": "integer", "enum": [1, 2, 3], "description": "MacBinary header version (default 3)."],
                 ],
                 required: ["source", "output_local_path", "format"]

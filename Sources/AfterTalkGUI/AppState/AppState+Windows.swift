@@ -94,6 +94,8 @@ extension AppState {
         switch _focusedWindow {
         case .mainWindow:
             hideMainWindow()
+        case .networkMapInspector:
+            closeNetworkMapInspector()
         case .customizeToolbar:
             showCustomizeToolbar = false
             _focusedWindow = nil
@@ -230,6 +232,7 @@ extension AppState {
 
     var hasAnyUtilityWindowOpen: Bool {
         showWidgetGallery || showSetupWizard || showAbout || showUpdateDialog || showCustomizeToolbar || showSettings || showAppleShareActivity || showPrinters || showLaserWriterUtility
+            || networkMapState.isInspectorOpen
             || showMountedVolumes || showAppleTalkTools || showRouterActivity || showP2PActivity
             || showProgramLinking || showScriptEditor || showHelperMonitor || showRetroProxyLog
             || showNetBootActivity || showARAPActivity || showMCPActivity || showMCPAgentInstructions

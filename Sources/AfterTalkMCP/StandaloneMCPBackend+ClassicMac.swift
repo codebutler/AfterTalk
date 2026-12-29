@@ -364,8 +364,10 @@ extension StandaloneMCPBackend {
             encoded = MacBinary.encode(classicFile, version: ver)
         case "binhex", "hqx":
             encoded = BinHex4.encode(classicFile)
+        case "maczip", "zip":
+            encoded = try MacZipArchive.encode(classicFile, compress: true)
         default:
-            throw AfterTalkMCPError.invalidArgument("Unsupported archive format '\(format)'. Use 'macbinary' or 'binhex'.")
+            throw AfterTalkMCPError.invalidArgument("Unsupported archive format '\(format)'. Use 'macbinary', 'binhex', or 'maczip'.")
         }
         let expanded = MCPPathNormalizer.expandLocalPath(outputLocalPath)
         let dstURL = URL(fileURLWithPath: expanded)

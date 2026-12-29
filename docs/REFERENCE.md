@@ -51,7 +51,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 
 **Key Capabilities:**
 
-- **Classic Mac OS 9 Platinum GUI** - Native multi-window spatial Finder, Mac OS 9–style **First-Time Setup Assistant** (preconfigured with sensible defaults for AppleShare `~/Public`, all 5 virtual AppleTalk printers, Retro Web Proxy, Discoverable P2P, and MCP Server, with persistent auto-start for running services), live interactive **Network Map** (Centered Orthogonal Bus topology across EtherTalk, LocalTalk/TashTalk/LToUDP, TCP/IP, MacIP IPv4 leases, P2P WebRTC peers, RTMP/AURP routers, and ARAP Dial-In clients, with a bottom-left `Map | Chooser` segmented toggle and `Cmd+1` / `Cmd+2` shortcuts), resizable **Chooser** (AppleShare, **Printers**, unified **Remote Control** combining ANA/ARD + **Timbuktu Pro** + Program Linking, automatic AppleTalk Zones when 2+ zones exist, Bonjour, SLP, plus live Observe/Control Remote Screen windows, FlashNotes, inventory, messages, and Screen Curtain), dedicated **AppleShare Activity**, **Printing Activity**, **Proxy Activity**, **NetBoot Activity**, **Dial-In Activity**, **Peers Activity**, **Router Activity**, & **MCP Activity** monitors, InterPoll-style **Network Inspector** (Zones & NBP entity browser, live AEP Echo Test, RTMP/ZIP Routing Table, MacIP Leases, Resolve, Ping, and Packet Monitor), Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), standalone PICT & SimpleText viewers, and Settings (Network, Finder on macOS / FUSE Mounts on Linux, Application with Login Item startup and Appearance **System / Light / Dark Platinum** modes + **System** & 21 Classic Platinum Variations, AppleShare, Printing, MacIP, Time Server, Proxy, NetBoot, Dial-In, Peers, Router, and MCP) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
+- **Classic Mac OS 9 Platinum GUI** - Native multi-window spatial Finder, Mac OS 9–style **First-Time Setup Assistant** (preconfigured with sensible defaults for AppleShare `~/Public`, all 5 virtual AppleTalk printers, Retro Web Proxy, Discoverable P2P, and MCP Server, with persistent auto-start for running services), live interactive **Network Map** (persisted **Top-Down** & **Left-to-Right** 3-level orthogonal tree topology across EtherTalk, LocalTalk/TashTalk/LToUDP, TCP/IP, MacIP IPv4 leases, P2P WebRTC peers, RTMP/AURP routers, and ARAP Dial-In clients, with OS-era Classic Mac icons, frameless service icons with instant tooltips, 7×7 pixel-circle transceiver LEDs & 6×6 packet pulses, capability-aware right-click context menu & Get Info inspector modal, bottom-left `Map | Chooser` segmented toggle, and `Cmd+1` / `Cmd+2` shortcuts), resizable **Chooser** (AppleShare, **Printers**, unified **Remote Control** combining ANA/ARD + **Timbuktu Pro** + Program Linking, automatic AppleTalk Zones when 2+ zones exist, Bonjour, SLP, plus live Observe/Control Remote Screen windows, FlashNotes, inventory, messages, and Screen Curtain), dedicated **AppleShare Activity**, **Printing Activity**, **Proxy Activity**, **NetBoot Activity**, **Dial-In Activity**, **Peers Activity**, **Router Activity**, & **MCP Activity** monitors, InterPoll-style **Network Inspector** (Zones & NBP entity browser, live AEP Echo Test, RTMP/ZIP Routing Table, MacIP Leases, Resolve, Ping, and Packet Monitor), Get Info, Connection & Volume Info (with server message history), non-intrusive inline server message & shutdown banners, ResEdit-style Resource Browser (icons, `'snd '` waveform & audio playback, QuickDraw `'PICT'` v1/v2 images, SimpleText `'styl'` styled text), standalone PICT & SimpleText viewers, and Settings (Network, Finder on macOS / FUSE Mounts on Linux, Application with Login Item startup and Appearance **System / Light / Dark Platinum** modes + **System** & 21 Classic Platinum Variations, AppleShare, Printing, MacIP, Time Server, Proxy, NetBoot, Dial-In, Peers, Router, and MCP) rendered with authentic Mac OS 9 Platinum WDEF/CDEF controls on macOS (Metal) and Linux (SDL3 + OpenGL 3.3, native Wayland)
 - **Apple Network Assistant (`Sources/AppleNetworkAssistant`, `aft ana`)** - Authentic Apple Network Assistant (ANA 3.6–4.0) & Apple Remote Desktop (ARD 1.0–1.2) `NetCommander` client over **AppleTalk DDP** (static socket `0x27`, DDP protocol type `0xAF`, NBP `"MLS 2.0"`) and **IPv4 UDP port `3283`**: unauthenticated discovery (`0x15`→`0x06`) & 226 B status polling (`0x14`→`0x01`), 4-tier `0x7D01`→`0x7D00` auth (Classic `Hash32`+`"Mike"`, ANA 3.x `Hash32`, ARD 1.2 `"DHEX"` 512-bit DH + MD5 + AES-128-ECB, ARD 1.0 `crypt`+SHA-1), inventory (`0x16`), messages (`0x1E`), Screen Curtain (`0x1F`), open apps (`0x42`), Empty Trash (`0x26`), logout (`0x41`), power (`0x3D`), Wake-on-LAN (`0x1388`), 32×32 adaptive-palette RGB555 tile streaming (`0x03`) with 4,001-slot tile cache, Classic CLUT/rects, 32-packet selective-repeat ARQ (`0x05`), and unified `0x20` mouse/keyboard input (40 B cleartext / 48 B AES-128-ECB)
 - **Timbuktu Pro Remote Control (`Sources/TimbuktuProtocol`, `aft timbuktu`)** - Clean-room Farallon / Netopia Timbuktu Pro (v3.x–5.x, compatible with 68k System 7.5.5 / 7.6.1 and PowerPC Mac OS 8/9) client over **AppleTalk ATP + ADSP** (NBP `"Timbuktu Host"` / `"Timbuktu Host Windows"`) and **TCP/IP** (UDP port `407` + dynamic TCP streams): `0x0023` host info query, Guest, Legacy Scrambled & Registered User Double-Pass FIPS 46-3 DES challenge-response authentication (`0x0020`), live **Observe** QuickDraw Protocol (QDP) framebuffer decoder (1/2/4/8/16/32 bpp, `PUP_SmallCache`/`PUP_BigCache`, `PixPat` tiling, `RegionData` XOR scanlines), interactive **Control** mouse & ADB keyboard injection, and Service 2 **FlashNotes** with Mac file attachments (`'T$2a'`)
 - **Serverless P2P Trusted Peers (`Sources/AppleTalkP2P`, `aft p2p`)** - Zero-backend, end-to-end encrypted AppleTalk over the Internet via Trystero/Nostr signaling and standard WebRTC DataChannels (`libdatachannel` native + browser `RTCPeerConnection` interoperability, with STUN/TURN support). Includes persistent Ed25519/X25519 identities (`aft1...` Peer Codes, single-use 7-day invite links, full public key fingerprint verification), live Directory (`Unlisted` / `Discoverable` / `Public`), automatic network-range collision remapping (`40000–64999`), per-peer permissions, and per-folder `P2P Access` & `Peer Overrides` in AppleShare
@@ -69,7 +69,7 @@ AfterTalk provides a complete AFP (Apple Filing Protocol), AppleTalk, and PAP (P
 - **Program Linking / PPC Toolbox (`Sources/PPCToolbox`, `aft ppc`, `Program Linking`)** - Remote Apple Events over AppleTalk ADSP (`PPCToolBox` NBP discovery, `IPCListPorts`, `PPCStart` with Guest and Users & Groups DES authentication, `PPCWrite`/`PPCRead`/`PPCEnd`) and Mac OS 9 `eppc://` (TCP port 3031 with COBS-ZPE framing and PBKDF2-DES/HMAC-SHA1). Includes pure-Swift WASI-safe `AEDesc` / `'aevt'` binary wire codecs, live `GetAETE` (`'ascr'`/`'gdte'`) scripting dictionary inspection, built-in Finder/Required remote actions (`restart`, `shutdown`, `sleep`, `empty-trash`, `open`, `quit`), and a Platinum **Program Linking** window in AfterTalk
 - **Pure-Swift AppleScript Interpreter & Script Editor (`Sources/AppleScriptEngine`, `aft ppc eval`, `aft ppc run`, `Script Editor`, MCP `applescript_run`)** - Cross-platform, WASI-safe AppleScript lexer, parser, real-time syntax highlighter, evaluator, and live `'aete'` term resolver built on `PPCToolbox`. Supports `tell application ... [of machine ... [of zone ...]]` and `eppc://` targets, nested `'obj '` object specifiers, `whose` filter clauses (`'test'`/`'cmpd'`/`'logi'`), control flow (`if`, `repeat`, `try`/`on error`), user handlers, `delay`, `log`, and a Classic Mac OS Platinum **Script Editor** window with real-time Light & Dark Platinum syntax highlighting, **Check Syntax / Run / Stop**, **Open Dictionary…**, and **Result / Event Log** panes
 - **WebAssembly / WASI Embed, Browser App & Virtual LAN Demo** - Embeddable AppleTalk/AFP station reactor module (`AfterTalkEmbed.wasm`) plus a zero-backend browser P2P client (`scripts/wasm/web/`, see [`docs/WASM_EMBED.md`](WASM_EMBED.md)), the full AfterTalk Platinum app compiled to `wasm32-unknown-wasip1` rendering live in any WebGL2 browser (`scripts/build-wasm-gui.sh` + `scripts/wasm/gui/`), and an interactive browser desktop demo wiring AfterTalk into a pure-JS L2 learning Ethernet switch alongside live Classic Mac OS emulators (`scripts/build-wasm-demo.sh` + `scripts/wasm/demo/`).
-- **Classic Mac Archives & HFS Disk Images (`Sources/ClassicMacArchives`, `aft mac`)** - Pure-Swift, cross-platform (macOS, Linux, WASI) codecs for **MacBinary I/II/III** (`.bin`), **BinHex 4.0** (`.hqx`), **StuffIt Classic & StuffIt 5** (`.sit`, Methods 0, 1, 2, 3, 13, 15/Arsenic), and read-only **Classic HFS / Disk Copy 4.2 / Apple Partition Map** disk images (`.dsk`, `.img`, `.smi`). Integrated into Platinum Finder with auto-decode on drag/upload, context-menu decode/extract/export actions, and a read-only Platinum HFS Disk Image browser window preserving resource forks and HFS Type/Creator metadata
+- **Classic Mac Archives & HFS Disk Images (`Sources/ClassicMacArchives`, `aft mac`)** - Pure-Swift, cross-platform (macOS, Linux, WASI) codecs for **MacBinary I/II/III** (`.bin`), **BinHex 4.0** (`.hqx`), **StuffIt Classic & StuffIt 5** (`.sit`, Methods 0, 1, 2, 3, 13, 15/Arsenic), **lossless macOS `.zip` (`__MACOSX` AppleDouble v2)** archives, and read-only **Classic HFS / Disk Copy 4.2 / Apple Partition Map** disk images (`.dsk`, `.img`, `.smi`). Integrated into Platinum Finder with auto-decode/unpack on drag/upload, context-menu decode/unpack/extract/export actions (including **"Export as Mac .zip…"** for files and folders), and a read-only Platinum HFS Disk Image browser window preserving resource forks and HFS Type/Creator metadata
 - **FSKit Extension** - Native Finder volume support (macOS 26+)
 - **Linux FUSE 3 (`Sources/AFPFuse`)** - Pure-Swift `/dev/fuse` mounting via `aft afp mount` and the AfterTalk desktop app (zero `libfuse3-dev` dependency) with automatic single-flight session reconnection, volume/fork recovery, and native Linux **Settings → FUSE Mounts** status and mount management
 
@@ -482,6 +482,12 @@ aft timbuktu input --interface vmenet0 --user testuser --password-stdin \
 # Send a FlashNote message with optional file attachments (Service 2)
 aft timbuktu flashnote --interface vmenet0 --user testuser --password-stdin \
   --attach ./readme.txt "Quadra 800" "Check out this file from AfterTalk!"
+
+# Bidirectional clipboard sync via Timbuktu Pro Service 4 (UTF-8<->MacRoman/CR, PNG<->PICT v2)
+aft timbuktu clipboard get --interface vmenet0 "Quadra 800"
+aft timbuktu clipboard get --interface vmenet0 "Quadra 800" --out /tmp/mac-clip.png
+aft timbuktu clipboard set --interface vmenet0 "Quadra 800" "Hello from modern Mac!"
+aft timbuktu clipboard set --interface vmenet0 "Quadra 800" --file ./screenshot.png
 ```
 
 ### MacIP Gateway (`aft macip`)
@@ -603,6 +609,12 @@ aft ppc action --interface vmenet0 "Power Mac G4" quit --app SimpleText
 # Send any raw 4CC Apple Event with optional direct object ('----')
 aft ppc send --interface vmenet0 "Power Mac G4" SimpleText aevt oapp
 
+# Bidirectional clipboard sync over Program Linking (Standard Additions 'Jons'/'gClp' & 'pClp', Core 'pcli' fallback)
+aft ppc clipboard get --interface vmenet0 "Power Mac G4" --user eric --password-stdin
+aft ppc clipboard get eppc://192.168.1.50:3031 --type pict --out /tmp/clip.png --user eric --password-stdin
+aft ppc clipboard set --interface vmenet0 "Power Mac G4" "https://example.com" --user eric --password-stdin
+aft ppc clipboard set eppc://192.168.1.50:3031 --file ./diagram.png --user eric --password-stdin
+
 # Evaluate an AppleScript snippet against a remote Classic Mac (ADSP or eppc://)
 aft ppc eval --interface vmenet0 --host "Power Mac G4" --user eric --password-stdin --event-log \
   'tell application "Finder" to get name of every disk'
@@ -686,6 +698,12 @@ aft afp serve --transport ethertalk --interface vmenet0 --tcp \
 aft afp serve --tcp-only --tcp-port 548 \
   --name "AfterTalk" --volume /path/to/share:Share
 
+# Native Time Machine AFP backup target for Mac OS X 10.5–10.7 (advertises _adisk._tcp + _afpovertcp._tcp,
+# enforces optional --quota-mb size cap via FPGetVolParms / kFPDiskFull, and commits FPSyncDir / FPSyncFork)
+aft afp serve --tcp-only --time-machine --quota-mb 512000 \
+  --name "AfterTalk Time Capsule" --volume /path/to/backups:"Time Machine Backups" \
+  --auth-user backup --auth-pass secret --no-guest
+
 # Zero-privilege LToUDP (239.192.76.84:1954)
 aft afp serve --ltoudp --name "AfterTalk" --volume /path/to/share:Share
 
@@ -728,12 +746,14 @@ Inspect, encode, decode, and extract Classic Mac files, archives (`.bin`, `.hqx`
 # Inspect format, Type/Creator, fork sizes, or archive/disk-image contents
 aft mac inspect ClassicApp.sit
 
-# Encode a local file to MacBinary (I/II/III) or BinHex 4.0
+# Encode a local file to MacBinary (I/II/III), BinHex 4.0, or lossless macOS .zip (__MACOSX AppleDouble)
 aft mac encode SimpleText --output SimpleText.bin --format macbinary --macbinary-version 3
 aft mac encode SimpleText --output SimpleText.hqx --format binhex
+aft mac encode SimpleText --output SimpleText.zip --format maczip
 
-# Decode MacBinary / BinHex or extract a StuffIt archive preserving forks & FinderInfo
+# Decode MacBinary / BinHex or extract a StuffIt / Mac .zip archive preserving forks & FinderInfo
 aft mac decode ClassicApp.sit --output-dir ./extracted
+aft mac decode ClassicApp.zip --output-dir ./extracted
 
 # Browse and extract files from Classic HFS disk images (.dsk/.img/.smi)
 aft mac diskimage list System75.dsk
@@ -789,8 +809,8 @@ When connected to an AFP server, the following commands are available:
 | `ls [-la] [path]` | List directory (`-a` show hidden, `-l` detailed) |
 | `cd [path]` | Change directory |
 | `cat <file>` | Display file contents |
-| `get <remote> [local]` | Download file |
-| `put <local> [remote]` | Upload file |
+| `get [--zip] <remote> [local]` | Download file/directory (or export as lossless Mac `.zip` with `--zip`) |
+| `put [--unzip] <local> [remote]` | Upload file (or unpack lossless Mac `.zip` onto the volume with `--unzip`) |
 | `mkdir <path>` | Create directory |
 | `rm <path>` | Delete file/directory |
 | `mv <source> <target>` | Rename/move |
@@ -938,7 +958,7 @@ All R2, Sparkle, GPG, and Sentry upload steps are gracefully gated so dry-run or
 - Read/write data and resource forks with progress display
 - Create/delete files and folders, rename, move, and copy
 - Resource fork and FinderInfo preservation (AppleDouble / extended attributes)
-- Classic Mac archive & disk image workflows: auto-decode `.bin`/`.hqx` on upload, extract `.sit` archives, export any AFP file as MacBinary III (`.bin`), and browse `.dsk`/`.img`/`.smi` HFS disk images directly in Platinum Finder
+- Classic Mac archive & disk image workflows: auto-decode `.bin`/`.hqx` and lossless `__MACOSX` `.zip` on upload, unpack `.zip` / extract `.sit` archives, export any AFP file or folder as lossless Mac `.zip` (or single files as MacBinary III `.bin`), and browse `.dsk`/`.img`/`.smi` HFS disk images directly in Platinum Finder
 - Desktop database (DTDB) icon & application mapping support
 
 ### Protocol Support
@@ -980,7 +1000,7 @@ AfterTalk/
 │   ├── AppleTalkCore/         # EtherTalk/AARP/DDP/RTMP/ZIP/NBP/ATP/ADSP/LToUDP/TashTalk/AURP & packet dissector
 │   ├── AppleTalkP2P/          # Serverless P2P Trusted Peers (Trystero/Nostr, WebRTC DataChannel, remapper)
 │   ├── AppleTalkRouter/       # Built-in Phase 2 AppleTalk Internet Router (EtherTalk, LToUDP, TashTalk, ARAP, AURP, P2P)
-│   ├── ClassicMacArchives/    # MacBinary I/II/III, BinHex 4.0, StuffIt Classic/5, & HFS/DC42/APM disk images
+│   ├── ClassicMacArchives/    # MacBinary I/II/III, BinHex 4.0, StuffIt Classic/5, Mac .zip (__MACOSX), & HFS/DC42/APM disk images
 │   ├── MacIPGateway/          # MacIP IP-over-AppleTalk gateway (DDP type 22 + userspace NAT)
 │   ├── NetBootServer/         # Classic Mac NetBoot (TFTP + BSDP ProxyDHCP + NetBoot 1.0 BOOTP + AFP shadows)
 │   ├── PAPProtocol/           # AppleTalk PAP (LaserWriter, ImageWriter II/LQ, DeskWriter PCL3, StyleWriter) & LPR

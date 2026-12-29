@@ -329,6 +329,28 @@ The host validates line 1 (`"Timbuktu Pro Note"`), injects the `{ Name/ComputerN
 
 ---
 
+## 6.5 Clipboard Exchange Protocol — Service ID 4 (`pef_2_Host.ScreenSharingHost.ppc.pef` & `ScreenShare_Client_DropIn.pef`)
+
+Runs on **Service ID `4` (`CH_TClipboardServiceHandler`, service version `2`)** after normal `0x0023 / 0x07` + 16-byte bind (or legacy `0x22` stream connect). Advertised in ScreenShare control opcode `0x82` via `hostCapClipboard = 0x04000000`.
+
+- **Version negotiation:** `pef_2_Host.ScreenSharingHost.ppc.pef @ 0x10000214` sets `*(short *)(self + 0x1d2) = 2`; `ScreenShare_Client_DropIn.pef @ 0x100235ec` validates `version == 2`.
+- **Scrap Manager payload format** (`FUN_10009f70`, `FUN_1000a138`, `FUN_1000a2f8` / client `FUN_10022f88`, `FUN_10023150`, `FUN_10023310`): raw concatenated `InfoScrap()->scrapHandle` entries with **no file header**:
+  - `[OSType: 4 B BE]` (e.g. `'TEXT'`, `'PICT'`, `'styl'`) + `[byteLength: 4 B BE]` + `[payload: byteLength B]` + `[0 or 1 zero pad byte if (byteLength & 1) == 1]`.
+- **Service 4 Stream Opcodes (`FUN_1000aba0`, `FUN_1000add4`, `FUN_1000a75c`, `FUN_1000a8c8`, `FUN_10023f30..0x1002410c`):**
+
+| Opcode | Signed | Direction | Wire Layout | Notes |
+|---:|---:|---|---|---|
+| `0xFF` | `-1` | Client → Host | `[0xFF]` | Keepalive / no-op (idle state) |
+| `0xFE` | `-2` | Client → Host | `[0xFE][allocSize:u32 BE]` | Begin Push; host allocates temp file (`FUN_10009d84`) & replies `[status:i16 BE]` |
+| `0xFD` | `-3` | Client → Host | `[0xFD][len:u16 BE][data:len]` | Push data chunk (`len <= 0x400`, host checks `< 0x404`, no per-chunk ACK) |
+| `0xFC` | `-4` | Client → Host | `[0xFC][abortFlag:u8]` | End Push (`0` = `ZeroScrap`+`PutScrap` & host replies `[status:i16 BE]`; non-zero = cancel, no reply) |
+| `0xFB` | `-5` | Client → Host | `[0xFB]` | Begin Pull; host dumps Scrap Manager & replies `[prepStatus:i16 BE]` |
+| `0xFA` | `-6` | Host → Client | `[0xFA][maxFlavorSize:u32 BE][totalScrapSize:u32 BE]` | Pull header (sent if `prepStatus == 0`); client replies `[acceptStatus:i16 BE]` (`0` = ready) |
+| `0xF9` | `-7` | Host → Client | `[0xF9][len:u16 BE][data:len]` | Pull data chunk (`len <= 0x400`, client checks `< 0x404`) |
+| `0xF8` | `-8` | Host → Client | `[0xF8][finalStatus:i16 BE]` | End Pull (`0` = EOF/success; client loads Scrap Manager via `FUN_10023244`) |
+
+---
+
 ## 7. Live Verification Against Real Classic Mac OS (System 7.5.5, Quadra 800 m68k)
 
 Verified end-to-end against authentic **Timbuktu Pro 3.0 (68k+PPC Fat)** running on **System 7.5.5** (`Gestalt('sysv') == 0x0755`, too old for Apple Network Assistant) in QEMU `q800` over rootless L2 EtherTalk (`udp://127.0.0.1:15620`, `AfterTalk-755:Timbuktu Host@*` at `65280.1.251`):

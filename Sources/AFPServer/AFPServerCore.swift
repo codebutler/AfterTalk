@@ -263,12 +263,25 @@ public struct AFPServerVolumeSnapshot: Sendable, Equatable {
     public var isReadOnly: Bool
     /// Current per-volume access rules (guest, volume password, P2P audience, overrides).
     public var access: AFPVolumeAccess
+    /// Whether this volume is advertised as a native Apple Time Machine AFP target (`_adisk._tcp.`).
+    public var isTimeMachineTarget: Bool
+    /// Optional volume size cap in megabytes (1 MiB = 1,048,576 bytes).
+    public var quotaMegabytes: UInt64?
 
-    public init(volumeID: UInt16, name: String, isReadOnly: Bool, access: AFPVolumeAccess) {
+    public init(
+        volumeID: UInt16,
+        name: String,
+        isReadOnly: Bool,
+        access: AFPVolumeAccess,
+        isTimeMachineTarget: Bool = false,
+        quotaMegabytes: UInt64? = nil
+    ) {
         self.volumeID = volumeID
         self.name = name
         self.isReadOnly = isReadOnly
         self.access = access
+        self.isTimeMachineTarget = isTimeMachineTarget
+        self.quotaMegabytes = quotaMegabytes
     }
 }
 
@@ -279,18 +292,27 @@ public struct AFPServerVolumeSnapshot: Sendable, Equatable {
 /// (updated when `FPChangePassword` succeeds).
 final class AFPServerSharedState: @unchecked Sendable {
     /// Authoritative live volume record combining the backend volume actor with mutable
-    /// advertised metadata (`name`, `isReadOnly`, `access`) so edits apply immediately
-    /// across existing and future sessions.
+    /// advertised metadata (`name`, `isReadOnly`, `access`, `isTimeMachineTarget`, `quotaMegabytes`)
+    /// so edits apply immediately across existing and future sessions.
     struct LiveVolumeEntry: Sendable {
         let volume: any AFPServerVolume
         var name: String
         var isReadOnly: Bool
         var access: AFPVolumeAccess
+        var isTimeMachineTarget: Bool
+        var quotaMegabytes: UInt64?
 
         var volumeID: UInt16 { volume.volumeID }
 
         var snapshot: AFPServerVolumeSnapshot {
-            AFPServerVolumeSnapshot(volumeID: volumeID, name: name, isReadOnly: isReadOnly, access: access)
+            AFPServerVolumeSnapshot(
+                volumeID: volumeID,
+                name: name,
+                isReadOnly: isReadOnly,
+                access: access,
+                isTimeMachineTarget: isTimeMachineTarget,
+                quotaMegabytes: quotaMegabytes
+            )
         }
     }
 
@@ -310,6 +332,10 @@ final class AFPServerSharedState: @unchecked Sendable {
     private var liveVolumes: [LiveVolumeEntry] = []
     private var nextVolumeIDCursor: UInt16 = 1
     private var desktops: [UInt16: InMemoryDesktopDatabase] = [:]
+    /// Per-volume monotonic catalog modification counters incremented on structural/metadata
+    /// AFP mutations so `FPCatSearch` / `FPCatSearchExt` detects stale `CatPosition` cursors
+    /// across sessions and returns `kFPCatalogChanged` (`-5037`; *AFP Version 2.1* pp. 23, 28).
+    private var catalogGenerations: [UInt16: UInt64] = [:]
     /// AFP 3.1+ session tokens (`FPGetSessionToken` `0x40` / `FPDisconnectOldSession` `0x41`):
     /// maps opaque 16-byte server token -> owning session + user identity.
     private var sessionTokens: [Data: SessionTokenRecord] = [:]
@@ -336,7 +362,14 @@ final class AFPServerSharedState: @unchecked Sendable {
             if vid > maxID { maxID = vid }
             let access = volumeAccess[vid] ?? AFPVolumeAccess()
             self.liveVolumes.append(
-                LiveVolumeEntry(volume: volume, name: volume.name, isReadOnly: volume.isReadOnly, access: access)
+                LiveVolumeEntry(
+                    volume: volume,
+                    name: volume.name,
+                    isReadOnly: volume.isReadOnly,
+                    access: access,
+                    isTimeMachineTarget: volume.isTimeMachineTarget,
+                    quotaMegabytes: volume.quotaMegabytes
+                )
             )
         }
         self.nextVolumeIDCursor = maxID == UInt16.max ? 1 : (maxID &+ 1)
@@ -391,7 +424,9 @@ final class AFPServerSharedState: @unchecked Sendable {
                 volume: volume,
                 name: volume.name,
                 isReadOnly: volume.isReadOnly,
-                access: access ?? AFPVolumeAccess()
+                access: access ?? AFPVolumeAccess(),
+                isTimeMachineTarget: volume.isTimeMachineTarget,
+                quotaMegabytes: volume.quotaMegabytes
             )
             if let idx = liveVolumes.firstIndex(where: { $0.volumeID == vid }) {
                 liveVolumes[idx] = entry
@@ -414,17 +449,20 @@ final class AFPServerSharedState: @unchecked Sendable {
             }
             let removed = liveVolumes.remove(at: idx)
             desktops.removeValue(forKey: volumeID)
+            catalogGenerations.removeValue(forKey: volumeID)
             return removed
         }
     }
 
-    /// Update live volume metadata (`name`, `isReadOnly`, and/or `access`) for `volumeID`
-    /// without dropping existing sessions.
+    /// Update live volume metadata (`name`, `isReadOnly`, `access`, `isTimeMachineTarget`,
+    /// and/or `quotaMegabytes`) for `volumeID` without dropping existing sessions.
     func updateVolume(
         volumeID: UInt16,
         name: String? = nil,
         isReadOnly: Bool? = nil,
-        access: AFPVolumeAccess? = nil
+        access: AFPVolumeAccess? = nil,
+        isTimeMachineTarget: Bool? = nil,
+        quotaMegabytes: UInt64?? = nil
     ) -> LiveVolumeEntry? {
         let updated: LiveVolumeEntry? = lock.withLock {
             guard let idx = liveVolumes.firstIndex(where: { $0.volumeID == volumeID }) else {
@@ -433,12 +471,22 @@ final class AFPServerSharedState: @unchecked Sendable {
             if let name { liveVolumes[idx].name = name }
             if let isReadOnly { liveVolumes[idx].isReadOnly = isReadOnly }
             if let access { liveVolumes[idx].access = access }
+            if let isTimeMachineTarget { liveVolumes[idx].isTimeMachineTarget = isTimeMachineTarget }
+            if let quotaMegabytes {
+                liveVolumes[idx].quotaMegabytes = (quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil
+            }
             return liveVolumes[idx]
         }
         // Propagate name & read-only updates to volumes supporting live metadata mutation
         // (LocalFilesystemVolume on native, WASIFSAccessVolume in WebAssembly) so toggling
         // read-only true -> false also clears the volume's internal write guard and attributes.
         updated?.volume.updateVolumeMetadata(name: name, isReadOnly: isReadOnly)
+        if isTimeMachineTarget != nil || quotaMegabytes != nil {
+            updated?.volume.updateTimeMachineMetadata(
+                isTimeMachineTarget: isTimeMachineTarget,
+                quotaMegabytes: quotaMegabytes
+            )
+        }
         return updated
     }
 
@@ -450,6 +498,18 @@ final class AFPServerSharedState: @unchecked Sendable {
             let database = InMemoryDesktopDatabase()
             desktops[volumeID] = database
             return database
+        }
+    }
+
+    /// Return the current monotonic catalog generation counter for `volumeID`.
+    func catalogGeneration(for volumeID: UInt16) -> UInt64 {
+        lock.withLock { catalogGenerations[volumeID] ?? 0 }
+    }
+
+    /// Increment the catalog generation counter for `volumeID` after any catalog-mutating AFP operation.
+    func noteCatalogMutation(volumeID: UInt16) {
+        lock.withLock {
+            catalogGenerations[volumeID, default: 0] &+= 1
         }
     }
 
@@ -678,8 +738,11 @@ public actor AFPServerCore {
     #endif
     #if os(macOS)
     private var bonjourAdvertiser: DSIBonjourAdvertiser?
+    #elseif os(Linux)
+    private var avahiAdvertiser: LinuxAvahiAdvertiser?
     #endif
     private let serverSignature: Data
+    private let advertisedMACAddress: String
 
     private struct Running {
         let handler: AFPSessionHandler
@@ -713,6 +776,18 @@ public actor AFPServerCore {
     ) async throws {
         self.config = config
         self.serverSignature = Self.makeServerSignature(name: config.serverName)
+        #if !os(WASI)
+        self.advertisedMACAddress = AFPTimeMachineAdvertisement.resolveHostMACAddress(
+            preferredInterface: config.interface.isEmpty ? nil : config.interface,
+            serverName: config.serverName,
+            serverSignature: self.serverSignature
+        )
+        #else
+        self.advertisedMACAddress = AFPTimeMachineAdvertisement.deterministicStableMAC(
+            serverName: config.serverName,
+            serverSignature: self.serverSignature
+        )
+        #endif
         self.shared = AFPServerSharedState(
             users: config.users,
             volumes: volumes,
@@ -800,6 +875,37 @@ public actor AFPServerCore {
         shared.allVolumes().map(\.snapshot)
     }
 
+    /// Return the `_adisk._tcp.` TXT records currently computed for this server's writable
+    /// Time Machine target volumes (empty when no volume is a writable Time Machine target).
+    public func timeMachineTXTRecords() -> [(key: String, value: String)] {
+        AFPTimeMachineAdvertisement.txtRecords(
+            macAddress: advertisedMACAddress,
+            volumes: currentTimeMachineTargets(),
+            fallbackServerName: config.serverName,
+            fallbackSignature: serverSignature
+        )
+    }
+
+    private func currentTimeMachineTargets() -> [AFPTimeMachineVolumeTarget] {
+        shared.allVolumes()
+            .filter { $0.isTimeMachineTarget && !$0.isReadOnly }
+            .map { AFPTimeMachineVolumeTarget(volumeName: $0.name, supportsUUIDs: false) }
+    }
+
+    private func refreshTimeMachineAdvertisement() {
+        #if os(macOS)
+        bonjourAdvertiser?.updateTimeMachineVolumes(
+            currentTimeMachineTargets(),
+            macAddress: advertisedMACAddress
+        )
+        #elseif os(Linux)
+        avahiAdvertiser?.updateTimeMachineVolumes(
+            currentTimeMachineTargets(),
+            macAddress: advertisedMACAddress
+        )
+        #endif
+    }
+
     /// Add a volume to the live server registry. Newly added volumes appear immediately in
     /// `FPGetSrvrParms` and become mountable via `FPOpenVol` for both existing and new sessions.
     ///
@@ -811,7 +917,8 @@ public actor AFPServerCore {
     public func addVolume(_ volume: any AFPServerVolume, access: AFPVolumeAccess? = nil) -> UInt16 {
         let effectiveAccess = access ?? config.access(for: volume.volumeID)
         let vid = shared.addVolume(volume, access: effectiveAccess)
-        logger.info("Live added AFP volume '\(volume.name)' (id=\(vid), readOnly=\(volume.isReadOnly))")
+        refreshTimeMachineAdvertisement()
+        logger.info("Live added AFP volume '\(volume.name)' (id=\(vid), readOnly=\(volume.isReadOnly), timeMachine=\(volume.isTimeMachineTarget))")
         return vid
     }
 
@@ -831,6 +938,7 @@ public actor AFPServerCore {
             return false
         }
         shared.byteRangeLocks.release(volumeID: volumeID)
+        refreshTimeMachineAdvertisement()
         let activeHandlers = Array(sessionHandlers.values.map(\.handler))
         await withTaskGroup(of: Void.self) { group in
             for handler in activeHandlers {
@@ -843,12 +951,12 @@ public actor AFPServerCore {
         return true
     }
 
-    /// Update a live volume's advertised name, read-only flag, and/or per-volume access rules
-    /// (including P2P audience and peer/user overrides) without dropping active sessions.
+    /// Update a live volume's advertised name, read-only flag, access rules, Time Machine
+    /// target flag, and/or volume quota without dropping active sessions.
     ///
     /// Active sessions immediately observe the updated read-only policy on subsequent write
-    /// commands (`kFPVolLocked -5031`, *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-65–13-145)
-    /// and the updated name/attributes in `FPGetSrvrParms` and `FPGetVolParms`.
+    /// commands (`kFPVolLocked -5031`, *Inside AppleTalk, 2nd Ed.* Ch. 13 pp. 13-65–13-145),
+    /// updated quota caps in `FPGetVolParms`/`FPWrite`, and updated `_adisk._tcp.` TXT records.
     ///
     /// - Returns: `true` if `volumeID` was found and updated.
     @discardableResult
@@ -856,17 +964,22 @@ public actor AFPServerCore {
         volumeID: UInt16,
         name: String? = nil,
         isReadOnly: Bool? = nil,
-        access: AFPVolumeAccess? = nil
+        access: AFPVolumeAccess? = nil,
+        isTimeMachineTarget: Bool? = nil,
+        quotaMegabytes: UInt64?? = nil
     ) -> Bool {
         guard let updated = shared.updateVolume(
             volumeID: volumeID,
             name: name,
             isReadOnly: isReadOnly,
-            access: access
+            access: access,
+            isTimeMachineTarget: isTimeMachineTarget,
+            quotaMegabytes: quotaMegabytes
         ) else {
             return false
         }
-        logger.info("Live updated AFP volume id=\(volumeID) -> name='\(updated.name)', readOnly=\(updated.isReadOnly)")
+        refreshTimeMachineAdvertisement()
+        logger.info("Live updated AFP volume id=\(volumeID) -> name='\(updated.name)', readOnly=\(updated.isReadOnly), timeMachine=\(updated.isTimeMachineTarget)")
         return true
     }
 
@@ -1133,8 +1246,24 @@ public actor AFPServerCore {
         #if os(macOS)
         if config.enableTCP && config.enableBonjour, let port = resolvedTCPPort, port > 0 {
             let adv = DSIBonjourAdvertiser()
-            adv.start(name: config.serverName, port: port)
+            adv.start(
+                name: config.serverName,
+                port: port,
+                timeMachineVolumes: currentTimeMachineTargets(),
+                macAddress: advertisedMACAddress
+            )
             self.bonjourAdvertiser = adv
+        }
+        #elseif os(Linux)
+        if config.enableTCP && config.enableBonjour, let port = resolvedTCPPort, port > 0 {
+            let adv = LinuxAvahiAdvertiser()
+            adv.start(
+                name: config.serverName,
+                port: port,
+                timeMachineVolumes: currentTimeMachineTargets(),
+                macAddress: advertisedMACAddress
+            )
+            self.avahiAdvertiser = adv
         }
         #endif
 
@@ -1329,6 +1458,9 @@ public actor AFPServerCore {
         #if os(macOS)
         bonjourAdvertiser?.stop()
         bonjourAdvertiser = nil
+        #elseif os(Linux)
+        avahiAdvertiser?.stop()
+        avahiAdvertiser = nil
         #endif
 
         #if !os(WASI)

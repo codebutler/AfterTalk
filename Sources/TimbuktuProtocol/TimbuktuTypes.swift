@@ -78,6 +78,17 @@ public enum TimbuktuConstants {
     /// (`pef_0_Host.SendHost.ppc.pef @ 0x100042a0`).
     public static let maxSendVersion: UInt16 = 5
 
+    /// Maximum Clipboard Exchange (Service 4) protocol version supported by Timbuktu Pro 3.0–5.0
+    /// (`pef_2_Host.ScreenSharingHost.ppc.pef @ 0x10000214` sets `*(short *)(self + 0x1d2) = 2`;
+    /// `ScreenShare_Client_DropIn.pef @ 0x100235ec` validates `param_2 == 2`).
+    public static let maxClipboardVersion: UInt16 = 2
+
+    /// Maximum raw Scrap Manager payload bytes per Timbuktu Service 4 data chunk (`0xFD` / `0xF9`).
+    ///
+    /// Verified in `pef_2_Host.ScreenSharingHost.ppc.pef @ 0x1000a8c8` (`FSRead` chunk = `0x400`)
+    /// and `@ 0x1000ac70` / `ScreenShare_Client_DropIn.pef @ 0x10024050` (validates `len < 0x404`).
+    public static let clipboardMaxChunkSize: Int = 0x400
+
     /// Client capability bit requesting color screen sharing in opcode `0x05`
     /// (`ScreenShare_Client_DropIn.pef @ 0x1001cd08`, `ScreenSharingHost @ 0x10003114`).
     public static let clientCapColor: UInt32 = 0x0200_0000

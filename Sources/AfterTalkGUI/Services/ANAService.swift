@@ -135,6 +135,13 @@ final class ANARemoteScreenWindow: Identifiable {
     @State var showCopyItemsModal: Bool = false
     @State var showQuitAppsModal: Bool = false
 
+    /// Per-window clipboard sync state (Type Clipboard fallback + optional companion PPC Auto-Sync).
+    @State var autoSyncClipboard: Bool = false
+    @State var clipboardStatusText: String = ""
+    @State var isClipboardBusy: Bool = false
+    var lastLocalClipboardGen: Int = 0
+    var lastAutoSyncCheck: Date = .distantPast
+
     init(machine: ANALabMachine, controlMode: Bool) {
         self.machineID = machine.id
         self.computerName = machine.endpoint.name
@@ -912,6 +919,57 @@ final class ANAService {
                 y: Int16(clamping: max(0, window.lastPointerY))
             )
             Task { try? await session.sendKeyEvent(event, at: pt) }
+        }
+    }
+
+    /// Types the host text clipboard into the active ANA Remote Control session as US-ANSI ADB
+    /// keystrokes (opcode `0x20`), providing a universal clipboard push fallback for Classic Macs
+    /// without Program Linking or Timbuktu Service 4.
+    func typeClipboard(to window: ANARemoteScreenWindow) {
+        guard window.isControlMode && !window.isScreenLocked else {
+            window.clipboardStatusText = window.isScreenLocked
+                ? "Unlock screen to type clipboard"
+                : "Switch to Control mode to type clipboard"
+            return
+        }
+        guard let text = PlatformBridge.readClipboardText(), !text.isEmpty else {
+            window.clipboardStatusText = "Host clipboard has no text"
+            return
+        }
+        guard let machine = machines.first(where: { $0.id == window.machineID }) else { return }
+        if isDemoMode {
+            let plan = ANAAdbKeyMapper.planClipboardKeystrokes(text)
+            window.clipboardStatusText = "Typed \(plan.keystrokes.count) keystrokes"
+            return
+        }
+        guard let session = machine.activeSession else {
+            window.clipboardStatusText = "Not connected"
+            return
+        }
+        guard !window.isClipboardBusy else { return }
+        window.isClipboardBusy = true
+        window.clipboardStatusText = "Typing \(text.count) chars..."
+        let pt = ANAQuickDrawPoint(
+            x: Int16(clamping: max(0, window.lastPointerX)),
+            y: Int16(clamping: max(0, window.lastPointerY))
+        )
+        Task { @MainActor in
+            do {
+                let result = try await session.typeClipboardText(
+                    text,
+                    interKeyDelay: .milliseconds(20),
+                    location: pt
+                )
+                window.isClipboardBusy = false
+                if result.skippedCount > 0 {
+                    window.clipboardStatusText = "Typed \(result.keystrokesSent) keys (\(result.skippedCount) skipped)"
+                } else {
+                    window.clipboardStatusText = "Typed \(result.keystrokesSent) keystrokes"
+                }
+            } catch {
+                window.isClipboardBusy = false
+                window.clipboardStatusText = "Type failed: \(error.localizedDescription)"
+            }
         }
     }
 

@@ -7,6 +7,12 @@
 public import FoundationEssentials
 #else
 public import Foundation
+import Dispatch
+#endif
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
 #endif
 import Logging
 import Utilities
@@ -34,6 +40,7 @@ public struct AFPVolumeError: Error, Sendable {
     public static let accessDenied = AFPVolumeError(.accessDenied)
     public static let volLocked = AFPVolumeError(.volLocked)
     public static let dirNotEmpty = AFPVolumeError(.dirNotEmpty)
+    public static let diskFull = AFPVolumeError(.diskFull)
 }
 
 /// Volume info returned by getVolumeInfo()
@@ -58,6 +65,9 @@ public struct ServerFileInfo: Sendable {
     public var attributes: UInt16 = 0
     public var creationDate: UInt32 = 0
     public var modificationDate: UInt32 = 0
+    /// AFP Backup Date (bit 4 `0x0010`; *Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-22).
+    /// Defaults to `0x80000000` (minimum signed 32-bit value, meaning "never backed up").
+    public var backupDate: UInt32 = 0x8000_0000
     public var finderInfo: Data = Data(count: 32)
     /// Optional 6-byte ProDOS Info (AFP 2.0+ bit 13 `0x2000`; *Inside AppleTalk, 2nd Ed.*
     /// Ch. 13 p. 13-18, Figure 13-4). When `nil`, derived dynamically from `isDirectory` / `finderInfo`.
@@ -86,8 +96,11 @@ public protocol ForkHandle: Sendable {
     /// "unknown").
     func getLength() async throws -> Int64
     func setLength(_ length: Int64) async throws
-    /// Flush any buffered writes for this fork (`FPFlushFork`).
+    /// Flush any buffered writes for this fork (`FPFlushFork`, `0x0B`).
     func flush() async throws
+    /// Durably commit fork data and metadata to stable storage (`FPSyncFork`, `0x4F`, AFP 3.2+).
+    /// On macOS uses `fcntl(F_FULLFSYNC)` (with `fsync` fallback); on Linux uses `fsync`.
+    func sync() async throws
     func close() async throws
     /// Close the fork, indicating whether the client closed it or the server
     /// is cleaning up an abandoned fork.
@@ -97,6 +110,11 @@ public protocol ForkHandle: Sendable {
 extension ForkHandle {
     /// Write-through handles have nothing to flush.
     public func flush() async throws {}
+
+    /// Default durable sync delegates to ``flush()``.
+    public func sync() async throws {
+        try await flush()
+    }
 
     public func close(reason: ForkCloseReason) async throws {
         try await close()
@@ -176,6 +194,12 @@ public protocol AFPServerVolume: Sendable {
     var name: String { get }
     var volumeID: UInt16 { get }
     var isReadOnly: Bool { get }
+    /// Whether this volume is advertised as an Apple Time Machine AFP target (`_adisk._tcp.`).
+    var isTimeMachineTarget: Bool { get }
+    /// Optional volume size cap in megabytes (1 MiB = 1,048,576 bytes).
+    /// When set, `FPGetVolParms` caps reported total/free capacity and `FPWrite`/`FPWriteExt`/
+    /// `FPSetForkParms` reject growth beyond the quota with `kFPDiskFull (-5008)`.
+    var quotaMegabytes: UInt64? { get }
 
     /// Throws when the backend cannot say (the client then gets an AFP
     /// error, never a volume of zero bytes).
@@ -195,15 +219,28 @@ public protocol AFPServerVolume: Sendable {
     func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws
     /// Flush any buffered volume writes or metadata (`FPFlush`).
     func flush() async throws
+    /// Durably commit metadata for a specific directory (`FPSyncDir`, `0x4E`, AFP 3.2+).
+    func syncDirectory(directoryID: UInt32) async throws
     /// The volume's own Desktop database storage; nil uses the server's
     /// in-memory one.
     var desktopDatabase: (any AFPDesktopDatabase)? { get }
     /// Optional live metadata update hook invoked by ``AFPServerCore/updateVolume``
     /// when a running volume is renamed or toggled read-only.
     func updateVolumeMetadata(name: String?, isReadOnly: Bool?)
+    /// Optional live Time Machine & quota metadata update hook invoked by
+    /// ``AFPServerCore/updateVolume``.
+    func updateTimeMachineMetadata(isTimeMachineTarget: Bool?, quotaMegabytes: UInt64??)
+    /// Monotonic catalog modification stamp for `FPCatSearch` / `FPCatSearchExt` (`kFPCatalogChanged`, `-5037`).
+    ///
+    /// Incremented whenever the volume's directory tree or searchable catalog metadata changes
+    /// so paused `CatPosition` cursors detect mutations reliably (*AFP Version 2.1* pp. 23, 28).
+    func catalogModificationStamp() async -> UInt64
 }
 
 extension AFPServerVolume {
+    public var isTimeMachineTarget: Bool { false }
+    public var quotaMegabytes: UInt64? { nil }
+
     /// Volumes that keep no Finder info accept the call and keep nothing,
     /// which is what every volume did before the call existed.
     public func setFileDirParams(directoryID: UInt32, path: String, params: SettableFileDirParams) async throws {
@@ -217,26 +254,44 @@ extension AFPServerVolume {
     /// Write-through volumes have nothing to flush.
     public func flush() async throws {}
 
+    /// Default directory sync delegates to ``flush()``.
+    public func syncDirectory(directoryID: UInt32) async throws {
+        try await flush()
+    }
+
     public var desktopDatabase: (any AFPDesktopDatabase)? { nil }
 
     public func updateVolumeMetadata(name: String?, isReadOnly: Bool?) {}
+
+    public func updateTimeMachineMetadata(isTimeMachineTarget: Bool?, quotaMegabytes: UInt64??) {}
+
+    public func catalogModificationStamp() async -> UInt64 { 0 }
 }
 
 #if !os(WASI) // FileHandle, URL resource values: a wasm embedder supplies its own volume
 // MARK: - Local Filesystem Volume
 
 /// Thread-safe mutable metadata storage for ``LocalFilesystemVolume`` so live
-/// ``AFPServerCore/updateVolume(volumeID:name:isReadOnly:access:)`` calls can rename
-/// or toggle read-only status without replacing the volume actor or discarding its
-/// assigned AFP directory NodeIDs (`CNID`s).
+/// ``AFPServerCore/updateVolume(volumeID:name:isReadOnly:access:isTimeMachineTarget:quotaMegabytes:)``
+/// calls can rename, toggle read-only/Time Machine status, or change volume quotas without
+/// replacing the volume actor or discarding its assigned AFP directory NodeIDs (`CNID`s).
 private final class LocalVolumeMetadataBox: @unchecked Sendable {
     private let lock = ServerLock()
     private var _name: String
     private var _isReadOnly: Bool
+    private var _isTimeMachineTarget: Bool
+    private var _quotaMegabytes: UInt64?
 
-    init(name: String, isReadOnly: Bool) {
+    init(
+        name: String,
+        isReadOnly: Bool,
+        isTimeMachineTarget: Bool = false,
+        quotaMegabytes: UInt64? = nil
+    ) {
         self._name = name
         self._isReadOnly = isReadOnly
+        self._isTimeMachineTarget = isTimeMachineTarget
+        self._quotaMegabytes = (quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil
     }
 
     var name: String {
@@ -248,6 +303,248 @@ private final class LocalVolumeMetadataBox: @unchecked Sendable {
         get { lock.withLock { _isReadOnly } }
         set { lock.withLock { _isReadOnly = newValue } }
     }
+
+    var isTimeMachineTarget: Bool {
+        get { lock.withLock { _isTimeMachineTarget } }
+        set { lock.withLock { _isTimeMachineTarget = newValue } }
+    }
+
+    var quotaMegabytes: UInt64? {
+        get { lock.withLock { _quotaMegabytes } }
+        set { lock.withLock { _quotaMegabytes = (newValue ?? 0) > 0 ? newValue : nil } }
+    }
+}
+
+/// Thread-safe O(1) volume quota tracker shared between ``LocalFilesystemVolume`` and its open
+/// ``LocalForkHandle`` instances.
+///
+/// Tracks logical bytes stored inside `rootPath` (including `.sparsebundle` bands and `._*`
+/// AppleDouble sidecars) so `FPWrite`, `FPWriteExt`, and `FPSetForkParms` enforce volume quotas
+/// in O(1) time without rescanning the directory tree on every write packet, while
+/// `FPGetVolParms` refreshes the exact usage from disk so external changes are reflected.
+final class VolumeQuotaTracker: @unchecked Sendable {
+    /// Bytes per megabyte (1 MiB = 1,048,576 bytes, matching AFP/Netatalk `vol size limit`).
+    static let bytesPerMegabyte: UInt64 = 1_048_576
+
+    private let lock = ServerLock()
+    private let rootPath: URL
+    private var _quotaBytes: UInt64?
+    private var _usedBytes: UInt64?
+
+    init(rootPath: URL, quotaMegabytes: UInt64?) {
+        self.rootPath = rootPath
+        self._quotaBytes = Self.quotaBytes(forMegabytes: quotaMegabytes)
+    }
+
+    static func quotaBytes(forMegabytes megabytes: UInt64?) -> UInt64? {
+        guard let mb = megabytes, mb > 0 else { return nil }
+        let (bytes, overflow) = mb.multipliedReportingOverflow(by: bytesPerMegabyte)
+        return overflow ? UInt64.max : bytes
+    }
+
+    /// Update the active quota limit in megabytes (`nil` or `0` disables quota enforcement).
+    func setQuotaMegabytes(_ megabytes: UInt64?) {
+        lock.withLock {
+            _quotaBytes = Self.quotaBytes(forMegabytes: megabytes)
+        }
+    }
+
+    /// Current quota cap in bytes, or `nil` if unlimited.
+    var quotaBytes: UInt64? {
+        lock.withLock { _quotaBytes }
+    }
+
+    /// Recompute exact bytes used under `rootPath` and cache the result.
+    ///
+    /// Walks `rootPath` including hidden files and `.sparsebundle` band subdirectories,
+    /// skipping symbolic links so external targets are never counted.
+    @discardableResult
+    func refreshUsedBytesFromDisk() -> UInt64 {
+        let computed = Self.computeDirectoryUsedBytes(at: rootPath)
+        lock.withLock { _usedBytes = computed }
+        return computed
+    }
+
+    /// Atomically check and reserve `delta` bytes of growth before extending a fork.
+    ///
+    /// Throws ``AFPVolumeError/diskFull`` (`kFPDiskFull -5008`) without mutating tracked usage
+    /// when a quota is active and `usedBytes + delta > quotaBytes`.
+    func reserveGrowth(_ delta: UInt64) throws {
+        guard delta > 0 else { return }
+        let activeQuota = lock.withLock { _quotaBytes }
+        guard activeQuota != nil else { return }
+
+        // Lazily initialize baseline usage from disk once when a quota is active.
+        let needsInit = lock.withLock { _usedBytes == nil }
+        if needsInit {
+            let scanned = Self.computeDirectoryUsedBytes(at: rootPath)
+            lock.withLock {
+                if _usedBytes == nil {
+                    _usedBytes = scanned
+                }
+            }
+        }
+
+        try lock.withLock {
+            guard let currentLimit = _quotaBytes else { return }
+            let currentUsed = _usedBytes ?? 0
+            let (projected, overflow) = currentUsed.addingReportingOverflow(delta)
+            if overflow || projected > currentLimit {
+                throw AFPVolumeError(.diskFull, "Volume quota (\(currentLimit) bytes) exceeded")
+            }
+            _usedBytes = projected
+        }
+    }
+
+    /// Subtract `delta` bytes when a fork is truncated, a file is deleted, or a reserved write fails.
+    func recordShrink(_ delta: UInt64) {
+        guard delta > 0 else { return }
+        lock.withLock {
+            if let current = _usedBytes {
+                _usedBytes = current > delta ? (current - delta) : 0
+            }
+        }
+    }
+
+    /// Invalidate cached usage so the next quota check rescans disk (e.g. after directory removal).
+    func markDirty() {
+        lock.withLock { _usedBytes = nil }
+    }
+
+    /// Compute total regular-file bytes inside `rootURL` (including hidden files and subdirectories,
+    /// excluding symlinks).
+    static func computeDirectoryUsedBytes(at rootURL: URL) -> UInt64 {
+        let fm = FileManager.default
+        let resolvedRoot = rootURL.standardizedFileURL.resolvingSymlinksInPath()
+        guard let enumerator = fm.enumerator(
+            at: resolvedRoot,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
+            options: [],
+            errorHandler: { _, _ in true }
+        ) else {
+            return 0
+        }
+        var total: UInt64 = 0
+        for case let fileURL as URL in enumerator {
+            guard let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  vals.isSymbolicLink != true,
+                  vals.isRegularFile == true,
+                  let size = vals.fileSize,
+                  size > 0 else {
+                continue
+            }
+            let (sum, overflow) = total.addingReportingOverflow(UInt64(size))
+            total = overflow ? UInt64.max : sum
+        }
+        return total
+    }
+
+    /// Compute quota-capped `(totalBytes, freeBytes)` given raw host volume capacity and current
+    /// logical usage inside the share.
+    ///
+    /// Pure function exposed for unit testing of `FPGetVolParms` 32-bit & 64-bit reporting.
+    static func applyQuota(
+        hostTotal: UInt64,
+        hostFree: UInt64,
+        usedBytes: UInt64,
+        quotaMegabytes: UInt64?
+    ) -> (totalBytes: UInt64, freeBytes: UInt64) {
+        guard let limit = quotaBytes(forMegabytes: quotaMegabytes) else {
+            return (hostTotal, hostFree)
+        }
+        let effectiveTotal = hostTotal > 0 ? min(limit, hostTotal) : limit
+        let quotaRemaining = usedBytes >= effectiveTotal ? 0 : (effectiveTotal - usedBytes)
+        let effectiveFree = hostTotal > 0 ? min(quotaRemaining, hostFree) : quotaRemaining
+        return (effectiveTotal, effectiveFree)
+    }
+}
+
+/// Off-cooperative-pool durable filesystem sync helpers for AFP 3.2 `FPSyncDir` (`0x4E`) and
+/// `FPSyncFork` (`0x4F`).
+///
+/// Authoritative references:
+/// - *Apple Filing Protocol Reference* (AFP 3.2+, `FPSyncDir` / `FPSyncFork`)
+/// - Apple Time Machine Network Interface Specification (requires `F_FULLFSYNC` on macOS
+///   to flush drive write caches and prevent `.sparsebundle` corruption on power loss)
+/// - Netatalk `etc/afpd/fork.c` (`afp_syncfork`) & `etc/afpd/directory.c` (`afp_syncdir`)
+///
+/// Dispatches blocking `open`/`fcntl`/`fsync`/`close` syscalls onto a dedicated non-cooperative
+/// `DispatchQueue` so Swift's cooperative thread pool is never blocked (verified under
+/// `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1`).
+enum AFPVolumeDurableSync {
+    private static let syncQueue = DispatchQueue(
+        label: "com.codebutler.aftertalk.afp.durablesync",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
+    /// Durably commit an open file descriptor to stable storage.
+    ///
+    /// - Parameters:
+    ///   - fd: Open POSIX file descriptor.
+    ///   - fullSync: When `true` (`FPSyncFork` / `FPSyncDir`), attempts `fcntl(fd, F_FULLFSYNC)`
+    ///     on macOS first and falls back to `fsync(fd)` if the underlying filesystem returns an
+    ///     error (e.g. `ENOTSUP` / `EINVAL` on virtual filesystems). On Linux uses `fsync(fd)`.
+    static func syncFileDescriptor(_ fd: Int32, fullSync: Bool) async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
+            syncQueue.async {
+                if let err = performSync(fd: fd, fullSync: fullSync) {
+                    cont.resume(throwing: err)
+                } else {
+                    cont.resume(returning: ())
+                }
+            }
+        }
+    }
+
+    /// Open a directory at `path` read-only and durably commit its directory entries/metadata
+    /// (`FPSyncDir`, `0x4E`).
+    static func syncDirectory(at path: String) async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
+            syncQueue.async {
+                let fd = unsafe open(path, O_RDONLY | O_DIRECTORY)
+                if fd < 0 {
+                    let err = errno
+                    if err == ENOENT || err == ENOTDIR {
+                        cont.resume(throwing: AFPVolumeError.dirNotFound)
+                    } else {
+                        cont.resume(throwing: AFPVolumeError(.miscErr, "open dir for sync failed: errno=\(err)"))
+                    }
+                    return
+                }
+                defer { close(fd) }
+                if let err = performSync(fd: fd, fullSync: true) {
+                    cont.resume(throwing: err)
+                } else {
+                    cont.resume(returning: ())
+                }
+            }
+        }
+    }
+
+    private static func performSync(fd: Int32, fullSync: Bool) -> AFPVolumeError? {
+        #if canImport(Darwin)
+        if fullSync {
+            if fcntl(fd, F_FULLFSYNC) == 0 {
+                return nil
+            }
+            // Fall back to fsync() on filesystems that do not support F_FULLFSYNC.
+        }
+        if fsync(fd) == 0 {
+            return nil
+        }
+        return AFPVolumeError(.miscErr, "fsync failed: errno=\(errno)")
+        #elseif canImport(Glibc)
+        _ = fullSync
+        if fsync(fd) == 0 {
+            return nil
+        }
+        return AFPVolumeError(.miscErr, "fsync failed: errno=\(errno)")
+        #else
+        _ = (fd, fullSync)
+        return nil
+        #endif
+    }
 }
 
 /// Local filesystem volume implementation
@@ -255,10 +552,13 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     private let logger = Logger(label: "com.codebutler.aftertalk.volume")
 
     private nonisolated let metadata: LocalVolumeMetadataBox
+    private nonisolated let quotaTracker: VolumeQuotaTracker
     public nonisolated var name: String { metadata.name }
     public nonisolated let volumeID: UInt16
     public nonisolated let rootPath: URL
     public nonisolated var isReadOnly: Bool { metadata.isReadOnly }
+    public nonisolated var isTimeMachineTarget: Bool { metadata.isTimeMachineTarget }
+    public nonisolated var quotaMegabytes: UInt64? { metadata.quotaMegabytes }
     /// When `true`, synthesizes HFS FinderInfo type `'dimg'` (`0x64696D67`) / creator `'ddsk'` (`0x6464736B`)
     /// for `.img`/`.dmg`/`.dsk`/`.smi` files that lack persisted FinderInfo.
     ///
@@ -283,6 +583,12 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     /// In-memory cache of AFP file/directory attribute bits (bit 0 `0x0001`; *Inside AppleTalk* pp. 13-17, 13-20–13-21)
     /// set via `FPSetFileParms`/`FPSetDirParms`/`FPSetFileDirParms`, keyed by folded MacRoman path.
     private var attributesCache: [[UInt8]: UInt16] = [:]
+    /// In-memory cache of AFP Backup Dates (bit 4 `0x0010`; *Inside AppleTalk* p. 13-22)
+    /// set via `FPSetFileParms`/`FPSetDirParms`/`FPSetFileDirParms`, keyed by folded MacRoman path.
+    private var backupDateCache: [[UInt8]: UInt32] = [:]
+    /// Monotonic counter incremented on every catalog mutation so `FPCatSearch` / `FPCatSearchExt`
+    /// detects stale `CatPosition` cursors and returns `kFPCatalogChanged` (`-5037`).
+    private var catalogMutationCount: UInt64 = 0
     private var nextNodeID: UInt32 = 3  // 2 is root
 
     public init(
@@ -290,9 +596,17 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         volumeID: UInt16,
         rootPath: URL,
         readOnly: Bool = false,
-        synthesizeDiskImageFinderInfo: Bool = false
+        synthesizeDiskImageFinderInfo: Bool = false,
+        isTimeMachineTarget: Bool = false,
+        quotaMegabytes: UInt64? = nil
     ) {
-        self.metadata = LocalVolumeMetadataBox(name: name, isReadOnly: readOnly)
+        self.metadata = LocalVolumeMetadataBox(
+            name: name,
+            isReadOnly: readOnly,
+            isTimeMachineTarget: isTimeMachineTarget,
+            quotaMegabytes: quotaMegabytes
+        )
+        self.quotaTracker = VolumeQuotaTracker(rootPath: rootPath, quotaMegabytes: quotaMegabytes)
         self.volumeID = volumeID
         self.rootPath = rootPath
         self.synthesizeDiskImageFinderInfo = synthesizeDiskImageFinderInfo
@@ -317,6 +631,23 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         updateMetadata(name: name, isReadOnly: isReadOnly)
     }
 
+    public nonisolated func updateTimeMachineMetadata(
+        isTimeMachineTarget: Bool?,
+        quotaMegabytes: UInt64??
+    ) {
+        if let isTimeMachineTarget {
+            metadata.isTimeMachineTarget = isTimeMachineTarget
+        }
+        if let quotaMegabytes {
+            metadata.quotaMegabytes = quotaMegabytes
+            quotaTracker.setQuotaMegabytes(quotaMegabytes)
+        }
+    }
+
+    public func catalogModificationStamp() async -> UInt64 {
+        catalogMutationCount
+    }
+
     public func getVolumeInfo() async throws -> VolumeInfo {
         var info = VolumeInfo()
 
@@ -327,8 +658,25 @@ public actor LocalFilesystemVolume: AFPServerVolume {
                 .volumeCreationDateKey
             ])
 
-            info.totalBytes = UInt64(resourceValues.volumeTotalCapacity ?? 0)
-            info.freeBytes = UInt64(resourceValues.volumeAvailableCapacity ?? 0)
+            let hostTotal = UInt64(max(0, resourceValues.volumeTotalCapacity ?? 0))
+            let hostFree = UInt64(max(0, resourceValues.volumeAvailableCapacity ?? 0))
+
+            if let quotaMB = metadata.quotaMegabytes {
+                // Recompute exact directory usage on FPGetVolParms so Time Machine sparsebundle
+                // sizing and pruning always see accurate quota-capped capacity.
+                let used = quotaTracker.refreshUsedBytesFromDisk()
+                let capped = VolumeQuotaTracker.applyQuota(
+                    hostTotal: hostTotal,
+                    hostFree: hostFree,
+                    usedBytes: used,
+                    quotaMegabytes: quotaMB
+                )
+                info.totalBytes = capped.totalBytes
+                info.freeBytes = capped.freeBytes
+            } else {
+                info.totalBytes = hostTotal
+                info.freeBytes = hostFree
+            }
 
             if let created = resourceValues.volumeCreationDate {
                 info.creationDate = afpTimestamp(from: created)
@@ -337,7 +685,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             info.modificationDate = afpTimestamp(from: Date())
 
             if isReadOnly {
-                info.attributes |= 0x0001  // ReadOnly bit
+                info.attributes |= AFPVolumeAttributes.readOnly
             }
         } catch {
             logger.error("Failed to get volume info: \(error)")
@@ -345,6 +693,26 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         }
 
         return info
+    }
+
+    /// Durably flush the volume root directory (`FPFlush`, *Inside AppleTalk* Ch. 13 p. 13-77).
+    public func flush() async throws {
+        try await syncDirectory(directoryID: 2)
+    }
+
+    /// Durably commit directory entries and metadata for `directoryID` to stable storage
+    /// (`FPSyncDir` `0x4E`, *Apple Filing Protocol Reference* AFP 3.2+).
+    public func syncDirectory(directoryID: UInt32) async throws {
+        guard let relativePath = nodeIDToPath[directoryID] else {
+            throw AFPVolumeError.dirNotFound
+        }
+        let fullPath = try contained(relativePath)
+        var isDir: ObjCBool = false
+        guard unsafe FileManager.default.fileExists(atPath: fullPath.path, isDirectory: &isDir),
+              isDir.boolValue else {
+            throw AFPVolumeError.dirNotFound
+        }
+        try await AFPVolumeDurableSync.syncDirectory(at: fullPath.path)
     }
 
     public func enumerate(directoryID: UInt32, path: String) async throws -> [ServerFileInfo] {
@@ -401,6 +769,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             info.name = name
             let rootKey = Self.foldedPathKey("")
             info.attributes = attributesCache[rootKey] ?? 0
+            info.backupDate = backupDateCache[rootKey] ?? 0x8000_0000
             info.proDOSInfo = (proDOSInfoCache[rootKey] ?? AFPProDOSInfo.defaultDirectory).wireData
             info.creationDate = afpTimestamp(from: Date())
             info.modificationDate = afpTimestamp(from: Date())
@@ -437,6 +806,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError(.miscErr, "Failed to create file")
         }
 
+        catalogMutationCount &+= 1
         logger.debug("Created file: \(fullPath.path)")
     }
 
@@ -460,6 +830,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         let relativePath = dirPath.isEmpty ? hostLeaf : dirPath + "/" + hostLeaf
         let nodeID = getOrCreateNodeID(for: relativePath)
 
+        catalogMutationCount &+= 1
         logger.debug("Created directory: \(fullPath.path) nodeID=\(nodeID)")
         return nodeID
     }
@@ -490,17 +861,31 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError(.objectLocked, "DeleteInhibit set")
         }
 
+        let removedFileSize: UInt64 = (!isDir.boolValue)
+            ? UInt64(max(0, (try? FileManager.default.attributesOfItem(atPath: fullPath.path)[.size] as? Int64) ?? 0))
+            : 0
+
         do {
             try FileManager.default.removeItem(at: fullPath)
         } catch {
             throw AFPVolumeError(.miscErr, "Failed to delete: \(error)")
         }
 
+        if isDir.boolValue {
+            quotaTracker.markDirty()
+        } else if removedFileSize > 0 {
+            quotaTracker.recordShrink(removedFileSize)
+        }
+
         // Remove any AppleDouble resource-fork sidecar alongside a deleted file.
         if !isDir.boolValue,
            let sidecarURL = try? sidecar(relativePath),
            FileManager.default.fileExists(atPath: sidecarURL.path) {
+            let sidecarSize = UInt64(max(0, (try? FileManager.default.attributesOfItem(atPath: sidecarURL.path)[.size] as? Int64) ?? 0))
             try? FileManager.default.removeItem(at: sidecarURL)
+            if sidecarSize > 0 {
+                quotaTracker.recordShrink(sidecarSize)
+            }
         }
 
         // Remove from nodeID, FinderInfo, ProDOSInfo, and attributes caches
@@ -510,6 +895,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         finderInfoCache.removeValue(forKey: foldedKey)
         proDOSInfoCache.removeValue(forKey: foldedKey)
         attributesCache.removeValue(forKey: foldedKey)
+        backupDateCache.removeValue(forKey: foldedKey)
+        catalogMutationCount &+= 1
 
         logger.debug("Deleted: \(fullPath.path)")
     }
@@ -578,6 +965,10 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         if let attrs = attributesCache.removeValue(forKey: oldKey) {
             attributesCache[newKey] = attrs
         }
+        if let bdate = backupDateCache.removeValue(forKey: oldKey) {
+            backupDateCache[newKey] = bdate
+        }
+        catalogMutationCount &+= 1
 
         logger.debug("Renamed: \(srcPath.path) -> \(dstPath.path)")
     }
@@ -632,7 +1023,11 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             if let attrs = attributesCache.removeValue(forKey: oldKey) {
                 attributesCache[newKey] = attrs
             }
+            if let bdate = backupDateCache.removeValue(forKey: oldKey) {
+                backupDateCache[newKey] = bdate
+            }
         }
+        catalogMutationCount &+= 1
     }
 
     /// Persists settable AFP file/directory parameters (`FPSetFileDirParms` `0x23`,
@@ -729,6 +1124,11 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             }
         }
 
+        // Bit 4 (0x0010): Backup Date (4B signed seconds since Jan 1, 2000 UTC; Inside AppleTalk p. 13-22).
+        if params.bitmap & SettableFileDirParams.backupDateBit != 0 {
+            backupDateCache[foldedKey] = params.backupDate
+        }
+
         // Bits 2 & 3 (0x0004 / 0x0008): Creation and Modification dates (seconds since Jan 1, 2000 UTC).
         var fsAttrs: [FileAttributeKey: Any] = [:]
         if params.bitmap & SettableFileDirParams.creationDateBit != 0 {
@@ -740,6 +1140,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         if !fsAttrs.isEmpty {
             try? FileManager.default.setAttributes(fsAttrs, ofItemAtPath: resolvedURL.path)
         }
+        catalogMutationCount &+= 1
     }
 
     public func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> any ForkHandle {
@@ -761,13 +1162,13 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         if resourceFork {
             // Resource fork - use AppleDouble ._filename
             let rsrcPath = try sidecar(relativePath)
-            let fork = LocalForkHandle(url: rsrcPath, readOnly: readOnly, isResourceFork: true)
+            let fork = LocalForkHandle(url: rsrcPath, readOnly: readOnly, isResourceFork: true, quotaTracker: quotaTracker)
             // Opened now, on the URL just checked, not on first use.
             try await fork.openNow()
             return fork
         }
 
-        let fork = LocalForkHandle(url: fullPath, readOnly: readOnly, isResourceFork: false)
+        let fork = LocalForkHandle(url: fullPath, readOnly: readOnly, isResourceFork: false, quotaTracker: quotaTracker)
         try await fork.openNow()
         return fork
     }
@@ -956,6 +1357,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             // `FPSetFileDirParms` on both macOS and Linux), then macOS `com.apple.FinderInfo` xattr.
             let foldedKey = Self.foldedPathKey(relativePath)
             info.attributes = attributesCache[foldedKey] ?? 0
+            info.backupDate = backupDateCache[foldedKey] ?? 0x8000_0000
             if let cachedFinderInfo = finderInfoCache[foldedKey], cachedFinderInfo.count == 32 {
                 info.finderInfo = cachedFinderInfo
             } else if let storedFinderInfo = MetadataPreserver.getFinderInfo(at: resolvedURL.path) {
@@ -993,6 +1395,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             // Load cached/persisted folder FinderInfo (DInfo + DXInfo) when set via FPSetDirParms.
             let foldedKey = Self.foldedPathKey(relativePath)
             info.attributes = attributesCache[foldedKey] ?? 0
+            info.backupDate = backupDateCache[foldedKey] ?? 0x8000_0000
             info.proDOSInfo = (proDOSInfoCache[foldedKey] ?? AFPProDOSInfo.defaultDirectory).wireData
             if let cachedFinderInfo = finderInfoCache[foldedKey], cachedFinderInfo.count == 32 {
                 info.finderInfo = cachedFinderInfo
@@ -1030,12 +1433,19 @@ actor LocalForkHandle: ForkHandle {
     private let url: URL
     private let readOnly: Bool
     private let isResourceFork: Bool
+    private let quotaTracker: VolumeQuotaTracker?
     private var fileHandle: FileHandle?
 
-    init(url: URL, readOnly: Bool, isResourceFork: Bool) {
+    init(
+        url: URL,
+        readOnly: Bool,
+        isResourceFork: Bool,
+        quotaTracker: VolumeQuotaTracker? = nil
+    ) {
         self.url = url
         self.readOnly = readOnly
         self.isResourceFork = isResourceFork
+        self.quotaTracker = quotaTracker
     }
 
     /// Open the file now (creating a writable resource fork's sidecar).
@@ -1056,19 +1466,32 @@ actor LocalForkHandle: ForkHandle {
         }
 
         let handle = try getHandle(forWriting: true)
-        try handle.seek(toOffset: UInt64(offset))
-        try handle.write(contentsOf: data)
+        let currentLength = try currentFileLength(handle)
+        let newEnd = offset + Int64(data.count)
+        let growthBytes: UInt64 = newEnd > currentLength ? UInt64(newEnd - currentLength) : 0
 
-        return offset + Int64(data.count)
+        if growthBytes > 0 {
+            try quotaTracker?.reserveGrowth(growthBytes)
+        }
+
+        do {
+            try handle.seek(toOffset: UInt64(offset))
+            try handle.write(contentsOf: data)
+            return newEnd
+        } catch {
+            if growthBytes > 0 {
+                quotaTracker?.recordShrink(growthBytes)
+            }
+            if Self.isNoSpaceError(error) {
+                throw AFPVolumeError.diskFull
+            }
+            throw error
+        }
     }
 
     func getLength() async throws -> Int64 {
         let handle = try getHandle(forWriting: false)
-        let current = handle.offsetInFile
-        handle.seekToEndOfFile()
-        let length = Int64(handle.offsetInFile)
-        try? handle.seek(toOffset: current)
-        return length
+        return try currentFileLength(handle)
     }
 
     func setLength(_ length: Int64) async throws {
@@ -1077,18 +1500,72 @@ actor LocalForkHandle: ForkHandle {
         }
 
         let handle = try getHandle(forWriting: true)
-        try handle.truncate(atOffset: UInt64(length))
+        let currentLength = try currentFileLength(handle)
+        let growthBytes: UInt64 = length > currentLength ? UInt64(length - currentLength) : 0
+        let shrinkBytes: UInt64 = length < currentLength ? UInt64(currentLength - length) : 0
+
+        if growthBytes > 0 {
+            try quotaTracker?.reserveGrowth(growthBytes)
+        }
+
+        do {
+            try handle.truncate(atOffset: UInt64(length))
+            if shrinkBytes > 0 {
+                quotaTracker?.recordShrink(shrinkBytes)
+            }
+        } catch {
+            if growthBytes > 0 {
+                quotaTracker?.recordShrink(growthBytes)
+            }
+            if Self.isNoSpaceError(error) {
+                throw AFPVolumeError.diskFull
+            }
+            throw error
+        }
     }
 
+    /// Flush buffered writes for `FPFlushFork` (`0x0B`; *Inside AppleTalk* Ch. 13 p. 13-78).
     func flush() async throws {
-        if !readOnly {
-            try fileHandle?.synchronize()
-        }
+        guard !readOnly, let handle = fileHandle else { return }
+        try await AFPVolumeDurableSync.syncFileDescriptor(handle.fileDescriptor, fullSync: false)
+    }
+
+    /// Durably commit fork data and metadata to stable storage for `FPSyncFork` (`0x4F`;
+    /// *Apple Filing Protocol Reference*, AFP 3.2+).
+    ///
+    /// Uses `fcntl(fd, F_FULLFSYNC)` (with `fsync` fallback) on macOS and `fsync(fd)` on Linux,
+    /// dispatched off Swift's cooperative thread pool.
+    func sync() async throws {
+        guard let handle = fileHandle else { return }
+        try await AFPVolumeDurableSync.syncFileDescriptor(handle.fileDescriptor, fullSync: true)
     }
 
     func close() async throws {
         try fileHandle?.close()
         fileHandle = nil
+    }
+
+    private func currentFileLength(_ handle: FileHandle) throws -> Int64 {
+        let current = handle.offsetInFile
+        handle.seekToEndOfFile()
+        let length = Int64(handle.offsetInFile)
+        try? handle.seek(toOffset: current)
+        return length
+    }
+
+    private static func isNoSpaceError(_ error: any Error) -> Bool {
+        if let posix = error as? POSIXError, posix.code == .ENOSPC {
+            return true
+        }
+        let nsErr = error as NSError
+        if nsErr.domain == NSPOSIXErrorDomain && nsErr.code == Int(ENOSPC) {
+            return true
+        }
+        if let underlying = nsErr.userInfo[NSUnderlyingErrorKey] as? NSError,
+           underlying.domain == NSPOSIXErrorDomain && underlying.code == Int(ENOSPC) {
+            return true
+        }
+        return false
     }
 
     private func getHandle(forWriting: Bool) throws -> FileHandle {

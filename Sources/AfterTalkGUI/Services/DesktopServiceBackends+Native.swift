@@ -280,6 +280,33 @@ extension PlatformBridge {
         return try await client.sendAppleEvent(event, expectReply: true)
     }
 
+    nonisolated static func pullEPPCClipboard(
+        host: String,
+        port: UInt16,
+        targetPort: PPCPortRec,
+        auth: PPCAuth,
+        requestedType: AEFourCC? = nil
+    ) async throws -> MacClipboardContent {
+        let client = try await EPPCClient.connect(host: host, port: port)
+        defer { Task { await client.close() } }
+        try await client.startSession(targetPort: targetPort, auth: auth)
+        return try await client.getClipboard(requestedType: requestedType)
+    }
+
+    nonisolated static func pushEPPCClipboard(
+        host: String,
+        port: UInt16,
+        targetPort: PPCPortRec,
+        auth: PPCAuth,
+        content: MacClipboardContent,
+        preferImage: Bool = false
+    ) async throws {
+        let client = try await EPPCClient.connect(host: host, port: port)
+        defer { Task { await client.close() } }
+        try await client.startSession(targetPort: targetPort, auth: auth)
+        try await client.setClipboard(content, preferImage: preferImage)
+    }
+
     nonisolated static func openPPCDatagramIO(
         interface: String,
         useXPC: Bool,
@@ -1885,7 +1912,9 @@ extension FileSharingService {
             name: vol.name,
             volumeID: vid,
             rootPath: URL(fileURLWithPath: vol.path),
-            readOnly: effectiveReadOnly
+            readOnly: effectiveReadOnly,
+            isTimeMachineTarget: vol.isTimeMachineTarget && !effectiveReadOnly,
+            quotaMegabytes: vol.quotaMegabytes
         )
         let access = AFPVolumeAccess(
             guestAllowed: guestAllowed,
@@ -1923,7 +1952,9 @@ extension FileSharingService {
                 name: vol.name,
                 volumeID: nextVolID,
                 rootPath: URL(fileURLWithPath: vol.path),
-                readOnly: effectiveRO
+                readOnly: effectiveRO,
+                isTimeMachineTarget: vol.isTimeMachineTarget && !effectiveRO,
+                quotaMegabytes: vol.quotaMegabytes
             ))
             volumeAccess[nextVolID] = AFPVolumeAccess(
                 guestAllowed: allowGuest,

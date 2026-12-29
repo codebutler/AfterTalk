@@ -532,6 +532,41 @@ public protocol AfterTalkMCPBackend: Sendable {
         timeoutSeconds: Double
     ) async throws -> Value
 
+    // MARK: Bidirectional Classic Mac Clipboard (PPC Program Linking & Timbuktu Pro Service 4)
+    func ppcClipboardGet(
+        target: String,
+        portName: String?,
+        requestedType: String?,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> (payload: Value, pngData: Data?)
+    func ppcClipboardSet(
+        target: String,
+        portName: String?,
+        text: String?,
+        imagePath: String?,
+        imageBase64: String?,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> Value
+    func timbuktuClipboardGet(
+        target: String,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> (payload: Value, pngData: Data?)
+    func timbuktuClipboardSet(
+        target: String,
+        text: String?,
+        imagePath: String?,
+        imageBase64: String?,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> Value
+
     // MARK: Generic Platinum GUI Bridge (only active when GUI-attached)
     func guiGetState(path: String?) async throws -> Value
     func guiDispatch(action: String, params: [String: Value]?) async throws -> Value
@@ -697,6 +732,51 @@ public extension AfterTalkMCPBackend {
             credentials: credentials,
             timeoutSeconds: timeoutSeconds
         )
+    }
+
+    func ppcClipboardGet(
+        target: String,
+        portName: String?,
+        requestedType: String?,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> (payload: Value, pngData: Data?) {
+        throw AfterTalkMCPError.notSupported("ppc_clipboard_get is not implemented on this backend.")
+    }
+
+    func ppcClipboardSet(
+        target: String,
+        portName: String?,
+        text: String?,
+        imagePath: String?,
+        imageBase64: String?,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> Value {
+        throw AfterTalkMCPError.notSupported("ppc_clipboard_set is not implemented on this backend.")
+    }
+
+    func timbuktuClipboardGet(
+        target: String,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> (payload: Value, pngData: Data?) {
+        throw AfterTalkMCPError.notSupported("timbuktu_clipboard_get is not implemented on this backend.")
+    }
+
+    func timbuktuClipboardSet(
+        target: String,
+        text: String?,
+        imagePath: String?,
+        imageBase64: String?,
+        transport: TransportSpec?,
+        credentials: CredentialRef?,
+        timeoutSeconds: Double
+    ) async throws -> Value {
+        throw AfterTalkMCPError.notSupported("timbuktu_clipboard_set is not implemented on this backend.")
     }
 }
 #endif
