@@ -144,46 +144,93 @@ extension NBPBrowseService {
             let schedule: [Duration] = [.milliseconds(600), .seconds(1), .seconds(2), .milliseconds(2500)]
             var step = 0
             var lastRefreshToken = WASIVirtualEnvironment.shared.nbpRefreshToken
+            var lastZoneVersion = zoneSelectionVersion
 
             while !Task.isCancelled && generation == gen {
-                let tuples = (try? await node.lookup(
-                    object: "=",
-                    type: "=",
-                    zone: "*",
-                    timeout: .milliseconds(900),
-                    interval: .milliseconds(450),
-                    limit: 128
-                )) ?? []
-                guard !Task.isCancelled && generation == gen else { break }
+                // If an AppleTalk router is active on `wasm0` (e.g., P2P auto-bridge or user Router),
+                // refresh the live ZIP zone list via `GetZoneList` so Chooser displays remote P2P
+                // zones and multi-zone NBP `BrRq -> FwdReq -> LkUp` discovers remote Classic Macs
+                // (*Inside AppleTalk, 2nd Ed.*, Ch. 8 pp. 8-14–8-20).
+                var zonesToQuery: [String] = ["*"]
+                if node.router != nil {
+                    if let zoneResult = try? await node.discoverRouterAndZones(
+                        probeTimeout: .milliseconds(200),
+                        queryTimeout: .milliseconds(500)
+                    ), let discoveredRouter = zoneResult.router {
+                        registerDiscoveredRouter(
+                            discoveredRouter,
+                            myZone: zoneResult.myZone,
+                            zones: zoneResult.zones,
+                            for: interface,
+                            generation: gen
+                        )
+                        if !zoneResult.zones.isEmpty {
+                            let preferred = selectedZone
+                            var ordered = zoneResult.zones
+                            if preferred != "*",
+                               let idx = ordered.firstIndex(where: { AppleTalkNameCodec.equalsCaseInsensitive($0, preferred) }) {
+                                let picked = ordered.remove(at: idx)
+                                ordered.insert(picked, at: 0)
+                            }
+                            zonesToQuery = ordered
+                        }
+                    }
+                } else if !zonesByInterface[interface, default: []].isEmpty {
+                    routerByInterface.removeValue(forKey: interface)
+                    zonesByInterface.removeValue(forKey: interface)
+                    myZoneByInterface.removeValue(forKey: interface)
+                    recomputeZones()
+                }
 
                 let now = Date()
                 let selfAddr = node.address
                 var dirty = false
-                for tuple in tuples {
-                    // In shared virtual LAN demo mode, hide AfterTalk's own locally hosted
-                    // AFPServer from its own Chooser AppleShare list (remote Classic Macs on
-                    // the virtual L2 switch still discover and mount AfterTalk via NBP), while
-                    // preserving locally registered services like `TimeLord` for inspection.
-                    if WASIVirtualEnvironment.isVirtualLANMode,
-                       let selfAddr,
-                       tuple.network == selfAddr.network && tuple.node == selfAddr.node,
-                       tuple.type == "AFPServer" {
-                        continue
+
+                for queryZone in zonesToQuery {
+                    guard !Task.isCancelled && generation == gen else { break }
+                    let perZoneTimeout: Duration = zonesToQuery.count > 1 ? .milliseconds(550) : .milliseconds(900)
+                    let perZoneInterval: Duration = zonesToQuery.count > 1 ? .milliseconds(275) : .milliseconds(450)
+                    let tuples = (try? await node.lookup(
+                        object: "=",
+                        type: "=",
+                        zone: queryZone,
+                        timeout: perZoneTimeout,
+                        interval: perZoneInterval,
+                        limit: 128
+                    )) ?? []
+                    guard !Task.isCancelled && generation == gen else { break }
+
+                    for tuple in tuples {
+                        // In shared virtual LAN demo mode, hide AfterTalk's own locally hosted
+                        // AFPServer from its own Chooser AppleShare list (remote Classic Macs on
+                        // the virtual L2 switch still discover and mount AfterTalk via NBP), while
+                        // preserving locally registered services like `TimeLord` for inspection.
+                        if WASIVirtualEnvironment.isVirtualLANMode,
+                           let selfAddr,
+                           tuple.network == selfAddr.network && tuple.node == selfAddr.node,
+                           tuple.type == "AFPServer" {
+                            continue
+                        }
+                        // Per Inside AppleTalk Ch. 7 p. 7-17: LkUp-Reply carries "*" in the zone
+                        // field; attribute the queried zone name when browsing a named zone.
+                        let resolvedZone = (tuple.zone == "*" && queryZone != "*") ? queryZone : tuple.zone
+                        let entity = DiscoveredServer(
+                            object: tuple.object,
+                            type: tuple.type,
+                            zone: resolvedZone,
+                            network: tuple.network,
+                            node: tuple.node,
+                            socket: tuple.socket,
+                            interface: interface,
+                            lastSeen: now,
+                            isUnavailable: false
+                        )
+                        entriesByInterface[interface, default: [:]][entity.id] = entity
+                        dirty = true
                     }
-                    let entity = DiscoveredServer(
-                        object: tuple.object,
-                        type: tuple.type,
-                        zone: tuple.zone,
-                        network: tuple.network,
-                        node: tuple.node,
-                        socket: tuple.socket,
-                        interface: interface,
-                        lastSeen: now,
-                        isUnavailable: false
-                    )
-                    entriesByInterface[interface, default: [:]][entity.id] = entity
-                    dirty = true
                 }
+                guard !Task.isCancelled && generation == gen else { break }
+
                 let expired = pruneStaleEntries(for: interface, now: now)
                 if dirty || expired {
                     recomputePublished()
@@ -193,8 +240,10 @@ extension NBPBrowseService {
                 step += 1
                 let deadline = ContinuousClock.now + wait
                 while ContinuousClock.now < deadline && !Task.isCancelled && generation == gen {
-                    if WASIVirtualEnvironment.shared.nbpRefreshToken != lastRefreshToken {
+                    if WASIVirtualEnvironment.shared.nbpRefreshToken != lastRefreshToken
+                        || zoneSelectionVersion != lastZoneVersion {
                         lastRefreshToken = WASIVirtualEnvironment.shared.nbpRefreshToken
+                        lastZoneVersion = zoneSelectionVersion
                         step = 0
                         break
                     }

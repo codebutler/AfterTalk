@@ -464,14 +464,37 @@ final class WASIMCPBridge {
         let node = WASIVirtualEnvironment.node
         _ = try await node.start()
 
-        let liveTuples = (try? await node.lookup(
-            object: nbpObject,
-            type: nbpType,
-            zone: zone,
-            timeout: .milliseconds(Int((timeoutSec * 1000.0).rounded())),
-            interval: .milliseconds(350),
-            limit: 128
-        )) ?? []
+        // When a local router advertises multiple zones (e.g., bridged P2P peers on `wasm0`)
+        // and the caller requested wildcard zone `"*"`, query every discovered zone so remote
+        // P2P servers are returned immediately via NBP `BrRq -> FwdReq -> LkUp`.
+        var queryZones: [String] = [zone]
+        if zone == "*", node.router != nil {
+            if let zoneRes = try? await node.discoverRouterAndZones(
+                probeTimeout: .milliseconds(200),
+                queryTimeout: .milliseconds(450)
+            ), !zoneRes.zones.isEmpty {
+                queryZones = zoneRes.zones
+            } else if let known = boundAppState?.nbpBrowser.availableZones, !known.isEmpty {
+                queryZones = known
+            }
+        }
+
+        let perZoneMs = max(350, Int((timeoutSec * 1000.0 / Double(max(1, queryZones.count))).rounded()))
+        var liveTuples: [(tuple: NBPTuple, resolvedZone: String)] = []
+        for qz in queryZones {
+            let found = (try? await node.lookup(
+                object: nbpObject,
+                type: nbpType,
+                zone: qz,
+                timeout: .milliseconds(perZoneMs),
+                interval: .milliseconds(min(350, max(150, perZoneMs / 2))),
+                limit: 128
+            )) ?? []
+            for t in found {
+                let rz = (t.zone == "*" && qz != "*") ? qz : t.zone
+                liveTuples.append((t, rz))
+            }
+        }
 
         // Merge with recently cached NBPBrowseService entries matching the requested filter
         // so servers already discovered on the virtual LAN never flake out between ticks.
@@ -485,12 +508,14 @@ final class WASIMCPBridge {
         }
 
         var merged: [String: EntryRecord] = [:]
-        for t in liveTuples {
-            let key = "\(t.object.lowercased()):\(t.type.lowercased())@\(t.zone.lowercased())#\(t.network).\(t.node).\(t.socket)"
+        for item in liveTuples {
+            let t = item.tuple
+            let rz = item.resolvedZone
+            let key = "\(t.object.lowercased()):\(t.type.lowercased())@\(rz.lowercased())#\(t.network).\(t.node).\(t.socket)"
             merged[key] = EntryRecord(
                 object: t.object,
                 type: t.type,
-                zone: t.zone,
+                zone: rz,
                 network: t.network,
                 node: t.node,
                 socket: t.socket

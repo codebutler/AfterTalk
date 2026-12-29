@@ -328,10 +328,33 @@ public actor AppleTalkRouter {
         activePorts[portID] = active
     }
 
-    /// Returns all AppleTalk network ranges currently present in the routing table
+    /// Returns all AppleTalk network ranges currently claimed by this router
     /// (used by P2P Network Number Remapping to pick collision-free alias ranges).
-    public func usedNetworkRanges() -> [AppleTalkNetworkRange] {
-        routingTable.entries.map(\.networkRange)
+    ///
+    /// Includes both active routing table entries (optionally excluding `excludingPortID`'s
+    /// own previous remappings so subsequent `routesSync` updates preserve sticky aliases)
+    /// and any configured local `.seed`/`.softSeed` port cable ranges that have not finished
+    /// probing yet, preventing an exterior peer from claiming a local port's fallback range
+    /// as an identity mapping during `.softSeed` startup.
+    public func usedNetworkRanges(excludingPortID: String? = nil) -> [AppleTalkNetworkRange] {
+        var ranges: [AppleTalkNetworkRange] = []
+        for entry in routingTable.entries {
+            if let excludingPortID, entry.portID == excludingPortID {
+                continue
+            }
+            ranges.append(entry.networkRange)
+        }
+        for active in activePorts.values where !active.port.config.kind.isExterior {
+            if let excludingPortID, active.port.id == excludingPortID {
+                continue
+            }
+            if active.port.config.seedMode != .nonSeed,
+               let configured = active.port.config.networkRange,
+               !ranges.contains(configured) {
+                ranges.append(configured)
+            }
+        }
+        return ranges
     }
 
     /// Returns a point-in-time snapshot of unicast `(source -> destination)` DDP flows

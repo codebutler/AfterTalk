@@ -468,7 +468,7 @@ actor WASIARAPServer {
 
     private weak var externalRouter: AppleTalkRouter?
     private var ownedRouter: AppleTalkRouter?
-    private var lanBridgeDevice: QueuedFrameDevice?
+    private var lanBridgeTapID: UUID?
     private let onUpdate: (@Sendable (ARAPServerSnapshot) -> Void)?
     private let onPortClosed: (@Sendable () -> Void)?
 
@@ -563,14 +563,11 @@ actor WASIARAPServer {
                     defaultZone: "AfterTalk LAN",
                     preferredNode: 1
                 )
-                let tapDevice = QueuedFrameDevice(capacity: 512) { frame in
-                    // Forward router Ethernet frames both onto the browser L2 switch and
-                    // directly into `WASIVirtualEnvironment.frameDevice` so AfterTalk's
-                    // own `AFPServerCore` (`node`) is directly reachable.
-                    WASIVirtualEnvironment.transmitFromRouterTap(frame)
-                }
-                self.lanBridgeDevice = tapDevice
-                WASIVirtualEnvironment.routerFrameTap = tapDevice
+                let (tapID, tapDevice) = WASIVirtualEnvironment.attachRouterFrameTap(
+                    mac: Self.routerLANMAC,
+                    capacity: 512
+                )
+                self.lanBridgeTapID = tapID
 
                 let lanPort = EtherTalkRouterPort(
                     config: lanCfg,
@@ -662,12 +659,9 @@ actor WASIARAPServer {
             await ownedRouter.stop()
         }
 
-        if let tap = lanBridgeDevice {
-            if WASIVirtualEnvironment.routerFrameTap === tap {
-                WASIVirtualEnvironment.routerFrameTap = nil
-            }
-            tap.close()
-            lanBridgeDevice = nil
+        if let tapID = lanBridgeTapID {
+            WASIVirtualEnvironment.detachRouterFrameTap(id: tapID)
+            lanBridgeTapID = nil
         }
 
         notifyUpdate()

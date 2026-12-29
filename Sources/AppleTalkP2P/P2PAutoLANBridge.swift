@@ -368,9 +368,9 @@ public enum P2PAutoLANBridgeBuilder {
         return [active[0]]
     }
     #else
-    /// On WASI, native BPF/AF_PACKET and USB serial local interfaces are unavailable.
+    /// On WASI, bridges the browser virtual EtherTalk Phase 2 switch (`wasm0`).
     public static func defaultLocalInterfaces() -> [String] {
-        []
+        ["wasm0"]
     }
     #endif
 

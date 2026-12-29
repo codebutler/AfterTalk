@@ -359,12 +359,17 @@ public final class AppleTalkNode: @unchecked Sendable {
 
     /// Acquire the node address (AARP probes, once; concurrent callers share
     /// the attempt) and start routing. A failed attempt may be retried.
+    ///
+    /// - Parameter networkRange: Optional AppleTalk Phase 2 cable range (`1...65279`)
+    ///   to probe when a local seed router is already active on the cable (*Inside AppleTalk,
+    ///   2nd Ed.*, Ch. 3 pp. 3-9–3-11). Defaults to `nil`, which probes the link-local startup
+    ///   range `0xFF00...0xFFFE` (Ch. 2 p. 2-12).
     @discardableResult
-    public func start() async throws -> AppleTalkAddress {
+    public func start(networkRange: ClosedRange<UInt16>? = nil) async throws -> AppleTalkAddress {
         let attempt: Task<AppleTalkAddress, any Error> = try lock.withLock {
             if isClosed { throw AppleTalkNodeError.closed }
             if let acquisition { return acquisition }
-            let attempt = Task { try await self.acquire() }
+            let attempt = Task { try await self.acquire(networkRange: networkRange) }
             acquisition = attempt
             return attempt
         }
@@ -376,11 +381,15 @@ public final class AppleTalkNode: @unchecked Sendable {
         }
     }
 
-    private func acquire() async throws -> AppleTalkAddress {
+    /// Acquires a conflict-free Phase 2 `(network, node)` address via AARP Probes in either
+    /// the caller-supplied cable range (when a seed router is present) or the link-local
+    /// startup range `0xFF00...0xFFFE` (*Inside AppleTalk, 2nd Ed.*, Ch. 2 pp. 2-12–2-16).
+    private func acquire(networkRange: ClosedRange<UInt16>? = nil) async throws -> AppleTalkAddress {
         let acquired = try await AppleTalkAddressAcquirer.acquire(
             interface: "node",
             io: service,
-            probeIntervalSeconds: limits.aarpProbeIntervalSeconds
+            probeIntervalSeconds: limits.aarpProbeIntervalSeconds,
+            networkRange: networkRange ?? AppleTalkAddressAcquirer.startupNetworkRange
         )
         try await service.setLocalAddress(network: acquired.network, node: acquired.node)
         try lock.withLock {

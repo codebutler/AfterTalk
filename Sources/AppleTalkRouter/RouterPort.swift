@@ -413,14 +413,21 @@ public actor EtherTalkRouterPort: RouterPort {
         device: any RawFrameDevice,
         onPacket: @escaping @Sendable (IncomingRouterPacket) -> Void
     ) async {
+        let isEventDrivenQueue = device is QueuedFrameDevice
         while !Task.isCancelled && isOpen {
             do {
                 let frames = try device.readFrames()
                 if frames.isEmpty {
-                    let deadline = ContinuousClock.now + .milliseconds(50)
-                    let waited = try await device.waitForFrames(until: deadline)
-                    if !waited && ContinuousClock.now < deadline {
-                        try? await Task.sleep(for: .milliseconds(5))
+                    if isEventDrivenQueue {
+                        // QueuedFrameDevice parks with zero timers until `deliver(_:)`, `close()`,
+                        // or task cancellation — keeping idle CPU at 0% on WASI (`wasm0`) and tests.
+                        _ = try await device.waitForFrames(until: nil)
+                    } else {
+                        let deadline = ContinuousClock.now + .milliseconds(50)
+                        let waited = try await device.waitForFrames(until: deadline)
+                        if !waited && ContinuousClock.now < deadline {
+                            try? await Task.sleep(for: .milliseconds(5))
+                        }
                     }
                     continue
                 }

@@ -9,7 +9,9 @@
 #if os(WASI)
 
 import Foundation
+import AppleTalkCore
 import AppleTalkP2P
+import AppleTalkRouter
 
 // MARK: - Host Imports ("aftertalk_gui")
 
@@ -115,6 +117,28 @@ func aftertalk_p2p_action(_ actionJsonPtr: UnsafeRawPointer?, _ actionJsonLen: I
 /// to `BrowserP2PBridge`.
 @_extern(wasm, module: "aftertalk_gui", name: "aftertalk_p2p_accept_signal")
 func aftertalk_p2p_accept_signal(_ codePtr: UnsafeRawPointer?, _ codeLen: Int32)
+
+/// Sends one raw Long-Header AppleTalk DDP datagram (`13...599` bytes) from WASI
+/// `P2PRouterPort` / `P2PAppleTalkService` out over `peerID`'s browser WebRTC `"ddp"`
+/// DataChannel or same-browser `BroadcastChannel` tunnel (`docs/P2P_PROTOCOL.md` §4.3, §6.1).
+@_extern(wasm, module: "aftertalk_gui", name: "aftertalk_p2p_send_ddp")
+func aftertalk_p2p_send_ddp(
+    _ peerIdPtr: UnsafeRawPointer?,
+    _ peerIdLen: Int32,
+    _ dataPtr: UnsafeRawPointer?,
+    _ dataLen: Int32
+)
+
+/// Sends one UTF-8 JSON `P2PControlMessage` payload from WASI `P2PRouterPort` / `P2PManager`
+/// out over `peerID`'s reliable browser WebRTC `"ctrl"` DataChannel or same-browser
+/// `BroadcastChannel` control stream (`docs/P2P_PROTOCOL.md` §5).
+@_extern(wasm, module: "aftertalk_gui", name: "aftertalk_p2p_send_ctrl")
+func aftertalk_p2p_send_ctrl(
+    _ peerIdPtr: UnsafeRawPointer?,
+    _ peerIdLen: Int32,
+    _ dataPtr: UnsafeRawPointer?,
+    _ dataLen: Int32
+)
 
 // MARK: - Swift Async Virtual TCP/UDP/MacIP/HTTP/P2P Wrappers
 
@@ -716,8 +740,74 @@ enum WASIP2PBridge {
                 bytes.withUnsafeBytes { buf in
                     aftertalk_p2p_action(buf.baseAddress, Int32(buf.count))
                 }
+            },
+            onSendDDP: { peerID, payload in
+                let idBytes = Array(peerID.utf8)
+                idBytes.withUnsafeBytes { idBuf in
+                    payload.withUnsafeBytes { dataBuf in
+                        aftertalk_p2p_send_ddp(
+                            idBuf.baseAddress,
+                            Int32(idBuf.count),
+                            dataBuf.baseAddress,
+                            Int32(dataBuf.count)
+                        )
+                    }
+                }
+            },
+            onSendControl: { peerID, payload in
+                let idBytes = Array(peerID.utf8)
+                idBytes.withUnsafeBytes { idBuf in
+                    payload.withUnsafeBytes { dataBuf in
+                        aftertalk_p2p_send_ctrl(
+                            idBuf.baseAddress,
+                            Int32(idBuf.count),
+                            dataBuf.baseAddress,
+                            Int32(dataBuf.count)
+                        )
+                    }
+                }
+            },
+            makeAutoBridgeRouter: { routerConfig in
+                var ports: [any RouterPort] = []
+                var tapIDs: [UUID] = []
+                for cfg in routerConfig.ports where cfg.kind == .etherTalk {
+                    let (tapID, tapDevice) = WASIVirtualEnvironment.attachRouterFrameTap(
+                        mac: WASIVirtualEnvironment.routerVirtualMAC,
+                        capacity: 1024
+                    )
+                    tapIDs.append(tapID)
+                    ports.append(EtherTalkRouterPort(
+                        config: cfg,
+                        device: tapDevice,
+                        mac: WASIVirtualEnvironment.routerVirtualMAC,
+                        probeCount: 2,
+                        probeInterval: .milliseconds(10),
+                        aarpTimeout: .milliseconds(120)
+                    ))
+                }
+                let router = AppleTalkRouter(config: routerConfig, ports: ports)
+                let capturedTapIDs = tapIDs
+                return WASIAutoBridgeRouterHandle(router: router) {
+                    for id in capturedTapIDs {
+                        WASIVirtualEnvironment.detachRouterFrameTap(id: id)
+                    }
+                }
             }
         )
+    }
+
+    static func handleIncomingDDP(peerID: String, payload: Data) {
+        guard let mgr = P2PManager.activeInstance else { return }
+        Task {
+            await mgr.receiveBrowserDDP(from: peerID, payload: payload)
+        }
+    }
+
+    static func handleIncomingControl(peerID: String, payload: Data) {
+        guard let mgr = P2PManager.activeInstance else { return }
+        Task {
+            await mgr.receiveBrowserControl(from: peerID, payload: payload)
+        }
     }
 
     static func handleIdentityJSON(_ json: String) {
@@ -943,6 +1033,43 @@ func aftertalk_p2p_on_state_json(_ jsonPtr: UnsafeRawPointer?, _ jsonLen: Int32)
 func aftertalk_p2p_on_inbox_json(_ jsonPtr: UnsafeRawPointer?, _ jsonLen: Int32) {
     let json = vnetUTF8(jsonPtr, jsonLen)
     WASIP2PBridge.handleInboxJSON(json)
+    _ = WASIReactorExecutor.shared.poll(budget: 2_000)
+}
+
+/// Delivers one inbound raw Long-Header AppleTalk DDP datagram (`13...599` bytes) from a
+/// browser WebRTC `"ddp"` DataChannel or same-browser `BroadcastChannel` peer into WASI
+/// `P2PManager` and pumps pending `AppleTalkRouter` / `P2PRouterPort` tasks immediately.
+@_expose(wasm, "aftertalk_p2p_on_ddp_rx")
+@_cdecl("aftertalk_p2p_on_ddp_rx")
+func aftertalk_p2p_on_ddp_rx(
+    _ peerIdPtr: UnsafeRawPointer?,
+    _ peerIdLen: Int32,
+    _ dataPtr: UnsafeRawPointer?,
+    _ dataLen: Int32
+) {
+    guard let dataPtr, dataLen >= 13 else { return }
+    let peerID = vnetUTF8(peerIdPtr, peerIdLen)
+    guard !peerID.isEmpty else { return }
+    let payload = Data(bytes: dataPtr, count: Int(dataLen))
+    WASIP2PBridge.handleIncomingDDP(peerID: peerID, payload: payload)
+    _ = WASIReactorExecutor.shared.poll(budget: 2_000)
+}
+
+/// Delivers one inbound UTF-8 JSON `P2PControlMessage` from a browser WebRTC `"ctrl"`
+/// DataChannel or same-browser `BroadcastChannel` control stream into WASI `P2PManager`.
+@_expose(wasm, "aftertalk_p2p_on_ctrl_rx")
+@_cdecl("aftertalk_p2p_on_ctrl_rx")
+func aftertalk_p2p_on_ctrl_rx(
+    _ peerIdPtr: UnsafeRawPointer?,
+    _ peerIdLen: Int32,
+    _ dataPtr: UnsafeRawPointer?,
+    _ dataLen: Int32
+) {
+    guard let dataPtr, dataLen > 0 else { return }
+    let peerID = vnetUTF8(peerIdPtr, peerIdLen)
+    guard !peerID.isEmpty else { return }
+    let payload = Data(bytes: dataPtr, count: Int(dataLen))
+    WASIP2PBridge.handleIncomingControl(peerID: peerID, payload: payload)
     _ = WASIReactorExecutor.shared.poll(budget: 2_000)
 }
 
