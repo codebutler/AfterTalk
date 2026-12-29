@@ -69,8 +69,8 @@ extension SettingsScreen {
         // 1. Peers management tabs (Trusted / Requests / Directory) stretched to fill available height
         let availY = UI.contentRegionAvail.y
         let errorReserve: Float = p2p.errorMessage.isEmpty ? 0 : 24
-        // Action button bar (~32) + Identity & Network group box (~114) + spacing (10)
-        let bottomReserve: Float = 156 + errorReserve
+        // Action button bar (~32) + Identity & Network group box (~138) + spacing (10)
+        let bottomReserve: Float = 180 + errorReserve
         let tabHeight = max(210, (availY - bottomReserve).rounded(.down))
 
         PlatinumTabView(
@@ -221,6 +221,19 @@ extension SettingsScreen {
             InputTextWithHint("##p2p_turn_host", hint: "Optional TURN server host", text: turnHostBinding)
             SameLine(spacing: 8)
             Checkbox("Relay Only", value: relayOnlyBinding)
+
+            let gameModeBinding = Binding<Bool>(
+                get: { p2p.gameModeEnabled },
+                set: { val in
+                    guard val != p2p.gameModeEnabled else { return }
+                    p2p.setGameMode(val)
+                }
+            )
+            let gameModeLabel = (!p2p.gameModeEnabled && snap.gameModeAutoEngaged)
+                ? "Game Mode (Low-Latency DDP Priority — Auto-Active)"
+                : "Game Mode (Low-Latency DDP Priority)"
+            SetCursorPosX(UI.cursorPos.x + labelColX)
+            Checkbox(gameModeLabel, value: gameModeBinding)
         }
 
         renderPaneError(p2p.errorMessage)

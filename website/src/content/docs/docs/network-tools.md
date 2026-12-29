@@ -53,6 +53,19 @@ On macOS, **Helper Monitor** connects over XPC to the background `AfterTalkHelpe
 
 *Helper Monitor displaying active sessions in AfterTalk Helper*
 
+## Active LAN Game Lobbies & Live AEP Latency
+
+When a Classic Mac on your local network or behind a connected P2P peer advertises an active AppleTalk LAN game lobby (**Marathon**, **Marathon 2**, **Marathon Infinity**, **Bolo**, **Spectre Supreme**, **NetTrek**, **MazeWars+**, **Warcraft II**, **Myth**, **Strategic Conquest**, etc.), AfterTalk automatically surfaces a crisp Platinum joystick icon in that Mac’s service icon row on the **Network Map** and starts a low-overhead background AppleTalk Echo Protocol (AEP) latency monitor (returning to 0% idle CPU whenever no game lobbies are active):
+
+- **Hover or Tab** over the joystick icon for a one-line Platinum tooltip showing the game title, zone, and live AEP RTT and jitter (for example, `Marathon 2 (Alice Lab) — 18 ms (±2 ms)`).
+- **P2P and routed links** carrying an active game lobby display a compact Platinum latency readout (`18 ms ±2`), adding a Classic Mac caution triangle whenever RTT exceeds 60 ms, jitter exceeds 15 ms, or packet loss risks lockstep stalls (such as Marathon’s DDP token ring).
+- **Right-click** any game host (or double-click for **Get Info**) to **Ping Host (AEP)…**, **Filter in Packet Monitor**, **Invite Peer…**, inspect the **Active Game Lobbies** list, or toggle **P2P Game Mode**.
+
+![Network Map in AfterTalk showing active AppleTalk LAN game lobbies with a Platinum joystick icon and live AEP latency on a P2P link](/AfterTalk/gui/light/network-map-games.png)
+![Network Map in AfterTalk showing active AppleTalk LAN game lobbies with a Platinum joystick icon and live AEP latency on a P2P link](/AfterTalk/gui/dark/network-map-games.png)
+
+*Network Map showing active LAN game lobbies (`Bolo` on Quadra 800 and `Marathon 2` on PowerBook G3) with live AEP latency on the P2P link*
+
 ## Diagnostics from Terminal
 
 Every diagnostic view has a matching `aft talk` command. Replace `en0` with your Ethernet interface, or swap `--interface en0` for `--ltoudp`, `--serial-device /dev/cu.usbserial-...`, or `--aurp host`:
@@ -63,6 +76,9 @@ aft talk zones --interface en0
 
 # Discover all NBP entities across all zones (add --watch for live updates)
 aft talk discover --interface en0 --all
+
+# Discover active AppleTalk LAN game lobbies and measure live AEP RTT/jitter
+aft talk discover --interface en0 --games --ping
 
 # Resolve an NBP name or AppleTalk address to its AARP MAC address
 aft talk resolve --interface en0 Mac9

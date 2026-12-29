@@ -1052,4 +1052,104 @@ struct P2PEndToEndTests {
         #expect(stoppedSnap.connectedRelayCount == 0)
         #expect(stoppedSnap.relayStatuses.first?.state == .disconnected)
     }
+
+    // MARK: - #350 P2P Game Mode (Low-Latency DDP Priority Scheduler)
+
+    @Test("P2PGameModeClassifier & P2PGameModePriorityQueue order game DDP ahead of NBP/RTMP/printer chatter")
+    func gameModePriorityQueueOrdering() {
+        let src = AppleTalkAddress(network: 40000, node: 1, socket: 150)
+        let dst = AppleTalkAddress(network: 41000, node: 12, socket: 150)
+
+        let rtmp = DDPDatagram(source: src, destination: AppleTalkAddress(network: 41000, node: 0xFF, socket: 1), protocolType: DDPConstants.protocolRTMPData, payload: Data([1]))
+        let nbp = DDPDatagram(source: src, destination: AppleTalkAddress(network: 41000, node: 0xFF, socket: 2), protocolType: DDPConstants.protocolNBP, payload: Data([2]))
+        let zip = DDPDatagram(source: src, destination: AppleTalkAddress(network: 41000, node: 1, socket: 6), protocolType: DDPConstants.protocolZIP, payload: Data([6]))
+        let printerPAP = DDPDatagram(source: src, destination: AppleTalkAddress(network: 41000, node: 71, socket: 129), protocolType: DDPConstants.protocolATP, payload: Data([3]))
+        let afpATP = DDPDatagram(source: src, destination: AppleTalkAddress(network: 41000, node: 12, socket: 250), protocolType: DDPConstants.protocolATP, payload: Data([3]))
+        let aepEcho = DDPDatagram(source: src, destination: AppleTalkAddress(network: 41000, node: 12, socket: 4), protocolType: DDPConstants.protocolAEP, payload: Data([1, 0xAA]))
+        // Marathon / custom game DDP protocol type (e.g. DDP type 77 / 0x4D)
+        let marathonDDP = DDPDatagram(source: src, destination: dst, protocolType: 77, payload: Data([0x4D, 0x01]))
+        // Game lobby traffic using ATP on a registered game lobby socket
+        let lobbySocketATP = DDPDatagram(source: src, destination: AppleTalkAddress(network: 41000, node: 12, socket: 188), protocolType: DDPConstants.protocolATP, payload: Data([0x40]))
+
+        let gameSockets: Set<UInt8> = [188]
+        let printerSockets: Set<UInt8> = [129]
+
+        #expect(P2PGameModeClassifier.classify(rtmp, gameLobbySockets: gameSockets, printerSockets: printerSockets) == .background)
+        #expect(P2PGameModeClassifier.classify(nbp, gameLobbySockets: gameSockets, printerSockets: printerSockets) == .background)
+        #expect(P2PGameModeClassifier.classify(zip, gameLobbySockets: gameSockets, printerSockets: printerSockets) == .background)
+        #expect(P2PGameModeClassifier.classify(printerPAP, gameLobbySockets: gameSockets, printerSockets: printerSockets) == .background)
+        #expect(P2PGameModeClassifier.classify(afpATP, gameLobbySockets: gameSockets, printerSockets: printerSockets) == .interactive)
+        #expect(P2PGameModeClassifier.classify(aepEcho, gameLobbySockets: gameSockets, printerSockets: printerSockets) == .realtimeGame)
+        #expect(P2PGameModeClassifier.classify(marathonDDP, gameLobbySockets: gameSockets, printerSockets: printerSockets) == .realtimeGame)
+        #expect(P2PGameModeClassifier.classify(lobbySocketATP, gameLobbySockets: gameSockets, printerSockets: printerSockets) == .realtimeGame)
+
+        // Enqueue noisy background chatter first, then interactive, then real-time game & AEP packets
+        var queue = P2PGameModePriorityQueue<String>(maxDepth: 16)
+        queue.enqueue("nbp-1", priority: .background)
+        queue.enqueue("rtmp-1", priority: .background)
+        queue.enqueue("afp-1", priority: .interactive)
+        queue.enqueue("marathon-1", priority: .realtimeGame)
+        queue.enqueue("aep-1", priority: .realtimeGame)
+        queue.enqueue("afp-2", priority: .interactive)
+
+        let drained = queue.drainAll().map(\.element)
+        // Strict tier ordering with FIFO preserved within each tier!
+        #expect(drained == ["marathon-1", "aep-1", "afp-1", "afp-2", "nbp-1", "rtmp-1"])
+        #expect(queue.stats.realtimeDispatched == 2)
+        #expect(queue.stats.interactiveDispatched == 2)
+        #expect(queue.stats.backgroundDispatched == 2)
+
+        // Saturation drops background frames first to protect real-time game packets
+        var bounded = P2PGameModePriorityQueue<String>(maxDepth: 8)
+        for i in 0..<8 {
+            bounded.enqueue("bg-\(i)", priority: .background)
+        }
+        let accepted = bounded.enqueue("marathon-urgent", priority: .realtimeGame)
+        #expect(accepted)
+        #expect(bounded.stats.droppedBackground == 1)
+        #expect(bounded.dequeue()?.element == "marathon-urgent")
+    }
+
+    @Test("P2PManager manual Game Mode toggle and auto-engage on active game lobbies")
+    func managerGameModeToggleAndAutoEngage() async throws {
+        let id = try NodeIdentity()
+        let hub = InMemorySignalingHub()
+        let store = TrustStore(storageURL: nil)
+        let mgr = P2PManager(
+            identity: id,
+            trustStore: store,
+            config: P2PNodeConfig(displayName: "GamerMac", zoneName: "Arcade", visibility: .unlisted, powDifficulty: 4),
+            signaling: await hub.makeClient(),
+            inMemoryPeerNetwork: InMemoryPeerNetwork()
+        )
+
+        // Off by default when no game lobbies are present
+        let initial = await mgr.snapshot()
+        #expect(!initial.gameModeEnabled)
+        #expect(!initial.gameModeAutoEngaged)
+        #expect(!initial.isGameModeActive)
+        #expect(!(await mgr.datagramService.isGameModeEnabled()))
+
+        // Auto-engages when an active game lobby appears
+        await mgr.setActiveGameLobbies(count: 1, sockets: [150])
+        let autoOn = await mgr.snapshot()
+        #expect(!autoOn.gameModeEnabled)
+        #expect(autoOn.gameModeAutoEngaged)
+        #expect(autoOn.isGameModeActive)
+        #expect(await mgr.datagramService.isGameModeEnabled())
+
+        // Disengages automatically when lobbies clear
+        await mgr.setActiveGameLobbies(count: 0, sockets: [])
+        let autoOff = await mgr.snapshot()
+        #expect(!autoOff.gameModeAutoEngaged)
+        #expect(!autoOff.isGameModeActive)
+        #expect(!(await mgr.datagramService.isGameModeEnabled()))
+
+        // Manual Game Mode stays active even with 0 game lobbies
+        await mgr.setGameMode(enabled: true)
+        let manualOn = await mgr.snapshot()
+        #expect(manualOn.gameModeEnabled)
+        #expect(manualOn.isGameModeActive)
+        #expect(await mgr.datagramService.isGameModeEnabled())
+    }
 }

@@ -10,6 +10,7 @@ import Foundation
 import SwiftImGui
 import CImGui
 import AfterTalkClient
+import AppleTalkP2P
 
 @MainActor
 struct NetworkMapInspectorDialog: Screen {
@@ -161,9 +162,71 @@ struct NetworkMapInspectorDialog: Screen {
                                         Image(textureID: tex, size: ImVec2(16, 16))
                                         SameLine(spacing: 6)
                                     }
-                                    Text(detail.title)
+                                    Text(cap == .game ? "LAN Game Lobby" : detail.title)
                                     TableSetColumnIndex(1)
                                     Text(detail.subtitle.isEmpty ? "Enabled" : detail.subtitle)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3b. Active LAN Game Lobbies table (when this host or gateway carries active AppleTalk games)
+                let activeLobbies = (node.kind == .p2pPeer || node.kind == .routerGateway)
+                    ? snapshot.activeGameLobbies(forGatewayID: node.id)
+                    : node.gameLobbies
+                if !activeLobbies.isEmpty {
+                    Dummy(size: ImVec2(0, 4))
+                    PlatinumGroupBox("Active Game Lobbies", width: contentWidth - 4) {
+                        let tableW = contentWidth - 28
+                        let rowH: Float = 21
+                        let tableH = min(116, max(58, 22 + Float(activeLobbies.count) * rowH + 4))
+                        ListFontScope {
+                            Table(
+                                "##nm_inspector_game_lobbies_table",
+                                columns: 3,
+                                flags: PlatinumForm.tableFlags,
+                                outerSize: ImVec2(tableW, tableH)
+                            ) {
+                                TableSetupColumn(
+                                    "Game",
+                                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                                    initWidthOrWeight: 152
+                                )
+                                TableSetupColumn(
+                                    "Zone / Address",
+                                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue),
+                                    initWidthOrWeight: 118
+                                )
+                                TableSetupColumn(
+                                    "AEP Latency",
+                                    flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+                                    initWidthOrWeight: 1.0
+                                )
+                                TableSetupScrollFreeze(cols: 0, rows: 1)
+                                TableHeadersRow()
+
+                                ForEachIndex(activeLobbies.indices) { i in
+                                    let lobby = activeLobbies[i]
+                                    let gameTex = SystemIconTextures.shared.gameLobby16
+                                    let effectiveLat = lobby.latency ?? node.gameLatency
+                                    TableNextRow()
+                                    TableSetColumnIndex(0)
+                                    if gameTex != ImTextureID_Invalid {
+                                        Image(textureID: gameTex, size: ImVec2(16, 16))
+                                        SameLine(spacing: 6)
+                                    }
+                                    Text(lobby.gameTitle)
+                                    TableSetColumnIndex(1)
+                                    let zLabel = lobby.zone == "*" ? lobby.nodeAddressKey : "\(lobby.zone) (\(lobby.nodeAddressKey))"
+                                    Text(zLabel)
+                                    TableSetColumnIndex(2)
+                                    if let lat = effectiveLat {
+                                        let risk = lat.isLockstepStallRisk ? " (Caution: Stall risk)" : ""
+                                        Text("\(lat.compactSummary)\(risk)")
+                                    } else {
+                                        Text("Measuring...")
+                                    }
                                 }
                             }
                         }
@@ -306,6 +369,16 @@ struct NetworkMapInspectorDialog: Screen {
             if let ms = node.latencyMs {
                 rows.append(("Latency:", "\(ms) ms"))
             }
+            if let gl = snapshot.activeGameLobbyLatency(forGatewayID: node.id) {
+                let risk = gl.isLockstepStallRisk ? " · Caution: Lockstep stall risk" : ""
+                rows.append(("AEP Game RTT:", "\(gl.compactSummary)\(risk)"))
+            }
+            let gmLabel: String = {
+                if state.p2pService.gameModeEnabled { return "On (Low-Latency DDP Priority)" }
+                if state.p2pService.snapshot.gameModeAutoEngaged { return "Auto-Active (Game Lobby Detected)" }
+                return "Off"
+            }()
+            rows.append(("Game Mode:", gmLabel))
             if !node.zone.isEmpty {
                 rows.append(("Remote Zone:", node.zone))
             }
@@ -347,6 +420,10 @@ struct NetworkMapInspectorDialog: Screen {
             if let ip = node.macIPAddress, !ip.isEmpty {
                 rows.append(("MacIP Lease:", "\(ip) (Active)"))
             }
+            if let gl = node.gameLatency {
+                let risk = gl.isLockstepStallRisk ? " · Caution: Lockstep stall risk" : ""
+                rows.append(("AEP Latency:", "\(gl.compactSummary)\(risk)"))
+            }
             if let hops = node.hopCount {
                 rows.append(("Distance:", hops == 1 ? "1 hop" : "\(hops) hops"))
             }
@@ -371,7 +448,7 @@ struct NetworkMapInspectorDialog: Screen {
         var result: [NetworkMapServiceCapability] = []
         for svc in node.services.sorted(by: { $0.sortRank < $1.sortRank }) {
             switch svc {
-            case .afp, .pap, .ana, .timbuktu, .ppc, .macIP, .time, .router, .p2p:
+            case .afp, .pap, .ana, .timbuktu, .game, .ppc, .macIP, .time, .router, .p2p:
                 if !result.contains(svc) {
                     result.append(svc)
                 }
@@ -416,6 +493,9 @@ struct NetworkMapInspectorDialog: Screen {
             ]
 
         case .p2pPeer:
+            let gmActionLabel = state.p2pService.gameModeEnabled
+                ? "Disable P2P Game Mode"
+                : "Enable P2P Game Mode"
             return [
                 ActionItem(label: "Rescan Remote Zones") {
                     state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
@@ -425,6 +505,13 @@ struct NetworkMapInspectorDialog: Screen {
                     state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                     state.closeNetworkMapInspector()
                     state.pingP2PPeerFromNetworkMap(node)
+                },
+                ActionItem(label: "Invite Peer...") {
+                    state.closeNetworkMapInspector()
+                    state.invitePeerFromNetworkMap()
+                },
+                ActionItem(label: gmActionLabel) {
+                    state.toggleP2PGameModeFromNetworkMap()
                 },
                 ActionItem(label: "Peer Settings...") {
                     state.closeNetworkMapInspector()
@@ -522,17 +609,31 @@ struct NetworkMapInspectorDialog: Screen {
                     startedDiagGroup = true
                 }
                 if node.supportsPing {
-                    items.append(ActionItem(label: "Ping (AEP Echo)...", startsGroup: startedClipGroup && !startedDiagGroup) {
+                    let pingLabel = node.hasActiveGameLobby ? "Ping Host (AEP)..." : "Ping (AEP Echo)..."
+                    items.append(ActionItem(label: pingLabel, startsGroup: startedClipGroup && !startedDiagGroup) {
                         state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                         state.closeNetworkMapInspector()
                         state.pingNetworkMapNode(node)
                     })
                     startedDiagGroup = true
                 }
-                items.append(ActionItem(label: "Show in Packet Monitor", startsGroup: startedClipGroup && !startedDiagGroup) {
+                let monitorLabel = node.hasActiveGameLobby ? "Filter in Packet Monitor" : "Show in Packet Monitor"
+                items.append(ActionItem(label: monitorLabel, startsGroup: startedClipGroup && !startedDiagGroup) {
                     state.closeNetworkMapInspector()
                     state.showNetworkMapNodeInPacketMonitor(node)
                 })
+                if node.hasActiveGameLobby {
+                    items.append(ActionItem(label: "Invite Peer...", startsGroup: true) {
+                        state.closeNetworkMapInspector()
+                        state.invitePeerFromNetworkMap()
+                    })
+                    let gmActionLabel = state.p2pService.gameModeEnabled
+                        ? "Disable P2P Game Mode"
+                        : "Enable P2P Game Mode"
+                    items.append(ActionItem(label: gmActionLabel) {
+                        state.toggleP2PGameModeFromNetworkMap()
+                    })
+                }
             }
             return items
         }

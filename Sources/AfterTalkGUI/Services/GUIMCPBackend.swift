@@ -87,7 +87,8 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         zone: String?,
         probeAFP: Bool,
         groupByMachine: Bool,
-        timeoutSeconds: Double
+        timeoutSeconds: Double,
+        gamesOnly: Bool = false
     ) async throws -> Value {
         try await standalone.discoverNetwork(
             transport: transport,
@@ -96,7 +97,8 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
             zone: zone,
             probeAFP: probeAFP,
             groupByMachine: groupByMachine,
-            timeoutSeconds: timeoutSeconds
+            timeoutSeconds: timeoutSeconds,
+            gamesOnly: gamesOnly
         )
     }
 
@@ -410,6 +412,7 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
                 p2p.relaysText = relays.joined(separator: "\n")
             }
             if let relayOnly = params["relay_only"]?.boolValue { p2p.turnRelayOnly = relayOnly }
+            if let gameMode = params["game_mode"]?.boolValue { p2p.gameModeEnabled = gameMode }
             if let vis = requestedVisibility, let idx = PeerVisibility.allCases.firstIndex(of: vis) {
                 p2p.visibilityIndex = Int32(idx)
             }
@@ -433,6 +436,8 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
                 cfg.relays = relays
             }
             if let relayOnly = params["relay_only"]?.boolValue { cfg.turnServer.relayOnly = relayOnly }
+            if let gameMode = params["game_mode"]?.boolValue { cfg.gameModeEnabled = gameMode }
+            if let autoEngage = params["auto_engage_game_mode"]?.boolValue { cfg.autoEngageGameMode = autoEngage }
             if let policy = requestedPrivacy { cfg.privacyPolicy = policy }
         }
         if let enabled = requestedEnabled {

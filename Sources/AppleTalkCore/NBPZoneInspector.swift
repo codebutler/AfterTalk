@@ -169,14 +169,24 @@ public struct NBPZoneEntity: Identifiable, Equatable, Hashable, Sendable {
         Self.category(forType: type)
     }
 
+    /// True when this NBP entity advertises a Classic Mac AppleTalk LAN multiplayer game lobby
+    /// (e.g., Marathon, Marathon 2, Marathon Infinity, Bolo, Spectre Supreme, NetTrek, MazeWars+,
+    /// Warcraft II, Myth, Strategic Conquest).
+    public var isGameLobby: Bool {
+        category == .game
+    }
+
     /// Human-friendly display label for well-known Classic Mac NBP entity types.
     public var friendlyTypeName: String {
         Self.friendlyTypeName(forType: type)
     }
 
     /// Classify an NBP entity type string into an `NBPServiceCategory` using WASI-safe ASCII folding.
+    ///
+    /// Per *Inside AppleTalk, Second Edition* (1990), Chapter 7 (pp. 7-3–7-4), NBP entity types are
+    /// 1–32 byte MacRoman strings registered by each network service or multiplayer game host.
     public static func category(forType rawType: String) -> NBPServiceCategory {
-        let lower = asciiLowercased(rawType)
+        let lower = asciiLowercased(trimWhitespace(rawType))
         switch lower {
         case "afpserver":
             return .fileServer
@@ -190,7 +200,17 @@ public struct NBPZoneEntity: Identifiable, Equatable, Hashable, Sendable {
             return .timeService
         case "ipgateway", "ipaddress", "applerouter", "cisco router":
             return .gateway
-        case "marathon", "marathon 2", "marathon infinity", "bolo", "spectre", "spectre vr", "nettrek", "starcraft", "warcraft ii", "doom", "quake":
+        case "marathon", "marathon 2", "marathon2", "marathon infinity", "aleph one",
+             "bolo",
+             "spectre", "spectre vr", "spectre supreme",
+             "nettrek",
+             "mazewars", "mazewars+", "maze wars", "maze wars+", "super maze wars",
+             "warcraft", "warcraft ii", "warcraft 2", "starcraft",
+             "myth", "myth: the fallen lords", "myth ii", "myth ii: soulblighter",
+             "strategic conquest", "strategic conquest iv", "strategic conquest 4",
+             "doom", "doom ii", "quake", "duke nukem 3d", "hexen", "heretic",
+             "spaceward ho!", "spaceward ho", "f/a-18 hornet", "a-10 attack!",
+             "escape velocity", "ares", "netrisk":
             return .game
         default:
             if lower.contains("writer") || lower.contains("printer") || lower.contains("spooler") {
@@ -199,16 +219,26 @@ public struct NBPZoneEntity: Identifiable, Equatable, Hashable, Sendable {
             if lower.contains("timbuktu") || lower.contains("network assistant") {
                 return .remoteAdmin
             }
-            if lower.contains("marathon") || lower.contains("game") || lower.contains("lobby") {
+            if lower.contains("marathon")
+                || lower.contains("spectre")
+                || lower.contains("mazewars")
+                || lower.contains("maze wars")
+                || lower.contains("nettrek")
+                || lower.contains("warcraft")
+                || lower.contains("starcraft")
+                || lower.contains("strategic conquest")
+                || lower.contains("game")
+                || lower.contains("lobby") {
                 return .game
             }
             return .other
         }
     }
 
-    /// Map a well-known Classic Mac NBP type name to a human-readable service description.
+    /// Map a well-known Classic Mac NBP type name to a human-readable service or game title.
     public static func friendlyTypeName(forType rawType: String) -> String {
-        switch asciiLowercased(rawType) {
+        let trimmed = trimWhitespace(rawType)
+        switch asciiLowercased(trimmed) {
         case "afpserver": return "File Server"
         case "workstation": return "Workstation"
         case "ppctoolbox": return "Program Linking"
@@ -219,7 +249,29 @@ public struct NBPZoneEntity: Identifiable, Equatable, Hashable, Sendable {
         case "mls 2.0", "network assistant": return "Network Assistant"
         case "ipgateway": return "MacIP Gateway"
         case "ipaddress": return "MacIP Host"
-        default: return rawType
+        case "marathon": return "Marathon"
+        case "marathon 2", "marathon2": return "Marathon 2"
+        case "marathon infinity": return "Marathon Infinity"
+        case "aleph one": return "Aleph One"
+        case "bolo": return "Bolo"
+        case "spectre": return "Spectre"
+        case "spectre vr": return "Spectre VR"
+        case "spectre supreme": return "Spectre Supreme"
+        case "nettrek": return "NetTrek"
+        case "mazewars", "mazewars+", "maze wars", "maze wars+": return "MazeWars+"
+        case "super maze wars": return "Super Maze Wars"
+        case "warcraft": return "Warcraft"
+        case "warcraft ii", "warcraft 2": return "Warcraft II"
+        case "starcraft": return "StarCraft"
+        case "myth", "myth: the fallen lords": return "Myth"
+        case "myth ii", "myth ii: soulblighter": return "Myth II"
+        case "strategic conquest": return "Strategic Conquest"
+        case "strategic conquest iv", "strategic conquest 4": return "Strategic Conquest IV"
+        case "doom": return "DOOM"
+        case "doom ii": return "DOOM II"
+        case "quake": return "Quake"
+        case "spaceward ho!", "spaceward ho": return "Spaceward Ho!"
+        default: return trimmed.isEmpty ? rawType : trimmed
         }
     }
 }

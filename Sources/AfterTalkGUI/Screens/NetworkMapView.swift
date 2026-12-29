@@ -19,6 +19,7 @@ import Foundation
 import SwiftImGui
 import CImGui
 import AfterTalkClient
+import AppleTalkP2P
 
 // MARK: - Live Interactive Network Map v2 Screen Body
 
@@ -476,6 +477,13 @@ struct NetworkMapView: Screen {
             return RenderedNodeInfo(layout: item, rect: cardRect, serviceIconRects: svcRects)
         }
 
+        // Precompute subtle Platinum AEP latency tags on P2P/routed links hosting active game lobbies
+        let linkLatencyTags = computeLinkLatencyTags(
+            snapshot: snapshot,
+            layout: layout,
+            viewport: viewportRect
+        )
+
         // Anchor keyboard (Shift+F10 / Menu) & programmatic context menus cleanly beside the target node card
         if mapState.pendingOpenContextMenu,
            mapState.contextMenuAnchor == nil,
@@ -507,6 +515,7 @@ struct NetworkMapView: Screen {
                         snapshot: snapshot,
                         layout: layout,
                         screenNodes: screenNodes,
+                        linkLatencyTags: linkLatencyTags,
                         selectedNodeID: selectedNodeID,
                         orientButtons: orientButtons,
                         zoomButtons: zoomButtons,
@@ -683,6 +692,17 @@ struct NetworkMapView: Screen {
                         mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                         state.pingP2PPeerFromNetworkMap(node)
                     }
+                    MenuItem("Invite Peer...") {
+                        state.invitePeerFromNetworkMap()
+                    }
+                    let peerGameModeBinding = Binding<Bool>(
+                        get: { state.p2pService.isGameModeActive },
+                        set: { _ in state.toggleP2PGameModeFromNetworkMap() }
+                    )
+                    let peerGameModeLabel = (!state.p2pService.gameModeEnabled && state.p2pService.snapshot.gameModeAutoEngaged)
+                        ? "P2P Game Mode (Auto)"
+                        : "P2P Game Mode"
+                    MenuItem(peerGameModeLabel, selected: peerGameModeBinding)
                     MenuItem("Peer Settings...") {
                         state.openSettingsForNetworkMapGateway(node)
                     }
@@ -717,13 +737,29 @@ struct NetworkMapView: Screen {
                             state.printToNetworkMapNode(node)
                         }
                         if node.supportsPing {
-                            MenuItem("Ping (AEP Echo)...") {
+                            let pingLabel = node.hasActiveGameLobby ? "Ping Host (AEP)..." : "Ping (AEP Echo)..."
+                            MenuItem(pingLabel) {
                                 mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                                 state.pingNetworkMapNode(node)
                             }
                         }
-                        MenuItem("Show in Packet Monitor") {
+                        let monitorLabel = node.hasActiveGameLobby ? "Filter in Packet Monitor" : "Show in Packet Monitor"
+                        MenuItem(monitorLabel) {
                             state.showNetworkMapNodeInPacketMonitor(node)
+                        }
+                        if node.hasActiveGameLobby {
+                            Separator()
+                            MenuItem("Invite Peer...") {
+                                state.invitePeerFromNetworkMap()
+                            }
+                            let hostGameModeBinding = Binding<Bool>(
+                                get: { state.p2pService.isGameModeActive },
+                                set: { _ in state.toggleP2PGameModeFromNetworkMap() }
+                            )
+                            let hostGameModeLabel = (!state.p2pService.gameModeEnabled && state.p2pService.snapshot.gameModeAutoEngaged)
+                                ? "P2P Game Mode (Auto)"
+                                : "P2P Game Mode"
+                            MenuItem(hostGameModeLabel, selected: hostGameModeBinding)
                         }
                         Separator()
                         MenuItem("Get Info", shortcut: "Cmd+I") {
@@ -772,13 +808,29 @@ struct NetworkMapView: Screen {
                             }
                         }
                         if node.supportsPing {
-                            MenuItem("Ping (AEP Echo)...") {
+                            let pingLabel = node.hasActiveGameLobby ? "Ping Host (AEP)..." : "Ping (AEP Echo)..."
+                            MenuItem(pingLabel) {
                                 mapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
                                 state.pingNetworkMapNode(node)
                             }
                         }
-                        MenuItem("Show in Packet Monitor") {
+                        let monitorLabel = node.hasActiveGameLobby ? "Filter in Packet Monitor" : "Show in Packet Monitor"
+                        MenuItem(monitorLabel) {
                             state.showNetworkMapNodeInPacketMonitor(node)
+                        }
+                        if node.hasActiveGameLobby {
+                            Separator()
+                            MenuItem("Invite Peer...") {
+                                state.invitePeerFromNetworkMap()
+                            }
+                            let hostGameModeBinding = Binding<Bool>(
+                                get: { state.p2pService.isGameModeActive },
+                                set: { _ in state.toggleP2PGameModeFromNetworkMap() }
+                            )
+                            let hostGameModeLabel = (!state.p2pService.gameModeEnabled && state.p2pService.snapshot.gameModeAutoEngaged)
+                                ? "P2P Game Mode (Auto)"
+                                : "P2P Game Mode"
+                            MenuItem(hostGameModeLabel, selected: hostGameModeBinding)
                         }
                         Separator()
                         MenuItem("Get Info", shortcut: "Cmd+I") {
@@ -819,6 +871,78 @@ struct NetworkMapView: Screen {
         let layout: NetworkMapNodeLayout
         let rect: ScreenRect
         let serviceIconRects: [(capability: NetworkMapServiceCapability, rect: ScreenRect)]
+    }
+
+    private struct RenderedLinkLatencyTag {
+        let gatewayNode: NetworkMapNode
+        let metrics: NetworkMapGameLatencyMetrics
+        let lobbies: [NetworkMapGameLobby]
+        let worldRect: NetworkMapRect
+        let screenRect: ScreenRect
+    }
+
+    /// Computes crisp, non-overlapping world & screen placement for subtle Classic Mac Platinum
+    /// AEP latency tags on P2P / Routed links hosting at least one active game lobby.
+    private func computeLinkLatencyTags(
+        snapshot: NetworkMapSnapshot,
+        layout: NetworkMapLayout,
+        viewport: ScreenRect
+    ) -> [RenderedLinkLatencyTag] {
+        let labelFont = AppFonts.geneva ?? AppFonts.charcoalSmall
+        let fontSize: Float = 10.5
+        let scaleRatio = fontSize / 12.0
+        var out: [RenderedLinkLatencyTag] = []
+
+        for gwLayout in layout.nodes {
+            let gw = gwLayout.node
+            guard gw.kind == .p2pPeer || gw.kind == .routerGateway else { continue }
+            guard let metrics = snapshot.activeGameLobbyLatency(forGatewayID: gw.id) else { continue }
+            guard let edgeLayout = layout.edges.first(where: { $0.edge.toNodeID == gw.id }),
+                  edgeLayout.points.count >= 2 else { continue }
+
+            let label = metrics.compactLinkLabel
+            let textW = UI.calcTextSize(label, font: labelFont).x * scaleRatio
+            let cautionW: Float = metrics.isLockstepStallRisk ? 13.0 : 0.0
+            let tagW = Double((textW + cautionW + 10.0).rounded(.up))
+            let tagH: Double = 16.0
+
+            // Anchor on the final segment entering the Level-2 gateway card without modifying trunk geometry.
+            let pPrev = edgeLayout.points[edgeLayout.points.count - 2]
+            let pEnd = edgeLayout.points[edgeLayout.points.count - 1]
+            let worldRect: NetworkMapRect
+            if layout.orientation == .topDown {
+                // Vertical stub entering top of gateway card: center neatly on the stub with 4pt clearance above card.
+                let cx = pEnd.x
+                let bottomY = min(pEnd.y - 4.0, (pPrev.y + pEnd.y) * 0.5 + tagH * 0.5)
+                let topY = max(pPrev.y + 3.0, bottomY - tagH)
+                worldRect = NetworkMapRect(
+                    x: (cx - tagW * 0.5).rounded(),
+                    y: topY.rounded(),
+                    width: tagW,
+                    height: tagH
+                )
+            } else {
+                // Left-to-Right horizontal stub entering left edge of gateway card: sit cleanly above the wire.
+                let midX = (pPrev.x + pEnd.x) * 0.5
+                let leftX = min(pEnd.x - tagW - 4.0, midX - tagW * 0.5)
+                worldRect = NetworkMapRect(
+                    x: leftX.rounded(),
+                    y: (pEnd.y - tagH - 4.0).rounded(),
+                    width: tagW,
+                    height: tagH
+                )
+            }
+
+            let screenRect = worldToScreen(worldRect, viewport: viewport)
+            out.append(RenderedLinkLatencyTag(
+                gatewayNode: gw,
+                metrics: metrics,
+                lobbies: snapshot.activeGameLobbies(forGatewayID: gw.id),
+                worldRect: worldRect,
+                screenRect: screenRect
+            ))
+        }
+        return out
     }
 
     private struct ZoomButtonRects {
@@ -1336,7 +1460,7 @@ struct NetworkMapView: Screen {
             case .time: state.openTimeSettingsWindow()
             case .router: state.openRouterSettingsWindow()
             case .p2p: state.openP2PSettingsWindow()
-            case .ana, .timbuktu, .ppc, .workstation, .other:
+            case .ana, .timbuktu, .game, .ppc, .workstation, .other:
                 state.openSettingsWindow()
             }
             return
@@ -1351,7 +1475,7 @@ struct NetworkMapView: Screen {
             state.openRemoteControlForNetworkMapNode(node)
         case .ppc:
             state.openProgramLinkingForNetworkMapNode(node)
-        case .macIP, .time, .router, .p2p, .workstation, .other:
+        case .game, .macIP, .time, .router, .p2p, .workstation, .other:
             state.openNetworkMapInspector(for: node)
         }
     }
@@ -1474,6 +1598,7 @@ struct NetworkMapView: Screen {
             }
             return icons.laserWriter16
         case .ppc: return icons.application16
+        case .game: return icons.gameLobby16 != ImTextureID_Invalid ? icons.gameLobby16 : icons.application16
         case .macIP: return icons.macip16
         case .time: return icons.time16
         case .router: return icons.router16
@@ -1488,6 +1613,7 @@ struct NetworkMapView: Screen {
         snapshot: NetworkMapSnapshot,
         layout: NetworkMapLayout,
         screenNodes: [RenderedNodeInfo],
+        linkLatencyTags: [RenderedLinkLatencyTag],
         selectedNodeID: String?,
         orientButtons: OrientationButtonRects,
         zoomButtons: ZoomButtonRects,
@@ -1566,6 +1692,11 @@ struct NetworkMapView: Screen {
             )
         }
 
+        // 5b. Subtle Classic Mac Platinum AEP latency tags on P2P/routed links hosting active game lobbies
+        for tag in linkLatencyTags {
+            drawLinkLatencyTagWorld(dl: dl, tag: tag, isDark: isDark)
+        }
+
         // Transform ALL world-space vertices (cards, borders, icons, LEDs, wires, AND text glyphs) together!
         let cx = rect.minX + rect.size.x * 0.5
         let cy = rect.minY + rect.size.y * 0.5
@@ -1595,12 +1726,13 @@ struct NetworkMapView: Screen {
             )
         }
 
-        // 8. Instant Classic Mac Platinum tooltip for service icons, orientation, and zoom buttons
+        // 8. Instant Classic Mac Platinum tooltip for service icons, link latency tags, orientation, and zoom buttons
         drawHoverTooltipIfNeeded(
             dl: dl,
             canvasRect: rect,
             snapshot: snapshot,
             screenNodes: screenNodes,
+            linkLatencyTags: linkLatencyTags,
             orientButtons: orientButtons,
             zoomButtons: zoomButtons,
             isDark: isDark
@@ -2187,6 +2319,80 @@ struct NetworkMapView: Screen {
         )
     }
 
+    /// Draws a crisp Classic Mac OS 9 Platinum rectangular AEP latency label (`"18 ms ±2"`)
+    /// alongside a P2P/routed link hosting an active game lobby — strictly flat Platinum chrome
+    /// (zero modern rounded pills, zero glowing chips), with a pixel-art Classic Mac yellow
+    /// Caution triangle when RTT/jitter risks lockstep stalls.
+    private func drawLinkLatencyTagWorld(
+        dl: UnsafeMutablePointer<ImDrawList>,
+        tag: RenderedLinkLatencyTag,
+        isDark: Bool
+    ) {
+        let x0 = Float(tag.worldRect.minX)
+        let y0 = Float(tag.worldRect.minY)
+        let x1 = Float(tag.worldRect.maxX)
+        let y1 = Float(tag.worldRect.maxY)
+
+        let bgCol: ImU32 = isDark ? IM_COL32(0x28, 0x2B, 0x36, 0xF5) : IM_COL32(0xF2, 0xF2, 0xF5, 0xF5)
+        let borderCol: ImU32 = isDark ? IM_COL32(0x5B, 0x61, 0x76, 0xFF) : IM_COL32(0x44, 0x44, 0x44, 0xFF)
+        let topHighlight: ImU32 = isDark ? IM_COL32(0x3B, 0x3F, 0x50, 0xFF) : IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
+        let textCol: ImU32 = isDark ? IM_COL32(0xEC, 0xEE, 0xF4, 0xFF) : IM_COL32(0x11, 0x11, 0x11, 0xFF)
+
+        // Flat Classic Mac 1px bordered Platinum placard
+        CImGui_DrawListAddRectFilled(dl, x0, y0, x1, y1, bgCol)
+        CImGui_DrawListAddRectFilled(dl, x0 + 1, y0 + 1, x1 - 1, y0 + 2, topHighlight)
+        CImGui_DrawListAddRectFilled(dl, x0, y0, x1, y0 + 1, borderCol)
+        CImGui_DrawListAddRectFilled(dl, x0, y1 - 1, x1, y1, borderCol)
+        CImGui_DrawListAddRectFilled(dl, x0, y0, x0 + 1, y1, borderCol)
+        CImGui_DrawListAddRectFilled(dl, x1 - 1, y0, x1, y1, borderCol)
+
+        var tx = x0 + 5.0
+        if tag.metrics.isLockstepStallRisk {
+            drawPixelCautionTriangle(dl: dl, x: x0 + 4.0, y: y0 + 3.0)
+            tx += 12.0
+        }
+
+        let font = AppFonts.geneva ?? AppFonts.charcoalSmall
+        let fontSize: Float = 10.5
+        let ty = y0 + ((y1 - y0) - fontSize) * 0.5
+        tag.metrics.compactLinkLabel.withCString { cstr in
+            CImGui_DrawListAddTextUnclipped(dl, font, fontSize, tx, ty, textCol, cstr)
+        }
+    }
+
+    /// Draws a pixel-crisp 10x9 Classic Mac OS yellow Caution triangle with 1px black outline and `!`.
+    private func drawPixelCautionTriangle(
+        dl: UnsafeMutablePointer<ImDrawList>,
+        x: Float,
+        y: Float
+    ) {
+        let outline = IM_COL32(0x11, 0x11, 0x11, 0xFF)
+        let yellow = IM_COL32(0xFF, 0xCC, 0x00, 0xFF)
+        let highlight = IM_COL32(0xFF, 0xEE, 0x77, 0xFF)
+
+        let rows: [(Int, Int, Int)] = [
+            (0, 4, 6),
+            (1, 3, 7),
+            (2, 3, 7),
+            (3, 2, 8),
+            (4, 2, 8),
+            (5, 1, 9),
+            (6, 1, 9),
+            (7, 0, 10),
+            (8, 0, 10),
+        ]
+        for (ry, left, right) in rows {
+            let fy = y + Float(ry)
+            CImGui_DrawListAddRectFilled(dl, x + Float(left), fy, x + Float(right), fy + 1, outline)
+            if ry >= 1 && ry <= 7 && (right - left) >= 4 {
+                CImGui_DrawListAddRectFilled(dl, x + Float(left + 1), fy, x + Float(right - 1), fy + 1, yellow)
+            }
+        }
+        CImGui_DrawListAddRectFilled(dl, x + 4, y + 1, x + 5, y + 3, highlight)
+        CImGui_DrawListAddRectFilled(dl, x + 4.5, y + 2.5, x + 5.5, y + 5.5, outline)
+        CImGui_DrawListAddRectFilled(dl, x + 4.5, y + 6.5, x + 5.5, y + 7.5, outline)
+    }
+
     // MARK: - Instant Classic Mac Platinum Tooltip (Service Icons, Orientation & Zoom Controls)
 
     private func drawHoverTooltipIfNeeded(
@@ -2194,6 +2400,7 @@ struct NetworkMapView: Screen {
         canvasRect: ScreenRect,
         snapshot: NetworkMapSnapshot,
         screenNodes: [RenderedNodeInfo],
+        linkLatencyTags: [RenderedLinkLatencyTag],
         orientButtons: OrientationButtonRects,
         zoomButtons: ZoomButtonRects,
         isDark: Bool
@@ -2284,6 +2491,32 @@ struct NetworkMapView: Screen {
             return
         }
 
+        // Check if hovering a subtle Platinum AEP link latency tag on a P2P/routed game link
+        for tag in linkLatencyTags where tag.screenRect.contains(mouse) {
+            var uniqueGames: [String] = []
+            for lobby in tag.lobbies where !uniqueGames.contains(lobby.gameTitle) {
+                uniqueGames.append(lobby.gameTitle)
+            }
+            let prefix = uniqueGames.isEmpty ? "Game Link" : uniqueGames.joined(separator: ", ")
+            let title = "\(prefix) — \(tag.metrics.compactSummary)"
+            let subtitle: String
+            if tag.metrics.isLockstepStallRisk {
+                subtitle = "Caution: Lockstep stall risk (RTT > 60 ms or jitter > 15 ms)"
+            } else {
+                subtitle = "Live AEP Echo on \(tag.gatewayNode.title) · Low-latency link"
+            }
+            drawPlatinumTooltip(
+                dl: dl,
+                anchor: tag.screenRect,
+                bounds: canvasRect,
+                icon: ImTextureID_Invalid,
+                title: title,
+                subtitle: subtitle,
+                isDark: isDark
+            )
+            return
+        }
+
         // Check if hovering any frameless 14x14/16x16 service icon inside any node card
         for entry in screenNodes.reversed() {
             guard entry.rect.contains(mouse) else { continue }
@@ -2344,6 +2577,27 @@ struct NetworkMapView: Screen {
         case .ppc:
             return ("Program Linking (PPC)", "Remote Apple Events & Program Linking")
 
+        case .game:
+            if let first = node.gameLobbies.first {
+                let extra = node.gameLobbies.count > 1 ? " (+\(node.gameLobbies.count - 1))" : ""
+                let zoneSuffix = (!first.zone.isEmpty && first.zone != "*") ? " (\(first.zone))" : ""
+                let activeLatency = node.gameLatency ?? first.latency
+                let title: String
+                let subtitle: String
+                if let lat = activeLatency {
+                    let risk = lat.isLockstepStallRisk ? " · Lockstep risk" : ""
+                    title = "\(first.gameTitle)\(extra)\(zoneSuffix) — \(lat.compactSummary)\(risk)"
+                    let allTitles = node.gameLobbies.map(\.gameTitle).joined(separator: ", ")
+                    subtitle = "\(allTitles) · \(lat.compactSummary)\(risk)"
+                } else {
+                    title = "\(first.gameTitle)\(extra)\(zoneSuffix)"
+                    let allTitles = node.gameLobbies.map(\.gameTitle).joined(separator: ", ")
+                    subtitle = "\(allTitles) · Zone \(first.zone)"
+                }
+                return (title, subtitle)
+            }
+            return ("LAN Game Lobby", "Active AppleTalk Multiplayer Game")
+
         case .macIP:
             if node.kind == .hub {
                 return ("MacIP IPv4 Gateway", "Serving IPv4 over AppleTalk DDP")
@@ -2394,7 +2648,7 @@ struct NetworkMapView: Screen {
 
         let padX: Float = 8.0
         let padY: Float = 5.0
-        let w = min(260.0, (max(titleW, subW) + padX * 2).rounded(.up))
+        let w = min(340.0, (max(titleW, subW) + padX * 2).rounded(.up))
         let h = (padY * 2 + titleSize + (subtitle.isEmpty ? 0 : (3.0 + subSize))).rounded(.up)
 
         var left = (anchor.minX + anchor.width * 0.5 - w * 0.5).rounded()

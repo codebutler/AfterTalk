@@ -110,15 +110,17 @@ extension ScreenshotCapture {
                 DiscoveredServer(object: "Macintosh SE/30", type: "PPCToolBox", zone: "Studio", network: 100, node: 55, socket: 70, interface: "en0"),
                 DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Studio", network: 100, node: 42, socket: 250, interface: "en0"),
                 DiscoveredServer(object: "Quadra 800", type: "Workstation", zone: "Studio", network: 100, node: 42, socket: 4, interface: "en0"),
+                DiscoveredServer(object: "Quadra 800", type: "Bolo", zone: "Studio", network: 100, node: 42, socket: 144, interface: "en0"),
                 DiscoveredServer(object: "LaserWriter IIg", type: "LaserWriter", zone: "Studio", network: 100, node: 71, socket: 129, interface: "en0"),
                 // LocalTalk (TashTalk USB): Mac Plus (System 6.0.8 B&W + Timbuktu + MacIP), ImageWriter II (AppleTalk Option Card)
                 DiscoveredServer(object: "Mac Plus", type: "Timbuktu Host", zone: "LocalTalk", network: 200, node: 88, socket: 141, interface: tashTalkIface),
                 DiscoveredServer(object: "Mac Plus", type: "Workstation", zone: "LocalTalk", network: 200, node: 88, socket: 4, interface: tashTalkIface),
                 DiscoveredServer(object: "ImageWriter II", type: "ImageWriter", zone: "LocalTalk", network: 200, node: 91, socket: 130, interface: tashTalkIface),
-                // P2P Peer (Direct): Alice's MacBook Pro (hosts AFP + Print) -> PowerBook G3 (Mac OS 8.6)
+                // P2P Peer (Direct): Alice's MacBook Pro (hosts AFP + Print) -> PowerBook G3 (Mac OS 8.6 + Marathon 2 lobby)
                 DiscoveredServer(object: "Alice's MacBook Pro", type: "AFPServer", zone: "Alice Lab", network: 41000, node: 1, socket: 250, interface: "p2p:alice-peer-01"),
                 DiscoveredServer(object: "Alice's MacBook Pro", type: "LaserWriter", zone: "Alice Lab", network: 41000, node: 1, socket: 251, interface: "p2p:alice-peer-01"),
                 DiscoveredServer(object: "PowerBook G3", type: "AFPServer", zone: "Alice Lab", network: 41000, node: 12, socket: 254, interface: "p2p:alice-peer-01"),
+                DiscoveredServer(object: "PowerBook G3", type: "Marathon 2", zone: "Alice Lab", network: 41000, node: 12, socket: 150, interface: "p2p:alice-peer-01"),
             ],
             statuses: [
                 InterfaceBrowseStatus(interface: "en0", state: .browsing),
@@ -210,7 +212,7 @@ extension ScreenshotCapture {
             displayName: "Alice's MacBook Pro",
             zoneName: "Alice Lab"
         )
-        appState.p2pService.snapshot = P2PSnapshot(
+        appState.p2pService.seedCustomDemoSnapshot(P2PSnapshot(
             isRunning: true,
             peerID: "local-peer-00",
             peerCode: "AFTER-TALK",
@@ -229,8 +231,17 @@ extension ScreenshotCapture {
                         localAliasRange: AppleTalkNetworkRange(start: 41000, end: 41000)
                     ),
                 ],
-            ]
-        )
+            ],
+            gameModeEnabled: false,
+            gameModeAutoEngaged: true
+        ))
+
+        // Seed deterministic AEP Echo RTT/jitter for active demo game lobbies (0% idle CPU)
+        appState.networkMapState.isGameLatencyDemoSeeded = true
+        appState.networkMapState.gameLatencyByNodeKey = [
+            "100.42": NetworkMapGameLatencyMetrics(rttMs: 4.0, jitterMs: 1.0, minRttMs: 3.0, maxRttMs: 5.0, packetLossPercent: 0.0, sampleCount: 6),
+            "41000.12": NetworkMapGameLatencyMetrics(rttMs: 18.0, jitterMs: 2.0, minRttMs: 16.0, maxRttMs: 21.0, packetLossPercent: 0.0, sampleCount: 6),
+        ]
     }
 
     static func runNetworkMapCaptureSequence(appState: AppState, outputDir: URL) async {
@@ -293,13 +304,43 @@ extension ScreenshotCapture {
             NativeWindowManager.shared.dismissAllPopups()
             await waitFrames(150)
 
-            // 5. Unified Platinum Get Info Inspector Modal (100% action parity!)
-            if let q800 = snapNow.nodes.first(where: { $0.title == "Quadra 800" }) {
+            // 5. Unified Platinum Get Info Inspector Modal (100% action parity + Active Game Lobbies!)
+            if let pb = snapNow.nodes.first(where: { $0.title == "PowerBook G3" }) {
+                appState.openNetworkMapInspector(for: pb)
+            } else if let q800 = snapNow.nodes.first(where: { $0.title == "Quadra 800" }) {
                 appState.openNetworkMapInspector(for: q800)
             }
             await waitFrames(300)
             await snap("05-network-map-inspector-\(suffix).png", in: outputDir, focusedOnly: true)
             appState.closeNetworkMapInspector()
+
+            // 5b. High-Jitter Lockstep Caution state on a Relayed P2P link + focused Game Lobby tooltip
+            appState.networkMapState.gameLatencyByNodeKey["41000.12"] = NetworkMapGameLatencyMetrics(
+                rttMs: 78.0,
+                jitterMs: 22.0,
+                minRttMs: 54.0,
+                maxRttMs: 106.0,
+                packetLossPercent: 0.0,
+                sampleCount: 6
+            )
+            if let pb = snapNow.nodes.first(where: { $0.title == "PowerBook G3" }) {
+                appState.networkMapState.selectedNodeID = pb.id
+                appState.networkMapState.focusedServiceCapability = .game
+                appState.networkMapState.isKeyboardFocusVisible = true
+            }
+            await waitFrames(300)
+            await snap("08-network-map-game-caution-\(suffix).png", in: outputDir, focusedOnly: true)
+            appState.networkMapState.focusedServiceCapability = nil
+            appState.networkMapState.isKeyboardFocusVisible = false
+            appState.networkMapState.selectedNodeID = nil
+            appState.networkMapState.gameLatencyByNodeKey["41000.12"] = NetworkMapGameLatencyMetrics(
+                rttMs: 18.0,
+                jitterMs: 2.0,
+                minRttMs: 16.0,
+                maxRttMs: 21.0,
+                packetLossPercent: 0.0,
+                sampleCount: 6
+            )
 
             // 6. Toggled to Classic Chooser via top-right icon-only `Map | Chooser` toggle
             appState.setNetworkMapOrientation(.topDown, persist: false)
@@ -337,6 +378,8 @@ extension ScreenshotCapture {
         appState.ppcService.isDemoMode = false
         appState.ppcService.hosts = []
         appState.networkMapState.demoDeviceHints = [:]
+        appState.networkMapState.gameLatencyByNodeKey = [:]
+        appState.networkMapState.isGameLatencyDemoSeeded = false
         appState.showMainWindow = false
         await waitFrames(150)
         Application.quit()

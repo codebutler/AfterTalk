@@ -158,4 +158,12 @@ On a headless computer or Raspberry Pi, launch `aft mcp --standalone` directly w
 }
 ```
 
+## Discovering LAN games & tuning P2P latency
+
+AI assistants can inspect active Classic Mac multiplayer game lobbies and tune P2P low-latency priority using existing tools:
+
+- `talk_discover` with `games_only: true` filters NBP discovery to active LAN game lobbies (`game_lobbies`).
+- `talk_probe` includes `jitter_ms` and `lockstep_stall_risk` inside its `ping` AEP Echo report.
+- `p2p_status` reports `game_mode_enabled`, `game_mode_auto_engaged`, and `game_mode_active`, and `p2p_configure` accepts `game_mode` and `auto_engage_game_mode`.
+
 Standalone mode communicates over standard input and output (or `--transport http`) outside the desktop app’s **Clients** list. See [`aft mcp`](/AfterTalk/docs/cli/#aft-mcp--model-context-protocol-server) for every profile, pacing, and HTTP flag.

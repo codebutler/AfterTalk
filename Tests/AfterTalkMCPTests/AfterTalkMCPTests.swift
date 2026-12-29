@@ -1574,6 +1574,46 @@ struct AfterTalkMCPTests {
         #expect(hcDecodedPNG.width == 512)
         #expect(hcDecodedPNG.height == 342)
     }
+
+    @Test("MCP p2p_configure game_mode & talk_discover games_only schema")
+    func mcpGameModeAndGamesDiscovery() async throws {
+        let cfg = MCPConfiguration(
+            mode: .standalone,
+            enabledProfiles: [.core, .p2p],
+            readOnly: false
+        )
+        let backend = StandaloneMCPBackend(configuration: cfg)
+        let (server, eventTask) = await MCPServerFactory.makeServer(backend: backend)
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(name: "GameModeSchemaTestClient", version: "1.0.0")
+        _ = try await client.connect(transport: clientTransport)
+        defer {
+            eventTask.cancel()
+            Task { await client.disconnect(); await server.stop() }
+        }
+
+        // Verify tool schemas advertise `games_only` on `talk_discover` and `game_mode` on `p2p_configure`
+        let tools = try await client.listTools().tools
+        let discoverTool = try #require(tools.first { $0.name == "talk_discover" })
+        let discoverJSON = String(data: try JSONEncoder().encode(discoverTool.inputSchema), encoding: .utf8) ?? ""
+        #expect(discoverJSON.contains("games_only"))
+
+        let p2pCfgTool = try #require(tools.first { $0.name == "p2p_configure" })
+        let p2pCfgJSON = String(data: try JSONEncoder().encode(p2pCfgTool.inputSchema), encoding: .utf8) ?? ""
+        #expect(p2pCfgJSON.contains("game_mode"))
+        #expect(p2pCfgJSON.contains("auto_engage_game_mode"))
+
+        // Enable P2P Game Mode via backend and verify p2p_status reflects it
+        let updated = try await backend.p2pConfigure(params: [
+            "game_mode": .bool(true),
+            "auto_engage_game_mode": .bool(false),
+        ])
+        let obj = try #require(updated.objectValue)
+        #expect(obj["game_mode_enabled"]?.boolValue == true)
+        #expect(obj["game_mode_active"]?.boolValue == true)
+        #expect(obj["auto_engage_game_mode"]?.boolValue == false)
+    }
 }
 
 private final class FlagBox: @unchecked Sendable {
@@ -1604,7 +1644,7 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func listInterfaces() async -> Value { await standalone.listInterfaces() }
     func savedServersSnapshot() async -> Value { .object([:]) }
     func listZones(transport: TransportSpec?, localOnly: Bool, timeoutSeconds: Double) async throws -> Value { .object([:]) }
-    func discoverNetwork(transport: TransportSpec?, nbpObject: String?, nbpType: String?, zone: String?, probeAFP: Bool, groupByMachine: Bool, timeoutSeconds: Double) async throws -> Value { .object([:]) }
+    func discoverNetwork(transport: TransportSpec?, nbpObject: String?, nbpType: String?, zone: String?, probeAFP: Bool, groupByMachine: Bool, timeoutSeconds: Double, gamesOnly: Bool) async throws -> Value { .object([:]) }
     func probeTarget(target: String, transport: TransportSpec?, checks: [String]?, pingCount: Int, payloadSize: Int) async throws -> Value { .object([:]) }
     func networkTopologySnapshot() async -> Value { .object([:]) }
     func sniffPackets(transport: TransportSpec?, protocols: [String]?, maxPackets: Int, durationSeconds: Double, includeHex: Bool, redactCredentials: Bool) async throws -> Value { .object([:]) }

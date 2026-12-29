@@ -69,25 +69,27 @@ extension StandaloneMCPBackend {
         zone: String?,
         probeAFP: Bool,
         groupByMachine: Bool,
-        timeoutSeconds: Double
+        timeoutSeconds: Double,
+        gamesOnly: Bool = false
     ) async throws -> Value {
         let lowerType = transport?.type?.lowercased()
         let timeoutDur = Duration.milliseconds(max(250, Int((timeoutSeconds * 1000.0).rounded())))
 
         var nbpEntities: [Value] = []
+        var gameLobbies: [Value] = []
         var zones: [String] = []
         var bonjourList: [Value] = []
         var slpList: [Value] = []
         var p2pPeers: [Value] = []
 
         // 1. Bonjour (_afpovertcp._tcp)
-        if lowerType == nil || lowerType == "bonjour" || lowerType == "tcp" {
+        if !gamesOnly && (lowerType == nil || lowerType == "bonjour" || lowerType == "tcp") {
             let found = await AFPServerProber.discoverBonjour(timeout: min(timeoutDur, .seconds(2)), probeServers: probeAFP)
             bonjourList = found.map { MCPValueCodec.encodeValue($0) }
         }
 
         // 2. SLP (UDP 427)
-        if lowerType == nil || lowerType == "slp" || lowerType == "tcp" {
+        if !gamesOnly && (lowerType == nil || lowerType == "slp" || lowerType == "tcp") {
             if let found = try? await AFPServerProber.discoverSLP(timeout: min(timeoutDur, .seconds(2))) {
                 slpList = found.map { srv in
                     .object([
@@ -134,8 +136,9 @@ extension StandaloneMCPBackend {
             if let tx = try? resolveAppleTalkTransport(transport),
                let opened = try? await openDatagramIO(transport: tx, replySocket: 0x20) {
                 do {
-                    let effectiveType = nbpType ?? "AFPServer"
+                    let effectiveType = gamesOnly ? "=" : (nbpType ?? "AFPServer")
                     let effectiveObject = nbpObject ?? "="
+                    let effectiveAllZones = (zone == "*") || (gamesOnly && zone == nil)
                     let (_, inspection) = try await AppleTalkZoneDiscovery.inspectNetwork(
                         interface: opened.interface,
                         io: opened.io,
@@ -143,7 +146,7 @@ extension StandaloneMCPBackend {
                         object: effectiveObject,
                         type: effectiveType,
                         targetZone: zone == "*" ? nil : zone,
-                        queryAllZones: zone == "*",
+                        queryAllZones: effectiveAllZones,
                         probeTimeout: .milliseconds(350),
                         queryTimeout: timeoutDur,
                         lookupTimeout: timeoutDur
@@ -151,7 +154,10 @@ extension StandaloneMCPBackend {
                     await opened.io.close()
                     zones = inspection.zones
                     var entityValues: [Value] = []
-                    for entity in inspection.entities {
+                    let filteredEntities = gamesOnly
+                        ? inspection.entities.filter(\.isGameLobby)
+                        : inspection.entities
+                    for entity in filteredEntities {
                         let addrStr = "\(entity.network).\(entity.node).\(entity.socket)"
                         entityValues.append(.object([
                             "object": .string(entity.object),
@@ -163,6 +169,18 @@ extension StandaloneMCPBackend {
                             "node": .int(Int(entity.node)),
                             "socket": .int(Int(entity.socket)),
                         ]))
+                        if entity.isGameLobby {
+                            gameLobbies.append(.object([
+                                "game_title": .string(entity.friendlyTypeName),
+                                "lobby_name": .string(entity.object),
+                                "nbp_type": .string(entity.type),
+                                "zone": .string(entity.zone),
+                                "address": .string(addrStr),
+                                "network": .int(Int(entity.network)),
+                                "node": .int(Int(entity.node)),
+                                "socket": .int(Int(entity.socket)),
+                            ]))
+                        }
                     }
                     nbpEntities = entityValues
                 } catch {
@@ -176,6 +194,7 @@ extension StandaloneMCPBackend {
         var result: [String: Value] = [
             "zones": .array(zones.map { .string($0) }),
             "nbp_entities": .array(nbpEntities),
+            "game_lobbies": .array(gameLobbies),
             "bonjour_servers": .array(bonjourList),
             "slp_servers": .array(slpList),
             "p2p_peers": .array(p2pPeers),
@@ -357,19 +376,25 @@ extension StandaloneMCPBackend {
                     )
                     let pingRes = try await pingClient.ping(target: pingTarget, configuration: pingCfg)
                     let stats = pingRes.statistics
+                    let gameLatency = NetworkMapGameLatencyMetrics.compute(from: pingRes.replies)
                     func msValue(_ dur: Duration?) -> Value {
                         guard let dur else { return .null }
                         let c = dur.components
                         return .double(Double(c.seconds) * 1000.0 + Double(c.attoseconds) / 1e15)
                     }
-                    out["ping"] = .object([
+                    var pingObj: [String: Value] = [
                         "transmitted": .int(stats.transmitted),
                         "received": .int(stats.received),
                         "loss_percent": .double(stats.packetLossPercent),
                         "min_ms": msValue(stats.minRTT),
                         "avg_ms": msValue(stats.avgRTT),
                         "max_ms": msValue(stats.maxRTT),
-                    ])
+                    ]
+                    if let gl = gameLatency {
+                        pingObj["jitter_ms"] = .double((gl.jitterMs * 100.0).rounded() / 100.0)
+                        pingObj["lockstep_stall_risk"] = .bool(gl.isLockstepStallRisk)
+                    }
+                    out["ping"] = .object(pingObj)
                     out["reachable"] = .bool(stats.received > 0)
                 }
             } else {

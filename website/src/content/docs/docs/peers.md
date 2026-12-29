@@ -28,6 +28,10 @@ Connections are end-to-end encrypted and isolated per peer. Friends who connect 
 
 If a peer appears offline, click **Activity…** in Peers settings to check direct UDP connectivity and relay status.
 
+### Low-Latency P2P Game Mode
+
+Classic AppleTalk lockstep games like **Marathon** and **Bolo** rely on unbatched real-time DDP datagrams that can stutter behind noisy NBP, RTMP, ZIP, or print-spooling traffic over the internet. AfterTalk automatically engages **P2P Game Mode** whenever an active LAN game lobby is detected on your Network Map, prioritizing game DDP datagrams and AEP latency probes ahead of background chatter. You can also toggle **Game Mode (Low-Latency DDP Priority)** manually in **Settings → Peers**, from the Network Map right-click menu, or via `aft p2p run --game-mode`.
+
 ![Peers Activity window in AfterTalk showing connected direct and relayed peers, AppleTalk network aliases, and Open in Chooser](/AfterTalk/gui/light/peers-activity.png)
 ![Peers Activity window in AfterTalk showing connected direct and relayed peers, AppleTalk network aliases, and Open in Chooser](/AfterTalk/gui/dark/peers-activity.png)
 

@@ -76,6 +76,15 @@ final class NetworkMapViewState {
     /// Demo/mock-only FPGetSrvrInfo & OS metadata hints keyed by lowercased server name
     /// (empty in real live discovery; populated by `seedCanonicalMockTopology` so System 6 / 7 / OS 9 icons demo cleanly).
     var demoDeviceHints: [String: (osVersion: String?, machineType: String?, afpVersions: [String])] = [:]
+    /// Live AEP Echo RTT/jitter snapshots keyed by AppleTalk `"net.node"` string for active game lobbies.
+    var gameLatencyByNodeKey: [String: NetworkMapGameLatencyMetrics] = [:]
+    /// Background zero-idle-CPU periodic AEP Echo pinger (created lazily and active ONLY when games exist).
+    var gameLatencyMonitor: NetworkMapGameLatencyMonitor?
+    /// True while offline demo/screenshot latency metrics are seeded (prevents live probing).
+    var isGameLatencyDemoSeeded: Bool = false
+    /// Change-detection keys so idle render frames perform zero work when game lobbies don't change.
+    var lastMonitoredGameTargetsKey: String = ""
+    var lastSyncedP2PGameKey: String = ""
 
     // Camera (world coordinate at viewport center + zoom scale)
     var zoom: Float = 1.0
@@ -935,9 +944,128 @@ extension AppState {
             p2pPeers: p2pInputs,
             routerGateways: routerInputs,
             arapClients: arapInputs,
-            zones: Array(allZones).sorted()
+            zones: Array(allZones).sorted(),
+            gameLatencyByNodeKey: networkMapState.gameLatencyByNodeKey
         )
-        return NetworkMapSnapshot.build(from: input)
+        let snapshot = NetworkMapSnapshot.build(from: input)
+        syncGameLobbyMonitoring(for: snapshot)
+        return snapshot
+    }
+
+    /// Syncs discovered LAN game lobbies to `P2PService` (for P2P Game Mode auto-engage)
+    /// and to the non-blocking `NetworkMapGameLatencyMonitor` (0% idle CPU when no games exist).
+    private func syncGameLobbyMonitoring(for snapshot: NetworkMapSnapshot) {
+        let lobbies = snapshot.activeGameLobbies
+        let sockets = Set(lobbies.map(\.socket))
+        let p2pKey = "\(lobbies.count)|\(sockets.sorted().map(String.init).joined(separator: ","))"
+        if p2pKey != networkMapState.lastSyncedP2PGameKey {
+            networkMapState.lastSyncedP2PGameKey = p2pKey
+            p2pService.updateActiveGameLobbies(count: lobbies.count, sockets: sockets)
+        }
+
+        // Never launch live AEP Echo probes during offline mock/screenshot mode.
+        guard !isInteractiveMockMode, !networkMapState.isGameLatencyDemoSeeded else {
+            return
+        }
+
+        var targetsByKey: [String: NetworkMapGameLatencyMonitor.Target] = [:]
+        for lobby in lobbies {
+            let key = lobby.nodeAddressKey
+            if targetsByKey[key] == nil {
+                targetsByKey[key] = NetworkMapGameLatencyMonitor.Target(
+                    network: lobby.network,
+                    node: lobby.node,
+                    interfaceName: lobby.interfaceName
+                )
+            }
+        }
+        let sortedTargets = targetsByKey.values.sorted { $0.nodeKey < $1.nodeKey }
+        let targetsKey = sortedTargets.map { "\($0.nodeKey)|\($0.interfaceName)" }.joined(separator: ";")
+        guard targetsKey != networkMapState.lastMonitoredGameTargetsKey else { return }
+        networkMapState.lastMonitoredGameTargetsKey = targetsKey
+
+        if sortedTargets.isEmpty {
+            if let monitor = networkMapState.gameLatencyMonitor {
+                Task { await monitor.updateTargets([]) }
+            }
+            if !networkMapState.gameLatencyByNodeKey.isEmpty {
+                networkMapState.gameLatencyByNodeKey.removeAll()
+            }
+            return
+        }
+
+        let monitor: NetworkMapGameLatencyMonitor
+        if let existing = networkMapState.gameLatencyMonitor {
+            monitor = existing
+        } else {
+            let defaultIface = selectedInterfaceName
+            let useXPCDefault = shouldUseHelper(forInterface: defaultIface)
+            let created = NetworkMapGameLatencyMonitor(
+                pollInterval: .seconds(3),
+                maxWindowSize: 8,
+                probe: { target in
+                    await Self.probeGameHostAEPOnce(
+                        target: target,
+                        fallbackInterface: defaultIface,
+                        useXPC: useXPCDefault
+                    )
+                },
+                onUpdate: { [weak self] updated in
+                    Task { @MainActor [weak self] in
+                        guard let self, !self.networkMapState.isGameLatencyDemoSeeded else { return }
+                        self.networkMapState.gameLatencyByNodeKey = updated
+                    }
+                }
+            )
+            networkMapState.gameLatencyMonitor = created
+            monitor = created
+        }
+        Task {
+            await monitor.updateTargets(sortedTargets)
+        }
+    }
+
+    /// Runs a single bounded, non-blocking AEP Echo probe (`DDP type 4`, SAS socket 4)
+    /// against an active game-lobby host and returns RTT in milliseconds (or `nil` on timeout).
+    private static func probeGameHostAEPOnce(
+        target: NetworkMapGameLatencyMonitor.Target,
+        fallbackInterface: String,
+        useXPC: Bool
+    ) async -> Double? {
+        let rawIface = target.interfaceName.isEmpty ? fallbackInterface : target.interfaceName
+        let lower = rawIface.lowercased()
+        let spec: AppleTalkToolTransportSpec
+        if lower.hasPrefix(LToUDPConstants.interfacePrefix),
+           let parsed = LToUDPConstants.parseSpec(rawIface) {
+            spec = .ltoUDP(group: parsed.group, port: parsed.port)
+        } else if lower.hasPrefix(AURPConstants.interfacePrefix),
+                  let parsed = AURPConstants.parseSpec(rawIface) {
+            spec = .aurp(peerHost: parsed.peerHost, peerPort: parsed.peerPort, localPort: AURPConstants.defaultPort)
+        } else {
+            let effectiveIface = (lower.hasPrefix("p2p:") || rawIface.isEmpty) ? fallbackInterface : rawIface
+            guard !effectiveIface.isEmpty else { return nil }
+            spec = .etherTalk(interface: effectiveIface, useXPC: useXPC)
+        }
+
+        let clientSocket: UInt8 = 241
+        let io = spec.makeDatagramIO(socket: clientSocket, preferredNode: nil)
+        do {
+            try await io.open(interface: spec.interfaceSpec, promiscuous: true)
+            let client = AEPPingClient(io: io)
+            let config = AEPPingConfiguration(
+                count: 1,
+                interval: .milliseconds(50),
+                timeout: .milliseconds(900),
+                payloadSize: 16,
+                sourceSocket: clientSocket
+            )
+            let result = try await client.ping(target: target.echoAddress, configuration: config)
+            await io.close()
+            return result.replies.first?.roundTripMilliseconds
+        } catch {
+            await io.close()
+            return nil
+        }
     }
 
     // MARK: - Unified Platinum Get Info Inspector Modal
@@ -1365,6 +1493,19 @@ extension AppState {
         }
     }
 
+    /// Opens Settings -> Peers and launches the Create Invite Link modal so the user can
+    /// invite a friend to join an active AppleTalk LAN game over P2P.
+    func invitePeerFromNetworkMap() {
+        openP2PSettingsWindow()
+        p2pService.openCreateInviteModal()
+    }
+
+    /// Toggles manual P2P Game Mode (low-latency unbatched DDP priority scheduling)
+    /// from the Network Map context menu or Get Info dialog.
+    func toggleP2PGameModeFromNetworkMap() {
+        p2pService.setGameMode(!p2pService.gameModeEnabled)
+    }
+
     /// Copies a structured plain-text summary of a Network Map node to the system clipboard.
     func copyNetworkMapNodeInfo(_ node: NetworkMapNode) {
         var lines: [String] = ["\(node.title) (\(node.fabric.displayName))"]
@@ -1386,6 +1527,14 @@ extension AppState {
         }
         if let ms = node.latencyMs {
             lines.append("Latency: \(ms) ms (\(node.isRelayed ? "Relayed" : "Direct"))")
+        }
+        if let gl = node.gameLatency {
+            let risk = gl.isLockstepStallRisk ? " (Lockstep stall risk)" : ""
+            lines.append("AEP Game Latency: \(gl.compactSummary)\(risk)")
+        }
+        if !node.gameLobbies.isEmpty {
+            let names = node.gameLobbies.map(\.tooltipLine).joined(separator: "; ")
+            lines.append("Game Lobbies: \(names)")
         }
         if !node.services.isEmpty {
             lines.append("Services: \(node.services.map(\.displayName).joined(separator: ", "))")
