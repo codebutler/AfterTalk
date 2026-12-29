@@ -191,14 +191,15 @@ public final class ANAUDPSocket: @unchecked Sendable {
         }
 
         var yes: Int32 = 1
-        _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
-        #if canImport(Darwin)
-        // Only enable SO_REUSEPORT when explicitly sharing a static well-known port (e.g. UDP 3283);
-        // OS-assigned ephemeral ports (`bindPort == 0`) should remain exclusively owned.
+        // Only enable SO_REUSEADDR / SO_REUSEPORT when explicitly binding a static well-known
+        // port (e.g. UDP 3283); OS-assigned ephemeral ports (`bindPort == 0`) remain exclusively owned
+        // on both macOS and Linux.
         if bindPort != 0 {
+            _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+            #if canImport(Darwin)
             _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &yes, socklen_t(MemoryLayout<Int32>.size))
+            #endif
         }
-        #endif
         if allowBroadcast {
             _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_BROADCAST, &yes, socklen_t(MemoryLayout<Int32>.size))
         }
@@ -396,15 +397,28 @@ public final class ANAUDPSocket: @unchecked Sendable {
         dest.sin_addr.s_addr = ipv4.bigEndian
 
         // Serialize non-blocking sendto() against setCancelHandler's close(fd) under `lock`
-        // so the file descriptor can never be closed or reused mid-syscall.
+        // so the file descriptor can never be closed or reused mid-syscall; retry EINTR so
+        // signal interruption under parallel load never drops a datagram.
         let (sent, err): (Int, Int32) = try lock.withLock {
             guard !closed else { throw ANAClientError.sessionClosed }
-            let n: Int = unsafe data.withUnsafeBytes { rawBuf in
-                unsafe anaWithSockAddr(&dest) { sa in
-                    unsafe sendto(fd, rawBuf.baseAddress, rawBuf.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            var n: Int = -1
+            var lastErr: Int32 = 0
+            for _ in 0..<4 {
+                n = unsafe data.withUnsafeBytes { rawBuf in
+                    unsafe anaWithSockAddr(&dest) { sa in
+                        unsafe sendto(fd, rawBuf.baseAddress, rawBuf.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
+                }
+                if n >= 0 {
+                    lastErr = 0
+                    break
+                }
+                lastErr = errno
+                if lastErr != EINTR {
+                    break
                 }
             }
-            return (n, n < 0 ? errno : 0)
+            return (n, lastErr)
         }
         if sent < 0 {
             throw ANAClientError.transportError("UDP sendto failed (errno=\(err))")
@@ -415,6 +429,15 @@ public final class ANAUDPSocket: @unchecked Sendable {
     /// when none is queued (non-blocking). Prefer ``receiveOnceAsync(maxBytes:timeout:)`` for
     /// event-driven async reception.
     public func receiveOnce(maxBytes: Int = 2048) throws -> (data: Data, sourceIPv4: UInt32, sourcePort: UInt16)? {
+        if let item: BufferedDatagram = lock.withLock({
+            buffered.isEmpty ? nil : buffered.removeFirst()
+        }) {
+            let slice = item.data.count <= maxBytes ? item.data : Data(item.data.prefix(maxBytes))
+            return (slice, item.sourceIPv4, item.sourcePort)
+        }
+        if !isClosed {
+            drainReadableSocket()
+        }
         let item: BufferedDatagram? = lock.withLock {
             guard !buffered.isEmpty else { return nil }
             return buffered.removeFirst()
@@ -451,6 +474,11 @@ public final class ANAUDPSocket: @unchecked Sendable {
             return (slice, item.sourceIPv4, item.sourcePort)
         }
 
+        // Opportunistically drain the non-blocking socket before parking a waiter so datagrams
+        // that arrived before Linux `epoll` finished activating `DispatchSourceRead` are still
+        // picked up immediately.
+        drainReadableSocket()
+
         let waiterID: UInt64 = lock.withLock {
             nextWaiterID &+= 1
             return nextWaiterID
@@ -476,6 +504,7 @@ public final class ANAUDPSocket: @unchecked Sendable {
                         let t = DispatchSource.makeTimerSource(queue: Self.ioQueue)
                         t.schedule(deadline: .now() + .nanoseconds(Int(min(ns, Int64(Int.max)))))
                         t.setEventHandler { [weak self] in
+                            self?.drainReadableSocket()
                             self?.wakeWaiter(id: waiterID, result: .success(nil))
                         }
                         t.resume()
@@ -533,67 +562,82 @@ public final class ANAUDPSocket: @unchecked Sendable {
 
     public var isClosed: Bool { lock.withLock { closed } }
 
-    /// Drain all immediately readable UDP datagrams from the non-blocking descriptor on `Self.ioQueue`.
+    /// Drain all immediately readable UDP datagrams from the non-blocking descriptor.
+    ///
+    /// Safe to invoke both from `DispatchSourceRead` on `Self.ioQueue` and opportunistically
+    /// before parking/timing out in `receiveOnce`/`receiveOnceAsync`. Every `recvfrom` is
+    /// non-blocking (`O_NONBLOCK`), serialized with `close(fd)` and queue mutations under
+    /// `lock` to preserve strict FIFO ordering, while waiter continuations are strictly
+    /// resumed outside `lock`.
     private func drainReadableSocket() {
         var buffer = [UInt8](repeating: 0, count: 2048)
         while true {
-            var sender = sockaddr_in()
-            var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            enum DrainStep {
+                case done
+                case retry
+                case buffered
+                case deliver(AsyncWaiter, BufferedDatagram)
+                case fail(AsyncWaiter?, any Error)
+            }
 
-            let (n, err): (Int, Int32) = lock.withLock {
-                guard !closed else { return (-2, 0) }
-                let count: Int = unsafe anaWithMutableByteBuffer(&buffer) { bufPtr in
+            let step: DrainStep = lock.withLock {
+                guard !closed else { return .done }
+                var sender = sockaddr_in()
+                var senderLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+                let n: Int = unsafe anaWithMutableByteBuffer(&buffer) { bufPtr in
                     unsafe anaWithMutableSockAddr(&sender) { sa in
                         unsafe recvfrom(fd, bufPtr.baseAddress, bufPtr.count, 0, sa, &senderLen)
                     }
                 }
-                return (count, count < 0 ? errno : 0)
-            }
-
-            if n == -2 {
-                return
-            }
-            if n < 0 {
-                if err == EAGAIN || err == EWOULDBLOCK || err == EINTR {
-                    return
+                if n < 0 {
+                    let err = errno
+                    // Retry EINTR rather than returning so Linux EPOLLET never drops edge readiness.
+                    if err == EINTR {
+                        return .retry
+                    }
+                    if err == EAGAIN || err == EWOULDBLOCK {
+                        return .done
+                    }
+                    let failure = ANAClientError.transportError("UDP recvfrom failed (errno=\(err))")
+                    let waiter = waiters.isEmpty ? nil : waiters.removeFirst()
+                    return .fail(waiter, failure)
                 }
-                if isClosed { return }
-                let failure = ANAClientError.transportError("UDP recvfrom failed (errno=\(err))")
-                let waiter: AsyncWaiter? = lock.withLock {
-                    waiters.isEmpty ? nil : waiters.removeFirst()
-                }
-                if let waiter {
-                    waiter.timer?.cancel()
-                    waiter.continuation.resume(throwing: failure)
-                }
-                return
-            }
 
-            let ip = UInt32(bigEndian: sender.sin_addr.s_addr)
-            let port = UInt16(bigEndian: sender.sin_port)
-            let datagram = BufferedDatagram(
-                data: Data(buffer.prefix(n)),
-                sourceIPv4: ip,
-                sourcePort: port
-            )
-
-            let matchedWaiter: AsyncWaiter? = lock.withLock {
-                guard !closed else { return nil }
+                let ip = UInt32(bigEndian: sender.sin_addr.s_addr)
+                let port = UInt16(bigEndian: sender.sin_port)
+                let datagram = BufferedDatagram(
+                    data: Data(buffer.prefix(n)),
+                    sourceIPv4: ip,
+                    sourcePort: port
+                )
                 if !waiters.isEmpty {
-                    return waiters.removeFirst()
+                    let waiter = waiters.removeFirst()
+                    return .deliver(waiter, datagram)
                 }
                 if buffered.count >= Self.maxBufferedDatagrams {
                     buffered.removeFirst()
                 }
                 buffered.append(datagram)
-                return nil
+                return .buffered
             }
-            if let matchedWaiter {
+
+            switch step {
+            case .done:
+                return
+            case .retry, .buffered:
+                continue
+            case .deliver(let matchedWaiter, let datagram):
                 matchedWaiter.timer?.cancel()
                 let slice = datagram.data.count <= matchedWaiter.maxBytes
                     ? datagram.data
                     : Data(datagram.data.prefix(matchedWaiter.maxBytes))
                 matchedWaiter.continuation.resume(returning: (slice, datagram.sourceIPv4, datagram.sourcePort))
+            case .fail(let waiter, let failure):
+                if let waiter {
+                    waiter.timer?.cancel()
+                    waiter.continuation.resume(throwing: failure)
+                }
+                return
             }
         }
     }
@@ -732,6 +776,10 @@ internal final class ANAUDPTransport: ANADatagramTransport, @unchecked Sendable 
             }
         }
         return nil
+    }
+
+    func closeSync() {
+        socket.closeSync()
     }
 
     func close() async {

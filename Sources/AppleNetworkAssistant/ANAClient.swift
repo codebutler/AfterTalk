@@ -218,7 +218,7 @@ public enum ANAClient {
     ) async throws -> ANAWorkstationStatus {
         let remoteIP = try await ANAUDPSocket.resolveIPv4Async(host)
         let transport = try ANAUDPTransport(remoteIPv4: remoteIP, remotePort: port)
-        defer { Task { await transport.close() } }
+        defer { transport.closeSync() }
         return try await pollStatus(over: transport, priority: priority, timeout: timeout)
     }
 
@@ -259,11 +259,21 @@ public enum ANAClient {
             remoteAddress: targetAddr,
             closeIOOnTeardown: true
         )
-        defer { Task { await transport.close() } }
-        return try await pollStatus(over: transport, priority: priority, timeout: timeout)
+        do {
+            let status = try await pollStatus(over: transport, priority: priority, timeout: timeout)
+            await transport.close()
+            return status
+        } catch {
+            await transport.close()
+            throw error
+        }
     }
 
     /// Perform an unauthenticated `0x14` → `0x01` status poll over any `ANADatagramTransport`.
+    ///
+    /// Periodically retransmits the stateless, idempotent `0x14` status poll beacon across
+    /// `timeout` (matching `discoverUDPClients` and `sendHandshakeRPC`) so transient UDP/DDP
+    /// packet loss or scheduling jitter never stalls for the full timeout window.
     public static func pollStatus(
         over transport: any ANADatagramTransport,
         priority: UInt8 = 3,
@@ -273,18 +283,38 @@ public enum ANAClient {
             handlerID: ANAOpcodes.statusPoll,
             payload: ANAWireCodec.encodeStatusPoll(priority: priority)
         )
-        try await transport.send(req)
+        let retryInterval: Duration = .milliseconds(400)
         let deadline = ContinuousClock.now.advanced(by: timeout)
-        while ContinuousClock.now < deadline {
-            let remaining = deadline - ContinuousClock.now
-            let received = try await receiveWithTimeout(from: transport, timeout: remaining, operation: "0x01 workstation status")
-            guard let dgram = received else { throw ANAClientError.sessionClosed }
-            if dgram.handlerID == ANAOpcodes.statusReply {
-                do {
-                    return try ANAWireCodec.decodeWorkstationStatus(dgram.payload)
-                } catch let wire as ANAWireError {
-                    throw ANAClientError.wireError(wire)
+        var lastSent: ContinuousClock.Instant? = nil
+
+        while !Task.isCancelled {
+            let now = ContinuousClock.now
+            guard now < deadline else { break }
+
+            if lastSent == nil || now - lastSent! >= retryInterval {
+                try await transport.send(req)
+                lastSent = now
+            }
+
+            let nextRetryAt = lastSent!.advanced(by: retryInterval)
+            let waitTimeout = min(deadline - now, max(.milliseconds(1), nextRetryAt - now))
+            do {
+                let received = try await receiveWithTimeout(
+                    from: transport,
+                    timeout: waitTimeout,
+                    operation: "0x01 workstation status"
+                )
+                guard let dgram = received else { throw ANAClientError.sessionClosed }
+                if dgram.handlerID == ANAOpcodes.statusReply {
+                    do {
+                        return try ANAWireCodec.decodeWorkstationStatus(dgram.payload)
+                    } catch let wire as ANAWireError {
+                        throw ANAClientError.wireError(wire)
+                    }
                 }
+            } catch ANAClientError.timeout {
+                // Retry the idempotent 0x14 status beacon on the next iteration until deadline.
+                continue
             }
         }
         throw ANAClientError.timeout("0x01 workstation status")
