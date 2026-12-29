@@ -754,10 +754,12 @@ final class WASIVirtualEnvironment {
                 if Self.isVirtualLANMode && Self.autoStartP2P && !Self.userStoppedP2P {
                     let p2p = appState.p2pService
                     if !hadPersistedP2P || p2p.isEnabled {
-                        p2p.start()
                         if let mgr = p2p.manager {
                             let cfg = p2p.buildNodeConfig()
                             await mgr.updateConfig { $0 = cfg }
+                        }
+                        p2p.start()
+                        if let mgr = p2p.manager {
                             seededLocalBridge = await mgr.ensureLocalBridgeReady()
                         }
                     }

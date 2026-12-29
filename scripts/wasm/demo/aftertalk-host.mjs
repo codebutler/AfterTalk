@@ -1106,6 +1106,7 @@ export async function startAfterTalkHost({
                 exports.aftertalk_p2p_on_ctrl_rx(iPtr, iLen, dPtr, dLen);
               });
             });
+            wakeRendererFn?.();
           });
         },
       });

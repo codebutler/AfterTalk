@@ -1848,6 +1848,7 @@ public actor P2PManager {
     ) -> P2PRouterPort {
         let routerRef = router ?? effectiveRouter
         let portLink = session.linkFanout.makeSubscriber(replayControl: true)
+        let selfPortID = "p2p-\(session.peerID.prefix(12).lowercased())"
         return P2PRouterPort(
             peerID: session.peerID,
             displayName: session.displayName,
@@ -1861,7 +1862,7 @@ public actor P2PManager {
             closesLinkOnClose: false,
             occupiedRangesProvider: {
                 guard let routerRef else { return [] }
-                return await routerRef.usedNetworkRanges()
+                return await routerRef.usedNetworkRanges(excludingPortID: selfPortID)
             }
         )
     }
@@ -2323,6 +2324,7 @@ public actor P2PManager {
     private var isReconcilingAutoBridge = false
     private var needsAnotherAutoBridgeReconcile = false
     private var autoBridgeProbeNotifyTask: Task<Void, Never>?
+    private var controlSnapshotRefreshTask: Task<Void, Never>?
     private weak var attachedAFPServer: AFPServerCore?
     /// Fast probe timeout on the sub-millisecond in-browser `L2EthernetSwitch`.
     private let autoBridgeSoftSeedTimeout: Duration = .milliseconds(120)
@@ -2424,6 +2426,16 @@ public actor P2PManager {
         } else {
             await reconcileAutoLANBridge()
         }
+        let result = await waitForLocalBridgeSeeded(maxWait: maxWait)
+        if result != nil {
+            notifContinuation.yield(.snapshotChanged)
+        }
+        return result
+    }
+
+    private func waitForLocalBridgeSeeded(
+        maxWait: Duration
+    ) async -> (routerAddress: AppleTalkAddress, range: AppleTalkNetworkRange, defaultZone: String)? {
         guard let router = effectiveRouter else { return nil }
         let deadline = ContinuousClock.now + maxWait
         while ContinuousClock.now < deadline {
@@ -2599,6 +2611,14 @@ public actor P2PManager {
         await datagramService.setLocalZone(resolvedLocalZoneName())
         await datagramService.updateGameLobbySockets(activeGameLobbySockets)
 
+        // Start and seed the safe `.softSeed` `wasm0` bridge router BEFORE opening browser
+        // BroadcastChannel / Nostr peering (`onStart`), so `wasm0` (`100-105`, unique browser
+        // zone) is already seeded and exported on the very first `routesSync` and never races
+        // with an incoming colliding `100-105` advertisement from another tab.
+        await reconcileAutoLANBridge()
+        _ = await waitForLocalBridgeSeeded(maxWait: .milliseconds(350))
+        guard isRunning else { return }
+
         let trusted = trustStore.trustedPeers.map {
             (peerID: $0.peerID, encPubHex: $0.encryptionPublicKeyHex, displayName: $0.displayName)
         }
@@ -2612,15 +2632,14 @@ public actor P2PManager {
             trusted
         )
 
-        // Start safe `.softSeed` `wasm0` bridge router if enabled so local Classic Macs on `wasm0`
-        // acquire routable Phase 2 addresses and immediately learn remote P2P zones when peers join.
-        await reconcileAutoLANBridge()
         notifContinuation.yield(.snapshotChanged)
     }
 
     public func stop() async {
         guard isRunning else { return }
         isRunning = false
+        controlSnapshotRefreshTask?.cancel()
+        controlSnapshotRefreshTask = nil
 
         let sessions = Array(activeSessions.values)
         activeSessions.removeAll()
@@ -2687,6 +2706,9 @@ public actor P2PManager {
         let key = peerID.lowercased()
         if let session = activeSessions[key] {
             session.rawLink.deliverControl(payload)
+            // Schedule a debounced snapshot refresh so `P2PService.snapshot.activeAliases`,
+            // `autoBridgeRouterSnapshot`, and the Network Map reflect newly synced routes/zones.
+            scheduleControlSnapshotRefresh()
         } else {
             var buf = preSessionControl[key] ?? []
             if buf.count < 16 {
@@ -2694,6 +2716,20 @@ public actor P2PManager {
                 preSessionControl[key] = buf
             }
         }
+    }
+
+    private func scheduleControlSnapshotRefresh() {
+        controlSnapshotRefreshTask?.cancel()
+        controlSnapshotRefreshTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            guard !Task.isCancelled, let self else { return }
+            await self.emitControlSnapshotChangedIfRunning()
+        }
+    }
+
+    private func emitControlSnapshotChangedIfRunning() {
+        guard isRunning else { return }
+        notifContinuation.yield(.snapshotChanged)
     }
 
     /// Updates live browser P2P peer list, Nostr relay statuses, and verified Directory cards
@@ -3320,6 +3356,7 @@ public actor P2PManager {
                 await router.updatePortPolicy(id: existingPort.id, policy: policy)
             } else {
                 let portLink = session.linkFanout.makeSubscriber(replayControl: true)
+                let selfPortID = "p2p-\(session.peerID.prefix(12).lowercased())"
                 let port = P2PRouterPort(
                     peerID: session.peerID,
                     displayName: session.displayName,
@@ -3332,7 +3369,7 @@ public actor P2PManager {
                     localVirtualNetwork: identity.defaultVirtualNetwork,
                     closesLinkOnClose: false,
                     occupiedRangesProvider: {
-                        await router.usedNetworkRanges()
+                        await router.usedNetworkRanges(excludingPortID: selfPortID)
                     }
                 )
                 await port.updateGameLobbySockets(activeGameLobbySockets)
@@ -3340,6 +3377,7 @@ public actor P2PManager {
                     if var latest = activeSessions[key] {
                         latest.routerPort = port
                         activeSessions[key] = latest
+                        scheduleControlSnapshotRefresh()
                     } else {
                         await router.detachPort(id: port.id)
                     }

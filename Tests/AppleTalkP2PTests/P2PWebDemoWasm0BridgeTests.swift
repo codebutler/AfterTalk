@@ -143,6 +143,15 @@ struct P2PWebDemoWasm0BridgeTests {
             }
         }
 
+        // Regression proof (live two-browser finding): `usedNetworkRanges()` MUST reserve
+        // `.softSeed` local port cable ranges (`100-105`) immediately — even before the
+        // `.softSeed` probe completes — so an incoming colliding peer `routesSync` can never
+        // steal `100-105` as an identity mapping during boot!
+        let earlyUsedA = await routerA.usedNetworkRanges()
+        let earlyUsedB = await routerB.usedNetworkRanges()
+        #expect(earlyUsedA.contains(sharedRange))
+        #expect(earlyUsedB.contains(sharedRange))
+
         // Wait for both `.softSeed` wasm0 ports to finish seeding `100-105` (generous deadline for 3-core CI runners).
         let seedDeadline = ContinuousClock.now + .seconds(10)
         while ContinuousClock.now < seedDeadline {
