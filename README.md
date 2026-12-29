@@ -46,7 +46,8 @@ Print in both directions between vintage Macs and modern computers. Choose a vir
 **LaserWriter**, **ImageWriter II/LQ**, **HP DeskWriter**, or **Color StyleWriter** on
 your vintage Mac to save pages as PDF (with optional green-bar tractor-feed paper for
 ImageWriter) or forward them straight to a modern printer. You can also send files from
-your modern Mac or Linux computer directly to a vintage AppleTalk printer on your network.
+your modern Mac or Linux computer directly to a vintage AppleTalk printer, or share
+vintage AppleTalk printers to iOS, iPadOS, and macOS over **AirPrint / IPP 2.0**.
 
 [Set up printing](docs/REFERENCE.md#appletalk-printing-aft-print)
 
@@ -154,7 +155,7 @@ Linking and Remote Control setup), install the official [Agent Skill](skills/aft
 | --- | --- |
 | File sharing (AFP 1.1–3.2 client & server, live shared folders & read-only classic disk images, native Time Machine `_adisk._tcp` targets) | [AFP Client](docs/REFERENCE.md#afp-client-aft-afp-connect) · [AFP Server](docs/REFERENCE.md#afp-server-aft-afp-serve) |
 | Native Finder mounts (macOS FSKit & Linux FUSE 3) | [macOS FSKit](docs/REFERENCE.md#fskit-extension-macos-26) · [Linux FUSE 3](docs/REFERENCE.md#mounting-afp-volumes-on-linux-fuse-3) |
-| AppleTalk & LPR printing (virtual & physical printers, LaserWriter Utility) | [AppleTalk Printing (`aft print`)](docs/REFERENCE.md#appletalk-printing-aft-print) |
+| AppleTalk, LPR & AirPrint printing (virtual & physical printers, AirPrint/IPP 2.0 bridge, LaserWriter Utility) | [AppleTalk Printing (`aft print`)](docs/REFERENCE.md#appletalk-printing-aft-print) |
 | Remote control — ANA 4.0 / ARD 1.x (Observe, Control, Lock, Chat, Copy Items, Quit, Audio Announce/Talk, Share Screen) | [Apple Network Assistant (`aft ana`)](docs/REFERENCE.md#apple-network-assistant-aft-ana) |
 | Remote control — Timbuktu Pro 3.0–5.0 (System 7.5+ Observe, Control, FlashNote, Service 4 Clipboard Sync) | [Timbuktu Pro (`aft timbuktu`)](docs/REFERENCE.md#timbuktu-pro-remote-control-aft-timbuktu) |
 | Program Linking, Bidirectional Clipboard Sync, AppleScript Engine & Platinum Script Editor | [Program Linking (`aft ppc`)](docs/REFERENCE.md#program-linking--remote-apple-events-aft-ppc) |

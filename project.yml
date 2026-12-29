@@ -142,6 +142,8 @@ targetTemplates:
         AfterTalkSentryDSN: "https://78b7c0d90bf5663cfcf834a30eca868a@o4512674681847808.ingest.us.sentry.io/4512674687942656"
         NSBonjourServices:
           - _afpovertcp._tcp
+          - _ipp._tcp
+          - _universal._sub._ipp._tcp
         NSLocalNetworkUsageDescription: "AfterTalk needs network access to discover and connect to AFP file servers on your local network."
         NSMicrophoneUsageDescription: "AfterTalk uses the microphone for Apple Network Assistant Audio Announce and Two-Way Voice Talk with Classic Macs."
     settings:
@@ -178,6 +180,7 @@ targetTemplates:
           - "-lCrashReporting"
           - "-lMacIPGateway"
           - "-lPAPProtocol"
+          - "-lAirPrintBridge"
           - "-lPPCToolbox"
           - "-lAppleScriptEngine"
           - "-lTimeServer"
@@ -208,6 +211,7 @@ targetTemplates:
       - target: CrashReporting
       - target: MacIPGateway
       - target: PAPProtocol
+      - target: AirPrintBridge
       - target: PPCToolbox
       - target: AppleScriptEngine
       - target: TimeServer
@@ -460,6 +464,7 @@ targets:
       - target: MacIPGateway
       - target: NetBootServer
       - target: PAPProtocol
+      - target: AirPrintBridge
       - target: PPCToolbox
       - target: AppleScriptEngine
       - target: RetroProxy
@@ -684,6 +689,33 @@ targets:
         product: NIOCore
       - package: swift-nio
         product: NIOPosix
+
+  AirPrintBridge:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/AirPrintBridge
+        excludes:
+          - "**/.DS_Store"
+    settings:
+      base:
+        PRODUCT_NAME: AirPrintBridge
+        DEFINES_MODULE: YES
+        OTHER_SWIFT_FLAGS:
+          - "$(inherited)"
+          - "-strict-memory-safety"
+    dependencies:
+      - target: PAPProtocol
+      - target: AppleTalkCore
+      - target: Utilities
+      - package: swift-log
+        product: Logging
+      - package: swift-nio
+        product: NIOCore
+      - package: swift-nio
+        product: NIOPosix
+      - package: swift-nio
+        product: NIOHTTP1
 
   MacIPGateway:
     type: library.static
@@ -1007,6 +1039,7 @@ schemes:
         CrashReporting: all
         MacIPGateway: all
         PAPProtocol: all
+        AirPrintBridge: all
         PPCToolbox: all
         AppleScriptEngine: all
         TimeServer: all
@@ -1044,6 +1077,7 @@ schemes:
         CrashReporting: all
         MacIPGateway: all
         PAPProtocol: all
+        AirPrintBridge: all
         PPCToolbox: all
         AppleScriptEngine: all
         TimeServer: all
