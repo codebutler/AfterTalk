@@ -25,6 +25,8 @@ public final class Application {
     nonisolated(unsafe) public static var pendingFramebufferCapturePath: String?
 
     @MainActor public static var onDropFile: ((URL) -> Void)?
+    @MainActor public static var onDropFiles: ((ExternalFileDropEvent) -> Void)?
+    @MainActor public static var externalFileDragState: ExternalFileDragState = .inactive
     @MainActor public static var onReopen: ((Bool) -> Void)?
 
     @MainActor private var renderScene: (() -> Void)?

@@ -11,6 +11,7 @@ public import Foundation
 public import MCP
 import AFPProtocol
 import AFPSession
+import AfterTalkClient
 import ClassicMacArchives
 import Shared
 import Utilities
@@ -379,6 +380,163 @@ extension StandaloneMCPBackend {
             "bytes_written": .int(encoded.count),
             "source_name": .string(classicFile.filename),
         ])
+    }
+
+    public func unpackArchive(
+        source: FileTarget,
+        destination: FileTarget?,
+        maxDepth: Int,
+        maxTotalBytes: Int64,
+        maxFileCount: Int,
+        unpackDiskImages: Bool,
+        unpackZip: Bool,
+        strictDepth: Bool,
+        dryRun: Bool,
+        wrapMultipleRoots: Bool,
+        clearHasBeenInited: Bool,
+        createParents: Bool
+    ) async throws -> Value {
+        let classicSource = try await extractClassicMacFile(target: source)
+        let options = ClassicMacUnpackOptions(
+            maxDepth: max(1, min(16, maxDepth)),
+            maxTotalBytes: max(1, maxTotalBytes),
+            maxSingleFileBytes: min(max(1, maxTotalBytes), ClassicMacUnpackOptions.defaultOptions.maxSingleFileBytes),
+            maxFileCount: max(1, maxFileCount),
+            unpackDiskImages: unpackDiskImages,
+            unpackMacZip: unpackZip,
+            depthLimitPolicy: strictDepth ? .fail : .keepAsLeaf
+        )
+
+        let rsrcOpt: Data? = classicSource.resourceFork.isEmpty ? nil : classicSource.resourceFork
+        let unpacked = try ClassicMacUnpacker.unpack(
+            dataFork: classicSource.dataFork,
+            resourceFork: rsrcOpt,
+            filename: classicSource.filename,
+            options: options
+        )
+
+        let effectiveDryRun = dryRun || (destination == nil)
+        let layersValue: [Value] = unpacked.layers.map { layer in
+            .object([
+                "depth": .int(layer.depth),
+                "format": .string(layer.format.rawValue),
+                "label": .string(layer.label),
+                "source_name": .string(layer.sourceName),
+            ])
+        }
+        let entriesValue: [Value] = unpacked.flattenedEntries.map { entry in
+            var obj: [String: Value] = [
+                "path": .string(entry.relativePath),
+                "is_directory": .bool(entry.isDirectory),
+            ]
+            if let file = entry.file {
+                obj["file_type"] = .string(file.fileType.stringValue)
+                obj["creator"] = .string(file.creator.stringValue)
+                obj["data_fork_bytes"] = .int(file.dataFork.count)
+                obj["resource_fork_bytes"] = .int(file.resourceFork.count)
+                obj["finder_flags"] = .int(Int(file.finderFlags.rawValue))
+                obj["protected"] = .bool(file.isProtected)
+            } else if let fi = entry.directoryFinderInfo {
+                obj["finder_flags"] = .int(Int(fi.finderFlags.rawValue))
+            }
+            if let created = entry.creationDate {
+                obj["creation_date"] = .string(ISO8601DateFormatter().string(from: created))
+            }
+            if let modified = entry.modificationDate {
+                obj["modification_date"] = .string(ISO8601DateFormatter().string(from: modified))
+            }
+            return .object(obj)
+        }
+
+        var response: [String: Value] = [
+            "dry_run": .bool(effectiveDryRun),
+            "source_name": .string(unpacked.sourceName),
+            "layer_chain": .string(unpacked.layerChainSummary),
+            "layers": .array(layersValue),
+            "file_count": .int(unpacked.fileCount),
+            "directory_count": .int(unpacked.directoryCount),
+            "total_data_fork_bytes": .int(Int(clamping: unpacked.totalDataForkBytes)),
+            "total_resource_fork_bytes": .int(Int(clamping: unpacked.totalResourceForkBytes)),
+            "max_depth_reached": .int(unpacked.maxDepthReached),
+            "hit_depth_limit": .bool(unpacked.hitDepthLimit),
+            "warnings": .array(unpacked.warnings.map { .string($0) }),
+            "entries": .array(entriesValue),
+        ]
+
+        if effectiveDryRun {
+            return .object(response)
+        }
+
+        guard let destination else {
+            return .object(response)
+        }
+
+        switch destination {
+        case .local(let rawPath):
+            let expanded = MCPPathNormalizer.expandLocalPath(rawPath)
+            let destURL = URL(fileURLWithPath: expanded, isDirectory: true)
+            let summary = try ClassicMacLocalUnpackWriter.write(
+                unpacked,
+                to: destURL,
+                wrapMultipleRoots: wrapMultipleRoots
+            )
+            response["destination_kind"] = .string("local")
+            response["destination_path"] = .string(expanded)
+            response["created_roots"] = .array(summary.rootNames.map { .string($0) })
+            response["files_written"] = .int(summary.filesWritten)
+            response["directories_created"] = .int(summary.directoriesCreated)
+            return .object(response)
+
+        case .afp(let sid, let volume, let rawPath):
+            let managed = try await requireSession(sid, ensuringVolume: volume)
+            let volName = await managed.session.volumeName ?? volume ?? ""
+            let normPath = MCPPathNormalizer.slashPath(rawPath, volumeName: volName)
+            let comps = normPath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+
+            let summary: ClassicMacUnpackWriteSummary = try await coordinator.withExclusiveAccess(for: sid) {
+                try await managed.session.changeDirectory("/")
+                for comp in comps {
+                    do {
+                        try await managed.session.changeDirectory(comp)
+                    } catch {
+                        if createParents {
+                            try await managed.session.createDirectory(comp)
+                            try await managed.session.changeDirectory(comp)
+                        } else {
+                            try? await managed.session.changeDirectory("/")
+                            throw error
+                        }
+                    }
+                }
+                guard let volumeID = await managed.session.currentVolumeID else {
+                    try? await managed.session.changeDirectory("/")
+                    throw AfterTalkMCPError.invalidArgument("No AFP volume is open on session '\(sid)'.")
+                }
+                let dirID = await managed.session.directoryID
+                let client = await managed.session.afpClient
+                let written = try await ClassicMacAFPUnpackUploader.upload(
+                    unpacked,
+                    client: client,
+                    volumeID: volumeID,
+                    directoryID: dirID,
+                    wrapMultipleRoots: wrapMultipleRoots,
+                    clearHasBeenInitedOnAPPL: clearHasBeenInited
+                )
+                try? await managed.session.changeDirectory("/")
+                return written
+            }
+
+            response["destination_kind"] = .string("afp")
+            response["session_id"] = .string(sid)
+            response["destination_path"] = .string(normPath)
+            response["created_roots"] = .array(summary.rootNames.map { .string($0) })
+            response["files_written"] = .int(summary.filesWritten)
+            response["directories_created"] = .int(summary.directoriesCreated)
+            return .object(response)
+
+        case .diskImage, .archive:
+            throw AfterTalkMCPError.invalidArgument("Destination for mac_unpack_archive must be an 'afp' or 'local' FileTarget.")
+        }
     }
 
     public func decodeMedia(

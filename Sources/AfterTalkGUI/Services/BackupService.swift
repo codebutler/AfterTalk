@@ -183,7 +183,7 @@ final class BackupService {
             let ago = AFPBackupHealthEvaluator.formatElapsedBrief(max(0, Date().timeIntervalSince(newest)))
             parts.append("Last backup \(ago) ago")
         }
-        return parts.joined(separator: " · ") + "."
+        return parts.joined(separator: ", ") + "."
     }
 
     // MARK: - Scheduler Control

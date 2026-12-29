@@ -188,7 +188,7 @@ struct BackupActivityScreen: Screen {
                     )
                     let fileDetail = prog.currentFile.isEmpty ? "Preparing…" : prog.currentFile
                     Caption(
-                        "\(fileDetail) · \(prog.filesCopied) copied · \(prog.filesSkipped) unchanged · \(Formatters.formatSize(prog.bytesTransferred)) transferred"
+                        "\(fileDetail), \(prog.filesCopied) copied, \(prog.filesSkipped) unchanged, \(Formatters.formatSize(prog.bytesTransferred)) transferred"
                     )
                 } else if let selected = backups.selectedJobStatus, let warn = selected.overdueWarning {
                     Image(textureID: SystemIconTextures.shared.stop32, size: ImVec2(16, 16))
@@ -201,9 +201,9 @@ struct BackupActivityScreen: Screen {
                 } else if let selected = backups.selectedJobStatus {
                     if let next = selected.nextScheduledAt {
                         let until = AFPBackupHealthEvaluator.formatElapsedBrief(max(0, next.timeIntervalSinceNow))
-                        Caption("Idle · Next scheduled backup for \(selected.job.name) in \(until).")
+                        Caption("Idle, next scheduled backup for \(selected.job.name) in \(until).")
                     } else {
-                        Caption("Idle · \(selected.job.name) is set to manual backups.")
+                        Caption("Idle, \(selected.job.name) is set to manual backups.")
                     }
                 } else {
                     Caption("No backup targets configured. Open Settings → Backups to add a vintage Mac.")
@@ -290,8 +290,8 @@ struct BackupActivityScreen: Screen {
                 let revealW: Float = 122
                 let summaryText: String = {
                     if let snap = backups.selectedSnapshot {
-                        return "\(PlatinumForm.plural(snap.totalFiles, "file")) · Total \(Formatters.formatSize(snap.totalLogicalBytes))"
-                            + (snap.errors.isEmpty ? "" : " · \(PlatinumForm.plural(snap.errors.count, "error"))")
+                        return "\(PlatinumForm.plural(snap.totalFiles, "file")), total \(Formatters.formatSize(snap.totalLogicalBytes))"
+                            + (snap.errors.isEmpty ? "" : ", \(PlatinumForm.plural(snap.errors.count, "error"))")
                     }
                     return "Each snapshot preserves data forks, resource forks, FinderInfo, and timestamps."
                 }()

@@ -16,6 +16,8 @@ import AFPServer
 import ARAPServer
 import AppleTalkRouter
 import MacIPGateway
+import PAPProtocol
+import AirPrintBridge
 import TimeServer
 
 extension GUIMCPBackend {
@@ -83,6 +85,40 @@ extension GUIMCPBackend {
                         "active_printers": .string(s.activePrinterSummary),
                         "received_jobs": .int(s.receivedJobs.count),
                         "recent_jobs": .array(jobs),
+                    ])
+                case "gui:airprint_bridge":
+                    let s = appState.printSharingService
+                    let airPrintJobs: [Value] = s.receivedJobs
+                        .filter { $0.transport == .airPrint }
+                        .map { j in
+                            .object([
+                                "title": .string(j.title),
+                                "source": .string(j.userHost ?? j.fromAddress),
+                                "bytes": .int(j.byteCount),
+                                "format": .string(j.format),
+                                "detail": .string(j.detail),
+                            ])
+                        }
+                    return .object([
+                        "service_id": .string(serviceID),
+                        "gui_service_id": .string(guiID),
+                        "kind": .string("airprint_bridge"),
+                        "managed_by": .string("gui"),
+                        "is_running": .bool(s.isAirPrintRunning),
+                        "bind_host": .string(s.airPrintBindHost),
+                        "port": s.airPrintBoundPort > 0 ? .int(Int(s.airPrintBoundPort)) : .null,
+                        "bound_address": .string(s.airPrintBoundAddress),
+                        "bonjour_enabled": .bool(s.airPrintEnableBonjour),
+                        "printers": .array(s.sharedAirPrintPrinters.map { p in
+                            .object([
+                                "id": .string(p.id),
+                                "display_name": .string(p.displayName),
+                                "appletalk_target": .string(p.appleTalkTarget),
+                                "printer_type": .string(p.printerType.rawValue),
+                                "color_supported": .bool(p.colorSupported),
+                            ])
+                        }),
+                        "recent_jobs": .array(airPrintJobs),
                     ])
                 case "gui:router":
                     let snap = appState.routerService.snapshot
@@ -443,6 +479,37 @@ extension GUIMCPBackend {
                             "detail": .string(j.detail),
                         ])
                     }
+                }
+                return .object(["service_id": .string(serviceID), "jobs": .array(jobs)])
+
+            case ("gui:airprint_bridge", "list_printers"):
+                let printers = await MainActor.run {
+                    appState.printSharingService.airPrintPrinters.map { p in
+                        Value.object([
+                            "id": .string(p.id),
+                            "display_name": .string(p.displayName),
+                            "appletalk_target": .string(p.appleTalkTarget),
+                            "printer_type": .string(p.printerType.rawValue),
+                            "color_supported": .bool(p.colorSupported),
+                            "enabled": .bool(p.enabled),
+                        ])
+                    }
+                }
+                return .object(["service_id": .string(serviceID), "count": .int(printers.count), "printers": .array(printers)])
+
+            case ("gui:airprint_bridge", "list_jobs"):
+                let jobs = await MainActor.run {
+                    appState.printSharingService.receivedJobs
+                        .filter { $0.transport == .airPrint }
+                        .map { j in
+                            Value.object([
+                                "title": .string(j.title),
+                                "source": .string(j.userHost ?? j.fromAddress),
+                                "bytes": .int(j.byteCount),
+                                "format": .string(j.format),
+                                "detail": .string(j.detail),
+                            ])
+                        }
                 }
                 return .object(["service_id": .string(serviceID), "jobs": .array(jobs)])
 

@@ -355,6 +355,7 @@ extension ScreenshotCapture {
     static func runBackupCaptureSequence(appState: AppState, outputDir: URL) async {
         let initialAppearance = appState.appearanceOverride
         let initialMode = appState.currentAppearanceMode
+        let initialSavedServers = appState.savedServerStore.servers
 
         appState.stopDiscovery()
         appState.bonjourBrowser.clearResults()
@@ -364,6 +365,28 @@ extension ScreenshotCapture {
         appState.showSettings = false
         appState.showBackupActivity = false
         appState.selectScheme(10) // Classic Mac OS 9 Lavender
+        appState.savedServerStore.seedDemo([
+            SavedServer(
+                name: "Quadra 800",
+                transportType: "ethertalk",
+                host: "65280.88.250",
+                port: 548,
+                interface: "en0",
+                isGuest: false,
+                username: "alex",
+                lastVolume: "Macintosh HD"
+            ),
+            SavedServer(
+                name: "Power Mac G4",
+                transportType: "tcp",
+                host: "192.168.1.54",
+                port: 548,
+                interface: nil,
+                isGuest: false,
+                username: "akira",
+                lastVolume: "Studio HD"
+            ),
+        ])
 
         let fm = FileManager.default
         let lightDir = outputDir.appendingPathComponent("light", isDirectory: true)
@@ -399,6 +422,7 @@ extension ScreenshotCapture {
         await capturePair(in: lightDir, mode: .light)
         await capturePair(in: darkDir, mode: .dark)
 
+        appState.savedServerStore.seedDemo(initialSavedServers)
         appState.selectAppearanceMode(initialMode)
         appState.appearanceOverride = initialAppearance
         appState.applyCurrentAppearance()

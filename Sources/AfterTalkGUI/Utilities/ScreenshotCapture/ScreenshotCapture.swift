@@ -78,6 +78,8 @@ enum ScreenshotCapture {
         Task { @MainActor in
             if ProcessInfo.processInfo.environment["AFTERTALK_NETWORK_MAP_CAPTURE"] == "1" {
                 await runNetworkMapCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_AIRPRINT_CAPTURE"] == "1" {
+                await runAirPrintCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_WEBSITE_DOCS_CAPTURE"] == "1" {
                 await runWebsiteDocsCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_BACKUP_CAPTURE"] == "1" {
@@ -120,6 +122,8 @@ enum ScreenshotCapture {
                 await runRichViewersCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_ARCHIVES_CAPTURE"] == "1" {
                 await runArchivesCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_RECURSIVE_UNPACK_CAPTURE"] == "1" {
+                await runRecursiveUnpackCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_OMARCHY_CAPTURE"] == "1" {
                 await runOmarchyAppearanceCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_FUSE_CAPTURE"] == "1" {

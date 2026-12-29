@@ -18,6 +18,7 @@ import ARAPServer
 import MacIPGateway
 import NetBootServer
 import PAPProtocol
+import AirPrintBridge
 import RetroProxy
 import TimeServer
 
@@ -30,6 +31,7 @@ extension GUIMCPBackend {
         case "afp_server": return "gui:file_sharing"
         case "backup": return "gui:backup"
         case "print_server", "print", "lpr": return "gui:print_sharing"
+        case "airprint_bridge", "airprint": return "gui:airprint_bridge"
         case "router": return "gui:router"
         case "macip": return "gui:macip"
         case "time_server": return "gui:time_server"
@@ -44,6 +46,7 @@ extension GUIMCPBackend {
     private static func canonicalKind(for kind: String?) -> String? {
         guard let k = kind?.lowercased(), !k.isEmpty else { return nil }
         if k == "lpr" || k == "print" { return "print_server" }
+        if k == "airprint" { return "airprint_bridge" }
         return k
     }
 
@@ -58,6 +61,7 @@ extension GUIMCPBackend {
                 ("gui:file_sharing", "afp_server", appState.fileSharingService.isRunning),
                 ("gui:backup", "backup", appState.backupService.isSchedulerRunning),
                 ("gui:print_sharing", "print_server", appState.printSharingService.isRunning),
+                ("gui:airprint_bridge", "airprint_bridge", appState.printSharingService.isAirPrintRunning),
                 ("gui:router", "router", appState.routerService.isRunning),
                 ("gui:macip", "macip", appState.macIPGatewayService.isRunning),
                 ("gui:time_server", "time_server", appState.timeServerService.isRunning),
@@ -113,6 +117,7 @@ extension GUIMCPBackend {
             case "gui:file_sharing": return appState.fileSharingService.isRunning
             case "gui:backup": return appState.backupService.isSchedulerRunning
             case "gui:print_sharing": return appState.printSharingService.isRunning
+            case "gui:airprint_bridge": return appState.printSharingService.isAirPrintRunning
             case "gui:router": return appState.routerService.isRunning
             case "gui:macip": return appState.macIPGatewayService.isRunning
             case "gui:time_server": return appState.timeServerService.isRunning
@@ -312,6 +317,34 @@ extension GUIMCPBackend {
                     allowEphemeralPort: allowEphemeral
                 )
 
+            case "gui:airprint_bridge":
+                let svc = appState.printSharingService
+                var allowEphemeral = false
+                if hasConfig {
+                    let parsed = try MCPServiceConfigParser.parseAirPrintBridge(cfg, requireActivePrinters: false)
+                    svc.enableAirPrintBridge = true
+                    svc.airPrintBindHost = parsed.config.bindHost
+                    svc.airPrintPort = "\(parsed.config.port)"
+                    if parsed.config.port == 0 { allowEphemeral = true }
+                    svc.airPrintEnableBonjour = parsed.config.enableBonjour
+                    svc.airPrintZone = parsed.config.zone
+                    if !parsed.config.printers.isEmpty {
+                        svc.airPrintPrinters = parsed.config.printers
+                        svc.selectedAirPrintPrinterIndex = 0
+                    }
+                    if let iface = cfg["interface"]?.stringValue, !iface.isEmpty {
+                        svc.airPrintInterface = iface
+                    } else if let txIface = parsed.transportSpec?.interface, !txIface.isEmpty {
+                        svc.airPrintInterface = txIface
+                    }
+                }
+                let iface = svc.airPrintInterface.isEmpty ? appState.selectedInterfaceName : svc.airPrintInterface
+                svc.startAirPrintBridge(
+                    availableInterfaces: appState.printSharingInterfaces,
+                    useXPC: appState.shouldUseHelper(forInterface: iface),
+                    allowEphemeralPort: allowEphemeral
+                )
+
             case "gui:time_server":
                 let svc = appState.timeServerService
                 var allowEphemeral = false
@@ -505,6 +538,9 @@ extension GUIMCPBackend {
                 case "gui:print_sharing":
                     let s = appState.printSharingService
                     return (s.isStarting, s.isRunning, s.errorMessage)
+                case "gui:airprint_bridge":
+                    let s = appState.printSharingService
+                    return (s.isAirPrintStarting, s.isAirPrintRunning, s.airPrintErrorMessage)
                 case "gui:time_server":
                     let s = appState.timeServerService
                     return (s.isStarting, s.isRunning, s.errorMessage)
@@ -564,6 +600,7 @@ extension GUIMCPBackend {
                 handled = await MainActor.run { () -> Bool in
                     switch guiID {
                     case "gui:print_sharing": appState.printSharingService.stop(); return true
+                    case "gui:airprint_bridge": appState.printSharingService.stopAirPrintBridge(); return true
                     case "gui:router": appState.routerService.stop(); return true
                     case "gui:macip": appState.macIPGatewayService.stop(); return true
                     case "gui:time_server": appState.timeServerService.stop(); return true

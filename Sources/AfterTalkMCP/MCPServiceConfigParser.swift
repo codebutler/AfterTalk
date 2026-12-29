@@ -23,6 +23,7 @@ public import ARAPServer
 public import MacIPGateway
 public import NetBootServer
 public import PAPProtocol
+public import AirPrintBridge
 public import RetroProxy
 public import TimeServer
 import Utilities
@@ -839,6 +840,90 @@ public enum MCPServiceConfigParser {
             netBoot1Router: nb1Router,
             netBoot1DNS: nb1DNS,
             netBoot1LeaseSeconds: nb1Lease
+        )
+    }
+
+    // MARK: 9. AirPrint / IPP 2.0 Printer Bridge
+
+    public struct ParsedAirPrintBridgeConfig: Sendable {
+        public let config: AirPrintBridgeConfiguration
+        public let transportSpec: TransportSpec?
+        public let attachAppleTalk: Bool
+    }
+
+    /// Parse MCP `airprint_bridge` / `airprint` config into ``AirPrintBridgeConfiguration``.
+    ///
+    /// Supports `printers: [{name, target, type?, zone?, address?, color?, enabled?}]` (or shorthand
+    /// string entries), `bind_host`, `port`, `enable_bonjour`, `zone`, and optional `transport` /
+    /// `attach_appletalk` (`false` lets loopback tests start the IPP listener without an Ethernet interface).
+    public static func parseAirPrintBridge(
+        _ cfg: [String: Value],
+        requireActivePrinters: Bool = true
+    ) throws -> ParsedAirPrintBridgeConfig {
+        let bindHost = cfg["bind_host"]?.stringValue ?? AirPrintBridgeConfiguration.Defaults.bindHost
+        let rawPort = cfg["port"]?.intValue ?? Int(AirPrintBridgeConfiguration.Defaults.port)
+        guard rawPort >= 0 && rawPort <= Int(UInt16.max) else {
+            throw AirPrintConfigError.invalidPort(rawPort)
+        }
+        let port = UInt16(rawPort)
+        let enableBonjour = cfg["enable_bonjour"]?.boolValue ?? cfg["bonjour"]?.boolValue ?? AirPrintBridgeConfiguration.Defaults.enableBonjour
+        let zone = cfg["zone"]?.stringValue ?? AirPrintBridgeConfiguration.Defaults.zone
+        let transportSpec = decodeTransport(cfg["transport"])
+        let attachAppleTalk = cfg["attach_appletalk"]?.boolValue ?? (transportSpec != nil || cfg["interface"] != nil)
+
+        var printers: [AirPrintBridgedPrinterConfig] = []
+        if let arr = cfg["printers"]?.arrayValue {
+            for entry in arr {
+                if let str = entry.stringValue, !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    printers.append(AirPrintBridgedPrinterConfig(
+                        displayName: str,
+                        appleTalkTarget: str,
+                        printerType: .laserWriter,
+                        zone: zone,
+                        enabled: true
+                    ))
+                } else if let obj = entry.objectValue {
+                    let target = obj["target"]?.stringValue ?? obj["appletalk_target"]?.stringValue ?? obj["name"]?.stringValue ?? ""
+                    guard !target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        throw AfterTalkMCPError.invalidArgument("Each airprint_bridge printer entry requires 'target' or 'name'.")
+                    }
+                    let displayName = obj["name"]?.stringValue ?? obj["display_name"]?.stringValue ?? target
+                    let pType: ClassicPrinterType
+                    if let rawType = obj["type"]?.stringValue ?? obj["printer_type"]?.stringValue {
+                        guard let parsed = ClassicPrinterType.from(cliToken: rawType) ?? ClassicPrinterType.from(nbpType: rawType) else {
+                            throw PrintServerConfigError.unknownPrinterType(rawType)
+                        }
+                        pType = parsed
+                    } else {
+                        pType = .laserWriter
+                    }
+                    printers.append(AirPrintBridgedPrinterConfig(
+                        id: obj["slug"]?.stringValue ?? obj["id"]?.stringValue,
+                        displayName: displayName,
+                        appleTalkTarget: target,
+                        printerType: pType,
+                        zone: obj["zone"]?.stringValue ?? zone,
+                        address: obj["address"]?.stringValue ?? "",
+                        colorSupported: obj["color"]?.boolValue ?? obj["color_supported"]?.boolValue,
+                        enabled: obj["enabled"]?.boolValue ?? true
+                    ))
+                }
+            }
+        }
+
+        let config = try AirPrintBridgeConfiguration.build(
+            bindHost: bindHost,
+            port: port,
+            enableBonjour: enableBonjour,
+            zone: zone,
+            printers: printers,
+            requireActivePrinters: requireActivePrinters
+        )
+
+        return ParsedAirPrintBridgeConfig(
+            config: config,
+            transportSpec: transportSpec,
+            attachAppleTalk: attachAppleTalk
         )
     }
 

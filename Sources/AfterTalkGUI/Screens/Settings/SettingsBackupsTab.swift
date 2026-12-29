@@ -114,21 +114,25 @@ extension SettingsScreen {
 
             Spacing()
 
-            Button("Add Target##bk_add", size: ImVec2(92, 0)) { [self] in
-                backups.addBlankTarget(defaultInterface: appState.selectedInterfaceName)
-            }
-            SameLine(spacing: 8)
             let savedServers = appState.savedServerStore.servers
-            BeginDisabled(savedServers.isEmpty) {
-                Button("From Saved Server...##bk_from_saved", size: ImVec2(148, 0)) {
-                    OpenPopup.now("##bk_saved_server_popup")
+            if savedServers.isEmpty {
+                Button("Add Target##bk_add", size: ImVec2(92, 0)) { [self] in
+                    backups.addBlankTarget(defaultInterface: appState.selectedInterfaceName)
                 }
-            }
-            Popup("##bk_saved_server_popup") { [self] in
-                ForEachIndex(0..<savedServers.count) { i in
-                    let srv = savedServers[i]
-                    MenuItem("\(srv.name) (\(srv.connectionDescription))##bk_srv_\(i)") { [self] in
-                        backups.addTarget(from: srv)
+            } else {
+                Button("Add Target...##bk_add", size: ImVec2(106, 0)) {
+                    OpenPopup.now("##bk_add_target_popup")
+                }
+                Popup("##bk_add_target_popup") { [self] in
+                    MenuItem("New Custom Target##bk_add_custom") { [self] in
+                        backups.addBlankTarget(defaultInterface: appState.selectedInterfaceName)
+                    }
+                    Separator()
+                    ForEachIndex(0..<savedServers.count) { i in
+                        let srv = savedServers[i]
+                        MenuItem("\(srv.name) (\(srv.connectionDescription))##bk_srv_\(i)") { [self] in
+                            backups.addTarget(from: srv)
+                        }
                     }
                 }
             }
@@ -145,7 +149,7 @@ extension SettingsScreen {
         // Group 2: Selected Target Configuration
         PlatinumGroupBox("Selected Target Settings", width: width) { [self] in
             if backups.selectedJobStatus == nil {
-                Caption("Add a vintage Mac target above (or import one from Saved Servers) to configure its AFP backup schedule and snapshot folder.", wrapped: true)
+                Caption("Click Add Target above to configure a vintage Mac's AFP backup schedule and snapshot folder.", wrapped: true)
             } else {
                 Text("Target Name:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: labelColX)

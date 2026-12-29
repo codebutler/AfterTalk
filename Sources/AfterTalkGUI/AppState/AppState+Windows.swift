@@ -48,6 +48,9 @@ extension AppState {
             default:
                 break
             }
+            if activeDrag?.sourceDiskImageSession === session {
+                activeDrag = nil
+            }
             session.close()
         }
     }

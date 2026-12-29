@@ -20,8 +20,10 @@
 //    are strictly hidden.
 // 4. Center snap-align removes micro-jogs when a Level-2 gateway sits near the hub axis
 //    (±28pt in Top-Down, ±24pt in Left-to-Right).
-// 5. Fabric spines are segmented per device tap so dashed strokes render symmetric
-//    integer dashes with crisp 5x5 pixel square tap dots at every device tap point.
+// 5. Fabric spines (Level 2 -> Level 3) are always solid and colored by fabric with crisp
+//    5x5 pixel square tap dots at every device tap point; Level 1 -> Level 2 trunk stubs
+//    use solid (local LAN/routers), dashed (Direct P2P, remote/AURP routers, ARAP Dial-In),
+//    or dotted (Relayed TURN P2P) strokes.
 
 public import Foundation
 
@@ -130,9 +132,11 @@ public enum NetworkMapFabric: String, CaseIterable, Codable, Sendable, Hashable 
         }
     }
 
-    /// Whether fabric wires below/after the Level-2 gateway render as dashed strokes.
-    /// Solid for local LAN (`EtherTalk`, `LocalTalk`, `TCP/IP`); dashed for remote/tunneled/dial-up
-    /// (`P2P`, `Router/AURP`, `ARAP Dial-In`).
+    /// Whether the Level-1 Hub -> Level-2 Gateway trunk stub renders as a dashed stroke
+    /// (remote/internet/tunnel/dial-in links).
+    /// Solid for local LAN interfaces (`EtherTalk`, `LocalTalk`, `TCP/IP`); dashed for
+    /// remote/tunneled/dial-in fabrics (`P2P`, remote/AURP `Router`, `ARAP Dial-In`).
+    /// Level-2 Gateway -> Level-3 Device fabric spines are always solid.
     public var isDashed: Bool {
         switch self {
         case .etherTalk, .localTalk, .tcpIP:
@@ -470,11 +474,11 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
 
 /// Stroke style for an orthogonal connector segment.
 public enum NetworkMapEdgeStyle: String, Codable, Sendable, Hashable {
-    /// Solid 2px stroke (top neutral trunk and local LAN fabrics).
+    /// Solid 2px stroke (local LAN & non-tunneled router trunk stubs, plus all Level 2 -> Level 3 fabric spines).
     case solid
-    /// Symmetric per-segment dashed stroke (P2P, Router/AURP, ARAP fabric wires).
+    /// Symmetric crisp rectangular dashes (~5pt mark, ~3pt gap) for Hub -> direct remote/tunneled/dial-in gateway stubs (Direct P2P, AURP Router, ARAP Dial-In).
     case dashed
-    /// Fine dotted stroke (top trunk stub entering a Relayed TURN P2P peer).
+    /// Crisp 2x2pt square dots (~3pt gap) for Hub -> indirect Relayed TURN P2P peer trunk stubs.
     case dotted
 }
 
@@ -517,9 +521,9 @@ public struct NetworkMapEdge: Identifiable, Equatable, Sendable, Codable {
         } else if let isDashed {
             self.style = isDashed ? .dashed : .solid
         } else if isTrunk {
-            self.style = .solid
-        } else {
             self.style = fabric.isDashed ? .dashed : .solid
+        } else {
+            self.style = .solid
         }
         self.packetCounter = packetCounter
     }
@@ -1883,14 +1887,14 @@ extension NetworkMapSnapshot {
                 p2pPeerID: peer.peerID
             )
             nodes.append(peerNode)
-            // Top trunk stub entering a Relayed P2P peer is dotted; Direct P2P peer stays solid!
+            // Top trunk stub entering a P2P peer is dotted for Relayed TURN peers and dashed for Direct P2P!
             edges.append(NetworkMapEdge(
                 id: "edge:\(Self.hubNodeID)->\(peerNodeID)",
                 fromNodeID: Self.hubNodeID,
                 toNodeID: peerNodeID,
                 fabric: .p2p,
                 isTrunk: true,
-                style: peer.isRelayed ? .dotted : .solid,
+                style: peer.isRelayed ? .dotted : .dashed,
                 packetCounter: peer.packetCounter
             ))
 
@@ -1904,7 +1908,7 @@ extension NetworkMapSnapshot {
                         toNodeID: dev.id,
                         fabric: .p2p,
                         isTrunk: false,
-                        style: .dashed,
+                        style: .solid,
                         packetCounter: dev.packetCounter &+ peer.packetCounter
                     ))
                 }
@@ -1931,7 +1935,7 @@ extension NetworkMapSnapshot {
                         toNodeID: rzID,
                         fabric: .p2p,
                         isTrunk: false,
-                        style: .dashed,
+                        style: .solid,
                         packetCounter: peer.packetCounter
                     ))
                 }
@@ -1976,13 +1980,14 @@ extension NetworkMapSnapshot {
                 routerPortID: router.portID
             )
             nodes.append(gwNode)
+            // Remote/tunneled AURP router trunk stub is dashed; local non-tunneled RTMP router stays solid!
             edges.append(NetworkMapEdge(
                 id: "edge:\(Self.hubNodeID)->\(gwNodeID)",
                 fromNodeID: Self.hubNodeID,
                 toNodeID: gwNodeID,
                 fabric: .router,
                 isTrunk: true,
-                style: .solid,
+                style: router.isAURP ? .dashed : .solid,
                 packetCounter: router.packetCounter
             ))
 
@@ -1996,7 +2001,7 @@ extension NetworkMapSnapshot {
                         toNodeID: dev.id,
                         fabric: .router,
                         isTrunk: false,
-                        style: .dashed,
+                        style: .solid,
                         packetCounter: dev.packetCounter &+ router.packetCounter
                     ))
                 }
@@ -2024,7 +2029,7 @@ extension NetworkMapSnapshot {
                         toNodeID: rzID,
                         fabric: .router,
                         isTrunk: false,
-                        style: .dashed,
+                        style: .solid,
                         packetCounter: router.packetCounter
                     ))
                 }
@@ -2052,13 +2057,14 @@ extension NetworkMapSnapshot {
                 packetCounter: arapTotalPackets
             )
             nodes.append(arapGw)
+            // Dial-in link between Hub and ARAP Dial-In gateway uses a dashed trunk stub.
             edges.append(NetworkMapEdge(
                 id: "edge:\(Self.hubNodeID)->\(Self.arapGatewayNodeID)",
                 fromNodeID: Self.hubNodeID,
                 toNodeID: Self.arapGatewayNodeID,
                 fabric: .arap,
                 isTrunk: true,
-                style: .solid,
+                style: .dashed,
                 packetCounter: arapTotalPackets
             ))
 
@@ -2097,7 +2103,7 @@ extension NetworkMapSnapshot {
                     toNodeID: clientNodeID,
                     fabric: .arap,
                     isTrunk: false,
-                    style: .dashed,
+                    style: .solid,
                     packetCounter: client.packetCounter
                 ))
             }
@@ -2185,17 +2191,21 @@ public struct NetworkMapNodeLayout: Identifiable, Equatable, Sendable, Codable {
     }
 }
 
-/// Crisp 5x5 pixel square tap dot placed at every device tap point along a fabric bus spine.
-/// Never placed on the solid neutral top trunk bar.
+/// Crisp 5x5 pixel square junction/tap dot placed at device tap points along a fabric bus spine
+/// and at interior T/cross split junctions along the neutral hub distribution trunk (keeping outer
+/// 90° elbows clean).
 public struct NetworkMapTapDot: Equatable, Sendable, Codable {
     public let x: Double
     public let y: Double
     public let fabric: NetworkMapFabric
+    /// True when this dot sits on the neutral hub distribution trunk (rendered with `trunkColor`).
+    public let isTrunk: Bool
 
-    public init(x: Double, y: Double, fabric: NetworkMapFabric) {
+    public init(x: Double, y: Double, fabric: NetworkMapFabric, isTrunk: Bool = false) {
         self.x = x
         self.y = y
         self.fabric = fabric
+        self.isTrunk = isTrunk
     }
 }
 
@@ -2443,27 +2453,32 @@ public enum NetworkMapLayoutEngine {
             )
         )
 
-        // Top trunk drop from hub bottom to distribution bar (solid neutral)
-        let trunkBaseEdge = NetworkMapEdge(
-            id: "trunk:td:hub-drop",
-            fromNodeID: snapshot.hub.id,
-            toNodeID: snapshot.hub.id,
-            fabric: .etherTalk,
-            isTrunk: true,
-            style: .solid
-        )
-        routedEdges.append(NetworkMapEdgeLayout(
-            id: trunkBaseEdge.id,
-            edge: trunkBaseEdge,
-            points: [
-                NetworkMapPoint(x: hubDropX, y: hubSize.height),
-                NetworkMapPoint(x: hubDropX, y: topBusY),
-            ]
-        ))
-
-        // Horizontal distribution bar across all gateways (solid neutral, ZERO dots on trunk!)
+        // Horizontal distribution bar across all gateways (solid neutral; 5x5 schematic dot at
+        // interior T/cross splits strictly between outer elbows, keeping outer 90° bends clean)
         let minTrunkX = min(hubDropX, gwTopCenters.min() ?? hubDropX)
         let maxTrunkX = max(hubDropX, gwTopCenters.max() ?? hubDropX)
+        let isSingleDirectTrunk = (subtrees.count == 1 && abs(maxTrunkX - minTrunkX) <= 0.5)
+
+        if !isSingleDirectTrunk {
+            // Top trunk drop from hub bottom to distribution bar (solid neutral)
+            let trunkBaseEdge = NetworkMapEdge(
+                id: "trunk:td:hub-drop",
+                fromNodeID: snapshot.hub.id,
+                toNodeID: snapshot.hub.id,
+                fabric: .etherTalk,
+                isTrunk: true,
+                style: .solid
+            )
+            routedEdges.append(NetworkMapEdgeLayout(
+                id: trunkBaseEdge.id,
+                edge: trunkBaseEdge,
+                points: [
+                    NetworkMapPoint(x: hubDropX, y: hubSize.height),
+                    NetworkMapPoint(x: hubDropX, y: topBusY),
+                ]
+            ))
+        }
+
         if abs(maxTrunkX - minTrunkX) > 0.5 {
             let barEdge = NetworkMapEdge(
                 id: "trunk:td:dist-bar",
@@ -2481,6 +2496,17 @@ public enum NetworkMapLayoutEngine {
                     NetworkMapPoint(x: maxTrunkX, y: topBusY),
                 ]
             ))
+
+            var interiorSplitXs: [Double] = []
+            for candidateX in [hubDropX] + gwTopCenters {
+                if candidateX > minTrunkX + 0.5 && candidateX < maxTrunkX - 0.5,
+                   !interiorSplitXs.contains(where: { abs($0 - candidateX) <= 0.5 }) {
+                    interiorSplitXs.append(candidateX)
+                }
+            }
+            for splitX in interiorSplitXs {
+                tapDots.append(NetworkMapTapDot(x: splitX, y: topBusY, fabric: .etherTalk, isTrunk: true))
+            }
         }
 
         var cursorX = (-totalW * 0.5).rounded()
@@ -2492,9 +2518,13 @@ public enum NetworkMapLayoutEngine {
             let gwRect = NetworkMapRect(x: gwX, y: gwY, width: gatewaySize.width, height: gatewaySize.height)
             placed.append(NetworkMapNodeLayout(node: st.gateway, rect: gwRect))
 
-            // Trunk stub entering Level-2 gateway (dotted ONLY for Relayed P2P peers!)
-            let gwStubStyle: NetworkMapEdgeStyle = st.gateway.isRelayed ? .dotted : .solid
-            let gwLogicalEdge = edgeByToID[st.gateway.id] ?? NetworkMapEdge(
+            // Trunk stub entering Level-2 gateway:
+            // - Solid for local LAN interfaces (EtherTalk, LocalTalk, TCP/IP) and local non-tunneled routers
+            // - Dashed for remote/internet/tunnel/dial-in links (Direct P2P, AURP Router, ARAP Dial-In)
+            // - Dotted for indirect Relayed P2P peers (`isRelayed == true`)
+            let existingGwEdge = edgeByToID[st.gateway.id]
+            let gwStubStyle = trunkStubStyle(for: st.gateway, logicalEdge: existingGwEdge)
+            let gwLogicalEdge = existingGwEdge ?? NetworkMapEdge(
                 id: "edge:\(snapshot.hub.id)->\(st.gateway.id)",
                 fromNodeID: snapshot.hub.id,
                 toNodeID: st.gateway.id,
@@ -2512,13 +2542,15 @@ public enum NetworkMapLayoutEngine {
                 style: gwStubStyle,
                 packetCounter: gwLogicalEdge.packetCounter
             )
+            let stubStartY = isSingleDirectTrunk ? hubSize.height : topBusY
             routedEdges.append(NetworkMapEdgeLayout(
                 id: gwStubEdge.id,
                 edge: gwStubEdge,
                 points: [
-                    NetworkMapPoint(x: gwTopX, y: topBusY),
+                    NetworkMapPoint(x: gwTopX, y: stubStartY),
                     NetworkMapPoint(x: gwTopX, y: gwY),
-                ]
+                ],
+                tapStart: !isSingleDirectTrunk
             ))
 
             // Base hub -> gateway orthogonal pulse path
@@ -2530,7 +2562,8 @@ public enum NetworkMapLayoutEngine {
             ])
             pulsePaths[st.gateway.id] = gwPath
 
-            let fabricStyle: NetworkMapEdgeStyle = st.gateway.fabric.isDashed ? .dashed : .solid
+            // Level 2 -> Level 3 colored fabric spine & taps are always solid (devices sit on the gateway/peer's LAN).
+            let fabricStyle: NetworkMapEdgeStyle = .solid
 
             switch st.mode {
             case .empty:
@@ -2811,27 +2844,32 @@ public enum NetworkMapLayoutEngine {
             )
         )
 
-        // Horizontal trunk exit from Hub right edge to vertical distribution bar
-        let hubExitEdge = NetworkMapEdge(
-            id: "trunk:lr:hub-exit",
-            fromNodeID: snapshot.hub.id,
-            toNodeID: snapshot.hub.id,
-            fabric: .etherTalk,
-            isTrunk: true,
-            style: .solid
-        )
-        routedEdges.append(NetworkMapEdgeLayout(
-            id: hubExitEdge.id,
-            edge: hubExitEdge,
-            points: [
-                NetworkMapPoint(x: hubSize.width, y: hubDropY),
-                NetworkMapPoint(x: trunkX, y: hubDropY),
-            ]
-        ))
-
-        // Vertical trunk distribution bar (solid neutral, ZERO dots on trunk!)
+        // Vertical trunk distribution bar (solid neutral; 5x5 schematic dot at interior T/cross
+        // splits strictly between outer elbows, keeping outer 90° bends clean)
         let minTrunkY = min(hubDropY, gwCenters.min() ?? hubDropY)
         let maxTrunkY = max(hubDropY, gwCenters.max() ?? hubDropY)
+        let isSingleDirectTrunk = (subtrees.count == 1 && abs(maxTrunkY - minTrunkY) <= 0.5)
+
+        if !isSingleDirectTrunk {
+            // Horizontal trunk exit from Hub right edge to vertical distribution bar
+            let hubExitEdge = NetworkMapEdge(
+                id: "trunk:lr:hub-exit",
+                fromNodeID: snapshot.hub.id,
+                toNodeID: snapshot.hub.id,
+                fabric: .etherTalk,
+                isTrunk: true,
+                style: .solid
+            )
+            routedEdges.append(NetworkMapEdgeLayout(
+                id: hubExitEdge.id,
+                edge: hubExitEdge,
+                points: [
+                    NetworkMapPoint(x: hubSize.width, y: hubDropY),
+                    NetworkMapPoint(x: trunkX, y: hubDropY),
+                ]
+            ))
+        }
+
         if abs(maxTrunkY - minTrunkY) > 0.5 {
             let barEdge = NetworkMapEdge(
                 id: "trunk:lr:dist-bar",
@@ -2849,6 +2887,17 @@ public enum NetworkMapLayoutEngine {
                     NetworkMapPoint(x: trunkX, y: maxTrunkY),
                 ]
             ))
+
+            var interiorSplitYs: [Double] = []
+            for candidateY in [hubDropY] + gwCenters {
+                if candidateY > minTrunkY + 0.5 && candidateY < maxTrunkY - 0.5,
+                   !interiorSplitYs.contains(where: { abs($0 - candidateY) <= 0.5 }) {
+                    interiorSplitYs.append(candidateY)
+                }
+            }
+            for splitY in interiorSplitYs {
+                tapDots.append(NetworkMapTapDot(x: trunkX, y: splitY, fabric: .etherTalk, isTrunk: true))
+            }
         }
 
         for (si, st) in subtrees.enumerated() {
@@ -2861,9 +2910,13 @@ public enum NetworkMapLayoutEngine {
             )
             placed.append(NetworkMapNodeLayout(node: st.gateway, rect: gwRect))
 
-            // Trunk stub entering Level-2 gateway (dotted ONLY for Relayed P2P peers!)
-            let gwStubStyle: NetworkMapEdgeStyle = st.gateway.isRelayed ? .dotted : .solid
-            let gwLogicalEdge = edgeByToID[st.gateway.id] ?? NetworkMapEdge(
+            // Trunk stub entering Level-2 gateway:
+            // - Solid for local LAN interfaces (EtherTalk, LocalTalk, TCP/IP) and local non-tunneled routers
+            // - Dashed for remote/internet/tunnel/dial-in links (Direct P2P, AURP Router, ARAP Dial-In)
+            // - Dotted for indirect Relayed P2P peers (`isRelayed == true`)
+            let existingGwEdge = edgeByToID[st.gateway.id]
+            let gwStubStyle = trunkStubStyle(for: st.gateway, logicalEdge: existingGwEdge)
+            let gwLogicalEdge = existingGwEdge ?? NetworkMapEdge(
                 id: "edge:\(snapshot.hub.id)->\(st.gateway.id)",
                 fromNodeID: snapshot.hub.id,
                 toNodeID: st.gateway.id,
@@ -2881,13 +2934,15 @@ public enum NetworkMapLayoutEngine {
                 style: gwStubStyle,
                 packetCounter: gwLogicalEdge.packetCounter
             )
+            let stubStartX = isSingleDirectTrunk ? hubSize.width : trunkX
             routedEdges.append(NetworkMapEdgeLayout(
                 id: gwStubEdge.id,
                 edge: gwStubEdge,
                 points: [
-                    NetworkMapPoint(x: trunkX, y: cy),
+                    NetworkMapPoint(x: stubStartX, y: cy),
                     NetworkMapPoint(x: gwX, y: cy),
-                ]
+                ],
+                tapStart: !isSingleDirectTrunk
             ))
 
             let gwPath = simplifyOrthogonal([
@@ -2898,7 +2953,8 @@ public enum NetworkMapLayoutEngine {
             ])
             pulsePaths[st.gateway.id] = gwPath
 
-            let fabricStyle: NetworkMapEdgeStyle = st.gateway.fabric.isDashed ? .dashed : .solid
+            // Level 2 -> Level 3 colored fabric spine & taps are always solid (devices sit on the gateway/peer's LAN).
+            let fabricStyle: NetworkMapEdgeStyle = .solid
 
             switch st.mode {
             case .empty:
@@ -3026,6 +3082,30 @@ public enum NetworkMapLayoutEngine {
     }
 
     // MARK: - Layout Helpers
+
+    /// Resolves the stroke style for the Level 1 -> Level 2 trunk stub entering a gateway or peer:
+    /// - `.dotted` for indirect Relayed P2P peers (`gateway.isRelayed == true`)
+    /// - Logical edge style from `NetworkMapSnapshot` when present (distinguishing remote/AURP
+    ///   routers `.dashed` from local non-tunneled RTMP routers `.solid`)
+    /// - Fallback from `gateway.fabric.isDashed` (`.dashed` for Direct P2P, remote/AURP routers,
+    ///   and ARAP Dial-In; `.solid` for local LAN ports and non-tunneled routers)
+    private static func trunkStubStyle(
+        for gateway: NetworkMapNode,
+        logicalEdge: NetworkMapEdge?
+    ) -> NetworkMapEdgeStyle {
+        if gateway.isRelayed {
+            return .dotted
+        }
+        if let logicalEdge {
+            return logicalEdge.style
+        }
+        if gateway.kind == .routerGateway {
+            let isAURP = gateway.routerPortID?.lowercased().hasPrefix("aurp:") == true
+                || gateway.subtitle.hasPrefix("AURP")
+            return isAURP ? .dashed : .solid
+        }
+        return gateway.fabric.isDashed ? .dashed : .solid
+    }
 
     private static func orderedGateways(in snapshot: NetworkMapSnapshot) -> [NetworkMapNode] {
         snapshot.nodes

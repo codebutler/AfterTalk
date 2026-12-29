@@ -3,11 +3,11 @@
 //
 // In-app Virtual Classic AppleTalk Printers (PAP: LaserWriter, ImageWriter II,
 // ImageWriter LQ, HP DeskWriter, Color StyleWriter/GrayShare + optional RFC 1179 LPR)
-// service. Hosts one or more virtual printers simultaneously on distinct ATP/PAP
-// sockets and routes received jobs through `PrintOutputBackend` (PDF, PNG, Raw/PS, or CUPS).
+// AND AirPrint / IPP 2.0-to-AppleTalk Printer Bridge service.
 
 import Foundation
 import AFPSession
+import AirPrintBridge
 import AppleTalkCore
 import AFPProtocol
 import PAPProtocol
@@ -17,6 +17,7 @@ import SwiftImGui
 enum PrintJobTransport: String, Equatable {
     case pap = "PAP"
     case lpr = "LPR"
+    case airPrint = "AirPrint"
 }
 
 struct ReceivedPrintJobRecord: Identifiable, Equatable {
@@ -93,11 +94,25 @@ private struct PersistedPrintSharingConfig: Codable {
     var enableStyleWriter: Bool?
     var imageWriterGreenBar: Bool?
     var autoStart: Bool?
+    // AirPrint / IPP 2.0 Bridge persisted settings
+    var enableAirPrintBridge: Bool?
+    var airPrintBindHost: String?
+    var airPrintPort: String?
+    var airPrintEnableBonjour: Bool?
+    var airPrintInterface: String?
+    var airPrintZone: String?
+    var airPrintPrinters: [AirPrintBridgedPrinterConfig]?
+    var autoStartAirPrint: Bool?
 }
 
 @MainActor
 final class PrintSharingService {
     private static let defaultsKey = "AfterTalkGUI.PrintSharingConfig.v1"
+
+    /// Active sub-tab in Settings -> Printing (`0` = Virtual Printers, `1` = AirPrint Bridge).
+    @State var selectedSettingsTab: Int32 = 0
+
+    // MARK: - Virtual Classic AppleTalk Printers & LPR Config
 
     @State var printerName: String = "AfterTalk"
     @State var selectedInterface: String = ""
@@ -122,6 +137,23 @@ final class PrintSharingService {
     var idleStatus: String? = nil
     var busyStatus: String? = nil
 
+    // MARK: - AirPrint / IPP 2.0 Bridge Config
+
+    @State var enableAirPrintBridge: Bool = false
+    @State var airPrintBindHost: String = AirPrintBridgeConfiguration.Defaults.bindHost
+    @State var airPrintPort: String = "\(AirPrintBridgeConfiguration.Defaults.port)"
+    @State var airPrintEnableBonjour: Bool = AirPrintBridgeConfiguration.Defaults.enableBonjour
+    @State var airPrintInterface: String = ""
+    @State var airPrintZone: String = AirPrintBridgeConfiguration.Defaults.zone
+    @State var airPrintPrinters: [AirPrintBridgedPrinterConfig] = []
+    @State var selectedAirPrintPrinterIndex: Int32 = -1
+    @State var airPrintDraftName: String = ""
+    @State var airPrintDraftTarget: String = ""
+    @State var airPrintDraftTypeIndex: Int32 = 0
+    @State var autoStartAirPrint: Bool = false
+
+    // MARK: - Virtual Printers Runtime State
+
     @State var isRunning: Bool = false
     @State var isStarting: Bool = false
     @State var statusMessage: String = "Virtual printers are off."
@@ -131,6 +163,16 @@ final class PrintSharingService {
     @State var boundLPRAddress: String = ""
     @State var boundLPRPort: UInt16 = 0
     @State var activePrinterSummary: String = ""
+
+    // MARK: - AirPrint Bridge Runtime State
+
+    @State var isAirPrintRunning: Bool = false
+    @State var isAirPrintStarting: Bool = false
+    @State var isScanningAirPrintPrinters: Bool = false
+    @State var airPrintBoundAddress: String = ""
+    @State var airPrintBoundPort: UInt16 = 0
+    @State var airPrintStatusMessage: String = "AirPrint Bridge is off."
+    @State var airPrintErrorMessage: String = ""
 
     @State var receivedJobs: [ReceivedPrintJobRecord] = []
     @State var selectedJobIndex: Int32 = -1
@@ -166,6 +208,41 @@ final class PrintSharingService {
         enableImageWriterII || enableImageWriterLQ
     }
 
+    var sharedAirPrintPrinters: [AirPrintBridgedPrinterConfig] {
+        airPrintPrinters.filter(\.enabled)
+    }
+
+    var parsedAirPrintPort: UInt16? {
+        let trimmed = airPrintPort.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = UInt16(trimmed), value > 0 else { return nil }
+        return value
+    }
+
+    var isAnyRunning: Bool {
+        isRunning || isAirPrintRunning
+    }
+
+    var isAnyStarting: Bool {
+        isStarting || isAirPrintStarting
+    }
+
+    var hasAnyError: Bool {
+        !errorMessage.isEmpty || !airPrintErrorMessage.isEmpty
+    }
+
+    func canStartVirtualPrinters(availableInterfaces: [String]) -> Bool {
+        let hasAnyPrinter = !enabledPrinterTypes.isEmpty || enableLPR
+        return hasAnyPrinter && (!availableInterfaces.isEmpty || enableLPR) && currentOutputMode != nil
+    }
+
+    func canStartAirPrintBridge(availableInterfaces: [String]) -> Bool {
+        guard PlatformBridge.supportsAirPrintBridge else { return false }
+        return enableAirPrintBridge
+            && !sharedAirPrintPrinters.isEmpty
+            && parsedAirPrintPort != nil
+            && !availableInterfaces.isEmpty
+    }
+
     func persistConfig() {
         let cfg = PersistedPrintSharingConfig(
             printerName: printerName,
@@ -181,7 +258,15 @@ final class PrintSharingService {
             enableDeskWriter: enableDeskWriter,
             enableStyleWriter: enableStyleWriter,
             imageWriterGreenBar: imageWriterGreenBar,
-            autoStart: autoStart
+            autoStart: autoStart,
+            enableAirPrintBridge: enableAirPrintBridge,
+            airPrintBindHost: airPrintBindHost,
+            airPrintPort: airPrintPort,
+            airPrintEnableBonjour: airPrintEnableBonjour,
+            airPrintInterface: airPrintInterface,
+            airPrintZone: airPrintZone,
+            airPrintPrinters: airPrintPrinters,
+            autoStartAirPrint: autoStartAirPrint
         )
         if let data = try? JSONEncoder().encode(cfg) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
@@ -195,7 +280,6 @@ final class PrintSharingService {
         }
         printerName = cfg.printerName
         selectedInterface = cfg.selectedInterface
-        // Clamp legacy destination indices gracefully
         if PrintDestinationKind(rawValue: cfg.destinationKind) != nil {
             destinationKind = cfg.destinationKind
         } else {
@@ -212,6 +296,106 @@ final class PrintSharingService {
         enableStyleWriter = cfg.enableStyleWriter ?? false
         imageWriterGreenBar = cfg.imageWriterGreenBar ?? false
         autoStart = cfg.autoStart ?? false
+
+        enableAirPrintBridge = cfg.enableAirPrintBridge ?? false
+        airPrintBindHost = cfg.airPrintBindHost ?? AirPrintBridgeConfiguration.Defaults.bindHost
+        airPrintPort = cfg.airPrintPort ?? "\(AirPrintBridgeConfiguration.Defaults.port)"
+        airPrintEnableBonjour = cfg.airPrintEnableBonjour ?? AirPrintBridgeConfiguration.Defaults.enableBonjour
+        airPrintInterface = cfg.airPrintInterface ?? ""
+        airPrintZone = cfg.airPrintZone ?? AirPrintBridgeConfiguration.Defaults.zone
+        airPrintPrinters = AirPrintBridgeConfiguration.deduplicateSlugs(cfg.airPrintPrinters ?? [])
+        autoStartAirPrint = cfg.autoStartAirPrint ?? false
+        if !airPrintPrinters.isEmpty {
+            selectedAirPrintPrinterIndex = 0
+        }
+    }
+
+    /// Merge live NBP-discovered AppleTalk printers into `airPrintPrinters`, updating their
+    /// cached network addresses while preserving user-chosen "Share via AirPrint" toggles.
+    func mergeDiscoveredPrinters(_ discovered: [DiscoveredServer]) {
+        var updated = airPrintPrinters
+        var changed = false
+
+        for item in discovered {
+            guard let kind = ClassicPrinterType.from(nbpType: item.type) else { continue }
+            let target = "\(item.object):\(item.type)"
+            let addr = "\(item.network).\(item.node).\(item.socket)"
+            if let existingIdx = updated.firstIndex(where: {
+                $0.appleTalkTarget.caseInsensitiveCompare(target) == .orderedSame
+                    || ($0.displayName.caseInsensitiveCompare(item.object) == .orderedSame && $0.printerType == kind)
+            }) {
+                if updated[existingIdx].address != addr || updated[existingIdx].zone != item.zone {
+                    updated[existingIdx].address = addr
+                    updated[existingIdx].zone = item.zone
+                    changed = true
+                }
+            } else {
+                updated.append(AirPrintBridgedPrinterConfig(
+                    displayName: item.object,
+                    appleTalkTarget: target,
+                    printerType: kind,
+                    zone: item.zone,
+                    address: addr,
+                    enabled: false
+                ))
+                changed = true
+            }
+        }
+
+        if changed {
+            airPrintPrinters = AirPrintBridgeConfiguration.deduplicateSlugs(updated)
+            if selectedAirPrintPrinterIndex < 0 && !airPrintPrinters.isEmpty {
+                selectedAirPrintPrinterIndex = 0
+            }
+            persistConfig()
+        }
+    }
+
+    func toggleAirPrintPrinter(at index: Int, enabled: Bool) {
+        guard index >= 0 && index < airPrintPrinters.count else { return }
+        airPrintPrinters[index].enabled = enabled
+        persistConfig()
+    }
+
+    func toggleAirPrintPrinterColor(at index: Int, color: Bool) {
+        guard index >= 0 && index < airPrintPrinters.count else { return }
+        airPrintPrinters[index].colorSupported = color
+        persistConfig()
+    }
+
+    func addManualAirPrintPrinter() {
+        let target = airPrintDraftTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { return }
+        let name = airPrintDraftName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let types = ClassicPrinterType.allCases
+        let idx = max(0, min(types.count - 1, Int(airPrintDraftTypeIndex)))
+        let pType = types[idx]
+        let isAddr = (try? AppleTalkAddressParser.parse(target)) != nil
+        let entry = AirPrintBridgedPrinterConfig(
+            displayName: name.isEmpty ? target : name,
+            appleTalkTarget: target,
+            printerType: pType,
+            zone: airPrintZone,
+            address: isAddr ? target : "",
+            enabled: true
+        )
+        airPrintPrinters = AirPrintBridgeConfiguration.deduplicateSlugs(airPrintPrinters + [entry])
+        selectedAirPrintPrinterIndex = Int32(airPrintPrinters.count - 1)
+        airPrintDraftName = ""
+        airPrintDraftTarget = ""
+        persistConfig()
+    }
+
+    func removeSelectedAirPrintPrinter() {
+        let idx = Int(selectedAirPrintPrinterIndex)
+        guard idx >= 0 && idx < airPrintPrinters.count else { return }
+        airPrintPrinters.remove(at: idx)
+        if airPrintPrinters.isEmpty {
+            selectedAirPrintPrinterIndex = -1
+        } else {
+            selectedAirPrintPrinterIndex = Int32(min(idx, airPrintPrinters.count - 1))
+        }
+        persistConfig()
     }
 
     func refreshCUPSPrinters() {
@@ -253,7 +437,7 @@ final class PrintSharingService {
         return value
     }
 
-    // Platform lifecycle lives in `DesktopServiceBackends+Native.swift` and `WASI/DesktopServiceBackends+WASI.swift`.
+    // Platform lifecycle lives in `DesktopServiceBackends+Native.swift` and `WASI/Backends/PrintSharing+WASI.swift`.
 
     func recordReceivedJob(_ record: ReceivedPrintJobRecord) {
         receivedJobs.insert(record, at: 0)
@@ -262,6 +446,44 @@ final class PrintSharingService {
         }
         if selectedJobIndex < 0 {
             selectedJobIndex = 0
+        }
+    }
+
+    /// Inserts or updates an AirPrint bridge job row in-place as it progresses from
+    /// `Printing` to `Forwarded` / `Canceled` / `Error`.
+    func recordOrUpdateAirPrintJob(_ event: AirPrintJobEvent) {
+        let formatLabel: String
+        switch event.state {
+        case .processing: formatLabel = "Printing..."
+        case .completed: formatLabel = "Forwarded"
+        case .canceled: formatLabel = "Canceled"
+        case .aborted: formatLabel = "Error"
+        default: formatLabel = "Queued"
+        }
+        let byteCount = event.forwardedBytes > 0 ? event.forwardedBytes : event.incomingBytes
+        if receivedJobs.contains(where: { $0.id == event.recordID }) {
+            updateReceivedJob(
+                id: event.recordID,
+                format: formatLabel,
+                detail: event.detail,
+                outputPath: .some(nil),
+                byteCount: byteCount
+            )
+        } else {
+            recordReceivedJob(ReceivedPrintJobRecord(
+                id: event.recordID,
+                title: event.jobName,
+                fromAddress: event.remoteAddress,
+                byteCount: byteCount,
+                receivedAt: event.timestamp,
+                format: formatLabel,
+                detail: event.detail,
+                outputPath: nil,
+                transport: .airPrint,
+                printerType: event.printerType,
+                userHost: event.requestingUser,
+                queue: event.printerName
+            ))
         }
     }
 
@@ -291,7 +513,6 @@ final class PrintSharingService {
             queue: existing.queue
         )
     }
-
 
     var selectedJob: ReceivedPrintJobRecord? {
         let idx = Int(selectedJobIndex)
