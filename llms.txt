@@ -12,17 +12,19 @@
 
 ## Features
 
-- [File sharing](https://codebutler.github.io/AfterTalk/docs/file-sharing/): Use AfterTalk as an AppleShare file server or AFP client, mount vintage Mac disks in Finder or Linux FUSE, preview classic Mac files and resource forks, and recursively unpack StuffIt/MacBinary/BinHex/Mac .zip archives and HFS disk images.
+- [Network Map](https://codebutler.github.io/AfterTalk/docs/network-map/): Explore your live AppleTalk topology, watch real-time TX/RX LEDs and peer-to-peer packet pulses, drag files onto vintage Macs and printers, and monitor active LAN game lobbies.
+- [Chooser](https://codebutler.github.io/AfterTalk/docs/chooser/): Browse AppleShare file servers, AppleTalk printers, remote control hosts, AppleTalk zones, Bonjour and SLP services, Saved Servers, and unified Remote Computer Get Info in AfterTalk’s Classic Mac Chooser.
+- [File sharing](https://codebutler.github.io/AfterTalk/docs/file-sharing/): Use AfterTalk as an AppleShare file server or AFP client, serve classic disk images or bridged remote AFP servers, mount vintage Mac disks in Finder or Linux FUSE, preview files with Spacebar Quick Look (including MacPaint and HyperCard), and recursively unpack StuffIt, MacBinary, BinHex, and lossless Mac .zip archives.
 - [Printing](https://codebutler.github.io/AfterTalk/docs/printing/): Print in both directions between vintage Macs and modern printers, save printouts as PDF files, or share vintage AppleTalk printers over AirPrint.
 - [Remote control](https://codebutler.github.io/AfterTalk/docs/remote/): View and control a vintage Mac’s screen, project your screen onto it, chat, send audio, push files, and run remote admin actions over Apple Network Assistant, ARD 1.x, or Timbuktu Pro.
 - [Program Linking & AppleScript](https://codebutler.github.io/AfterTalk/docs/linking/): Send AppleScript commands to applications on a vintage Mac and browse their scripting dictionaries.
 - [Retro Proxy & TLS Bridge](https://codebutler.github.io/AfterTalk/docs/retro-proxy/): Browse modern HTTPS websites in Netscape, Internet Explorer, or Classilla and connect classic email, IRC, and Usenet apps to TLS 1.3 and STARTTLS servers.
 - [Internet Peering](https://codebutler.github.io/AfterTalk/docs/peers/): Link your vintage Mac network directly to a friend’s over the internet with a single invite code.
-- [AppleTalk Router](https://codebutler.github.io/AfterTalk/docs/routing/): Route AppleTalk between local networks and tunnel AppleTalk over IP with AURP and GlobalTalk.
+- [AppleTalk Router](https://codebutler.github.io/AfterTalk/docs/routing/): Route AppleTalk between Phase 1 and Phase 2 local networks and tunnel AppleTalk over IP with AURP and GlobalTalk.
 - [Dial-In & MacIP](https://codebutler.github.io/AfterTalk/docs/dial-in/): Connect a vintage Mac by serial cable, modem, or emulator (ARAP & PPP), or give LocalTalk and AppleTalk-only Macs IPv4 internet access with MacIP.
 - [Time Server](https://codebutler.github.io/AfterTalk/docs/time/): Set a vintage Mac’s clock from the computer running AfterTalk over AppleTalk or a local IP network.
 - [NetBoot](https://codebutler.github.io/AfterTalk/docs/netboot/): Start a compatible PowerPC Mac or Apple IIgs / Apple IIe from a system image on your network.
-- [AppleTalk Tools](https://codebutler.github.io/AfterTalk/docs/network-tools/): Inspect AppleTalk zones, NBP entities, routing tables, AEP pings, live packets, and the macOS AfterTalk Helper daemon.
+- [AppleTalk Tools](https://codebutler.github.io/AfterTalk/docs/network-tools/): Inspect zones, NBP entities, routing tables, AEP pings, live packets, and the macOS AfterTalk Helper daemon with InterPoll-style diagnostic tools.
 - [Customization](https://codebutler.github.io/AfterTalk/docs/customization/): Adjust Platinum Light/Dark themes, classic color schemes, toolbar buttons, and startup options.
 
 ## Developers
