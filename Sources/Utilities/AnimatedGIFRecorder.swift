@@ -303,8 +303,9 @@ private struct GIFLZWEncoder {
         for i in 1..<indices.count {
             let k = Int(indices[i])
             let combinedKey = (prefix << 8) | k
-            // Multiplicative Fibonacci-style hash into 8192 slots.
-            var slot = ((combinedKey &* 2654435761) >> 19) & Self.tableMask
+            // Multiplicative Fibonacci-style hash into 8192 slots (UInt32 for wasm32 Int32 safety).
+            let hashed = UInt32(truncatingIfNeeded: combinedKey) &* 2_654_435_761
+            var slot = Int((hashed >> 19) & UInt32(Self.tableMask))
             var foundCode = -1
             let activeGen = currentGeneration
 
