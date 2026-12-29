@@ -1689,13 +1689,35 @@ struct AfterTalkMCPTests {
         #expect(!p2pCfgJSON.contains("game_mode"))
         #expect(!p2pCfgJSON.contains("auto_engage_game_mode"))
 
-        // Verify `p2p_status` exposes read-only always-on DDP priority queue telemetry
+        // Verify `p2p_status` exposes read-only always-on DDP priority queue telemetry and auto_lan_bridge status
         let status = try await backend.p2pStatus(includeDirectory: false, query: nil, accessFilter: nil)
         let obj = try #require(status.objectValue)
         let queueObj = try #require(obj["ddp_priority_queue"]?.objectValue)
         #expect(queueObj["always_on"]?.boolValue == true)
         #expect(queueObj["realtime_dispatched"]?.intValue != nil)
         #expect(queueObj["background_anti_starvation_dispatched"]?.intValue != nil)
+
+        // Verify `p2p_configure` exposes `auto_lan_bridge` + `auto_lan_bridge_interfaces` and updates `p2p_status`
+        #expect(p2pCfgJSON.contains("auto_lan_bridge"))
+        #expect(p2pCfgJSON.contains("auto_lan_bridge_interfaces"))
+
+        let initialBridge = try #require(obj["auto_lan_bridge"]?.objectValue)
+        #expect(initialBridge["enabled"]?.boolValue == true)
+        #expect(initialBridge["state"]?.stringValue == "standby")
+
+        let disabledRes = try await backend.p2pConfigure(params: [
+            "auto_lan_bridge": .bool(false),
+            "auto_lan_bridge_interfaces": .array([.string("en0"), .string("ltoudp"), .string("aurp:ignored")]),
+        ])
+        let disabledBridge = try #require(disabledRes.objectValue?["auto_lan_bridge"]?.objectValue)
+        #expect(disabledBridge["enabled"]?.boolValue == false)
+        #expect(disabledBridge["state"]?.stringValue == "disabled")
+        #expect(disabledBridge["configured_interfaces"]?.arrayValue?.compactMap(\.stringValue) == ["en0", "ltoudp"])
+
+        let reenabledRes = try await backend.p2pConfigure(params: ["auto_lan_bridge": .bool(true)])
+        let reenabledBridge = try #require(reenabledRes.objectValue?["auto_lan_bridge"]?.objectValue)
+        #expect(reenabledBridge["enabled"]?.boolValue == true)
+        #expect(reenabledBridge["state"]?.stringValue == "standby")
     }
 
     @Test("talk_probe schema and dispatch expose RemoteHostInspectorService deep & multi-protocol probing")

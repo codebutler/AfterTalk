@@ -43,8 +43,14 @@ struct NetworkMapPacketPulse {
     let fabric: NetworkMapFabric
     var progress: Double
     let duration: Double
+    let sourceNodeID: String
     let destinationNodeID: String
     let isReverse: Bool
+
+    /// True when this pulse represents direct `Node A -> Node B` traffic (neither endpoint is Hub).
+    var isPeerToPeer: Bool {
+        sourceNodeID != NetworkMapSnapshot.hubNodeID && destinationNodeID != NetworkMapSnapshot.hubNodeID
+    }
 }
 
 /// Mutable interactive camera, orientation, focus, context menu, inspector, and
@@ -141,6 +147,8 @@ final class NetworkMapViewState {
     // Live packet pulses & 5x5 transceiver LEDs (strictly 0% idle CPU when counters are quiet)
     private var lastNodeCounters: [String: UInt64] = [:]
     private var lastNodeDirectionalCounters: [String: (rx: UInt64, tx: UInt64)] = [:]
+    private var lastFlowCounters: [String: UInt64] = [:]
+    private var hasInitializedFlowBaseline: Bool = false
     private(set) var activePulses: [NetworkMapPacketPulse] = []
     private(set) var nodeLEDs: [String: (mode: NetworkMapLEDMode, remaining: Double)] = [:]
     private var pendingReturnPulses: [(delay: Double, nodeID: String, fabric: NetworkMapFabric, path: [NetworkMapPoint])] = []
@@ -317,6 +325,7 @@ final class NetworkMapViewState {
             fabric: fabric,
             progress: 0.0,
             duration: duration,
+            sourceNodeID: fromID,
             destinationNodeID: toID,
             isReverse: reverse
         ))
@@ -510,6 +519,50 @@ final class NetworkMapViewState {
             lastNodeCounters[node.id] = total
             lastNodeDirectionalCounters[node.id] = (rx: rx, tx: tx)
         }
+
+        // 5. Spawn direct `Node A -> Node B` pulses for observed third-party bus & cross-fabric
+        //    routed flows (`wasm0` L2 switch, shared `LToUDP` bus, `AppleTalkRouter` forwarding).
+        if !hasInitializedFlowBaseline {
+            for flow in snapshot.peerFlows {
+                lastFlowCounters[flow.id] = flow.packetCounter
+            }
+            hasInitializedFlowBaseline = true
+        } else {
+            for flow in snapshot.peerFlows {
+                guard flow.sourceNodeID != flow.destinationNodeID else { continue }
+                let key = flow.id
+                let count = flow.packetCounter
+                let prev = lastFlowCounters[key] ?? 0
+
+                if count > prev {
+                    if let path = layout.wirePath(fromNodeID: flow.sourceNodeID, toNodeID: flow.destinationNodeID),
+                       path.count >= 2 {
+                        spawnPulse(
+                            path: path,
+                            fabric: flow.fabric,
+                            fromID: flow.sourceNodeID,
+                            toID: flow.destinationNodeID,
+                            reverse: false
+                        )
+                        // When a routed flow crosses two distinct Level-2 gateways (transiting
+                        // AfterTalk's Hub trunk), blink the traversed gateways & Hub; keep Hub
+                        // and gateway LEDs completely idle on same-fabric bus flows!
+                        let srcParent = snapshot.node(withID: flow.sourceNodeID)?.parentID
+                        let dstParent = snapshot.node(withID: flow.destinationNodeID)?.parentID
+                        if let srcParent, let dstParent, srcParent != dstParent {
+                            blinkLED(nodeID: srcParent, mode: .rx)
+                            blinkLED(nodeID: NetworkMapSnapshot.hubNodeID, mode: .tx)
+                            blinkLED(nodeID: dstParent, mode: .tx)
+                        }
+                    } else {
+                        blinkLED(nodeID: flow.sourceNodeID, mode: .tx)
+                        blinkLED(nodeID: flow.destinationNodeID, mode: .rx)
+                    }
+                }
+
+                lastFlowCounters[key] = count
+            }
+        }
     }
 }
 
@@ -583,7 +636,12 @@ extension AppState {
             activeHubServices.append("Time")
             hubCapabilities.append(.time)
         }
-        if routerService.isRunning {
+        let effectiveRouterSnap: RouterSnapshot = routerService.isRunning
+            ? routerService.snapshot
+            : (p2pService.autoBridgeRouterSnapshot ?? .stopped)
+        let isRouterOrAutoBridgeRunning = routerService.isRunning || (p2pService.autoBridgeRouterSnapshot?.isRunning == true)
+
+        if isRouterOrAutoBridgeRunning {
             activeHubServices.append("Router")
             hubCapabilities.append(.router)
         }
@@ -595,14 +653,14 @@ extension AppState {
         if mcpService.isListening { activeHubServices.append("MCP") }
 
         let hubPacketCounter: UInt64 =
-            routerService.snapshot.stats.totalForwarded
-            &+ routerService.snapshot.stats.totalLocalDelivered
+            effectiveRouterSnap.stats.totalForwarded
+            &+ effectiveRouterSnap.stats.totalLocalDelivered
             &+ macIPGatewayService.totalPacketsRx
             &+ macIPGatewayService.totalPacketsTx
             &+ arapService.snapshot.clients.reduce(0) { $0 &+ $1.rxPackets &+ $1.txPackets }
 
         let hubAddress: String? = {
-            if let portAddr = routerService.snapshot.ports.first(where: { $0.isActive && $0.address != nil })?.address {
+            if let portAddr = effectiveRouterSnap.ports.first(where: { $0.isActive && $0.address != nil })?.address {
                 return "\(portAddr.network).\(portAddr.node)"
             }
             if !macIPGatewayService.boundAddress.isEmpty {
@@ -616,7 +674,7 @@ extension AppState {
 
         // 2. Active local ports (EtherTalk, TashTalk USB, LToUDP)
         let routerPortsByIface = Dictionary(
-            routerService.snapshot.ports.map { ($0.interface.lowercased(), $0) },
+            effectiveRouterSnap.ports.map { ($0.interface.lowercased(), $0) },
             uniquingKeysWith: { first, _ in first }
         )
 
@@ -712,7 +770,7 @@ extension AppState {
         for iface in browseInterfaces {
             appendLocalPort(iface: iface, isActive: appleTalkBrowsingMode == 1)
         }
-        for rp in routerService.snapshot.ports where rp.isActive && (rp.kind == .etherTalk || rp.kind == .udpEthernet || rp.kind == .ltoUDP || rp.kind == .tashTalk) {
+        for rp in effectiveRouterSnap.ports where rp.isActive && (rp.kind == .etherTalk || rp.kind == .udpEthernet || rp.kind == .ltoUDP || rp.kind == .tashTalk) {
             appendLocalPort(iface: rp.interface, isActive: true)
         }
 
@@ -950,7 +1008,7 @@ extension AppState {
         let p2pSnap = p2pService.snapshot
         if p2pSnap.isRunning {
             let routerPortsByID = Dictionary(
-                routerService.snapshot.ports.map { ($0.id.lowercased(), $0) },
+                effectiveRouterSnap.ports.map { ($0.id.lowercased(), $0) },
                 uniquingKeysWith: { first, _ in first }
             )
             var seenPeerIDs = Set<String>()
@@ -1031,7 +1089,10 @@ extension AppState {
                         }
                     }
                 }
-                let routerPkt = routerPortsByID["p2p:\(peer.peerID.lowercased())"].map { $0.rxPackets &+ $0.txPackets } ?? 0
+                let routerPkt = (
+                    routerPortsByID["p2p-\(peer.peerID.prefix(12).lowercased())"]
+                        ?? routerPortsByID["p2p:\(peer.peerID.lowercased())"]
+                ).map { $0.rxPackets &+ $0.txPackets } ?? 0
                 let bridgePkt = p2pSnap.peerPacketCounts[peer.peerID] ?? p2pSnap.peerPacketCounts[peer.peerID.lowercased()] ?? 0
                 let pktCount = max(routerPkt, bridgePkt)
                 let hosted = extractPeerHostedServices(peerID: peer.peerID, displayName: peer.displayName)
@@ -1169,6 +1230,48 @@ extension AppState {
         let localTrafficTotal = trafficByInterface.values.reduce(UInt64(0)) { $0 &+ $1.totalPackets }
         let p2pTrafficTotal = p2pInputs.reduce(UInt64(0)) { $0 &+ $1.packetCounter }
 
+        // 11. Aggregate observed third-party bus & cross-fabric routed peer-to-peer flows
+        //     (`wasm0` virtual switch, shared `LToUDP` multicast bus, and `AppleTalkRouter`).
+        var peerFlowInputs: [NetworkMapPeerFlowInput] = []
+        var seenFlowIfaces = Set<String>()
+        for (ifaceKey, snap) in trafficByInterface {
+            seenFlowIfaces.insert(ifaceKey)
+            for (flowKey, count) in snap.peerFlows where count > 0 {
+                peerFlowInputs.append(NetworkMapPeerFlowInput(
+                    sourceNetwork: flowKey.source.network,
+                    sourceNode: flowKey.source.node,
+                    destinationNetwork: flowKey.destination.network,
+                    destinationNode: flowKey.destination.node,
+                    interfaceName: ifaceKey,
+                    packetCounter: count
+                ))
+            }
+        }
+        for (ifaceKey, flows) in AppleTalkInterfaceTrafficRegistry.shared.allPeerFlowsByInterface()
+            where !seenFlowIfaces.contains(ifaceKey) {
+            for (flowKey, count) in flows where count > 0 {
+                peerFlowInputs.append(NetworkMapPeerFlowInput(
+                    sourceNetwork: flowKey.source.network,
+                    sourceNode: flowKey.source.node,
+                    destinationNetwork: flowKey.destination.network,
+                    destinationNode: flowKey.destination.node,
+                    interfaceName: ifaceKey,
+                    packetCounter: count
+                ))
+            }
+        }
+        for (flowKey, count) in AppleTalkInterfaceTrafficRegistry.shared.routedFlowSnapshot().peerFlows
+            where count > 0 {
+            peerFlowInputs.append(NetworkMapPeerFlowInput(
+                sourceNetwork: flowKey.source.network,
+                sourceNode: flowKey.source.node,
+                destinationNetwork: flowKey.destination.network,
+                destinationNode: flowKey.destination.node,
+                interfaceName: nil,
+                packetCounter: count
+            ))
+        }
+
         let input = NetworkMapInput(
             hubName: resolvedNetworkMapHubName(),
             hubAddress: hubAddress,
@@ -1185,7 +1288,8 @@ extension AppState {
             arapClients: arapInputs,
             zones: Array(allZones).sorted(),
             hardwareIconOverrides: networkMapState.hardwareIconOverrides,
-            gameLatencyByNodeKey: networkMapState.gameLatencyByNodeKey
+            gameLatencyByNodeKey: networkMapState.gameLatencyByNodeKey,
+            peerFlows: peerFlowInputs
         )
         let snapshot = NetworkMapSnapshot.build(from: input)
         syncGameLobbyMonitoring(for: snapshot)

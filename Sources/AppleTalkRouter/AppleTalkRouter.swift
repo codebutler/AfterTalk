@@ -23,6 +23,10 @@ public actor AppleTalkRouter {
         var address: AppleTalkAddress
         var networkRange: AppleTalkNetworkRange?
         var isSeeded: Bool
+        /// `true` when this `.nonSeed` or `.softSeed` port learned its cable range from an
+        /// existing seed router on the wire via RTMP Data or ZIP `GetNetInfoReply` rather than
+        /// seeding its own fallback range (*Inside AppleTalk, 2nd Ed.*, Ch. 5 pp. 5-16–5-18).
+        var joinedExistingRouter: Bool = false
         /// `true` while this port has an outstanding ZIP `GetNetInfo` bootstrap request in flight
         /// (`lampmerchant/tashrouter #6`: ignore unsolicited `GetNetInfoReply` broadcasts at all other times).
         var pendingGetNetInfoRequest: Bool = false
@@ -55,6 +59,10 @@ public actor AppleTalkRouter {
     private var noRouteDrops: UInt64 = 0
     private var checksumDrops: UInt64 = 0
     private var bogusSourceDrops: UInt64 = 0
+    /// Bounded per-router tracker of unicast `(source -> destination)` flows forwarded across
+    /// distinct router ports (also mirrored into ``AppleTalkInterfaceTrafficRegistry/shared``
+    /// for live Network Map cross-fabric `Node A -> Node B` packet pulses).
+    private let routedFlowTracker = AppleTalkTrafficTracker()
 
     private var rtmpBroadcastTask: Task<Void, Never>?
     private var rtmpValidityTask: Task<Void, Never>?
@@ -273,6 +281,14 @@ public actor AppleTalkRouter {
 
         activePorts[port.id] = active
         portOrder.append(port.id)
+        if !port.config.kind.isExterior, active.isSeeded, let range = active.networkRange {
+            await pushExteriorLocalSegmentUpdate(
+                for: range,
+                portID: port.id,
+                isExtended: port.isExtended,
+                eventCode: .netAdded
+            )
+        }
         await broadcastRTMPDataAllPorts()
         routerLogger.info("Hot-plugged router port '\(port.id)' (\(port.config.kind.rawValue))")
     }
@@ -318,6 +334,12 @@ public actor AppleTalkRouter {
         routingTable.entries.map(\.networkRange)
     }
 
+    /// Returns a point-in-time snapshot of unicast `(source -> destination)` DDP flows
+    /// forwarded across distinct ports by this router instance.
+    public func routedFlowSnapshot() -> AppleTalkTrafficSnapshot {
+        routedFlowTracker.snapshot()
+    }
+
     // MARK: - Snapshots & Inspection
 
     public func snapshot() -> RouterSnapshot {
@@ -341,6 +363,7 @@ public actor AppleTalkRouter {
                 phase1TransitionEnabled: active.port.phase1TransitionEnabled,
                 isActive: isRunning,
                 isSeeded: active.isSeeded,
+                joinedExistingRouter: active.joinedExistingRouter,
                 address: active.address.node != 0 ? active.address : nil,
                 networkRange: active.networkRange,
                 zones: zones,
@@ -559,6 +582,15 @@ public actor AppleTalkRouter {
         await transmit(gni, outPort: portID, target: .broadcast)
     }
 
+    /// Completes `.softSeed` fallback for `portID` after `softSeedProbeTimeout` elapses with no
+    /// response from an existing seed router (*Inside AppleTalk, 2nd Ed.*, Ch. 5 pp. 5-16–5-18,
+    /// Ch. 8 p. 8-16).
+    ///
+    /// Transitions the port from its provisional startup-range address (`0xFF00...0xFFFE`) into
+    /// its configured fallback range, registers the directly connected route & zone list,
+    /// broadcasts initial RTMP Data, and notifies eligible exterior ports (`P2PRouterPort` /
+    /// `AURPRouterPort`) so already-connected P2P peers immediately learn the newly seeded local
+    /// LAN segment.
     private func completeSoftSeedFallbackIfNeeded(portID: String) async {
         softSeedTasks.removeValue(forKey: portID)
         guard isRunning, var active = activePorts[portID], !active.isSeeded,
@@ -568,6 +600,8 @@ public actor AppleTalkRouter {
         }
         active.networkRange = range
         active.isSeeded = true
+        active.joinedExistingRouter = false
+        active.pendingGetNetInfoRequest = false
         activePorts[portID] = active
         routingTable.addDirectlyConnected(range: range, portID: portID, isExtended: active.port.isExtended)
         zit.setCompleteZones(
@@ -575,8 +609,26 @@ public actor AppleTalkRouter {
             zones: active.port.config.zones,
             defaultZone: active.port.config.effectiveDefaultZone
         )
+        // Re-acquire an AARP/node address inside the fallback cable range if the port opened
+        // in the provisional AppleTalk startup range (0xFF00...0xFFFE).
+        if !range.contains(active.address.network) {
+            let prefNode = active.port.config.preferredNode ?? (active.address.node != 0 ? active.address.node : 1)
+            try? await active.port.updateAddress(network: range.start, node: prefNode)
+            let newAddr = await active.port.currentAddress()
+            if var refreshed = activePorts[portID] {
+                refreshed.address = newAddr
+                activePorts[portID] = refreshed
+            }
+        }
+        guard isRunning, activePorts[portID] != nil else { return }
         routerLogger.info("Soft-seed port '\(portID)' heard no existing router; seeding \(range.start)-\(range.end) (\(active.port.config.zones.joined(separator: ", ")))")
         await broadcastRTMPData(outPort: portID)
+        await pushExteriorLocalSegmentUpdate(
+            for: range,
+            portID: portID,
+            isExtended: active.port.isExtended,
+            eventCode: .netAdded
+        )
     }
 
     /// Broadcast initial RTMP Route Data Request (`0x02`) and (on extended ports) ZIP `GetNetInfo`
@@ -934,6 +986,26 @@ public actor AppleTalkRouter {
             activePorts[egressPortID]?.txPackets += 1
             activePorts[egressPortID]?.forwardedPackets += 1
             totalForwarded += 1
+
+            // Record cross-fabric unicast `(source -> destination)` flows for direct
+            // `Node A -> Node B` Network Map pulses without touching per-interface Hub RX/TX
+            // counters (*Inside AppleTalk, 2nd Ed.* Ch. 4 pp. 4-6–4-8, Ch. 5 Fig. 5-7).
+            if ingressPortID != egressPortID,
+               datagram.source.node != 0 && datagram.source.node != 0xFF,
+               datagram.destination.node != 0 && datagram.destination.node != 0xFF {
+                routedFlowTracker.recordPeerFlow(
+                    sourceNetwork: datagram.source.network,
+                    sourceNode: datagram.source.node,
+                    destinationNetwork: datagram.destination.network,
+                    destinationNode: datagram.destination.node
+                )
+                AppleTalkInterfaceTrafficRegistry.shared.recordRoutedFlow(
+                    sourceNetwork: datagram.source.network,
+                    sourceNode: datagram.source.node,
+                    destinationNetwork: datagram.destination.network,
+                    destinationNode: datagram.destination.node
+                )
+            }
         } catch {
             recordDrop(on: ingressPortID)
         }
@@ -1084,6 +1156,7 @@ public actor AppleTalkRouter {
                 var updated = ingress
                 updated.networkRange = learnedRange
                 updated.isSeeded = true
+                updated.joinedExistingRouter = true
                 activePorts[packet.portID] = updated
                 routingTable.addDirectlyConnected(
                     range: learnedRange,
@@ -1101,6 +1174,11 @@ public actor AppleTalkRouter {
                         activePorts[packet.portID] = refreshed
                         updated = refreshed
                     }
+                    // Any RTMP Data arriving while `updateAddress` was awaiting AARP may have
+                    // issued ZIP Queries using the old provisional startup address (0xFF00..0xFFFE),
+                    // whose replies are dropped once the port moves into the learned cable range.
+                    // Re-issue pending ZIP Queries immediately from the new routed address.
+                    await sendPendingZIPQueries()
                 }
                 routerLogger.info("Port '\(packet.portID)' learned cable range \(learnedRange.start)-\(learnedRange.end) from router \(rtmp.header.routerNet).\(rtmp.header.routerNode)")
                 await sendZIPQuery(for: [learnedRange.start], outPort: packet.portID, target: .broadcast)
@@ -1304,6 +1382,7 @@ public actor AppleTalkRouter {
                 var updated = ingress
                 updated.networkRange = reply.networkRange
                 updated.isSeeded = true
+                updated.joinedExistingRouter = true
                 updated.pendingGetNetInfoRequest = false
                 updated.learnedDefaultZoneFromGNI = (reply.effectiveZone != nil)
                 activePorts[packet.portID] = updated
@@ -1328,7 +1407,20 @@ public actor AppleTalkRouter {
                         refreshed.address = newAddr
                         activePorts[packet.portID] = refreshed
                     }
+                    // Re-query any incomplete ZIT entries (for example, indirect routes learned via
+                    // concurrent RTMP Data while `updateAddress` was still in the startup range)
+                    // using our newly acquired cable-range address instead of waiting 10s for the
+                    // next periodic ZIP Query timer (*Inside AppleTalk, 2nd Ed.*, Ch. 8 p. 8-13).
+                    await sendPendingZIPQueries()
                 }
+                // Notify attached exterior ports (e.g. P2PRouterPort) now that this directly
+                // connected local segment joined an existing seed router.
+                await pushExteriorLocalSegmentUpdate(
+                    for: reply.networkRange,
+                    portID: packet.portID,
+                    isExtended: updated.port.isExtended,
+                    eventCode: .netAdded
+                )
                 // Per Shiva FastPath / tashrouter #6, send a ZIP Query after GNI reply to finish
                 // building the full ZIT for this cable range (especially when multiple zones exist).
                 if reply.effectiveZone == nil || !reply.onlyOneZone {
@@ -1340,6 +1432,7 @@ public actor AppleTalkRouter {
             // Port was already seeded via RTMP Data before GNI Reply arrived: latch the
             // authoritative default zone from GNI Reply (`tashrouter #6`) and disarm pending state.
             var updated = ingress
+            updated.joinedExistingRouter = true
             updated.pendingGetNetInfoRequest = false
             updated.learnedDefaultZoneFromGNI = (reply.effectiveZone != nil)
             activePorts[packet.portID] = updated
@@ -1350,6 +1443,12 @@ public actor AppleTalkRouter {
                 } else {
                     await sendZIPQuery(for: [reply.networkRange.start], outPort: packet.portID, target: .broadcast)
                 }
+                await pushExteriorLocalSegmentUpdate(
+                    for: reply.networkRange,
+                    portID: packet.portID,
+                    isExtended: updated.port.isExtended,
+                    eventCode: .netZoneChange
+                )
             }
 
         case ZIPConstants.query:
@@ -1378,11 +1477,35 @@ public actor AppleTalkRouter {
 
         case ZIPConstants.reply, ZIPConstants.extendedReply:
             guard let parsed = ZIPParser.parseReply(ddp.payload) else { return }
+            let affectedNets = Set(parsed.entries.map(\.network))
+            let prevZonesByDirectPort: [String: (range: AppleTalkNetworkRange, isExtended: Bool, zones: [String])] = {
+                var map: [String: (AppleTalkNetworkRange, Bool, [String])] = [:]
+                for (pid, ap) in activePorts where !ap.port.config.kind.isExterior {
+                    if let range = ap.networkRange, affectedNets.contains(range.start) {
+                        map[pid] = (range, ap.port.isExtended, zit.localZones(for: range))
+                    }
+                }
+                return map
+            }()
             zit.ingestZIPReply(
                 isExtended: parsed.isExtended,
                 countField: parsed.countField,
                 entries: parsed.entries
             )
+            // If this ZIP Reply updated the zone list for a directly connected local port
+            // (distance == 0 && nextIR == nil), notify eligible exterior ports. Indirect routes
+            // (e.g., GlobalTalk nets learned from an external AIR router) are NEVER included here.
+            for (pid, prev) in prevZonesByDirectPort {
+                let updatedZones = zit.localZones(for: prev.range)
+                if updatedZones != prev.zones && !updatedZones.isEmpty {
+                    await pushExteriorLocalSegmentUpdate(
+                        for: prev.range,
+                        portID: pid,
+                        isExtended: prev.isExtended,
+                        eventCode: .netZoneChange
+                    )
+                }
+            }
 
         default:
             break
@@ -1840,8 +1963,10 @@ public actor AppleTalkRouter {
                 active.isSeeded = !routes.isEmpty
                 activePorts[portID] = active
             }
+            await broadcastRTMPDataAllPorts()
 
         case .routeEvents(let portID, let events, let zonesByNet):
+            var routesChanged = false
             for ev in events {
                 guard let route = ev.route else { continue }
                 let range = AppleTalkNetworkRange(start: route.rangeStart, end: route.rangeEnd)
@@ -1858,9 +1983,11 @@ public actor AppleTalkRouter {
                     } else {
                         zit.ensureNetwork(range)
                     }
+                    routesChanged = true
                 case .netDeleted:
                     routingTable.removeExteriorRoute(range: range, portID: portID)
                     zit.removeNetwork(range)
+                    routesChanged = true
                 case .netZoneChange:
                     if let zones = zonesByNet[route.rangeStart], !zones.isEmpty {
                         zit.setCompleteZones(for: range, zones: zones)
@@ -1868,6 +1995,9 @@ public actor AppleTalkRouter {
                 case .null:
                     break
                 }
+            }
+            if routesChanged {
+                await broadcastRTMPDataAllPorts()
             }
 
         case .peerDisconnected(let portID):
@@ -1879,6 +2009,42 @@ public actor AppleTalkRouter {
                 active.isSeeded = false
                 activePorts[portID] = active
             }
+        }
+    }
+
+    /// Pushes a directly-connected local segment addition or zone update (`NA` / `NZC`, RFC 1504
+    /// §5.1) to eligible exterior ports (`.p2p` and `.aurp`) whose `allowLocalLANBridge == true`.
+    ///
+    /// Strictly verifies that `portID` is a non-exterior local port AND that the routing table
+    /// entry for `range` is directly connected (`distance == 0 && nextIR == nil` per *Inside
+    /// AppleTalk, 2nd Ed.*, Ch. 5 pp. 5-8–5-9, Fig. 5-3). Indirect RTMP routes learned from an
+    /// external LAN router (e.g., Apple Internet Router / GlobalTalk) never trigger this method.
+    private func pushExteriorLocalSegmentUpdate(
+        for range: AppleTalkNetworkRange,
+        portID: String,
+        isExtended: Bool,
+        eventCode: AURPEventCode
+    ) async {
+        guard let srcActive = activePorts[portID],
+              !srcActive.port.config.kind.isExterior,
+              let route = routingTable.lookup(network: range.start),
+              route.portID == portID,
+              route.distance == 0,
+              route.nextIR == nil else {
+            return
+        }
+
+        let tuple = AURPRouteTuple(
+            rangeStart: range.start,
+            rangeEnd: range.end,
+            isExtended: isExtended,
+            distance: 1
+        )
+        let event = AURPEventTuple(eventCode: eventCode, route: tuple)
+
+        for active in activePorts.values where active.port.config.kind.isExterior {
+            guard active.policy.allowLocalLANBridge else { continue }
+            await active.port.pushExteriorUpdate([event])
         }
     }
 

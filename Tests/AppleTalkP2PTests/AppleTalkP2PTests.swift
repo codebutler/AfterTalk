@@ -501,13 +501,15 @@ struct PeerTransportTests {
             localPeerID: alice.peerID,
             remotePeerID: bob.peerID,
             sessionNonce: nonce,
-            enableSTUN: false
+            enableSTUN: false,
+            bindAddress: "127.0.0.1"
         )
         let tB = WebRTCDataChannelTransport(
             localPeerID: bob.peerID,
             remotePeerID: alice.peerID,
             sessionNonce: nonce,
-            enableSTUN: false
+            enableSTUN: false,
+            bindAddress: "127.0.0.1"
         )
 
         do {

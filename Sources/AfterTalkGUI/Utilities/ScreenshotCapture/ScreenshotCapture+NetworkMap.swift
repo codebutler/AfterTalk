@@ -475,8 +475,34 @@ extension ScreenshotCapture {
             )
             await waitFrames(140)
             await snap("02d-network-map-live-activity-\(suffix).png", in: outputDir, focusedOnly: true)
-            // Wait for pulses and LEDs to settle cleanly back to idle (0% idle CPU)
+            // Wait for Hub pulses and LEDs to settle cleanly back to idle (0% idle CPU)
             await waitFrames(1500)
+
+            // 2e. Direct Peer-to-Peer `Node A -> Node B` Pulse on the shared EtherTalk spine:
+            // Exercises real AppleTalkInterfaceTrafficRegistry.recordPeerFlow -> buildNetworkMapSnapshot ->
+            // NetworkMapLayout.wirePath(fromNodeID:toNodeID:) -> updateTrafficPulses!
+            // Packet 1 (SE/30 100.55 -> Quadra 800 100.42) arrives at ~420 ms, lighting Quadra 800's
+            // amber RX LED; Packet 2 launches at 450 ms, lighting SE/30's green TX LED and placing
+            // the blue 6x6 pulse squarely mid-spine at ~610 ms while Hub & gateway LEDs remain idle!
+            AppleTalkInterfaceTrafficRegistry.shared.recordPeerFlow(
+                interface: "en0",
+                sourceNetwork: 100,
+                sourceNode: 55,
+                destinationNetwork: 100,
+                destinationNode: 42
+            )
+            await waitFrames(450)
+            AppleTalkInterfaceTrafficRegistry.shared.recordPeerFlow(
+                interface: "en0",
+                sourceNetwork: 100,
+                sourceNode: 55,
+                destinationNetwork: 100,
+                destinationNode: 42
+            )
+            await waitFrames(160)
+            await snap("02e-network-map-peer-to-peer-pulse-\(suffix).png", in: outputDir, focusedOnly: true)
+            // Wait for peer pulse and arrival LED to settle cleanly back to 0% idle CPU
+            await waitFrames(1000)
 
             // 3. Multi-fabric Network Map — Left-to-Right Orientation
             appState.setNetworkMapOrientation(.leftToRight, persist: false)
