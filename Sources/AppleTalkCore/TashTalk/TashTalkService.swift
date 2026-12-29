@@ -43,13 +43,22 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
     private let preferShortDDP: Bool
     private let autoRespondToAEP: Bool
     private let injectedStream: (any SerialByteStream)?
+    private let streamFactory: (@Sendable () async throws -> any SerialByteStream)?
+    private let hotplugPolicy: TashTalkHotplugPolicy
     private var additionalClaimedNodes: Set<UInt8>
 
     private var stream: (any SerialByteStream)?
+    private var activeDevicePath: String = ""
+    private var autoDiscoverMode: Bool = false
     private var rxTask: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
     private var rxDecoder = TashTalkFrameCodec.RXDecoder()
 
     private var isOpen = false
+    private var isClosing = false
+    private var linkState: TashTalkLinkState = .disconnected
+    private var detectedSelfID: TashTalkSelfID?
+    private var reconnectCount: UInt64 = 0
     private var localAddress: AppleTalkAddress?
     private var activeBitmap = TashTalkNodeBitmap()
     private var routerInfo: AppleTalkRouterInfo?
@@ -66,6 +75,22 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
     private var readWaiter: CheckedContinuation<AppleTalkDatagram?, Never>?
     private var readWaiterGen: UInt64 = 0
 
+    /// Create a native TashTalk USB LocalTalk transport service.
+    ///
+    /// - Parameters:
+    ///   - devicePath: Explicit serial path (`"/dev/cu.usbserial-..."`), `"tashtalk://..."`,
+    ///     or `"auto"` / `""` to auto-discover an attached TashTalk v2 bridge via Self-ID (`0x04`).
+    ///   - configuration: UART configuration (default `.tashTalk`: 1 Mbps, 8N1, RTS/CTS).
+    ///   - isServerNode: When `true`, probes server-class LLAP nodes `128...254`; otherwise `1...127`.
+    ///   - preferredNode: Optional initial node ID hint (`1...254`).
+    ///   - additionalClaimedNodes: Extra LocalTalk node IDs enabled in the `0x02` bitmap.
+    ///   - probeCount: Number of `lapENQ` probes per candidate node during acquisition.
+    ///   - probeInterval: Spacing between `lapENQ` probes.
+    ///   - preferShortDDP: Prefer Short DDP (`0x01`) for unrouted non-NBP traffic (NBP always uses Long DDP).
+    ///   - autoRespondToAEP: Automatically reply to AEP Echo Requests on socket 4.
+    ///   - hotplugPolicy: Automatic USB disconnect/reconnect recovery policy (`tashrouter #12`).
+    ///   - serialStream: Optional injected single ``SerialByteStream`` (for unit tests).
+    ///   - streamFactory: Optional async stream factory for hotplug reconnect testing.
     public init(
         devicePath: String = "",
         configuration: SerialPortConfiguration = .tashTalk,
@@ -76,7 +101,9 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
         probeInterval: Duration = TashTalkConstants.defaultProbeInterval,
         preferShortDDP: Bool = false,
         autoRespondToAEP: Bool = true,
-        serialStream: (any SerialByteStream)? = nil
+        hotplugPolicy: TashTalkHotplugPolicy = .default,
+        serialStream: (any SerialByteStream)? = nil,
+        streamFactory: (@Sendable () async throws -> any SerialByteStream)? = nil
     ) {
         self.defaultDevicePath = TashTalkConstants.parseSpec(devicePath) ?? TashTalkConstants.trimWhitespace(devicePath)
         self.serialConfig = configuration
@@ -87,7 +114,26 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
         self.probeInterval = probeInterval
         self.preferShortDDP = preferShortDDP
         self.autoRespondToAEP = autoRespondToAEP
+        self.hotplugPolicy = hotplugPolicy
         self.injectedStream = serialStream
+        self.streamFactory = streamFactory
+    }
+
+    // MARK: - Diagnostics & Link State
+
+    /// Current serial link state (`.disconnected`, `.connected`, or `.reconnecting(attempt:)`).
+    public func currentLinkState() -> TashTalkLinkState {
+        linkState
+    }
+
+    /// TashTalk v2 Self-ID response observed during open/reconnect, if the firmware supports `0x04`.
+    public func currentSelfID() -> TashTalkSelfID? {
+        detectedSelfID
+    }
+
+    /// Number of successful USB hotplug reconnect recoveries performed since `open()`.
+    public func hotplugReconnectCount() -> UInt64 {
+        reconnectCount
     }
 
     // MARK: - AppleTalkSelfAddressingIO & AppleTalkRouterConfigurable
@@ -130,27 +176,14 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
 
     public func open(interface: String, promiscuous: Bool) async throws {
         guard !isOpen else { return }
+        self.isClosing = false
 
-        let targetStream: any SerialByteStream
-        if let injected = injectedStream {
-            targetStream = injected
-        } else {
-            #if os(WASI)
-            throw AppleTalkIOError.rawDevicesUnavailable
-            #else
-            let resolvedPath = TashTalkConstants.parseSpec(interface)
-                ?? (defaultDevicePath.isEmpty ? nil : defaultDevicePath)
-            guard let devicePath = resolvedPath, !devicePath.isEmpty else {
-                throw SerialPortError.emptyDevicePath
-            }
-            targetStream = POSIXSerialPort(path: devicePath, configuration: serialConfig)
-            #endif
-        }
-
+        let targetStream = try await createSerialStream(forInterface: interface)
         try await targetStream.open()
         self.stream = targetStream
         self.rxDecoder.reset()
         self.isOpen = true
+        self.linkState = .connected
 
         do {
             // 1. Return TashTalk PIC UART state machine to a known command state
@@ -159,14 +192,12 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
             self.activeBitmap = TashTalkNodeBitmap()
             try await targetStream.write(TashTalkFrameCodec.encodeSetNodeIDs(activeBitmap))
 
-            // 2. Start RX reader loop
-            let incoming = await targetStream.incomingBytes()
-            self.rxTask = Task { [weak self] in
-                for await chunk in incoming {
-                    guard let self else { break }
-                    await self.handleIncomingSerialChunk(chunk)
-                }
-            }
+            // 2. Start RX reader loop (observes EOF for graceful USB hotplug recovery)
+            startRXLoop(for: targetStream)
+
+            // 2b. Opportunistic TashTalk v2 Self-ID probe (0x04 -> 0x00 0xFB 'TT' <ver>, tashtalk #2).
+            // Non-fatal on v1.x firmware which ignores unknown command 0x04.
+            try? await targetStream.write(TashTalkFrameCodec.encodeSelfIDQuery())
 
             // 3. Acquire an unused LocalTalk node ID via LLAP ENQ/ACK
             let nodeID = try await acquireNodeID()
@@ -183,8 +214,16 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
     }
 
     public func close() async {
+        // Cancel reconnect & RX tasks first so closing while USB is unplugged never locks up (tashrouter #12).
+        isClosing = true
         isOpen = false
+        linkState = .disconnected
         probingNode = nil
+
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        rxTask?.cancel()
+        rxTask = nil
 
         if let cw = collisionWaiter {
             collisionWaiter = nil
@@ -195,20 +234,179 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
             rw.resume(returning: nil)
         }
 
-        rxTask?.cancel()
-        rxTask = nil
-
         if let active = stream {
-            // Best-effort clear node-ID bitmap so TashTalk stops ACKing frames after shutdown
+            stream = nil
+            // Best-effort clear node-ID bitmap only if link wasn't already broken
             try? await active.write(TashTalkFrameCodec.encodeSetNodeIDs(TashTalkNodeBitmap()))
             await active.close()
         }
-        stream = nil
         activeBitmap = TashTalkNodeBitmap()
         localAddress = nil
         routerInfo = nil
         routerExpiresAt = nil
         pendingDatagrams.removeAll()
+    }
+
+    // MARK: - Stream Resolution & Graceful USB Hotplug Recovery
+
+    private func createSerialStream(forInterface interface: String) async throws -> any SerialByteStream {
+        if let factory = streamFactory {
+            return try await factory()
+        }
+        if let injected = injectedStream {
+            return injected
+        }
+        #if os(WASI)
+        throw AppleTalkIOError.rawDevicesUnavailable
+        #else
+        let candidateSpec = TashTalkConstants.trimWhitespace(interface).isEmpty ? defaultDevicePath : interface
+        if TashTalkConstants.isAutoSpec(candidateSpec) {
+            self.autoDiscoverMode = true
+            // Probe attached USB serial devices via TashTalk v2 Self-ID (`0x04` -> `0x00 0xFB 'TT' ...`)
+            // before falling back to the first USB serial port for v1.x adapters.
+            if let discovered = await TashTalkDiscovery.autoDiscoverFirstDevice(
+                timeout: hotplugPolicy.selfIDProbeTimeout
+            ) {
+                self.activeDevicePath = discovered.device.path
+                self.detectedSelfID = discovered.selfID
+                tashTalkLogger.info("Auto-discovered \(discovered.displayLabel) at \(discovered.device.path)")
+                return POSIXSerialPort(path: discovered.device.path, configuration: serialConfig)
+            }
+            if let fallback = SerialPortDiscovery.availableDevices().first {
+                self.activeDevicePath = fallback.path
+                return POSIXSerialPort(path: fallback.path, configuration: serialConfig)
+            }
+            throw SerialPortError.emptyDevicePath
+        }
+        let resolvedPath = TashTalkConstants.parseSpec(candidateSpec)
+            ?? (defaultDevicePath.isEmpty ? nil : defaultDevicePath)
+        guard let devicePath = resolvedPath, !devicePath.isEmpty else {
+            throw SerialPortError.emptyDevicePath
+        }
+        self.activeDevicePath = devicePath
+        return POSIXSerialPort(path: devicePath, configuration: serialConfig)
+        #endif
+    }
+
+    private func startRXLoop(for targetStream: any SerialByteStream) {
+        rxTask?.cancel()
+        rxTask = Task { [weak self] in
+            let incoming = await targetStream.incomingBytes()
+            for await chunk in incoming {
+                guard let self, !Task.isCancelled else { break }
+                await self.handleIncomingSerialChunk(chunk)
+            }
+            guard let self, !Task.isCancelled else { return }
+            await self.handleUnexpectedDisconnect(from: targetStream)
+        }
+    }
+
+    /// Trigger graceful hotplug recovery when the active serial stream hits EOF or a write I/O error
+    /// (`lampmerchant/tashrouter #12`).
+    private func handleUnexpectedDisconnect(from failedStream: any SerialByteStream) async {
+        guard isOpen, !isClosing else { return }
+        // Ignore stale disconnect notifications from an already-replaced stream.
+        if let current = stream, ObjectIdentifier(current as AnyObject) != ObjectIdentifier(failedStream as AnyObject) {
+            return
+        }
+        await failedStream.close()
+        self.stream = nil
+
+        guard hotplugPolicy.enabled, (streamFactory != nil || injectedStream == nil) else {
+            linkState = .disconnected
+            return
+        }
+        guard reconnectTask == nil else { return }
+
+        linkState = .reconnecting(attempt: 1)
+        tashTalkLogger.warning("TashTalk USB serial link '\(failedStream.deviceDescription)' disconnected; starting graceful hotplug recovery")
+
+        reconnectTask = Task { [weak self] in
+            await self?.runHotplugReconnectLoop()
+        }
+    }
+
+    private func runHotplugReconnectLoop() async {
+        var attempt = 1
+        while !Task.isCancelled && isOpen && !isClosing {
+            if let maxRetries = hotplugPolicy.maxRetries, attempt > maxRetries {
+                linkState = .disconnected
+                reconnectTask = nil
+                tashTalkLogger.error("TashTalk hotplug recovery exhausted after \(maxRetries) attempt(s)")
+                return
+            }
+            linkState = .reconnecting(attempt: attempt)
+            let delay = hotplugPolicy.retryDelay(forAttempt: attempt)
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled && isOpen && !isClosing else { return }
+
+            do {
+                let reopened = try await reopenSerialStreamForHotplug()
+                if hotplugPolicy.verifySelfIDOnReconnect {
+                    guard let verified = await TashTalkDiscovery.probe(
+                        stream: reopened,
+                        timeout: hotplugPolicy.selfIDProbeTimeout
+                    ) else {
+                        attempt += 1
+                        continue
+                    }
+                    self.detectedSelfID = verified
+                }
+
+                try await reopened.open()
+                self.stream = reopened
+                self.rxDecoder.reset()
+                try await reopened.write(TashTalkFrameCodec.encodeResetSequence())
+                try await reopened.write(TashTalkFrameCodec.encodeSetNodeIDs(TashTalkNodeBitmap()))
+                startRXLoop(for: reopened)
+                try? await reopened.write(TashTalkFrameCodec.encodeSelfIDQuery())
+
+                // Re-program our previously acquired LLAP node ID (or re-acquire if none yet)
+                if localAddress == nil {
+                    let nodeID = try await acquireNodeID()
+                    self.localAddress = AppleTalkAddress(network: 0, node: nodeID, socket: 0)
+                }
+                try await syncNodeBitmapToHardware()
+
+                self.reconnectCount &+= 1
+                self.linkState = .connected
+                self.reconnectTask = nil
+                tashTalkLogger.info("TashTalk USB serial link restored on '\(reopened.deviceDescription)' (reconnect #\(self.reconnectCount))")
+                return
+            } catch {
+                tashTalkLogger.debug("TashTalk reconnect attempt #\(attempt) failed: \(error.localizedDescription)")
+                attempt += 1
+            }
+        }
+        reconnectTask = nil
+    }
+
+    private func reopenSerialStreamForHotplug() async throws -> any SerialByteStream {
+        if let factory = streamFactory {
+            return try await factory()
+        }
+        #if os(WASI)
+        throw AppleTalkIOError.rawDevicesUnavailable
+        #else
+        if autoDiscoverMode {
+            if let discovered = await TashTalkDiscovery.autoDiscoverFirstDevice(
+                timeout: hotplugPolicy.selfIDProbeTimeout
+            ) {
+                self.activeDevicePath = discovered.device.path
+                self.detectedSelfID = discovered.selfID
+                return POSIXSerialPort(path: discovered.device.path, configuration: serialConfig)
+            }
+            throw SerialPortError.notOpen
+        }
+        guard !activeDevicePath.isEmpty else {
+            throw SerialPortError.emptyDevicePath
+        }
+        return POSIXSerialPort(path: activeDevicePath, configuration: serialConfig)
+        #endif
     }
 
     public func setLocalAddress(network: UInt16, node: UInt8) async throws {
@@ -471,9 +669,24 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
     // MARK: - TX / RX Framing
 
     private func transmitFrame(_ frame: LLAPFrame) async throws {
-        guard let stream else { throw AppleTalkIOError.deviceNotOpen }
+        guard let activeStream = stream else {
+            // While hotplug recovery is reconnecting, drop outbound datagrams gracefully
+            // instead of crashing callers (tashrouter #12); otherwise signal deviceNotOpen.
+            if case .reconnecting = linkState {
+                return
+            }
+            throw AppleTalkIOError.deviceNotOpen
+        }
         let encoded = try TashTalkFrameCodec.encodeTransmit(frame)
-        try await stream.write(encoded)
+        do {
+            try await activeStream.write(encoded)
+        } catch {
+            if hotplugPolicy.enabled && (streamFactory != nil || injectedStream == nil) {
+                await handleUnexpectedDisconnect(from: activeStream)
+                return
+            }
+            throw error
+        }
     }
 
     private func handleIncomingSerialChunk(_ chunk: Data) async {
@@ -483,6 +696,9 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
             switch event {
             case .frame(let frame):
                 await handleIncomingLLAPFrame(frame)
+            case .selfID(let selfID):
+                self.detectedSelfID = selfID
+                tashTalkLogger.debug("TashTalk v2 Self-ID received: v\(selfID.displayVersion)")
             case .crcError:
                 tashTalkLogger.debug("TashTalk RX frame dropped (CRC error)")
             case .framingError:
@@ -552,6 +768,10 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
 
         let currentNet = localAddress?.network ?? routerInfo?.networkRange.start ?? 0
         guard let parsed = frame.toDDPDatagram(localNetwork: currentNet) else { return }
+
+        // Drop bogus source node 0x00 (including Linux 6.9+ 0.0 datagrams; tashrouter #8)
+        // and broadcast source node 0xFF (*Inside AppleTalk* Ch. 1 p. 1-5, Ch. 4 pp. 4-6–4-7).
+        guard parsed.source.node != 0 && parsed.source.node != 0xFF else { return }
 
         if frame.lapType == TashTalkConstants.lapDDPLong, let myNode {
             let ddpDst = parsed.destination.node

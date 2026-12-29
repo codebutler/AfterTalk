@@ -137,7 +137,11 @@ extension AFPSessionHandler {
             let (entry, directoryID, _) = try desktopTarget(&reader)
             let creator = try reader.u32()
             let tag = try reader.u32()
-            let path = try reader.pathname(allowUTF8: isAFP3)
+            let path = try reader.pathname(
+                allowUTF8: isAFP3,
+                encoding: config.macEncoding,
+                normalization: config.unicodeNormalization
+            )
             if isReadOnly(entry) { return r(.accessDenied) }
             let file = try await lookUp(entry, directoryID, path)
             guard !file.isDirectory else { return r(.objectTypeErr) }
@@ -155,7 +159,11 @@ extension AFPSessionHandler {
         do {
             let (entry, directoryID, _) = try desktopTarget(&reader)
             let creator = try reader.u32()
-            let path = try reader.pathname(allowUTF8: isAFP3)
+            let path = try reader.pathname(
+                allowUTF8: isAFP3,
+                encoding: config.macEncoding,
+                normalization: config.unicodeNormalization
+            )
             if isReadOnly(entry) { return r(.accessDenied) }
             let file = try await lookUp(entry, directoryID, path)
             let removed = try await withDesktop(entry.volume) {
@@ -201,7 +209,11 @@ extension AFPSessionHandler {
         var reader = AFPRequestReader(payload, at: 2)
         do {
             let (entry, directoryID, _) = try desktopTarget(&reader)
-            let path = try reader.pathname(allowUTF8: isAFP3)
+            let path = try reader.pathname(
+                allowUTF8: isAFP3,
+                encoding: config.macEncoding,
+                normalization: config.unicodeNormalization
+            )
             reader.alignEven()
             let comment = try reader.pascal()
             if isReadOnly(entry) { return r(.accessDenied) }
@@ -219,7 +231,11 @@ extension AFPSessionHandler {
         var reader = AFPRequestReader(payload, at: 2)
         do {
             let (entry, directoryID, _) = try desktopTarget(&reader)
-            let path = try reader.pathname(allowUTF8: isAFP3)
+            let path = try reader.pathname(
+                allowUTF8: isAFP3,
+                encoding: config.macEncoding,
+                normalization: config.unicodeNormalization
+            )
             if isReadOnly(entry) { return r(.accessDenied) }
             let node = try await lookUp(entry, directoryID, path)
             let existed = try await withDesktop(entry.volume) { try await $0.setComment(nodeID: node.nodeID, comment: nil) }
@@ -233,7 +249,11 @@ extension AFPSessionHandler {
         var reader = AFPRequestReader(payload, at: 2)
         do {
             let (entry, directoryID, _) = try desktopTarget(&reader)
-            let path = try reader.pathname(allowUTF8: isAFP3)
+            let path = try reader.pathname(
+                allowUTF8: isAFP3,
+                encoding: config.macEncoding,
+                normalization: config.unicodeNormalization
+            )
             let node = try await lookUp(entry, directoryID, path)
             guard let comment = try await withDesktop(entry.volume, { try await $0.comment(nodeID: node.nodeID) }) else {
                 return r(.itemNotFound)
@@ -397,13 +417,23 @@ extension AFPSessionHandler {
                 isReadOnlyVolume: isReadOnlyVolume
             ))
         }
-        let name = MacRomanCodec.encodeWithReplacement(item.name)
-        for (at, limit) in [(longNameAt, 31), (shortNameAt, 12)] {
-            guard let at else { continue }
+        if let at = longNameAt {
             let offset = UInt16(params.count)
             params[params.startIndex + at] = UInt8(offset >> 8)
             params[params.startIndex + at + 1] = UInt8(offset & 0xFF)
-            let bytes = name.prefix(limit)
+            let bytes = AFPLongNameMangler.mangledWireBytes(
+                for: item.name,
+                nodeID: item.nodeID,
+                encoding: config.macEncoding
+            )
+            params.append(UInt8(bytes.count))
+            params.append(bytes)
+        }
+        if let at = shortNameAt {
+            let offset = UInt16(params.count)
+            params[params.startIndex + at] = UInt8(offset >> 8)
+            params[params.startIndex + at + 1] = UInt8(offset & 0xFF)
+            let bytes = config.macEncoding.encodeTruncated(item.name, maxBytes: 12)
             params.append(UInt8(bytes.count))
             params.append(bytes)
         }
@@ -411,7 +441,12 @@ extension AFPSessionHandler {
             let offset = UInt16(params.count)
             params[params.startIndex + at] = UInt8(offset >> 8)
             params[params.startIndex + at + 1] = UInt8(offset & 0xFF)
-            let utf8Bytes = Array(AFPPathname.wireUTF8Bytes(for: item.name).prefix(Int(UInt16.max)))
+            let utf8Bytes = Array(
+                AFPPathname.wireUTF8Bytes(
+                    for: item.name,
+                    normalization: config.unicodeNormalization
+                ).prefix(Int(UInt16.max))
+            )
             params.append(contentsOf: Self.utf8TextEncodingHint.bigEndianBytes)
             params.append(contentsOf: UInt16(utf8Bytes.count).bigEndianBytes)
             params.append(contentsOf: utf8Bytes)

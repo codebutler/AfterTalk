@@ -15,7 +15,7 @@ import Darwin
 import Glibc
 #endif
 import Logging
-import Utilities
+public import Utilities
 
 /// Error type for volume operations
 public struct AFPVolumeError: Error, Sendable {
@@ -217,6 +217,15 @@ public protocol AFPServerVolume: Sendable {
     /// When set, `FPGetVolParms` caps reported total/free capacity and `FPWrite`/`FPWriteExt`/
     /// `FPSetForkParms` reject growth beyond the quota with `kFPDiskFull (-5008)`.
     var quotaMegabytes: UInt64? { get }
+    /// Per-volume legacy 2 GB / 4 GB free-space cap for System 7 / Mac OS 8–9 (`Netatalk #3038`).
+    var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap { get }
+    /// Classic Mac script encoding used for AFP 1.1–2.x names on this volume (`.macRoman` / `.shiftJIS`).
+    var macEncoding: MacScriptEncoding { get }
+    /// Unicode canonical normalization policy applied to host filenames (`.nfc` / `.nfd` / `.preserve`).
+    var unicodeNormalization: AFPUnicodeNormalization { get }
+    /// When `true`, enables Fix-a-Fork automatic HFS Type/Creator restoration for files lacking
+    /// persisted FinderInfo (never overwriting existing Type/Creator metadata).
+    var autoRestoreTypeCreator: Bool { get }
 
     /// Throws when the backend cannot say (the client then gets an AFP
     /// error, never a volume of zero bytes).
@@ -247,6 +256,8 @@ public protocol AFPServerVolume: Sendable {
     /// Optional live Time Machine & quota metadata update hook invoked by
     /// ``AFPServerCore/updateVolume``.
     func updateTimeMachineMetadata(isTimeMachineTarget: Bool?, quotaMegabytes: UInt64??)
+    /// Optional live quirk-guard metadata update hook invoked by ``AFPServerCore/updateVolume``.
+    func updateQuirkGuardMetadata(legacyVolumeSizeCap: AFPLegacyVolumeSizeCap?, autoRestoreTypeCreator: Bool?)
     /// Monotonic catalog modification stamp for `FPCatSearch` / `FPCatSearchExt` (`kFPCatalogChanged`, `-5037`).
     ///
     /// Incremented whenever the volume's directory tree or searchable catalog metadata changes
@@ -258,6 +269,10 @@ extension AFPServerVolume {
     public var isDiskImage: Bool { false }
     public var isTimeMachineTarget: Bool { false }
     public var quotaMegabytes: UInt64? { nil }
+    public var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap { .none }
+    public var macEncoding: MacScriptEncoding { .macRoman }
+    public var unicodeNormalization: AFPUnicodeNormalization { .nfc }
+    public var autoRestoreTypeCreator: Bool { false }
 
     /// Volumes that keep no Finder info accept the call and keep nothing,
     /// which is what every volume did before the call existed.
@@ -283,6 +298,8 @@ extension AFPServerVolume {
 
     public func updateTimeMachineMetadata(isTimeMachineTarget: Bool?, quotaMegabytes: UInt64??) {}
 
+    public func updateQuirkGuardMetadata(legacyVolumeSizeCap: AFPLegacyVolumeSizeCap?, autoRestoreTypeCreator: Bool?) {}
+
     public func catalogModificationStamp() async -> UInt64 { 0 }
 }
 
@@ -299,17 +316,23 @@ private final class LocalVolumeMetadataBox: @unchecked Sendable {
     private var _isReadOnly: Bool
     private var _isTimeMachineTarget: Bool
     private var _quotaMegabytes: UInt64?
+    private var _legacyVolumeSizeCap: AFPLegacyVolumeSizeCap
+    private var _autoRestoreTypeCreator: Bool
 
     init(
         name: String,
         isReadOnly: Bool,
         isTimeMachineTarget: Bool = false,
-        quotaMegabytes: UInt64? = nil
+        quotaMegabytes: UInt64? = nil,
+        legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none,
+        autoRestoreTypeCreator: Bool = false
     ) {
         self._name = name
         self._isReadOnly = isReadOnly
         self._isTimeMachineTarget = isTimeMachineTarget
         self._quotaMegabytes = (quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil
+        self._legacyVolumeSizeCap = legacyVolumeSizeCap
+        self._autoRestoreTypeCreator = autoRestoreTypeCreator
     }
 
     var name: String {
@@ -330,6 +353,16 @@ private final class LocalVolumeMetadataBox: @unchecked Sendable {
     var quotaMegabytes: UInt64? {
         get { lock.withLock { _quotaMegabytes } }
         set { lock.withLock { _quotaMegabytes = (newValue ?? 0) > 0 ? newValue : nil } }
+    }
+
+    var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap {
+        get { lock.withLock { _legacyVolumeSizeCap } }
+        set { lock.withLock { _legacyVolumeSizeCap = newValue } }
+    }
+
+    var autoRestoreTypeCreator: Bool {
+        get { lock.withLock { _autoRestoreTypeCreator } }
+        set { lock.withLock { _autoRestoreTypeCreator = newValue } }
     }
 }
 
@@ -577,6 +610,10 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     public nonisolated var isReadOnly: Bool { metadata.isReadOnly }
     public nonisolated var isTimeMachineTarget: Bool { metadata.isTimeMachineTarget }
     public nonisolated var quotaMegabytes: UInt64? { metadata.quotaMegabytes }
+    public nonisolated var legacyVolumeSizeCap: AFPLegacyVolumeSizeCap { metadata.legacyVolumeSizeCap }
+    public nonisolated var autoRestoreTypeCreator: Bool { metadata.autoRestoreTypeCreator }
+    public nonisolated let macEncoding: MacScriptEncoding
+    public nonisolated let unicodeNormalization: AFPUnicodeNormalization
     /// When `true`, synthesizes HFS FinderInfo type `'dimg'` (`0x64696D67`) / creator `'ddsk'` (`0x6464736B`)
     /// for `.img`/`.dmg`/`.dsk`/`.smi` files that lack persisted FinderInfo.
     ///
@@ -586,23 +623,27 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     /// File Type is not `'dimg'`.
     public nonisolated let synthesizeDiskImageFinderInfo: Bool
 
-    // Node ID tracking (keyed by ASIP 6.2.0 MacRoman FastRelString folded path bytes)
+    // Node ID tracking (keyed by script-aware folded path bytes)
     private var pathToNodeID: [[UInt8]: UInt32] = [:]
     private var nodeIDToPath: [UInt32: String] = [:]
     /// In-memory cache of 32-byte Classic Mac HFS FinderInfo set via `FPSetFileDirParms` (`0x23`),
-    /// `FPSetFileParms` (`0x1E`), or `FPSetDirParms` (`0x1D`), keyed by folded MacRoman path.
+    /// `FPSetFileParms` (`0x1E`), or `FPSetDirParms` (`0x1D`), keyed by folded path.
     /// On macOS, FinderInfo is also persisted to the `com.apple.FinderInfo` xattr via
     /// ``MetadataPreserver`` so it survives server restarts without colliding with raw `._*`
     /// resource-fork sidecars on Linux.
     private var finderInfoCache: [[UInt8]: Data] = [:]
+    /// Cached Fix-a-Fork auto-detected HFS Type/Creator keyed by folded path and validated
+    /// against `(modificationDate, dataForkLength)` so repeated directory enumerations avoid
+    /// redundant header reads.
+    private var fixAForkCache: [[UInt8]: (modDate: UInt32, size: Int64, restored: (type: Utilities.FourCharCode, creator: Utilities.FourCharCode)?)] = [:]
     /// In-memory cache of 6-byte ProDOS Info (bit 13 `0x2000`; *Inside AppleTalk* p. 13-18)
-    /// for Apple IIgs GS/OS clients, keyed by folded MacRoman path.
+    /// for Apple IIgs GS/OS clients, keyed by folded path.
     private var proDOSInfoCache: [[UInt8]: AFPProDOSInfo] = [:]
     /// In-memory cache of AFP file/directory attribute bits (bit 0 `0x0001`; *Inside AppleTalk* pp. 13-17, 13-20–13-21)
-    /// set via `FPSetFileParms`/`FPSetDirParms`/`FPSetFileDirParms`, keyed by folded MacRoman path.
+    /// set via `FPSetFileParms`/`FPSetDirParms`/`FPSetFileDirParms`, keyed by folded path.
     private var attributesCache: [[UInt8]: UInt16] = [:]
     /// In-memory cache of AFP Backup Dates (bit 4 `0x0010`; *Inside AppleTalk* p. 13-22)
-    /// set via `FPSetFileParms`/`FPSetDirParms`/`FPSetFileDirParms`, keyed by folded MacRoman path.
+    /// set via `FPSetFileParms`/`FPSetDirParms`/`FPSetFileDirParms`, keyed by folded path.
     private var backupDateCache: [[UInt8]: UInt32] = [:]
     /// Monotonic counter incremented on every catalog mutation so `FPCatSearch` / `FPCatSearchExt`
     /// detects stale `CatPosition` cursors and returns `kFPCatalogChanged` (`-5037`).
@@ -616,21 +657,29 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         readOnly: Bool = false,
         synthesizeDiskImageFinderInfo: Bool = false,
         isTimeMachineTarget: Bool = false,
-        quotaMegabytes: UInt64? = nil
+        quotaMegabytes: UInt64? = nil,
+        legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none,
+        macEncoding: MacScriptEncoding = .macRoman,
+        unicodeNormalization: AFPUnicodeNormalization = .nfc,
+        autoRestoreTypeCreator: Bool = false
     ) {
         self.metadata = LocalVolumeMetadataBox(
             name: name,
             isReadOnly: readOnly,
             isTimeMachineTarget: isTimeMachineTarget,
-            quotaMegabytes: quotaMegabytes
+            quotaMegabytes: quotaMegabytes,
+            legacyVolumeSizeCap: legacyVolumeSizeCap,
+            autoRestoreTypeCreator: autoRestoreTypeCreator
         )
         self.quotaTracker = VolumeQuotaTracker(rootPath: rootPath, quotaMegabytes: quotaMegabytes)
         self.volumeID = volumeID
         self.rootPath = rootPath
+        self.macEncoding = macEncoding
+        self.unicodeNormalization = unicodeNormalization
         self.synthesizeDiskImageFinderInfo = synthesizeDiskImageFinderInfo
 
         // Root directory is always nodeID 2
-        pathToNodeID[Self.foldedPathKey("")] = 2
+        pathToNodeID[Self.foldedPathKey("", encoding: macEncoding)] = 2
         nodeIDToPath[2] = ""
     }
 
@@ -659,6 +708,18 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         if let quotaMegabytes {
             metadata.quotaMegabytes = quotaMegabytes
             quotaTracker.setQuotaMegabytes(quotaMegabytes)
+        }
+    }
+
+    public nonisolated func updateQuirkGuardMetadata(
+        legacyVolumeSizeCap: AFPLegacyVolumeSizeCap?,
+        autoRestoreTypeCreator: Bool?
+    ) {
+        if let legacyVolumeSizeCap {
+            metadata.legacyVolumeSizeCap = legacyVolumeSizeCap
+        }
+        if let autoRestoreTypeCreator {
+            metadata.autoRestoreTypeCreator = autoRestoreTypeCreator
         }
     }
 
@@ -772,11 +833,11 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         let relativePath = try resolveExistingPath(directoryID: directoryID, path: path)
         logger.debug("Volume.getFileDirParams: dirID=\(directoryID) path='\(path)' -> relativePath='\(relativePath)'")
 
-        // Root directory check: empty path, or path equals volume name via MacRoman FastRelString
+        // Root directory check: empty path, or path equals volume name under active Mac script folding
         // (Mac OS 7 sometimes passes the volume name as the path to query root; ASIP 6.2.0 s1[0x2904c])
         let isRoot = relativePath.isEmpty
-            || MacRomanFastRelString.equal(relativePath, Self.hostName(name))
-            || MacRomanFastRelString.equal(path, name)
+            || macEncoding.equal(relativePath, Self.hostName(name))
+            || macEncoding.equal(path, name)
 
         if isRoot {
             // Root directory
@@ -785,7 +846,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             info.parentDirectoryID = 1  // Parent of root is 1 (volume)
             info.isDirectory = true
             info.name = name
-            let rootKey = Self.foldedPathKey("")
+            let rootKey = foldedPathKey("")
             info.attributes = attributesCache[rootKey] ?? 0
             info.backupDate = backupDateCache[rootKey] ?? 0x8000_0000
             info.proDOSInfo = (proDOSInfoCache[rootKey] ?? AFPProDOSInfo.defaultDirectory).wireData
@@ -872,7 +933,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             }
         }
 
-        let foldedKey = Self.foldedPathKey(relativePath)
+        let foldedKey = foldedPathKey(relativePath)
         // Inside AppleTalk pp. 13-71: enforce DeleteInhibit (0x0100) with kFPObjectLocked (-5032)
         // (remapped to kFPAccessDenied -5000 by AFPSessionHandler on AFP 1.1 sessions).
         if let attrs = attributesCache[foldedKey], (attrs & 0x0100) != 0 {
@@ -911,6 +972,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             nodeIDToPath.removeValue(forKey: removedID)
         }
         finderInfoCache.removeValue(forKey: foldedKey)
+        fixAForkCache.removeValue(forKey: foldedKey)
         proDOSInfoCache.removeValue(forKey: foldedKey)
         attributesCache.removeValue(forKey: foldedKey)
         backupDateCache.removeValue(forKey: foldedKey)
@@ -933,8 +995,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError.objectNotFound
         }
 
-        // Allow case-only rename of the same item, but reject colliding with a different MacRoman entry
-        let isSameEntry = MacRomanFastRelString.equal(
+        // Allow case-only rename of the same item, but reject colliding with a different entry
+        let isSameEntry = macEncoding.equal(
             Self.macName((relativePath as NSString).lastPathComponent),
             newName
         )
@@ -949,7 +1011,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
         // Inside AppleTalk pp. 13-130: enforce RenameInhibit (0x0080) with kFPObjectLocked (-5032)
         // (remapped to kFPAccessDenied -5000 by AFPSessionHandler on AFP 1.1 sessions).
-        let oldKey = Self.foldedPathKey(relativePath)
+        let oldKey = foldedPathKey(relativePath)
         if let attrs = attributesCache[oldKey], (attrs & 0x0080) != 0 {
             throw AFPVolumeError(.objectLocked, "RenameInhibit set")
         }
@@ -968,8 +1030,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             try? FileManager.default.moveItem(at: srcFork, to: dstFork)
         }
 
-        // Update nodeID, FinderInfo, ProDOSInfo, and attributes caches (keyed by folded MacRoman path)
-        let newKey = Self.foldedPathKey(newRelative)
+        // Update nodeID, FinderInfo, ProDOSInfo, and attributes caches (keyed by folded path)
+        let newKey = foldedPathKey(newRelative)
         if let nodeID = pathToNodeID.removeValue(forKey: oldKey) {
             pathToNodeID[newKey] = nodeID
             nodeIDToPath[nodeID] = newRelative
@@ -977,6 +1039,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         if let fi = finderInfoCache.removeValue(forKey: oldKey) {
             finderInfoCache[newKey] = fi
         }
+        fixAForkCache.removeValue(forKey: oldKey)
         if let pd = proDOSInfoCache.removeValue(forKey: oldKey) {
             proDOSInfoCache[newKey] = pd
         }
@@ -993,13 +1056,37 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
     public func move(directoryID: UInt32, path: String, to destinationID: UInt32, newName: String?) async throws {
         if isReadOnly { throw AFPVolumeError.volLocked }
-        let newHostLeaf = try newName.map { try hostElement($0) }
         let relativePath = try resolveExistingPath(directoryID: directoryID, path: path)
         guard !relativePath.isEmpty, FileManager.default.fileExists(atPath: try contained(relativePath).path) else {
             throw AFPVolumeError.objectNotFound
         }
         guard let destinationDir = nodeIDToPath[destinationID] else { throw AFPVolumeError.objectNotFound }
-        let name = newHostLeaf ?? (relativePath as NSString).lastPathComponent
+
+        // Netatalk #3574: On AFP 2.x drag-moves of a >31-char host file or folder, Classic Finder
+        // sends `FPMoveAndRename` with `newName` equal to the CNID-mangled `foo#CNID.ext` name
+        // it originally saw. Detect a move-without-rename and preserve the full host filename!
+        let sourceNodeID = getOrCreateNodeID(for: relativePath)
+        let sourceHostLeaf = (relativePath as NSString).lastPathComponent
+        let sourceHostMacName = Self.macName(sourceHostLeaf)
+        let preserveOriginalName = AFPLongNameMangler.isMangledMoveWithoutRename(
+            sourceHostMacName: sourceHostMacName,
+            sourceNodeID: sourceNodeID,
+            clientSourceName: path,
+            clientNewName: newName,
+            encoding: macEncoding
+        )
+
+        let name: String
+        let targetMacName: String
+        if preserveOriginalName {
+            name = sourceHostLeaf
+            targetMacName = sourceHostMacName
+        } else {
+            guard let explicitNewName = newName else { throw AFPVolumeError(.paramErr) }
+            name = try hostElement(explicitNewName)
+            targetMacName = explicitNewName
+        }
+
         let newPath = destinationDir.isEmpty ? name : destinationDir + "/" + name
         // A directory cannot move into itself or one of its descendants.
         if destinationDir == relativePath || destinationDir.hasPrefix(relativePath + "/") {
@@ -1008,7 +1095,6 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         if newPath == relativePath { return }
         let source = try contained(relativePath)
         let destination = try contained(newPath)
-        let targetMacName = newName ?? Self.macName((relativePath as NSString).lastPathComponent)
         if try FileManager.default.fileExists(atPath: destination.path)
             || findMatchingChild(in: destinationDir, macName: targetMacName) != nil {
             throw AFPVolumeError.objectExists
@@ -1027,14 +1113,15 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         let snapshot = nodeIDToPath
         for (nodeID, oldPath) in snapshot where oldPath == relativePath || oldPath.hasPrefix(relativePath + "/") {
             let moved = newPath + oldPath.dropFirst(relativePath.count)
-            let oldKey = Self.foldedPathKey(oldPath)
-            let newKey = Self.foldedPathKey(moved)
+            let oldKey = foldedPathKey(oldPath)
+            let newKey = foldedPathKey(moved)
             pathToNodeID.removeValue(forKey: oldKey)
             pathToNodeID[newKey] = nodeID
             nodeIDToPath[nodeID] = moved
             if let fi = finderInfoCache.removeValue(forKey: oldKey) {
                 finderInfoCache[newKey] = fi
             }
+            fixAForkCache.removeValue(forKey: oldKey)
             if let pd = proDOSInfoCache.removeValue(forKey: oldKey) {
                 proDOSInfoCache[newKey] = pd
             }
@@ -1066,7 +1153,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError.objectNotFound
         }
         let resolvedURL = fullPath.resolvingSymlinksInPath()
-        let foldedKey = Self.foldedPathKey(relativePath)
+        let foldedKey = foldedPathKey(relativePath)
 
         // Validate directory ProDOS File Type ($0F required per Inside AppleTalk p. 13-18)
         // before mutating any state so a failed call leaves the object unchanged.
@@ -1172,7 +1259,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         let readOnly = isReadOnly || (accessMode & 0x0002) == 0  // No write access
         // Inside AppleTalk p. 13-118: enforce WriteInhibit (0x0020) when opening for write
         // with kFPObjectLocked (-5032) (remapped to kFPAccessDenied -5000 on AFP 1.1).
-        if !readOnly, let attrs = attributesCache[Self.foldedPathKey(relativePath)], (attrs & 0x0020) != 0 {
+        if !readOnly, let attrs = attributesCache[foldedPathKey(relativePath)], (attrs & 0x0020) != 0 {
             throw AFPVolumeError(.objectLocked, "WriteInhibit set")
         }
         logger.debug("openFork: isReadOnly=\(isReadOnly) accessMode=0x\(accessMode.hex(4)) calculated readOnly=\(readOnly)")
@@ -1206,7 +1293,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         guard !macName.isEmpty, macName != ".", macName != "..", !macName.contains(":"), !macName.contains("\0") else {
             throw AFPVolumeError(.paramErr, "bad name")
         }
-        return Self.hostName(macName)
+        let normalized = unicodeNormalization.normalize(macName)
+        return Self.hostName(normalized)
     }
 
     /// Mac name → host file name (`/` ↔ `:`).
@@ -1274,39 +1362,47 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         return basePath + "/" + path
     }
 
-    /// Canonical ASIP 6.2.0 `FastRelString` cache key for a host-relative path:
+    /// Canonical script-aware folded cache key for a host-relative path:
     /// converts each `/`-separated host component back to its Mac name (`:` ↔ `/`), folds via
-    /// `MacRomanFastRelString.foldKey`, and joins components with `0x00` (never valid in an AFP name).
-    private static func foldedPathKey(_ relativePath: String) -> [UInt8] {
+    /// `encoding.foldKey` (preserving Shift-JIS trail bytes and authentic MacRoman `FastRelString`
+    /// semantics), and joins components with `0x00` (never valid in an AFP name).
+    private static func foldedPathKey(_ relativePath: String, encoding: MacScriptEncoding = .macRoman) -> [UInt8] {
         guard !relativePath.isEmpty else { return [] }
         var key: [UInt8] = []
         let parts = relativePath.split(separator: "/", omittingEmptySubsequences: false)
         for (idx, part) in parts.enumerated() {
             if idx > 0 { key.append(0x00) }
-            key.append(contentsOf: MacRomanFastRelString.foldKey(Self.macName(String(part))))
+            key.append(contentsOf: encoding.foldKey(Self.macName(String(part))))
         }
         return key
     }
 
-    /// Scan `dirPath` for an existing child whose Mac name matches `macName` under authentic
-    /// ASIP 6.2.0 `FastRelString` rules (ASCII case, 13 Table D-2 pairs, `0xCA` NBSP ↔ `0x20` Space;
-    /// System 6/7 accented letters do NOT fold).
+    private func foldedPathKey(_ relativePath: String) -> [UInt8] {
+        Self.foldedPathKey(relativePath, encoding: macEncoding)
+    }
+
+    /// Scan `dirPath` for an existing child whose Mac name matches `macName` under the volume's
+    /// configured Mac script folding (`MacRoman` `FastRelString` or Shift-JIS ASCII-only folding)
+    /// with NFC canonical equivalence so NFC/NFD host filenames match seamlessly.
     private func findMatchingChild(in dirPath: String, macName: String) throws -> String? {
         let dirURL = try contained(dirPath)
         guard let entries = try? FileManager.default.contentsOfDirectory(atPath: dirURL.path) else {
             return nil
         }
+        let canonicalTarget = UnicodeCanonicalNormalizer.toNFC(macName)
         for entry in entries where !entry.hasPrefix(".") {
-            if MacRomanFastRelString.equal(Self.macName(entry), macName) {
+            let entryMacName = Self.macName(entry)
+            if macEncoding.equal(entryMacName, macName)
+                || macEncoding.equal(UnicodeCanonicalNormalizer.toNFC(entryMacName), canonicalTarget) {
                 return entry
             }
         }
         return nil
     }
 
-    /// Resolve `(directoryID, path)` to an existing host-relative path, falling back to an
-    /// authentic ASIP 6.2.0 `FastRelString` directory scan when direct lookup misses (or on
-    /// case-insensitive host filesystems where Unicode folding differs from MacRoman `FastRelString`).
+    /// Resolve `(directoryID, path)` to an existing host-relative path, falling back to a
+    /// script-aware directory scan and AFP 2.x CNID-mangled `#<HEX>` demangling (`Netatalk #3574`)
+    /// when direct lookup misses.
     private func resolveExistingPath(directoryID: UInt32, path: String) throws -> String {
         let basePath = nodeIDToPath[directoryID] ?? ""
         if path.isEmpty {
@@ -1316,7 +1412,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         let direct = join(basePath, hostLeaf)
         if let directURL = try? contained(direct),
            FileManager.default.fileExists(atPath: directURL.path) {
-            // Confirm exact FastRelString match against on-disk entry so non-folding System 6/7
+            // Confirm exact script match against on-disk entry so non-folding System 6/7
             // accented characters (e.g. á 0x87 vs Á 0xE7) don't falsely alias on case-insensitive APFS.
             if let matched = try findMatchingChild(in: basePath, macName: path) {
                 return join(basePath, matched)
@@ -1327,11 +1423,31 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         if let matched = try findMatchingChild(in: basePath, macName: path) {
             return join(basePath, matched)
         }
+        // Netatalk #3574: Demangle AFP 2.x `prefix#CNID[.ext]` back to the full >31-char host file
+        // if the CNID belongs to a direct child of `basePath` and its mangled name matches `path`.
+        if let cnid = AFPLongNameMangler.parseMangledCNID(from: path),
+           let candidateRelative = nodeIDToPath[cnid],
+           !candidateRelative.isEmpty {
+            let candidateParent = (candidateRelative as NSString).deletingLastPathComponent
+            if candidateParent == basePath,
+               let candidateURL = try? contained(candidateRelative),
+               FileManager.default.fileExists(atPath: candidateURL.path) {
+                let candidateMacName = Self.macName((candidateRelative as NSString).lastPathComponent)
+                let expectedMangled = AFPLongNameMangler.mangledName(
+                    for: candidateMacName,
+                    nodeID: cnid,
+                    encoding: macEncoding
+                )
+                if macEncoding.equal(expectedMangled, path) {
+                    return candidateRelative
+                }
+            }
+        }
         return direct
     }
 
     private func getOrCreateNodeID(for path: String) -> UInt32 {
-        let key = Self.foldedPathKey(path)
+        let key = foldedPathKey(path)
         if let existing = pathToNodeID[key] {
             return existing
         }
@@ -1373,13 +1489,46 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
             // Load persisted 32-byte HFS FinderInfo: check in-memory cache first (populated by
             // `FPSetFileDirParms` on both macOS and Linux), then macOS `com.apple.FinderInfo` xattr.
-            let foldedKey = Self.foldedPathKey(relativePath)
+            let foldedKey = foldedPathKey(relativePath)
             info.attributes = attributesCache[foldedKey] ?? 0
             info.backupDate = backupDateCache[foldedKey] ?? 0x8000_0000
             if let cachedFinderInfo = finderInfoCache[foldedKey], cachedFinderInfo.count == 32 {
                 info.finderInfo = cachedFinderInfo
             } else if let storedFinderInfo = MetadataPreserver.getFinderInfo(at: resolvedURL.path) {
                 info.finderInfo = storedFinderInfo.data
+            }
+
+            // Optional Fix-a-Fork automatic HFS Type/Creator restoration: when enabled on this
+            // volume and the file has no existing Type/Creator (bytes 0..<8 all zero), sniff its
+            // magic bytes / extension via FileTypeDetector and populate fdType/fdCreator without
+            // ever overwriting persisted FinderInfo.
+            if autoRestoreTypeCreator {
+                let hasTypeCreator = info.finderInfo.count >= 8
+                    && info.finderInfo.prefix(8).contains(where: { $0 != 0 })
+                if !hasTypeCreator {
+                    let restored: (type: Utilities.FourCharCode, creator: Utilities.FourCharCode)?
+                    if let cached = fixAForkCache[foldedKey],
+                       cached.modDate == info.modificationDate,
+                       cached.size == info.dataForkLength {
+                        restored = cached.restored
+                    } else {
+                        let detected = FileTypeDetector.detect(path: resolvedURL.path).map { tc in
+                            (type: Utilities.FourCharCode(tc.type), creator: Utilities.FourCharCode(tc.creator))
+                        }
+                        fixAForkCache[foldedKey] = (
+                            modDate: info.modificationDate,
+                            size: info.dataForkLength,
+                            restored: detected
+                        )
+                        restored = detected
+                    }
+                    if let restored {
+                        var fixedFinderInfo = FinderInfo(data: info.finderInfo, isDirectory: false)
+                        fixedFinderInfo.fileType = restored.type
+                        fixedFinderInfo.creator = restored.creator
+                        info.finderInfo = fixedFinderInfo.data
+                    }
+                }
             }
 
             // Load cached 6-byte ProDOS Info or derive from FinderInfo per Inside AppleTalk p. 13-19.
@@ -1411,7 +1560,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             }
         } else {
             // Load cached/persisted folder FinderInfo (DInfo + DXInfo) when set via FPSetDirParms.
-            let foldedKey = Self.foldedPathKey(relativePath)
+            let foldedKey = foldedPathKey(relativePath)
             info.attributes = attributesCache[foldedKey] ?? 0
             info.backupDate = backupDateCache[foldedKey] ?? 0x8000_0000
             info.proDOSInfo = (proDOSInfoCache[foldedKey] ?? AFPProDOSInfo.defaultDirectory).wireData
