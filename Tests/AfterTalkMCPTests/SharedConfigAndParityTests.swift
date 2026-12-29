@@ -502,6 +502,7 @@ struct SharedConfigAndParityTests {
                 "target": .string("127.0.0.1:\(port)"),
                 "action": .string("status"),
                 "transport": .object(["type": .string("udp")]),
+                "timeout_seconds": .double(10.0),
             ]
         )
         #expect(statusRes.isError != true)
@@ -530,6 +531,24 @@ struct SharedConfigAndParityTests {
         await client.disconnect()
         await server.stop()
         await backend.shutdown()
+    }
+
+    @Test("MCP.Value.numericDoubleValue preserves whole-number Doubles round-tripped through JSON")
+    func testNumericDoubleValueJSONRoundTrip() throws {
+        // JSON encodes Double(10.0) as `10`, which MCP.Value decodes as `.int(10)`.
+        // Verify numericDoubleValue still returns 10.0 rather than falling back to defaults.
+        let encoded = try JSONEncoder().encode(Value.object([
+            "whole_double": .double(10.0),
+            "fractional_double": .double(2.5),
+            "integer": .int(7),
+            "non_numeric": .string("10"),
+        ]))
+        let decoded = try JSONDecoder().decode(Value.self, from: encoded)
+        let obj = try #require(decoded.objectValue)
+        #expect(obj["whole_double"]?.numericDoubleValue == 10.0)
+        #expect(obj["fractional_double"]?.numericDoubleValue == 2.5)
+        #expect(obj["integer"]?.numericDoubleValue == 7.0)
+        #expect(obj["non_numeric"]?.numericDoubleValue == nil)
     }
 
     @Test("MCP service_action supports retro_proxy live logs/presets/config update and stateless arap/netboot queries")

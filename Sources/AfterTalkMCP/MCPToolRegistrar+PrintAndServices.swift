@@ -98,7 +98,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "service_list",
-            description: "List all configured and running host-side AfterTalk daemons (packet_monitor, afp_server, print_server, router, macip, time_server, netboot, retro_proxy, arap, adsp_bridge). Host-only; no remote Mac software required.",
+            description: "List all configured and running host-side AfterTalk daemons (packet_monitor, afp_server, print_server, airprint_bridge, router, macip, time_server, netboot, retro_proxy, arap, adsp_bridge). Host-only; no remote Mac software required.",
             inputSchema: objSchema(properties: [
                 "kind": ["type": "string"],
             ]),
@@ -109,10 +109,10 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "service_start",
-            description: "Start a host-side AfterTalk daemon using canonical shared library defaults: afp_server (shared folders + live read-only classic disk image volumes .dsk/.img/.iso/.toast/.hda/.smi), print_server/lpr (supports all 5 classic printer types + green_bar + pdf/png/raw/ps/cups), router, macip, time_server (TimeLord ATP + SNTP), netboot (PowerPC BSDP 2.0 + optional NetBoot 1.0 BOOTP + Apple IIgs/IIe a2boot ATP & AFP 1.1/2.0), retro_proxy (HTTP transform + TLS bridge presets/forwards), arap (unified ARAP & PPP dial-in over serial/TCP with auto-detect + router bridge + userspace NAT), adsp_bridge, or packet_monitor.",
+            description: "Start a host-side AfterTalk daemon using canonical shared library defaults: afp_server (shared folders + live read-only classic disk image volumes .dsk/.img/.iso/.toast/.hda/.smi), print_server/lpr (supports all 5 classic printer types + green_bar + pdf/png/raw/ps/cups), airprint_bridge/airprint (IPP 2.0 + Bonjour _ipp._tcp/_universal bridge to AppleTalk printers), router, macip, time_server (TimeLord ATP + SNTP), netboot (PowerPC BSDP 2.0 + optional NetBoot 1.0 BOOTP + Apple IIgs/IIe a2boot ATP & AFP 1.1/2.0), retro_proxy (HTTP transform + TLS bridge presets/forwards), arap (unified ARAP & PPP dial-in over serial/TCP with auto-detect + router bridge + userspace NAT), adsp_bridge, or packet_monitor.",
             inputSchema: objSchema(
                 properties: [
-                    "kind": ["type": "string", "enum": ["packet_monitor", "afp_server", "print_server", "print", "lpr", "router", "macip", "time_server", "netboot", "retro_proxy", "arap", "adsp_bridge"]],
+                    "kind": ["type": "string", "enum": ["packet_monitor", "afp_server", "print_server", "print", "lpr", "airprint_bridge", "airprint", "router", "macip", "time_server", "netboot", "retro_proxy", "arap", "adsp_bridge"]],
                     "config": ["type": "object", "description": "Kind-specific configuration object parsed by MCPServiceConfigParser with single-source-of-truth library defaults."],
                     "service_id": ["type": "string"],
                 ],
@@ -161,7 +161,7 @@ extension MCPToolRegistrar {
 
         await ctx.add(Tool(
             name: "service_action",
-            description: "Execute a live control or inspection action on a host-side AfterTalk service (afp_server: list_volumes/add_volume/remove_volume/update_volume/broadcast_message/disconnect_session/disconnect_peer/cancel_shutdown/set_login_message; packet_monitor: clear/set_filters/select_packet; print_server: list_jobs; retro_proxy: clear_log/get_logs/update_config/list_presets; netboot: list_images/reload_images; arap: disconnect_client/list_serial_ports; router: broadcast_rtmp).",
+            description: "Execute a live control or inspection action on a host-side AfterTalk service (afp_server: list_volumes/add_volume/remove_volume/update_volume/broadcast_message/disconnect_session/disconnect_peer/cancel_shutdown/set_login_message; packet_monitor: clear/set_filters/select_packet; print_server: list_jobs; airprint_bridge: list_printers/list_jobs; retro_proxy: clear_log/get_logs/update_config/list_presets; netboot: list_images/reload_images; arap: disconnect_client/list_serial_ports; router: broadcast_rtmp).",
             inputSchema: objSchema(
                 properties: [
                     "service_id": ["type": "string"],
@@ -172,7 +172,7 @@ extension MCPToolRegistrar {
             ),
             annotations: [.openWorld]
         ), isMutating: { args in
-            let readOnlyActions: Set<String> = ["list_volumes", "list_jobs", "get_logs", "list_presets", "list_images", "list_serial_ports"]
+            let readOnlyActions: Set<String> = ["list_volumes", "list_jobs", "list_printers", "get_logs", "list_presets", "list_images", "list_serial_ports"]
             let action = args["action"]?.stringValue?.lowercased() ?? ""
             return !readOnlyActions.contains(action)
         }) { args, _ in

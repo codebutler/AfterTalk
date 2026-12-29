@@ -36,6 +36,7 @@ import AppleNetworkAssistant
 import ClassicMacArchives
 import MacIPGateway
 import PAPProtocol
+import AirPrintBridge
 import PPCToolbox
 import TimeServer
 import ARAPServer
@@ -117,6 +118,10 @@ public actor StandaloneMCPBackend: AfterTalkMCPBackend {
             io: (any AppleTalkDatagramIO)?,
             jobs: PrintJobRecorder,
             configSummary: Value
+        )
+        case airPrintBridge(
+            bridge: AirPrintBridge,
+            io: (any AppleTalkDatagramIO)?
         )
         case router(router: AppleTalkRouter)
         case macip(gateway: MacIPGateway, io: any AppleTalkDatagramIO)

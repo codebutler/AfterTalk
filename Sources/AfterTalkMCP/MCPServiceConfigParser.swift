@@ -22,8 +22,10 @@ public import ARAPServer
 public import MacIPGateway
 public import NetBootServer
 public import PAPProtocol
+public import AirPrintBridge
 public import RetroProxy
 public import TimeServer
+import Utilities
 
 // MARK: - Parsed MCP Service Configurations
 
@@ -40,6 +42,8 @@ public enum MCPServiceConfigParser {
         public let readOnly: Bool
         public let isTimeMachineTarget: Bool
         public let quotaMegabytes: UInt64?
+        public let legacyVolumeSizeCap: AFPLegacyVolumeSizeCap
+        public let autoRestoreTypeCreator: Bool
 
         public var isDiskImage: Bool { kind == .diskImage }
 
@@ -49,7 +53,9 @@ public enum MCPServiceConfigParser {
             kind: AFPSharedVolumeKind = .folder,
             readOnly: Bool = false,
             isTimeMachineTarget: Bool = false,
-            quotaMegabytes: UInt64? = nil
+            quotaMegabytes: UInt64? = nil,
+            legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none,
+            autoRestoreTypeCreator: Bool = false
         ) {
             self.localPath = localPath
             self.name = name
@@ -57,6 +63,8 @@ public enum MCPServiceConfigParser {
             self.readOnly = (kind == .diskImage) ? true : readOnly
             self.isTimeMachineTarget = (kind == .diskImage) ? false : (isTimeMachineTarget && !readOnly)
             self.quotaMegabytes = (kind == .diskImage) ? nil : quotaMegabytes
+            self.legacyVolumeSizeCap = legacyVolumeSizeCap
+            self.autoRestoreTypeCreator = (kind == .diskImage) ? false : autoRestoreTypeCreator
         }
     }
 
@@ -85,6 +93,67 @@ public enum MCPServiceConfigParser {
         let defaultReadOnly = cfg["read_only"]?.boolValue ?? false
         let defaultTimeMachine = cfg["time_machine"]?.boolValue ?? false
         let defaultQuotaMB: UInt64? = cfg["quota_mb"]?.intValue.flatMap { $0 > 0 ? UInt64($0) : nil }
+        let defaultLegacyCap: AFPLegacyVolumeSizeCap
+        if let rawCap = cfg["legacy_volume_cap"]?.stringValue {
+            guard let parsed = AFPLegacyVolumeSizeCap.parse(rawCap) else {
+                throw AfterTalkMCPError.invalidArgument("Invalid legacy_volume_cap '\(rawCap)'. Expected 'none', '2gb', or '4gb'.")
+            }
+            defaultLegacyCap = parsed
+        } else {
+            defaultLegacyCap = .none
+        }
+        let defaultFixAFork = cfg["fix_a_fork"]?.boolValue
+            ?? cfg["auto_restore_type_creator"]?.boolValue
+            ?? false
+
+        let macEncoding: MacScriptEncoding
+        if let rawEnc = cfg["mac_encoding"]?.stringValue {
+            guard let parsed = MacScriptEncoding.parse(rawEnc) else {
+                throw AfterTalkMCPError.invalidArgument("Invalid mac_encoding '\(rawEnc)'. Expected 'macroman' or 'shift-jis'.")
+            }
+            macEncoding = parsed
+        } else {
+            macEncoding = AFPServerConfig.Defaults.macEncoding
+        }
+
+        let unicodeNormalization: AFPUnicodeNormalization
+        if let rawNorm = cfg["unicode_normalization"]?.stringValue {
+            guard let parsed = AFPUnicodeNormalization.parse(rawNorm) else {
+                throw AfterTalkMCPError.invalidArgument("Invalid unicode_normalization '\(rawNorm)'. Expected 'nfc', 'nfd', or 'preserve'.")
+            }
+            unicodeNormalization = parsed
+        } else {
+            unicodeNormalization = AFPServerConfig.Defaults.unicodeNormalization
+        }
+
+        var transportUAMPolicy: AFPTransportUAMPolicy = AFPServerConfig.Defaults.transportUAMPolicy
+        if let rawPreset = cfg["uam_policy"]?.stringValue {
+            guard let parsed = AFPTransportUAMPolicy.preset(named: rawPreset) else {
+                throw AfterTalkMCPError.invalidArgument("Invalid uam_policy '\(rawPreset)'. Expected 'uniform', 'strict-tcp', or 'modern-tcp'.")
+            }
+            transportUAMPolicy = parsed
+        }
+        if let atList = Self.parseUAMValue(cfg["appletalk_uams"]) {
+            transportUAMPolicy.localTalkUAMs = atList
+            transportUAMPolicy.etherTalkUAMs = atList
+        } else if cfg["appletalk_uams"] != nil {
+            throw AfterTalkMCPError.invalidArgument("Invalid appletalk_uams list. Expected UAM names (guest, cleartext, randnum, 2way, dhcast128, dhx2).")
+        }
+        if let ltList = Self.parseUAMValue(cfg["localtalk_uams"]) {
+            transportUAMPolicy.localTalkUAMs = ltList
+        } else if cfg["localtalk_uams"] != nil {
+            throw AfterTalkMCPError.invalidArgument("Invalid localtalk_uams list.")
+        }
+        if let etList = Self.parseUAMValue(cfg["ethertalk_uams"]) {
+            transportUAMPolicy.etherTalkUAMs = etList
+        } else if cfg["ethertalk_uams"] != nil {
+            throw AfterTalkMCPError.invalidArgument("Invalid ethertalk_uams list.")
+        }
+        if let tcpList = Self.parseUAMValue(cfg["tcp_uams"]) {
+            transportUAMPolicy.tcpUAMs = tcpList
+        } else if cfg["tcp_uams"] != nil {
+            throw AfterTalkMCPError.invalidArgument("Invalid tcp_uams list.")
+        }
 
         var parsedVolumes: [ParsedAFPVolumeSpec] = []
         if let volArray = cfg["volumes"]?.arrayValue {
@@ -127,13 +196,27 @@ public enum MCPServiceConfigParser {
                 } else {
                     volQuotaMB = defaultQuotaMB
                 }
+                let volLegacyCap: AFPLegacyVolumeSizeCap
+                if let rawCap = obj["legacy_volume_cap"]?.stringValue {
+                    guard let parsed = AFPLegacyVolumeSizeCap.parse(rawCap) else {
+                        throw AfterTalkMCPError.invalidArgument("Invalid volume legacy_volume_cap '\(rawCap)'. Expected 'none', '2gb', or '4gb'.")
+                    }
+                    volLegacyCap = parsed
+                } else {
+                    volLegacyCap = defaultLegacyCap
+                }
+                let volFixAFork = isDiskImage
+                    ? false
+                    : (obj["fix_a_fork"]?.boolValue ?? obj["auto_restore_type_creator"]?.boolValue ?? defaultFixAFork)
                 parsedVolumes.append(ParsedAFPVolumeSpec(
                     localPath: expandedPath,
                     name: volName,
                     kind: kind,
                     readOnly: volReadOnly,
                     isTimeMachineTarget: volTimeMachine,
-                    quotaMegabytes: volQuotaMB
+                    quotaMegabytes: volQuotaMB,
+                    legacyVolumeSizeCap: volLegacyCap,
+                    autoRestoreTypeCreator: volFixAFork
                 ))
             }
         }
@@ -249,6 +332,9 @@ public enum MCPServiceConfigParser {
             enableSLP: enableSLP,
             slpPort: slpPort,
             machineType: machineType,
+            transportUAMPolicy: transportUAMPolicy,
+            macEncoding: macEncoding,
+            unicodeNormalization: unicodeNormalization,
             allowGuest: allowGuest,
             users: users,
             allowChangePassword: allowChangePassword,
@@ -473,7 +559,7 @@ public enum MCPServiceConfigParser {
     public static func parseMacIP(_ cfg: [String: Value]) throws -> ParsedMacIPConfig {
         let socket = UInt8(clamping: cfg["socket"]?.intValue ?? Int(MacIPGatewayConfiguration.Defaults.socket))
         let mtu = cfg["mtu"]?.intValue ?? MacIPGatewayConfiguration.Defaults.mtu
-        let leaseDuration = cfg["lease_duration"]?.doubleValue ?? MacIPGatewayConfiguration.Defaults.leaseDuration
+        let leaseDuration = cfg["lease_duration"]?.numericDoubleValue ?? MacIPGatewayConfiguration.Defaults.leaseDuration
         let enableICMP = cfg["enable_icmp_proxy"]?.boolValue ?? MacIPGatewayConfiguration.Defaults.enableICMPProxy
 
         let config = try MacIPGatewayConfiguration.build(
@@ -654,6 +740,7 @@ public enum MCPServiceConfigParser {
                     let localPort = UInt16(obj["local_port"]?.intValue ?? Int(AppleTalkRouterConfig.Defaults.aurpLocalPort))
                     let passiveOnly = obj["passive_only"]?.boolValue ?? false
                     let phase1Transition = obj["phase1_transition"]?.boolValue ?? false
+                    let tashTalkHotplug = obj["tashtalk_hotplug"]?.boolValue ?? (cfg["tashtalk_hotplug"]?.boolValue ?? true)
                     structuredPorts.append(RouterPortConfig(
                         id: obj["id"]?.stringValue,
                         kind: kind,
@@ -665,7 +752,8 @@ public enum MCPServiceConfigParser {
                         preferredNode: preferredNode,
                         localPort: localPort,
                         passiveOnly: passiveOnly,
-                        phase1TransitionEnabled: phase1Transition
+                        phase1TransitionEnabled: phase1Transition,
+                        tashTalkHotplugEnabled: tashTalkHotplug
                     ))
                 }
             }
@@ -678,7 +766,7 @@ public enum MCPServiceConfigParser {
             ?? cfg["phase1_transition"]?.boolValue
             ?? AppleTalkRouterConfig.Defaults.phase1TransitionRouting
 
-        let config = try AppleTalkRouterConfig.build(
+        var config = try AppleTalkRouterConfig.build(
             portSpecs: portSpecs,
             additionalPorts: structuredPorts,
             aurpPeers: aurpPeers,
@@ -686,6 +774,13 @@ public enum MCPServiceConfigParser {
             aurpPassiveOnly: aurpPassive,
             phase1TransitionRouting: phase1TransitionRouting
         )
+        if let defaultHotplug = cfg["tashtalk_hotplug"]?.boolValue, !defaultHotplug {
+            config.ports = config.ports.map { port in
+                var copy = port
+                if copy.kind == .tashTalk { copy.tashTalkHotplugEnabled = false }
+                return copy
+            }
+        }
         guard !config.ports.isEmpty else {
             throw AfterTalkMCPError.invalidArgument("router requires config.ports (e.g. ['vmenet0:100-105:Engineering', 'ltoudp:200:LocalTalk']).")
         }
@@ -786,6 +881,90 @@ public enum MCPServiceConfigParser {
         )
     }
 
+    // MARK: 9. AirPrint / IPP 2.0 Printer Bridge
+
+    public struct ParsedAirPrintBridgeConfig: Sendable {
+        public let config: AirPrintBridgeConfiguration
+        public let transportSpec: TransportSpec?
+        public let attachAppleTalk: Bool
+    }
+
+    /// Parse MCP `airprint_bridge` / `airprint` config into ``AirPrintBridgeConfiguration``.
+    ///
+    /// Supports `printers: [{name, target, type?, zone?, address?, color?, enabled?}]` (or shorthand
+    /// string entries), `bind_host`, `port`, `enable_bonjour`, `zone`, and optional `transport` /
+    /// `attach_appletalk` (`false` lets loopback tests start the IPP listener without an Ethernet interface).
+    public static func parseAirPrintBridge(
+        _ cfg: [String: Value],
+        requireActivePrinters: Bool = true
+    ) throws -> ParsedAirPrintBridgeConfig {
+        let bindHost = cfg["bind_host"]?.stringValue ?? AirPrintBridgeConfiguration.Defaults.bindHost
+        let rawPort = cfg["port"]?.intValue ?? Int(AirPrintBridgeConfiguration.Defaults.port)
+        guard rawPort >= 0 && rawPort <= Int(UInt16.max) else {
+            throw AirPrintConfigError.invalidPort(rawPort)
+        }
+        let port = UInt16(rawPort)
+        let enableBonjour = cfg["enable_bonjour"]?.boolValue ?? cfg["bonjour"]?.boolValue ?? AirPrintBridgeConfiguration.Defaults.enableBonjour
+        let zone = cfg["zone"]?.stringValue ?? AirPrintBridgeConfiguration.Defaults.zone
+        let transportSpec = decodeTransport(cfg["transport"])
+        let attachAppleTalk = cfg["attach_appletalk"]?.boolValue ?? (transportSpec != nil || cfg["interface"] != nil)
+
+        var printers: [AirPrintBridgedPrinterConfig] = []
+        if let arr = cfg["printers"]?.arrayValue {
+            for entry in arr {
+                if let str = entry.stringValue, !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    printers.append(AirPrintBridgedPrinterConfig(
+                        displayName: str,
+                        appleTalkTarget: str,
+                        printerType: .laserWriter,
+                        zone: zone,
+                        enabled: true
+                    ))
+                } else if let obj = entry.objectValue {
+                    let target = obj["target"]?.stringValue ?? obj["appletalk_target"]?.stringValue ?? obj["name"]?.stringValue ?? ""
+                    guard !target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        throw AfterTalkMCPError.invalidArgument("Each airprint_bridge printer entry requires 'target' or 'name'.")
+                    }
+                    let displayName = obj["name"]?.stringValue ?? obj["display_name"]?.stringValue ?? target
+                    let pType: ClassicPrinterType
+                    if let rawType = obj["type"]?.stringValue ?? obj["printer_type"]?.stringValue {
+                        guard let parsed = ClassicPrinterType.from(cliToken: rawType) ?? ClassicPrinterType.from(nbpType: rawType) else {
+                            throw PrintServerConfigError.unknownPrinterType(rawType)
+                        }
+                        pType = parsed
+                    } else {
+                        pType = .laserWriter
+                    }
+                    printers.append(AirPrintBridgedPrinterConfig(
+                        id: obj["slug"]?.stringValue ?? obj["id"]?.stringValue,
+                        displayName: displayName,
+                        appleTalkTarget: target,
+                        printerType: pType,
+                        zone: obj["zone"]?.stringValue ?? zone,
+                        address: obj["address"]?.stringValue ?? "",
+                        colorSupported: obj["color"]?.boolValue ?? obj["color_supported"]?.boolValue,
+                        enabled: obj["enabled"]?.boolValue ?? true
+                    ))
+                }
+            }
+        }
+
+        let config = try AirPrintBridgeConfiguration.build(
+            bindHost: bindHost,
+            port: port,
+            enableBonjour: enableBonjour,
+            zone: zone,
+            printers: printers,
+            requireActivePrinters: requireActivePrinters
+        )
+
+        return ParsedAirPrintBridgeConfig(
+            config: config,
+            transportSpec: transportSpec,
+            attachAppleTalk: attachAppleTalk
+        )
+    }
+
     // MARK: - Helpers
 
     public static func decodeTransport(_ value: Value?) -> TransportSpec? {
@@ -809,8 +988,12 @@ public enum MCPServiceConfigParser {
                 return LToUDPConstants.interfaceString(group: group, port: port)
             case "tashtalk":
                 if let dev = tx.serialDevice, !dev.isEmpty {
-                    return TashTalkConstants.interfaceString(device: dev)
+                    let normalized = TashTalkConstants.isAutoSpec(dev)
+                        ? TashTalkConstants.autoDeviceToken
+                        : dev
+                    return TashTalkConstants.interfaceString(device: normalized)
                 }
+                return TashTalkConstants.interfaceString(device: TashTalkConstants.autoDeviceToken)
             case "ethertalk":
                 if let iface = tx.interface, !iface.isEmpty {
                     return iface
@@ -823,6 +1006,18 @@ public enum MCPServiceConfigParser {
             return explicit
         }
         return defaultInterface ?? NetworkInterfaces.defaultEthernetInterface()
+    }
+    private static func parseUAMValue(_ value: Value?) -> [String]? {
+        guard let value else { return nil }
+        if let arr = value.arrayValue {
+            let tokens = arr.compactMap(\.stringValue)
+            return AFPTransportUAMPolicy.parseUAMList(tokens)
+        }
+        if let str = value.stringValue {
+            let tokens = str.split(separator: ",").map(String.init)
+            return AFPTransportUAMPolicy.parseUAMList(tokens)
+        }
+        return nil
     }
 }
 #endif

@@ -129,6 +129,20 @@ var packageTargets: [Target] = [
         ]
     ),
 
+    // AirPrint / IPP 2.0-to-AppleTalk printer bridge (RFC 8010/8011, PWG 5100.14, Apple URF, PWG-Raster)
+    .target(
+        name: "AirPrintBridge",
+        dependencies: [
+            "PAPProtocol",
+            "AppleTalkCore",
+            "Utilities",
+            .product(name: "Logging", package: "swift-log"),
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ]
+    ),
+
     // MacIP / KIP Gateway (IP over AppleTalk, DDP type 22 + zero-root userspace NAT)
     .target(
         name: "MacIPGateway",
@@ -278,6 +292,7 @@ var packageTargets: [Target] = [
         dependencies: [
             "AFPProtocol",
             "AppleTalkCore",
+            "ClassicMacArchives",
             "Utilities",
             "Shared",
             .product(name: "Logging", package: "swift-log"),
@@ -306,6 +321,7 @@ var packageTargets: [Target] = [
             "ClassicMacArchives",
             "MacIPGateway",
             "PAPProtocol",
+            "AirPrintBridge",
             "PPCToolbox",
             "AppleScriptEngine",
             "TimeServer",
@@ -371,6 +387,7 @@ var packageTargets: [Target] = [
             "CrashReporting",
             "MacIPGateway",
             "PAPProtocol",
+            "AirPrintBridge",
             "PPCToolbox",
             "AppleScriptEngine",
             "TimeServer",
@@ -448,6 +465,15 @@ var packageTargets: [Target] = [
             "PAPProtocol", "AppleTalkCore", "ClassicMacArchives", "Utilities",
             .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
             .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+        ]
+    ),
+    .testTarget(
+        name: "AirPrintBridgeTests",
+        dependencies: [
+            "AirPrintBridge", "PAPProtocol", "AppleTalkCore", "Utilities",
+            .product(name: "NIOCore", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOPosix", package: "swift-nio", condition: .when(platforms: nonWASI)),
+            .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(platforms: nonWASI)),
         ]
     ),
     .testTarget(
@@ -557,6 +583,7 @@ var packageTargets: [Target] = [
             "MacIPGateway",
             "NetBootServer",
             "PAPProtocol",
+            "AirPrintBridge",
             "PPCToolbox",
             "AppleScriptEngine",
             "RetroProxy",
@@ -744,6 +771,7 @@ let strictMemorySafetyTargets: Set<String> = [
     "AFPServer",
     "AppleTalkCore",
     "PAPProtocol",
+    "AirPrintBridge",
     "AppleNetworkAssistant",
     "TimbuktuProtocol",
     "PPCToolbox",
@@ -855,6 +883,11 @@ let package = Package(
         .library(
             name: "PAPProtocol",
             targets: ["PAPProtocol"]
+        ),
+        // AirPrint / IPP 2.0-to-AppleTalk printer bridge
+        .library(
+            name: "AirPrintBridge",
+            targets: ["AirPrintBridge"]
         ),
         // Program Linking / PPC Toolbox (Remote Apple Events over ADSP & eppc://)
         .library(

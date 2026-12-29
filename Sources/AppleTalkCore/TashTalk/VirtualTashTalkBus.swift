@@ -34,6 +34,7 @@ public actor VirtualTashTalkBus {
         let continuation: AsyncStream<Data>.Continuation
         var nodeBitmap = TashTalkNodeBitmap()
         var features = TashTalkFeatures()
+        var selfID: TashTalkSelfID?
         var parser = HostCommandParser()
     }
 
@@ -52,6 +53,7 @@ public actor VirtualTashTalkBus {
             case transmitFrameWithFCS(Data)
             case setNodeBitmap(TashTalkNodeBitmap)
             case setFeatures(TashTalkFeatures)
+            case selfIDQuery
         }
 
         private var state: State = .awaitingCommand
@@ -70,6 +72,8 @@ public actor VirtualTashTalkBus {
                         state = .readingNodeBitmap([])
                     case TashTalkConstants.cmdSetFeatures:
                         state = .readingFeatures
+                    case TashTalkConstants.cmdSelfID:
+                        commands.append(.selfIDQuery)
                     default:
                         break
                     }
@@ -133,19 +137,38 @@ public actor VirtualTashTalkBus {
     private var endpoints: [UUID: EndpointState] = [:]
     /// Optional chunk size for simulating fragmented UART delivery in tests (0 = whole frame).
     public var rxChunkSize: Int = 0
+    /// Default TashTalk v2 Self-ID advertised by virtual ports (`nil` simulates v1.x firmware
+    /// that ignores `0x04`).
+    public var defaultSelfID: TashTalkSelfID?
 
-    public init(rxChunkSize: Int = 0) {
+    public init(
+        rxChunkSize: Int = 0,
+        defaultSelfID: TashTalkSelfID? = TashTalkSelfID(major: 2, minor: 1, patch: 3)
+    ) {
         self.rxChunkSize = rxChunkSize
+        self.defaultSelfID = defaultSelfID
     }
 
     /// Create a new virtual TashTalk serial adapter attached to this LocalTalk wire.
-    public nonisolated func attachPort(name: String = "virtual-tashtalk") -> VirtualTashTalkPort {
-        VirtualTashTalkPort(bus: self, name: name)
+    public nonisolated func attachPort(
+        name: String = "virtual-tashtalk",
+        selfID: TashTalkSelfID? = nil,
+        overrideSelfID: Bool = false
+    ) -> VirtualTashTalkPort {
+        VirtualTashTalkPort(bus: self, name: name, selfID: selfID, overrideSelfID: overrideSelfID)
     }
 
     /// Inspect the current node-ID bitmap configured on a specific port (for test assertions).
     public func nodeBitmap(for id: UUID) -> TashTalkNodeBitmap? {
         endpoints[id]?.nodeBitmap
+    }
+
+    /// Simulate an abrupt USB cable unplug on `targetID` by finishing its host RX stream
+    /// and removing it from the virtual bus (`lampmerchant/tashrouter #12`).
+    public func simulateDisconnect(endpointID targetID: UUID) {
+        if let removed = endpoints.removeValue(forKey: targetID) {
+            removed.continuation.finish()
+        }
     }
 
     /// Inject raw UART bytes directly to a specific port's host RX stream (e.g. framing errors/aborts).
@@ -160,12 +183,13 @@ public actor VirtualTashTalkBus {
         relayFrameOnBus(withFCS, excluding: nil)
     }
 
-    fileprivate func registerEndpoint(_ id: UUID) -> AsyncStream<Data> {
+    fileprivate func registerEndpoint(_ id: UUID, selfID: TashTalkSelfID?, overrideSelfID: Bool) -> AsyncStream<Data> {
         var captured: AsyncStream<Data>.Continuation!
         let stream = AsyncStream<Data> { cont in
             captured = cont
         }
-        endpoints[id] = EndpointState(continuation: captured)
+        let resolvedSelfID = overrideSelfID ? selfID : (selfID ?? defaultSelfID)
+        endpoints[id] = EndpointState(continuation: captured, selfID: resolvedSelfID)
         return stream
     }
 
@@ -175,8 +199,10 @@ public actor VirtualTashTalkBus {
         }
     }
 
-    fileprivate func handleHostWrite(_ data: Data, from senderID: UUID) {
-        guard var ep = endpoints[senderID] else { return }
+    fileprivate func handleHostWrite(_ data: Data, from senderID: UUID) throws {
+        guard var ep = endpoints[senderID] else {
+            throw SerialPortError.writeFailed(errno: 5, message: "Virtual TashTalk adapter disconnected")
+        }
         let commands = ep.parser.feed(data)
         endpoints[senderID] = ep
 
@@ -188,6 +214,11 @@ public actor VirtualTashTalkBus {
                 endpoints[senderID]?.nodeBitmap = bitmap
             case .setFeatures(let features):
                 endpoints[senderID]?.features = features
+            case .selfIDQuery:
+                // TashTalk v2 Self-ID (`lampmerchant/tashtalk #2`): reply directly to querying host.
+                if let selfID = endpoints[senderID]?.selfID, let target = endpoints[senderID] {
+                    deliver(TashTalkFrameCodec.encodeSelfIDResponse(selfID), to: target.continuation)
+                }
             case .transmitFrameWithFCS(let rawWithFCS):
                 var frameWithFCS = rawWithFCS
                 // If v2.1 CRC calculation feature is set, firmware overwrites FCS bytes
@@ -251,23 +282,38 @@ public actor VirtualTashTalkPort: SerialByteStream {
     public nonisolated let deviceDescription: String
 
     private let bus: VirtualTashTalkBus
+    private let configuredSelfID: TashTalkSelfID?
+    private let overrideSelfID: Bool
     private var stream: AsyncStream<Data>?
     private var isOpen = false
 
-    fileprivate init(bus: VirtualTashTalkBus, name: String) {
+    fileprivate init(
+        bus: VirtualTashTalkBus,
+        name: String,
+        selfID: TashTalkSelfID? = nil,
+        overrideSelfID: Bool = false
+    ) {
         self.bus = bus
         self.deviceDescription = "virtual://\(name)"
+        self.configuredSelfID = selfID
+        self.overrideSelfID = overrideSelfID
     }
 
     public func open() async throws {
         guard !isOpen else { return }
-        stream = await bus.registerEndpoint(id)
+        stream = await bus.registerEndpoint(id, selfID: configuredSelfID, overrideSelfID: overrideSelfID)
         isOpen = true
     }
 
     public func write(_ data: Data) async throws {
         guard isOpen else { throw SerialPortError.notOpen }
-        await bus.handleHostWrite(data, from: id)
+        try await bus.handleHostWrite(data, from: id)
+    }
+
+    /// Simulate an abrupt physical USB disconnect for this port (`tashrouter #12`).
+    public func simulateDisconnect() async {
+        isOpen = false
+        await bus.simulateDisconnect(endpointID: id)
     }
 
     public func incomingBytes() async -> AsyncStream<Data> {

@@ -9,6 +9,7 @@
 import Foundation
 import AFPProtocol
 import AFPServer
+import AfterTalkClient
 import AppleTalkCore
 import AppleTalkP2P
 import ClassicMacArchives
@@ -755,7 +756,53 @@ final class WASIVirtualEnvironment {
 
     /// Handles a file dragged & dropped onto the browser canvas (or selected via Upload button).
     func handleDroppedFile(name: String, data: Data, appState: AppState) {
-        let format = ClassicMacArchiveFormat.detect(filename: name)
+        let format = ClassicMacArchiveFormat.detect(data: data, filename: name)
+        // Upload straight into the focused browser session (or primary Macintosh HD)
+        let targetSession = appState.focusedSession ?? appState.browserSessions.first
+
+        // Recursively unpack nested Classic Mac archives (.hqx, .bin, .sit, .dsk/.img/.smi,
+        // or Mac .zip / .sit.zip) directly onto the target writable AFP session.
+        if appState.autoDecodeArchivesOnUpload,
+           let targetSession,
+           !targetSession.isReadOnly,
+           let unpacked = try? ClassicMacUnpacker.unpack(dataFork: data, filename: name),
+           !unpacked.nodes.isEmpty {
+            let isPlainSingleLayerZip = (format == .macZip)
+                && !MacZipArchive.containsMacOSXMetadata(data)
+                && unpacked.layers.count <= 1
+            if !isPlainSingleLayerZip {
+                let client = targetSession.client
+                let volumeID = targetSession.volumeID
+                let dirID = targetSession.currentDirectoryID
+                let existingNames = Set(targetSession.allItems.map { $0.name.lowercased() })
+                let chain = unpacked.layerChainSummary(separator: " -> ")
+                Task { @MainActor in
+                    do {
+                        let summary = try await ClassicMacAFPUnpackUploader.upload(
+                            unpacked,
+                            client: client,
+                            volumeID: volumeID,
+                            directoryID: dirID,
+                            existingLowercasedNames: existingNames,
+                            wrapMultipleRoots: true
+                        )
+                        targetSession.unpackSummary = UnpackSummaryNotice(
+                            sourceName: name,
+                            layerChain: chain,
+                            filesWritten: summary.filesWritten,
+                            directoriesCreated: summary.directoriesCreated,
+                            totalBytes: summary.totalBytes,
+                            warnings: unpacked.warnings
+                        )
+                        targetSession.refresh()
+                    } catch {
+                        targetSession.onError?(error.localizedDescription)
+                    }
+                }
+                return
+            }
+        }
+
         if format == .diskImage {
             // Write to WASI /tmp or parse in memory via DiskImageSession
             let tempPath = "/tmp/\(UUID().uuidString)-\(name)"
@@ -765,49 +812,6 @@ final class WASIVirtualEnvironment {
                 appState.openLocalDiskImage(url: url)
                 return
             }
-        }
-
-        // Upload straight into the focused browser session (or primary Macintosh HD)
-        let targetSession = appState.focusedSession ?? appState.browserSessions.first
-
-        // Unpack lossless macOS .zip (__MACOSX AppleDouble) archives directly onto the target AFP session
-        if appState.autoDecodeArchivesOnUpload,
-           format == .macZip,
-           MacZipArchive.containsMacOSXMetadata(data),
-           let archive = try? MacZipArchive.parse(data),
-           !archive.entries.isEmpty,
-           let targetSession,
-           !targetSession.isReadOnly {
-            let client = targetSession.client
-            let volumeID = targetSession.volumeID
-            let dirID = targetSession.currentDirectoryID
-            let existingNames = Set(targetSession.allItems.map { $0.name.lowercased() })
-            let stem = (name as NSString).deletingPathExtension
-            let wrapperName = stem.isEmpty ? nil : "\(stem) Folder"
-            let totalBytes = archive.entries.reduce(Int64(0)) {
-                $0 + Int64($1.dataFork.count + $1.resourceFork.count)
-            }
-            Task { @MainActor in
-                var used = existingNames
-                var done: Int64 = 0
-                do {
-                    try await BrowserSession.uploadMacZipArchive(
-                        archive,
-                        multiRootWrapperFolderName: wrapperName,
-                        client: client,
-                        volumeID: volumeID,
-                        directoryID: dirID,
-                        usedRootNames: &used,
-                        totalBytes: max(1, totalBytes),
-                        doneBytes: &done,
-                        onStatus: { _, _, _ in }
-                    )
-                    targetSession.refresh()
-                } catch {
-                    targetSession.onError?(error.localizedDescription)
-                }
-            }
-            return
         }
 
         guard let volume = primaryVolume else { return }

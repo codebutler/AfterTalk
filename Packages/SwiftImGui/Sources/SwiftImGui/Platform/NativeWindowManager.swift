@@ -131,6 +131,19 @@ public protocol NativeWindowHost: AnyObject {
         focusedOnly: Bool,
         to url: URL
     )
+
+    // Optional coordinate & native-window lookup hooks for cross-window drag-and-drop.
+    func windowKey(forNativeWindowPtr ptr: UnsafeRawPointer) -> String?
+    func windowOriginTopLeft(forKey key: String) -> ImVec2?
+    func globalPointerLocation() -> ImVec2?
+    func pointerLocation(inWindowKey key: String) -> ImVec2?
+}
+
+public extension NativeWindowHost {
+    func windowKey(forNativeWindowPtr ptr: UnsafeRawPointer) -> String? { nil }
+    func windowOriginTopLeft(forKey key: String) -> ImVec2? { nil }
+    func globalPointerLocation() -> ImVec2? { nil }
+    func pointerLocation(inWindowKey key: String) -> ImVec2? { nil }
 }
 
 // MARK: - Window & Overlay Specs
@@ -274,6 +287,27 @@ public final class NativeWindowManager {
 
     /// Most recently focused non-popup top-level window key (fallback for Edit menu & modals).
     public private(set) var lastFocusedWindowKey: String?
+
+    /// Resolves a platform native window pointer (`NSWindow*` on macOS) to its stable window key.
+    public func windowKey(forNativeWindowPtr ptr: UnsafeRawPointer) -> String? {
+        host?.windowKey(forNativeWindowPtr: ptr)
+    }
+
+    /// Global screen top-left origin of the given managed window key in native multi-window mode.
+    public func windowOriginTopLeft(forKey key: String) -> ImVec2? {
+        host?.windowOriginTopLeft(forKey: key)
+    }
+
+    /// Global screen pointer coordinates (top-left primary screen origin) in native multi-window mode.
+    public func globalPointerLocation() -> ImVec2? {
+        host?.globalPointerLocation()
+    }
+
+    /// Pointer coordinates in the given window's local ImGui coordinate space when the pointer is
+    /// directly over that window (unoccluded by another window), or `nil` otherwise.
+    public func pointerLocation(inWindowKey key: String) -> ImVec2? {
+        host?.pointerLocation(inWindowKey: key)
+    }
 
     private init() {}
 

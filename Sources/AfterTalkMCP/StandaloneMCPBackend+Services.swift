@@ -14,10 +14,12 @@ import AppleTalkRouter
 import ClassicMacArchives
 import MacIPGateway
 import PAPProtocol
+import AirPrintBridge
 import TimeServer
 import ARAPServer
 import NetBootServer
 import RetroProxy
+import Utilities
 
 extension StandaloneMCPBackend {
 
@@ -121,7 +123,11 @@ extension StandaloneMCPBackend {
                     rootPath: URL(fileURLWithPath: vol.localPath),
                     readOnly: vol.readOnly,
                     isTimeMachineTarget: vol.isTimeMachineTarget,
-                    quotaMegabytes: vol.quotaMegabytes
+                    quotaMegabytes: vol.quotaMegabytes,
+                    legacyVolumeSizeCap: vol.legacyVolumeSizeCap,
+                    macEncoding: parsed.config.macEncoding,
+                    unicodeNormalization: parsed.config.unicodeNormalization,
+                    autoRestoreTypeCreator: vol.autoRestoreTypeCreator
                 )
             }
             let server = try await AFPServerCore(config: parsed.config, volumes: volumes)
@@ -155,6 +161,11 @@ extension StandaloneMCPBackend {
                 "allow_change_password": .bool(parsed.config.userStore != nil),
                 "supports_change_password": .bool(parsed.config.supportsPasswordChange),
                 "login_message": .string(parsed.config.loginMessage),
+                "mac_encoding": .string(parsed.config.macEncoding.rawValue),
+                "unicode_normalization": .string(parsed.config.unicodeNormalization.rawValue),
+                "uam_policy_uniform": .bool(parsed.config.transportUAMPolicy.isUniform),
+                "tcp_uams": .array(parsed.config.advertisedUAMs(for: .localLAN, transport: .tcp).map { .string($0) }),
+                "appletalk_uams": .array(parsed.config.advertisedUAMs(for: .localLAN, transport: .etherTalk).map { .string($0) }),
                 "volumes": .array(volumes.map { .string($0.name) }),
             ])
             services[sid] = ManagedServiceEntry(id: sid, kind: "afp_server", startedAt: Date(), handle: .afpServer(server: server, task: task, configSummary: summary))
@@ -233,6 +244,31 @@ extension StandaloneMCPBackend {
                 kind: "print_server",
                 startedAt: Date(),
                 handle: .printServer(multiServer: multiServer, lprServer: lprServer, io: openedIO, jobs: recorder, configSummary: summary)
+            )
+
+        case "airprint_bridge", "airprint":
+            let parsed = try MCPServiceConfigParser.parseAirPrintBridge(cfg)
+            var openedIO: (any AppleTalkDatagramIO)? = nil
+            var ifaceName: String? = nil
+            if parsed.attachAppleTalk {
+                let tx = try resolveAppleTalkTransport(parsed.transportSpec)
+                let opened = try await openDatagramIO(transport: tx, replySocket: 0x24, isServerNode: false)
+                openedIO = opened.io
+                ifaceName = opened.interface
+            }
+            let bridge = AirPrintBridge(
+                configuration: parsed.config,
+                io: openedIO,
+                interface: ifaceName,
+                ownsIO: false,
+                replySocket: 0x24
+            )
+            _ = try await bridge.start()
+            services[sid] = ManagedServiceEntry(
+                id: sid,
+                kind: "airprint_bridge",
+                startedAt: Date(),
+                handle: .airPrintBridge(bridge: bridge, io: openedIO)
             )
 
         case "router":
@@ -371,6 +407,9 @@ extension StandaloneMCPBackend {
             if let multi { await multi.stop() }
             if let lpr { await lpr.stop() }
             if let io { await io.close() }
+        case .airPrintBridge(let bridge, let io):
+            await bridge.stop()
+            if let io { await io.close() }
         case .router(let router):
             await router.stop()
         case .macip(let gw, let io):
@@ -425,6 +464,43 @@ extension StandaloneMCPBackend {
                 "kind": .string("print_server"),
                 "config": summary,
                 "recent_jobs": MCPValueCodec.encodeValue(jobs.list()),
+            ])
+        case .airPrintBridge(let bridge, _):
+            let snap = await bridge.snapshot()
+            return .object([
+                "service_id": .string(serviceID),
+                "kind": .string("airprint_bridge"),
+                "is_running": .bool(snap.isRunning),
+                "bind_host": .string(snap.bindHost),
+                "port": .int(Int(snap.boundPort)),
+                "advertised_host": .string(snap.advertisedHost),
+                "bonjour_enabled": .bool(snap.bonjourEnabled),
+                "printers": .array(snap.printers.map { p in
+                    .object([
+                        "id": .string(p.id),
+                        "display_name": .string(p.displayName),
+                        "appletalk_target": .string(p.appleTalkTarget),
+                        "printer_type": .string(p.printerType.rawValue),
+                        "zone": .string(p.zone),
+                        "address": .string(p.address),
+                        "color_supported": .bool(p.colorSupported),
+                        "ipp_uri": .string("ipp://\(snap.advertisedHost):\(snap.boundPort)/\(p.resourcePath)"),
+                        "uuid": .string(p.deterministicUUID),
+                    ])
+                }),
+                "recent_jobs": .array(snap.recentJobs.map { j in
+                    .object([
+                        "job_id": .int(Int(j.jobID)),
+                        "printer": .string(j.printerName),
+                        "job_name": .string(j.jobName),
+                        "user": .string(j.requestingUser),
+                        "format": .string(j.documentFormat),
+                        "incoming_bytes": .int(j.incomingBytes),
+                        "forwarded_bytes": .int(j.forwardedBytes),
+                        "state": .int(Int(j.state.rawValue)),
+                        "detail": .string(j.detail),
+                    ])
+                }),
             ])
         case .router(let router):
             return encodeRouterSnapshot(await router.snapshot(), serviceID: serviceID)
@@ -528,6 +604,8 @@ extension StandaloneMCPBackend {
                     "is_read_only": .bool(v.isReadOnly),
                     "time_machine": .bool(v.isTimeMachineTarget),
                     "quota_mb": v.quotaMegabytes.map { .int(Int(clamping: $0)) } ?? .null,
+                    "legacy_volume_cap": .string(v.legacyVolumeSizeCap.rawValue),
+                    "fix_a_fork": .bool(v.autoRestoreTypeCreator),
                     "p2p_audience": .string(v.access.p2pAudience.rawValue),
                 ])
             }
@@ -591,6 +669,16 @@ extension StandaloneMCPBackend {
             let readOnly = p["read_only"]?.boolValue ?? false
             let timeMachine = (p["time_machine"]?.boolValue ?? false) && !readOnly
             let quotaMB: UInt64? = p["quota_mb"]?.intValue.flatMap { $0 > 0 ? UInt64($0) : nil }
+            let legacyCap: AFPLegacyVolumeSizeCap
+            if let rawCap = p["legacy_volume_cap"]?.stringValue {
+                guard let parsedCap = AFPLegacyVolumeSizeCap.parse(rawCap) else {
+                    throw AfterTalkMCPError.invalidArgument("Invalid legacy_volume_cap '\(rawCap)'. Expected 'none', '2gb', or '4gb'.")
+                }
+                legacyCap = parsedCap
+            } else {
+                legacyCap = .none
+            }
+            let fixAFork = p["fix_a_fork"]?.boolValue ?? p["auto_restore_type_creator"]?.boolValue ?? false
             let vid = await server.allocateVolumeID()
             let vol = LocalFilesystemVolume(
                 name: name,
@@ -598,7 +686,11 @@ extension StandaloneMCPBackend {
                 rootPath: URL(fileURLWithPath: localPath),
                 readOnly: readOnly,
                 isTimeMachineTarget: timeMachine,
-                quotaMegabytes: quotaMB
+                quotaMegabytes: quotaMB,
+                legacyVolumeSizeCap: legacyCap,
+                macEncoding: await server.config.macEncoding,
+                unicodeNormalization: await server.config.unicodeNormalization,
+                autoRestoreTypeCreator: fixAFork
             )
             let access = AFPVolumeAccess(guestAllowed: allowGuest, guestReadOnly: readOnly, p2pAudience: audience)
             await server.addVolume(vol, access: access)
@@ -611,6 +703,8 @@ extension StandaloneMCPBackend {
                 "is_read_only": .bool(readOnly),
                 "time_machine": .bool(timeMachine),
                 "quota_mb": quotaMB.map { .int(Int(clamping: $0)) } ?? .null,
+                "legacy_volume_cap": .string(legacyCap.rawValue),
+                "fix_a_fork": .bool(fixAFork),
                 "p2p_audience": .string(audience.rawValue),
                 "ok": .bool(true),
             ])
@@ -657,6 +751,16 @@ extension StandaloneMCPBackend {
             } else {
                 newQuotaMB = nil
             }
+            let newLegacyCap: AFPLegacyVolumeSizeCap?
+            if let rawCap = p["legacy_volume_cap"]?.stringValue {
+                guard let parsedCap = AFPLegacyVolumeSizeCap.parse(rawCap) else {
+                    throw AfterTalkMCPError.invalidArgument("Invalid legacy_volume_cap '\(rawCap)'. Expected 'none', '2gb', or '4gb'.")
+                }
+                newLegacyCap = parsedCap
+            } else {
+                newLegacyCap = nil
+            }
+            let newFixAFork = p["fix_a_fork"]?.boolValue ?? p["auto_restore_type_creator"]?.boolValue
             let newAudience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:))
             var access = snap.access
             if let newReadOnly { access.guestReadOnly = newReadOnly }
@@ -667,7 +771,9 @@ extension StandaloneMCPBackend {
                 isReadOnly: newReadOnly,
                 access: access,
                 isTimeMachineTarget: newTimeMachine,
-                quotaMegabytes: newQuotaMB
+                quotaMegabytes: newQuotaMB,
+                legacyVolumeSizeCap: newLegacyCap,
+                autoRestoreTypeCreator: newFixAFork
             )
             return .object([
                 "service_id": .string(serviceID),
@@ -715,6 +821,41 @@ extension StandaloneMCPBackend {
 
         case (.printServer(_, _, _, let jobs, _), "list_jobs"):
             return .object(["service_id": .string(serviceID), "jobs": MCPValueCodec.encodeValue(jobs.list())])
+
+        case (.airPrintBridge(let bridge, _), "list_printers"):
+            let snap = await bridge.snapshot()
+            return .object([
+                "service_id": .string(serviceID),
+                "count": .int(snap.printers.count),
+                "printers": .array(snap.printers.map { p in
+                    .object([
+                        "id": .string(p.id),
+                        "display_name": .string(p.displayName),
+                        "appletalk_target": .string(p.appleTalkTarget),
+                        "printer_type": .string(p.printerType.rawValue),
+                        "ipp_uri": .string("ipp://\(snap.advertisedHost):\(snap.boundPort)/\(p.resourcePath)"),
+                        "color_supported": .bool(p.colorSupported),
+                    ])
+                }),
+            ])
+
+        case (.airPrintBridge(let bridge, _), "list_jobs"):
+            let snap = await bridge.snapshot()
+            return .object([
+                "service_id": .string(serviceID),
+                "count": .int(snap.recentJobs.count),
+                "jobs": .array(snap.recentJobs.map { j in
+                    .object([
+                        "job_id": .int(Int(j.jobID)),
+                        "printer": .string(j.printerName),
+                        "job_name": .string(j.jobName),
+                        "user": .string(j.requestingUser),
+                        "format": .string(j.documentFormat),
+                        "state": .int(Int(j.state.rawValue)),
+                        "detail": .string(j.detail),
+                    ])
+                }),
+            ])
 
         case (.retroProxy(_, _, let logBuffer), "clear_log"):
             logBuffer.clear()

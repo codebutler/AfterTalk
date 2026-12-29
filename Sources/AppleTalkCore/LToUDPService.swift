@@ -637,7 +637,11 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
         )
         let llapDst = nextHopNode(for: destination)
 
+        // tashrouter PR #2: Always emit Extended/Long DDP (lapType = 0x02) for NBP on LocalTalk
+        // because ImageWriter II/LQ LocalTalk Option cards ignore the NBP tuple requester address
+        // and reply to the LLAP source node when receiving Short DDP (0x01) NBP lookups.
         let useShort = preferShortDDP
+            && protocolType != DDPConstants.protocolNBP
             && srcAddr.network == 0
             && destination.network == 0
 
@@ -983,6 +987,12 @@ public actor LToUDPService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Appl
                 protocolType: parsed.protocolType,
                 payload: parsed.payload
             )
+        }
+
+        // Wire Doctor guard (`tashrouter #8`): drop bogus 0.0 / 0xFF source datagrams
+        // (*Inside AppleTalk* Ch. 1 p. 1-5, Ch. 4 pp. 4-6–4-7).
+        guard DDPWireDoctor.isValidSource(network: datagram.sourceNet, node: datagram.sourceNode) else {
+            return
         }
 
         // 3. Passive RTMP router tracking (learns router & local network on LocalTalk)

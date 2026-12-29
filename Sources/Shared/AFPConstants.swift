@@ -46,8 +46,12 @@ public enum AFPConstants {
     /// Write chunk size for file transfers (4KB - good balance for compatibility)
     public static let writeChunkSize: Int = 4096
 
-    /// MaxReplySize for FPEnumerate (16KB - safe for System 7.5+)
+    /// MaxReplySize for FPEnumerate over TCP/DSI (16KB - safe for System 7.5+ DSI servers)
     public static let enumerateMaxReplySize: UInt16 = 16384
+
+    /// MaxReplySize for FPEnumerate over AppleTalk/ASP (`aspQuantumSize` = 8 × 578 = 4624 bytes;
+    /// *Inside AppleTalk, Second Edition*, Ch. 11 p. 11-11, App. C p. C-12, Ch. 13 pp. 13-73–13-74).
+    public static let aspEnumerateMaxReplySize: UInt16 = 4624
 }
 
 /// AFP Volume Signatures (Inside AppleTalk Ch. 13, p. 13-11)

@@ -44,13 +44,12 @@ extension AFPSessionHandler {
         }
         guard !isLoggedIn else { return r(.miscErr) }  // "User is already authenticated"
         guard !shared.isGoingDown else { return r(.serverGoingDown) }
-        // Only a UAM this server advertised (FPGetSrvrInfo) for this session's origin.
-        // Verified P2P peers (.p2pTrusted / .p2pPublicGuest, already authenticated via Ed25519 + DTLS)
-        // are always permitted Guest ("No User Authent") login even when LAN allowGuest == false;
-        // local LAN/TCP clients remain strictly gated on config.allowGuest (*Inside AppleTalk* p. 13-104).
+        // Only a UAM this server advertised (FPGetSrvrInfo) for this session's origin and transport
+        // (Netatalk #3280 per-transport UAM policy; verified P2P peers remain permitted Guest login).
         let origin = resolvedSessionOrigin
+        let transportKind = session.transportKind
         guard let uam = AFPServerUAM(name: uamName),
-              config.advertisedUAMs(for: origin).contains(where: { AFPServerUAM(name: $0) == uam }) else {
+              config.advertisedUAMs(for: origin, transport: transportKind).contains(where: { AFPServerUAM(name: $0) == uam }) else {
             return r(.badUAM)
         }
         // Inside AppleTalk Ch. 13 pp. 13-29–13-30 & AFP 2.1 pp. 3–5: AFP 1.1 only defines
@@ -160,10 +159,11 @@ extension AFPSessionHandler {
         guard !isLoggedIn else { return r(.miscErr) }
         guard !shared.isGoingDown else { return r(.serverGoingDown) }
 
-        // Enforce per-origin UAM advertisement (honors verified P2P peer Guest bypass).
+        // Enforce per-origin & per-transport UAM policy (Netatalk #3280; honors verified P2P peer Guest bypass).
         let origin = resolvedSessionOrigin
+        let transportKind = session.transportKind
         guard let uam = AFPServerUAM(name: uamName),
-              config.advertisedUAMs(for: origin).contains(where: { AFPServerUAM(name: $0) == uam }) else {
+              config.advertisedUAMs(for: origin, transport: transportKind).contains(where: { AFPServerUAM(name: $0) == uam }) else {
             return r(.badUAM)
         }
         pendingLogin?.zeroFill()
@@ -555,15 +555,17 @@ extension AFPSessionHandler {
     /// Returns the exact server status block advertised by `ASPGetStatus` / `DSIGetStatus` for
     /// this session's transport (TCP/DSI vs AppleTalk/ASP) and origin (local LAN vs P2P).
     func handleGetServerInfo() async -> AFPServerResponse {
-        let isTCP = session.workstationAddress == nil && session.supportsAFP3
+        let isTCP = session.transportKind == .tcp || (session.workstationAddress == nil && session.supportsAFP3)
         if let cached = shared.serverInfo(forTCP: isTCP, isP2P: resolvedSessionOrigin.isVerifiedP2PPeer) {
             return .success(cached)
         }
         // Fallback for standalone AFPSessionHandler instances constructed in unit tests without AFPServerCore.
+        // Always includes the 256-byte defaultVolumeIcon at volumeIconOffset >= 0x2A so AppleShare
+        // 3.7.4/3.8.8 FSMT 1801's `lea (-0x2a, A2), A1` register typo can never dereference NULL.
         var fallback = Data()
-        let nameBytes = MacRomanCodec.encodeWithReplacement(config.serverName).prefix(31)
+        let nameBytes = config.macEncoding.encodeTruncated(config.serverName, maxBytes: 31)
         let namePascal = Data([UInt8(nameBytes.count)]) + nameBytes
-        let machineBytes = MacRomanCodec.encodeWithReplacement(config.machineType).prefix(31)
+        let machineBytes = config.macEncoding.encodeTruncated(config.machineType, maxBytes: 31)
         let machinePascal = Data([UInt8(machineBytes.count)]) + machineBytes
         let versions = config.supportedVersions
         var versionsData = Data([UInt8(versions.count)])
@@ -572,7 +574,7 @@ extension AFPSessionHandler {
             versionsData.append(UInt8(b.count))
             versionsData.append(b)
         }
-        let uams = config.advertisedUAMs(for: resolvedSessionOrigin)
+        let uams = config.advertisedUAMs(for: resolvedSessionOrigin, transport: session.transportKind)
         var uamsData = Data([UInt8(uams.count)])
         for u in uams {
             let b = MacRomanCodec.encodeWithReplacement(u).prefix(31)
@@ -582,15 +584,22 @@ extension AFPSessionHandler {
         let machineOff = UInt16(10 + namePascal.count)
         let verOff = machineOff + UInt16(machinePascal.count)
         let uamOff = verOff + UInt16(versionsData.count)
+        let uamEnd = Int(uamOff) + uamsData.count
+        let iconPadBytes = max(0, AFPServerCore.minimumSafeVolumeIconOffset - uamEnd)
+        let iconOff = UInt16(uamEnd + iconPadBytes)
         fallback.append(contentsOf: machineOff.bigEndianBytes)
         fallback.append(contentsOf: verOff.bigEndianBytes)
         fallback.append(contentsOf: uamOff.bigEndianBytes)
-        fallback.append(contentsOf: UInt16(0).bigEndianBytes)
+        fallback.append(contentsOf: iconOff.bigEndianBytes)
         fallback.append(contentsOf: config.serverFlags.bigEndianBytes)
         fallback.append(namePascal)
         fallback.append(machinePascal)
         fallback.append(versionsData)
         fallback.append(uamsData)
+        if iconPadBytes > 0 {
+            fallback.append(Data(count: iconPadBytes))
+        }
+        fallback.append(AFPServerCore.defaultVolumeIcon)
         return .success(fallback)
     }
 
@@ -636,7 +645,10 @@ extension AFPSessionHandler {
         guard let uam = AFPServerUAM(name: uamName), uam != .twoWayRandnum, uam != .guest else {
             return r(.badUAM)
         }
-        let advertised = config.advertisedUAMs.compactMap(AFPServerUAM.init(name:))
+        let advertised = config.advertisedUAMs(
+            for: resolvedSessionOrigin,
+            transport: session.transportKind
+        ).compactMap(AFPServerUAM.init(name:))
         let uamAllowed: Bool = {
             if advertised.contains(uam) { return true }
             // Allow "Randnum Exchange" fallback when server advertised "2-Way Randnum exchange"
@@ -1026,15 +1038,15 @@ extension AFPSessionHandler {
             }
             response.append(flags)
 
-            // Volume name (Pascal string: UTF-8 up to 255 bytes on AFP 3.0+, MacRoman max 27 bytes on AFP 1.1–2.2)
+            // Volume name (Pascal string: UTF-8 up to 255 bytes on AFP 3.0+, configured Mac script max 27 bytes on AFP 1.1–2.2)
             if isAFP3 {
                 let utf8Bytes = Array(entry.name.utf8.prefix(255))
                 response.append(UInt8(utf8Bytes.count))
                 response.append(contentsOf: utf8Bytes)
             } else {
-                let nameBytes = MacRomanCodec.encode(entry.name) ?? entry.name.data(using: .utf8) ?? Data()
-                response.append(UInt8(min(nameBytes.count, 27)))
-                response.append(nameBytes.prefix(27))
+                let nameBytes = config.macEncoding.encodeTruncated(entry.name, maxBytes: 27)
+                response.append(UInt8(nameBytes.count))
+                response.append(nameBytes)
             }
         }
 
@@ -1062,7 +1074,7 @@ extension AFPSessionHandler {
                 response.append(contentsOf: UInt16(utf8Bytes.count).bigEndianBytes)
                 response.append(contentsOf: utf8Bytes)
             } else {
-                let bytes = MacRomanCodec.encodeWithReplacement(text).prefix(199)
+                let bytes = config.macEncoding.encodeTruncated(text, maxBytes: 199)
                 response.append(UInt8(bytes.count))
                 response.append(bytes)
             }
