@@ -226,17 +226,27 @@ public final class AURPUDPWireLink: AURPWireLink, @unchecked Sendable {
         }
 
         do {
-            var reuse: Int32 = 1
-            _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
-            var reusePort: Int32 = 1
-            _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &reusePort, socklen_t(MemoryLayout<Int32>.size))
+            // Only enable SO_REUSEADDR + SO_REUSEPORT when binding an explicit static port
+            // (e.g. AURP well-known UDP 387 per AppleTalk Update-Based Routing Protocol Spec);
+            // keep both disabled for ephemeral `port == 0` so Linux `udp_lib_get_port()`
+            // guarantees exclusive port ownership across concurrent UDP sockets.
+            if localPort != 0 {
+                var reuse: Int32 = 1
+                _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+                var reusePort: Int32 = 1
+                _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &reusePort, socklen_t(MemoryLayout<Int32>.size))
+            }
 
             // Bind requested local port (default 387); if unprivileged bind on 387 fails with
-            // EACCES/EPERM/EADDRINUSE, fall back to an ephemeral port so userspace peering works.
+            // EACCES/EPERM/EADDRINUSE, clear reuse options and fall back to an exclusively owned
+            // ephemeral port so userspace peering works without risking Linux port collisions.
             if !Self.bindSocket(sockFD, port: localPort) {
                 let firstErr = errno
                 if localPort == AURPConstants.defaultPort && (firstErr == EACCES || firstErr == EPERM || firstErr == EADDRINUSE) {
                     aurpLogger.info("AURP bind on UDP \(localPort) unavailable (errno \(firstErr)); falling back to ephemeral port")
+                    var zero: Int32 = 0
+                    _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEADDR, &zero, socklen_t(MemoryLayout<Int32>.size))
+                    _ = unsafe setsockopt(sockFD, SOL_SOCKET, SO_REUSEPORT, &zero, socklen_t(MemoryLayout<Int32>.size))
                     guard Self.bindSocket(sockFD, port: 0) else {
                         throw AURPError.socketFailed(operation: "bind", errno: errno)
                     }

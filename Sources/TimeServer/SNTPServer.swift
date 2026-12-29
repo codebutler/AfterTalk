@@ -306,11 +306,15 @@ public actor SNTPServer {
             }
         }
 
-        let bootstrap = DatagramBootstrap(group: group)
-            .channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+        // Enable SO_REUSEADDR only for explicit non-zero ports (e.g. UDP 123); leave it disabled
+        // for ephemeral `port == 0` so Linux `udp_lib_get_port()` never collides concurrent sockets.
+        var bootstrap = DatagramBootstrap(group: group)
             .channelInitializer { channel in
                 channel.pipeline.addHandler(handler)
             }
+        if configuration.port != 0 {
+            bootstrap = bootstrap.channelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+        }
 
         do {
             let boundChannel = try await bootstrap.bind(

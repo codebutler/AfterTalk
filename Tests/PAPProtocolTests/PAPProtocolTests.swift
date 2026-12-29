@@ -91,12 +91,15 @@ private final class SimulatedAppleTalkRouter: @unchecked Sendable {
 
         if !parsed.isAppleTalk, let aarp = AARPHelper.parse(parsed.payload) {
             let srcNode = aarp.sourceProto[3]
-            if srcNode != 0 && srcNode != 0xFF {
+            if aarp.function != 3 && srcNode != 0 && srcNode != 0xFF {
                 lock.withLock {
                     if fromLinkA { macTableA[srcNode] = srcMac } else { macTableB[srcNode] = srcMac }
                 }
             }
-            if aarp.function == 1 && aarp.targetProto == localRouterProto {
+            // Defend router port against both AARP Request (1) and AARP Probe (3) per
+            // Inside AppleTalk Ch. 2 so workstations/servers never acquire routerNode (1)
+            // and drop router-forwarded NBP LkUp frames as own-echo.
+            if (aarp.function == 1 || aarp.function == 3) && aarp.targetProto == localRouterProto {
                 let resp = AARPHelper.buildResponse(
                     sourceMac: MacAddress(bytes: localRouterMac),
                     sourceProto: localRouterProto,
@@ -975,6 +978,7 @@ struct PAPProtocolTests {
         // Server on Link B (Net 200) acquires Phase 2 address via GetNetInfo and registers in zone PrintRoom
         let serverSLS = try await server.start()
         #expect(serverSLS.network == router.netB)
+        #expect(serverSLS.node != router.routerNode)
 
         // Client on Link A (Net 100) acquires Phase 2 address via GetNetInfo in zone Engineering
         let replySocket: UInt8 = 0x22
@@ -986,6 +990,7 @@ struct PAPProtocolTests {
             probeTimeout: .seconds(5)
         )
         #expect(clientAddr.network == router.netA)
+        #expect(clientAddr.node != router.routerNode)
         #expect(discovery.myZone == router.zoneA)
         #expect(discovery.router?.address == AppleTalkAddress(network: router.netA, node: router.routerNode, socket: 0))
 
