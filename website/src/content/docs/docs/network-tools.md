@@ -1,9 +1,31 @@
 ---
-title: AppleTalk Tools
-description: Inspect AppleTalk zones, NBP entities, routing tables, AEP pings, live packets, and the macOS AfterTalk Helper daemon.
+title: Network Map & AppleTalk Tools
+description: Explore your AppleTalk topology in the live Network Map and inspect zones, NBP entities, routing tables, AEP pings, live packets, and the macOS AfterTalk Helper daemon.
 ---
 
-AfterTalk includes built-in AppleTalk diagnostic tools modeled on classic Mac utilities like [InterPoll](https://macintoshgarden.org/apps/apple-inter-poll). Use them to verify cables and routers, see every service advertised on your network, test round-trip latency, and decode live AppleTalk packets.
+AfterTalk combines a live **Network Map** in its main window with built-in AppleTalk diagnostic tools modeled on classic Mac utilities like [InterPoll](https://macintoshgarden.org/apps/apple-inter-poll). Use them to visualize every fabric and vintage Mac on your network, verify cables and routers, test round-trip latency, and decode live AppleTalk packets.
+
+## Network Map
+
+The **Network Map** is AfterTalk’s default main window view (**⌘1**, or click the **Map** button in the top-right toolbar switcher). It draws a live 3-level orthogonal topology across every active fabric:
+
+1. **Local hub:** Your computer running AfterTalk, showing active hosted service icons.
+2. **Active gateways:** Local LAN interfaces (**EtherTalk**, **LocalTalk**, **TCP/IP**), connected [Internet Peering](/AfterTalk/docs/peers/) peers, active RTMP/AURP [routers](/AfterTalk/docs/routing/), and [ARAP/PPP dial-in](/AfterTalk/docs/dial-in/) gateways.
+3. **Discovered devices:** Vintage Macs, file servers, and printers with era-accurate Classic Mac icons (System 6, System 7, Mac OS 8/9) and distinct **LaserWriter** vs. **ImageWriter** icons.
+
+![Live 3-level orthogonal Network Map in AfterTalk showing EtherTalk, LocalTalk, and Internet Peering branches with classic Mac and printer icons](/AfterTalk/gui/light/network-map.png)
+![Live 3-level orthogonal Network Map in AfterTalk showing EtherTalk, LocalTalk, and Internet Peering branches with classic Mac and printer icons](/AfterTalk/gui/dark/network-map.png)
+
+*Live 3-level orthogonal Network Map in AfterTalk*
+
+### Layout, zoom & navigation
+
+- **Orientations:** Switch between **Top-Down** and **Left-to-Right** layouts using the bottom-left layout buttons or **View → Network Map Layout**.
+- **Zoom & pan:** Use the bottom-left **Zoom Out (`-`)**, **Fit to Window (`0`)**, and **Zoom In (`+`)** controls, trackpad pinch-to-zoom, or **⌘/Ctrl + scroll**. Drag empty canvas space or two-finger scroll to pan, double-click empty canvas space to fit the map to the window, and use the Platinum scrollbars that appear automatically when zoomed beyond the window bounds.
+- **Clickable mini service icons:** Each multi-service node card shows 14×14 service icons (file sharing, printing, remote control, Program Linking, and hosted services). Click any mini icon to jump straight to that service’s primary action.
+- **Capability-aware context menu:** Right-click any node (or press **Shift+F10** / **Menu**) for actions tailored to that device — including **Browse Files (AFP)**, **Remote Control**, **Pull Clipboard from Mac**, **Push Clipboard to Mac**, **Type Clipboard as Keystrokes**, **Print Document…**, **Ping (AEP Echo)…**, **Show in Packet Monitor**, and **Get Info**.
+- **Get Info inspector:** Double-click any node or press **⌘I** to open a Platinum **Info** modal displaying network addresses, zone, transport, hop distance, OS/machine details, AFP versions/UAMs, a **Services & Capabilities** table, and an **Actions** menu with full context-menu parity.
+- **Keyboard navigation:** Move spatially across the map with **↑ / ↓ / ← / →**, cycle through nodes and clickable mini service icons with **Tab / Shift+Tab**, open the primary action with **Enter / ⌘O** (or **Space** on a focused mini service icon), open **Get Info** with **⌘I**, rescan with **⌘R**, and clear focus with **Escape**.
 
 ## Open AppleTalk Tools
 
@@ -15,7 +37,7 @@ Network Inspector and Packet Monitor share a single **AppleTalk Tools** window w
 
 ## Network Inspector
 
-The **Zones & NBP** tab scans your network for AppleTalk zones and queries every registered entity (`=:=`), including file servers (`AFPServer`), printers (`LaserWriter`, `ImageWriter`), workstations, `PPCToolBox` hosts, `Timbuktu Host` machines, and AppleTalk LAN games. Filter the list by zone, entity type, or text, and click a node to run an AppleTalk Echo Protocol (AEP) test.
+The **Zones & NBP** tab scans your network for AppleTalk zones and queries every registered entity (`=:=`), including file servers (`AFPServer`), printers (`LaserWriter`, `ImageWriter`, `ImageWriter II`, `LQ` — each rendered with its distinct Classic Mac icon), workstations, `PPCToolBox` hosts, `Timbuktu Host` machines, and AppleTalk LAN games. Filter the list by zone, entity type, or text, and click a node to run an AppleTalk Echo Protocol (AEP) test.
 
 ![Network Inspector in AfterTalk showing AppleTalk zones, NBP entities, and an AEP echo test](/AfterTalk/gui/light/network-inspector.png)
 ![Network Inspector in AfterTalk showing AppleTalk zones, NBP entities, and an AEP echo test](/AfterTalk/gui/dark/network-inspector.png)

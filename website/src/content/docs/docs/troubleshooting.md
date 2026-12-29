@@ -21,7 +21,7 @@ If you would rather skip router setup, bypass Wi-Fi by connecting the two comput
 1. Verify the vintage Mac is awake with File Sharing enabled, and that both machines share a network segment or are linked by an [AppleTalk Router](/AfterTalk/docs/routing/).
 2. In **Settings → Network → Interfaces**, confirm the wired Ethernet interface is active (or enable **Automatically use all active interfaces**).
 3. Use [AppleTalk Tools](/AfterTalk/docs/network-tools/) (or `aft talk discover --interface en0 --all`) to verify whether NBP packets are reaching your computer.
-4. Try connecting directly via **Chooser → AppleShare → Server Address…** using either the Mac’s IP address (**TCP/IP**) or full AppleTalk `net.node.socket` address. If you reach the login prompt, the network path works and only discovery is blocked.
+4. Try connecting directly via **Connect to Server… (⌘K)** on the top toolbar using either the Mac’s IP address (**TCP/IP**) or full AppleTalk `net.node.socket` address. If you reach the login prompt, the network path works and only discovery is blocked.
 
 ## AfterTalk Helper not connected (macOS)
 
