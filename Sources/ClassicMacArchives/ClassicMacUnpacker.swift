@@ -714,7 +714,8 @@ public enum ClassicMacUnpacker {
             case .archiveLimitExceeded:
                 throw err
             case .encryptedArchive, .unsupportedCompressionMethod, .unsupportedDiskImageFormat:
-                budget.warnings.append("Kept '\(file.filename)' as-is: \(err.localizedDescription)")
+                let detail = err.errorDescription ?? String(describing: err)
+                budget.warnings.append("Kept '\(file.filename)' as-is: \(detail)")
                 try budget.chargeLeafFile(file)
                 return [.file(file)]
             case .invalidFormat, .truncatedData, .checksumMismatch, .corruptedStructure:
@@ -722,7 +723,8 @@ public enum ClassicMacUnpacker {
                 // or malformed inner file: keep as leaf on depth > 0 if MacBinary, otherwise propagate
                 // genuine checksum/corruption errors.
                 if nextFormat == .macBinary {
-                    budget.warnings.append("Kept '\(file.filename)' as-is: \(err.localizedDescription)")
+                    let detail = err.errorDescription ?? String(describing: err)
+                    budget.warnings.append("Kept '\(file.filename)' as-is: \(detail)")
                     try budget.chargeLeafFile(file)
                     return [.file(file)]
                 }
