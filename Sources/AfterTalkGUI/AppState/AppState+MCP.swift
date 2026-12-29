@@ -184,6 +184,8 @@ extension AppState {
                 "selected_node_id": networkMapState.selectedNodeID.map { .string($0) } ?? .null,
                 "inspector_open": .bool(networkMapState.isInspectorOpen),
                 "inspector_node_id": networkMapState.inspectorNodeID.map { .string($0) } ?? .null,
+                "inspector_stage": networkMapState.remoteHostInspector.info.map { .string($0.stage.rawValue) } ?? .null,
+                "inspector_title": networkMapState.remoteHostInspector.info.map { .string($0.title) } ?? .null,
             ]),
             "chooser": .object([
                 "service": .string({
@@ -530,6 +532,10 @@ extension AppState {
 
         case "network_map.close_inspector":
             closeNetworkMapInspector()
+            return .object(["action": .string(action), "ok": .bool(true)])
+
+        case "network_map.refresh_inspector":
+            refreshRemoteHostInspector()
             return .object(["action": .string(action), "ok": .bool(true)])
 
         case "patch_settings", "settings.set":

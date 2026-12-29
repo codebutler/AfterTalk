@@ -102,8 +102,26 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         )
     }
 
-    func probeTarget(target: String, transport: TransportSpec?, checks: [String]?, pingCount: Int, payloadSize: Int) async throws -> Value {
-        try await standalone.probeTarget(target: target, transport: transport, checks: checks, pingCount: pingCount, payloadSize: payloadSize)
+    func probeTarget(
+        target: String,
+        transport: TransportSpec?,
+        checks: [String]?,
+        pingCount: Int,
+        payloadSize: Int,
+        deep: Bool,
+        username: String?,
+        password: String?
+    ) async throws -> Value {
+        try await standalone.probeTarget(
+            target: target,
+            transport: transport,
+            checks: checks,
+            pingCount: pingCount,
+            payloadSize: payloadSize,
+            deep: deep,
+            username: username,
+            password: password
+        )
     }
 
     func networkTopologySnapshot() async -> Value {

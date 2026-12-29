@@ -93,6 +93,113 @@ extension ScreenshotCapture {
             "powerbook g3": (osVersion: "Mac OS 8.6", machineType: "PowerBook G3", afpVersions: ["AFP2.2"]),
         ]
 
+        // Rich deterministic Remote Computer Get Info snapshots for screenshot & --mock mode
+        appState.networkMapState.remoteHostInspector.demoInfoByTitle = [
+            "quadra 800": RemoteHostInfo(
+                id: "dev:en0:100.42",
+                title: "Quadra 800",
+                zone: "Studio",
+                fabricLabel: "EtherTalk",
+                interfaceName: "en0",
+                appleTalkNetwork: 100,
+                appleTalkNode: 42,
+                macAddress: "08:00:07:1A:2B:3C",
+                ping: RemoteHostPingInfo(
+                    transmitted: 3,
+                    received: 3,
+                    lossPercent: 0.0,
+                    minMs: 1.1,
+                    avgMs: 1.4,
+                    maxMs: 1.8
+                ),
+                nbpEntities: [
+                    RemoteHostNBPEntity(object: "Quadra 800", type: "AFPServer", zone: "Studio", network: 100, node: 42, socket: 250),
+                    RemoteHostNBPEntity(object: "Quadra 800", type: "MLS 2.0", zone: "Studio", network: 100, node: 42, socket: 39),
+                    RemoteHostNBPEntity(object: "Quadra 800", type: "PPCToolBox", zone: "Studio", network: 100, node: 42, socket: 251),
+                    RemoteHostNBPEntity(object: "Quadra 800", type: "Workstation", zone: "Studio", network: 100, node: 42, socket: 4),
+                ],
+                afp: AFPServerProbeResult(
+                    serverName: "Quadra 800",
+                    machineType: "Macintosh Quadra 800",
+                    afpVersions: ["AFPVersion 2.1", "AFP2.2"],
+                    supportedUAMs: ["No User Authent", "Randnum exchange", "DHCAST128"],
+                    flags: 0x001F,
+                    supportsCopyFile: true,
+                    supportsChangePassword: true,
+                    supportsServerMessages: true,
+                    supportsTCP: true,
+                    supportsReconnect: true
+                ),
+                ppcPorts: [
+                    RemoteHostPPCPort(name: "Finder", creator: "MACS", portType: "ep01", authRequired: true),
+                    RemoteHostPPCPort(name: "SimpleText", creator: "ttxt", portType: "ep01", authRequired: false),
+                    RemoteHostPPCPort(name: "Script Editor", creator: "ToyS", portType: "ep01", authRequired: false),
+                ],
+                ana: RemoteHostANAStatusInfo(
+                    computerName: "Quadra 800",
+                    osVersion: "System 7.5.5",
+                    clientVersion: "4.0.3",
+                    currentUser: "Alex",
+                    frontmostApp: "SimpleText",
+                    frontmostCreator: "ttxt",
+                    activityLabel: "Active",
+                    idleSeconds: 2,
+                    isScreenLocked: false,
+                    macAddress: "08:00:07:1A:2B:3C",
+                    screenWidth: 1024,
+                    screenHeight: 768,
+                    colorDepthBits: 16,
+                    isColorDisplay: true,
+                    machineModel: "Macintosh Quadra 800",
+                    cpuDescription: "Motorola 68040 @ 33 MHz",
+                    ramMegabytes: 64,
+                    uptimeSeconds: 18_420,
+                    mountedVolumes: ["Macintosh HD", "Classic Apps"],
+                    runningApplications: ["Finder", "SimpleText", "Script Editor", "ClarisWorks"],
+                    isDeepInventory: true
+                ),
+                finder: RemoteHostFinderSystemInfo(
+                    finderVersion: "System 7.5.5",
+                    startupDisk: "Macintosh HD",
+                    mountedVolumes: [
+                        RemoteHostVolumeInfo(name: "Macintosh HD", capacityBytes: 1_073_741_824, freeBytes: 536_870_912, isStartupDisk: true, isLocal: true),
+                        RemoteHostVolumeInfo(name: "Classic Apps", capacityBytes: 524_288_000, freeBytes: 188_743_680, isStartupDisk: false, isLocal: true),
+                    ],
+                    runningProcesses: ["Finder", "SimpleText", "Script Editor", "ClarisWorks"]
+                ),
+                stage: .complete
+            ),
+            "laserwriter iig": RemoteHostInfo(
+                id: "dev:en0:100.71",
+                title: "LaserWriter IIg",
+                zone: "Studio",
+                fabricLabel: "EtherTalk",
+                interfaceName: "en0",
+                appleTalkNetwork: 100,
+                appleTalkNode: 71,
+                macAddress: "08:00:07:88:99:AA",
+                isDedicatedPrinter: true,
+                ping: RemoteHostPingInfo(
+                    transmitted: 3,
+                    received: 3,
+                    lossPercent: 0.0,
+                    minMs: 1.5,
+                    avgMs: 1.8,
+                    maxMs: 2.1
+                ),
+                nbpEntities: [
+                    RemoteHostNBPEntity(object: "LaserWriter IIg", type: "LaserWriter", zone: "Studio", network: 100, node: 71, socket: 129),
+                ],
+                pap: RemoteHostPAPInfo(
+                    printerType: "LaserWriter",
+                    statusText: "status: idle",
+                    isLaserWriter: true,
+                    isBusy: false
+                ),
+                stage: .complete
+            ),
+        ]
+
         let tashTalkIface = TashTalkConstants.interfaceString(device: "/dev/cu.usbserial-FT1")
         appState.appleTalkBrowsingMode = 1
         appState.browseScope = .automatic
@@ -426,6 +533,7 @@ extension ScreenshotCapture {
         appState.networkMapState.demoDeviceHints = [:]
         appState.networkMapState.gameLatencyByNodeKey = [:]
         appState.networkMapState.isGameLatencyDemoSeeded = false
+        appState.networkMapState.remoteHostInspector.demoInfoByTitle = [:]
         appState.showMainWindow = false
         await waitFrames(150)
         Application.quit()
