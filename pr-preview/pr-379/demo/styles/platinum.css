@@ -250,18 +250,30 @@ html, body {
   cursor: none;
   outline: none;
 }
+.machine-canvas.is-scaled {
+  image-rendering: auto;
+}
 .mac-status-strip {
   height: 20px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 0 8px;
+  overflow: hidden;
   font-size: 11px;
   color: var(--win-muted);
   background: var(--win-bg);
   border-top: 1px solid var(--win-border);
   box-shadow: inset 0 1px 0 var(--win-hi);
+}
+.machine-hw-label,
+.machine-net-label {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Ghostty Platinum Terminal Window (edge-to-edge viewport, no bottom status bar) */
@@ -337,7 +349,8 @@ html, body {
   border: 2px solid #000000;
   box-shadow: inset 1px 1px 0 #ffffff, inset -1px -1px 0 #888888, 3px 3px 0 rgba(0, 0, 0, 0.35);
   padding: 16px 24px;
-  min-width: 280px;
+  min-width: min(280px, calc(100% - 24px));
+  max-width: calc(100% - 24px);
   text-align: center;
 }
 .machine-boot-box img {
