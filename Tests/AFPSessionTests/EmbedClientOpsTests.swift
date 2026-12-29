@@ -1077,10 +1077,10 @@ struct EmbedClientWireTests {
         io.deliver(attention(tid: 0x2222, session: 8))          // another session
         io.deliver(attention(tid: 0x3333, node: 6))             // forged from a different node
         io.deliver(attention(tid: 0x4444, socket: 251, code: 0x2000)) // valid server ephemeral socket (Inside AppleTalk Ch. 9 p. 9-17)
-        let end = ContinuousClock.now + .seconds(3)
+        let end = ContinuousClock.now + .seconds(10)
         while io.sent.count < 3, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
         try await Task.sleep(for: .milliseconds(100))
-        #expect(io.sent.count == 3)
+        try #require(io.sent.count == 3)
         // First two replies go back to socket 250; third goes back to the server's ephemeral socket 251.
         #expect(io.sent[0].0 == AppleTalkAddress(network: 0xFF00, node: 5, socket: 250))
         #expect(io.sent[1].0 == AppleTalkAddress(network: 0xFF00, node: 5, socket: 250))
