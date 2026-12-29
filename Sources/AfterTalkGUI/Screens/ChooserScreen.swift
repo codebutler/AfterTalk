@@ -454,7 +454,7 @@ struct ChooserBodyView: Screen {
     @UIBuilder private func renderServerRow(_ row: ChooserServerRow, collision: LiveNameCollisionInfo) -> Void {
         switch row {
         case .discovered(let srv):
-            Image(textureID: SystemIconTextures.shared.appleShare16, size: ImVec2(16, 16))
+            Image(textureID: state.resolvedChooserServerIcon(for: row), size: ImVec2(16, 16))
             SameLine(spacing: 6)
             let key = srv.displayName.lowercased()
             var label = srv.displayName
@@ -472,7 +472,7 @@ struct ChooserBodyView: Screen {
             }
             Text(label)
         case .bonjour(let srv):
-            Image(textureID: SystemIconTextures.shared.appleShare16, size: ImVec2(16, 16))
+            Image(textureID: state.resolvedChooserServerIcon(for: row), size: ImVec2(16, 16))
             SameLine(spacing: 6)
             let key = srv.displayName.lowercased()
             var label = srv.displayName
@@ -491,7 +491,7 @@ struct ChooserBodyView: Screen {
                 Text(label)
             }
         case .slp(let srv):
-            Image(textureID: SystemIconTextures.shared.appleShare16, size: ImVec2(16, 16))
+            Image(textureID: state.resolvedChooserServerIcon(for: row), size: ImVec2(16, 16))
             SameLine(spacing: 6)
             let key = srv.displayName.lowercased()
             var label = srv.displayName
@@ -508,7 +508,7 @@ struct ChooserBodyView: Screen {
                 Text(label)
             }
         case .saved(let saved):
-            Image(textureID: SystemIconTextures.shared.appleShare16, size: ImVec2(16, 16))
+            Image(textureID: state.resolvedChooserServerIcon(for: row), size: ImVec2(16, 16))
             SameLine(spacing: 6)
             Text(PlatinumForm.formatSavedServer(saved))
         case .sectionHeader:
@@ -550,7 +550,7 @@ struct ChooserBodyView: Screen {
                 SelectableList(count: printers.count, selection: selectionBinding) { i in
                     let printer = printers[i]
                     Image(
-                        textureID: SystemIconTextures.shared.printerIcon(forNBPType: printer.type, large: false),
+                        textureID: state.resolvedChooserPrinterIcon(for: printer),
                         size: ImVec2(16, 16)
                     )
                     SameLine(spacing: 6)
@@ -684,7 +684,7 @@ struct ChooserBodyView: Screen {
                         }
 
                         TableNextColumn()
-                        Image(textureID: SystemIconTextures.shared.monitor16, size: ImVec2(14, 14))
+                        Image(textureID: state.resolvedChooserRemoteHostIcon(for: host), size: ImVec2(14, 14))
                         SameLine(spacing: 5)
                         Selectable(
                             "\(displayName)##chooser_rc_row_\(i)",

@@ -58,11 +58,24 @@ final class SystemIconTextures {
     private(set) var devices32: ImTextureID = ImTextureID_Invalid
     private(set) var laserWriter32: ImTextureID = ImTextureID_Invalid
     private(set) var imageWriter32: ImTextureID = ImTextureID_Invalid
+    private(set) var styleWriter32: ImTextureID = ImTextureID_Invalid
     private(set) var peers32: ImTextureID = ImTextureID_Invalid
     private(set) var peer32: ImTextureID = ImTextureID_Invalid
     private(set) var macSystem6_32: ImTextureID = ImTextureID_Invalid
     private(set) var macSystem7_32: ImTextureID = ImTextureID_Invalid
     private(set) var macOS9_32: ImTextureID = ImTextureID_Invalid
+    // Vintage Mac & Apple IIgs hardware silhouettes (32x32 Platinum pixel art)
+    private(set) var macCompact32: ImTextureID = ImTextureID_Invalid
+    private(set) var macPizzaBox32: ImTextureID = ImTextureID_Invalid
+    private(set) var macDesktop32: ImTextureID = ImTextureID_Invalid
+    private(set) var macBeigeTower32: ImTextureID = ImTextureID_Invalid
+    private(set) var macAllInOne32: ImTextureID = ImTextureID_Invalid
+    private(set) var macPowerBook32: ImTextureID = ImTextureID_Invalid
+    private(set) var macIMacG3_32: ImTextureID = ImTextureID_Invalid
+    private(set) var macIBook32: ImTextureID = ImTextureID_Invalid
+    private(set) var macTowerG4_32: ImTextureID = ImTextureID_Invalid
+    private(set) var macMiniG4_32: ImTextureID = ImTextureID_Invalid
+    private(set) var appleIIgs32: ImTextureID = ImTextureID_Invalid
     private(set) var mcp32: ImTextureID = ImTextureID_Invalid
     private(set) var time32: ImTextureID = ImTextureID_Invalid
     private(set) var macip32: ImTextureID = ImTextureID_Invalid
@@ -106,6 +119,7 @@ final class SystemIconTextures {
     private(set) var devices16: ImTextureID = ImTextureID_Invalid
     private(set) var laserWriter16: ImTextureID = ImTextureID_Invalid
     private(set) var imageWriter16: ImTextureID = ImTextureID_Invalid
+    private(set) var styleWriter16: ImTextureID = ImTextureID_Invalid
     private(set) var peers16: ImTextureID = ImTextureID_Invalid
     private(set) var peer16: ImTextureID = ImTextureID_Invalid
     private(set) var mcp16: ImTextureID = ImTextureID_Invalid
@@ -188,11 +202,23 @@ final class SystemIconTextures {
         devices32 = loadIcon("devices_32")
         laserWriter32 = loadIcon("laserWriter_32")
         imageWriter32 = loadIcon("imageWriter_32")
+        styleWriter32 = loadIcon("styleWriter_32")
         peers32 = loadIcon("peers_32")
         peer32 = loadIcon("peer_32")
         macSystem6_32 = loadIcon("macSystem6_32")
         macSystem7_32 = loadIcon("macSystem7_32")
         macOS9_32 = loadIcon("macOS9_32")
+        macCompact32 = loadIcon("macCompact_32")
+        macPizzaBox32 = loadIcon("macPizzaBox_32")
+        macDesktop32 = loadIcon("macDesktop_32")
+        macBeigeTower32 = loadIcon("macBeigeTower_32")
+        macAllInOne32 = loadIcon("macAllInOne_32")
+        macPowerBook32 = loadIcon("macPowerBook_32")
+        macIMacG3_32 = loadIcon("macIMacG3_32")
+        macIBook32 = loadIcon("macIBook_32")
+        macTowerG4_32 = loadIcon("macTowerG4_32")
+        macMiniG4_32 = loadIcon("macMiniG4_32")
+        appleIIgs32 = loadIcon("appleIIgs_32")
         mcp32 = loadIcon("mcp_32")
         time32 = loadIcon("time_32")
         macip32 = loadIcon("macip_32")
@@ -242,6 +268,7 @@ final class SystemIconTextures {
         devices16 = loadIcon("devices_16")
         laserWriter16 = loadIcon("laserWriter_16")
         imageWriter16 = loadIcon("imageWriter_16")
+        styleWriter16 = loadIcon("styleWriter_16")
         peers16 = loadIcon("peers_16")
         peer16 = loadIcon("peer_16")
         mcp16 = loadIcon("mcp_16")
@@ -319,21 +346,50 @@ final class SystemIconTextures {
         }
     }
 
+    /// Returns the 32x32 Classic Mac Platinum hardware silhouette texture for any `VintageHardwareIcon`.
+    func vintageHardwareIcon32(for icon: VintageHardwareIcon) -> ImTextureID {
+        let tex: ImTextureID
+        switch icon {
+        case .macCompact: tex = macCompact32
+        case .macPizzaBox: tex = macPizzaBox32
+        case .macDesktop: tex = macDesktop32
+        case .macBeigeTower: tex = macBeigeTower32
+        case .macAllInOne: tex = macAllInOne32
+        case .macPowerBook: tex = macPowerBook32
+        case .macIMacG3: tex = macIMacG3_32
+        case .macIBook: tex = macIBook32
+        case .macTowerG4: tex = macTowerG4_32
+        case .macMiniG4: tex = macMiniG4_32
+        case .appleIIgs: tex = appleIIgs32
+        case .laserWriter: tex = laserWriter32
+        case .imageWriter: tex = imageWriter32
+        case .styleWriter: tex = styleWriter32
+        }
+        if tex != ImTextureID_Invalid { return tex }
+        return icon.category == .printers ? laserWriter32 : macSystem7_32
+    }
+
     /// Returns the 32x32 or 16x16 Classic Mac Platinum printer icon for a `ClassicPrinterType`
-    /// (distinct Apple ImageWriter II dot-matrix icon for ImageWriter II / LQ; LaserWriter icon otherwise).
+    /// (ImageWriter II / LQ dot-matrix, StyleWriter / DeskWriter inkjet, or LaserWriter PostScript).
     func printerIcon(for printerType: ClassicPrinterType, large: Bool) -> ImTextureID {
         switch printerType {
         case .imageWriterII, .imageWriterLQ:
             let tex = large ? imageWriter32 : imageWriter16
             if tex != ImTextureID_Invalid { return tex }
             return large ? laserWriter32 : laserWriter16
-        case .laserWriter, .deskWriter, .styleWriter:
+        case .deskWriter, .styleWriter:
+            let tex = large ? styleWriter32 : styleWriter16
+            if tex != ImTextureID_Invalid { return tex }
+            if styleWriter32 != ImTextureID_Invalid { return styleWriter32 }
+            return large ? laserWriter32 : laserWriter16
+        case .laserWriter:
             return large ? laserWriter32 : laserWriter16
         }
     }
 
     /// Returns the 32x32 or 16x16 Classic Mac Platinum printer icon matching an AppleTalk NBP type string
-    /// (e.g. `"ImageWriter"`, `"ImageWriter II"`, `"LQ"` -> ImageWriter icon; `"LaserWriter"` -> LaserWriter icon).
+    /// (ImageWriter / LQ -> ImageWriter icon; StyleWriter / DeskWriter / GrayShare -> StyleWriter icon;
+    /// LaserWriter -> LaserWriter icon).
     func printerIcon(forNBPType nbpType: String, large: Bool) -> ImTextureID {
         if let printerType = ClassicPrinterType.from(nbpType: nbpType) {
             return printerIcon(for: printerType, large: large)
@@ -341,6 +397,11 @@ final class SystemIconTextures {
         if NetworkMapSnapshot.isImageWriterNBPType(nbpType) {
             let tex = large ? imageWriter32 : imageWriter16
             if tex != ImTextureID_Invalid { return tex }
+        }
+        if VintageHardwareIconCatalog.isStyleWriterOrDeskWriterNBPType(nbpType) {
+            let tex = large ? styleWriter32 : styleWriter16
+            if tex != ImTextureID_Invalid { return tex }
+            if styleWriter32 != ImTextureID_Invalid { return styleWriter32 }
         }
         return large ? laserWriter32 : laserWriter16
     }

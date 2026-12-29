@@ -13,6 +13,8 @@ import AfterTalkClient
 
 @MainActor
 struct NetworkMapInspectorDialog: Screen {
+    static let iconPickerModalName = "Choose Icon###nm_choose_icon_modal"
+
     let state: AppState
 
     private let contentWidth: Float = 456
@@ -81,22 +83,35 @@ struct NetworkMapInspectorDialog: Screen {
 
                 Dummy(size: ImVec2(0, 2))
 
-                // 1. Classic Mac OS 9 Get Info header: 32x32 node icon + title & optional meaningful role/OS
+                // 1. Classic Mac OS 9 Get Info header: 32x32 node icon (clickable for devices!) + title & role/OS
                 SetCursorPosX(PlatinumForm.windowPadX + 4)
                 let iconTex = NetworkMapView.iconTexture(for: node.icon, dark: isDark)
                 let subtitle = headerSubtitle(for: node, snapshot: snapshot)
                 if iconTex != ImTextureID_Invalid {
-                    Image(textureID: iconTex, size: ImVec2(32, 32))
+                    if node.supportsCustomHardwareIcon {
+                        Group {
+                            renderClickableHostIcon(iconTex: iconTex, node: node, isDark: isDark)
+                        }
+                    } else {
+                        Image(textureID: iconTex, size: ImVec2(32, 32))
+                    }
                     SameLine(spacing: 12)
                 }
                 Group {
                     if let subtitle, !subtitle.isEmpty {
+                        Dummy(size: ImVec2(0, node.supportsCustomHardwareIcon ? 4 : 0))
                         Text(node.title)
                         Caption(subtitle)
                     } else {
-                        Dummy(size: ImVec2(0, 7))
+                        Dummy(size: ImVec2(0, node.supportsCustomHardwareIcon ? 12 : 7))
                         Text(node.title)
                     }
+                }
+
+                // Classic Mac Platinum "Choose Icon" modal triggered when clicking the 32x32 host icon
+                if node.supportsCustomHardwareIcon {
+                    OpenPopupTrigger(Self.iconPickerModalName, trigger: state.networkMapState.$pendingOpenIconPicker)
+                    renderChooseIconModal(for: node, isDark: isDark)
                 }
 
                 Dummy(size: ImVec2(0, 6))
@@ -355,6 +370,18 @@ struct NetworkMapInspectorDialog: Screen {
             }
             if let mt = node.machineType, !mt.isEmpty {
                 rows.append(("Machine:", mt))
+            } else if let machID = node.gestaltMachineID,
+                      let machName = VintageHardwareIconCatalog.machineName(forGestaltMachineID: machID) {
+                rows.append(("Machine:", machName))
+            }
+            if let devModel = node.bonjourDeviceModel, !devModel.isEmpty {
+                rows.append(("Model ID:", devModel))
+            }
+            if let prod = node.papProduct, !prod.isEmpty {
+                rows.append(("Printer Model:", prod))
+            }
+            if let mac = node.macAddress, !mac.isEmpty {
+                rows.append(("Ethernet MAC:", mac))
             }
             if !node.afpVersions.isEmpty {
                 rows.append(("AFP Versions:", node.afpVersions.joined(separator: ", ")))
@@ -581,6 +608,260 @@ struct NetworkMapInspectorDialog: Screen {
             }
             return nil
         }
+    }
+
+    // MARK: - Clickable 32x32 Host Icon & Classic Mac Platinum "Choose Icon" Popover
+
+    @UIBuilder private func renderClickableHostIcon(
+        iconTex: ImTextureID,
+        node: NetworkMapNode,
+        isDark: Bool
+    ) -> Void {
+        let tileDim: Float = 40
+        let winActive = UI.isWindowActive
+        let tip = node.isManualIconOverride
+            ? "Custom icon — Click to change icon..."
+            : "Click to change icon..."
+
+        TapArea("##nm_inspector_icon_btn", size: ImVec2(tileDim, tileDim)) {
+            Canvas(width: tileDim, height: tileDim) { dl, rect in
+                let mp = UI.mousePos
+                let hovered = mp.x >= rect.minX && mp.x <= rect.maxX && mp.y >= rect.minY && mp.y <= rect.maxY
+                let l = Int32(rect.minX.rounded())
+                let t = Int32(rect.minY.rounded())
+                let r = Int32(rect.maxX.rounded())
+                let b = Int32(rect.maxY.rounded())
+
+                if hovered {
+                    // Authentic Mac OS 9 Appearance Manager raised Platinum bevel button on hover
+                    platinum_draw_bevel_button(dl, l, t, r, b, winActive, false, false, 0)
+                } else {
+                    // Subtle Classic Mac Get Info icon well outline so users spot it is interactive
+                    let borderCol: ImU32 = isDark
+                        ? IM_COL32(0x5A, 0x5E, 0x70, 0xAA)
+                        : IM_COL32(0xAA, 0xAA, 0xB2, 0xCC)
+                    let hiCol: ImU32 = isDark
+                        ? IM_COL32(0x46, 0x4A, 0x5A, 0x88)
+                        : IM_COL32(0xFF, 0xFF, 0xFF, 0xCC)
+                    CImGui_DrawListAddRectFilled(dl, rect.minX, rect.minY, rect.maxX, rect.minY + 1, borderCol)
+                    CImGui_DrawListAddRectFilled(dl, rect.minX, rect.minY, rect.minX + 1, rect.maxY, borderCol)
+                    CImGui_DrawListAddRectFilled(dl, rect.minX, rect.maxY - 1, rect.maxX, rect.maxY, hiCol)
+                    CImGui_DrawListAddRectFilled(dl, rect.maxX - 1, rect.minY, rect.maxX, rect.maxY, hiCol)
+                }
+
+                let ix = rect.minX + 4
+                let iy = rect.minY + 4
+                CImGui_DrawListAddImage(dl, iconTex, ix, iy, ix + 32, iy + 32, IM_COL32(0xFF, 0xFF, 0xFF, 0xFF))
+            }
+        }
+        .onTap { [self] in
+            state.networkMapState.pendingOpenIconPicker = true
+        }
+        .tooltip(tip)
+    }
+
+    @UIBuilder private func renderChooseIconModal(for node: NetworkMapNode, isDark: Bool) -> Void {
+        let modalWidth: Float = 382
+        let wellWidth: Float = 368
+        let tileW: Float = 86
+        let tileH: Float = 58
+        let colGap: Float = 4
+        let rowGap: Float = 4
+        let cols = 4
+        let computers = VintageHardwareIcon.computerCases
+        let printers = VintageHardwareIcon.printerCases
+        let isAutomatic = !node.isManualIconOverride
+        let activeHardwareOverride: VintageHardwareIcon? = node.isManualIconOverride ? node.icon.vintageHardwareIcon : nil
+
+        PopupModal(
+            Self.iconPickerModalName,
+            contentSize: ImVec2(modalWidth, 0),
+            flags: ImGuiWindowFlags(
+                ImGuiWindowFlags_AlwaysAutoResize.rawValue
+                | ImGuiWindowFlags_NoScrollbar.rawValue
+                | ImGuiWindowFlags_NoResize.rawValue
+            ),
+            dismissOnEscape: true
+        ) { [self] in
+            Dummy(size: ImVec2(0, 2))
+            SetCursorPosX(PlatinumForm.windowPadX)
+            Caption("Select a hardware icon for \"\(node.title)\", or reset to Automatic:")
+            Dummy(size: ImVec2(0, 4))
+
+            // Classic Mac OS 9 beveled Platinum icon well (`#FFFFFF` light / `#22242D` dark)
+            let computerRows = (computers.count + cols - 1) / cols
+            let printerRows = (printers.count + cols - 1) / cols
+            let wellH: Float = 16
+                + 20 + Float(computerRows) * (tileH + rowGap)
+                + 12
+                + 20 + Float(printerRows) * (tileH + rowGap)
+                + 8
+
+            SetCursorPosX(PlatinumForm.windowPadX)
+            Child(
+                "##nm_choose_icon_well",
+                size: ImVec2(wellWidth, wellH),
+                childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+            ) { [self] in
+                renderIconPickerSection(
+                    title: "Vintage Computers",
+                    icons: computers,
+                    selected: activeHardwareOverride,
+                    cols: cols,
+                    tileW: tileW,
+                    tileH: tileH,
+                    colGap: colGap,
+                    rowGap: rowGap,
+                    isDark: isDark
+                ) { chosen in
+                    state.setHardwareIconOverride(chosen, for: node)
+                    CloseCurrentPopup.now()
+                }
+
+                Dummy(size: ImVec2(0, 2))
+                Separator()
+                Dummy(size: ImVec2(0, 2))
+
+                renderIconPickerSection(
+                    title: "Printers",
+                    icons: printers,
+                    selected: activeHardwareOverride,
+                    cols: cols,
+                    tileW: tileW,
+                    tileH: tileH,
+                    colGap: colGap,
+                    rowGap: rowGap,
+                    isDark: isDark
+                ) { chosen in
+                    state.setHardwareIconOverride(chosen, for: node)
+                    CloseCurrentPopup.now()
+                }
+            }
+            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+            .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(6, 6))
+
+            Dummy(size: ImVec2(0, 6))
+            Separator()
+            Dummy(size: ImVec2(0, 4))
+
+            // Classic Mac Platinum dialog button bar: "Automatic" reset on left, "Close" on right
+            let barStartX = PlatinumForm.windowPadX
+            SetCursorPosX(barStartX)
+            let autoLabel = isAutomatic ? "Automatic (Active)" : "Reset to Automatic"
+            let autoBtnW = max(124, UI.calcTextSize(autoLabel).x.rounded(.up) + 22)
+            BeginDisabled(isAutomatic) { [self] in
+                Button("\(autoLabel)##nm_icon_auto_reset", size: ImVec2(autoBtnW, 0)) { [self] in
+                    state.setHardwareIconOverride(nil, for: node)
+                    CloseCurrentPopup.now()
+                }
+            }
+            .tooltip("Reset to automatic hardware and OS-era detection.")
+
+            let closeW: Float = 76
+            SameLine(offsetFromStartX: barStartX + wellWidth - closeW - 3)
+            Button("Close##nm_icon_close", size: ImVec2(closeW, 0)) {
+                CloseCurrentPopup.now()
+            }
+            .isDefault(true)
+
+            Dummy(size: ImVec2(0, 2))
+        }
+    }
+
+    @UIBuilder private func renderIconPickerSection(
+        title: String,
+        icons: [VintageHardwareIcon],
+        selected: VintageHardwareIcon?,
+        cols: Int,
+        tileW: Float,
+        tileH: Float,
+        colGap: Float,
+        rowGap: Float,
+        isDark: Bool,
+        onPick: @escaping (VintageHardwareIcon) -> Void
+    ) -> Void {
+        let rowCount = (icons.count + cols - 1) / cols
+        Caption(title)
+        Dummy(size: ImVec2(0, 2))
+        let baseX = UI.cursorPos.x
+        let baseY = UI.cursorPos.y
+
+        ForEachIndex(0..<rowCount) { row in
+            ForEachIndex(0..<cols) { col in
+                let idx = row * cols + col
+                if idx < icons.count {
+                    let hwIcon = icons[idx]
+                    let tx = baseX + Float(col) * (tileW + colGap)
+                    let ty = baseY + Float(row) * (tileH + rowGap)
+                    SetCursorPos(ImVec2(tx, ty))
+                    renderIconPickerTile(
+                        hwIcon: hwIcon,
+                        isSelected: selected == hwIcon,
+                        width: tileW,
+                        height: tileH,
+                        isDark: isDark
+                    ) {
+                        onPick(hwIcon)
+                    }
+                }
+            }
+        }
+        SetCursorPos(ImVec2(baseX, baseY + Float(rowCount) * (tileH + rowGap)))
+    }
+
+    @UIBuilder private func renderIconPickerTile(
+        hwIcon: VintageHardwareIcon,
+        isSelected: Bool,
+        width: Float,
+        height: Float,
+        isDark: Bool,
+        onTap: @escaping () -> Void
+    ) -> Void {
+        let tex = SystemIconTextures.shared.vintageHardwareIcon32(for: hwIcon)
+        let labelFont = AppFonts.geneva ?? AppFonts.genevaList
+        let winActive = UI.isWindowActive
+
+        TapArea("##nm_icon_tile_\(hwIcon.rawValue)", size: ImVec2(width, height)) {
+            Canvas(width: width, height: height) { dl, rect in
+                let mp = UI.mousePos
+                let hovered = mp.x >= rect.minX && mp.x <= rect.maxX && mp.y >= rect.minY && mp.y <= rect.maxY
+                if isSelected {
+                    let hiU32 = UI.colorU32(UI.platinumHighlightColor)
+                    CImGui_DrawListAddRectFilled(dl, rect.minX, rect.minY, rect.maxX, rect.maxY, hiU32)
+                } else if hovered {
+                    let l = Int32(rect.minX.rounded())
+                    let t = Int32(rect.minY.rounded())
+                    let r = Int32(rect.maxX.rounded())
+                    let b = Int32(rect.maxY.rounded())
+                    platinum_draw_bevel_button(dl, l, t, r, b, winActive, false, false, 0)
+                }
+
+                // Centered 32x32 hardware icon
+                if tex != ImTextureID_Invalid {
+                    let ix = (rect.minX + (width - 32) * 0.5).rounded()
+                    let iy = (rect.minY + 5).rounded()
+                    let tint: ImU32 = isSelected
+                        ? UI.colorU32(UI.platinumSelectedIconTintColor(selected: true, active: winActive))
+                        : IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
+                    CImGui_DrawListAddImage(dl, tex, ix, iy, ix + 32, iy + 32, tint)
+                }
+
+                // Centered crisp Geneva caption underneath
+                let labelSize: Float = 11.0
+                let rawSz = UI.calcTextSize(hwIcon.displayName, font: labelFont)
+                let scaledW = rawSz.x * (labelSize / 12.0)
+                let lx = (rect.minX + max(2, (width - scaledW) * 0.5)).rounded()
+                let ly = (rect.minY + 42).rounded()
+                let textCol: ImU32 = isSelected
+                    ? UI.colorU32(UI.platinumRowTextColor(selected: true))
+                    : (isDark ? IM_COL32(0xEC, 0xEE, 0xF4, 0xFF) : IM_COL32(0x11, 0x11, 0x11, 0xFF))
+                hwIcon.displayName.withCString { cstr in
+                    CImGui_DrawListAddText(dl, labelFont, labelSize, lx, ly, textCol, cstr)
+                }
+            }
+        }
+        .onTap { onTap() }
+        .tooltip("\(hwIcon.displayName)\n\(hwIcon.exampleModels)")
     }
 
     @UIBuilder private func infoRow(

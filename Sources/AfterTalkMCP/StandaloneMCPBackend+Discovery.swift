@@ -394,9 +394,15 @@ extension StandaloneMCPBackend {
                         let statusData = try await afpTransport.getServerStatus()
                         let info = try AFPServerInfo(data: statusData)
                         await afpTransport.disconnect()
+                        let detectedIcon = VintageHardwareIconCatalog.detectAutomaticHardwareIcon(
+                            isDedicatedPrinter: false,
+                            machineType: info.machineType,
+                            displayName: info.serverName
+                        )
                         out["afp"] = .object([
                             "server_name": .string(info.serverName),
                             "machine_type": .string(info.machineType),
+                            "hardware_icon": detectedIcon.map { .string($0.rawValue) } ?? .null,
                             "afp_versions": .array(info.afpVersions.map { .string($0) }),
                             "uams": .array(info.uamList.map { .string($0) }),
                             "flags": .int(Int(info.serverFlags.rawValue)),

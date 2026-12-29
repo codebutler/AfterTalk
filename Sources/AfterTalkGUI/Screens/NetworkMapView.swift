@@ -1445,12 +1445,36 @@ struct NetworkMapView: Screen {
             return icons.finder32 != ImTextureID_Invalid ? icons.finder32 : icons.macOS9_32
         case .macOS9:
             return icons.macOS9_32 != ImTextureID_Invalid ? icons.macOS9_32 : icons.monitor32
+        case .macCompact:
+            return icons.vintageHardwareIcon32(for: .macCompact)
+        case .macPizzaBox:
+            return icons.vintageHardwareIcon32(for: .macPizzaBox)
+        case .macDesktop:
+            return icons.vintageHardwareIcon32(for: .macDesktop)
+        case .macBeigeTower:
+            return icons.vintageHardwareIcon32(for: .macBeigeTower)
+        case .macAllInOne:
+            return icons.vintageHardwareIcon32(for: .macAllInOne)
+        case .macPowerBook:
+            return icons.vintageHardwareIcon32(for: .macPowerBook)
+        case .macIMacG3:
+            return icons.vintageHardwareIcon32(for: .macIMacG3)
+        case .macIBook:
+            return icons.vintageHardwareIcon32(for: .macIBook)
+        case .macTowerG4:
+            return icons.vintageHardwareIcon32(for: .macTowerG4)
+        case .macMiniG4:
+            return icons.vintageHardwareIcon32(for: .macMiniG4)
+        case .appleIIgs:
+            return icons.vintageHardwareIcon32(for: .appleIIgs)
         case .fileServer:
             return icons.appleShare32
         case .printer:
             return icons.laserWriter32
         case .imageWriter:
             return icons.imageWriter32 != ImTextureID_Invalid ? icons.imageWriter32 : icons.laserWriter32
+        case .styleWriter:
+            return icons.styleWriter32 != ImTextureID_Invalid ? icons.styleWriter32 : icons.laserWriter32
         case .remoteControl:
             return icons.remoteControl32
         case .workstation:
@@ -1467,10 +1491,15 @@ struct NetworkMapView: Screen {
         case .afp: return icons.fileSharing16
         case .ana, .timbuktu: return icons.remoteControl16
         case .pap:
-            if let node,
-               node.rawServiceNames.contains(where: { NetworkMapSnapshot.isImageWriterNBPType($0) }),
-               icons.imageWriter16 != ImTextureID_Invalid {
-                return icons.imageWriter16
+            if let node {
+                if node.rawServiceNames.contains(where: { NetworkMapSnapshot.isImageWriterNBPType($0) }),
+                   icons.imageWriter16 != ImTextureID_Invalid {
+                    return icons.imageWriter16
+                }
+                if node.rawServiceNames.contains(where: { VintageHardwareIconCatalog.isStyleWriterOrDeskWriterNBPType($0) }),
+                   icons.styleWriter16 != ImTextureID_Invalid {
+                    return icons.styleWriter16
+                }
             }
             return icons.laserWriter16
         case .ppc: return icons.application16

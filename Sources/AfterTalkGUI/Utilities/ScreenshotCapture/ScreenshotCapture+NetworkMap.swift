@@ -85,12 +85,14 @@ extension ScreenshotCapture {
         appState.routerService.clearDemo()
         appState.arapService.clearDemo()
 
-        // Era-accurate OS/AFP hints so the demo showcases System 6 (B&W), System 7, and Mac OS 8 icons
+        // Era-accurate OS/AFP hints so the demo showcases hardware-specific vintage Mac
+        // & printer silhouettes alongside OS-era fallback
         appState.networkMapState.demoDeviceHints = [
             "macintosh se/30": (osVersion: "System 7.5.5", machineType: "Macintosh SE/30", afpVersions: ["AFPVersion 2.1"]),
             "quadra 800": (osVersion: "System 7.5.5", machineType: "Macintosh Quadra 800", afpVersions: ["AFPVersion 2.1"]),
             "mac plus": (osVersion: "System 6.0.8", machineType: "Macintosh Plus", afpVersions: []),
             "powerbook g3": (osVersion: "Mac OS 8.6", machineType: "PowerBook G3", afpVersions: ["AFP2.2"]),
+            "bondi imac": (osVersion: "Mac OS 9.2.2", machineType: "iMac G3", afpVersions: ["AFP2.2"]),
         ]
 
         let tashTalkIface = TashTalkConstants.interfaceString(device: "/dev/cu.usbserial-FT1")
@@ -111,14 +113,16 @@ extension ScreenshotCapture {
                 DiscoveredServer(object: "Quadra 800", type: "AFPServer", zone: "Studio", network: 100, node: 42, socket: 250, interface: "en0"),
                 DiscoveredServer(object: "Quadra 800", type: "Workstation", zone: "Studio", network: 100, node: 42, socket: 4, interface: "en0"),
                 DiscoveredServer(object: "LaserWriter IIg", type: "LaserWriter", zone: "Studio", network: 100, node: 71, socket: 129, interface: "en0"),
-                // LocalTalk (TashTalk USB): Mac Plus (System 6.0.8 B&W + Timbuktu + MacIP), ImageWriter II (AppleTalk Option Card)
+                // LocalTalk (TashTalk USB): Mac Plus (Compact Mac + Timbuktu + MacIP), ImageWriter II, Color StyleWriter
                 DiscoveredServer(object: "Mac Plus", type: "Timbuktu Host", zone: "LocalTalk", network: 200, node: 88, socket: 141, interface: tashTalkIface),
                 DiscoveredServer(object: "Mac Plus", type: "Workstation", zone: "LocalTalk", network: 200, node: 88, socket: 4, interface: tashTalkIface),
                 DiscoveredServer(object: "ImageWriter II", type: "ImageWriter", zone: "LocalTalk", network: 200, node: 91, socket: 130, interface: tashTalkIface),
-                // P2P Peer (Direct): Alice's MacBook Pro (hosts AFP + Print) -> PowerBook G3 (Mac OS 8.6)
+                DiscoveredServer(object: "Color StyleWriter", type: "Color StyleWriter", zone: "LocalTalk", network: 200, node: 92, socket: 130, interface: tashTalkIface),
+                // P2P Peer (Direct): Alice's MacBook Pro (hosts AFP + Print) -> PowerBook G3 + Bondi iMac
                 DiscoveredServer(object: "Alice's MacBook Pro", type: "AFPServer", zone: "Alice Lab", network: 41000, node: 1, socket: 250, interface: "p2p:alice-peer-01"),
                 DiscoveredServer(object: "Alice's MacBook Pro", type: "LaserWriter", zone: "Alice Lab", network: 41000, node: 1, socket: 251, interface: "p2p:alice-peer-01"),
                 DiscoveredServer(object: "PowerBook G3", type: "AFPServer", zone: "Alice Lab", network: 41000, node: 12, socket: 254, interface: "p2p:alice-peer-01"),
+                DiscoveredServer(object: "Bondi iMac", type: "AFPServer", zone: "Alice Lab", network: 41000, node: 14, socket: 254, interface: "p2p:alice-peer-01"),
             ],
             statuses: [
                 InterfaceBrowseStatus(interface: "en0", state: .browsing),
@@ -293,12 +297,19 @@ extension ScreenshotCapture {
             NativeWindowManager.shared.dismissAllPopups()
             await waitFrames(150)
 
-            // 5. Unified Platinum Get Info Inspector Modal (100% action parity!)
+            // 5. Unified Platinum Get Info Inspector Modal (100% action parity + clickable 32x32 host icon)
             if let q800 = snapNow.nodes.first(where: { $0.title == "Quadra 800" }) {
                 appState.openNetworkMapInspector(for: q800)
             }
             await waitFrames(300)
             await snap("05-network-map-inspector-\(suffix).png", in: outputDir, focusedOnly: true)
+
+            // 5b. Classic Mac Platinum "Choose Icon" modal opened from Get Info host icon
+            appState.networkMapState.pendingOpenIconPicker = true
+            await waitFrames(300)
+            await snap("05b-network-map-icon-picker-\(suffix).png", in: outputDir, focusedOnly: true)
+            NativeWindowManager.shared.dismissAllPopups()
+            await waitFrames(150)
             appState.closeNetworkMapInspector()
 
             // 6. Toggled to Classic Chooser via top-right icon-only `Map | Chooser` toggle
