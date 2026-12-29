@@ -145,6 +145,7 @@ extension AppState {
     /// Trigger multi-interface discovery for both ANA / ARD (`"MLS 2.0"` + UDP 3283) and
     /// Program Linking (`"PPCToolBox"`) across all Settings-selected interfaces.
     func refreshRemoteControlHosts() {
+        guard !isInteractiveMockMode else { return }
         if availableInterfaces.isEmpty {
             refreshInterfaces()
         }

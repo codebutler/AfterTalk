@@ -162,6 +162,10 @@ struct SerialDevicePicker: Screen {
             }
             Separator()
             Selectable(Self.customPathLabel, selected: .constant(customActive)) {
+                if !customActive {
+                    // Start empty when switching to Custom Path... so the user sees the path placeholder
+                    devicePath.value = ""
+                }
                 useCustomPath.value = true
             }
         }

@@ -4,6 +4,7 @@
 // Classic Mac archive decoding (MacBinary/BinHex/StuffIt), export, and HFS disk image actions.
 
 import Foundation
+import AfterTalkClient
 import CImGui
 import SwiftImGui
 import AFPProtocol
@@ -999,6 +1000,339 @@ extension BrowserSession {
                 self?.transferTask = nil
             }
         }
+    }
+
+    // MARK: - Recursive Multi-Layer Unpack (Local Upload-and-Unpack & Remote)
+
+    /// Unpack a local Classic Mac archive (`.hqx`, `.bin`, `.sit`, `.dsk`, `.img`, `.smi`, `.zip`)
+    /// through all nested layers on the host CPU and upload the extracted files/folders directly
+    /// onto this writable AFP volume (preserving data forks, resource forks, 32-byte FinderInfo,
+    /// lock bits, and creation/modification timestamps).
+    func unpackLocalArchive(at localURL: URL) {
+        guard !isReadOnly, !isTransferring else { return }
+
+        isTransferring = true
+        operationError = ""
+        transferStatusLabel = "Unpacking Archive..."
+        transferFileName = localURL.lastPathComponent
+        transferDetailText = ""
+        transferProgress = 0
+        transferBytesDone = 0
+        transferBytesTotal = 0
+        transferRateBytesPerSec = 0
+
+        let client = self.client
+        let volumeID = self.volumeID
+        let targetDirID = self.currentDirectoryID
+        let existingNames = Set(allItems.map { $0.name.lowercased() })
+        let startTime = Date()
+        let sourceName = localURL.lastPathComponent
+
+        let onStatus: @Sendable (String, Int64, Int64) -> Void = { [weak self] name, done, total in
+            let elapsed = max(0.05, Date().timeIntervalSince(startTime))
+            let rate = Double(done) / elapsed
+            let frac = total > 0 ? min(1.0, Float(done) / Float(total)) : 1.0
+            Task { @MainActor in
+                self?.transferFileName = name
+                self?.transferBytesDone = done
+                self?.transferBytesTotal = total
+                self?.transferRateBytesPerSec = rate
+                self?.transferProgress = frac
+            }
+        }
+
+        transferTask = Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let maxLocalBytes: Int64 = 128 * 1024 * 1024
+                let (dataFork, resourceFork) = try await PlatformBridge.readLocalFileForksAsync(
+                    at: localURL,
+                    maxBytes: maxLocalBytes
+                )
+                try Task.checkCancellation()
+
+                let unpacked = try ClassicMacUnpacker.unpack(
+                    dataFork: dataFork,
+                    resourceFork: resourceFork,
+                    filename: sourceName
+                )
+                try Task.checkCancellation()
+
+                let asciiChain = unpacked.layerChainSummary(separator: " -> ")
+                await MainActor.run { [weak self] in
+                    self?.transferStatusLabel = "Uploading Unpacked Files..."
+                    self?.transferDetailText = asciiChain.isEmpty ? "" : "Layers: \(asciiChain)"
+                    self?.transferBytesTotal = unpacked.totalBytes
+                }
+
+                let writeSummary = try await ClassicMacAFPUnpackUploader.upload(
+                    unpacked,
+                    client: client,
+                    volumeID: volumeID,
+                    directoryID: targetDirID,
+                    existingLowercasedNames: existingNames,
+                    wrapMultipleRoots: true,
+                    onProgress: onStatus
+                )
+
+                let notice = UnpackSummaryNotice(
+                    sourceName: sourceName,
+                    layerChain: asciiChain,
+                    filesWritten: writeSummary.filesWritten,
+                    directoriesCreated: writeSummary.directoriesCreated,
+                    totalBytes: writeSummary.totalBytes,
+                    warnings: unpacked.warnings
+                )
+                await MainActor.run { [weak self] in
+                    self?.unpackSummary = notice
+                    self?.refresh()
+                }
+            } catch is CancellationError {
+                await MainActor.run { [weak self] in self?.refresh() }
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.operationError = error.localizedDescription
+                    self?.onError?(error.localizedDescription)
+                }
+            }
+            await MainActor.run { [weak self] in
+                self?.isTransferring = false
+                self?.transferDetailText = ""
+                self?.transferTask = nil
+            }
+        }
+    }
+
+    /// Recursively unpack all nested Classic Mac layers of a remote AFP archive or disk image
+    /// (`.hqx`, `.bin`, `.sit`, `.dsk`, `.img`, `.smi`, `.zip`).
+    ///
+    /// Downloads both data and resource forks (so remote Disk Copy 6.x NDIF `.img`/`.smi` files
+    /// retain their `'bcem'` resource chunk map), peels all layers via ``ClassicMacUnpacker``,
+    /// and writes the resulting Classic Mac tree either directly onto this writable AFP volume
+    /// or into `toLocalDirectory` when read-only.
+    func unpackAllLayersRemoteItem(_ item: AFPFileInfo, toLocalDirectory: URL? = nil) {
+        guard !item.isDirectory, !isTransferring else { return }
+        let maxBytes: Int64 = 128 * 1024 * 1024
+        let combinedRemoteLen = max(0, item.dataForkLength) + max(0, item.resourceForkLength)
+        guard combinedRemoteLen > 0, combinedRemoteLen <= maxBytes else {
+            onError?("Archive is empty or exceeds the 128 MB in-memory unpack limit.")
+            return
+        }
+
+        isTransferring = true
+        operationError = ""
+        transferStatusLabel = "Downloading Archive..."
+        transferFileName = item.name
+        transferDetailText = ""
+        transferProgress = 0
+        transferBytesDone = 0
+        transferBytesTotal = combinedRemoteLen
+        transferRateBytesPerSec = 0
+
+        let client = self.client
+        let volumeID = self.volumeID
+        let sourceDirID = directoryID(for: item)
+        let targetDirID = currentDirectoryID
+        let writeToServer = !isReadOnly && toLocalDirectory == nil
+        let existingNames = Set(allItems.map { $0.name.lowercased() })
+        let startTime = Date()
+
+        let onStatus: @Sendable (String, Int64, Int64) -> Void = { [weak self] name, done, total in
+            let elapsed = max(0.05, Date().timeIntervalSince(startTime))
+            let rate = Double(done) / elapsed
+            let frac = total > 0 ? min(1.0, Float(done) / Float(total)) : 1.0
+            Task { @MainActor in
+                self?.transferFileName = name
+                self?.transferBytesDone = done
+                self?.transferBytesTotal = total
+                self?.transferRateBytesPerSec = rate
+                self?.transferProgress = frac
+            }
+        }
+
+        transferTask = Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let dataFork = try await Self.readCompleteFork(
+                    client: client, volumeID: volumeID, directoryID: sourceDirID,
+                    item: item, resourceFork: false, onBytes: { done in
+                        onStatus(item.name, done, combinedRemoteLen)
+                    }
+                )
+                try Task.checkCancellation()
+
+                let rsrcFork: Data
+                if item.resourceForkLength > 0 {
+                    let dataCount = Int64(dataFork.count)
+                    rsrcFork = try await Self.readCompleteFork(
+                        client: client, volumeID: volumeID, directoryID: sourceDirID,
+                        item: item, resourceFork: true, onBytes: { done in
+                            onStatus(item.name, dataCount + done, combinedRemoteLen)
+                        }
+                    )
+                } else {
+                    rsrcFork = Data()
+                }
+                try Task.checkCancellation()
+
+                await MainActor.run { [weak self] in
+                    self?.transferStatusLabel = "Unpacking Layers..."
+                }
+
+                let unpacked = try ClassicMacUnpacker.unpack(
+                    dataFork: dataFork,
+                    resourceFork: rsrcFork.isEmpty ? nil : rsrcFork,
+                    filename: item.name
+                )
+                try Task.checkCancellation()
+
+                let asciiChain = unpacked.layerChainSummary(separator: " -> ")
+
+                if writeToServer {
+                    await MainActor.run { [weak self] in
+                        self?.transferStatusLabel = "Uploading Unpacked Files..."
+                        self?.transferDetailText = asciiChain.isEmpty ? "" : "Layers: \(asciiChain)"
+                        self?.transferBytesDone = 0
+                        self?.transferBytesTotal = unpacked.totalBytes
+                        self?.transferProgress = 0
+                    }
+
+                    let writeSummary = try await ClassicMacAFPUnpackUploader.upload(
+                        unpacked,
+                        client: client,
+                        volumeID: volumeID,
+                        directoryID: targetDirID,
+                        existingLowercasedNames: existingNames,
+                        wrapMultipleRoots: true,
+                        onProgress: onStatus
+                    )
+
+                    let notice = UnpackSummaryNotice(
+                        sourceName: item.name,
+                        layerChain: asciiChain,
+                        filesWritten: writeSummary.filesWritten,
+                        directoriesCreated: writeSummary.directoriesCreated,
+                        totalBytes: writeSummary.totalBytes,
+                        warnings: unpacked.warnings
+                    )
+                    await MainActor.run { [weak self] in
+                        self?.unpackSummary = notice
+                        self?.refresh()
+                    }
+                } else if let localParent = toLocalDirectory {
+                    await MainActor.run { [weak self] in
+                        self?.transferStatusLabel = "Writing Unpacked Files..."
+                        self?.transferDetailText = asciiChain.isEmpty ? "" : "Layers: \(asciiChain)"
+                        self?.transferBytesDone = 0
+                        self?.transferBytesTotal = unpacked.totalBytes
+                        self?.transferProgress = 0
+                    }
+
+                    let (filesWritten, dirsCreated, bytesWritten) = try Self.writeUnpackedResultLocally(
+                        unpacked,
+                        to: localParent,
+                        onStatus: onStatus
+                    )
+                    PlatformBridge.finalizeExportDirectory(at: localParent)
+
+                    let notice = UnpackSummaryNotice(
+                        sourceName: item.name,
+                        layerChain: asciiChain,
+                        filesWritten: filesWritten,
+                        directoriesCreated: dirsCreated,
+                        totalBytes: bytesWritten,
+                        warnings: unpacked.warnings
+                    )
+                    await MainActor.run { [weak self] in
+                        self?.unpackSummary = notice
+                    }
+                }
+            } catch is CancellationError {
+                await MainActor.run { [weak self] in self?.refresh() }
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.operationError = error.localizedDescription
+                    self?.onError?(error.localizedDescription)
+                }
+            }
+            await MainActor.run { [weak self] in
+                self?.isTransferring = false
+                self?.transferDetailText = ""
+                self?.transferTask = nil
+            }
+        }
+    }
+
+    /// Write a ``ClassicMacUnpackResult`` tree into a local directory using `DiskImageSession`'s
+    /// cross-platform (macOS/Linux/WASI) safe path resolver and fork/FinderInfo writers.
+    nonisolated static func writeUnpackedResultLocally(
+        _ result: ClassicMacUnpackResult,
+        to localParent: URL,
+        onStatus: @escaping @Sendable (String, Int64, Int64) -> Void
+    ) throws -> (filesWritten: Int, directoriesCreated: Int, bytesWritten: Int64) {
+        try FileManager.default.createDirectory(at: localParent, withIntermediateDirectories: true)
+        let canonicalParent = localParent.standardizedFileURL.resolvingSymlinksInPath().path
+
+        var filesWritten = 0
+        var dirsCreated = 0
+        var doneBytes: Int64 = 0
+        let totalBytes = max(Int64(1), result.totalBytes)
+
+        let extractionRoot: URL
+        if result.nodes.count > 1 {
+            extractionRoot = try DiskImageSession.resolveSafeExtractionURL(
+                canonicalRootPath: canonicalParent,
+                parentURL: localParent,
+                componentName: DiskImageSession.safeLocalName(result.suggestedWrapperFolderName),
+                isDirectory: true
+            )
+            try FileManager.default.createDirectory(at: extractionRoot, withIntermediateDirectories: true)
+            dirsCreated += 1
+        } else {
+            extractionRoot = localParent
+        }
+
+        let canonicalRoot = extractionRoot.standardizedFileURL.resolvingSymlinksInPath().path
+
+        func writeNode(_ node: ClassicMacUnpackedNode, parentURL: URL) throws {
+            try Task.checkCancellation()
+            switch node {
+            case .file(let macFile):
+                let fileURL = try DiskImageSession.resolveSafeExtractionURL(
+                    canonicalRootPath: canonicalRoot,
+                    parentURL: parentURL,
+                    componentName: DiskImageSession.safeLocalName(macFile.filename),
+                    isDirectory: false
+                )
+                try DiskImageSession.writeClassicMacFileLocally(macFile, to: fileURL)
+                filesWritten += 1
+                doneBytes += Int64(macFile.dataFork.count + macFile.resourceFork.count)
+                onStatus(macFile.filename, doneBytes, totalBytes)
+
+            case .directory(let dir):
+                let dirURL = try DiskImageSession.resolveSafeExtractionURL(
+                    canonicalRootPath: canonicalRoot,
+                    parentURL: parentURL,
+                    componentName: DiskImageSession.safeLocalName(dir.name),
+                    isDirectory: true
+                )
+                try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+                dirsCreated += 1
+                for child in dir.children {
+                    try writeNode(child, parentURL: dirURL)
+                }
+                // Restore folder FinderInfo & dates after children are written.
+                DiskImageSession.applyLocalDirectoryMetadata(
+                    at: dirURL,
+                    finderInfo: dir.finderInfo,
+                    creationDate: dir.creationDate,
+                    modificationDate: dir.modificationDate
+                )
+            }
+        }
+
+        for node in result.nodes {
+            try writeNode(node, parentURL: extractionRoot)
+        }
+        return (filesWritten, dirsCreated, doneBytes)
     }
 
 }

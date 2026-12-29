@@ -501,6 +501,42 @@ extension PrintSharingService {
             }
         }
     }
+
+    func startEnabledPrintServices(availableInterfaces: [String], useXPC: Bool = false) {
+        if canStartVirtualPrinters(availableInterfaces: availableInterfaces) && !isRunning && !isStarting {
+            start(availableInterfaces: availableInterfaces, useXPC: useXPC)
+        }
+    }
+
+    func stopAllPrintServices(persistStop: Bool = true) {
+        stop(persistStop: persistStop)
+        stopAirPrintBridge(persistStop: persistStop)
+    }
+
+    func startAirPrintBridge(
+        availableInterfaces: [String],
+        useXPC: Bool = false,
+        allowEphemeralPort: Bool = false
+    ) {
+        _ = (availableInterfaces, useXPC, allowEphemeralPort)
+        airPrintErrorMessage = "AirPrint Bridge requires the native macOS or Linux desktop app."
+    }
+
+    func stopAirPrintBridge(persistStop: Bool = true) {
+        if persistStop {
+            autoStartAirPrint = false
+            persistConfig()
+        }
+        isAirPrintRunning = false
+        isAirPrintStarting = false
+        airPrintBoundAddress = ""
+        airPrintBoundPort = 0
+        airPrintStatusMessage = "AirPrint Bridge is off."
+    }
+
+    func refreshAirPrintPrinters(availableInterfaces: [String], useXPC: Bool = false) {
+        _ = (availableInterfaces, useXPC)
+    }
 }
 
 #endif

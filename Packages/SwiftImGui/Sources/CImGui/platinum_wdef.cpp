@@ -540,6 +540,62 @@ extern "C" bool CImGui_IsNavFocusOnItem(ImGuiID id)
     return g.NavCursorVisible && g.NavId == id;
 }
 
+extern "C" void CImGui_CancelNavMoveThisFrame(void)
+{
+    if (!GImGui) return;
+    ImGuiContext& g = *GImGui;
+    g.NavMoveSubmitted = false;
+    g.NavMoveScoringItems = false;
+    g.NavMoveDir = ImGuiDir_None;
+    g.NavMoveFlags = 0;
+    g.NavCursorVisible = false;
+    g.NavId = 0;
+}
+
+extern "C" void CImGui_ClaimNavKey(ImGuiKey key)
+{
+    if (!GImGui) return;
+    ImGuiContext& g = *GImGui;
+    ImGuiID owner = g.CurrentWindow ? g.CurrentWindow->ID : (ImGuiID)1;
+    // Claim ownership without LockThisFrame so ImGui's NavUpdate (which checks ImGuiKeyOwner_NoOwner)
+    // skips this key on the next frame, while standard IsKeyPressed() shortcuts still read it.
+    ImGui::SetKeyOwner(key, owner, 0);
+}
+
+extern "C" void CImGui_TriggerTabFromItem(ImGuiID fromItemID, bool forward)
+{
+    if (!GImGui) return;
+    ImGuiContext& g = *GImGui;
+    if (!g.NavWindow) return;
+    g.NavId = fromItemID;
+    g.NavCursorVisible = true;
+    g.NavHighlightItemUnderNav = true;
+    g.NavTabbingDir = forward ? +1 : -1;
+    g.NavTabbingCounter = -1;
+    ImGuiNavMoveFlags move_flags = ImGuiNavMoveFlags_IsTabbing | ImGuiNavMoveFlags_Activate;
+    ImGuiScrollFlags scroll_flags = ImGuiScrollFlags_KeepVisibleEdgeX | ImGuiScrollFlags_KeepVisibleEdgeY;
+    ImGuiDir clip_dir = forward ? ImGuiDir_Down : ImGuiDir_Up;
+    ImGui::NavMoveRequestSubmit(ImGuiDir_None, clip_dir, move_flags, scroll_flags);
+}
+
+extern "C" void CImGui_FocusControlInCurrentScope(ImGuiID targetID)
+{
+    if (!GImGui || targetID == 0) return;
+    ImGuiContext& g = *GImGui;
+    if (g.CurrentWindow) {
+        ImGuiWindow* navWin = g.CurrentWindow->RootWindowForNav ? g.CurrentWindow->RootWindowForNav : g.CurrentWindow;
+        ImGui::FocusWindow(navWin);
+        g.NavWindow = navWin;
+    }
+    g.NavMoveSubmitted = false;
+    g.NavMoveScoringItems = false;
+    g.NavMoveDir = ImGuiDir_None;
+    g.NavMoveFlags = 0;
+    ImGui::SetNavID(targetID, ImGuiNavLayer_Main, g.CurrentFocusScopeId, ImRect());
+    g.NavCursorVisible = true;
+    g.NavHighlightItemUnderNav = true;
+}
+
 extern "C" bool CImGui_IsCancelKeyPressed(void)
 {
     if (!GImGui) return false;

@@ -6,6 +6,7 @@
 
 #if !os(WASI)
 import Foundation
+import ClassicMacArchives
 import MCP
 
 extension MCPToolRegistrar {
@@ -381,6 +382,55 @@ extension MCPToolRegistrar {
                 outputLocalPath: try reqString(args, "output_local_path"),
                 format: try reqString(args, "format"),
                 macBinaryVersion: args["macbinary_version"]?.intValue
+            ))
+        }
+
+        await ctx.add(Tool(
+            name: "mac_unpack_archive",
+            description: "Recursively unpack nested Classic Mac archives (.hqx BinHex 4 -> .bin MacBinary -> .sit StuffIt Classic/5 -> .zip -> .dsk/.img/.smi HFS/Disk Copy/NDIF disk images) with depth and bomb guards while preserving 100% of data forks, resource forks, 32-byte FinderInfo, and timestamps. Omit 'destination' (or pass dry_run=true) for read-only inspection; pass an 'afp' or 'local' FileTarget destination to upload or extract the unpacked tree directly.",
+            inputSchema: objSchema(
+                properties: [
+                    "source": fileTargetSchema(),
+                    "destination": fileTargetSchema(),
+                    "max_depth": ["type": "integer", "description": "Maximum nested archive layers to peel (default 4)."],
+                    "max_total_bytes": ["type": "integer", "description": "Maximum cumulative unpacked byte limit (default 268435456 = 256 MiB)."],
+                    "max_file_count": ["type": "integer", "description": "Maximum total file and folder entries (default 4096)."],
+                    "unpack_disk_images": ["type": "boolean", "description": "Peel embedded HFS/DC42/NDIF/APM disk images (default true)."],
+                    "unpack_zip": ["type": "boolean", "description": "Peel embedded .zip archives (default true)."],
+                    "strict_depth": ["type": "boolean", "description": "Fail instead of keeping inner archives as leaves when max_depth is reached (default false)."],
+                    "dry_run": ["type": "boolean", "description": "Inspect and return layer chain + file tree without writing (default true if destination omitted)."],
+                    "wrap_multiple_roots": ["type": "boolean", "description": "Wrap multi-root outputs in a '<Archive> Folder' directory (default true)."],
+                    "clear_has_been_inited": ["type": "boolean", "description": "Clear kHasBeenInited on uploaded APPL files (default false)."],
+                    "create_parents": ["type": "boolean", "description": "Create missing parent folders on AFP destination (default true)."],
+                ],
+                required: ["source"]
+            ),
+            annotations: [.openWorld]
+        ), isMutating: { args in
+            args["destination"] != nil && args["dry_run"]?.boolValue != true
+        }) { args, _ in
+            guard let src = decodeOpt(FileTarget.self, args["source"]) else {
+                throw AfterTalkMCPError.invalidArgument("'source' must be a valid FileTarget.")
+            }
+            let dst = decodeOpt(FileTarget.self, args["destination"])
+            let dryRun = args["dry_run"]?.boolValue ?? (dst == nil)
+            let maxDepth = args["max_depth"]?.intValue ?? 4
+            let maxBytes = args["max_total_bytes"]?.intValue.map(Int64.init)
+                ?? ClassicMacUnpackOptions.defaultOptions.maxTotalBytes
+            let maxFiles = args["max_file_count"]?.intValue ?? ClassicMacUnpackOptions.defaultOptions.maxFileCount
+            return MCPValueCodec.result(try await backend.unpackArchive(
+                source: src,
+                destination: dst,
+                maxDepth: maxDepth,
+                maxTotalBytes: maxBytes,
+                maxFileCount: maxFiles,
+                unpackDiskImages: args["unpack_disk_images"]?.boolValue ?? true,
+                unpackZip: args["unpack_zip"]?.boolValue ?? true,
+                strictDepth: args["strict_depth"]?.boolValue ?? false,
+                dryRun: dryRun,
+                wrapMultipleRoots: args["wrap_multiple_roots"]?.boolValue ?? true,
+                clearHasBeenInited: args["clear_has_been_inited"]?.boolValue ?? false,
+                createParents: args["create_parents"]?.boolValue ?? true
             ))
         }
 

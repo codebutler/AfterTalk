@@ -196,7 +196,8 @@ async function main() {
     await cdp.screenshot(path.join(shotsDir, '01-desktop-initial-light.png'));
     console.log('==> Captured 01-desktop-initial-light.png');
 
-    // 2. Confirm all 4 Classic Mac desktop icons are rendered, and ONLY System 7.5.5 auto-starts!
+    // 2. Confirm all 4 Classic Mac desktop icons are rendered, System 6.0.8 + System 7.5.5
+    // auto-start, Mac OS 8.1 / 9.0.4 remain on-demand, and the 3 windows never overlap!
     const iconRail = await cdp.eval(`
       Array.from(document.querySelectorAll('#desktop-icons [data-icon-id]')).map((el) => el.dataset.iconId)
     `);
@@ -207,24 +208,69 @@ async function main() {
       }
     }
     const autoBootWait = Date.now();
-    let autoStarted = false;
+    let autoStartedIds = [];
     while (Date.now() - autoBootWait < 10000) {
-      const m = await cdp.eval(`window.afterTalkDemo.getMachine('system-7.5.5')`);
-      if (m && ['loading', 'booting', 'running'].includes(m.state)) {
-        autoStarted = true;
-        console.log(`==> Confirmed System 7.5.5 auto-booted on load without clicking (state=${m.state})`);
+      const states = await cdp.eval(`({
+        sys6: window.afterTalkDemo.getMachine('system-6.0.8')?.state || null,
+        sys7: window.afterTalkDemo.getMachine('system-7.5.5')?.state || null,
+      })`);
+      const active = ['loading', 'booting', 'running'];
+      if (active.includes(states.sys6) && active.includes(states.sys7)) {
+        autoStartedIds = ['system-6.0.8', 'system-7.5.5'];
+        console.log(`==> Confirmed System 6.0.8 (${states.sys6}) + System 7.5.5 (${states.sys7}) auto-booted on load`);
         break;
       }
       await sleep(150);
     }
-    if (!autoStarted) {
-      throw new Error('Expected System 7.5.5 (autoStart: true) to boot automatically on page load');
+    if (autoStartedIds.length !== 2) {
+      throw new Error('Expected both System 6.0.8 and System 7.5.5 (autoStart: true) to boot automatically on page load');
     }
-    for (const onDemandId of ['system-6.0.8', 'mac-os-8.1', 'mac-os-9.0.4']) {
+    for (const onDemandId of ['mac-os-8.1', 'mac-os-9.0.4']) {
       const m = await cdp.eval(`window.afterTalkDemo.getMachine(${JSON.stringify(onDemandId)})`);
       if (m) {
         throw new Error(`Expected ${onDemandId} (autoStart: false) NOT to auto-boot on load, got state=${m.state}`);
       }
+    }
+
+    // Verify zero pairwise overlap between AfterTalk, System 7.5.5, System 6.0.8, and desktop icon rail
+    const layoutCheck = await cdp.eval(`
+      (function() {
+        const atRects = window.afterTalkDemo.getAfterTalkWindowRects();
+        const at = atRects.find((r) => r.w >= 560) || atRects[0] || null;
+        const domRect = (id) => {
+          const el = document.getElementById(id);
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
+        };
+        const sys7 = domRect('window-system-7.5.5');
+        const sys6 = domRect('window-system-6.0.8');
+        const icons = domRect('desktop-icons');
+        const stage = domRect('desktop-stage');
+        const overlaps = (a, b) => Boolean(a && b && a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y);
+        const named = [
+          ['AfterTalk', at],
+          ['System 7.5.5', sys7],
+          ['System 6.0.8', sys6],
+          ['Desktop Icons', icons],
+        ];
+        const collisions = [];
+        for (let i = 0; i < named.length; i++) {
+          for (let j = i + 1; j < named.length; j++) {
+            if (overlaps(named[i][1], named[j][1])) {
+              collisions.push(named[i][0] + ' <-> ' + named[j][0]);
+            }
+          }
+        }
+        return { at, sys7, sys6, icons, stage, collisions };
+      })()
+    `);
+    console.log('==> 3-Window Non-Overlapping Layout Check:', JSON.stringify(layoutCheck));
+    if (!layoutCheck.at || !layoutCheck.sys7 || !layoutCheck.sys6 || !layoutCheck.icons) {
+      throw new Error(`Expected all 3 auto-booted windows and desktop icons to be present: ${JSON.stringify(layoutCheck)}`);
+    }
+    if (layoutCheck.collisions.length > 0) {
+      throw new Error(`Expected zero pairwise overlap between auto-booted windows and icon rail, found: ${layoutCheck.collisions.join(', ')}`);
     }
 
     // 3. Wait for System 7.5.5 to finish booting & exchange live EtherTalk frames with AfterTalk!

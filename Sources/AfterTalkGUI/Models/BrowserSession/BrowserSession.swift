@@ -51,6 +51,16 @@ enum BrowserTransferError: LocalizedError {
     }
 }
 
+/// Compact completion summary shown in a dismissible Mac OS 9 Platinum CDEF 21
+/// placard strip inside the File Browser after a local or remote multi-layer unpack.
+struct UnpackSummaryNotice: Equatable, Sendable {
+    let sourceName: String
+    let layerChain: String
+    let filesWritten: Int
+    let directoriesCreated: Int
+    let totalBytes: Int64
+    let warnings: [String]
+}
 /// Manages state for one open volume/folder browser window
 @MainActor
 final class BrowserSession: Identifiable {
@@ -125,6 +135,11 @@ final class BrowserSession: Identifiable {
     /// Local position overrides during drag (index → position in child-local coords)
     var iconPositionOverrides: [Int: ImVec2] = [:]
 
+    /// List View drag-out tracking (for dragging rows onto the Network Map or another AFP window)
+    var listDragCandidateNodeID: UInt32? = nil
+    var listDragStartGlobalPos: ImVec2 = ImVec2(0, 0)
+    var isDraggingFromListView: Bool = false
+
     /// Marquee (rubber band) selection state
     var marqueeActive: Bool = false
     var marqueeMouseDown: Bool = false
@@ -140,6 +155,8 @@ final class BrowserSession: Identifiable {
 
     /// Demo/QA hook for automated screenshot capture to open a context menu on a specific node.
     var demoOpenContextMenuNodeID: UInt32? = nil
+    /// Demo/QA hook for automated screenshot capture to open the empty-space context menu.
+    var demoOpenEmptyContextMenu: Bool = false
 
     var windowTitle: String {
         if pathComponents.isEmpty {
@@ -698,11 +715,13 @@ final class BrowserSession: Identifiable {
     /// File transfer progress & telemetry
     @State var isTransferring: Bool = false
     @State var transferFileName: String = ""
+    @State var transferDetailText: String = ""
     @State var transferProgress: Float = 0
     @State var transferBytesDone: Int64 = 0
     @State var transferBytesTotal: Int64 = 0
     @State var transferRateBytesPerSec: Double = 0
     @State var transferStatusLabel: String = "Transferring..."
+    @State var unpackSummary: UnpackSummaryNotice? = nil
 
     func cancelTransfer() {
         transferTask?.cancel()

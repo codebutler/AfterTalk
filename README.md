@@ -31,9 +31,9 @@ classic Platinum windows, in Finder on macOS 26 or later, or in your Linux file 
 Classic apps keep their icons and the information they need to run. You can unpack old
 archives, browse disk images and save a whole app as a single file for safekeeping.
 
-Share files with Macs from System 6 through Mac OS 9, with early Mac OS X releases
-(10.0–10.7, including native Time Machine AFP backups via `_adisk._tcp`), and even with
-an Apple IIgs.
+Share files with Macs from System 6 through Mac OS 9, Apple A/UX 3.1.1 (EtherTalk Phase 2 /
+AFP 2.0–2.1), early Mac OS X releases (10.0–10.7, including native Time Machine AFP backups via
+`_adisk._tcp`), and even with an Apple IIgs.
 
 [Open a shared disk](docs/REFERENCE.md#afp-client-aft-afp-connect) ·
 [Share a folder](docs/REFERENCE.md#afp-server-aft-afp-serve) ·
@@ -46,7 +46,8 @@ Print in both directions between vintage Macs and modern computers. Choose a vir
 **LaserWriter**, **ImageWriter II/LQ**, **HP DeskWriter**, or **Color StyleWriter** on
 your vintage Mac to save pages as PDF (with optional green-bar tractor-feed paper for
 ImageWriter) or forward them straight to a modern printer. You can also send files from
-your modern Mac or Linux computer directly to a vintage AppleTalk printer on your network.
+your modern Mac or Linux computer directly to a vintage AppleTalk printer, or share
+vintage AppleTalk printers to iOS, iPadOS, and macOS over **AirPrint / IPP 2.0**.
 
 [Set up printing](docs/REFERENCE.md#appletalk-printing-aft-print)
 
@@ -154,19 +155,19 @@ Linking and Remote Control setup), install the official [Agent Skill](skills/aft
 | --- | --- |
 | File sharing (AFP 1.1–3.2 client & server, live shared folders & read-only classic disk images, native Time Machine `_adisk._tcp` targets) | [AFP Client](docs/REFERENCE.md#afp-client-aft-afp-connect) · [AFP Server](docs/REFERENCE.md#afp-server-aft-afp-serve) |
 | Native Finder mounts (macOS FSKit & Linux FUSE 3) | [macOS FSKit](docs/REFERENCE.md#fskit-extension-macos-26) · [Linux FUSE 3](docs/REFERENCE.md#mounting-afp-volumes-on-linux-fuse-3) |
-| AppleTalk & LPR printing (virtual & physical printers, LaserWriter Utility) | [AppleTalk Printing (`aft print`)](docs/REFERENCE.md#appletalk-printing-aft-print) |
+| AppleTalk, LPR & AirPrint printing (virtual & physical printers, AirPrint/IPP 2.0 bridge, LaserWriter Utility) | [AppleTalk Printing (`aft print`)](docs/REFERENCE.md#appletalk-printing-aft-print) |
 | Remote control — ANA 4.0 / ARD 1.x (Observe, Control, Lock, Chat, Copy Items, Quit, Audio Announce/Talk, Share Screen) | [Apple Network Assistant (`aft ana`)](docs/REFERENCE.md#apple-network-assistant-aft-ana) |
 | Remote control — Timbuktu Pro 3.0–5.0 (System 7.5+ Observe, Control, FlashNote, Service 4 Clipboard Sync) | [Timbuktu Pro (`aft timbuktu`)](docs/REFERENCE.md#timbuktu-pro-remote-control-aft-timbuktu) |
 | Program Linking, Bidirectional Clipboard Sync, AppleScript Engine & Platinum Script Editor | [Program Linking (`aft ppc`)](docs/REFERENCE.md#program-linking--remote-apple-events-aft-ppc) |
 | Retro Web Proxy & TLS Bridge (HTTPS, HTML/CSS rewriting, Wayback, IRC/mail) | [Retro HTTP Proxy & TLS Bridge (`aft proxy`)](docs/REFERENCE.md#retro-http-proxy--tls-bridge-aft-proxy) |
 | MacIP Gateway (IPv4 NAT over AppleTalk for MacTCP & Open Transport) | [MacIP Gateway (`aft macip`)](docs/REFERENCE.md#macip-gateway-aft-macip) |
 | Internet Peering / Trusted Peers (serverless encrypted P2P AppleTalk) | [Serverless P2P Trusted Peers (`aft p2p`)](docs/REFERENCE.md#serverless-p2p-trusted-peers-aft-p2p) |
-| AppleTalk discovery, live Network Map, zones, AEP ping & Packet Monitor | [AppleTalk Operations (`aft talk`)](docs/REFERENCE.md#appletalk-operations-aft-talk) |
+| AppleTalk discovery, live Network Map (with drag-and-drop upload, printing & hub sharing), zones, AEP ping & Packet Monitor | [AppleTalk Operations (`aft talk`)](docs/REFERENCE.md#appletalk-operations-aft-talk) |
 | AppleTalk Phase 1 ↔ Phase 2 Router (EtherTalk, LToUDP, TashTalk, AURP) | [AppleTalk Router (`aft router`)](docs/REFERENCE.md#built-in-appletalk-router-aft-router) |
 | Dial-In Server (ARAP 1.0/2.0 & PPP with auto-detection) | [ARAP & PPP Dial-In (`aft talk arap`)](docs/REFERENCE.md#appletalk-operations-aft-talk) |
 | Classic Mac NetBoot Server (BSDP + TFTP + AFP) | [Classic Mac NetBoot (`aft netboot`)](docs/REFERENCE.md#classic-mac-netboot-server-aft-netboot) |
 | Network Time Server (TimeLord & SNTP/NTP) | [Network Time Server (`aft time`)](docs/REFERENCE.md#network-time-server-aft-time) |
-| Classic Mac Archives, HFS Disk Images, ResEdit Resource Viewer & 68K Disassembler (`.bin`, `.hqx`, `.sit`, `.zip`, `.dsk`/`.img`, `DLOG`/`DITL`, `MENU`, `CURS`/`PAT `, `cicn`, `NFNT`, `clut`, `CODE` 68K, `PICT`, `PNTG`, `STAK`, `snd `, `styl`) | [Classic Mac Archives & Resources (`aft mac`)](docs/REFERENCE.md#classic-mac-archives-disk-images--resources-aft-mac) |
+| Classic Mac Archives, Recursive Unpacker, HFS Disk Images, ResEdit Resource Viewer & 68K Disassembler (`.bin`, `.hqx`, `.sit`, `.zip`, `.dsk`/`.img`/`.smi`, `DLOG`/`DITL`, `MENU`, `CURS`/`PAT `, `cicn`, `NFNT`, `clut`, `CODE` 68K, `PICT`, `PNTG`, `STAK`, `snd `, `styl`) | [Classic Mac Archives & Resources (`aft mac`)](docs/REFERENCE.md#classic-mac-archives-disk-images--resources-aft-mac) · [Recursive AFP Unpack (`aft afp unpack`)](docs/REFERENCE.md#afp-client-aft-afp-connect) |
 | AI Agents / MCP Server (`aft mcp`) | [Model Context Protocol Server (`aft mcp`)](docs/REFERENCE.md#model-context-protocol-server-aft-mcp) |
 | Channel-Aware Auto-Updates (`aft update`, Sparkle 2, APT/Pacman/AppImage) | [Auto-Updates & Release Automation](docs/REFERENCE.md#channel-aware-auto-updates--release-automation) |
 | WebAssembly Browser App, Virtual LAN Demo & Embed (live Platinum app + Classic Mac emulators on an in-browser AppleTalk LAN, plus WASI embed & browser P2P) | [WebAssembly Browser App & Virtual LAN Demo](docs/REFERENCE.md#webassembly-browser-app-webgl2) · [WebAssembly Embed (`docs/WASM_EMBED.md`)](docs/WASM_EMBED.md) |

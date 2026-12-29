@@ -180,7 +180,7 @@ public struct NBPZoneEntity: Identifiable, Equatable, Hashable, Sendable {
         switch lower {
         case "afpserver":
             return .fileServer
-        case "workstation", "ppctoolbox", "macintosh":
+        case "workstation", "ppctoolbox", "macintosh", "a/ux":
             return .workstation
         case "laserwriter", "imagewriter", "deskjet", "stylewriter", "lq":
             return .printer
@@ -211,6 +211,7 @@ public struct NBPZoneEntity: Identifiable, Equatable, Hashable, Sendable {
         switch asciiLowercased(rawType) {
         case "afpserver": return "File Server"
         case "workstation": return "Workstation"
+        case "a/ux": return "A/UX Workstation"
         case "ppctoolbox": return "Program Linking"
         case "laserwriter": return "LaserWriter"
         case "imagewriter": return "ImageWriter"

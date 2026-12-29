@@ -35,7 +35,7 @@ struct RouterCommand: AsyncParsableCommand {
 
         @Option(
             name: [.short, .long],
-            help: "Port spec: <iface>:<start-end>:<zone[,zone2]> | udp://<host>:<port>:<start-end>:<zone> | <iface>:nonseed | ltoudp:<net>:<zone> | tashtalk@<serial-dev>:<net>:<zone>"
+            help: "Port spec: <iface>:<start-end>:<zone[,zone2]> | udp://<host>:<port>:<start-end>:<zone> | <iface>:nonseed | ltoudp:<net>:<zone> | tashtalk[@<serial-dev>|auto]:<net>:<zone>"
         )
         var port: [String] = []
 
@@ -63,6 +63,12 @@ struct RouterCommand: AsyncParsableCommand {
         )
         var phase1Transition: Bool = false
 
+        @Flag(
+            name: .long,
+            help: "Disable automatic USB hotplug reconnect recovery on TashTalk LocalTalk ports"
+        )
+        var noTashtalkHotplug: Bool = false
+
         @Option(
             name: .long,
             help: "Status log interval in seconds (default: 15, 0 to print only on topology changes)"
@@ -72,7 +78,7 @@ struct RouterCommand: AsyncParsableCommand {
         func run() async throws {
             parent.root.globalOptions.configureLogging()
 
-            let routerConfig: AppleTalkRouterConfig
+            var routerConfig: AppleTalkRouterConfig
             do {
                 routerConfig = try AppleTalkRouterConfig.build(
                     portSpecs: port,
@@ -83,6 +89,13 @@ struct RouterCommand: AsyncParsableCommand {
                 )
             } catch {
                 throw ValidationError(error.localizedDescription)
+            }
+            if noTashtalkHotplug {
+                routerConfig.ports = routerConfig.ports.map { cfg in
+                    var copy = cfg
+                    if copy.kind == .tashTalk { copy.tashTalkHotplugEnabled = false }
+                    return copy
+                }
             }
 
             guard !routerConfig.ports.isEmpty else {
@@ -184,7 +197,7 @@ struct RouterCommand: AsyncParsableCommand {
             }
 
             print("Zones (\(snap.zones.count)): \(snap.zones.map(\.zoneName).joined(separator: ", "))")
-            print("Counters: forwarded=\(snap.stats.totalForwarded) dropped=\(snap.stats.totalDropped) (hopLimit=\(snap.stats.hopLimitDrops), noRoute=\(snap.stats.noRouteDrops)) local=\(snap.stats.totalLocalDelivered)")
+            print("Counters: forwarded=\(snap.stats.totalForwarded) dropped=\(snap.stats.totalDropped) (hopLimit=\(snap.stats.hopLimitDrops), noRoute=\(snap.stats.noRouteDrops), bogusSource=\(snap.stats.bogusSourceDrops)) local=\(snap.stats.totalLocalDelivered)")
             try? FileHandle.standardOutput.synchronize()
         }
     }

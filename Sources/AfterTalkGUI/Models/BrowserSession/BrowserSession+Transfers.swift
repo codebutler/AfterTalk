@@ -4,6 +4,7 @@
 // Safe local path resolution, streaming downloads/uploads, and recursive transfer helpers.
 
 import Foundation
+import AfterTalkClient
 import CImGui
 import SwiftImGui
 import AFPProtocol
@@ -202,7 +203,7 @@ extension BrowserSession {
         downloadItems([item], to: localURL.deletingLastPathComponent())
     }
 
-    nonisolated private static func downloadSingleFile(
+    nonisolated static func downloadSingleFile(
         client: AFPClient,
         volumeID: UInt16,
         directoryID: UInt32,
@@ -321,6 +322,7 @@ extension BrowserSession {
         operationError = ""
         transferStatusLabel = "Uploading..."
         transferFileName = urls.first?.lastPathComponent ?? ""
+        transferDetailText = ""
         transferProgress = 0
         transferBytesDone = 0
         transferBytesTotal = 0
@@ -345,6 +347,19 @@ extension BrowserSession {
             }
         }
 
+        let onLayerSummary: @Sendable (String) -> Void = { [weak self] chain in
+            Task { @MainActor in
+                self?.transferStatusLabel = "Uploading Unpacked Files..."
+                self?.transferDetailText = chain.isEmpty ? "" : "Layers: \(chain)"
+            }
+        }
+
+        let onUnpackFinished: @Sendable (UnpackSummaryNotice) -> Void = { [weak self] notice in
+            Task { @MainActor in
+                self?.unpackSummary = notice
+            }
+        }
+
         transferTask = Task.detached(priority: .userInitiated) { [weak self] in
             do {
                 let totalBytes = Self.measureLocalURLs(urls, depth: 0)
@@ -358,7 +373,9 @@ extension BrowserSession {
                         autoDecodeArchives: autoDecodeArchives,
                         usedLowercasedNames: &usedNames,
                         totalBytes: totalBytes, doneBytes: &doneBytes,
-                        onStatus: onStatus
+                        onStatus: onStatus,
+                        onLayerSummary: onLayerSummary,
+                        onUnpackFinished: onUnpackFinished
                     )
                 }
                 await MainActor.run { [weak self] in
@@ -376,6 +393,7 @@ extension BrowserSession {
             }
             await MainActor.run { [weak self] in
                 self?.isTransferring = false
+                self?.transferDetailText = ""
                 self?.transferTask = nil
             }
         }
@@ -395,48 +413,40 @@ extension BrowserSession {
         return nil
     }
 
-    /// Attempt to decode a local `.bin` (MacBinary) or `.hqx` (BinHex 4.0) file before AFP upload.
-    /// Returns `nil` for directories, oversized files (>64 MB), or non-archive `.bin` files.
-    nonisolated private static func tryDecodeLocalArchiveForUpload(_ url: URL) -> ClassicMacFile? {
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
-            return nil
-        }
+    /// Attempt to recursively unpack a local Classic Mac archive (`.hqx`, `.bin`, `.macbin`,
+    /// `.sit`, `.sea`, `.dsk`, `.img`, `.smi`, `.hfv`, or `.zip` carrying `__MACOSX` metadata
+    /// or nested Classic Mac archives) on the host CPU before uploading to an AFP volume.
+    nonisolated private static func tryUnpackLocalArchiveForUpload(_ url: URL) async -> ClassicMacUnpackResult? {
         let ext = url.pathExtension.lowercased()
-        guard ext == "bin" || ext == "macbin" || ext == "hqx" else { return nil }
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let size = Self.fileSizeAttribute(attrs),
-              size > 0, size <= 64 * 1024 * 1024,
-              let raw = try? Data(contentsOf: url) else {
-            return nil
-        }
-        if ext == "hqx" || BinHex4.isBinHex(raw) {
-            return try? BinHex4.decode(raw)
-        }
-        if MacBinary.detectVersion(raw) != nil {
-            return try? MacBinary.decode(raw)
-        }
-        return nil
-    }
+        let classicExts: Set<String> = ["hqx", "bin", "macbin", "sit", "sea", "dsk", "img", "smi", "hfv", "zip"]
+        guard classicExts.contains(ext) else { return nil }
 
-    /// Attempt to parse a local `.zip` file containing `__MACOSX` AppleDouble metadata for lossless AFP unpack.
-    /// Returns `nil` for directories, oversized files (>64 MB), or plain `.zip` archives without `__MACOSX`.
-    nonisolated private static func tryDecodeLocalMacZipForUpload(_ url: URL) -> MacZipArchive? {
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
+        guard let (dataFork, resourceFork) = try? await PlatformBridge.readLocalFileForksAsync(
+            at: url,
+            maxBytes: 128 * 1024 * 1024
+        ) else {
             return nil
         }
-        guard url.pathExtension.lowercased() == "zip" else { return nil }
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let size = Self.fileSizeAttribute(attrs),
-              size > 0, size <= 64 * 1024 * 1024,
-              let raw = try? Data(contentsOf: url),
-              MacZipArchive.containsMacOSXMetadata(raw),
-              let archive = try? MacZipArchive.parse(raw),
-              !archive.entries.isEmpty else {
+
+        // For plain .zip files during generic drag/upload, only auto-unpack when the archive
+        // contains __MACOSX AppleDouble metadata OR wraps nested Classic Mac archive layers
+        // (e.g., Macintosh Garden `.sit.zip` / `.img.zip`). Explicit "Unpack Local Archive Here..."
+        // unpacks any valid .zip unconditionally.
+        let isZip = (ext == "zip")
+        let hasMacOSXZipMeta = isZip ? MacZipArchive.containsMacOSXMetadata(dataFork) : false
+
+        guard let result = try? ClassicMacUnpacker.unpack(
+            dataFork: dataFork,
+            resourceFork: resourceFork,
+            filename: url.lastPathComponent
+        ), !result.nodes.isEmpty else {
             return nil
         }
-        return archive
+
+        if isZip && !hasMacOSXZipMeta && result.layers.count <= 1 {
+            return nil
+        }
+        return result
     }
 
     nonisolated static func uniqueRemoteName(base: String, usedLowercased: inout Set<String>) -> String {
@@ -604,7 +614,9 @@ extension BrowserSession {
         usedLowercasedNames: inout Set<String>,
         totalBytes: Int64,
         doneBytes: inout Int64,
-        onStatus: @escaping @Sendable (String, Int64, Int64) -> Void
+        onStatus: @escaping @Sendable (String, Int64, Int64) -> Void,
+        onLayerSummary: (@Sendable (String) -> Void)? = nil,
+        onUnpackFinished: (@Sendable (UnpackSummaryNotice) -> Void)? = nil
     ) async throws {
         guard depth < maxRecursionDepth else {
             throw BrowserTransferError.maxDepthExceeded
@@ -636,44 +648,42 @@ extension BrowserSession {
                     autoDecodeArchives: autoDecodeArchives,
                     usedLowercasedNames: &childUsedNames,
                     totalBytes: totalBytes, doneBytes: &doneBytes,
-                    onStatus: onStatus
+                    onStatus: onStatus,
+                    onLayerSummary: onLayerSummary,
+                    onUnpackFinished: onUnpackFinished
                 )
             }
             return
         }
 
-        if autoDecodeArchives, let decoded = Self.tryDecodeLocalArchiveForUpload(localURL) {
-            let destName = Self.uniqueRemoteName(base: decoded.filename, usedLowercased: &usedLowercasedNames)
-            try await Self.uploadClassicMacFile(
+        if autoDecodeArchives, let unpacked = await Self.tryUnpackLocalArchiveForUpload(localURL) {
+            let chain = unpacked.layerChainSummary(separator: " -> ")
+            onLayerSummary?(chain)
+            let baseDone = doneBytes
+            let effectiveTotal = max(totalBytes, baseDone + unpacked.totalBytes)
+            let writeSummary = try await ClassicMacAFPUnpackUploader.upload(
+                unpacked,
                 client: client,
                 volumeID: volumeID,
                 directoryID: directoryID,
-                file: decoded,
-                remoteName: destName,
-                totalBytes: max(totalBytes, Int64(decoded.dataFork.count + decoded.resourceFork.count)),
-                doneBytes: &doneBytes,
-                onStatus: onStatus
+                existingLowercasedNames: usedLowercasedNames,
+                wrapMultipleRoots: true,
+                onProgress: { itemName, written, _ in
+                    onStatus(itemName, baseDone + written, effectiveTotal)
+                }
             )
-            return
-        }
-
-        if autoDecodeArchives, let macZip = Self.tryDecodeLocalMacZipForUpload(localURL) {
-            let stem = localURL.deletingPathExtension().lastPathComponent
-            let wrapperName = stem.isEmpty ? nil : "\(stem) Folder"
-            let zipBytes = macZip.entries.reduce(Int64(0)) {
-                $0 + Int64($1.dataFork.count + $1.resourceFork.count)
+            for rootName in writeSummary.rootNames {
+                usedLowercasedNames.insert(rootName.lowercased())
             }
-            try await Self.uploadMacZipArchive(
-                macZip,
-                multiRootWrapperFolderName: wrapperName,
-                client: client,
-                volumeID: volumeID,
-                directoryID: directoryID,
-                usedRootNames: &usedLowercasedNames,
-                totalBytes: max(totalBytes, zipBytes),
-                doneBytes: &doneBytes,
-                onStatus: onStatus
-            )
+            doneBytes = baseDone + writeSummary.totalBytes
+            onUnpackFinished?(UnpackSummaryNotice(
+                sourceName: name,
+                layerChain: chain,
+                filesWritten: writeSummary.filesWritten,
+                directoriesCreated: writeSummary.directoriesCreated,
+                totalBytes: writeSummary.totalBytes,
+                warnings: unpacked.warnings
+            ))
             return
         }
 
