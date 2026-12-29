@@ -59,7 +59,7 @@ Discover zones and services, resolve addresses, send AEP echo pings, inspect liv
 
 | Subcommand | Description | Key flags |
 | --- | --- | --- |
-| `aft talk discover` | Discover NBP entities (`AFPServer` by default), SLP, or Bonjour servers | `--zone <zone>`, `--name <pattern>`, `--type <type>`, `--all`, `--slp`, `--include-slp`, `--slp-scope <scope>`, `--bonjour`, `--include-bonjour`, `--timeout <sec>`, `--watch` |
+| `aft talk discover` | Discover NBP entities (`AFPServer` by default), LAN game lobbies, SLP, or Bonjour servers | `--zone <zone>`, `--name <pattern>`, `--type <type>`, `--all`, `--games`, `--ping`, `--slp`, `--include-slp`, `--slp-scope <scope>`, `--bonjour`, `--include-bonjour`, `--timeout <sec>`, `--watch` |
 | `aft talk zones` | Query AppleTalk routers and list zones via RTMP/ZIP | `--local-only`, `--timeout <sec>` |
 | `aft talk resolve <target>` | Resolve an NBP name or `net.node` address to its MAC address via AARP | `--local-node <1-254>` |
 | `aft talk ping <target>` | Send AppleTalk Echo Protocol (AEP) echo requests | `-c, --count <n>` (`0` = unlimited), `--interval <sec>`, `-s, --size <0-585>`, `-t, --timeout <sec>`, `--local-node <1-254>` |
@@ -71,6 +71,9 @@ Discover zones and services, resolve addresses, send AEP echo pings, inspect liv
 ```bash
 # Discover every AppleTalk entity across all zones on en0
 aft talk discover --interface en0 --all
+
+# List active LAN game lobbies with live AEP RTT/jitter and lockstep stall checks
+aft talk discover --interface en0 --games --ping
 
 # Discover AFP-over-TCP servers via SLP (Mac OS 8.5–9) or Bonjour (Mac OS X)
 aft talk discover --slp
@@ -372,7 +375,7 @@ Manage your encrypted peer identity, invites, trust requests, folder ACLs, and r
 | `aft p2p directory` | Browse peers advertising on the public directory | `--wait <4>` |
 | `aft p2p status` | Show local identity, trusted peers, pending requests, and blocks | — |
 | `aft p2p export` / `import <file>` | Back up or restore your encrypted peer identity | `export`: `--out <file> --passphrase <pw>`; `import`: `--passphrase <pw>` |
-| `aft p2p run` | Run the headless Internet Peering daemon | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable) |
+| `aft p2p run` | Run the headless Internet Peering daemon | `--visibility <unlisted\|discoverable\|public>`, `--name <name>`, `--zone <AfterTalk>`, `--note <text>`, `--relay <wss://...>` (repeatable), `--share <path\|Name=path>` (repeatable), `--auto-approve`, `--status-json` |
 
 ---
 

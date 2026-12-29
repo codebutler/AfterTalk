@@ -88,6 +88,8 @@ public struct RemoteHostPingInfo: Codable, Equatable, Sendable {
     public let minMs: Double?
     public let avgMs: Double?
     public let maxMs: Double?
+    public let jitterMs: Double?
+    public let lockstepStallRisk: Bool?
 
     public var isReachable: Bool { received > 0 }
 
@@ -115,7 +117,9 @@ public struct RemoteHostPingInfo: Codable, Equatable, Sendable {
         lossPercent: Double,
         minMs: Double? = nil,
         avgMs: Double? = nil,
-        maxMs: Double? = nil
+        maxMs: Double? = nil,
+        jitterMs: Double? = nil,
+        lockstepStallRisk: Bool? = nil
     ) {
         self.transmitted = transmitted
         self.received = received
@@ -123,15 +127,24 @@ public struct RemoteHostPingInfo: Codable, Equatable, Sendable {
         self.minMs = minMs
         self.avgMs = avgMs
         self.maxMs = maxMs
+        self.jitterMs = jitterMs
+        self.lockstepStallRisk = lockstepStallRisk
     }
 
-    public init(statistics: AEPPingStatistics) {
+    public init(statistics: AEPPingStatistics, replies: [AEPPingReply] = []) {
         self.transmitted = statistics.transmitted
         self.received = statistics.received
         self.lossPercent = statistics.packetLossPercent
         self.minMs = statistics.minRTTMilliseconds
         self.avgMs = statistics.avgRTTMilliseconds
         self.maxMs = statistics.maxRTTMilliseconds
+        if let gl = NetworkMapGameLatencyMetrics.compute(from: replies) {
+            self.jitterMs = (gl.jitterMs * 100.0).rounded() / 100.0
+            self.lockstepStallRisk = gl.isLockstepStallRisk
+        } else {
+            self.jitterMs = nil
+            self.lockstepStallRisk = nil
+        }
     }
 }
 

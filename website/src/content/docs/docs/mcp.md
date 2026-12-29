@@ -175,6 +175,14 @@ On a headless computer or Raspberry Pi, launch `aft mcp --standalone` directly w
 }
 ```
 
+## Discovering LAN games & inspecting P2P latency
+
+AI assistants can inspect active Classic Mac multiplayer game lobbies, AEP latency, and P2P priority queue telemetry using existing tools:
+
+- `talk_discover` with `games_only: true` filters NBP discovery to active LAN game lobbies (`game_lobbies`).
+- `talk_probe` includes `jitter_ms` and `lockstep_stall_risk` inside its `ping` AEP Echo report.
+- `p2p_status` reports read-only `ddp_priority_queue` counters (`always_on`, `realtime_dispatched`, `interactive_dispatched`, `background_dispatched`, `background_anti_starvation_dispatched`, and `dropped_background`).
+
 Standalone mode communicates over standard input and output (or `--transport http`) outside the desktop app’s **Clients** list. With the `services` or `all` profile, assistants can start, stop, inspect, and control background services — including AppleShare, **Scheduled Incremental Backups** (`kind: "backup"`, with `list_jobs`, `add_job`, `remove_job`, `run_now`, `cancel`, `list_snapshots`, and `refresh` via `service_action`), virtual printers, the **AirPrint / IPP 2.0 Bridge** (`kind: "airprint_bridge"`, with `list_printers` and `list_jobs` actions via `service_action`), Retro Proxy, MacIP, Time, NetBoot, Router, and Dial-In. See [`aft mcp`](/AfterTalk/docs/cli/#aft-mcp--model-context-protocol-server) for every profile, pacing, and HTTP flag.
 
 ## Real-hardware service & transport options

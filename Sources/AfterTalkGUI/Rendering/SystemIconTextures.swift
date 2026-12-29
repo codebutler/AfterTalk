@@ -115,6 +115,7 @@ final class SystemIconTextures {
     private(set) var router16: ImTextureID = ImTextureID_Invalid
     private(set) var modem16: ImTextureID = ImTextureID_Invalid
     private(set) var remoteControl16: ImTextureID = ImTextureID_Invalid
+    private(set) var gameLobby16: ImTextureID = ImTextureID_Invalid
     private(set) var mapTopDown16: ImTextureID = ImTextureID_Invalid
     private(set) var mapTopDown16Dark: ImTextureID = ImTextureID_Invalid
     private(set) var mapLeftRight16: ImTextureID = ImTextureID_Invalid
@@ -268,6 +269,7 @@ final class SystemIconTextures {
         router16 = loadIcon("router_16")
         modem16 = loadIcon("modem_16")
         remoteControl16 = loadIcon("remoteControl_16")
+        gameLobby16 = loadIcon("gameLobby_16")
         mapTopDown16 = loadIcon("mapTopDown_16")
         mapTopDown16Dark = loadIcon("mapTopDown_16_dark")
         mapLeftRight16 = loadIcon("mapLeftRight_16")

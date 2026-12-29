@@ -142,7 +142,8 @@ public protocol AfterTalkMCPBackend: Sendable {
         zone: String?,
         probeAFP: Bool,
         groupByMachine: Bool,
-        timeoutSeconds: Double
+        timeoutSeconds: Double,
+        gamesOnly: Bool
     ) async throws -> Value
     func probeTarget(
         target: String,

@@ -831,4 +831,41 @@ struct NBPZoneInspectorTests {
         #expect(readsStarted >= 1)
         #expect(maxConcurrent == 1)
     }
+
+    @Test("Classic AppleTalk LAN game NBP types classify as .game with friendly titles")
+    func classicGameEntityClassification() {
+        let cases: [(raw: String, expectedTitle: String)] = [
+            ("Marathon", "Marathon"),
+            ("Marathon 2", "Marathon 2"),
+            ("Marathon Infinity", "Marathon Infinity"),
+            ("Bolo", "Bolo"),
+            ("Spectre Supreme", "Spectre Supreme"),
+            ("NetTrek", "NetTrek"),
+            ("MazeWars+", "MazeWars+"),
+            ("Warcraft II", "Warcraft II"),
+            ("Myth", "Myth"),
+            ("Myth II", "Myth II"),
+            ("Strategic Conquest", "Strategic Conquest"),
+            ("StarCraft", "StarCraft"),
+        ]
+
+        for entry in cases {
+            #expect(NBPZoneEntity.category(forType: entry.raw) == .game, "Expected .game for \(entry.raw)")
+            #expect(NBPZoneEntity.friendlyTypeName(forType: entry.raw) == entry.expectedTitle)
+            let entity = NBPZoneEntity(
+                object: "Quadra 800",
+                type: entry.raw,
+                zone: "Studio",
+                network: 100,
+                node: 42,
+                socket: 140
+            )
+            #expect(entity.isGameLobby)
+        }
+
+        // Non-game services must never misclassify as .game
+        #expect(NBPZoneEntity.category(forType: "AFPServer") == .fileServer)
+        #expect(NBPZoneEntity.category(forType: "LaserWriter") == .printer)
+        #expect(NBPZoneEntity.category(forType: "Workstation") == .workstation)
+    }
 }

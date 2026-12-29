@@ -26,6 +26,7 @@
 //    or dotted (Relayed TURN P2P) strokes.
 
 public import Foundation
+import AppleTalkCore
 
 // MARK: - Persisted Main Window View Mode & Map Orientation
 
@@ -185,6 +186,7 @@ public enum NetworkMapServiceCapability: String, CaseIterable, Codable, Sendable
     case pap
     case ana
     case timbuktu
+    case game
     case ppc
     case macIP
     case time
@@ -200,6 +202,7 @@ public enum NetworkMapServiceCapability: String, CaseIterable, Codable, Sendable
         case .pap: return "PAP"
         case .ana: return "ANA"
         case .timbuktu: return "Timbuktu"
+        case .game: return "Game"
         case .ppc: return "PPC"
         case .macIP: return "MacIP"
         case .time: return "Time"
@@ -217,6 +220,7 @@ public enum NetworkMapServiceCapability: String, CaseIterable, Codable, Sendable
         case .pap: return "PAP Printing"
         case .ana: return "Remote Control"
         case .timbuktu: return "Timbuktu Remote Control"
+        case .game: return "LAN Game Lobby"
         case .ppc: return "Program Linking (PPC)"
         case .macIP: return "MacIP IPv4 Gateway"
         case .time: return "TimeLord Time Server"
@@ -234,13 +238,14 @@ public enum NetworkMapServiceCapability: String, CaseIterable, Codable, Sendable
         case .ana: return 1
         case .timbuktu: return 2
         case .pap: return 3
-        case .ppc: return 4
-        case .macIP: return 5
-        case .time: return 6
-        case .router: return 7
-        case .p2p: return 8
-        case .workstation: return 9
-        case .other: return 10
+        case .game: return 4
+        case .ppc: return 5
+        case .macIP: return 6
+        case .time: return 7
+        case .router: return 8
+        case .p2p: return 9
+        case .workstation: return 10
+        case .other: return 11
         }
     }
 }
@@ -314,6 +319,10 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
     public let supportedUAMs: [String]
     public let services: [NetworkMapServiceCapability]
     public let rawServiceNames: [String]
+    /// Active Classic Mac AppleTalk LAN game lobbies hosted on this node (discovered via NBP).
+    public let gameLobbies: [NetworkMapGameLobby]
+    /// Live AEP Echo latency & jitter measurement for active game traffic on this host or gateway link.
+    public let gameLatency: NetworkMapGameLatencyMetrics?
     public let parentID: String?
     public let isOnline: Bool
     public let packetCounter: UInt64
@@ -353,6 +362,8 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
         supportedUAMs: [String] = [],
         services: [NetworkMapServiceCapability] = [],
         rawServiceNames: [String] = [],
+        gameLobbies: [NetworkMapGameLobby] = [],
+        gameLatency: NetworkMapGameLatencyMetrics? = nil,
         parentID: String? = nil,
         isOnline: Bool = true,
         packetCounter: UInt64 = 0,
@@ -389,6 +400,8 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
         self.supportedUAMs = supportedUAMs
         self.services = services
         self.rawServiceNames = rawServiceNames
+        self.gameLobbies = gameLobbies
+        self.gameLatency = gameLatency
         self.parentID = parentID
         self.isOnline = isOnline
         self.packetCounter = packetCounter
@@ -399,6 +412,10 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
         self.p2pPeerID = p2pPeerID
         self.routerPortID = routerPortID
         self.arapClientID = arapClientID
+    }
+
+    public var hasActiveGameLobby: Bool {
+        !gameLobbies.isEmpty || services.contains(.game)
     }
 
     public var supportsAFP: Bool {
@@ -451,7 +468,7 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
         let ordered = services.sorted { $0.sortRank < $1.sortRank }
         for svc in ordered {
             switch svc {
-            case .afp, .pap, .ppc, .macIP, .time, .router, .p2p:
+            case .afp, .pap, .game, .ppc, .macIP, .time, .router, .p2p:
                 if !result.contains(svc) {
                     result.append(svc)
                 }
@@ -562,6 +579,47 @@ public struct NetworkMapSnapshot: Equatable, Sendable, Codable {
 
     public func node(withID id: String) -> NetworkMapNode? {
         nodes.first { $0.id == id }
+    }
+
+    /// All active AppleTalk LAN game lobbies discovered across every node in this snapshot.
+    public var activeGameLobbies: [NetworkMapGameLobby] {
+        nodes.flatMap(\.gameLobbies)
+    }
+
+    /// Returns the worst-case live AEP latency/jitter across active game lobbies hosted on
+    /// or behind a Level-2 gateway (`p2pPeer` or `routerGateway`), or `nil` when that gateway
+    /// hosts no active game lobbies.
+    public func activeGameLobbyLatency(forGatewayID gatewayID: String) -> NetworkMapGameLatencyMetrics? {
+        guard let gw = node(withID: gatewayID) else { return nil }
+        let childNodes = nodes.filter { $0.parentID == gatewayID && $0.hasActiveGameLobby }
+        let hasGames = gw.hasActiveGameLobby || !childNodes.isEmpty
+        guard hasGames else { return nil }
+
+        var worst = gw.gameLatency
+        for child in childNodes {
+            worst = NetworkMapGameLatencyMetrics.worst(worst, child.gameLatency)
+            for lobby in child.gameLobbies {
+                worst = NetworkMapGameLatencyMetrics.worst(worst, lobby.latency)
+            }
+        }
+        // Fallback to P2P peer connection RTT when an active game lobby is behind a peer
+        // and the first AEP Echo probe hasn't landed yet.
+        if worst == nil, let peerMs = gw.latencyMs {
+            return NetworkMapGameLatencyMetrics(rttMs: Double(peerMs), jitterMs: 0.0, sampleCount: 1)
+        }
+        return worst
+    }
+
+    /// Returns all active game lobbies hosted directly on or behind a Level-2 gateway node.
+    public func activeGameLobbies(forGatewayID gatewayID: String) -> [NetworkMapGameLobby] {
+        var result: [NetworkMapGameLobby] = []
+        if let gw = node(withID: gatewayID) {
+            result.append(contentsOf: gw.gameLobbies)
+        }
+        for child in nodes where child.parentID == gatewayID {
+            result.append(contentsOf: child.gameLobbies)
+        }
+        return result
     }
 }
 
@@ -901,6 +959,8 @@ public struct NetworkMapInput: Sendable, Equatable {
     public var routerGateways: [NetworkMapRouterGatewayInput]
     public var arapClients: [NetworkMapARAPClientInput]
     public var zones: [String]
+    /// Live AEP Echo latency/jitter snapshots keyed by AppleTalk `"net.node"` string.
+    public var gameLatencyByNodeKey: [String: NetworkMapGameLatencyMetrics]
 
     public init(
         hubName: String = "AfterTalk",
@@ -916,7 +976,8 @@ public struct NetworkMapInput: Sendable, Equatable {
         p2pPeers: [NetworkMapP2PPeerInput] = [],
         routerGateways: [NetworkMapRouterGatewayInput] = [],
         arapClients: [NetworkMapARAPClientInput] = [],
-        zones: [String] = []
+        zones: [String] = [],
+        gameLatencyByNodeKey: [String: NetworkMapGameLatencyMetrics] = [:]
     ) {
         self.hubName = hubName
         self.hubAddress = hubAddress
@@ -932,6 +993,7 @@ public struct NetworkMapInput: Sendable, Equatable {
         self.routerGateways = routerGateways
         self.arapClients = arapClients
         self.zones = zones
+        self.gameLatencyByNodeKey = gameLatencyByNodeKey
     }
 }
 
@@ -984,6 +1046,9 @@ extension NetworkMapSnapshot {
         case "workstation":
             return .workstation
         default:
+            if NBPZoneEntity.category(forType: rawType) == .game {
+                return .game
+            }
             return .other
         }
     }
@@ -1251,6 +1316,8 @@ extension NetworkMapSnapshot {
             var titlePriority: Int
             var capabilities: Set<NetworkMapServiceCapability>
             var rawServiceNames: [String]
+            var gameLobbies: [NetworkMapGameLobby]
+            var gameLatency: NetworkMapGameLatencyMetrics?
             var afpServerID: String?
             var printerID: String?
             var remoteControlHostID: String?
@@ -1333,6 +1400,7 @@ extension NetworkMapSnapshot {
             capability: NetworkMapServiceCapability,
             rawType: String,
             titlePriority: Int,
+            gameLobby: NetworkMapGameLobby? = nil,
             afpServerID: String? = nil,
             printerID: String? = nil,
             remoteControlHostID: String? = nil,
@@ -1392,6 +1460,7 @@ extension NetworkMapSnapshot {
             if matchedLease != nil {
                 consumedLeaseKeys.insert(addrKey)
             }
+            let nodeLatency = input.gameLatencyByNodeKey["\(network).\(node)"]
 
             if var existing = mergedDevices[key] {
                 if titlePriority > existing.titlePriority && !name.isEmpty {
@@ -1407,6 +1476,10 @@ extension NetworkMapSnapshot {
                 }
                 if !rawType.isEmpty && !existing.rawServiceNames.contains(rawType) {
                     existing.rawServiceNames.append(rawType)
+                }
+                if let lobby = gameLobby, !existing.gameLobbies.contains(where: { $0.id == lobby.id }) {
+                    existing.gameLobbies.append(lobby)
+                    existing.gameLatency = NetworkMapGameLatencyMetrics.worst(existing.gameLatency, lobby.latency ?? nodeLatency)
                 }
                 if existing.afpServerID == nil, let afpServerID {
                     existing.afpServerID = afpServerID
@@ -1454,6 +1527,8 @@ extension NetworkMapSnapshot {
                     titlePriority: titlePriority,
                     capabilities: caps,
                     rawServiceNames: rawType.isEmpty ? [] : [rawType],
+                    gameLobbies: gameLobby.map { [$0] } ?? [],
+                    gameLatency: gameLobby != nil ? (gameLobby?.latency ?? nodeLatency) : nil,
                     afpServerID: afpServerID,
                     printerID: printerID,
                     remoteControlHostID: remoteControlHostID,
@@ -1485,7 +1560,25 @@ extension NetworkMapSnapshot {
             case .pap: priority = 40
             case .workstation: priority = isUnnamed ? 15 : 35
             case .ppc: priority = 30
+            case .game: priority = isUnnamed ? 15 : 25
             default: priority = isUnnamed ? 15 : 20
+            }
+            let gameLobby: NetworkMapGameLobby?
+            if cap == .game {
+                let nodeLatency = input.gameLatencyByNodeKey["\(entity.network).\(entity.node)"]
+                gameLobby = NetworkMapGameLobby(
+                    gameTitle: NBPZoneEntity.friendlyTypeName(forType: entity.type),
+                    lobbyName: entity.object,
+                    nbpType: entity.type,
+                    zone: entity.zone,
+                    network: entity.network,
+                    node: entity.node,
+                    socket: entity.socket,
+                    interfaceName: entity.interfaceName,
+                    latency: nodeLatency
+                )
+            } else {
+                gameLobby = nil
             }
             mergeAppleTalkEntity(
                 name: displayName,
@@ -1496,6 +1589,7 @@ extension NetworkMapSnapshot {
                 capability: cap,
                 rawType: entity.type,
                 titlePriority: priority,
+                gameLobby: gameLobby,
                 afpServerID: cap == .afp ? entity.id : nil,
                 printerID: cap == .pap ? entity.id : nil,
                 osVersion: entity.osVersion,
@@ -1703,6 +1797,11 @@ extension NetworkMapSnapshot {
                 supportedUAMs: dev.supportedUAMs,
                 services: sortedCaps,
                 rawServiceNames: dev.rawServiceNames,
+                gameLobbies: dev.gameLobbies.sorted { a, b in
+                    if a.gameTitle != b.gameTitle { return a.gameTitle < b.gameTitle }
+                    return a.id < b.id
+                },
+                gameLatency: dev.gameLatency,
                 parentID: dev.parentID,
                 isOnline: true,
                 packetCounter: dev.packetCounter,

@@ -87,7 +87,8 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
         zone: String?,
         probeAFP: Bool,
         groupByMachine: Bool,
-        timeoutSeconds: Double
+        timeoutSeconds: Double,
+        gamesOnly: Bool = false
     ) async throws -> Value {
         try await standalone.discoverNetwork(
             transport: transport,
@@ -96,7 +97,8 @@ final class GUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable {
             zone: zone,
             probeAFP: probeAFP,
             groupByMachine: groupByMachine,
-            timeoutSeconds: timeoutSeconds
+            timeoutSeconds: timeoutSeconds,
+            gamesOnly: gamesOnly
         )
     }
 

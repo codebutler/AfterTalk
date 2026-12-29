@@ -1660,6 +1660,43 @@ struct AfterTalkMCPTests {
         #expect(hcDecodedPNG.width == 512)
         #expect(hcDecodedPNG.height == 342)
     }
+    @Test("MCP talk_discover games_only schema and always-on p2p_status DDP priority telemetry")
+    func mcpGameModeAndGamesDiscovery() async throws {
+        let cfg = MCPConfiguration(
+            mode: .standalone,
+            enabledProfiles: [.core, .p2p],
+            readOnly: false
+        )
+        let backend = StandaloneMCPBackend(configuration: cfg)
+        let (server, eventTask) = await MCPServerFactory.makeServer(backend: backend)
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(name: "GameModeSchemaTestClient", version: "1.0.0")
+        _ = try await client.connect(transport: clientTransport)
+        defer {
+            eventTask.cancel()
+            Task { await client.disconnect(); await server.stop() }
+        }
+
+        // Verify `talk_discover` advertises `games_only` and `p2p_configure` does NOT expose a manual game_mode toggle
+        let tools = try await client.listTools().tools
+        let discoverTool = try #require(tools.first { $0.name == "talk_discover" })
+        let discoverJSON = String(data: try JSONEncoder().encode(discoverTool.inputSchema), encoding: .utf8) ?? ""
+        #expect(discoverJSON.contains("games_only"))
+
+        let p2pCfgTool = try #require(tools.first { $0.name == "p2p_configure" })
+        let p2pCfgJSON = String(data: try JSONEncoder().encode(p2pCfgTool.inputSchema), encoding: .utf8) ?? ""
+        #expect(!p2pCfgJSON.contains("game_mode"))
+        #expect(!p2pCfgJSON.contains("auto_engage_game_mode"))
+
+        // Verify `p2p_status` exposes read-only always-on DDP priority queue telemetry
+        let status = try await backend.p2pStatus(includeDirectory: false, query: nil, accessFilter: nil)
+        let obj = try #require(status.objectValue)
+        let queueObj = try #require(obj["ddp_priority_queue"]?.objectValue)
+        #expect(queueObj["always_on"]?.boolValue == true)
+        #expect(queueObj["realtime_dispatched"]?.intValue != nil)
+        #expect(queueObj["background_anti_starvation_dispatched"]?.intValue != nil)
+    }
 
     @Test("talk_probe schema and dispatch expose RemoteHostInspectorService deep & multi-protocol probing")
     func testTalkProbeSchemaAndDispatch() async throws {
@@ -1723,7 +1760,7 @@ private final class MockGUIMCPBackend: AfterTalkMCPBackend, @unchecked Sendable 
     func listInterfaces() async -> Value { await standalone.listInterfaces() }
     func savedServersSnapshot() async -> Value { .object([:]) }
     func listZones(transport: TransportSpec?, localOnly: Bool, timeoutSeconds: Double) async throws -> Value { .object([:]) }
-    func discoverNetwork(transport: TransportSpec?, nbpObject: String?, nbpType: String?, zone: String?, probeAFP: Bool, groupByMachine: Bool, timeoutSeconds: Double) async throws -> Value { .object([:]) }
+    func discoverNetwork(transport: TransportSpec?, nbpObject: String?, nbpType: String?, zone: String?, probeAFP: Bool, groupByMachine: Bool, timeoutSeconds: Double, gamesOnly: Bool) async throws -> Value { .object([:]) }
     func probeTarget(
         target: String,
         transport: TransportSpec?,
