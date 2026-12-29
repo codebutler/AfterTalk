@@ -6,7 +6,7 @@
 // reused by both `TimbuktuRemoteScreenView` and `ANARemoteScreenView`:
 // - 2-segment icon-only Platinum bevel toggle (`Observe | Control`)
 // - Crisp 16x16 icon-only Platinum bevel buttons (`Screenshot`, `Record` / pressed
-//   `Stop 0:12`, `Keys ▾`, `Clipboard ▾`, protocol tools, right-aligned `Disconnect`)
+//   `Stop 0:12`, `Keys ▾`, `Clipboard ▾`, and protocol tools) separated by clean 10pt group gaps
 // - Full-width etched CDEF 21 bottom separation rule above the remote Mac display
 //
 // Strictly follows Classic Mac OS 8/9 Appearance Manager / Platinum HIG:
@@ -222,24 +222,7 @@ enum RemoteToolbarMetrics {
     static let iconButtonWidth: Float = 32
     static let dropdownButtonWidth: Float = 42
     static let itemSpacing: Float = 2
-    static let separatorWidth: Float = 12
-}
-
-/// Crisp 1px vertical etched Platinum toolbar group divider (`12 × 28pt`).
-@MainActor
-struct RemoteToolbarDivider: Screen {
-    @UIBuilder var body: Void {
-        let isDark = UI.isDarkMode
-        Canvas(width: RemoteToolbarMetrics.separatorWidth, height: RemoteToolbarMetrics.barHeight) { dl, rect in
-            let cx = floorf((rect.minX + rect.maxX) * 0.5)
-            let y0 = floorf(rect.minY + 4)
-            let y1 = floorf(rect.maxY - 4)
-            let darkCol: ImU32  = isDark ? IM_COL32(0x16, 0x16, 0x1C, 0xFF) : IM_COL32(0x99, 0x99, 0x99, 0xFF)
-            let lightCol: ImU32 = isDark ? IM_COL32(0x4E, 0x4E, 0x5A, 0xFF) : IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
-            CImGui_DrawListAddLine(dl, cx - 0.5, y0, cx - 0.5, y1, darkCol, 1.0)
-            CImGui_DrawListAddLine(dl, cx + 0.5, y0, cx + 0.5, y1, lightCol, 1.0)
-        }
-    }
+    static let groupSpacing: Float = 10
 }
 
 /// Authentic Classic Mac OS 9 Platinum 2-segment icon-only bevel toggle (`[Observe | Control]`).
@@ -631,7 +614,7 @@ struct RemoteToolbarDropdownButton: Screen {
 /// Single-row Classic Mac OS 9 Platinum icon-only toolbar shared by both
 /// `TimbuktuRemoteScreenView` and `ANARemoteScreenView`:
 ///
-/// `[Observe | Control] | [Screenshot] [Record/Stop 0:12] | [Keys ▾] [Clipboard ▾] | <tools>  ...  [Disconnect]`
+/// `[Observe | Control]   [Screenshot] [Record/Stop 0:12]   [Keys ▾] [Clipboard ▾]   <tools>`
 /// followed by a crisp 2px full-width etched Platinum horizontal separator above the framebuffer.
 @MainActor
 struct RemoteControlToolbarBar: Screen {
@@ -654,8 +637,6 @@ struct RemoteControlToolbarBar: Screen {
     let onPullClipboard: () -> Void
     let onPushClipboard: () -> Void
     let onTypeClipboard: () -> Void
-    // Disconnect callback
-    let onDisconnect: () -> Void
     // Protocol-specific extra icon buttons (receives exact (x, y) cursor origin)
     let extraTools: (Float, Float) -> Void
 
@@ -678,7 +659,6 @@ struct RemoteControlToolbarBar: Screen {
         onPullClipboard: @escaping () -> Void,
         onPushClipboard: @escaping () -> Void,
         onTypeClipboard: @escaping () -> Void,
-        onDisconnect: @escaping () -> Void,
         @UIBuilder extraTools: @escaping (Float, Float) -> Void
     ) {
         self.windowKey = windowKey
@@ -699,7 +679,6 @@ struct RemoteControlToolbarBar: Screen {
         self.onPullClipboard = onPullClipboard
         self.onPushClipboard = onPushClipboard
         self.onTypeClipboard = onTypeClipboard
-        self.onDisconnect = onDisconnect
         self.extraTools = extraTools
     }
 
@@ -708,23 +687,19 @@ struct RemoteControlToolbarBar: Screen {
         let rowY = UI.cursorPos.y
         let startX = UI.cursorPos.x
         let segTotalW = RemoteToolbarMetrics.segmentWidth * 2
-        let divW = RemoteToolbarMetrics.separatorWidth
+        let groupGap = RemoteToolbarMetrics.groupSpacing
         let iconW = RemoteToolbarMetrics.iconButtonWidth
         let dropW = RemoteToolbarMetrics.dropdownButtonWidth
         let gap = RemoteToolbarMetrics.itemSpacing
         let recW = RemoteToolbarRecordButton.width(capture: capture)
 
-        // Exact pixel X coordinates for every item (immune to TapArea/Canvas SameLine resets)
-        let xMode    = startX
-        let xDiv1    = xMode + segTotalW
-        let xShot    = xDiv1 + divW
-        let xRec     = xShot + iconW + gap
-        let xDiv2    = xRec + recW
-        let xKeys    = xDiv2 + divW
-        let xClip    = xKeys + dropW + gap
-        let xDiv3    = xClip + dropW
-        let xTools   = xDiv3 + divW
-        let xDisc    = startX + totalWidth - iconW
+        // Exact pixel X coordinates for every item (clean 10pt horizontal group spacers)
+        let xMode  = startX
+        let xShot  = xMode + segTotalW + groupGap
+        let xRec   = xShot + iconW + gap
+        let xKeys  = xRec + recW + groupGap
+        let xClip  = xKeys + dropW + gap
+        let xTools = xClip + dropW + groupGap
 
         // 1. Observe | Control 2-segment icon-only Platinum bevel toggle
         SetCursorPos(ImVec2(xMode, rowY))
@@ -735,9 +710,6 @@ struct RemoteControlToolbarBar: Screen {
             disabledControlTooltip: disabledControlTooltip,
             onSelectMode: onSelectMode
         )
-
-        SetCursorPos(ImVec2(xDiv1, rowY))
-        RemoteToolbarDivider()
 
         // 2. Capture group: 1× PNG Screenshot + Live GIF Record/Stop
         SetCursorPos(ImVec2(xShot, rowY))
@@ -757,9 +729,6 @@ struct RemoteControlToolbarBar: Screen {
             computerName: computerName,
             capture: capture
         )
-
-        SetCursorPos(ImVec2(xDiv2, rowY))
-        RemoteToolbarDivider()
 
         // 3. Input & Clipboard dropdowns: Keys ▾ + Clipboard ▾
         SetCursorPos(ImVec2(xKeys, rowY))
@@ -820,22 +789,9 @@ struct RemoteControlToolbarBar: Screen {
             MenuItem("Auto-Sync Clipboard", selected: autoSyncClipboard, enabled: canAutoSyncClipboard)
         }
 
-        SetCursorPos(ImVec2(xDiv3, rowY))
-        RemoteToolbarDivider()
-
         // 4. Protocol-specific icon tools (Timbuktu FlashNote; ANA Lock + Actions ▾)
         SetCursorPos(ImVec2(xTools, rowY))
         extraTools(xTools, rowY)
-
-        // 5. Right-aligned Disconnect icon button
-        SetCursorPos(ImVec2(xDisc, rowY))
-        RemoteToolbarIconButton(
-            "##rc_disc_\(windowKey)",
-            icon: icons.remoteDisconnect16,
-            tooltip: "Disconnect"
-        ) { [self] in
-            onDisconnect()
-        }
 
         // Crisp 2px CDEF 21 etched Platinum bottom separation rule directly above the framebuffer
         SetCursorPos(ImVec2(startX, rowY + RemoteToolbarMetrics.barHeight + 5))

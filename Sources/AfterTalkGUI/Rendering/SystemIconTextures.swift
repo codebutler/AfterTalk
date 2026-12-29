@@ -129,7 +129,6 @@ final class SystemIconTextures {
     private(set) var remoteLock16: ImTextureID = ImTextureID_Invalid
     private(set) var remoteUnlock16: ImTextureID = ImTextureID_Invalid
     private(set) var remoteActions16: ImTextureID = ImTextureID_Invalid
-    private(set) var remoteDisconnect16: ImTextureID = ImTextureID_Invalid
 
     // 16x16 50% checkerboard disabled icons (Classic Mac OS kTransformDisabled for compact toolbar)
     private(set) var appleShare16Disabled: ImTextureID = ImTextureID_Invalid
@@ -264,7 +263,6 @@ final class SystemIconTextures {
         remoteLock16 = loadIcon("remoteLock_16")
         remoteUnlock16 = loadIcon("remoteUnlock_16")
         remoteActions16 = loadIcon("remoteActions_16")
-        remoteDisconnect16 = loadIcon("remoteDisconnect_16")
 
         // Classic Mac OS kTransformDisabled 50% checkerboard-masked 16x16 service icons
         appleShare16Disabled = loadCheckerboardDisabledIcon("appleShare_16")

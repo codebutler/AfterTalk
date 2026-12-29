@@ -218,9 +218,6 @@ struct TimbuktuRemoteScreenView: Screen {
                 },
                 onTypeClipboard: { [self] in
                     tb.typeClipboard(to: window)
-                },
-                onDisconnect: { [self] in
-                    tb.disconnectRemoteWindow(window)
                 }
             ) { [self] toolsX, toolsY in
                 SetCursorPos(ImVec2(toolsX, toolsY))

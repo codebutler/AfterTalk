@@ -543,9 +543,6 @@ struct ANARemoteScreenView: Screen {
                 },
                 onTypeClipboard: { [self] in
                     ana.typeClipboard(to: window)
-                },
-                onDisconnect: { [self] in
-                    ana.disconnectRemoteWindow(window)
                 }
             ) { [self] toolsX, toolsY in
                 SetCursorPos(ImVec2(toolsX, toolsY))
