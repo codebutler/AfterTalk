@@ -1138,6 +1138,11 @@ public actor AppleTalkRouter {
                         activePorts[packet.portID] = refreshed
                         updated = refreshed
                     }
+                    // Any RTMP Data arriving while `updateAddress` was awaiting AARP may have
+                    // issued ZIP Queries using the old provisional startup address (0xFF00..0xFFFE),
+                    // whose replies are dropped once the port moves into the learned cable range.
+                    // Re-issue pending ZIP Queries immediately from the new routed address.
+                    await sendPendingZIPQueries()
                 }
                 routerLogger.info("Port '\(packet.portID)' learned cable range \(learnedRange.start)-\(learnedRange.end) from router \(rtmp.header.routerNet).\(rtmp.header.routerNode)")
                 await sendZIPQuery(for: [learnedRange.start], outPort: packet.portID, target: .broadcast)
@@ -1366,6 +1371,11 @@ public actor AppleTalkRouter {
                         refreshed.address = newAddr
                         activePorts[packet.portID] = refreshed
                     }
+                    // Re-query any incomplete ZIT entries (for example, indirect routes learned via
+                    // concurrent RTMP Data while `updateAddress` was still in the startup range)
+                    // using our newly acquired cable-range address instead of waiting 10s for the
+                    // next periodic ZIP Query timer (*Inside AppleTalk, 2nd Ed.*, Ch. 8 p. 8-13).
+                    await sendPendingZIPQueries()
                 }
                 // Notify attached exterior ports (e.g. P2PRouterPort) now that this directly
                 // connected local segment joined an existing seed router.

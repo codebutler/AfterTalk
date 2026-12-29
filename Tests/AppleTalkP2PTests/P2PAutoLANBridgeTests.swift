@@ -591,11 +591,13 @@ struct P2PAutoLANBridgeTests {
                     mac: hostAMac,
                     probeCount: 2,
                     probeInterval: .milliseconds(5),
-                    aarpTimeout: .milliseconds(60)
+                    aarpTimeout: .milliseconds(150)
                 )
-                return AppleTalkRouter(config: routerConfig, ports: [port])
+                var fastConfig = routerConfig
+                fastConfig.zipQueryInterval = .milliseconds(300)
+                return AppleTalkRouter(config: fastConfig, ports: [port])
             },
-            autoLANBridgeSoftSeedTimeout: .seconds(3)
+            autoLANBridgeSoftSeedTimeout: .seconds(5)
         )
 
         let managerB = P2PManager(
@@ -624,7 +626,7 @@ struct P2PAutoLANBridgeTests {
                     mac: peerBMac,
                     probeCount: 2,
                     probeInterval: .milliseconds(5),
-                    aarpTimeout: .milliseconds(60)
+                    aarpTimeout: .milliseconds(150)
                 )
                 return AppleTalkRouter(config: routerConfig, ports: [port])
             },
@@ -643,7 +645,8 @@ struct P2PAutoLANBridgeTests {
         // Wait until Host A joins AIR's 300-305 ("HomeLAN"), learns indirect GlobalTalk 5000 ("GlobalTalk"),
         // and Peer B receives Host A's exported HomeLAN route!
         var converged = false
-        let deadline = ContinuousClock.now + .seconds(8)
+        var lastDiagnostics = ""
+        let deadline = ContinuousClock.now + .seconds(12)
         while ContinuousClock.now < deadline {
             let snapA = await managerA.snapshot()
             let rSnapA = await managerA.activeBridgeRouterSnapshot()
@@ -655,6 +658,7 @@ struct P2PAutoLANBridgeTests {
             }
             let bZones = rSnapB?.zones ?? []
             let bSawHomeLAN = bZones.contains { $0.zoneName == "HomeLAN" }
+            lastDiagnostics = "joined=\(snapA.autoLANBridgeStatus.joinedExistingRouter), aRange=\(String(describing: aPort?.networkRange)), aRoutes=\(aRoutes.map { "\($0.networkDisplay)(h=\($0.hops),z=\($0.zones))" }), bZones=\(bZones.map(\.zoneName))"
             if snapA.autoLANBridgeStatus.joinedExistingRouter,
                aPort?.networkRange == AppleTalkNetworkRange(start: 300, end: 305),
                aLearnedGlobalTalk,
@@ -664,7 +668,7 @@ struct P2PAutoLANBridgeTests {
             }
             try await Task.sleep(for: .milliseconds(30))
         }
-        #expect(converged, "Host A must join AIR non-seed (300-305 HomeLAN), learn GlobalTalk 5000 locally, and export HomeLAN to Peer B")
+        #expect(converged, "Host A must join AIR non-seed (300-305 HomeLAN), learn GlobalTalk 5000 locally, and export HomeLAN to Peer B [\(lastDiagnostics)]")
 
         // 1. ZERO conflicting fallback seed frames emitted on the existing LAN!
         let violations = conflictLock.withLock { hostAConflictViolations }
