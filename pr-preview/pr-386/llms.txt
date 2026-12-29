@@ -12,8 +12,8 @@
 
 ## Features
 
-- [File sharing](https://codebutler.github.io/AfterTalk/pr-preview/pr-386/docs/file-sharing/): Use AfterTalk as an AppleShare file server or AFP client, mount vintage Mac disks in Finder or Linux FUSE, preview classic Mac files and resource forks, and browse StuffIt/MacBinary/BinHex archives and HFS disk images.
-- [Printing](https://codebutler.github.io/AfterTalk/pr-preview/pr-386/docs/printing/): Print in both directions between vintage Macs and modern printers, or save printouts as PDF files.
+- [File sharing](https://codebutler.github.io/AfterTalk/pr-preview/pr-386/docs/file-sharing/): Use AfterTalk as an AppleShare file server or AFP client, mount vintage Mac disks in Finder or Linux FUSE, preview classic Mac files and resource forks, and recursively unpack StuffIt/MacBinary/BinHex/Mac .zip archives and HFS disk images.
+- [Printing](https://codebutler.github.io/AfterTalk/pr-preview/pr-386/docs/printing/): Print in both directions between vintage Macs and modern printers, save printouts as PDF files, or share vintage AppleTalk printers over AirPrint.
 - [Remote control](https://codebutler.github.io/AfterTalk/pr-preview/pr-386/docs/remote/): View and control a vintage Mac’s screen, project your screen onto it, chat, send audio, push files, and run remote admin actions over Apple Network Assistant, ARD 1.x, or Timbuktu Pro.
 - [Program Linking & AppleScript](https://codebutler.github.io/AfterTalk/pr-preview/pr-386/docs/linking/): Send AppleScript commands to applications on a vintage Mac and browse their scripting dictionaries.
 - [Retro Proxy & TLS Bridge](https://codebutler.github.io/AfterTalk/pr-preview/pr-386/docs/retro-proxy/): Browse modern HTTPS websites in Netscape, Internet Explorer, or Classilla and connect classic email, IRC, and Usenet apps to TLS 1.3 and STARTTLS servers.
