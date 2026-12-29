@@ -282,7 +282,7 @@ struct TimbuktuRemoteScreenView: Screen {
             GenevaScope {
                 let leftText = window.statusText
                 Text(leftText)
-                let statsText = "\(window.screenWidth)×\(window.screenHeight) (\(window.pixelDepth)-bit) · \(window.addressString) · Frame #\(max(1, window.frameCount))"
+                let statsText = "\(window.screenWidth)×\(window.screenHeight) (\(window.pixelDepth)-bit), \(window.addressString), Frame #\(max(1, window.frameCount))"
                 let statsW = UI.calcTextSize(statsText).x
                 SameLine(offsetFromStartX: PlatinumForm.windowPadX + displayW + 4 - statsW)
                 Text(statsText)

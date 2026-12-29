@@ -1095,7 +1095,7 @@ extension TimeServerService {
         if let tl = timeLord {
             for rec in tl.recentSyncs {
                 let client = rec.clientName.map { "\($0) (\(rec.clientAddress))" } ?? rec.clientAddress
-                let detail = rec.context.map { "ATP · \($0.rawValue)" } ?? "ATP · \(tl.timeZoneMode.displayName)"
+                let detail = rec.context.map { "ATP, \($0.rawValue)" } ?? "ATP, \(tl.timeZoneMode.displayName)"
                 merged.append(UnifiedTimeSyncRow(
                     id: "tl-\(rec.id)",
                     protocolLabel: "TimeLord",
@@ -1111,7 +1111,7 @@ extension TimeServerService {
                     id: "sntp-\(rec.id)",
                     protocolLabel: "SNTP",
                     clientLabel: rec.clientAddress,
-                    detailLabel: "NTPv\(rec.ntpVersion) · UDP",
+                    detailLabel: "NTPv\(rec.ntpVersion), UDP",
                     timestamp: rec.timestamp
                 ))
             }
@@ -1619,8 +1619,8 @@ extension PrintSharingService {
                 self.airPrintBoundAddress = "\(advertisedHost):\(boundPort)"
                 self.isAirPrintStarting = false
                 self.isAirPrintRunning = true
-                let bonjourLabel = bridgeConfig.enableBonjour ? " · Bonjour _ipp._tcp" : ""
-                self.airPrintStatusMessage = "Listening on \(self.airPrintBoundAddress) · \(PlatinumForm.plural(bridgeConfig.activePrinters.count, "printer"))\(bonjourLabel)"
+                let bonjourLabel = bridgeConfig.enableBonjour ? ", Bonjour _ipp._tcp" : ""
+                self.airPrintStatusMessage = "Listening on \(self.airPrintBoundAddress), \(PlatinumForm.plural(bridgeConfig.activePrinters.count, "printer"))\(bonjourLabel)"
 
                 while !Task.isCancelled && self.isAirPrintRunning {
                     try? await Task.sleep(for: .milliseconds(250))
@@ -1851,7 +1851,7 @@ extension MacIPGatewayService {
                 self.boundInterface = interfaceName
                 self.boundAddress = "\(bound.network).\(bound.node).\(bound.socket)"
                 self.gatewayIPDisplay = config.gatewayIP.description
-                self.statusMessage = "Active on \(ifaceLabel) · \(self.boundAddress)"
+                self.statusMessage = "Active on \(ifaceLabel), \(self.boundAddress)"
 
                 while !Task.isCancelled && self.isRunning {
                     let snap = await gw.snapshot()

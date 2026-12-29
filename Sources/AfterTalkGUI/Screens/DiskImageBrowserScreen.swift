@@ -67,8 +67,8 @@ struct DiskImageBrowserScreen: Screen {
         let itemText = count == 1 ? "1 item" : "\(count) items"
         let freeText = Formatters.formatSize(session.volume.freeBytes)
         let formatLabel = session.volume.containerFormat.rawValue
-        let prefix = session.pathComponents.isEmpty ? "" : "\(session.hfsPath) · "
-        StatusBar("\(prefix)\(itemText), \(freeText) available · Read-Only (\(formatLabel))")
+        let prefix = session.pathComponents.isEmpty ? "" : "\(session.hfsPath), "
+        StatusBar("\(prefix)\(itemText), \(freeText) available, Read-Only (\(formatLabel))")
     }
 
     // MARK: - Icon View

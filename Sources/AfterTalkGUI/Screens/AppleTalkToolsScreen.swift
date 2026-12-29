@@ -402,7 +402,7 @@ struct AppleTalkToolsScreen: Screen {
             // Row 1: Selected node action header + Ping / Continuous / Stop + Copy Addr + Connect
             let originX = UI.cursorPos.x
             if let entity = selected {
-                Text("Selected: \(entity.object) · \(entity.addressString) (\(entity.type))")
+                Text("Selected: \(entity.object), \(entity.addressString) (\(entity.type))")
                     .alignTextToFramePadding()
             } else {
                 TextDisabled("No node selected").alignTextToFramePadding()
@@ -458,7 +458,7 @@ struct AppleTalkToolsScreen: Screen {
 
             // Row 2: Live AEP statistics line — always explicitly labeled with the actually pinged target
             // so selecting another entity in the table never misattributes retained ping results.
-            let targetPrefix = inspector.pingTargetLabel.isEmpty ? "" : "Target: \(inspector.pingTargetLabel)  ·  "
+            let targetPrefix = inspector.pingTargetLabel.isEmpty ? "" : "Target: \(inspector.pingTargetLabel), "
             if !inspector.pingError.isEmpty {
                 GenevaScope {
                     Text("\(targetPrefix)\(inspector.pingError)")
@@ -469,7 +469,7 @@ struct AppleTalkToolsScreen: Screen {
             } else if !inspector.pingStatus.isEmpty {
                 Caption("\(targetPrefix)\(inspector.pingStatus)")
             } else {
-                Caption("Sent: 0  ·  Received: 0  ·  Loss: 0.0%  ·  Select a node and click Ping to test AEP latency.")
+                Caption("Sent: 0, Received: 0, Loss: 0.0%. Select a node and click Ping to test AEP latency.")
             }
 
             // Row 3: Compact live reply log
@@ -515,7 +515,7 @@ struct AppleTalkToolsScreen: Screen {
             Group {
                 if snap.isRunning {
                     Text("AppleTalk Router is active.")
-                    let summary = "\(PlatinumForm.plural(snap.ports.count, "port")) · \(PlatinumForm.plural(snap.routes.count, "route")) · \(PlatinumForm.plural(snap.zones.count, "zone")) · Forwarded: \(snap.stats.totalForwarded) · Dropped: \(snap.stats.totalDropped)"
+                    let summary = "\(PlatinumForm.plural(snap.ports.count, "port")), \(PlatinumForm.plural(snap.routes.count, "route")), \(PlatinumForm.plural(snap.zones.count, "zone")), Forwarded: \(snap.stats.totalForwarded), Dropped: \(snap.stats.totalDropped)"
                     Caption(summary)
                 } else {
                     Text("AppleTalk Router is off.")
@@ -671,7 +671,7 @@ struct AppleTalkToolsScreen: Screen {
                     Text("MacIP Gateway \"\(snap.gatewayName)\" is active (\(addrText)).")
                     let totalFlows = snap.activeTCPConnections + snap.activeUDPFlows
                     Caption(
-                        "Gateway \(snap.gatewayIP) · Subnet \(snap.subnet) · DNS \(snap.dnsServer) · \(PlatinumForm.plural(snap.leases.count, "lease")) · \(PlatinumForm.plural(totalFlows, "flow"))"
+                        "Gateway \(snap.gatewayIP), Subnet \(snap.subnet), DNS \(snap.dnsServer), \(PlatinumForm.plural(snap.leases.count, "lease")), \(PlatinumForm.plural(totalFlows, "flow"))"
                     )
                 } else {
                     Text("MacIP Gateway is off.")
@@ -707,7 +707,7 @@ struct AppleTalkToolsScreen: Screen {
             GenevaScope {
                 let rxBytes = Formatters.formatSize(Int64(min(snap.totalBytesRx, UInt64(Int64.max))))
                 let txBytes = Formatters.formatSize(Int64(min(snap.totalBytesTx, UInt64(Int64.max))))
-                Text("NAT Flows: \(snap.activeTCPConnections) TCP / \(snap.activeUDPFlows) UDP   ·   Total RX: \(snap.totalPacketsRx) pkts (\(rxBytes))   ·   Total TX: \(snap.totalPacketsTx) pkts (\(txBytes))")
+                Text("NAT Flows: \(snap.activeTCPConnections) TCP / \(snap.activeUDPFlows) UDP, Total RX: \(snap.totalPacketsRx) pkts (\(rxBytes)), Total TX: \(snap.totalPacketsTx) pkts (\(txBytes))")
             }
             Spacing()
 

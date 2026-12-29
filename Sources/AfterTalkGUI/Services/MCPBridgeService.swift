@@ -281,7 +281,7 @@ final class MCPBridgeService {
         if readOnly {
             parts.append("Read-Only")
         }
-        statusMessage = parts.joined(separator: " · ")
+        statusMessage = parts.joined(separator: ", ")
     }
 
     // MARK: - Approvals & Activity Actions

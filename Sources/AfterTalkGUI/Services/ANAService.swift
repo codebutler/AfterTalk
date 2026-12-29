@@ -76,7 +76,7 @@ final class ANALabMachine: Identifiable {
             return endpoint.transportKind == .udpIPv4 ? "NetCommander (UDP 3283)" : "Classic Mac (MLS 2.0)"
         }
         if !inv.osVersion.isEmpty && !inv.machineModel.isEmpty {
-            return "\(inv.osVersion) · \(inv.machineModel)"
+            return "\(inv.osVersion), \(inv.machineModel)"
         }
         return inv.osVersion.isEmpty ? inv.machineModel : inv.osVersion
     }
@@ -1551,7 +1551,7 @@ final class ANAService {
             return machine
         }
         selectedMachineID = machines.first?.id
-        statusFeedback = "4 Classic Macs discovered (MLS 2.0 · DDP socket 39) across 2 AppleTalk zones."
+        statusFeedback = "4 Classic Macs discovered (MLS 2.0, DDP socket 39) across 2 AppleTalk zones."
     }
 
     private func renderSyntheticFramebuffer(for machine: ANALabMachine, width: Int, height: Int) -> ANAFramebuffer? {

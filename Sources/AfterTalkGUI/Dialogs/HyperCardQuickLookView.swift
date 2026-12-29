@@ -251,7 +251,7 @@ struct HyperCardQuickLookView: UIComponent {
 
                 // Right pane: header + Copy button + Monaco read-only HyperTalk source well
                 Group {
-                    let cardSuffix = selected.cardIndex.map { " · Card \($0 + 1)" } ?? ""
+                    let cardSuffix = selected.cardIndex.map { ", Card \($0 + 1)" } ?? ""
                     Text("\(selected.displayTitle)\(cardSuffix)").alignTextToFramePadding()
                     let copyBtnW: Float = 58
                     SameLine(offsetFromStartX: max(120, codeW - copyBtnW))

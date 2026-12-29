@@ -61,7 +61,7 @@ struct NetBootActivityScreen: Screen {
                 if netBoot.isRunning {
                     headerTitle = "NetBoot Server is on."
                     let sentText = Formatters.formatSize(Int64(min(netBoot.tftpBytesSent, UInt64(Int64.max))))
-                    headerSubtitle = "\(netBoot.statusMessage) · BSDP \(netBoot.bsdpListCount)/\(netBoot.bsdpSelectCount) · TFTP \(PlatinumForm.plural(Int(min(netBoot.tftpTransfersCompleted, UInt64(Int.max))), "transfer")) (\(sentText)) · AFP \(PlatinumForm.plural(netBoot.afpConnectedClients, "session"))"
+                    headerSubtitle = "\(netBoot.statusMessage), BSDP \(netBoot.bsdpListCount)/\(netBoot.bsdpSelectCount), TFTP \(PlatinumForm.plural(Int(min(netBoot.tftpTransfersCompleted, UInt64(Int.max))), "transfer")) (\(sentText)), AFP \(PlatinumForm.plural(netBoot.afpConnectedClients, "session"))"
                     headerControl = .running { [self] in netBoot.stop() }
                 } else if netBoot.isStarting {
                     headerTitle = "Starting NetBoot Server..."
@@ -146,7 +146,7 @@ struct NetBootActivityScreen: Screen {
 
                 let footerSummary: String = rows.isEmpty
                     ? "No NetBoot client activity recorded yet. Hold 'N' at startup on a New World PowerPC Mac."
-                    : "Showing \(PlatinumForm.plural(rows.count, "event")) · \(PlatinumForm.plural(netBoot.discoveredImages.count, "NetBoot image")) ready on \(netBoot.serverIPText)"
+                    : "Showing \(PlatinumForm.plural(rows.count, "event")), \(PlatinumForm.plural(netBoot.discoveredImages.count, "NetBoot image")) ready on \(netBoot.serverIPText)"
                 Caption(footerSummary).alignTextToFramePadding()
 
                 SameLine(spacing: 0)

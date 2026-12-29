@@ -81,13 +81,13 @@ struct PrintingActivityScreen: Screen {
                             }
                             return "AppleTalk PAP"
                         }()
-                        subtitleParts.append("\(ifaceDetail) · \(destinationSummary(destKind))")
+                        subtitleParts.append("\(ifaceDetail), \(destinationSummary(destKind))")
                     }
                     if printing.isAirPrintRunning {
                         let addr = printing.airPrintBoundAddress.isEmpty ? ":\(printing.airPrintPort)" : printing.airPrintBoundAddress
                         subtitleParts.append("AirPrint \(addr) (\(PlatinumForm.plural(printing.sharedAirPrintPrinters.count, "printer")))")
                     }
-                    headerSubtitle = subtitleParts.joined(separator: " · ")
+                    headerSubtitle = subtitleParts.joined(separator: ", ")
                     headerControl = .running { [self] in printing.stopAllPrintServices() }
                 } else if printing.isAnyStarting {
                     headerTitle = printing.isAirPrintStarting && !printing.isStarting
@@ -206,7 +206,7 @@ struct PrintingActivityScreen: Screen {
                             if names.isEmpty {
                                 return addr
                             }
-                            return "\(addr) · \(PlatinumForm.plural(airPrintSharedCount, "printer")) (\(names))"
+                            return "\(addr), \(PlatinumForm.plural(airPrintSharedCount, "printer")) (\(names))"
                         }()
                         renderPrinterStatusCell(
                             name: "AirPrint Bridge",
@@ -240,7 +240,7 @@ struct PrintingActivityScreen: Screen {
 
             let combinedError: String = {
                 if !printing.errorMessage.isEmpty && !printing.airPrintErrorMessage.isEmpty {
-                    return "\(printing.errorMessage) · \(printing.airPrintErrorMessage)"
+                    return "\(printing.errorMessage), \(printing.airPrintErrorMessage)"
                 }
                 return !printing.errorMessage.isEmpty ? printing.errorMessage : printing.airPrintErrorMessage
             }()
@@ -358,7 +358,7 @@ struct PrintingActivityScreen: Screen {
                                     switch job.transport {
                                     case .lpr:
                                         let queueName = (job.queue?.isEmpty == false) ? job.queue! : "lp"
-                                        return "LPR from \(sourceText) · Queue: \(queueName)"
+                                        return "LPR from \(sourceText), Queue: \(queueName)"
                                     case .airPrint:
                                         let targetName = (job.queue?.isEmpty == false) ? job.queue! : job.printerType.displayName
                                         return "AirPrint (IPP 2.0) from \(sourceText) → \(targetName)"
@@ -377,7 +377,7 @@ struct PrintingActivityScreen: Screen {
                                         return "Error"
                                     }
                                     if job.byteCount > 0 {
-                                        return "\(job.format) · \(Formatters.formatSize(Int64(job.byteCount)))"
+                                        return "\(job.format), \(Formatters.formatSize(Int64(job.byteCount)))"
                                     }
                                     return job.format
                                 }()

@@ -147,7 +147,7 @@ struct UpdateDialog: Screen {
     private var headerSubtitle: String {
         switch service.status {
         case .idle:
-            return "Installed: \(service.currentVersion.displayString) · \(service.detection.channel.displayName)"
+            return "Installed: \(service.currentVersion.displayString), \(service.detection.channel.displayName)"
         case .checking:
             return "Checking \(service.detection.channel.displayName) release manifest…"
         case .updateAvailable(let result):
@@ -157,7 +157,7 @@ struct UpdateDialog: Screen {
         case .unknownCurrentVersion(let result):
             return "This binary is a development build; the latest stable release is \(result.latestVersion)."
         case .skipped:
-            return "Installed: \(service.currentVersion.displayString) · \(service.detection.channel.displayName)"
+            return "Installed: \(service.currentVersion.displayString), \(service.detection.channel.displayName)"
         case .failed:
             return "You can try again or open GitHub Releases directly in your browser."
         }

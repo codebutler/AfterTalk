@@ -42,7 +42,7 @@ struct RemoteControlHostTests {
         #expect(!host.supportsProgramLinking)
         #expect(!host.isProgramLinkingOnly)
         #expect(host.addressDisplayString == "101.14.39")
-        #expect(host.capabilitiesSummary == "ARD 1.2 · Available")
+        #expect(host.capabilitiesSummary == "ARD 1.2, Available")
     }
 
     @Test("Program-Linking-only hosts (AppleTalk ADSP and eppc:// TCP) remain standalone")
@@ -124,7 +124,7 @@ struct RemoteControlHostTests {
         #expect(host.anaEndpoint == ana)
         #expect(host.programLinkingEndpoint == ppc)
         #expect(host.addressDisplayString == "100.21")
-        #expect(host.capabilitiesSummary == "ANA 4.0 · Program Linking")
+        #expect(host.capabilitiesSummary == "ANA 4.0, Program Linking")
     }
 
     @Test("Dual-protocol IP host merges UDP 3283 ANA/ARD and eppc:// TCP 3031 by IP address")
@@ -149,7 +149,7 @@ struct RemoteControlHostTests {
         #expect(host.name == "Power Mac G4")
         #expect(host.protocols == [.anaARD, .programLinking])
         #expect(host.addressDisplayString == "192.168.10.42")
-        #expect(host.capabilitiesSummary == "ARD 1.2 · Program Linking (eppc://)")
+        #expect(host.capabilitiesSummary == "ARD 1.2, Program Linking (eppc://)")
     }
 
     @Test("Distinct machines sharing a default name on different AppleTalk nodes do not merge")
@@ -232,9 +232,9 @@ struct RemoteControlHostTests {
         let hosts = RemoteControlHost.merged(ana: [lockedANA, observingDual], programLinking: [dualPPC])
         #expect(hosts.count == 2)
         #expect(hosts[0].name == "Lab PowerMac G3")
-        #expect(hosts[0].capabilitiesSummary == "Observing · Program Linking")
+        #expect(hosts[0].capabilitiesSummary == "Observing, Program Linking")
         #expect(hosts[1].name == "Performa 6400")
-        #expect(hosts[1].capabilitiesSummary == "ANA 3.6 · Locked")
+        #expect(hosts[1].capabilitiesSummary == "ANA 3.6, Locked")
     }
 
     @Test("Address input parser handles eppc:// scheme, inline ports, and protocol defaults")
@@ -311,11 +311,11 @@ struct RemoteControlHostTests {
         #expect(hosts[0].supportsTimbuktu)
         #expect(hosts[0].supportsScreenControl)
         #expect(!hosts[0].isProgramLinkingOnly)
-        #expect(hosts[0].capabilitiesSummary == "Timbuktu (TCP/IP) · Available")
+        #expect(hosts[0].capabilitiesSummary == "Timbuktu (TCP/IP), Available")
 
         #expect(hosts[1].name == "Quadra 800")
         #expect(hosts[1].protocols == [.timbuktu, .programLinking])
         #expect(hosts[1].addressDisplayString == "65280.1")
-        #expect(hosts[1].capabilitiesSummary == "Timbuktu · Program Linking")
+        #expect(hosts[1].capabilitiesSummary == "Timbuktu, Program Linking")
     }
 }

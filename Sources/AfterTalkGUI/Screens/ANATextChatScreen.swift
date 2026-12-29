@@ -53,7 +53,7 @@ struct ANATextChatView: Screen {
             SameLine()
             let rightLabel = window.zone.isEmpty || window.zone == "*"
                 ? window.addressString
-                : "\(window.zone) · \(window.addressString)"
+                : "\(window.zone), \(window.addressString)"
             let labelWidth = UI.calcTextSize(rightLabel).x
             let availX = UI.contentRegionAvail.x
             if availX > labelWidth + 12 {

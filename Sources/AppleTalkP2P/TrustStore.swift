@@ -123,9 +123,9 @@ public enum PeerConnectionState: Equatable, Sendable {
         case .offline: return "Offline"
         case .connecting: return "Connecting..."
         case .connectedDirect(let ms):
-            return ms.map { "Connected · Direct (\($0) ms)" } ?? "Connected · Direct"
+            return ms.map { "Connected, Direct (\($0) ms)" } ?? "Connected, Direct"
         case .connectedRelayed(let ms):
-            return ms.map { "Connected · Relayed (\($0) ms)" } ?? "Connected · Relayed"
+            return ms.map { "Connected, Relayed (\($0) ms)" } ?? "Connected, Relayed"
         case .natBlockedTurnNeeded:
             return "NAT blocked — configure TURN relay"
         }

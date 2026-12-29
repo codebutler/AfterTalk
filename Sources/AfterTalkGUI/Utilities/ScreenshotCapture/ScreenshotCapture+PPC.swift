@@ -54,7 +54,7 @@ extension ScreenshotCapture {
         ppc.customEventID = "getd"
         ppc.customDirectText = ""
         ppc.errorMessage = ""
-        ppc.statusMessage = "Connected to Power Mac G4 (65280.142.249) · 4 linkable applications."
+        ppc.statusMessage = "Connected to Power Mac G4 (65280.142.249), 4 linkable applications."
         ppc.eventLog = [
             PPCEventLogEntry(timestamp: "20:14:22", target: "Finder @ Power Mac G4", summary: "getd ('core'/'getd')", reply: "OK — \"Mac OS 9.2.2\""),
             PPCEventLogEntry(timestamp: "20:13:51", target: "Finder @ Power Mac G4", summary: "empty-trash ('fndr'/'empt')", reply: "OK ('aevt'/'ansr')"),
@@ -118,7 +118,7 @@ extension ScreenshotCapture {
             set osVersion to version
             set diskNames to name of every disk
             set readmeFiles to name of files of startup disk whose name contains "Read"
-            log "Finder " & osVersion & " · " & (count of diskNames) & " volume(s)"
+            log "Finder " & osVersion & ", " & (count of diskNames) & " volume(s)"
 
             repeat with idx from 1 to count of diskNames
                 set volName to item idx of diskNames
@@ -173,7 +173,7 @@ extension ScreenshotCapture {
             AppleScriptEventLogEntry(timestamp: "20:15:01", kind: .appleEventReply, target: "Finder @ Power Mac G4 (Studio)", summary: "reply -> \"9.2.2\"", detail: ""),
             AppleScriptEventLogEntry(timestamp: "20:15:01", kind: .appleEventSent, target: "Finder @ Power Mac G4 (Studio)", summary: "send 'core'/'getd'", detail: "'----': properties of startup disk"),
             AppleScriptEventLogEntry(timestamp: "20:15:01", kind: .appleEventReply, target: "Finder @ Power Mac G4 (Studio)", summary: "reply", detail: prettyReplyProperties),
-            AppleScriptEventLogEntry(timestamp: "20:15:01", kind: .log, target: "Finder @ Power Mac G4 (Studio)", summary: "(* Finder 9.2.2 · 2 volume(s) *)", detail: ""),
+            AppleScriptEventLogEntry(timestamp: "20:15:01", kind: .log, target: "Finder @ Power Mac G4 (Studio)", summary: "(* Finder 9.2.2, 2 volume(s) *)", detail: ""),
             AppleScriptEventLogEntry(timestamp: "20:15:01", kind: .log, target: "Finder @ Power Mac G4 (Studio)", summary: "log", detail: prettyLoggedSummary),
         ]
         editor.statusMessage = "Finished (8 events)."

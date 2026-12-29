@@ -377,13 +377,13 @@ public struct RemoteControlHost: Identifiable, Codable, Sendable, Equatable, Has
         var parts: [String] = []
         if let ana = anaEndpoint {
             if ana.isScreenLocked {
-                parts.append(timbuktuEndpoint == nil && programLinkingEndpoint == nil ? "\(ana.productLabel) · Locked" : "Locked")
+                parts.append(timbuktuEndpoint == nil && programLinkingEndpoint == nil ? "\(ana.productLabel), Locked" : "Locked")
             } else {
                 let statusLower = ana.statusText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 if !statusLower.isEmpty && statusLower != "available" {
-                    parts.append(timbuktuEndpoint == nil && programLinkingEndpoint == nil ? "\(ana.productLabel) · \(ana.statusText)" : ana.statusText)
+                    parts.append(timbuktuEndpoint == nil && programLinkingEndpoint == nil ? "\(ana.productLabel), \(ana.statusText)" : ana.statusText)
                 } else {
-                    parts.append(timbuktuEndpoint == nil && programLinkingEndpoint == nil ? "\(ana.productLabel) · \(ana.statusText)" : ana.productLabel)
+                    parts.append(timbuktuEndpoint == nil && programLinkingEndpoint == nil ? "\(ana.productLabel), \(ana.statusText)" : ana.productLabel)
                 }
             }
         }
@@ -391,7 +391,7 @@ public struct RemoteControlHost: Identifiable, Codable, Sendable, Equatable, Has
             let statusLower = tb.statusText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let label = tb.isIP ? "Timbuktu (TCP/IP)" : "Timbuktu"
             if anaEndpoint == nil && programLinkingEndpoint == nil {
-                parts.append("\(label) · \(tb.statusText)")
+                parts.append("\(label), \(tb.statusText)")
             } else if !statusLower.isEmpty && statusLower != "available" {
                 parts.append("\(label) (\(tb.statusText))")
             } else {
@@ -401,7 +401,7 @@ public struct RemoteControlHost: Identifiable, Codable, Sendable, Equatable, Has
         if let ppc = programLinkingEndpoint {
             parts.append(ppc.isEPPCTCP ? "Program Linking (eppc://)" : "Program Linking")
         }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: ", ")
     }
 
     // MARK: - Product Label & Deduplication Helpers

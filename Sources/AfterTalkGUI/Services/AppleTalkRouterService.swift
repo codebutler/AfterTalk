@@ -475,7 +475,7 @@ final class AppleTalkRouterService {
                     self.appendLog(
                         category: "Router",
                         source: "Core",
-                        message: "Router started · \(PlatinumForm.plural(initialSnap.ports.count, "port")), \(PlatinumForm.plural(initialSnap.routes.count, "route")), \(PlatinumForm.plural(initialSnap.zones.count, "zone"))."
+                        message: "Router started, \(PlatinumForm.plural(initialSnap.ports.count, "port")), \(PlatinumForm.plural(initialSnap.routes.count, "route")), \(PlatinumForm.plural(initialSnap.zones.count, "zone"))."
                     )
                     self.onRouterStateChanged?(instance)
                     self.startPolling(instance)
@@ -800,9 +800,9 @@ final class AppleTalkRouterService {
             RouterActivityLogEntry(timestamp: now.addingTimeInterval(-185), category: "Zone", source: "aurp:air.globaltalk.example:387", message: "Learned zones \"GlobalTalk\", \"RetroNet\" via ZIP."),
             RouterActivityLogEntry(timestamp: now.addingTimeInterval(-190), category: "Route", source: "aurp:air.globaltalk.example:387", message: "Learned route to Net 4200–4210 (2 hops)."),
             RouterActivityLogEntry(timestamp: now.addingTimeInterval(-640), category: "Route", source: iface, message: "Learned route to Net 310–315 via 100.254 (1 hop, Zone: Media Lab)."),
-            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-3836), category: "Port", source: "ltoudp", message: "LocalTalk over UDP port active at 200.128 (Net 200 · LocalTalk)."),
-            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-3838), category: "Port", source: iface, message: "EtherTalk port active at 100.1 (Net 100–105 · Engineering, QA · Phase 1/2 transition)."),
-            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-3840), category: "Router", source: "Core", message: "Router started · 3 ports, 5 routes, 6 zones."),
+            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-3836), category: "Port", source: "ltoudp", message: "LocalTalk over UDP port active at 200.128 (Net 200, LocalTalk)."),
+            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-3838), category: "Port", source: iface, message: "EtherTalk port active at 100.1 (Net 100–105, Engineering, QA, Phase 1/2 transition)."),
+            RouterActivityLogEntry(timestamp: now.addingTimeInterval(-3840), category: "Router", source: "Core", message: "Router started, 3 ports, 5 routes, 6 zones."),
         ]
     }
 

@@ -24,8 +24,8 @@ extension SettingsScreen {
             title = "AppleShare is on."
             let displayName = sharing.serverName.trimmingCharacters(in: .whitespacesAndNewlines)
             let namePart = displayName.isEmpty ? "AppleShare" : "\"\(displayName)\""
-            let tcpPart = sharing.boundTCPAddress.isEmpty ? "" : " · afp://\(sharing.boundTCPAddress)"
-            subtitle = "Sharing \(namePart)\(tcpPart) · \(PlatinumForm.plural(sharing.connectedSessions.count, "connected user"))."
+            let tcpPart = sharing.boundTCPAddress.isEmpty ? "" : ", afp://\(sharing.boundTCPAddress)"
+            subtitle = "Sharing \(namePart)\(tcpPart), \(PlatinumForm.plural(sharing.connectedSessions.count, "connected user"))."
             control = .running { [self] in sharing.stop() }
         } else if sharing.isStarting {
             title = "Starting AppleShare..."
@@ -257,7 +257,7 @@ extension SettingsScreen {
                                 }
                             }()
                             let p2pSummary = overrideCount > 0
-                                ? "\(audienceDisplay.label) · +\(overrideCount)"
+                                ? "\(audienceDisplay.label), +\(overrideCount)"
                                 : audienceDisplay.label
 
                             TableNextRow()

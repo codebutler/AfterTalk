@@ -20,7 +20,7 @@ extension SettingsScreen {
 
         if netBoot.isRunning {
             title = "NetBoot Server is on."
-            subtitle = "\(netBoot.statusMessage) · \(PlatinumForm.plural(netBoot.discoveredImages.count, "image")) · \(PlatinumForm.plural(Int(min(netBoot.tftpTransfersCompleted, UInt64(Int.max))), "boot"))"
+            subtitle = "\(netBoot.statusMessage), \(PlatinumForm.plural(netBoot.discoveredImages.count, "image")), \(PlatinumForm.plural(Int(min(netBoot.tftpTransfersCompleted, UInt64(Int.max))), "boot"))"
             control = .running { [self] in netBoot.stop() }
         } else if netBoot.isStarting {
             title = "Starting NetBoot Server..."
@@ -197,7 +197,7 @@ extension SettingsScreen {
 
                         TableNextColumn()
                         let sysSize = Formatters.formatSize(Int64(min(img.systemImageSizeBytes, UInt64(Int64.max))))
-                        Text("\(img.folderName) · \(sysSize)")
+                        Text("\(img.folderName), \(sysSize)")
 
                         TableNextColumn()
                         Text(img.isDefault ? "Default" : (img.isEnabled ? "Ready" : "Off"))
@@ -278,7 +278,7 @@ extension SettingsScreen {
         let summaryText: String = {
             if netBoot.isRunning {
                 let sentText = Formatters.formatSize(Int64(min(netBoot.tftpBytesSent, UInt64(Int64.max))))
-                return "BSDP: \(netBoot.bsdpListCount) LIST, \(netBoot.bsdpSelectCount) SELECT · TFTP: \(PlatinumForm.plural(Int(min(netBoot.tftpTransfersCompleted, UInt64(Int.max))), "transfer")) (\(sentText)) · AFP: \(PlatinumForm.plural(netBoot.afpConnectedClients, "session"))"
+                return "BSDP: \(netBoot.bsdpListCount) LIST, \(netBoot.bsdpSelectCount) SELECT, TFTP: \(PlatinumForm.plural(Int(min(netBoot.tftpTransfersCompleted, UInt64(Int.max))), "transfer")) (\(sentText)), AFP: \(PlatinumForm.plural(netBoot.afpConnectedClients, "session"))"
             }
             return "Hold 'N' at startup on a New World PowerPC Mac to NetBoot."
         }()

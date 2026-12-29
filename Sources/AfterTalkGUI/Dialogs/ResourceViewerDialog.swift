@@ -181,8 +181,8 @@ struct ResourceViewerDialog: Screen {
         let durationLabel = String(format: "%.2f s", sound.duration)
 
         GenevaScope {
-            Text("Format \(sound.format) (\(sound.headerKind.rawValue)) · \(sound.encoding)")
-            Caption("\(rateLabel) · \(channelLabel) · \(durationLabel) · \(Formatters.formatNumber(Int64(sound.frameCount))) frames")
+            Text("Format \(sound.format) (\(sound.headerKind.rawValue)), \(sound.encoding)")
+            Caption("\(rateLabel), \(channelLabel), \(durationLabel), \(Formatters.formatNumber(Int64(sound.frameCount))) frames")
         }
 
         Spacing()
@@ -245,14 +245,14 @@ struct ResourceViewerDialog: Screen {
             if let pict = session.resourceViewerDecodedPICT {
                 let base = pict.isExtendedV2 ? "PICT v2 (Extended)" : "PICT v\(pict.version)"
                 if let qt = pict.embeddedImageFormat {
-                    return "\(base) · \(qt)"
+                    return "\(base), \(qt)"
                 }
                 return base
             }
             return "PICT"
         }()
 
-        Caption("\(verLabel) · \(w) x \(h) px")
+        Caption("\(verLabel), \(w) x \(h) px")
             .alignTextToFramePadding()
         SameLine(spacing: 10)
         Checkbox("Fit", value: session.$resourceViewerPICTFitToWindow)

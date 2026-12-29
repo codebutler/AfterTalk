@@ -84,7 +84,7 @@ extension MacIPGatewayService {
                 self.boundAddress = "\(bound.network).\(bound.node).\(bound.socket)"
                 self.gatewayIPDisplay = config.gatewayIP.description
                 self.errorMessage = ""
-                self.statusMessage = "Active on wasm0 · \(bound.network).\(bound.node).\(bound.socket) · \(config.gatewayIP)"
+                self.statusMessage = "Active on wasm0, \(bound.network).\(bound.node).\(bound.socket), \(config.gatewayIP)"
                 self.persistConfig()
             } catch {
                 self.isStarting = false

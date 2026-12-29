@@ -110,16 +110,16 @@ struct ServerSelection {
         switch transport {
         case .tcp(let host, let port):
             let hostStr = port == 548 ? host : "\(host):\(port)"
-            return "\(hostStr) · TCP/IP"
+            return "\(hostStr), TCP/IP"
         case .etherTalk(let iface, let addr):
-            return "\(addr.network).\(addr.node).\(addr.socket) · AppleTalk (\(iface))"
+            return "\(addr.network).\(addr.node).\(addr.socket), AppleTalk (\(iface))"
         case .ltoUDP(let group, let port, let addr):
-            return "\(addr.network).\(addr.node).\(addr.socket) · LToUDP (\(group):\(port))"
+            return "\(addr.network).\(addr.node).\(addr.socket), LToUDP (\(group):\(port))"
         case .tashTalk(let device, let addr):
             let short = TashTalkConstants.shortDeviceName(for: device)
-            return "\(addr.network).\(addr.node).\(addr.socket) · TashTalk (\(short))"
+            return "\(addr.network).\(addr.node).\(addr.socket), TashTalk (\(short))"
         case .aurp(let peerHost, let peerPort, _, let addr):
-            return "\(addr.network).\(addr.node).\(addr.socket) · AURP (\(peerHost):\(peerPort))"
+            return "\(addr.network).\(addr.node).\(addr.socket), AURP (\(peerHost):\(peerPort))"
         }
     }
 }

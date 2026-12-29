@@ -285,7 +285,7 @@ final class P2PService {
             self.appendLog(
                 category: "Service",
                 target: initialSnap.fingerprint,
-                message: "Peer Sharing started · \(PlatinumForm.plural(initialSnap.connectedRelayCount, "relay")) connected"
+                message: "Peer Sharing started, \(PlatinumForm.plural(initialSnap.connectedRelayCount, "relay")) connected"
             )
         }
     }
@@ -987,12 +987,12 @@ final class P2PService {
         )
         activityLog = [
             P2PActivityLogEntry(timestamp: now.addingTimeInterval(-18), category: "Trust", target: "Maya's Color Classic", message: "Incoming trust request (5566-7788) — \"Testing my BlueSCSI Wi-Fi bridge with AfterTalk!\""),
-            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-74), category: "Peer", target: "Bob's PowerMac", message: "Peer tunnel established (relayed TURN · 38 ms)."),
-            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-195), category: "Peer", target: "Alice's Mac", message: "Peer tunnel established (direct ICE · 14 ms) · remapped Net 100–105 to 40000–40005."),
+            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-74), category: "Peer", target: "Bob's PowerMac", message: "Peer tunnel established (relayed TURN, 38 ms)."),
+            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-195), category: "Peer", target: "Alice's Mac", message: "Peer tunnel established (direct ICE, 14 ms), remapped Net 100–105 to 40000–40005."),
             P2PActivityLogEntry(timestamp: now.addingTimeInterval(-420), category: "Trust", target: "Dave's SE/30", message: "Incoming trust request (4455-6677) — \"Hey! Met on 68kMLA — want to swap System 7 fonts?\""),
             P2PActivityLogEntry(timestamp: now.addingTimeInterval(-912), category: "Relay", target: "wss://relay.snort.social", message: "Connected to signaling relay."),
             P2PActivityLogEntry(timestamp: now.addingTimeInterval(-1838), category: "Relay", target: "wss://nos.lol", message: "Connected to signaling relay."),
-            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-1840), category: "Service", target: fp, message: "Peer Sharing started (Discoverable) · 3 relays connected."),
+            P2PActivityLogEntry(timestamp: now.addingTimeInterval(-1840), category: "Service", target: fp, message: "Peer Sharing started (Discoverable), 3 relays connected."),
         ]
         selectedTrustedIndex = 0
         selectedDirectoryIndex = 0

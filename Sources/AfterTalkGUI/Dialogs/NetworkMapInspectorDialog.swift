@@ -247,7 +247,7 @@ struct NetworkMapInspectorDialog: Screen {
     private func headerSubtitle(for node: NetworkMapNode, snapshot: NetworkMapSnapshot) -> String? {
         switch node.kind {
         case .hub:
-            return "Local AfterTalk Host · This Computer"
+            return "Local AfterTalk Host, This Computer"
         case .localPort:
             return "\(node.fabric.displayName) Interface"
         case .p2pPeer:
@@ -266,7 +266,7 @@ struct NetworkMapInspectorDialog: Screen {
             }
             if let os = node.osVersion, !os.isEmpty {
                 if let model = node.machineType, !model.isEmpty {
-                    return "\(model) · \(os)"
+                    return "\(model), \(os)"
                 }
                 return os
             }
@@ -327,7 +327,7 @@ struct NetworkMapInspectorDialog: Screen {
                 rows.append(("Zone:", node.zone))
             }
             let childCount = snapshot.nodes.filter { $0.parentID == node.id }.count
-            rows.append(("Status:", "Active · \(PlatinumForm.plural(childCount, "device"))"))
+            rows.append(("Status:", "Active, \(PlatinumForm.plural(childCount, "device"))"))
 
         case .localDevice, .remoteDevice, .arapClient:
             rows.append(("Transport:", node.fabric.displayName))

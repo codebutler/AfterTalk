@@ -51,7 +51,7 @@ struct RouterActivityScreen: Screen {
                 if router.isRunning {
                     let snap = router.snapshot
                     headerTitle = "AppleTalk Router is on."
-                    headerSubtitle = "\(PlatinumForm.plural(snap.ports.count, "port")) · \(PlatinumForm.plural(snap.routes.count, "route")) · \(PlatinumForm.plural(snap.zones.count, "zone")) · Forwarded: \(snap.stats.totalForwarded) · Dropped: \(snap.stats.totalDropped)"
+                    headerSubtitle = "\(PlatinumForm.plural(snap.ports.count, "port")), \(PlatinumForm.plural(snap.routes.count, "route")), \(PlatinumForm.plural(snap.zones.count, "zone")), Forwarded: \(snap.stats.totalForwarded), Dropped: \(snap.stats.totalDropped)"
                     headerControl = .running { [self] in router.stop() }
                 } else if router.isStarting {
                     headerTitle = "Starting AppleTalk Router..."
@@ -210,7 +210,7 @@ struct RouterActivityScreen: Screen {
             }
 
             Spacing()
-            Caption("Forwarded: \(stats.totalForwarded) · Dropped: \(stats.totalDropped) · Local: \(stats.totalLocalDelivered)")
+            Caption("Forwarded: \(stats.totalForwarded), Dropped: \(stats.totalDropped), Local: \(stats.totalLocalDelivered)")
         }
     }
 
@@ -219,7 +219,7 @@ struct RouterActivityScreen: Screen {
     @UIBuilder private func renderRoutingTableTab() -> Void {
         let stats = router.snapshot.stats
         GenevaScope {
-            Text("Forwarded: \(stats.totalForwarded)   ·   Dropped: \(stats.totalDropped)   ·   Hop Limit: \(stats.hopLimitDrops)   ·   No Route: \(stats.noRouteDrops)   ·   Local: \(stats.totalLocalDelivered)")
+            Text("Forwarded: \(stats.totalForwarded), Dropped: \(stats.totalDropped), Hop Limit: \(stats.hopLimitDrops), No Route: \(stats.noRouteDrops), Local: \(stats.totalLocalDelivered)")
         }
         Spacing()
 

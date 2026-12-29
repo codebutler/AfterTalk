@@ -36,7 +36,7 @@ extension SettingsScreen {
 
         if timeServer.isRunning {
             title = "Network Time Server is on."
-            subtitle = "\(timeServer.statusMessage) · \(PlatinumForm.plural(Int(min(timeServer.totalRequests, UInt64(Int.max))), "sync"))"
+            subtitle = "\(timeServer.statusMessage), \(PlatinumForm.plural(Int(min(timeServer.totalRequests, UInt64(Int.max))), "sync"))"
             control = .running { [self] in timeServer.stop() }
         } else if timeServer.isStarting {
             title = "Starting Network Time Server..."
@@ -221,7 +221,7 @@ extension SettingsScreen {
 
             Spacing()
             if timeServer.isRunning {
-                Caption("TimeLord: \(PlatinumForm.plural(Int(min(timeServer.timeLordRequests, UInt64(Int.max))), "request")) · SNTP: \(PlatinumForm.plural(Int(min(timeServer.sntpRequests, UInt64(Int.max))), "request"))")
+                Caption("TimeLord: \(PlatinumForm.plural(Int(min(timeServer.timeLordRequests, UInt64(Int.max))), "request")), SNTP: \(PlatinumForm.plural(Int(min(timeServer.sntpRequests, UInt64(Int.max))), "request"))")
             } else {
                 Caption("Start the server to answer Tardis / TimeLord and Mac OS 8.5–9 Date & Time requests.")
             }

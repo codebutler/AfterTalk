@@ -162,7 +162,7 @@ final class MacIPGatewayService {
         boundAddress = "65280.1.72"
         gatewayIPDisplay = "192.168.199.1"
         errorMessage = ""
-        statusMessage = "Active on \(NetworkInterfaceDisplay.shortLabel(for: interface)) · 65280.1.72"
+        statusMessage = "Active on \(NetworkInterfaceDisplay.shortLabel(for: interface)), 65280.1.72"
         leases = [
             MacIPLease(
                 ipAddress: IPv4Address(192, 168, 199, 10),

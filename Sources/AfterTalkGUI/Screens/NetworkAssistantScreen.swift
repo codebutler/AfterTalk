@@ -32,7 +32,7 @@ struct ANAInventoryReportBody: Screen {
         SameLine(spacing: 12)
         Group {
             Text(report.computerName)
-            Caption("\(report.osVersion) · \(report.networkAssistantVersion)")
+            Caption("\(report.osVersion), \(report.networkAssistantVersion)")
         }
 
         Spacing()
@@ -702,7 +702,7 @@ struct ANARemoteScreenView: Screen {
                         ? "Control Mode Active — Mouse and keyboard forwarded to \(window.computerName)"
                         : "Observe Mode — Viewing \(window.computerName) (read-only)")
                 Text(modeLabel)
-                let statsText = "\(window.screenWidth)×\(window.screenHeight) · \(window.addressString) · Frame #\(max(1, window.frameCount))"
+                let statsText = "\(window.screenWidth)×\(window.screenHeight), \(window.addressString), Frame #\(max(1, window.frameCount))"
                 let statsW = UI.calcTextSize(statsText).x
                 SameLine(offsetFromStartX: PlatinumForm.windowPadX + displayW + 4 - statsW)
                 Text(statsText)

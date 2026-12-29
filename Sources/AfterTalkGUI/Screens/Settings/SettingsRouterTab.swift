@@ -23,7 +23,7 @@ extension SettingsScreen {
         if router.isRunning {
             let snap = router.snapshot
             title = "AppleTalk Router is on."
-            subtitle = "\(PlatinumForm.plural(snap.ports.count, "port")) · \(PlatinumForm.plural(snap.routes.count, "route")) · \(PlatinumForm.plural(snap.zones.count, "zone")) · Forwarded: \(snap.stats.totalForwarded) · Dropped: \(snap.stats.totalDropped)"
+            subtitle = "\(PlatinumForm.plural(snap.ports.count, "port")), \(PlatinumForm.plural(snap.routes.count, "route")), \(PlatinumForm.plural(snap.zones.count, "zone")), Forwarded: \(snap.stats.totalForwarded), Dropped: \(snap.stats.totalDropped)"
             control = .running { [self] in router.stop() }
         } else if router.isStarting {
             title = "Starting AppleTalk Router..."
@@ -520,7 +520,7 @@ extension SettingsScreen {
                         pickerWidth: pickerW,
                         pathFieldWidth: min(pickerW + 8 + refreshW, endpointWidth),
                         refreshWidth: refreshW,
-                        trailingCaption: "1 Mbps · 8N1 · RTS/CTS",
+                        trailingCaption: "1 Mbps, 8N1, RTS/CTS",
                         onRefresh: { [self] in
                             appState.refreshSerialDevices()
                             return appState.availableSerialDevices

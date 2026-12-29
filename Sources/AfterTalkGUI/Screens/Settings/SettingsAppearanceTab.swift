@@ -45,13 +45,13 @@ extension SettingsScreen {
             let idx = min(max(0, appState.currentSchemeIndex), platinumSchemes.count - 1)
             return platinumSchemes[idx].name
         }()
-        let loginPart = appState.loginItemState == .enabled ? " · Launch at Login" : ""
+        let loginPart = appState.loginItemState == .enabled ? ", Launch at Login" : ""
 
         renderPaneHeader(
             id: "application",
             icon: SystemIconTextures.shared.controls32,
             title: "Application",
-            subtitle: "\(activeMode.label) Platinum · \(schemeName)\(loginPart)",
+            subtitle: "\(activeMode.label) Platinum, \(schemeName)\(loginPart)",
             width: width
         )
     }

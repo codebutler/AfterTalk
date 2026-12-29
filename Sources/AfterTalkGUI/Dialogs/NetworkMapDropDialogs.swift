@@ -71,7 +71,7 @@ struct NetworkMapDropDialogs: Screen {
                 SameLine(spacing: 12)
                 Group {
                     Text("Print to \"\(pending.nodeTitle)\"")
-                    Caption("\(pending.printer.type) · \(pending.printer.network).\(pending.printer.node)")
+                    Caption("\(pending.printer.type), \(pending.printer.network).\(pending.printer.node)")
                 }
 
                 Spacing()
@@ -277,7 +277,7 @@ struct NetworkMapDropDialogs: Screen {
                 SameLine(spacing: 12)
                 Group {
                     Text(pending.archiveName)
-                    Caption("\(pending.formatLabel) · \(countText)")
+                    Caption("\(pending.formatLabel), \(countText)")
                 }
 
                 Spacing()
