@@ -109,6 +109,18 @@ async function boot({
   const module = {
     arguments: cliArgs,
     locateFile: (file) => new URL(file, engineUrl).href,
+    // Snow's Rust env_logger writes INFO/WARN diagnostics to stderr; route them
+    // to console.debug/warn instead of polluting DevTools with fake console.error.
+    printErr: (text) => {
+      const line = String(text ?? '');
+      if (/^\[\d{4}-\d{2}-\d{2}T[\d:.]+Z\s+(?:INFO|DEBUG|TRACE)\s+/.test(line)) {
+        console.debug(line);
+      } else if (/^\[\d{4}-\d{2}-\d{2}T[\d:.]+Z\s+WARN\s+/.test(line)) {
+        console.warn(line);
+      } else {
+        console.error(line);
+      }
+    },
     preRun: [
       () => {
         module.FS.createDataFile('/', 'rom', rom, true, false);

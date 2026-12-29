@@ -249,6 +249,61 @@ jobs:
         env:
           SITE_BASE: /AfterTalk/
           AFTERTALK_REQUIRE_DEMO: '1'
+      - name: Upload built website artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: website-dist
+          path: website/dist
+          retention-days: 1
+
+  web-demo-smoke:
+    name: Web Demo smoke test (Playwright)
+    needs: [changes, build]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'pull_request' &&
+      github.event.action != 'closed' &&
+      (needs.changes.outputs.website == 'true' || needs.changes.outputs.app == 'true') &&
+      needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Download built website artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: website-dist
+          path: website/dist
+
+      - name: Install Playwright & Chromium
+        run: |
+          mkdir -p /tmp/playwright-smoke
+          npm --prefix /tmp/playwright-smoke install --no-audit --no-fund playwright
+          /tmp/playwright-smoke/node_modules/.bin/playwright install --with-deps chromium
+
+      - name: Run Web Demo Playwright smoke test
+        env:
+          NODE_PATH: /tmp/playwright-smoke/node_modules
+        run: |
+          node --check scripts/wasm/demo/smoke-test.mjs
+          node --test scripts/wasm/demo/smoke-test.test.mjs
+          node scripts/wasm/demo/smoke-test.mjs \
+            --dist website/dist \
+            --out-dir /tmp/web-demo-smoke
+
+      - name: Upload failure screenshot & telemetry
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-demo-smoke-failure
+          path: /tmp/web-demo-smoke
+          if-no-files-found: ignore
+          retention-days: 7
 
   preview:
     name: Website PR Preview
