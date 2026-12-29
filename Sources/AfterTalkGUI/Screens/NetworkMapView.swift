@@ -1612,12 +1612,12 @@ struct NetworkMapView: Screen {
             )
         }
 
-        // 3. Crisp 5x5 pixel square tap dots at EVERY device tap point along fabric spines (1.0x world space)
+        // 3. Crisp 5x5 pixel square tap dots at fabric device taps and interior hub trunk splits (1.0x world space)
         let dotHalf: Float = 2.5
         for dot in layout.tapDots {
             let sx = Float(dot.x)
             let sy = Float(dot.y)
-            let col = fabricColor(dot.fabric, dark: isDark)
+            let col = dot.isTrunk ? trunkColor(dark: isDark) : fabricColor(dot.fabric, dark: isDark)
             CImGui_DrawListAddRectFilled(
                 dl,
                 sx - dotHalf,
