@@ -187,80 +187,15 @@ struct ResourceViewerDialog: Screen {
 
         Spacing()
 
-        // Classic Platinum recessed waveform well rendered via Canvas
+        // Classic Platinum recessed waveform well rendered via shared SoundWaveformView
         ContentRegion { avail in
-            let waveW = max(160, avail.x - 4)
-            let waveH: Float = 96
-            let peaks = session.resourceViewerSoundPeaks
-            let highlightCol = UI.platinumHighlightU32()
-            let isPlaying = player.isPlaying
-            let playProgress = player.progress
-
-            let wellBgCol = UI.platinumDocumentBgU32
-            let bevelShadowCol = UI.platinumRecessedBevelShadowU32
-            let bevelHighlightCol = UI.platinumRecessedBevelHighlightU32
-            let innerFrameCol = UI.platinumRecessedBorderU32
-            let baselineCol = UI.platinumHairlineRuleU32
-            let playheadCol = UI.colorU32(UI.platinumErrorTextColor)
-
-            Canvas(width: waveW, height: waveH) { dl, rect in
-                let p0 = ImVec2(rect.minX, rect.minY)
-                let p1 = ImVec2(rect.maxX, rect.maxY)
-
-                // Authentic Mac OS 9 Platinum recessed beveled well (adapts to Light & Dark Platinum)
-                dl.pointee.AddRectFilled(p0, p1, wellBgCol, 0, 0)
-                // Outer shadow (top/left) & highlight (bottom/right)
-                dl.pointee.AddLine(ImVec2(rect.minX, rect.minY), ImVec2(rect.maxX - 1, rect.minY), bevelShadowCol, 1.0)
-                dl.pointee.AddLine(ImVec2(rect.minX, rect.minY), ImVec2(rect.minX, rect.maxY - 1), bevelShadowCol, 1.0)
-                dl.pointee.AddLine(ImVec2(rect.minX, rect.maxY - 1), ImVec2(rect.maxX, rect.maxY - 1), bevelHighlightCol, 1.0)
-                dl.pointee.AddLine(ImVec2(rect.maxX - 1, rect.minY), ImVec2(rect.maxX - 1, rect.maxY), bevelHighlightCol, 1.0)
-                // Inner 1px frame matching Platinum text/list wells
-                dl.pointee.AddRect(
-                    ImVec2(rect.minX + 1, rect.minY + 1),
-                    ImVec2(rect.maxX - 1, rect.maxY - 1),
-                    innerFrameCol, 0, 0, 1.0
-                )
-
-                // Center zero-amplitude baseline
-                let midY = rect.minY + rect.size.y * 0.5
-                dl.pointee.AddLine(
-                    ImVec2(rect.minX + 4, midY),
-                    ImVec2(rect.maxX - 4, midY),
-                    baselineCol, 1.0
-                )
-
-                // Waveform vertical bars
-                if !peaks.isEmpty {
-                    let innerLeft = rect.minX + 6
-                    let innerW = max(1, rect.size.x - 12)
-                    let halfH = max(4, (rect.size.y - 12) * 0.5)
-                    let step = innerW / Float(peaks.count)
-                    let barW = max(1.0, step - 0.5)
-
-                    for (i, peak) in peaks.enumerated() {
-                        let x = innerLeft + Float(i) * step
-                        let topY = midY - max(-1, min(1, peak.max)) * halfH
-                        let botY = midY - max(-1, min(1, peak.min)) * halfH
-                        let yMin = min(topY, botY)
-                        let yMax = max(max(topY, botY), yMin + 1.0)
-                        dl.pointee.AddRectFilled(
-                            ImVec2(x, yMin),
-                            ImVec2(x + barW, yMax),
-                            highlightCol, 0, 0
-                        )
-                    }
-                }
-
-                // Live playback playhead indicator
-                if isPlaying {
-                    let headX = rect.minX + 6 + max(0, min(1, playProgress)) * max(1, rect.size.x - 12)
-                    dl.pointee.AddLine(
-                        ImVec2(headX, rect.minY + 2),
-                        ImVec2(headX, rect.maxY - 2),
-                        playheadCol, 2.0
-                    )
-                }
-            }
+            SoundWaveformView(
+                peaks: session.resourceViewerSoundPeaks,
+                width: max(160, avail.x - 4),
+                height: 96,
+                isPlaying: player.isPlaying,
+                progress: player.progress
+            )
         }
 
         Spacing()

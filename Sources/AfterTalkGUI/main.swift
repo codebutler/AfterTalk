@@ -356,6 +356,21 @@ MainActor.assumeIsolated {
                 }
             }
             NativeMenuSeparator()
+            NativeMenuItem("Quick Look", isEnabled: {
+                if case .textViewer(let s) = appState._focusedWindow, s.quickLook.isOpen { return true }
+                if case .diskImageContentViewer(let d) = appState._focusedWindow, d.quickLook.isOpen { return true }
+                return hasSelection() || !(appState.focusedDiskImageSession?.selectedItems.isEmpty ?? true)
+            }) {
+                if case .textViewer(let session) = appState._focusedWindow {
+                    session.closeContentViewer()
+                } else if case .diskImageContentViewer(let diskSession) = appState._focusedWindow {
+                    diskSession.closeContentViewer()
+                } else if let session = appState.focusedSession {
+                    session.toggleQuickLook()
+                } else if let diskSession = appState.focusedDiskImageSession {
+                    diskSession.toggleQuickLook()
+                }
+            }
             NativeMenuItem("View Contents", isEnabled: hasSingleFileSelection) {
                 guard let session = appState.focusedSession,
                       let item = session.selectedItem else { return }
@@ -828,7 +843,7 @@ MainActor.assumeIsolated {
                         SetWindowFocus.now("###browser_\(session.id)")
                     }
                     if session.showTextViewer {
-                        NativeMenuItem("\(session.textViewerFileName) — Contents", isChecked: {
+                        NativeMenuItem("\(session.textViewerFileName) — Quick Look", isChecked: {
                             if case .textViewer(let s) = appState._focusedWindow { return s === session }
                             return false
                         }) {
@@ -852,7 +867,7 @@ MainActor.assumeIsolated {
                         SetWindowFocus.now("###diskimage_\(diskSession.id)")
                     }
                     if diskSession.showContentViewer {
-                        NativeMenuItem("\(diskSession.contentViewerFileName) — Contents", isChecked: {
+                        NativeMenuItem("\(diskSession.contentViewerFileName) — Quick Look", isChecked: {
                             if case .diskImageContentViewer(let s) = appState._focusedWindow { return s === diskSession }
                             return false
                         }) {

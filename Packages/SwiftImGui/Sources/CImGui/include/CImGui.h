@@ -218,6 +218,9 @@ bool CImGui_IsCurrentWindowCollapsed(void);
 bool CImGui_RenderComboButton(const char* label, const char* previewValue, ImGuiComboFlags flags, bool popupOpen, ImVec2* outMin, ImVec2* outMax);
 bool CImGui_BeginNativeComboPopup(const char* name, float minWidth, float maxHeight);
 void CImGui_EndNativeComboPopup(void);
+void PlatinumDrawCloseBox(ImDrawList* dl, float minX, float minY, float size, bool depressed);
+void PlatinumDrawTitleBarStripes(ImDrawList* dl, float minX, float minY, float maxX, float maxY, bool active);
+ImU32 PlatinumGetTitleBarBgU32(bool active);
 #ifdef __cplusplus
 }
 ImVec2 CImGui_GetCurrentWindowIdealSize(void);

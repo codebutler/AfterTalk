@@ -572,4 +572,149 @@ extension ScreenshotCapture {
         PlatformBridge.exitProcess(0)
     }
 
+    // MARK: - Finder-Style Quick Look Capture (Issue #357)
+
+    /// Captures Light & Dark 2x Retina screenshots of Finder-style Spacebar Quick Look open
+    /// alongside File Browser (SimpleText, PICT, System 7 Sound waveform, Disk Image summary
+    /// with "Open in Browser", and Fallback Info Card) plus Disk Image Browser Quick Look.
+    static func runQuickLookCaptureSequence(appState: AppState, outputDir: URL) async {
+        appState.selectScheme(0) // Classic Mac OS 9 Platinum
+        appState.stopDiscovery()
+        appState.bonjourBrowser.clearResults()
+        appState.showMainWindow = false
+
+        let baseDate = Date(timeIntervalSince1970: 943_920_000) // Nov 30, 1999
+        let (stylText, _) = buildDemoSimpleTextPair()
+        let demoRsrc = buildDemoResourceFork()
+        var pictFile = Data(count: 512)
+        pictFile.append(buildDemoPICTResource())
+        let diskImageData = buildDemoDiskCopy42Image()
+
+        let items: [AFPFileInfo] = [
+            makeDemoItem(nodeID: 10, parentID: 2, name: "Applications", isDir: true, label: 4, loc: (24, 14), offspring: 8, modDate: baseDate),
+            makeDemoItem(nodeID: 20, parentID: 2, name: "Read Me First", isDir: false, type: "TEXT", creator: "ttxt", label: 0, loc: (132, 14), dataLen: Int64(stylText.count), rsrcLen: Int64(demoRsrc.count), modDate: baseDate.addingTimeInterval(3600)),
+            makeDemoItem(nodeID: 21, parentID: 2, name: "Platinum Banner.pict", isDir: false, type: "PICT", creator: "ttxt", label: 6, loc: (240, 14), dataLen: Int64(pictFile.count), rsrcLen: 0, modDate: baseDate.addingTimeInterval(1800)),
+            makeDemoItem(nodeID: 22, parentID: 2, name: "Sosumi Chime", isDir: false, type: "sfil", creator: "movr", label: 2, loc: (348, 14), dataLen: 0, rsrcLen: Int64(demoRsrc.count), modDate: baseDate.addingTimeInterval(-1200)),
+            makeDemoItem(nodeID: 23, parentID: 2, name: "MacOS9_Utilities.img", isDir: false, type: "dImg", creator: "dCpy", label: 5, loc: (24, 100), dataLen: Int64(diskImageData.count), rsrcLen: 0, modDate: baseDate.addingTimeInterval(-7200)),
+            makeDemoItem(nodeID: 24, parentID: 2, name: "SimpleText", isDir: false, type: "APPL", creator: "ttxt", label: 0, loc: (132, 100), dataLen: 4096, rsrcLen: Int64(demoRsrc.count), modDate: baseDate),
+        ]
+
+        let dataForks: [UInt32: Data] = [
+            20: stylText,
+            21: pictFile,
+            23: diskImageData,
+            24: Data(repeating: 0x4E, count: 4096),
+        ]
+        let rsrcForks: [UInt32: Data] = [
+            20: demoRsrc,
+            22: demoRsrc,
+            24: demoRsrc,
+        ]
+        let demoReader = QuickLookForkReader(
+            readDataFork: { item, maxLen in
+                guard let d = dataForks[item.nodeID] else { return nil }
+                return d.count > maxLen ? Data(d.prefix(maxLen)) : d
+            },
+            readResourceFork: { item, maxLen in
+                guard let d = rsrcForks[item.nodeID] else { return nil }
+                return d.count > maxLen ? Data(d.prefix(maxLen)) : d
+            }
+        )
+
+        let client = AFPClient(transport: DemoNoOpAFPTransport())
+        let session = BrowserSession(
+            client: client,
+            volumeID: 1,
+            volumeName: "Macintosh HD",
+            serverName: "PowerMac G4",
+            ownsVolume: false
+        )
+        var volInfo = AFPVolumeInfo()
+        volInfo.volumeID = 1
+        volInfo.name = "Macintosh HD"
+        volInfo.totalBytes = 4_294_967_296
+        volInfo.freeBytes = 2_847_391_744
+        session.volumeInfo = volInfo
+        var dirFI = FinderInfo(isDirectory: true)
+        dirFI.windowRect = (top: 60, left: 40, bottom: 440, right: 560)
+        session.directoryFinderInfo = dirFI
+        session.items = items
+        session.viewMode = .list
+        session.rebuildListRows()
+        appState.browserSessions = [session]
+
+        let modes: [(AppearanceMode, String)] = [
+            (.light, "light"),
+            (.dark, "dark"),
+        ]
+
+        for (mode, suffix) in modes {
+            appState.selectAppearanceMode(mode)
+            await waitFrames(200)
+
+            // 1. Quick Look SimpleText ('TEXT' + 'styl') alongside File Browser
+            session.selectedNodeIDs = [20]
+            session.quickLook.open(item: items[1], wherePath: session.quickLookWherePath, reader: demoReader)
+            SetWindowFocus.now("###textviewer_\(session.id)")
+            await waitFrames(400)
+            await snap("ql-01-simpletext-\(suffix).png", in: outputDir)
+
+            // 2. Quick Look QuickDraw PICT alongside File Browser
+            session.selectedNodeIDs = [21]
+            session.quickLook.open(item: items[2], wherePath: session.quickLookWherePath, reader: demoReader)
+            SetWindowFocus.now("###textviewer_\(session.id)")
+            await waitFrames(400)
+            await snap("ql-02-pict-\(suffix).png", in: outputDir)
+
+            // 3. Quick Look System 7 Sound ('sfil' / 'snd ') with waveform & Play/Stop
+            session.selectedNodeIDs = [22]
+            session.quickLook.open(item: items[3], wherePath: session.quickLookWherePath, reader: demoReader)
+            SetWindowFocus.now("###textviewer_\(session.id)")
+            await waitFrames(400)
+            await snap("ql-03-sound-\(suffix).png", in: outputDir)
+
+            // 4. Quick Look Disk Image summary card with "Open in Browser"
+            session.selectedNodeIDs = [23]
+            session.quickLook.open(item: items[4], wherePath: session.quickLookWherePath, reader: demoReader)
+            SetWindowFocus.now("###textviewer_\(session.id)")
+            await waitFrames(400)
+            await snap("ql-04-diskimage-\(suffix).png", in: outputDir)
+
+            // 5. Quick Look Application / Binary Fallback Info Card
+            session.selectedNodeIDs = [24]
+            session.quickLook.open(item: items[5], wherePath: session.quickLookWherePath, reader: demoReader)
+            SetWindowFocus.now("###textviewer_\(session.id)")
+            await waitFrames(400)
+            await snap("ql-05-fallback-info-\(suffix).png", in: outputDir)
+        }
+
+        session.closeContentViewer()
+        session.isOpen = false
+        appState.browserSessions = []
+
+        // 6. Quick Look inside Disk Image Browser (Light & Dark)
+        if let hfsVol = try? HFSVolume.parse(diskImageData) {
+            appState.openDiskImage(volume: hfsVol, sourceName: "MacOS9_Utilities.img", sourceLocation: "PowerMac G4 — Macintosh HD:")
+            if let diskSession = appState.diskImageSessions.first {
+                diskSession.viewMode = .list
+                diskSession.rebuildListRows()
+                if let readme = diskSession.items.first(where: { $0.name == "Read Me First" }) {
+                    for (mode, suffix) in modes {
+                        appState.selectAppearanceMode(mode)
+                        diskSession.selectedNodeIDs = [readme.nodeID]
+                        diskSession.openQuickLook(for: readme)
+                        SetWindowFocus.now("###dimg_text_\(diskSession.id)")
+                        await waitFrames(400)
+                        await snap("ql-06-disk-browser-\(suffix).png", in: outputDir)
+                    }
+                }
+                diskSession.closeContentViewer()
+                diskSession.isOpen = false
+            }
+        }
+
+        await waitFrames(150)
+        PlatformBridge.exitProcess(0)
+    }
+
 }

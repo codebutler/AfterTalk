@@ -608,6 +608,23 @@ struct NativeMultiWindowGeometryTests {
         #expect(PlatinumHitTest.classify(x: 490, y: 18, metrics: collapsed) == .collapseBox)
         #expect(PlatinumHitTest.classify(x: 490, y: 20, metrics: collapsed) == .normal)
         #expect(PlatinumHitTest.classify(x: 250, y: 10, metrics: collapsed) == .titleBar)
+
+        // Borderless floating panel (NoTitleBar) drags from its custom top strip while leaving left/right controls clickable
+        let floating = PlatinumHitTest.Metrics(
+            windowWidth: 560,
+            windowHeight: 400,
+            hasTitleBar: false,
+            hasCloseButton: false,
+            hasCollapseButton: false,
+            isResizable: true,
+            isCollapsed: false,
+            isActive: true,
+            customDragStrip: PlatinumDragStrip(height: 28, leftExclude: 68, rightExclude: 140)
+        )
+        #expect(PlatinumHitTest.classify(x: 12, y: 12, metrics: floating) == .normal)
+        #expect(PlatinumHitTest.classify(x: 220, y: 12, metrics: floating) == .titleBar)
+        #expect(PlatinumHitTest.classify(x: 500, y: 12, metrics: floating) == .normal)
+        #expect(PlatinumHitTest.classify(x: 220, y: 40, metrics: floating) == .normal)
     }
 
     @Test("WindowSizeConstraints locks min == max for fixed-size and collapsed windows (tiling WM auto-float)")

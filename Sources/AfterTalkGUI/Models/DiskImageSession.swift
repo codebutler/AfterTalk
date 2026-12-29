@@ -43,15 +43,19 @@ final class DiskImageSession: Identifiable {
     private var iconTextures: [UInt32: ImTextureID] = [:]
     private var iconChecked: Set<UInt32> = []
 
-    /// Inline Content Viewer (Text / Image)
-    @State var showContentViewer: Bool = false
-    @State var contentViewerFileName: String = ""
-    @State var contentViewerText: String = ""
-    @State var contentViewerEncoding: Int32 = 0 // 0 = Auto, 1 = MacRoman, 2 = UTF-8
-    var contentViewerRawData: Data = Data()
-    var contentViewerImageTextureID: ImTextureID = ImTextureID_Invalid
-    var contentViewerImageSize: ImVec2 = ImVec2(0, 0)
-    private var contentViewerDecodeTask: Task<Void, Never>?
+    /// Unified Finder-style Quick Look controller (PICT, images, SimpleText, plain text, sound, archives, fallback info)
+    let quickLook = QuickLookController()
+
+    var showContentViewer: Bool {
+        get { quickLook.isOpen }
+        set {
+            if !newValue { quickLook.close() } else { quickLook.isOpen = true }
+        }
+    }
+
+    var contentViewerFileName: String {
+        quickLook.fileName
+    }
 
     /// Inline Resource Viewer (ResEdit-style)
     @State var showResourceViewer: Bool = false
@@ -106,7 +110,7 @@ final class DiskImageSession: Identifiable {
     }
 
     func close() {
-        destroyContentViewerTexture()
+        quickLook.close()
         destroyResourcePreviewTexture()
         for (_, tex) in iconTextures {
             DeferredActionQueue.shared.enqueue {
@@ -301,106 +305,86 @@ final class DiskImageSession: Identifiable {
         MacIconParser.extractIconWithMetadata(from: resources, preferSmall: false)?.icon
     }
 
-    // MARK: - Content & Resource Viewers
+    // MARK: - Finder-Style Quick Look & Resource Viewers
+
+    var quickLookOrderedItems: [AFPFileInfo] {
+        viewMode == .list ? listRows.map(\.item) : items
+    }
+
+    var quickLookWherePath: String {
+        sourceLocation.isEmpty ? hfsPath : "\(sourceName) — \(hfsPath)"
+    }
+
+    var quickLookForkReader: QuickLookForkReader {
+        QuickLookForkReader(
+            readDataFork: { [weak self] item, maxLen in
+                guard let self, !item.isDirectory, let hfsItem = self.volume.item(nodeID: item.nodeID) else {
+                    return nil
+                }
+                guard let data = try? self.volume.readDataFork(of: hfsItem) else { return nil }
+                return data.count > maxLen ? Data(data.prefix(maxLen)) : data
+            },
+            readResourceFork: { [weak self] item, maxLen in
+                guard let self, !item.isDirectory, let hfsItem = self.volume.item(nodeID: item.nodeID) else {
+                    return nil
+                }
+                guard let data = try? self.volume.readResourceFork(of: hfsItem) else { return nil }
+                return data.count > maxLen ? Data(data.prefix(maxLen)) : data
+            }
+        )
+    }
+
+    func openQuickLook(for item: AFPFileInfo, fullFile: Bool = false) {
+        quickLook.open(
+            item: item,
+            wherePath: quickLookWherePath,
+            reader: quickLookForkReader,
+            fullFile: fullFile
+        )
+    }
+
+    func toggleQuickLook() {
+        quickLook.toggle(
+            selectedItem: selectedItems.first,
+            wherePath: quickLookWherePath,
+            reader: quickLookForkReader
+        )
+    }
+
+    func syncQuickLookSelection() {
+        quickLook.syncSelectionIfNeeded(
+            selectedItem: selectedItems.first,
+            wherePath: quickLookWherePath,
+            reader: quickLookForkReader
+        )
+    }
+
+    func stepQuickLookSelection(delta: Int) {
+        let ordered = quickLookOrderedItems
+        let orderedIDs = ordered.map(\.nodeID)
+        guard let stepped = QuickLookSelectionStepper.steppedItemID(
+            orderedIDs: orderedIDs,
+            selectedIDs: selectedNodeIDs,
+            delta: delta,
+            mode: .clamp
+        ) else {
+            return
+        }
+        let target = ordered[stepped.index]
+        guard target.nodeID != quickLook.currentItem?.nodeID || !selectedNodeIDs.contains(target.nodeID) else {
+            return
+        }
+        selectedNodeIDs = [target.nodeID]
+        selectionAnchorNodeID = target.nodeID
+        openQuickLook(for: target)
+    }
 
     func openContentViewer(for item: AFPFileInfo) {
-        guard !item.isDirectory, let hfsItem = volume.item(nodeID: item.nodeID) else { return }
-        contentViewerDecodeTask?.cancel()
-        contentViewerDecodeTask = nil
-        destroyContentViewerTexture()
-        do {
-            let data = try volume.readDataFork(of: hfsItem)
-            contentViewerFileName = item.name
-            contentViewerRawData = data
-            if let (rgba, w, h) = PlatformBridge.decodeImage(data), w > 0, h > 0, w <= 4096, h <= 4096 {
-                let tex = rgba.withUnsafeBufferPointer { ptr in
-                    CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(w), Int32(h))
-                }
-                if tex != ImTextureID_Invalid {
-                    contentViewerImageTextureID = tex
-                    contentViewerImageSize = ImVec2(Float(w), Float(h))
-                }
-            } else if Self.looksLikeNonPNGImageData(data) {
-                contentViewerText = ""
-                let targetName = item.name
-                contentViewerDecodeTask = Task { @MainActor [weak self] in
-                    let decoded = await PlatformBridge.decodeImageAsync(data)
-                    guard let self,
-                          !Task.isCancelled,
-                          self.showContentViewer,
-                          self.contentViewerFileName == targetName else {
-                        return
-                    }
-                    if let (rgba, w, h) = decoded, w > 0, h > 0, w <= 4096, h <= 4096 {
-                        let tex = rgba.withUnsafeBufferPointer { ptr in
-                            CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(w), Int32(h))
-                        }
-                        if tex != ImTextureID_Invalid {
-                            self.destroyContentViewerTexture()
-                            self.contentViewerImageTextureID = tex
-                            self.contentViewerImageSize = ImVec2(Float(w), Float(h))
-                            return
-                        }
-                    }
-                    self.decodeContentViewerText()
-                }
-            } else {
-                decodeContentViewerText()
-            }
-            showContentViewer = true
-        } catch {
-            onError?(error.localizedDescription)
-        }
-    }
-
-    private static func looksLikeNonPNGImageData(_ data: Data) -> Bool {
-        guard data.count >= 4 else { return false }
-        let base = data.startIndex
-        if data[base] == 0xFF && data[base + 1] == 0xD8 && data[base + 2] == 0xFF { return true } // JPEG
-        if data[base] == 0x47 && data[base + 1] == 0x49 && data[base + 2] == 0x46 && data[base + 3] == 0x38 { return true } // GIF
-        if data[base] == 0x42 && data[base + 1] == 0x4D { return true } // BMP
-        if data.count >= 12
-            && data[base] == 0x52 && data[base + 1] == 0x49 && data[base + 2] == 0x46 && data[base + 3] == 0x46
-            && data[base + 8] == 0x57 && data[base + 9] == 0x45 && data[base + 10] == 0x42 && data[base + 11] == 0x50 { return true } // WebP
-        if (data[base] == 0x49 && data[base + 1] == 0x49 && data[base + 2] == 0x2A && data[base + 3] == 0x00)
-            || (data[base] == 0x4D && data[base + 1] == 0x4D && data[base + 2] == 0x00 && data[base + 3] == 0x2A) { return true } // TIFF
-        return false
-    }
-
-    func decodeContentViewerText() {
-        let data = contentViewerRawData
-        let decoded: String
-        switch contentViewerEncoding {
-        case 1:
-            decoded = MacRomanCodec.decode(data) ?? "(binary data, \(data.count) bytes)"
-        case 2:
-            decoded = String(data: data, encoding: .utf8) ?? "(not valid UTF-8, \(data.count) bytes)"
-        default:
-            decoded = String(data: data, encoding: .utf8)
-                ?? MacRomanCodec.decode(data)
-                ?? "(binary data, \(data.count) bytes)"
-        }
-        contentViewerText = decoded
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
+        openQuickLook(for: item)
     }
 
     func closeContentViewer() {
-        contentViewerDecodeTask?.cancel()
-        contentViewerDecodeTask = nil
-        showContentViewer = false
-        contentViewerRawData = Data()
-        contentViewerText = ""
-        destroyContentViewerTexture()
-    }
-
-    private func destroyContentViewerTexture() {
-        if contentViewerImageTextureID != ImTextureID_Invalid {
-            let tex = contentViewerImageTextureID
-            contentViewerImageTextureID = ImTextureID_Invalid
-            contentViewerImageSize = ImVec2(0, 0)
-            DeferredActionQueue.shared.enqueue { CImGui_DestroyTexture(tex) }
-        }
+        quickLook.close()
     }
 
     func openResourceViewer(for item: AFPFileInfo) {

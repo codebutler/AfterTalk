@@ -110,7 +110,7 @@ enum Formatters {
             case "cdev": return "Control Panel"
             case "DFIL": return "Desk Accessory"
             case "FFIL": return "Font Suitcase"
-            case "sfil": return "Font"
+            case "sfil": return creatorStr == "DMOV" ? "Font" : "System 7 Sound"
             case "PREF": return "Preferences"
             case "clpp": return "Clipping"
             case "ALIAS", "adrp": return "Alias"

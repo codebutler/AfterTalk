@@ -460,6 +460,24 @@ private struct BrowserDesktopScene: Scene {
                     }
                 }
             }
+            let isQuickLookFocused: Bool = {
+                switch appState._focusedWindow {
+                case .textViewer(let s): return s.quickLook.isOpen
+                case .diskImageContentViewer(let d): return d.quickLook.isOpen
+                default: return false
+                }
+            }()
+            if ImGui.MenuItem("Quick Look", "Space", false, isQuickLookFocused || hasSelection || !(appState.focusedDiskImageSession?.selectedItems.isEmpty ?? true)) {
+                if case .textViewer(let session) = appState._focusedWindow {
+                    session.closeContentViewer()
+                } else if case .diskImageContentViewer(let diskSession) = appState._focusedWindow {
+                    diskSession.closeContentViewer()
+                } else if let session = focusedSession {
+                    session.toggleQuickLook()
+                } else if let diskSession = appState.focusedDiskImageSession {
+                    diskSession.toggleQuickLook()
+                }
+            }
             if ImGui.MenuItem("View Contents", nil, false, singleFile != nil) {
                 if let session = focusedSession, let item = singleFile {
                     session.openContentViewer(for: item)

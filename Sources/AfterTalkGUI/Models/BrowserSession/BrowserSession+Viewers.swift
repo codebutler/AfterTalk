@@ -56,301 +56,110 @@ extension BrowserSession {
         await readFork(item, resourceFork: false, maxLength: length)
     }
 
+    // MARK: - Finder-Style Quick Look & Content Viewer
+
+    /// Ordered items matching the current browser view mode (Icon View items or expanded List View rows).
+    var quickLookOrderedItems: [AFPFileInfo] {
+        viewMode == .list ? listRows.map(\.item) : items
+    }
+
+    /// Formatted HFS location string for Quick Look fallback info cards.
+    var quickLookWherePath: String {
+        serverName.isEmpty ? hfsPath : "\(serverName) — \(hfsPath)"
+    }
+
+    /// Async AFP fork reader feeding `QuickLookController`.
+    var quickLookForkReader: QuickLookForkReader {
+        QuickLookForkReader(
+            readDataFork: { [weak self] item, maxLen in
+                guard let self else { return nil }
+                return await self.readFork(item, resourceFork: false, maxLength: maxLen)
+            },
+            readResourceFork: { [weak self] item, maxLen in
+                guard let self else { return nil }
+                return await self.readFork(item, resourceFork: true, maxLength: maxLen)
+            }
+        )
+    }
+
+    /// Open Quick Look for `item` (files, folders, images, PICT, SimpleText, sound, archives, binary fallback).
+    func openQuickLook(for item: AFPFileInfo, fullFile: Bool = false) {
+        quickLook.open(
+            item: item,
+            wherePath: quickLookWherePath,
+            reader: quickLookForkReader,
+            fullFile: fullFile
+        )
+    }
+
+    /// Toggle Quick Look open or closed for the currently selected item (Spacebar shortcut).
+    func toggleQuickLook() {
+        quickLook.toggle(
+            selectedItem: selectedItem,
+            wherePath: quickLookWherePath,
+            reader: quickLookForkReader
+        )
+    }
+
+    /// Live selection-following hook invoked each frame while the browser renders.
+    func syncQuickLookSelection() {
+        quickLook.syncSelectionIfNeeded(
+            selectedItem: selectedItem,
+            wherePath: quickLookWherePath,
+            reader: quickLookForkReader
+        )
+    }
+
+    /// Step selection forward or backward from Quick Look Prev/Next buttons or arrow keys.
+    func stepQuickLookSelection(delta: Int) {
+        let ordered = quickLookOrderedItems
+        let orderedIDs = ordered.map(\.nodeID)
+        guard let stepped = QuickLookSelectionStepper.steppedItemID(
+            orderedIDs: orderedIDs,
+            selectedIDs: selectedNodeIDs,
+            delta: delta,
+            mode: .clamp
+        ) else {
+            return
+        }
+        let target = ordered[stepped.index]
+        guard target.nodeID != quickLook.currentItem?.nodeID || !selectedNodeIDs.contains(target.nodeID) else {
+            return
+        }
+        selectedNodeIDs = [target.nodeID]
+        selectionAnchorNodeID = target.nodeID
+        openQuickLook(for: target)
+    }
+
     func openContentViewer(for item: AFPFileInfo, fullFile: Bool = false) {
-        guard !item.isDirectory else { return }
-        viewerTask?.cancel()
-        destroyContentViewerTexture()
-
-        textViewerItem = item
-        textViewerFileName = item.name
-        textViewerTotalSize = item.dataForkLength
-        textViewerContent = ""
-        textViewerRawData = Data()
-        textViewerStyledDocument = nil
-        textViewerShowStyled = true
-        textViewerImageFitToWindow = true
-        textViewerImageFormatLabel = ""
-        textViewerIsTruncated = false
-        textViewerIsLoading = true
-        showTextViewer = true
-
-        let isLikelyImage = Self.isLikelyImageItem(item)
-        let isLikelyPICT = Self.isLikelyPICTItem(item)
-        let capBytes = fullFile
-            ? 16 * 1024 * 1024
-            : ((isLikelyImage || isLikelyPICT) ? 8 * 1024 * 1024 : 256 * 1024)
-
-        viewerTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            guard let data = await self.readFork(item, resourceFork: false, maxLength: capBytes),
-                  !Task.isCancelled else {
-                self.textViewerIsLoading = false
-                return
-            }
-
-            self.textViewerRawData = data
-            self.textViewerIsTruncated = Int64(data.count) < item.dataForkLength
-
-            // 1. Classic Mac QuickDraw PICT file (512-byte header or raw PICT)
-            if (isLikelyPICT || MacPICTDecoder.looksLikePICT(data)),
-               let decoded = await Self.decodeAndUploadPICTAsync(data, hasFileHeader: nil),
-               !Task.isCancelled {
-                self.textViewerImageTextureID = decoded.texID
-                self.textViewerImageSize = ImVec2(Float(decoded.width), Float(decoded.height))
-                self.textViewerImageRGBA = decoded.rgba
-                self.textViewerImageFormatLabel = decoded.formatLabel
-                self.textViewerIsLoading = false
-                return
-            }
-
-            // 2. Standard raster images (PNG, JPEG, GIF, WebP, BMP, TIFF)
-            if (Self.looksLikeImageData(data) || isLikelyImage),
-               let (rgba, w, h) = await PlatformBridge.decodeImageAsync(data),
-               !Task.isCancelled,
-               let texID = Self.uploadRGBATexture(rgba, width: w, height: h) {
-                self.textViewerImageTextureID = texID
-                self.textViewerImageSize = ImVec2(Float(w), Float(h))
-                self.textViewerImageRGBA = rgba
-                self.textViewerImageFormatLabel = Self.detectStandardImageFormat(data)
-                self.textViewerIsLoading = false
-                return
-            }
-
-            // 3. Text file — also inspect resource fork for SimpleText/TeachText 'styl' resource
-            self.decodeTextViewerContent()
-            if item.resourceForkLength > 0,
-               let rsrcData = await self.readFork(item, resourceFork: true, maxLength: 1024 * 1024),
-               !Task.isCancelled,
-               let parsed = ResourceFork.parse(rsrcData) {
-                let stylResources = parsed.filter { $0.type.stringValue == "styl" }
-                if let stylRes = stylResources.first(where: { $0.id == 128 }) ?? stylResources.first,
-                   let styled = MacStyledTextDecoder.decode(textData: data, stylData: stylRes.data),
-                   !styled.runs.isEmpty {
-                    self.textViewerStyledDocument = styled
-                    self.textViewerShowStyled = true
-                }
-            }
-            self.textViewerIsLoading = false
-        }
+        openQuickLook(for: item, fullFile: fullFile)
     }
 
-    /// Directly load a QuickDraw PICT image into the Content Viewer (used for previews & screenshot QA).
+    /// Directly load a QuickDraw PICT image into Quick Look (used for previews & screenshot QA).
     func setContentViewerPICT(_ data: Data, fileName: String) {
-        viewerTask?.cancel()
-        destroyContentViewerTexture()
-        textViewerItem = nil
-        textViewerFileName = fileName
-        textViewerRawData = data
-        textViewerTotalSize = Int64(data.count)
-        textViewerContent = ""
-        textViewerStyledDocument = nil
-        textViewerIsTruncated = false
-        textViewerIsLoading = false
-        textViewerImageFitToWindow = true
-        if let decoded = Self.decodeAndUploadPICT(data, hasFileHeader: nil) {
-            textViewerImageTextureID = decoded.texID
-            textViewerImageSize = ImVec2(Float(decoded.width), Float(decoded.height))
-            textViewerImageRGBA = decoded.rgba
-            textViewerImageFormatLabel = decoded.formatLabel
-            if let embedded = decoded.pict.embeddedImageData,
-               PlatformBridge.decodeImage(embedded) == nil {
-                viewerTask = Task { @MainActor [weak self] in
-                    guard let self,
-                          let asyncDecoded = await PlatformBridge.decodeImageAsync(embedded),
-                          !Task.isCancelled,
-                          self.showTextViewer,
-                          self.textViewerFileName == fileName,
-                          let texID = Self.uploadRGBATexture(asyncDecoded.rgba, width: asyncDecoded.width, height: asyncDecoded.height) else {
-                        return
-                    }
-                    self.destroyContentViewerTexture()
-                    self.textViewerImageTextureID = texID
-                    self.textViewerImageSize = ImVec2(Float(asyncDecoded.width), Float(asyncDecoded.height))
-                    self.textViewerImageRGBA = asyncDecoded.rgba
-                    if let fmt = decoded.pict.embeddedImageFormat {
-                        self.textViewerImageFormatLabel = "PICT v\(decoded.pict.version) (QuickTime \(fmt))"
-                    }
-                }
-            }
-        }
-        showTextViewer = true
+        quickLook.setPICT(data, fileName: fileName)
     }
 
-    /// Directly load a SimpleText / TeachText TEXT + styl pair into the Content Viewer.
+    /// Directly load a SimpleText / TeachText TEXT + styl pair into Quick Look.
     func setContentViewerStyledText(textData: Data, stylData: Data, fileName: String) {
-        viewerTask?.cancel()
-        destroyContentViewerTexture()
-        textViewerItem = nil
-        textViewerFileName = fileName
-        textViewerRawData = textData
-        textViewerTotalSize = Int64(textData.count)
-        textViewerEncoding = 1 // MacRoman
-        textViewerIsTruncated = false
-        textViewerIsLoading = false
-        decodeTextViewerContent()
-        textViewerStyledDocument = MacStyledTextDecoder.decode(textData: textData, stylData: stylData)
-        textViewerShowStyled = (textViewerStyledDocument != nil)
-        showTextViewer = true
+        quickLook.setStyledText(textData: textData, stylData: stylData, fileName: fileName)
+    }
+
+    /// Directly load plain text bytes into Quick Look (used for previews & screenshot QA).
+    func setContentViewerPlainText(_ data: Data, fileName: String, encoding: Int32 = 0) {
+        quickLook.setPlainText(data, fileName: fileName, encoding: encoding)
     }
 
     /// Export the currently displayed image (PICT/PNG/etc.) to a PNG file on disk.
     @discardableResult
     func exportContentViewerImagePNG(to url: URL) -> Bool {
-        let w = Int(textViewerImageSize.x)
-        let h = Int(textViewerImageSize.y)
-        guard !textViewerImageRGBA.isEmpty, w > 0, h > 0 else { return false }
-        return PlatformBridge.writePNG(rgba: textViewerImageRGBA, width: w, height: h, to: url)
-    }
-
-    func decodeTextViewerContent() {
-        let data = textViewerRawData
-        let decoded: String
-        switch textViewerEncoding {
-        case 1:
-            decoded = MacRomanCodec.decode(data) ?? String(data: data, encoding: .macOSRoman) ?? "(binary data, \(data.count) bytes)"
-        case 2:
-            decoded = String(data: data, encoding: .utf8) ?? "(not valid UTF-8, \(data.count) bytes)"
-        default:
-            decoded = String(data: data, encoding: .utf8)
-                ?? MacRomanCodec.decode(data)
-                ?? String(data: data, encoding: .macOSRoman)
-                ?? "(binary data, \(data.count) bytes)"
-        }
-        textViewerContent = decoded
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
+        quickLook.exportImagePNG(to: url)
     }
 
     func closeContentViewer() {
         viewerTask?.cancel()
         viewerTask = nil
-        showTextViewer = false
-        textViewerRawData = Data()
-        textViewerContent = ""
-        textViewerStyledDocument = nil
-        textViewerImageFormatLabel = ""
-        destroyContentViewerTexture()
-    }
-
-    func destroyContentViewerTexture() {
-        textViewerImageRGBA = []
-        if textViewerImageTextureID != ImTextureID_Invalid {
-            let tex = textViewerImageTextureID
-            textViewerImageTextureID = ImTextureID_Invalid
-            textViewerImageSize = ImVec2(0, 0)
-            DeferredActionQueue.shared.enqueue {
-                CImGui_DestroyTexture(tex)
-            }
-        }
-    }
-
-    private static func isLikelyPICTItem(_ item: AFPFileInfo) -> Bool {
-        if let type = item.finderInfo?.fileType.stringValue, type == "PICT" {
-            return true
-        }
-        let ext = (item.name as NSString).pathExtension.lowercased()
-        return ext == "pict" || ext == "pct"
-    }
-
-    private static func isLikelyImageItem(_ item: AFPFileInfo) -> Bool {
-        if isLikelyPICTItem(item) { return true }
-        if let type = item.finderInfo?.fileType.stringValue {
-            if ["PNGf", "JPEG", "GIFf", "BMPf", "TIFF", "WEBP"].contains(type) { return true }
-        }
-        let ext = (item.name as NSString).pathExtension.lowercased()
-        return ["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "pict", "pct"].contains(ext)
-    }
-
-    private static func looksLikeImageData(_ data: Data) -> Bool {
-        guard data.count >= 4 else { return false }
-        if data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47 { return true } // PNG
-        if data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF { return true } // JPEG
-        if data[0] == 0x47 && data[1] == 0x49 && data[2] == 0x46 && data[3] == 0x38 { return true } // GIF
-        if data[0] == 0x42 && data[1] == 0x4D { return true } // BMP
-        if data.count >= 12
-            && data[0] == 0x52 && data[1] == 0x49 && data[2] == 0x46 && data[3] == 0x46
-            && data[8] == 0x57 && data[9] == 0x45 && data[10] == 0x42 && data[11] == 0x50 { return true } // WebP
-        if (data[0] == 0x49 && data[1] == 0x49 && data[2] == 0x2A && data[3] == 0x00)
-            || (data[0] == 0x4D && data[1] == 0x4D && data[2] == 0x00 && data[3] == 0x2A) { return true } // TIFF
-        return MacPICTDecoder.looksLikePICT(data)
-    }
-
-    private static func detectStandardImageFormat(_ data: Data) -> String {
-        guard data.count >= 4 else { return "Image" }
-        if data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47 { return "PNG" }
-        if data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF { return "JPEG" }
-        if data[0] == 0x47 && data[1] == 0x49 && data[2] == 0x46 { return "GIF" }
-        if data[0] == 0x42 && data[1] == 0x4D { return "BMP" }
-        if data.count >= 12
-            && data[0] == 0x52 && data[1] == 0x49 && data[2] == 0x46 && data[3] == 0x46
-            && data[8] == 0x57 && data[9] == 0x45 && data[10] == 0x42 && data[11] == 0x50 { return "WebP" }
-        if (data[0] == 0x49 && data[1] == 0x49) || (data[0] == 0x4D && data[1] == 0x4D) { return "TIFF" }
-        return "Image"
-    }
-
-    private static func uploadRGBATexture(_ rgba: [UInt8], width: Int, height: Int) -> ImTextureID? {
-        guard width > 0, height > 0, width <= 4096, height <= 4096,
-              rgba.count >= width * height * 4 else {
-            return nil
-        }
-        let texID = rgba.withUnsafeBufferPointer { ptr in
-            CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(width), Int32(height))
-        }
-        return texID != ImTextureID_Invalid ? texID : nil
-    }
-
-    private static func decodeAndUploadPICT(
-        _ data: Data,
-        hasFileHeader: Bool?
-    ) -> (texID: ImTextureID, width: Int, height: Int, rgba: [UInt8], pict: DecodedPICT, formatLabel: String)? {
-        guard let pict = MacPICTDecoder.decode(data, hasFileHeader: hasFileHeader) else { return nil }
-        var finalRGBA = pict.rgba
-        var finalW = pict.width
-        var finalH = pict.height
-        var formatLabel = pict.isExtendedV2 ? "PICT v2 (Extended)" : "PICT v\(pict.version)"
-
-        if let embedded = pict.embeddedImageData,
-           let decoded = PlatformBridge.decodeImage(embedded),
-           decoded.width > 0, decoded.height > 0 {
-            finalRGBA = decoded.rgba
-            finalW = decoded.width
-            finalH = decoded.height
-            if let fmt = pict.embeddedImageFormat {
-                formatLabel = "PICT v\(pict.version) (QuickTime \(fmt))"
-            }
-        } else if let fmt = pict.embeddedImageFormat {
-            formatLabel = "PICT v\(pict.version) (\(fmt))"
-        }
-
-        guard let texID = uploadRGBATexture(finalRGBA, width: finalW, height: finalH) else { return nil }
-        return (texID, finalW, finalH, finalRGBA, pict, formatLabel)
-    }
-
-    private static func decodeAndUploadPICTAsync(
-        _ data: Data,
-        hasFileHeader: Bool?
-    ) async -> (texID: ImTextureID, width: Int, height: Int, rgba: [UInt8], pict: DecodedPICT, formatLabel: String)? {
-        guard let pict = MacPICTDecoder.decode(data, hasFileHeader: hasFileHeader) else { return nil }
-        var finalRGBA = pict.rgba
-        var finalW = pict.width
-        var finalH = pict.height
-        var formatLabel = pict.isExtendedV2 ? "PICT v2 (Extended)" : "PICT v\(pict.version)"
-
-        if let embedded = pict.embeddedImageData,
-           let decoded = await PlatformBridge.decodeImageAsync(embedded),
-           decoded.width > 0, decoded.height > 0 {
-            finalRGBA = decoded.rgba
-            finalW = decoded.width
-            finalH = decoded.height
-            if let fmt = pict.embeddedImageFormat {
-                formatLabel = "PICT v\(pict.version) (QuickTime \(fmt))"
-            }
-        } else if let fmt = pict.embeddedImageFormat {
-            formatLabel = "PICT v\(pict.version) (\(fmt))"
-        }
-
-        guard let texID = uploadRGBATexture(finalRGBA, width: finalW, height: finalH) else { return nil }
-        return (texID, finalW, finalH, finalRGBA, pict, formatLabel)
+        quickLook.close()
     }
 
     // MARK: - ResEdit-Style Resource Viewer
@@ -462,7 +271,7 @@ extension BrowserSession {
 
         // 2. Classic Mac 'PICT' resource (SimpleText, Scrapbook, PICT resources)
         if typeStr == "PICT" {
-            if let decoded = Self.decodeAndUploadPICT(res.data, hasFileHeader: false) {
+            if let decoded = QuickLookController.decodeAndUploadPICT(res.data, hasFileHeader: false) {
                 resourceViewerDecodedPICT = decoded.pict
                 resourceViewerPreviewRGBA = decoded.rgba
                 resourceViewerPreviewTextureID = decoded.texID
@@ -476,7 +285,7 @@ extension BrowserSession {
                               let asyncDecoded = await PlatformBridge.decodeImageAsync(embedded),
                               self.showResourceViewer,
                               self.lastSelectedResKey == expectedKey,
-                              let texID = Self.uploadRGBATexture(asyncDecoded.rgba, width: asyncDecoded.width, height: asyncDecoded.height) else {
+                              let texID = QuickLookController.uploadRGBATexture(asyncDecoded.rgba, width: asyncDecoded.width, height: asyncDecoded.height) else {
                             return
                         }
                         self.destroyResourcePreviewTexture()
@@ -527,7 +336,7 @@ extension BrowserSession {
                 : resourceViewerParsed.first { $0.type.stringValue == maskType && $0.id == res.id }?.data
             if let icon = MacIconParser.parseIcon(data: res.data, type: typeStr, maskData: maskData) {
                 let bytes = [UInt8](icon.rgba)
-                if let texID = Self.uploadRGBATexture(bytes, width: icon.width, height: icon.height) {
+                if let texID = QuickLookController.uploadRGBATexture(bytes, width: icon.width, height: icon.height) {
                     resourceViewerPreviewTextureID = texID
                     resourceViewerPreviewImageSize = ImVec2(Float(icon.width), Float(icon.height))
                     resourceViewerPreviewRGBA = bytes

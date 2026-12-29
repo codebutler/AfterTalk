@@ -34,6 +34,10 @@ struct FileBrowserScreen: Screen {
                    sizeCondition: .firstUseEver,
                    position: initialGeometry?.pos,
                    positionCondition: .firstUseEver) { [self] in
+                let _ = {
+                    session.quickLook.didToggleThisFrame = false
+                    session.syncQuickLookSelection()
+                }()
                 OnWindowFocused { [self] in
                     appState?._focusedSession = session
                     appState?._focusedWindow = .browser(session)
@@ -146,6 +150,13 @@ struct FileBrowserScreen: Screen {
         KeyboardShortcut(ImGuiKey(ImGuiKey_PageDown.rawValue), suppressWhenControlFocused: true) { [self] in
             navigatePage(deltaPages: 1)
         }
+        KeyboardShortcut(ImGuiKey(ImGuiKey_Space.rawValue), suppressWhenControlFocused: true) { [self] in
+            guard !session.showRenameDialog && !session.showNewFolderDialog && !session.showDeleteDialog else {
+                return
+            }
+            guard !session.quickLook.didToggleThisFrame else { return }
+            session.toggleQuickLook()
+        }
         KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue), suppressWhenControlFocused: true) { [self] in
             if session.selectedItems.count == 1 {
                 session.showRenameDialog = true
@@ -159,7 +170,7 @@ struct FileBrowserScreen: Screen {
     @UIBuilder private func handleTypeAheadIfFocused() -> Void {
         if UI.isWindowFocused() && !UI.isWantTextInput {
             let typed = UI.typedCharacters
-            if !typed.isEmpty {
+            if !typed.isEmpty && !typed.trimmingCharacters(in: .whitespaces).isEmpty {
                 let _ = { session.handleTypeAhead(typed) }()
             }
         }
@@ -534,6 +545,9 @@ struct FileBrowserScreen: Screen {
             appState?.openGetInfo(item: item, session: session)
         }
         if !isMulti {
+            MenuItem("Quick Look", shortcut: "Space") { [self] in
+                session.openQuickLook(for: item)
+            }
             if item.isDirectory {
                 MenuItem("Open") { [self] in openItem(item) }
             } else {

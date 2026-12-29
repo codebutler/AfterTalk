@@ -1528,6 +1528,9 @@ final class WASIMCPBridge {
                 "volume": .string(s.volumeName),
                 "path": .string("/" + s.pathComponents.joined(separator: "/")),
                 "item_count": .int(s.items.count),
+                "selected_names": .array(s.selectedItems.map { .string($0.name) }),
+                "quick_look_open": .bool(s.quickLook.isOpen),
+                "quick_look_item": s.quickLook.isOpen ? .string(s.quickLook.fileName) : .null,
             ])
         }
         let discoveredJSON: [WASIJSONValue] = appState.discoveredServers.map { s in
@@ -1670,6 +1673,52 @@ final class WASIMCPBridge {
             WASIVirtualEnvironment.shared.triggerNBPRefresh()
             return .successJSON(.object(["action": "refresh_nbp", "ok": true]))
 
+        case "quick_look", "browser.quick_look":
+            if let diskSession = appState.focusedDiskImageSession
+                ?? (appState.activeBrowserSession == nil ? appState.diskImageSessions.first(where: \.isOpen) : nil) {
+                if args["close"]?.boolValue == true {
+                    diskSession.closeContentViewer()
+                    return .successJSON(.object(["action": "quick_look", "quick_look_open": false, "ok": true]))
+                }
+                if let step = args["step"]?.intValue, step != 0 {
+                    diskSession.stepQuickLookSelection(delta: step)
+                } else if let name = (args["item"] ?? args["name"])?.stringValue,
+                          let target = diskSession.quickLookOrderedItems.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                    diskSession.selectedNodeIDs = [target.nodeID]
+                    diskSession.openQuickLook(for: target)
+                } else {
+                    diskSession.toggleQuickLook()
+                }
+                return .successJSON(.object([
+                    "action": "quick_look",
+                    "quick_look_open": .bool(diskSession.quickLook.isOpen),
+                    "quick_look_item": diskSession.quickLook.isOpen ? .string(diskSession.quickLook.fileName) : .null,
+                    "ok": true,
+                ]))
+            }
+            guard let session = appState.activeBrowserSession else {
+                throw WASIMCPError.invalidArgument("No open Finder or Disk Image browser window for quick_look.")
+            }
+            if args["close"]?.boolValue == true {
+                session.closeContentViewer()
+                return .successJSON(.object(["action": "quick_look", "quick_look_open": false, "ok": true]))
+            }
+            if let step = args["step"]?.intValue, step != 0 {
+                session.stepQuickLookSelection(delta: step)
+            } else if let name = (args["item"] ?? args["name"])?.stringValue,
+                      let target = session.quickLookOrderedItems.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                session.selectedNodeIDs = [target.nodeID]
+                session.openQuickLook(for: target)
+            } else {
+                session.toggleQuickLook()
+            }
+            return .successJSON(.object([
+                "action": "quick_look",
+                "quick_look_open": .bool(session.quickLook.isOpen),
+                "quick_look_item": session.quickLook.isOpen ? .string(session.quickLook.fileName) : .null,
+                "ok": true,
+            ]))
+
         case "set_appearance":
             let mode = (try reqString(args, "mode")).lowercased()
             switch mode {
@@ -1682,7 +1731,7 @@ final class WASIMCPBridge {
             return .successJSON(.object(["action": "set_appearance", "mode": .string(mode), "ok": true]))
 
         default:
-            throw WASIMCPError.invalidArgument("Unsupported gui_action '\(action)'. Expected open_window, close_window, refresh_nbp, or set_appearance.")
+            throw WASIMCPError.invalidArgument("Unsupported gui_action '\(action)'. Expected open_window, close_window, quick_look, refresh_nbp, or set_appearance.")
         }
     }
 
@@ -2326,11 +2375,14 @@ final class WASIMCPBridge {
         ),
         WASIMCPToolDescriptor(
             name: "gui_action",
-            description: "Perform an action in the live AfterTalk Platinum GUI (open_window, close_window, refresh_nbp, set_appearance).",
+            description: "Perform an action in the live AfterTalk Platinum GUI (open_window, close_window, quick_look, refresh_nbp, set_appearance).",
             inputSchema: objSchema(
                 properties: [
-                    "action": ["type": "string", "enum": ["open_window", "close_window", "refresh_nbp", "set_appearance"]],
+                    "action": ["type": "string", "enum": ["open_window", "close_window", "quick_look", "refresh_nbp", "set_appearance"]],
                     "window": ["type": "string", "description": "Window name for open_window/close_window: chooser, mcp_activity, settings, mcp_settings, appletalk_tools, script_editor, about."],
+                    "item": ["type": "string", "description": "Optional item name for quick_look."],
+                    "step": ["type": "integer", "description": "Optional relative step (-1 or +1) for quick_look."],
+                    "close": ["type": "boolean", "description": "Close Quick Look when true."],
                     "mode": ["type": "string", "enum": ["light", "dark", "system"], "description": "Appearance mode for set_appearance."],
                 ],
                 required: ["action"]
