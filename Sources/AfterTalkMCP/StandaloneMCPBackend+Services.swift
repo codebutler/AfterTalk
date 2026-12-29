@@ -11,6 +11,7 @@ public import MCP
 import AppleTalkCore
 import AFPServer
 import AppleTalkRouter
+import ClassicMacArchives
 import MacIPGateway
 import PAPProtocol
 import TimeServer
@@ -105,10 +106,18 @@ extension StandaloneMCPBackend {
                 cfg,
                 defaultInterface: configuration.defaultInterface
             )
-            let volumes: [any AFPServerVolume] = parsed.volumes.enumerated().map { idx, vol in
-                LocalFilesystemVolume(
+            let volumes: [any AFPServerVolume] = try parsed.volumes.enumerated().map { idx, vol in
+                let vid = UInt16(idx + 1)
+                if vol.isDiskImage {
+                    return try AFPVolumeFactory.makeDiskImageVolume(
+                        at: vol.localPath,
+                        volumeID: vid,
+                        name: vol.name.isEmpty ? nil : vol.name
+                    )
+                }
+                return LocalFilesystemVolume(
                     name: vol.name,
-                    volumeID: UInt16(idx + 1),
+                    volumeID: vid,
                     rootPath: URL(fileURLWithPath: vol.localPath),
                     readOnly: vol.readOnly,
                     isTimeMachineTarget: vol.isTimeMachineTarget,
@@ -511,6 +520,8 @@ extension StandaloneMCPBackend {
                 Value.object([
                     "volume_id": .int(Int(v.volumeID)),
                     "name": .string(v.name),
+                    "kind": .string(v.isDiskImage ? AFPSharedVolumeKind.diskImage.rawValue : AFPSharedVolumeKind.folder.rawValue),
+                    "is_disk_image": .bool(v.isDiskImage),
                     "is_read_only": .bool(v.isReadOnly),
                     "time_machine": .bool(v.isTimeMachineTarget),
                     "quota_mb": v.quotaMegabytes.map { .int(Int(clamping: $0)) } ?? .null,
@@ -520,10 +531,53 @@ extension StandaloneMCPBackend {
             return .object(["service_id": .string(serviceID), "count": .int(vols.count), "volumes": .array(vols)])
 
         case (.afpServer(let server, _, _), "add_volume"):
-            guard let localPath = (p["local_path"]?.stringValue ?? p["path"]?.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !localPath.isEmpty else {
-                throw AfterTalkMCPError.invalidArgument("'local_path' (or 'path') is required for add_volume.")
+            let explicitImagePath = p["image_path"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let rawPath = (explicitImagePath ?? p["local_path"]?.stringValue ?? p["path"]?.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawPath.isEmpty else {
+                throw AfterTalkMCPError.invalidArgument("'local_path' (or 'image_path' / 'path') is required for add_volume.")
             }
+            let localPath = MCPPathNormalizer.expandLocalPath(rawPath)
+            let explicitKind = p["kind"]?.stringValue?.lowercased()
+            let wantsDiskImage = (explicitImagePath != nil && !explicitImagePath!.isEmpty)
+                || explicitKind == "disk_image"
+                || explicitKind == "image"
+                || p["image"]?.boolValue == true
+                || p["is_disk_image"]?.boolValue == true
+                || AFPVolumeFactory.isDiskImageFile(at: localPath)
+
+            let audience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:)) ?? .localLANOnly
+            let allowGuest = await server.config.allowGuest
+
+            if wantsDiskImage {
+                let rawName = p["name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let vid = await server.allocateVolumeID()
+                let diskVol: DiskImageVolume
+                do {
+                    diskVol = try AFPVolumeFactory.makeDiskImageVolume(
+                        at: localPath,
+                        volumeID: vid,
+                        name: (rawName?.isEmpty == false) ? rawName : nil
+                    )
+                } catch {
+                    throw AfterTalkMCPError.invalidArgument("Failed to open classic disk image '\(localPath)': \(error)")
+                }
+                let access = AFPVolumeAccess(guestAllowed: allowGuest, guestReadOnly: true, p2pAudience: audience)
+                await server.addVolume(diskVol, access: access)
+                return .object([
+                    "service_id": .string(serviceID),
+                    "volume_id": .int(Int(vid)),
+                    "name": .string(diskVol.name),
+                    "kind": .string(AFPSharedVolumeKind.diskImage.rawValue),
+                    "is_disk_image": .bool(true),
+                    "container_format": .string(diskVol.containerFormat.rawValue),
+                    "is_read_only": .bool(true),
+                    "time_machine": .bool(false),
+                    "quota_mb": .null,
+                    "p2p_audience": .string(audience.rawValue),
+                    "ok": .bool(true),
+                ])
+            }
+
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: localPath, isDirectory: &isDir), isDir.boolValue else {
                 throw AfterTalkMCPError.invalidArgument("Directory does not exist: \(localPath)")
@@ -534,7 +588,6 @@ extension StandaloneMCPBackend {
             let readOnly = p["read_only"]?.boolValue ?? false
             let timeMachine = (p["time_machine"]?.boolValue ?? false) && !readOnly
             let quotaMB: UInt64? = p["quota_mb"]?.intValue.flatMap { $0 > 0 ? UInt64($0) : nil }
-            let audience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:)) ?? .localLANOnly
             let vid = await server.allocateVolumeID()
             let vol = LocalFilesystemVolume(
                 name: name,
@@ -544,13 +597,14 @@ extension StandaloneMCPBackend {
                 isTimeMachineTarget: timeMachine,
                 quotaMegabytes: quotaMB
             )
-            let allowGuest = await server.config.allowGuest
             let access = AFPVolumeAccess(guestAllowed: allowGuest, guestReadOnly: readOnly, p2pAudience: audience)
             await server.addVolume(vol, access: access)
             return .object([
                 "service_id": .string(serviceID),
                 "volume_id": .int(Int(vid)),
                 "name": .string(name),
+                "kind": .string(AFPSharedVolumeKind.folder.rawValue),
+                "is_disk_image": .bool(false),
                 "is_read_only": .bool(readOnly),
                 "time_machine": .bool(timeMachine),
                 "quota_mb": quotaMB.map { .int(Int(clamping: $0)) } ?? .null,

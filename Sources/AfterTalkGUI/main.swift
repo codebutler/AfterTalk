@@ -63,9 +63,23 @@ MainActor.assumeIsolated {
     let statusBar = StatusBarController(appState: appState)
     let scene = AfterTalkScene(state: appState)
 
-    // Wire OS Finder file drag-and-drop -> upload into focused browser window (with optional auto-decode)
-    // or open dropped HFS disk images (.dsk/.img/.smi) directly in Platinum Finder.
+    // Wire OS Finder file drag-and-drop:
+    // 1. When Settings -> AppleShare (File Sharing) is open and focused (or no browser is focused),
+    //    dropping a folder or classic disk image (.dsk/.img/.iso/.toast/.hda/.smi) adds it as a shared volume.
+    // 2. Otherwise upload into the focused AFP browser window (with optional auto-decode)
+    //    or open dropped HFS disk images directly in Platinum Finder.
     Application.onDropFile = { url in
+        let isFileSharingSettingsOpen = appState.showSettings
+            && appState.selectedSettingsTab == SettingsPane.appleShare.rawValue
+        let settingsFocused: Bool = {
+            if case .settings = appState._focusedWindow { return true }
+            return false
+        }()
+        if isFileSharingSettingsOpen && (settingsFocused || appState.focusedSession == nil) {
+            if appState.fileSharingService.addDroppedURL(url) {
+                return
+            }
+        }
         if let session = appState.focusedSession {
             session.uploadURLs([url], autoDecodeArchives: appState.autoDecodeArchivesOnUpload)
         } else if ClassicMacArchiveFormat.detect(filename: url.lastPathComponent) == .diskImage {

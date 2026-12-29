@@ -10,6 +10,7 @@ import Logging
 import AFPProtocol
 import AFPServer
 import AFPSession
+import ClassicMacArchives
 import Shared
 import AppleTalkCore
 import Utilities
@@ -686,6 +687,9 @@ struct AFPCommand: AsyncParsableCommand {
         @Option(name: [.short, .long], parsing: .upToNextOption, help: "Volume spec: local_path:VolumeName (can specify multiple)")
         var volume: [String] = []
 
+        @Option(name: .long, parsing: .upToNextOption, help: "Classic disk image to serve as a live read-only AFP volume (.dsk, .img, .iso, .toast, .hda, .smi; optional :VolumeName suffix; repeatable)")
+        var image: [String] = []
+
         @Option(name: .long, help: "AppleTalk transport (ethertalk, ltoudp, tashtalk, or tcp)")
         var transport: String = "ethertalk"
 
@@ -762,8 +766,8 @@ struct AFPCommand: AsyncParsableCommand {
         var disallowSamePassword: Bool = AFPServerConfig.Defaults.disallowSamePassword
 
         func validate() throws {
-            if volume.isEmpty {
-                throw ValidationError("At least one --volume is required")
+            if volume.isEmpty && image.isEmpty {
+                throw ValidationError("At least one --volume or --image is required")
             }
 
             let transportMode: String
@@ -780,8 +784,8 @@ struct AFPCommand: AsyncParsableCommand {
             if noGuest && authUser == nil {
                 throw ValidationError("--no-guest requires --auth-user to be set.")
             }
-            if timeMachine && readOnly {
-                throw ValidationError("--time-machine cannot be combined with --read-only.")
+            if timeMachine && (readOnly || volume.isEmpty) {
+                throw ValidationError("--time-machine requires at least one writable --volume and cannot be combined with --read-only.")
             }
             if let quotaMB, quotaMB == 0 {
                 throw ValidationError("--quota-mb must be a positive integer.")
@@ -833,6 +837,23 @@ struct AFPCommand: AsyncParsableCommand {
                 let quotaDesc = quotaMB.map { ", quota=\($0) MB" } ?? ""
                 let tmDesc = timeMachine ? ", Time Machine" : ""
                 logger.info("Volume: \(volumeName) -> \(url.path)\(tmDesc)\(quotaDesc)")
+            }
+
+            for rawImageSpec in image {
+                let (imagePath, explicitName) = AFPVolumeFactory.parseImageSpec(rawImageSpec)
+                do {
+                    let diskVol = try AFPVolumeFactory.makeDiskImageVolume(
+                        at: imagePath,
+                        volumeID: volumeID,
+                        name: explicitName
+                    )
+                    volumes.append(diskVol)
+                    volumeID += 1
+                    logger.info("Disk Image Volume (Read-Only): \(diskVol.name) -> \(imagePath) [\(diskVol.containerFormat.rawValue)]")
+                } catch {
+                    logger.error("Failed to open disk image '\(rawImageSpec)': \(error)")
+                    Self.exit(withError: ExitCode(1))
+                }
             }
 
             let authPassword = authPass ?? ProcessInfo.processInfo.environment["AFTERTALK_SERVER_PASSWORD"] ?? ""

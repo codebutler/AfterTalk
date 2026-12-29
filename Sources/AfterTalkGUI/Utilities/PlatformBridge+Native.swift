@@ -20,6 +20,7 @@ import Utilities
 import AppKit
 import Darwin
 import ServiceManagement
+import UniformTypeIdentifiers
 import UserNotifications
 #elseif os(Linux)
 import Glibc
@@ -448,6 +449,37 @@ extension PlatformBridge {
             return (name: name, path: url.path, readOnly: readOnly)
         }
         completion(picked)
+    }
+
+    static var supportsDiskImagePicker: Bool { true }
+
+    static func pickDiskImages(
+        completion: @escaping @MainActor ([URL]) -> Void
+    ) {
+        #if os(macOS)
+        let panel = NSOpenPanel()
+        panel.title = "Share Classic Disk Image"
+        panel.prompt = "Share Image"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        let exts = ["dsk", "img", "iso", "toast", "hda", "smi", "hfv", "bin"]
+        let types = exts.compactMap { UTType(filenameExtension: $0) }
+        if !types.isEmpty {
+            panel.allowedContentTypes = types
+        }
+        let urls = panel.runModal() == .OK ? panel.urls : []
+        completion(urls)
+        #else
+        let urls = runZenityFileDialog(
+            title: "Share Classic Disk Image",
+            isSave: false,
+            directoryOnly: false,
+            multiple: true,
+            defaultName: nil
+        )
+        completion(urls)
+        #endif
     }
 
     static func chooseOpenURLs(

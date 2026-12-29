@@ -93,6 +93,8 @@ enum ScreenshotCapture {
                 await runP2PCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_APPLESHARE_LIVE_CAPTURE"] == "1" {
                 await runAppleShareLiveCaptureSequence(appState: appState, outputDir: outputDir)
+            } else if ProcessInfo.processInfo.environment["AFTERTALK_DISK_IMAGE_SHARING_CAPTURE"] == "1" {
+                await runDiskImageSharingCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_SERVER_MESSAGES_CAPTURE"] == "1" {
                 await runServerMessagesCaptureSequence(appState: appState, outputDir: outputDir)
             } else if ProcessInfo.processInfo.environment["AFTERTALK_QUICKLOOK_CAPTURE"] == "1" {

@@ -420,9 +420,28 @@ public enum AFPP2PAudience: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// Backing storage kind for a configured AFP shared volume.
+///
+/// - `folder`: Standard host filesystem directory (``LocalFilesystemVolume``), supporting
+///   optional read-only mode, Time Machine `_adisk._tcp.` advertisement, and quota caps.
+/// - `diskImage`: Read-only classic Mac HFS disk image (``DiskImageVolume``) parsed from
+///   `.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, or NDIF containers. Always read-only
+///   (`kReadOnly` / `kFPVolLocked` `-5031`) and never a Time Machine target.
+public enum AFPSharedVolumeKind: String, Codable, CaseIterable, Sendable {
+    case folder = "folder"
+    case diskImage = "disk_image"
+
+    public var displayLabel: String {
+        switch self {
+        case .folder: return "Folder"
+        case .diskImage: return "Disk Image"
+        }
+    }
+}
+
 /// Persisted per-share volume configuration shared across frontends (`AfterTalkGUI`,
-/// `AfterTalkCLI`, `AfterTalkMCP`), including native Time Machine AFP target status
-/// (`_adisk._tcp.`) and optional volume quota cap in megabytes.
+/// `AfterTalkCLI`, `AfterTalkMCP`), including read-only classic disk image shares,
+/// native Time Machine AFP target status (`_adisk._tcp.`), and optional volume quota cap in megabytes.
 public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable {
     /// Megabytes per gigabyte (`1024 MiB = 1 GiB`, matching binary AFP/Time Machine byte math).
     public static let megabytesPerGigabyte: UInt64 = 1024
@@ -430,17 +449,24 @@ public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable 
     public let id: UUID
     public var name: String
     public var path: String
+    public var kind: AFPSharedVolumeKind
     public var p2pAudience: AFPP2PAudience
     public var isReadOnly: Bool
-    /// When `true` (and volume is writable), advertise this share via Bonjour `_adisk._tcp.`.
+    /// When `true` (and volume is a writable folder), advertise this share via Bonjour `_adisk._tcp.`.
     public var isTimeMachineTarget: Bool
-    /// Optional volume size cap in megabytes (`nil` = unlimited).
+    /// Optional volume size cap in megabytes (`nil` = unlimited; ignored for read-only disk images).
     public var quotaMegabytes: UInt64?
+
+    /// Convenience predicate returning `true` when this share is backed by a classic Mac disk image.
+    public var isDiskImage: Bool {
+        kind == .diskImage
+    }
 
     public init(
         id: UUID = UUID(),
         name: String,
         path: String,
+        kind: AFPSharedVolumeKind = .folder,
         p2pAudience: AFPP2PAudience = .localLANOnly,
         isReadOnly: Bool = false,
         isTimeMachineTarget: Bool = false,
@@ -449,10 +475,11 @@ public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable 
         self.id = id
         self.name = name
         self.path = path
+        self.kind = kind
         self.p2pAudience = p2pAudience
-        self.isReadOnly = isReadOnly
-        self.isTimeMachineTarget = isTimeMachineTarget
-        self.quotaMegabytes = (quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil
+        self.isReadOnly = (kind == .diskImage) ? true : isReadOnly
+        self.isTimeMachineTarget = (kind == .diskImage) ? false : isTimeMachineTarget
+        self.quotaMegabytes = (kind == .diskImage) ? nil : ((quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil)
     }
 
     public init(from decoder: any Decoder) throws {
@@ -460,11 +487,15 @@ public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable 
         id = try c.decode(UUID.self, forKey: .id)
         name = try c.decode(String.self, forKey: .name)
         path = try c.decode(String.self, forKey: .path)
+        let decodedKind = try c.decodeIfPresent(AFPSharedVolumeKind.self, forKey: .kind) ?? .folder
+        kind = decodedKind
         p2pAudience = try c.decodeIfPresent(AFPP2PAudience.self, forKey: .p2pAudience) ?? .localLANOnly
-        isReadOnly = try c.decodeIfPresent(Bool.self, forKey: .isReadOnly) ?? false
-        isTimeMachineTarget = try c.decodeIfPresent(Bool.self, forKey: .isTimeMachineTarget) ?? false
+        let decodedRO = try c.decodeIfPresent(Bool.self, forKey: .isReadOnly) ?? false
+        isReadOnly = (decodedKind == .diskImage) ? true : decodedRO
+        let decodedTM = try c.decodeIfPresent(Bool.self, forKey: .isTimeMachineTarget) ?? false
+        isTimeMachineTarget = (decodedKind == .diskImage) ? false : decodedTM
         let decodedQuota = try c.decodeIfPresent(UInt64.self, forKey: .quotaMegabytes)
-        quotaMegabytes = (decodedQuota ?? 0) > 0 ? decodedQuota : nil
+        quotaMegabytes = (decodedKind == .diskImage) ? nil : ((decodedQuota ?? 0) > 0 ? decodedQuota : nil)
     }
 
     /// Editable gigabytes string for Settings → AppleShare `Max Size (GB)` input fields.

@@ -130,7 +130,7 @@ public enum ClassicMacArchiveFormat: String, Equatable, Hashable, Sendable {
         if lower.hasSuffix(".zip") {
             return .macZip
         }
-        if lower.hasSuffix(".dsk") || lower.hasSuffix(".img") || lower.hasSuffix(".smi") || lower.hasSuffix(".hfv") {
+        if HFSVolume.isDiskImageFilename(lower) {
             return .diskImage
         }
         return nil

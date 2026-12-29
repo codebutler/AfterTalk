@@ -537,4 +537,88 @@ extension ScreenshotCapture {
         Application.quit()
     }
 
+    /// Captures Settings → AppleShare in Light and Dark Platinum showing classic Mac disk images
+    /// (`.iso`, `.dsk`, `.hda`) served as live read-only AFP volumes alongside shared folders.
+    static func runDiskImageSharingCaptureSequence(appState: AppState, outputDir: URL) async {
+        let initialAppearance = appState.appearanceOverride
+        let sharing = appState.fileSharingService
+        let savedVolumes = sharing.volumes
+        let savedRunning = sharing.isRunning
+        let savedReadOnly = sharing.readOnly
+        let savedAllowGuest = sharing.allowGuest
+        let savedServerName = sharing.serverName
+        let savedTCPAddress = sharing.boundTCPAddress
+        let savedSelectedIdx = sharing.selectedVolumeIndex
+
+        appState.showMainWindow = false
+        appState.selectScheme(10) // Lavender Platinum
+        appState.p2pService.seedDemo()
+
+        sharing.serverName = "Macintosh Quadra"
+        sharing.enableTCP = true
+        sharing.boundTCPAddress = "192.168.1.42"
+        sharing.allowGuest = true
+        sharing.authUsername = "admin"
+        sharing.readOnly = false
+        sharing.isRunning = true
+        sharing.volumes = [
+            SharedVolumeConfig(
+                name: "Software Archive",
+                path: "/Users/Shared/Software Archive",
+                kind: .folder,
+                p2pAudience: .trustedReadOnly
+            ),
+            SharedVolumeConfig(
+                name: "Mac OS 9.2.2 Install",
+                path: "/Users/Shared/Images/MacOS922.iso",
+                kind: .diskImage,
+                p2pAudience: .localLANOnly
+            ),
+            SharedVolumeConfig(
+                name: "System 7.5.3 Tools",
+                path: "/Users/Shared/Images/DiskTools.dsk",
+                kind: .diskImage,
+                p2pAudience: .trustedReadOnly
+            ),
+            SharedVolumeConfig(
+                name: "BlueSCSI Games HD",
+                path: "/Users/Shared/Images/GamesHD.hda",
+                kind: .diskImage,
+                p2pAudience: .publicReadOnly
+            ),
+        ]
+        sharing.selectedVolumeIndex = 1 // Highlight "Mac OS 9.2.2 Install" disk image
+
+        appState.selectedSettingsTab = 2 // AppleShare
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+
+        // 1. Light Platinum: Settings → AppleShare with mixed folders & classic disk images
+        appState.appearanceOverride = .light
+        appState.applyCurrentAppearance()
+        await waitFrames(450)
+        await snap("settings-appleshare-disk-images-light.png", in: outputDir, focusedOnly: true)
+
+        // 2. Dark Platinum: Settings → AppleShare with mixed folders & classic disk images
+        appState.appearanceOverride = .dark
+        appState.applyCurrentAppearance()
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+        await waitFrames(450)
+        await snap("settings-appleshare-disk-images-dark.png", in: outputDir, focusedOnly: true)
+
+        // Restore state
+        appState.showSettings = false
+        sharing.volumes = savedVolumes
+        sharing.isRunning = savedRunning
+        sharing.readOnly = savedReadOnly
+        sharing.allowGuest = savedAllowGuest
+        sharing.serverName = savedServerName
+        sharing.boundTCPAddress = savedTCPAddress
+        sharing.selectedVolumeIndex = savedSelectedIdx
+        appState.appearanceOverride = initialAppearance
+        appState.applyCurrentAppearance()
+        await waitFrames(150)
+        Application.quit()
+    }
+
 }

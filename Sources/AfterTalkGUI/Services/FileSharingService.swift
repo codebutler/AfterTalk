@@ -175,9 +175,10 @@ final class FileSharingService {
         selectedVolumeIndex = volumes.isEmpty ? -1 : 0
     }
 
-    /// Effective read-only status for `volume`, combining global `readOnly` and per-folder `isReadOnly`.
+    /// Effective read-only status for `volume`, combining global `readOnly`, per-folder
+    /// `isReadOnly`, and immutable read-only status for classic disk image volumes.
     func effectiveReadOnly(for volume: SharedVolumeConfig) -> Bool {
-        readOnly || volume.isReadOnly
+        readOnly || volume.isReadOnly || volume.isDiskImage
     }
 
     /// Add a shared folder from the UI. When AppleShare is already running, registers the
@@ -188,10 +189,78 @@ final class FileSharingService {
         addVolume(name: name, path: resolvedPath)
     }
 
-    /// Add a shared folder by display name and backend path (native filesystem path or
-    /// browser File System Access `fsa://` handle). Registers it live on `AFPServerCore`
+    /// Add a classic Mac disk image (`.dsk`, `.img`, `.iso`, `.toast`, `.hda`, `.smi`, `.hfv`,
+    /// Disk Copy 4.2, or NDIF) as a live read-only AFP volume. Automatically validates the image
+    /// and adopts its HFS Master Directory Block volume name when `explicitName` is nil/blank.
+    @discardableResult
+    func addDiskImage(url: URL, explicitName: String? = nil) -> Bool {
+        let resolvedPath = url.isFileURL ? url.path : url.absoluteString
+        return addDiskImage(path: resolvedPath, explicitName: explicitName)
+    }
+
+    /// Add a classic Mac disk image by path as a live read-only AFP volume.
+    @discardableResult
+    func addDiskImage(path: String, explicitName: String? = nil) -> Bool {
+        guard !volumes.contains(where: { $0.path == path }) else { return false }
+        let probedName: String
+        switch probeDiskImageVolumeName(at: path) {
+        case .success(let detectedName):
+            probedName = detectedName
+            errorMessage = ""
+        case .failure(let error):
+            errorMessage = PlatinumForm.friendlyError(error)
+            return false
+        }
+        let trimmedOverride = explicitName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedName = trimmedOverride.isEmpty ? probedName : trimmedOverride
+        let vol = SharedVolumeConfig(
+            name: resolvedName,
+            path: path,
+            kind: .diskImage,
+            isReadOnly: true
+        )
+        volumes.append(vol)
+        selectedVolumeIndex = Int32(volumes.count - 1)
+        persistConfig()
+        if isRunning, let core = serverCore {
+            let guestAllowed = allowGuest
+            Task { @MainActor [weak self] in
+                guard let self, self.serverCore != nil else { return }
+                await self.registerLiveVolume(vol, on: core, effectiveReadOnly: true, guestAllowed: guestAllowed)
+            }
+        }
+        return true
+    }
+
+    /// Handle an OS drag-and-drop URL dropped onto **Settings → AppleShare**:
+    /// adds directories as shared folders and supported disk image files as read-only AFP volumes.
+    /// Returns `true` if the dropped URL was recognized and handled.
+    @discardableResult
+    func addDroppedURL(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        if validateSharedFolderPath(url.path) {
+            addVolume(url: url)
+            return true
+        }
+        if isDiskImageFilePath(url.path) {
+            return addDiskImage(url: url)
+        }
+        return false
+    }
+
+    /// Add a shared folder or disk image by display name and backend path (native filesystem path
+    /// or browser File System Access `fsa://` handle). Registers it live on `AFPServerCore`
     /// when AppleShare is running.
-    func addVolume(name rawName: String, path: String, isReadOnly: Bool = false) {
+    func addVolume(
+        name rawName: String,
+        path: String,
+        isReadOnly: Bool = false,
+        kind: AFPSharedVolumeKind = .folder
+    ) {
+        if kind == .diskImage {
+            _ = addDiskImage(path: path, explicitName: rawName)
+            return
+        }
         let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = trimmed.isEmpty ? "Shared" : trimmed
         guard !volumes.contains(where: { $0.path == path }) else { return }
@@ -202,7 +271,7 @@ final class FileSharingService {
             }
             errorMessage = ""
         }
-        let vol = SharedVolumeConfig(name: name, path: path, isReadOnly: isReadOnly)
+        let vol = SharedVolumeConfig(name: name, path: path, kind: .folder, isReadOnly: isReadOnly)
         volumes.append(vol)
         selectedVolumeIndex = Int32(volumes.count - 1)
         persistConfig()
@@ -216,31 +285,47 @@ final class FileSharingService {
         }
     }
 
-    /// Add a shared folder asynchronously (used by MCP live `add_volume` action), registering
-    /// it immediately on the running `AFPServerCore` when active.
+    /// Add a shared folder or disk image asynchronously (used by MCP live `add_volume` action),
+    /// registering it immediately on the running `AFPServerCore` when active.
     @discardableResult
     func addVolumeLive(
         name: String,
         path: String,
+        kind: AFPSharedVolumeKind = .folder,
         isReadOnly: Bool = false,
         p2pAudience: AFPP2PAudience = .localLANOnly,
         isTimeMachineTarget: Bool = false,
         quotaMegabytes: UInt64? = nil
     ) async -> (volume: SharedVolumeConfig, volumeID: UInt16?)? {
-        guard validateSharedFolderPath(path) else {
-            errorMessage = "Folder does not exist: \(path)"
-            return nil
-        }
         guard !volumes.contains(where: { $0.path == path }) else { return nil }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedName = trimmed.isEmpty ? (URL(fileURLWithPath: path).lastPathComponent) : trimmed
+        let resolvedName: String
+        if kind == .diskImage {
+            switch probeDiskImageVolumeName(at: path) {
+            case .success(let detectedName):
+                resolvedName = trimmed.isEmpty ? detectedName : trimmed
+            case .failure(let error):
+                errorMessage = PlatinumForm.friendlyError(error)
+                return nil
+            }
+        } else {
+            guard validateSharedFolderPath(path) else {
+                errorMessage = "Folder does not exist: \(path)"
+                return nil
+            }
+            let fallback = URL(fileURLWithPath: path).lastPathComponent
+            resolvedName = trimmed.isEmpty ? (fallback.isEmpty ? "Shared" : fallback) : trimmed
+        }
+
+        let effectiveRO = (kind == .diskImage) ? true : isReadOnly
         let vol = SharedVolumeConfig(
             name: resolvedName.isEmpty ? "Shared" : resolvedName,
             path: path,
+            kind: kind,
             p2pAudience: p2pAudience,
-            isReadOnly: isReadOnly,
-            isTimeMachineTarget: isTimeMachineTarget && !isReadOnly,
-            quotaMegabytes: quotaMegabytes
+            isReadOnly: effectiveRO,
+            isTimeMachineTarget: (kind == .diskImage) ? false : (isTimeMachineTarget && !effectiveRO),
+            quotaMegabytes: (kind == .diskImage) ? nil : quotaMegabytes
         )
         errorMessage = ""
         volumes.append(vol)
@@ -347,12 +432,13 @@ final class FileSharingService {
         quotaMegabytes: UInt64?? = nil
     ) {
         guard index >= 0, index < volumes.count else { return }
+        let isImage = volumes[index].isDiskImage
         if let name { volumes[index].name = name }
-        if let isReadOnly { volumes[index].isReadOnly = isReadOnly }
+        if let isReadOnly { volumes[index].isReadOnly = isImage ? true : isReadOnly }
         if let p2pAudience { volumes[index].p2pAudience = p2pAudience }
-        if let isTimeMachineTarget { volumes[index].isTimeMachineTarget = isTimeMachineTarget }
+        if let isTimeMachineTarget { volumes[index].isTimeMachineTarget = isImage ? false : isTimeMachineTarget }
         if let quotaMegabytes {
-            volumes[index].quotaMegabytes = (quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil
+            volumes[index].quotaMegabytes = isImage ? nil : ((quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil)
         }
         let updated = volumes[index]
         persistConfig()
@@ -409,15 +495,16 @@ final class FileSharingService {
             return nil
         }()
         guard let idx = matchIndex else { return false }
+        let isImage = volumes[idx].isDiskImage
         if let newName {
             let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { volumes[idx].name = trimmed }
         }
-        if let isReadOnly { volumes[idx].isReadOnly = isReadOnly }
+        if let isReadOnly { volumes[idx].isReadOnly = isImage ? true : isReadOnly }
         if let p2pAudience { volumes[idx].p2pAudience = p2pAudience }
-        if let isTimeMachineTarget { volumes[idx].isTimeMachineTarget = isTimeMachineTarget }
+        if let isTimeMachineTarget { volumes[idx].isTimeMachineTarget = isImage ? false : isTimeMachineTarget }
         if let quotaMegabytes {
-            volumes[idx].quotaMegabytes = (quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil
+            volumes[idx].quotaMegabytes = isImage ? nil : ((quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil)
         }
         let updated = volumes[idx]
         persistConfig()
@@ -466,7 +553,8 @@ final class FileSharingService {
                     p2pAudience: vol.p2pAudience
                 ),
                 isTimeMachineTarget: vol.isTimeMachineTarget && !effectiveRO,
-                quotaMegabytes: vol.quotaMegabytes
+                quotaMegabytes: vol.isDiskImage ? nil : vol.quotaMegabytes,
+                isDiskImage: vol.isDiskImage
             )
         }
     }

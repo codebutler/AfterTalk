@@ -152,13 +152,21 @@ extension GUIMCPBackend {
                         svc.serverName = parsed.config.serverName
                     }
                     if !parsed.volumes.isEmpty {
-                        svc.volumes = parsed.volumes.map {
-                            SharedVolumeConfig(
-                                name: $0.name,
-                                path: $0.localPath,
-                                isReadOnly: $0.readOnly,
-                                isTimeMachineTarget: $0.isTimeMachineTarget,
-                                quotaMegabytes: $0.quotaMegabytes
+                        svc.volumes = try parsed.volumes.map { volSpec in
+                            let resolvedName: String
+                            if volSpec.isDiskImage && volSpec.name.isEmpty {
+                                let probed = try AFPVolumeFactory.probeDiskImage(at: volSpec.localPath)
+                                resolvedName = probed.volumeName
+                            } else {
+                                resolvedName = volSpec.name
+                            }
+                            return SharedVolumeConfig(
+                                name: resolvedName,
+                                path: volSpec.localPath,
+                                kind: volSpec.kind,
+                                isReadOnly: volSpec.readOnly,
+                                isTimeMachineTarget: volSpec.isTimeMachineTarget,
+                                quotaMegabytes: volSpec.quotaMegabytes
                             )
                         }
                         svc.selectedVolumeIndex = 0

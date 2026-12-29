@@ -1901,6 +1901,19 @@ extension FileSharingService {
         return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
     }
 
+    func isDiskImageFilePath(_ path: String) -> Bool {
+        AFPVolumeFactory.isDiskImageFile(at: path)
+    }
+
+    func probeDiskImageVolumeName(at path: String) -> Result<String, any Error> {
+        do {
+            let probed = try AFPVolumeFactory.probeDiskImage(at: path)
+            return .success(probed.volumeName)
+        } catch {
+            return .failure(error)
+        }
+    }
+
     func attachLocalFilesystemVolume(
         core: AFPServerCore,
         vol: SharedVolumeConfig,
@@ -1908,20 +1921,23 @@ extension FileSharingService {
         effectiveReadOnly: Bool,
         guestAllowed: Bool
     ) async -> UInt16 {
-        let fsVol = LocalFilesystemVolume(
-            name: vol.name,
-            volumeID: vid,
-            rootPath: URL(fileURLWithPath: vol.path),
-            readOnly: effectiveReadOnly,
-            isTimeMachineTarget: vol.isTimeMachineTarget && !effectiveReadOnly,
-            quotaMegabytes: vol.quotaMegabytes
-        )
+        let serverVol: any AFPServerVolume
+        do {
+            serverVol = try AFPVolumeFactory.makeVolume(
+                from: vol,
+                volumeID: vid,
+                forceReadOnly: effectiveReadOnly
+            )
+        } catch {
+            errorMessage = PlatinumForm.friendlyError(error)
+            return vid
+        }
         let access = AFPVolumeAccess(
             guestAllowed: guestAllowed,
-            guestReadOnly: effectiveReadOnly,
+            guestReadOnly: effectiveReadOnly || vol.isDiskImage,
             p2pAudience: vol.p2pAudience
         )
-        await core.addVolume(fsVol, access: access)
+        await core.addVolume(serverVol, access: access)
         return vid
     }
 
@@ -1942,20 +1958,19 @@ extension FileSharingService {
         var assignedIDs: [UUID: UInt16] = [:]
         var nextVolID: UInt16 = 1
         for vol in volumes {
-            var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: vol.path, isDirectory: &isDir), isDir.boolValue else {
-                errorMessage = "Folder does not exist: \(vol.path)"
+            let effectiveRO = effectiveReadOnly(for: vol)
+            let createdVol: any AFPServerVolume
+            do {
+                createdVol = try AFPVolumeFactory.makeVolume(
+                    from: vol,
+                    volumeID: nextVolID,
+                    forceReadOnly: effectiveRO
+                )
+            } catch {
+                errorMessage = PlatinumForm.friendlyError(error)
                 return
             }
-            let effectiveRO = effectiveReadOnly(for: vol)
-            serverVolumes.append(LocalFilesystemVolume(
-                name: vol.name,
-                volumeID: nextVolID,
-                rootPath: URL(fileURLWithPath: vol.path),
-                readOnly: effectiveRO,
-                isTimeMachineTarget: vol.isTimeMachineTarget && !effectiveRO,
-                quotaMegabytes: vol.quotaMegabytes
-            ))
+            serverVolumes.append(createdVol)
             volumeAccess[nextVolID] = AFPVolumeAccess(
                 guestAllowed: allowGuest,
                 guestReadOnly: effectiveRO,

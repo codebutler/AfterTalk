@@ -267,6 +267,8 @@ public struct AFPServerVolumeSnapshot: Sendable, Equatable {
     public var isTimeMachineTarget: Bool
     /// Optional volume size cap in megabytes (1 MiB = 1,048,576 bytes).
     public var quotaMegabytes: UInt64?
+    /// Whether this volume is backed by a read-only classic Mac disk image.
+    public var isDiskImage: Bool
 
     public init(
         volumeID: UInt16,
@@ -274,14 +276,16 @@ public struct AFPServerVolumeSnapshot: Sendable, Equatable {
         isReadOnly: Bool,
         access: AFPVolumeAccess,
         isTimeMachineTarget: Bool = false,
-        quotaMegabytes: UInt64? = nil
+        quotaMegabytes: UInt64? = nil,
+        isDiskImage: Bool = false
     ) {
         self.volumeID = volumeID
         self.name = name
-        self.isReadOnly = isReadOnly
+        self.isReadOnly = isDiskImage ? true : isReadOnly
         self.access = access
-        self.isTimeMachineTarget = isTimeMachineTarget
-        self.quotaMegabytes = quotaMegabytes
+        self.isTimeMachineTarget = isDiskImage ? false : isTimeMachineTarget
+        self.quotaMegabytes = isDiskImage ? nil : quotaMegabytes
+        self.isDiskImage = isDiskImage
     }
 }
 
@@ -303,15 +307,17 @@ final class AFPServerSharedState: @unchecked Sendable {
         var quotaMegabytes: UInt64?
 
         var volumeID: UInt16 { volume.volumeID }
+        var isDiskImage: Bool { volume.isDiskImage }
 
         var snapshot: AFPServerVolumeSnapshot {
             AFPServerVolumeSnapshot(
                 volumeID: volumeID,
                 name: name,
-                isReadOnly: isReadOnly,
+                isReadOnly: isDiskImage ? true : isReadOnly,
                 access: access,
-                isTimeMachineTarget: isTimeMachineTarget,
-                quotaMegabytes: quotaMegabytes
+                isTimeMachineTarget: isDiskImage ? false : isTimeMachineTarget,
+                quotaMegabytes: isDiskImage ? nil : quotaMegabytes,
+                isDiskImage: isDiskImage
             )
         }
     }
@@ -469,11 +475,17 @@ final class AFPServerSharedState: @unchecked Sendable {
                 return nil
             }
             if let name { liveVolumes[idx].name = name }
-            if let isReadOnly { liveVolumes[idx].isReadOnly = isReadOnly }
+            if let isReadOnly {
+                liveVolumes[idx].isReadOnly = liveVolumes[idx].isDiskImage ? true : isReadOnly
+            }
             if let access { liveVolumes[idx].access = access }
-            if let isTimeMachineTarget { liveVolumes[idx].isTimeMachineTarget = isTimeMachineTarget }
+            if let isTimeMachineTarget {
+                liveVolumes[idx].isTimeMachineTarget = liveVolumes[idx].isDiskImage ? false : isTimeMachineTarget
+            }
             if let quotaMegabytes {
-                liveVolumes[idx].quotaMegabytes = (quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil
+                liveVolumes[idx].quotaMegabytes = liveVolumes[idx].isDiskImage
+                    ? nil
+                    : ((quotaMegabytes ?? 0) > 0 ? quotaMegabytes : nil)
             }
             return liveVolumes[idx]
         }

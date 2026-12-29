@@ -43,14 +43,28 @@ public struct AFPVolumeError: Error, Sendable {
     public static let diskFull = AFPVolumeError(.diskFull)
 }
 
-/// Volume info returned by getVolumeInfo()
+/// Volume info returned by `AFPServerVolume.getVolumeInfo()` for `FPOpenVol` (`0x18`) and
+/// `FPGetVolParms` (`0x11`) (*Inside AppleTalk, Second Edition*, Ch. 13, pp. 13-102–13-103,
+/// 13-121–13-122; *AFP Version 2.1*, p. 8; *Inside Macintosh: Files*, Ch. 2, pp. 2-59–2-62).
 public struct VolumeInfo: Sendable {
+    /// Volume attribute flags (`AFPVolumeAttributes`, bit 0 = `kReadOnly`).
     public var attributes: UInt16 = 0
+    /// AFP creation timestamp (signed 32-bit seconds since 2000-01-01 00:00:00 UTC).
     public var creationDate: UInt32 = 0
+    /// AFP last-modification timestamp (signed 32-bit seconds since 2000-01-01 00:00:00 UTC).
     public var modificationDate: UInt32 = 0
+    /// AFP last-backup timestamp (`FPGetVolParms` bit 4 `0x0010`; `0x80000000` = never backed up,
+    /// *Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-10).
+    public var backupDate: UInt32 = 0x8000_0000
+    /// Available free space in bytes (`0` for read-only disk images).
     public var freeBytes: UInt64 = 0
+    /// Total volume capacity in bytes.
     public var totalBytes: UInt64 = 0
+    /// Allocation block size in bytes (`FPGetVolParms` bit 11 `0x0800`, AFP 2.2+).
     public var blockSize: UInt32 = 4096
+    /// CNID of the blessed System Folder from HFS MDB `drFndrInfo[0]` (`0` when unblessed or
+    /// not applicable; *Inside Macintosh: Files*, Ch. 2, p. 2-61).
+    public var blessedDirectoryID: UInt32 = 0
 
     public init() {}
 }
@@ -194,6 +208,9 @@ public protocol AFPServerVolume: Sendable {
     var name: String { get }
     var volumeID: UInt16 { get }
     var isReadOnly: Bool { get }
+    /// Whether this volume is backed by a read-only classic Mac disk image (`.dsk`, `.img`,
+    /// `.iso`, `.toast`, `.hda`, `.smi`, NDIF) rather than a host directory.
+    var isDiskImage: Bool { get }
     /// Whether this volume is advertised as an Apple Time Machine AFP target (`_adisk._tcp.`).
     var isTimeMachineTarget: Bool { get }
     /// Optional volume size cap in megabytes (1 MiB = 1,048,576 bytes).
@@ -238,6 +255,7 @@ public protocol AFPServerVolume: Sendable {
 }
 
 extension AFPServerVolume {
+    public var isDiskImage: Bool { false }
     public var isTimeMachineTarget: Bool { false }
     public var quotaMegabytes: UInt64? { nil }
 
