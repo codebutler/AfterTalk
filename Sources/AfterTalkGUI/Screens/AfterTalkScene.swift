@@ -20,6 +20,10 @@ struct AfterTalkScene: Scene {
         // Load system icon textures on first frame (Metal device is ready by now)
         SystemIconTextures.shared.loadAll()
 
+        #if os(WASI)
+        WASIVirtualEnvironment.isNetworkMapVisible = state.isNetworkMapVisible
+        #endif
+
         state._focusedGetInfo = nil
 
         // Render Platinum Widget Gallery if launched with --widget-gallery

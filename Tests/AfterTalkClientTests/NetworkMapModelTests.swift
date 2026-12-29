@@ -876,4 +876,90 @@ final class NetworkMapModelTests: XCTestCase {
         XCTAssertFalse(hub.supportsClipboardSync)
         XCTAssertFalse(hub.supportsClipboardTyping)
     }
+
+    // MARK: - Live Per-Node & Per-Interface Packet Counter Propagation
+
+    func testNBPEntityAndPortPacketCountersPropagateWithoutMultiplication() {
+        // System 7.5.5 registers 3 NBP entities on the same (65280, 142) address over wasm0;
+        // merging them into one device card must preserve the exact per-node RX/TX counters
+        // rather than multiplying by 3, while still adding any MacIP lease counter cleanly.
+        let input = NetworkMapInput(
+            hubName: "AfterTalk",
+            localPorts: [
+                NetworkMapPortInput(
+                    id: "port:etherTalk:wasm0",
+                    label: "EtherTalk (wasm0)",
+                    fabric: .etherTalk,
+                    interfaceName: "wasm0",
+                    isActive: true,
+                    rxPacketCounter: 18,
+                    txPacketCounter: 24
+                ),
+            ],
+            nbpEntities: [
+                NetworkMapNBPEntityInput(
+                    id: "s7-afp", object: "System 7.5.5", type: "AFPServer",
+                    network: 65280, node: 142, socket: 250, interfaceName: "wasm0",
+                    isAFP: true, rxPacketCounter: 10, txPacketCounter: 12
+                ),
+                NetworkMapNBPEntityInput(
+                    id: "s7-ws", object: "System 7.5.5", type: "Workstation",
+                    network: 65280, node: 142, socket: 4, interfaceName: "wasm0",
+                    rxPacketCounter: 10, txPacketCounter: 12
+                ),
+                NetworkMapNBPEntityInput(
+                    id: "s7-ppc", object: "System 7.5.5", type: "PPCToolBox",
+                    network: 65280, node: 142, socket: 70, interfaceName: "wasm0",
+                    rxPacketCounter: 10, txPacketCounter: 12
+                ),
+                NetworkMapNBPEntityInput(
+                    id: "s6-ws", object: "System 6.0.8", type: "Workstation",
+                    network: 65280, node: 88, socket: 4, interfaceName: "wasm0",
+                    rxPacketCounter: 5, txPacketCounter: 4
+                ),
+            ],
+            remoteControlHosts: [
+                NetworkMapRemoteHostInput(
+                    id: "rc-s7", name: "System 7.5.5", zone: "*",
+                    network: 65280, node: 142, interfaceName: "wasm0",
+                    hasANA: true, rxPacketCounter: 10, txPacketCounter: 12
+                ),
+            ],
+            macIPLeases: [
+                NetworkMapMacIPLeaseInput(
+                    ipAddress: "10.0.2.201", network: 65280, node: 88,
+                    interfaceName: "wasm0", packetCounter: 7
+                ),
+            ]
+        )
+
+        let snap = NetworkMapSnapshot.build(from: input)
+
+        let portNode = snap.nodes.first { $0.id == "port:etherTalk:wasm0" }
+        XCTAssertNotNil(portNode)
+        XCTAssertEqual(portNode?.rxPacketCounter, 18)
+        XCTAssertEqual(portNode?.txPacketCounter, 24)
+        XCTAssertEqual(portNode?.packetCounter, 42)
+
+        let sys7 = snap.nodes.first { $0.title == "System 7.5.5" }
+        XCTAssertNotNil(sys7)
+        XCTAssertEqual(sys7?.rxPacketCounter, 10)
+        XCTAssertEqual(sys7?.txPacketCounter, 12)
+        XCTAssertEqual(sys7?.packetCounter, 22)
+
+        let sys6 = snap.nodes.first { $0.title == "System 6.0.8" }
+        XCTAssertNotNil(sys6)
+        XCTAssertEqual(sys6?.rxPacketCounter, 5)
+        XCTAssertEqual(sys6?.txPacketCounter, 4)
+        // 5 RX + 4 TX = 9 DDP peer packets + 7 MacIP lease packets = 16 total
+        XCTAssertEqual(sys6?.packetCounter, 16)
+
+        assertBothOrientationsValid(snap)
+        for orientation in NetworkMapOrientation.allCases {
+            let layout = NetworkMapLayoutEngine.layout(snapshot: snap, orientation: orientation)
+            XCTAssertNotNil(layout.wirePath(fromHubTo: sys7!.id))
+            XCTAssertNotNil(layout.wirePath(fromHubTo: sys6!.id))
+            XCTAssertNotNil(layout.wirePath(fromHubTo: portNode!.id))
+        }
+    }
 }

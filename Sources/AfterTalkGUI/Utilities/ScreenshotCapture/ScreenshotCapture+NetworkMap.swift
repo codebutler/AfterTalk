@@ -324,6 +324,40 @@ extension ScreenshotCapture {
             await snap("02c-network-map-drop-print-\(suffix).png", in: outputDir, focusedOnly: true)
             appState.networkMapState.demoHoveredDropAction = nil
 
+            // 2d. Multi-fabric Network Map — Live Packet Pulses & Transceiver TX/RX LEDs
+            // Exercises real AppleTalkInterfaceTrafficRegistry -> buildNetworkMapSnapshot ->
+            // NetworkMapModel -> updateTrafficPulses -> GPU pulse & 7x7 LED jewel rendering!
+            appState.networkMapState.selectedNodeID = nil
+            await waitFrames(180)
+            let tashTalkIface = TashTalkConstants.interfaceString(device: "/dev/cu.usbserial-FT1")
+            // Stagger real TX/RX packets across EtherTalk and LocalTalk so pulses are visibly
+            // mid-flight on both the top trunk and colored fabric rails while LEDs glow green/amber!
+            AppleTalkInterfaceTrafficRegistry.shared.recordTx(
+                interface: "en0",
+                destinationNetwork: 100,
+                destinationNode: 42
+            )
+            AppleTalkInterfaceTrafficRegistry.shared.recordTx(
+                interface: tashTalkIface,
+                destinationNetwork: 200,
+                destinationNode: 88
+            )
+            await waitFrames(380)
+            AppleTalkInterfaceTrafficRegistry.shared.recordRx(
+                interface: "en0",
+                sourceNetwork: 100,
+                sourceNode: 55
+            )
+            AppleTalkInterfaceTrafficRegistry.shared.recordTx(
+                interface: "en0",
+                destinationNetwork: 100,
+                destinationNode: 71
+            )
+            await waitFrames(140)
+            await snap("02d-network-map-live-activity-\(suffix).png", in: outputDir, focusedOnly: true)
+            // Wait for pulses and LEDs to settle cleanly back to idle (0% idle CPU)
+            await waitFrames(1500)
+
             // 3. Multi-fabric Network Map — Left-to-Right Orientation
             appState.setNetworkMapOrientation(.leftToRight, persist: false)
             await waitFrames(350)
@@ -401,6 +435,7 @@ extension ScreenshotCapture {
         appState.ppcService.isDemoMode = false
         appState.ppcService.hosts = []
         appState.networkMapState.demoDeviceHints = [:]
+        AppleTalkInterfaceTrafficRegistry.shared.resetForTesting()
         appState.showMainWindow = false
         await waitFrames(150)
         Application.quit()

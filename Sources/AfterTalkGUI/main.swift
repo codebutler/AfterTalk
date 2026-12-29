@@ -59,6 +59,9 @@ MainActor.assumeIsolated {
 
     let appState = AppState(isInteractiveMockMode: ScreenshotCapture.isInteractiveMockMode)
     appState.refreshInterfaces()
+    AppleTalkInterfaceTrafficRegistry.shared.setPacketObserver {
+        Application.requestRedraw()
+    }
     parseWidgetGalleryArgs(into: appState)
     let statusBar = StatusBarController(appState: appState)
     let scene = AfterTalkScene(state: appState)

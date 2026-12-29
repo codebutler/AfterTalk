@@ -776,4 +776,85 @@ struct AppleTalkNodeTests {
         #expect(decoded.summary.contains("TReq+XO+TRel=8m"))
         #expect(decoded.details.contains(where: { $0.field == "ATP TRel Timeout" && $0.value == "8m (4)" }))
     }
+
+    @Test("AppleTalkNode tracks per-peer and interface DDP RX/TX packet counters (ignoring broadcast peer 0xFF)")
+    func trafficCountersTrackPerPeerAndInterfaceExcludingBroadcast() async throws {
+        let lan = NodeTestSwitch()
+        let a = lan.node(1)
+        let b = lan.node(2)
+        defer { a.close(); b.close() }
+
+        final class HitCounter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func inc() { lock.withLock { value += 1 } }
+            var count: Int { lock.withLock { value } }
+        }
+        let observerHits = HitCounter()
+        a.setTrafficObserver {
+            observerHits.inc()
+        }
+
+        let sockA = try await a.openSocket(200)
+        let sockB = try await b.openSocket(200)
+        let addrA = try #require(a.address)
+        let addrB = try #require(b.address)
+
+        // 1. Unicast A -> B (2 datagrams)
+        let dstB = AppleTalkAddress(network: addrB.network, node: addrB.node, socket: 200)
+        try await sockA.sendDDP(destination: dstB, sourceSocket: 200, protocolType: 3, payload: Data([1]))
+        try await sockA.sendDDP(destination: dstB, sourceSocket: 200, protocolType: 3, payload: Data([2]))
+        _ = try #require(try await read(sockB))
+        _ = try #require(try await read(sockB))
+
+        // 2. Unicast B -> A (1 reply datagram)
+        let dstA = AppleTalkAddress(network: addrA.network, node: addrA.node, socket: 200)
+        try await sockB.sendDDP(destination: dstA, sourceSocket: 200, protocolType: 3, payload: Data([3]))
+        _ = try #require(try await read(sockA))
+
+        // 3. Broadcast from A (node == 0xFF): counts in interface TX, NEVER in peerCounts
+        let bcast = AppleTalkAddress(network: 0, node: 0xFF, socket: 200)
+        try await sockA.sendDDP(destination: bcast, sourceSocket: 200, protocolType: 3, payload: Data([4]))
+        _ = try #require(try await read(sockB))
+
+        // 4. Intranode self-delivery on A: does not increment wire TX/RX counters
+        let selfBefore = a.trafficSnapshot
+        try await sockA.sendDDP(destination: dstA, sourceSocket: 200, protocolType: 3, payload: Data([5]))
+        _ = try #require(try await read(sockA))
+        let snapA = a.trafficSnapshot
+        let snapB = b.trafficSnapshot
+
+        #expect(snapA.txPackets == selfBefore.txPackets)
+        #expect(snapA.rxPackets == selfBefore.rxPackets)
+        #expect(snapA.txPackets == 3)
+        #expect(snapA.rxPackets == 1)
+        #expect(snapA.counts(forNetwork: addrB.network, node: addrB.node) == AppleTalkPacketCounts(rxPackets: 1, txPackets: 2))
+        #expect(snapA.peerCounts[AppleTalkPeerKey(network: 0, node: 0xFF)] == nil)
+
+        #expect(snapB.rxPackets == 3)
+        #expect(snapB.txPackets == 1)
+        #expect(snapB.counts(forNetwork: addrA.network, node: addrA.node) == AppleTalkPacketCounts(rxPackets: 3, txPackets: 1))
+
+        let hits = observerHits.count
+        #expect(hits >= 4)
+    }
+
+    @Test("AppleTalkTrafficSnapshot merges network 0 wildcard fallback and excludes invalid node IDs")
+    func trafficSnapshotWildcardFallbackAndInvalidNodeFiltering() {
+        let tracker = AppleTalkTrafficTracker()
+        tracker.recordRx(sourceNetwork: 0, sourceNode: 42, count: 2)
+        tracker.recordRx(sourceNetwork: 65280, sourceNode: 42, count: 3)
+        tracker.recordTx(destinationNetwork: 65280, destinationNode: 42, count: 4)
+        // Broadcast (0xFF) and unknown (0x00) count in interface totals only
+        tracker.recordTx(destinationNetwork: 0, destinationNode: 0xFF, count: 5)
+        tracker.recordRx(sourceNetwork: 0, sourceNode: 0x00, count: 1)
+
+        let snap = tracker.snapshot()
+        #expect(snap.rxPackets == 6)
+        #expect(snap.txPackets == 9)
+        #expect(snap.totalPackets == 15)
+        #expect(snap.counts(forNetwork: 65280, node: 42) == AppleTalkPacketCounts(rxPackets: 5, txPackets: 4))
+        #expect(snap.peerCounts[AppleTalkPeerKey(network: 0, node: 0xFF)] == nil)
+        #expect(snap.peerCounts[AppleTalkPeerKey(network: 0, node: 0x00)] == nil)
+    }
 }

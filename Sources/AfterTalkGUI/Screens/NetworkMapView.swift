@@ -455,6 +455,9 @@ struct NetworkMapView: Screen {
             layout: layout,
             deltaTime: dt
         )
+        if mapState.needsAnimationFrame {
+            Application.requestAnimationFrame()
+        }
 
         let isDark = UI.isDarkMode
         let isActiveWindow = UI.isWindowActive

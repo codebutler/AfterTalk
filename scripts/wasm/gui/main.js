@@ -399,6 +399,7 @@ async function boot() {
     },
     aftertalk_eth_tx(_framePtr, _frameLen) {
       // Standalone GUI mode has no external virtual Ethernet peers; frames drop cleanly.
+      wakeRenderer();
     },
     wasi_fs_is_supported() {
       return 0;
@@ -771,8 +772,16 @@ async function boot() {
   let frameCount = 0;
   let lastCursor = -1;
   let lastDarkMode = null;
+  let rafId = 0;
+
+  function wakeRenderer() {
+    if (!rafId) {
+      rafId = requestAnimationFrame(tick);
+    }
+  }
 
   function tick(now) {
+    rafId = 0;
     const dt = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000.0));
     lastTime = now;
 
@@ -786,15 +795,19 @@ async function boot() {
       lastDarkMode = meta.isDarkMode;
     }
     frameCount++;
-    requestAnimationFrame(tick);
+    rafId = requestAnimationFrame(tick);
   }
 
   // Expose clean inspection/control API for power users & automated browser verification
   window.afterTalkGUI = {
     isReady: true,
+    needsAnimationFrame() {
+      return Boolean(exports?.wasi_gui_needs_animation_frame?.());
+    },
     setAppearanceMode(mode) {
       const code = mode === 'light' ? 1 : mode === 'dark' ? 2 : 0;
       exports.wasi_gui_set_appearance_mode(code);
+      wakeRenderer();
     },
     dropFile(name, bytes) {
       deliverDroppedFile(name, bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
@@ -839,7 +852,7 @@ async function boot() {
     },
   };
 
-  requestAnimationFrame(tick);
+  wakeRenderer();
 }
 
 boot().catch((err) => {

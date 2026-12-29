@@ -235,6 +235,10 @@ extension WASIVirtualEnvironment {
         let activeFabrics: [String]
         let nodeTitles: [String]
         let inspectorOpen: Bool
+        let activePulseCount: Int
+        let activeLEDCount: Int
+        let needsAnimationFrame: Bool
+        let totalNodePackets: UInt64
     }
 
     private struct DemoStatusSnapshot: Encodable {
@@ -513,6 +517,9 @@ extension WASIVirtualEnvironment {
         }
 
         let mapSnap = appState?.buildNetworkMapSnapshot()
+        let totalNodePackets = mapSnap?.nodes
+            .filter { $0.kind != .hub }
+            .reduce(UInt64(0)) { $0 &+ $1.packetCounter } ?? 0
         let networkMapStatus = NetworkMapStatusSnapshot(
             viewMode: appState?.mainWindowViewMode.rawValue ?? "map",
             orientation: appState?.networkMapState.orientation.rawValue ?? "topDown",
@@ -521,7 +528,11 @@ extension WASIVirtualEnvironment {
             zoneCount: mapSnap?.zoneCount ?? 0,
             activeFabrics: mapSnap?.activeFabrics.map(\.rawValue) ?? [],
             nodeTitles: mapSnap?.nodes.map(\.title) ?? [],
-            inspectorOpen: appState?.networkMapState.isInspectorOpen ?? false
+            inspectorOpen: appState?.networkMapState.isInspectorOpen ?? false,
+            activePulseCount: appState?.networkMapState.activePulses.count ?? 0,
+            activeLEDCount: appState?.networkMapState.nodeLEDs.count ?? 0,
+            needsAnimationFrame: appState?.networkMapState.needsAnimationFrame ?? false,
+            totalNodePackets: totalNodePackets
         )
 
         let snapshot = DemoStatusSnapshot(

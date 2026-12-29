@@ -317,6 +317,8 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
     public let parentID: String?
     public let isOnline: Bool
     public let packetCounter: UInt64
+    public let rxPacketCounter: UInt64
+    public let txPacketCounter: UInt64
 
     // Linked source identifiers for 1-click GUI actions
     public let afpServerID: String?
@@ -356,6 +358,8 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
         parentID: String? = nil,
         isOnline: Bool = true,
         packetCounter: UInt64 = 0,
+        rxPacketCounter: UInt64 = 0,
+        txPacketCounter: UInt64 = 0,
         afpServerID: String? = nil,
         afpTransportKind: String? = nil,
         printerID: String? = nil,
@@ -391,7 +395,9 @@ public struct NetworkMapNode: Identifiable, Equatable, Sendable, Codable {
         self.rawServiceNames = rawServiceNames
         self.parentID = parentID
         self.isOnline = isOnline
-        self.packetCounter = packetCounter
+        self.packetCounter = max(packetCounter, rxPacketCounter &+ txPacketCounter)
+        self.rxPacketCounter = rxPacketCounter
+        self.txPacketCounter = txPacketCounter
         self.afpServerID = afpServerID
         self.afpTransportKind = afpTransportKind
         self.printerID = printerID
@@ -575,6 +581,8 @@ public struct NetworkMapPortInput: Sendable, Equatable {
     public let networkSummary: String?
     public let isActive: Bool
     public let packetCounter: UInt64
+    public let rxPacketCounter: UInt64
+    public let txPacketCounter: UInt64
 
     public init(
         id: String,
@@ -583,7 +591,9 @@ public struct NetworkMapPortInput: Sendable, Equatable {
         interfaceName: String,
         networkSummary: String? = nil,
         isActive: Bool = true,
-        packetCounter: UInt64 = 0
+        packetCounter: UInt64 = 0,
+        rxPacketCounter: UInt64 = 0,
+        txPacketCounter: UInt64 = 0
     ) {
         self.id = id
         self.label = label
@@ -591,7 +601,9 @@ public struct NetworkMapPortInput: Sendable, Equatable {
         self.interfaceName = interfaceName
         self.networkSummary = networkSummary
         self.isActive = isActive
-        self.packetCounter = packetCounter
+        self.packetCounter = max(packetCounter, rxPacketCounter &+ txPacketCounter)
+        self.rxPacketCounter = rxPacketCounter
+        self.txPacketCounter = txPacketCounter
     }
 }
 
@@ -610,6 +622,9 @@ public struct NetworkMapNBPEntityInput: Sendable, Equatable {
     public let machineType: String?
     public let afpVersions: [String]
     public let supportedUAMs: [String]
+    public let packetCounter: UInt64
+    public let rxPacketCounter: UInt64
+    public let txPacketCounter: UInt64
 
     public init(
         id: String,
@@ -625,7 +640,10 @@ public struct NetworkMapNBPEntityInput: Sendable, Equatable {
         osVersion: String? = nil,
         machineType: String? = nil,
         afpVersions: [String] = [],
-        supportedUAMs: [String] = []
+        supportedUAMs: [String] = [],
+        packetCounter: UInt64 = 0,
+        rxPacketCounter: UInt64 = 0,
+        txPacketCounter: UInt64 = 0
     ) {
         self.id = id
         self.object = object
@@ -641,6 +659,9 @@ public struct NetworkMapNBPEntityInput: Sendable, Equatable {
         self.machineType = machineType
         self.afpVersions = afpVersions
         self.supportedUAMs = supportedUAMs
+        self.packetCounter = max(packetCounter, rxPacketCounter &+ txPacketCounter)
+        self.rxPacketCounter = rxPacketCounter
+        self.txPacketCounter = txPacketCounter
     }
 }
 
@@ -693,6 +714,9 @@ public struct NetworkMapRemoteHostInput: Sendable, Equatable {
     public let osVersionBCD: UInt32?
     public let osVersion: String?
     public let machineModel: String?
+    public let packetCounter: UInt64
+    public let rxPacketCounter: UInt64
+    public let txPacketCounter: UInt64
 
     public init(
         id: String,
@@ -708,7 +732,10 @@ public struct NetworkMapRemoteHostInput: Sendable, Equatable {
         hasPPC: Bool = false,
         osVersionBCD: UInt32? = nil,
         osVersion: String? = nil,
-        machineModel: String? = nil
+        machineModel: String? = nil,
+        packetCounter: UInt64 = 0,
+        rxPacketCounter: UInt64 = 0,
+        txPacketCounter: UInt64 = 0
     ) {
         self.id = id
         self.name = name
@@ -724,6 +751,9 @@ public struct NetworkMapRemoteHostInput: Sendable, Equatable {
         self.osVersionBCD = osVersionBCD
         self.osVersion = osVersion
         self.machineModel = machineModel
+        self.packetCounter = max(packetCounter, rxPacketCounter &+ txPacketCounter)
+        self.rxPacketCounter = rxPacketCounter
+        self.txPacketCounter = txPacketCounter
     }
 }
 
@@ -1256,7 +1286,10 @@ extension NetworkMapSnapshot {
             var remoteControlHostID: String?
             var macIPAddress: String?
             var hopCount: Int?
-            var packetCounter: UInt64
+            var leasePacketCounter: UInt64
+            var peerPacketCounter: UInt64
+            var rxPacketCounter: UInt64
+            var txPacketCounter: UInt64
             var osVersionBCD: UInt32?
             var osVersion: String?
             var machineType: String?
@@ -1340,7 +1373,10 @@ extension NetworkMapSnapshot {
             osVersion: String? = nil,
             machineType: String? = nil,
             afpVersions: [String] = [],
-            supportedUAMs: [String] = []
+            supportedUAMs: [String] = [],
+            packetCounter: UInt64 = 0,
+            rxPacketCounter: UInt64 = 0,
+            txPacketCounter: UInt64 = 0
         ) {
             if !zone.isEmpty && zone != "*" {
                 zonesSet.insert(zone)
@@ -1419,8 +1455,14 @@ extension NetworkMapSnapshot {
                 }
                 if existing.macIPAddress == nil, let lease = matchedLease {
                     existing.macIPAddress = lease.ipAddress
-                    existing.packetCounter &+= lease.packetCounter
+                    existing.leasePacketCounter &+= lease.packetCounter
                 }
+                // Per-node AppleTalk DDP counts are shared across all NBP/remote entities on
+                // the same `(parentID, network, node)` — take `max` so multiple NBP registrations
+                // on one Mac never multiply its packet counter.
+                existing.peerPacketCounter = max(existing.peerPacketCounter, max(packetCounter, rxPacketCounter &+ txPacketCounter))
+                existing.rxPacketCounter = max(existing.rxPacketCounter, rxPacketCounter)
+                existing.txPacketCounter = max(existing.txPacketCounter, txPacketCounter)
                 if existing.osVersionBCD == nil, let bcd = osVersionBCD, bcd != 0 {
                     existing.osVersionBCD = bcd
                 }
@@ -1459,7 +1501,10 @@ extension NetworkMapSnapshot {
                     remoteControlHostID: remoteControlHostID,
                     macIPAddress: matchedLease?.ipAddress,
                     hopCount: hopCount,
-                    packetCounter: matchedLease?.packetCounter ?? 0,
+                    leasePacketCounter: matchedLease?.packetCounter ?? 0,
+                    peerPacketCounter: max(packetCounter, rxPacketCounter &+ txPacketCounter),
+                    rxPacketCounter: rxPacketCounter,
+                    txPacketCounter: txPacketCounter,
                     osVersionBCD: (osVersionBCD ?? 0) != 0 ? osVersionBCD : nil,
                     osVersion: osVersion,
                     machineType: machineType,
@@ -1501,7 +1546,10 @@ extension NetworkMapSnapshot {
                 osVersion: entity.osVersion,
                 machineType: entity.machineType,
                 afpVersions: entity.afpVersions,
-                supportedUAMs: entity.supportedUAMs
+                supportedUAMs: entity.supportedUAMs,
+                packetCounter: entity.packetCounter,
+                rxPacketCounter: entity.rxPacketCounter,
+                txPacketCounter: entity.txPacketCounter
             )
         }
 
@@ -1522,7 +1570,10 @@ extension NetworkMapSnapshot {
                         remoteControlHostID: host.id,
                         osVersionBCD: host.osVersionBCD,
                         osVersion: host.osVersion,
-                        machineType: host.machineModel
+                        machineType: host.machineModel,
+                        packetCounter: host.packetCounter,
+                        rxPacketCounter: host.rxPacketCounter,
+                        txPacketCounter: host.txPacketCounter
                     )
                 }
                 if host.hasTimbuktu {
@@ -1538,7 +1589,10 @@ extension NetworkMapSnapshot {
                         remoteControlHostID: host.id,
                         osVersionBCD: host.osVersionBCD,
                         osVersion: host.osVersion,
-                        machineType: host.machineModel
+                        machineType: host.machineModel,
+                        packetCounter: host.packetCounter,
+                        rxPacketCounter: host.rxPacketCounter,
+                        txPacketCounter: host.txPacketCounter
                     )
                 }
                 if host.hasPPC {
@@ -1554,7 +1608,10 @@ extension NetworkMapSnapshot {
                         remoteControlHostID: host.id,
                         osVersionBCD: host.osVersionBCD,
                         osVersion: host.osVersion,
-                        machineType: host.machineModel
+                        machineType: host.machineModel,
+                        packetCounter: host.packetCounter,
+                        rxPacketCounter: host.rxPacketCounter,
+                        txPacketCounter: host.txPacketCounter
                     )
                 }
             } else {
@@ -1705,7 +1762,9 @@ extension NetworkMapSnapshot {
                 rawServiceNames: dev.rawServiceNames,
                 parentID: dev.parentID,
                 isOnline: true,
-                packetCounter: dev.packetCounter,
+                packetCounter: dev.peerPacketCounter &+ dev.leasePacketCounter,
+                rxPacketCounter: dev.rxPacketCounter,
+                txPacketCounter: dev.txPacketCounter,
                 afpServerID: dev.afpServerID,
                 afpTransportKind: dev.afpServerID != nil ? "nbp" : nil,
                 printerID: dev.printerID,
@@ -1808,7 +1867,9 @@ extension NetworkMapSnapshot {
                 connectionStateLabel: "Active",
                 parentID: Self.hubNodeID,
                 isOnline: true,
-                packetCounter: port.packetCounter
+                packetCounter: port.packetCounter,
+                rxPacketCounter: port.rxPacketCounter,
+                txPacketCounter: port.txPacketCounter
             )
             nodes.append(portNode)
             edges.append(NetworkMapEdge(
