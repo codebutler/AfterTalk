@@ -10,6 +10,7 @@ import Foundation
 import Logging
 import AfterTalkClient
 import AfterTalkDaemon
+import AfterTalkMCP
 import AFPSession
 import AppleTalkCore
 import AppleTalkP2P
@@ -177,7 +178,19 @@ struct DaemonCommand: AsyncParsableCommand {
                     dispatcher: dispatcher,
                     daemonIdentity: daemonIdentity,
                     bindHost: adminBind,
-                    port: UInt16(requestedAdminPort)
+                    port: UInt16(requestedAdminPort),
+                    onOpenTunnelChannel: { channel, req, role in
+                        let cfg = await dispatcher.currentConfig()
+                        if req.kind == .mcp {
+                            return DaemonMCPTunnelFactory.acceptMCPChannel(
+                                channel: channel,
+                                supervisor: supervisor,
+                                config: cfg,
+                                role: role
+                            )
+                        }
+                        return BinaryTunnelOpenAck(ok: false, error: "Unsupported tunnel kind '\(req.kind.rawValue)'.")
+                    }
                 )
                 boundAdminPort = try await srv.start()
                 adminServer = srv
@@ -193,7 +206,19 @@ struct DaemonCommand: AsyncParsableCommand {
                 let p2pSrv = P2PAdminSignalingServer(
                     dispatcher: dispatcher,
                     daemonIdentity: daemonIdentity,
-                    relayURLs: relayList
+                    relayURLs: relayList,
+                    onOpenTunnelChannel: { channel, req, role in
+                        guard req.kind == .mcp else {
+                            return BinaryTunnelOpenAck(ok: false, error: "Unsupported tunnel kind '\(req.kind.rawValue)'.")
+                        }
+                        let cfg = await dispatcher.currentConfig()
+                        return DaemonMCPTunnelFactory.acceptMCPChannel(
+                            channel: channel,
+                            supervisor: supervisor,
+                            config: cfg,
+                            role: role
+                        )
+                    }
                 )
                 await p2pSrv.start()
                 p2pAdminServer = p2pSrv
@@ -527,7 +552,7 @@ struct DaemonCommand: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "remote",
             abstract: "Pair with and control a remote AfterTalk host",
-            subcommands: [Pair.self, RemoteStatus.self, Browse.self]
+            subcommands: [Pair.self, RemoteStatus.self, Browse.self, Upload.self, Download.self]
         )
 
         struct Pair: AsyncParsableCommand {
@@ -654,6 +679,82 @@ struct DaemonCommand: AsyncParsableCommand {
                 default:
                     throw ValidationError("Unexpected response: \(resp)")
                 }
+            }
+        }
+
+        struct Upload: AsyncParsableCommand {
+            static let configuration = CommandConfiguration(commandName: "upload", abstract: "Upload a local file to a paired remote daemon host with SHA-256 verification")
+            @OptionGroup var root: AFTCommand
+            @Argument(help: "Local file path to upload") var localPath: String
+            @Argument(help: "Destination path on the remote daemon host") var remotePath: String
+            @Option(name: .long, help: "Daemon peer ID (aft1...)") var peer: String
+            @Option(name: .long, help: "Optional direct host:port endpoint (omit to connect over P2P WebRTC)") var endpoint: String?
+            @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling") var relays: String?
+            @Option(name: .long, help: "Path to paired client Ed25519 identity JSON file") var identityPath: String
+
+            func run() async throws {
+                root.globalOptions.configureLogging()
+                let clientIdentity = try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(identityPath)))
+                let client: RemoteAdminClient
+                if let endpoint, !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let (host, port) = try parseHostPort(endpoint)
+                    (client, _) = try await LocalAdminControlClientConnector.connectAuthenticated(
+                        host: host,
+                        port: port,
+                        clientIdentity: clientIdentity,
+                        daemonPeerID: peer
+                    )
+                } else {
+                    (client, _) = try await P2PAdminSignalingClient.connectAuthenticated(
+                        daemonPeerID: peer,
+                        clientIdentity: clientIdentity,
+                        relayURLs: P2PAdminSignalingConfig.resolveRelays(explicit: relays)
+                    )
+                }
+                let mux = await client.makeBinaryTunnelMultiplexer()
+                let localURL = URL(fileURLWithPath: DaemonConfigStore.expandPath(localPath))
+                let summary = try await ChunkedFileTransfer.uploadFile(localURL: localURL, toRemotePath: remotePath, via: mux)
+                await mux.closeAll()
+                await client.close()
+                print("Uploaded \(summary.bytesTransferred) bytes to \(summary.path) (sha256: \(summary.sha256Hex))")
+            }
+        }
+
+        struct Download: AsyncParsableCommand {
+            static let configuration = CommandConfiguration(commandName: "download", abstract: "Download a file from a paired remote daemon host with SHA-256 verification")
+            @OptionGroup var root: AFTCommand
+            @Argument(help: "Source file path on the remote daemon host") var remotePath: String
+            @Argument(help: "Destination local file path") var localPath: String
+            @Option(name: .long, help: "Daemon peer ID (aft1...)") var peer: String
+            @Option(name: .long, help: "Optional direct host:port endpoint (omit to connect over P2P WebRTC)") var endpoint: String?
+            @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling") var relays: String?
+            @Option(name: .long, help: "Path to paired client Ed25519 identity JSON file") var identityPath: String
+
+            func run() async throws {
+                root.globalOptions.configureLogging()
+                let clientIdentity = try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(identityPath)))
+                let client: RemoteAdminClient
+                if let endpoint, !endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let (host, port) = try parseHostPort(endpoint)
+                    (client, _) = try await LocalAdminControlClientConnector.connectAuthenticated(
+                        host: host,
+                        port: port,
+                        clientIdentity: clientIdentity,
+                        daemonPeerID: peer
+                    )
+                } else {
+                    (client, _) = try await P2PAdminSignalingClient.connectAuthenticated(
+                        daemonPeerID: peer,
+                        clientIdentity: clientIdentity,
+                        relayURLs: P2PAdminSignalingConfig.resolveRelays(explicit: relays)
+                    )
+                }
+                let mux = await client.makeBinaryTunnelMultiplexer()
+                let localURL = URL(fileURLWithPath: DaemonConfigStore.expandPath(localPath))
+                let summary = try await ChunkedFileTransfer.downloadFile(fromRemotePath: remotePath, toLocalURL: localURL, via: mux)
+                await mux.closeAll()
+                await client.close()
+                print("Downloaded \(summary.bytesTransferred) bytes to \(summary.path) (sha256: \(summary.sha256Hex))")
             }
         }
     }

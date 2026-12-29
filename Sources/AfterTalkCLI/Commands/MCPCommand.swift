@@ -10,9 +10,11 @@ import Dispatch
 import Foundation
 import Logging
 import MCP
+import AfterTalkDaemon
 import AfterTalkMCP
 import AFPSession
 import AppleTalkCore
+import AppleTalkP2P
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -66,6 +68,21 @@ struct MCPCommand: AsyncParsableCommand {
     @Option(name: .long, help: "Optional per-machine command pacing in milliseconds for vintage 68k Macs (default: 0)")
     var pacingMs: Int = 0
 
+    @Option(name: .long, help: "Tunnel MCP stdio to a paired remote daemon by peer code (aft1...) or host:port")
+    var remote: String?
+
+    @Option(name: .long, help: "Pair using a single-use aftadmin1... key and tunnel MCP stdio to the remote daemon")
+    var pair: String?
+
+    @Option(name: .long, help: "Direct host:port endpoint for --remote / --pair (omit to connect over P2P WebRTC)")
+    var remoteEndpoint: String?
+
+    @Option(name: .long, help: "Comma-separated Nostr relay URLs for P2P WebRTC signaling")
+    var relays: String?
+
+    @Option(name: .long, help: "Custom client Ed25519 identity JSON path for --remote / --pair")
+    var identityPath: String?
+
     func validate() throws {
         if standalone && requireGui {
             throw ValidationError("--standalone and --require-gui cannot be used together.")
@@ -97,6 +114,12 @@ struct MCPCommand: AsyncParsableCommand {
         // CRITICAL for MCP stdio: logs MUST NEVER be written to stdout.
         // `GlobalOptions.configureLogging()` routes exclusively to stderr or NoOp.
         root.globalOptions.configureLogging()
+
+        // 0. Remote MCP tunneling (`aft mcp --remote ...` or `aft mcp --pair aftadmin1...`)
+        if remote != nil || pair != nil {
+            try await runRemoteMCPTunnel()
+            return
+        }
 
         let socketPath = socket ?? MCPConfiguration.defaultSocketPath()
         let txMode = transport.lowercased()
@@ -141,6 +164,74 @@ struct MCPCommand: AsyncParsableCommand {
         } else {
             try await runStdio(backend: backend)
         }
+    }
+
+    private func runRemoteMCPTunnel() async throws {
+        let idURL: URL
+        if let customID = identityPath, !customID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            idURL = URL(fileURLWithPath: DaemonConfigStore.expandPath(customID))
+        } else {
+            idURL = DaemonConfigStore.defaultConfigDirectory().appendingPathComponent("client-identity.json")
+        }
+        let clientIdentity = try NodeIdentity.loadOrCreate(at: idURL)
+
+        let endpointRaw = remoteEndpoint ?? ((remote?.contains(":") == true) ? remote : nil)
+
+        let client: RemoteAdminClient
+        if let ep = endpointRaw, !ep.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let parts = ep.split(separator: ":")
+            guard parts.count == 2, let port = UInt16(parts[1]) else {
+                throw ValidationError("Invalid remote endpoint '\(ep)'. Expected host:port.")
+            }
+            let host = String(parts[0])
+            if let pairKey = pair {
+                let parsed = try AdminPairingKey.parse(pairKey)
+                let (c, _) = try await LocalAdminControlClientConnector.connectAndPair(
+                    host: host,
+                    port: port,
+                    clientIdentity: clientIdentity,
+                    clientLabel: "aft mcp",
+                    pairingKey: parsed
+                )
+                client = c
+            } else if let peerID = remote {
+                let (c, _) = try await LocalAdminControlClientConnector.connectAuthenticated(
+                    host: host,
+                    port: port,
+                    clientIdentity: clientIdentity,
+                    daemonPeerID: peerID
+                )
+                client = c
+            } else {
+                throw ValidationError("Provide --remote <aft1...> or --pair <aftadmin1...>.")
+            }
+        } else {
+            let relayList = P2PAdminSignalingConfig.resolveRelays(explicit: relays)
+            if let pairKey = pair {
+                let (c, _) = try await P2PAdminSignalingClient.connectWithPairingKey(
+                    adminKey: pairKey,
+                    clientIdentity: clientIdentity,
+                    clientLabel: "aft mcp",
+                    relayURLs: relayList
+                )
+                client = c
+            } else if let peerID = remote {
+                let (c, _) = try await P2PAdminSignalingClient.connectAuthenticated(
+                    daemonPeerID: peerID,
+                    clientIdentity: clientIdentity,
+                    relayURLs: relayList
+                )
+                client = c
+            } else {
+                throw ValidationError("Provide --remote <aft1...> or --pair <aftadmin1...>.")
+            }
+        }
+
+        let mux = await client.makeBinaryTunnelMultiplexer()
+        let (mcpChannel, _) = try await mux.openChannel(kind: .mcp)
+        try await RemoteMCPStdioBridge.run(channel: mcpChannel)
+        await mux.closeAll()
+        await client.close()
     }
 
     private func runStdio(backend: StandaloneMCPBackend) async throws {

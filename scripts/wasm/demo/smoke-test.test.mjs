@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
   buildChromiumLaunchOptions,
   buildDemoUrl,
@@ -226,4 +227,41 @@ test('createLineRingBuffer reassembles split chunks and enforces ring capacity',
   assert.deepEqual(buf.snapshot(), ['line2', 'line3', 'line4', 'partial']);
   buf.flush();
   assert.deepEqual(buf.snapshot(), ['line3', 'line4', 'partial']);
+});
+
+test('all Swift @_extern(wasm, module: "aftertalk_gui") imports are defined in every JS WASM host', () => {
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const repoRoot = path.resolve(__dirname, '../../..');
+  const sourcesDir = path.join(repoRoot, 'Sources');
+
+  const swiftExterns = new Set();
+  const externRe = /@_extern\s*\(\s*wasm\s*,\s*module:\s*"aftertalk_gui"\s*,\s*name:\s*"([^"]+)"\s*\)/g;
+  function walkSwift(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walkSwift(full);
+      } else if (entry.name.endsWith('.swift')) {
+        const text = fs.readFileSync(full, 'utf8');
+        for (const m of text.matchAll(externRe)) {
+          swiftExterns.add(m[1]);
+        }
+      }
+    }
+  }
+  walkSwift(sourcesDir);
+  assert.ok(swiftExterns.size >= 50, `Expected >=50 aftertalk_gui externs, found ${swiftExterns.size}`);
+
+  for (const relHost of ['scripts/wasm/demo/aftertalk-host.mjs', 'scripts/wasm/gui/main.js']) {
+    const hostText = fs.readFileSync(path.join(repoRoot, relHost), 'utf8');
+    const missing = [...swiftExterns].filter((name) => !new RegExp(`\\b${name}\\s*\\(`).test(hostText));
+    assert.deepEqual(missing, [], `Missing aftertalk_gui WASM imports in ${relHost}: ${missing.join(', ')}`);
+  }
+
+  // Browser Admin (`/admin/`) delegates WASM instantiation to `gui-host.js` (`scripts/wasm/gui/main.js`)
+  // and supplies the live `onAdminConnectLAN` + `onAdminDisconnect` callbacks.
+  const adminBoot = fs.readFileSync(path.join(repoRoot, 'scripts/wasm/admin/admin-boot.js'), 'utf8');
+  assert.match(adminBoot, /\bonAdminConnectLAN\s*\(/);
+  assert.match(adminBoot, /\bonAdminDisconnect\s*\(/);
+  assert.match(adminBoot, /gui-host\.js/);
 });

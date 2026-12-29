@@ -17,7 +17,7 @@
 
 #if !os(WASI)
 
-public import Foundation
+import Foundation
 import Logging
 public import AppleTalkP2P
 
@@ -115,7 +115,7 @@ public actor P2PAdminSignalingServer {
     private let daemonIdentity: NodeIdentity
     private let relayURLs: [String]
     private let enableSTUN: Bool
-    private let onBinaryTunnelFrame: (@Sendable (Data, @escaping @Sendable (Data) async throws -> Void) async -> Void)?
+    private let onOpenTunnelChannel: LocalAdminControlServer.TunnelOpenHandler?
 
     private var relayPool: NostrRelayPool?
     private var eventLoopTask: Task<Void, Never>?
@@ -129,13 +129,13 @@ public actor P2PAdminSignalingServer {
         daemonIdentity: NodeIdentity,
         relayURLs: [String],
         enableSTUN: Bool? = nil,
-        onBinaryTunnelFrame: (@Sendable (Data, @escaping @Sendable (Data) async throws -> Void) async -> Void)? = nil
+        onOpenTunnelChannel: LocalAdminControlServer.TunnelOpenHandler? = nil
     ) {
         self.dispatcher = dispatcher
         self.daemonIdentity = daemonIdentity
         self.relayURLs = relayURLs.isEmpty ? TrysteroTopics.defaultRelays : relayURLs
         self.enableSTUN = enableSTUN ?? P2PAdminSignalingConfig.shouldEnableSTUN(forRelays: self.relayURLs)
-        self.onBinaryTunnelFrame = onBinaryTunnelFrame
+        self.onOpenTunnelChannel = onOpenTunnelChannel
     }
 
     /// Connects to configured Nostr relay(s) and subscribes to this daemon's admin topic.
@@ -203,7 +203,7 @@ public actor P2PAdminSignalingServer {
 
         let disp = dispatcher
         let identity = daemonIdentity
-        let tunnelHandler = onBinaryTunnelFrame
+        let openHandler = onOpenTunnelChannel
         let pool = relayPool
         let sessionID = offer.sessionID
 
@@ -229,11 +229,11 @@ public actor P2PAdminSignalingServer {
                 p2pAdminLogger.info("Published WebRTC admin_answer for session \(sessionID.prefix(8))")
 
                 let adapter = PeerAdminChannelAdapter(link: rtc)
-                await LocalAdminControlServer.handleClientSession(
+                await LocalAdminControlServer.runAdminSession(
                     transport: adapter,
                     dispatcher: disp,
                     daemonIdentity: identity,
-                    onBinaryTunnelFrame: tunnelHandler
+                    onOpenTunnelChannel: openHandler
                 )
             } catch {
                 p2pAdminLogger.warning("P2P admin session \(sessionID.prefix(8)) failed: \(error.localizedDescription)")
