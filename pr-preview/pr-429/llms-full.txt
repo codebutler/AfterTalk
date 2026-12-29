@@ -1482,8 +1482,13 @@ aft daemon keys revoke <peer-id-or-fingerprint>
 ## Control from the native AfterTalk app
 
 1. On a desktop host you want to manage remotely, open **Settings → Remote Management**, toggle remote management on, review **Allow MCP Tunneling** and **Allowed Root Folders**, and click **Generate Admin Key…**.
-2. On your client Mac or Linux desktop, choose **AfterTalk → Switch Host…** and paste the self-contained `aftadmin1…` key or `aftertalk://admin/…` link into the single **Admin Key or Link** box and click **Connect** (air-gapped direct LAN WebSocket options stay tucked inside the collapsed **Direct LAN Connection (Advanced)** disclosure).
+2. On your client Mac or Linux desktop, choose **Connect to a remote AfterTalk host** right in the first-run **Setup Assistant** (or open **AfterTalk → Switch Host…**, the toolbar **Utilities ▾ → Switch Host…** menu, the Network Map Hub right-click menu, or click an `aftertalk://admin/…` invite link). Paste the key or link into the 3-line wrapping **Admin Key or Link** box and click **Connect** (air-gapped direct LAN WebSocket fields stay tucked inside the collapsed **Direct LAN Connection (Advanced)** disclosure).
 3. While connected to a remote host, AfterTalk displays unmistakable Classic Platinum remote indicators — the window title bar appends the host name (`AfterTalk — Studio Pi`), a sunken Finder-style header bar sits directly beneath the title bar above the toolbar (`Remote Host: Studio Pi (P2P Direct, Admin)` with the dedicated Remote Management icon and **Disconnect**), and folder pickers open the sandboxed **Choose Folder on Studio Pi** remote path browser.
+
+![AfterTalk Setup Assistant remote host pairing step with 3-line wrapping admin key box](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/wizard-remote-host.png)
+![AfterTalk Setup Assistant remote host pairing step with 3-line wrapping admin key box](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/dark/wizard-remote-host.png)
+
+*First-run Setup Assistant — Connect to Remote Host*
 
 ![Remote Management settings in AfterTalk showing Authorized Admin Keys, Generate Admin Key, Allow MCP Tunneling, and Allowed Root Folders](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/remote-management-settings.png)
 ![Remote Management settings in AfterTalk showing Authorized Admin Keys, Generate Admin Key, Allow MCP Tunneling, and Allowed Root Folders](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/dark/remote-management-settings.png)
@@ -1509,11 +1514,11 @@ aft daemon keys revoke <peer-id-or-fingerprint>
 
 ## Browser Admin GUI (`/admin/`)
 
-Manage your headless daemon from any modern browser — including Chromebooks, tablets, or locked-down workstations — using the static Platinum Browser Admin GUI at `/AfterTalk/admin/` (or served directly by `aft daemon run --listen ... --admin-assets-dir ...`).
+Manage your headless daemon from any modern browser — including Chromebooks, tablets, or locked-down workstations — using the **real WebAssembly Classic Mac OS 9 Platinum app** at `/AfterTalk/admin/` (sharing the exact same compiled WebAssembly module as `/AfterTalk/demo/`, booted directly onto a full-viewport WebGL2 canvas in standalone remote-admin mode with zero custom HTML forms and zero local virtual Macs).
 
-- Single-box pairing (**Admin Key or Link** + **Connect**) accepting `aftadmin1…`, `aftertalk://admin/…`, or `#key=…` hash-only deep links, with air-gapped direct LAN WebSocket fields tucked cleanly under a collapsed **Direct LAN Connection (Advanced)** disclosure triangle.
+- Launches straight into the same 3-line wrapping **Connect to Remote Host** Platinum window (**Admin Key or Link** + **Connect**, supporting `aftadmin1…`, `aftertalk://admin/…`, and `#key=…` hash-only deep links, with air-gapped direct LAN WebSocket fields tucked under a collapsed **Direct LAN Connection (Advanced)** disclosure triangle).
+- Once paired, transitions seamlessly on the exact same WebGL2 canvas into `AfterTalk — <Host>` with the sunken `Remote Host` bar above the toolbar.
 - Generates a persistent browser Ed25519 identity stored locally in **IndexedDB** (reconnecting automatically on reload with no repeated pairing).
-- Speaks the same CBOR + binary tunnel protocol over WebRTC `"admin"` DataChannel or LAN WSS `/ws`.
 - Dynamically adapts capability gates (NetBoot, MCP, FUSE, FSKit, AirPrint) to the remote host’s reported platform capabilities rather than the browser’s sandbox.
 
 ![AfterTalk Browser Admin GUI pairing screen in Classic Platinum](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/browser-admin-pair.png)
