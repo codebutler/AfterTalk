@@ -103,6 +103,9 @@ final class FileSharingService {
     // Modal state for adding/editing a Bridged Remote AFP (TCP) Volume in Settings -> AppleShare
     @State var showProxyVolumeModal: Bool = false
     var editingProxyVolumeID: UUID? = nil
+    /// Key of the currently chosen compatible TCP `SavedServer` in the Add/Edit Remote AFP Volume
+    /// modal, or `nil` when "Add New Server..." manual entry mode is active.
+    @State var proxySelectedSavedServerKey: String? = nil
     @State var proxyHost: String = ""
     @State var proxyPort: String = "\(RemoteAFPProxyConfig.defaultPort)"
     @State var proxyRemoteVolume: String = ""
@@ -213,9 +216,49 @@ final class FileSharingService {
         return GUIKeychain.loadProxyVolumePassword(account: volumeID.uuidString)
     }
 
+    /// Apply a compatible TCP `SavedServer` selection to the Remote AFP Volume modal,
+    /// populating host, port, auth mode, Keychain password, and (when blank) the server's last volume.
+    func applySavedServerToProxyModal(_ server: SavedServer) {
+        proxySelectedSavedServerKey = server.key
+        proxyHost = server.host
+        proxyPort = "\(server.port)"
+        proxyIsGuest = server.isGuest
+        proxyUsername = server.isGuest ? "" : server.username
+        if server.isGuest {
+            proxyPassword = ""
+            proxyHasSavedPassword = false
+        } else {
+            let stored = GUIKeychain.loadLoginPassword(account: server.key)
+                ?? GUIKeychain.loadLoginPassword(account: server.legacyKey)
+            proxyPassword = stored ?? ""
+            proxyHasSavedPassword = (stored?.isEmpty == false) || server.hasSavedPassword
+        }
+        if editingProxyVolumeID == nil {
+            proxyRemoteVolume = server.lastVolume
+            proxyDisplayName = ""
+            proxyIsReadOnly = server.preferredReadOnly
+        }
+        proxyModalError = ""
+    }
+
+    /// Switch the Remote AFP Volume modal to manual "Add New Server..." entry mode.
+    func selectAddNewServerInProxyModal() {
+        proxySelectedSavedServerKey = nil
+        proxyHost = ""
+        proxyPort = "\(RemoteAFPProxyConfig.defaultPort)"
+        proxyIsGuest = true
+        proxyUsername = ""
+        proxyPassword = ""
+        proxyHasSavedPassword = false
+        proxyModalError = ""
+    }
+
     /// Open the Classic Platinum modal sheet to add a new bridged Remote AFP (TCP) volume.
-    func openAddProxyVolumeModal() {
+    /// Defaults to the first compatible TCP saved server when available, or directly to
+    /// manual "Add New Server..." mode when none exist.
+    func openAddProxyVolumeModal(compatibleServers: [SavedServer] = []) {
         editingProxyVolumeID = nil
+        proxySelectedSavedServerKey = nil
         proxyHost = ""
         proxyPort = "\(RemoteAFPProxyConfig.defaultPort)"
         proxyRemoteVolume = ""
@@ -227,11 +270,16 @@ final class FileSharingService {
         proxyIsReadOnly = false
         proxyP2PAudienceIndex = 0
         proxyModalError = ""
+        if let first = compatibleServers.first {
+            applySavedServerToProxyModal(first)
+        }
         showProxyVolumeModal = true
     }
 
     /// Open the Classic Platinum modal sheet to edit an existing bridged Remote AFP (TCP) volume.
-    func openEditProxyVolumeModal(at index: Int) {
+    /// Pre-selects a matching compatible TCP saved server if one exists, otherwise opens in
+    /// "Add New Server..." manual mode with the volume's persisted settings populated.
+    func openEditProxyVolumeModal(at index: Int, compatibleServers: [SavedServer] = []) {
         guard index >= 0, index < volumes.count else { return }
         let vol = volumes[index]
         guard vol.isRemoteAFP, let cfg = vol.remoteAFPConfig else { return }
@@ -247,6 +295,21 @@ final class FileSharingService {
         proxyIsReadOnly = vol.isReadOnly
         proxyP2PAudienceIndex = Int32(AFPP2PAudience.allCases.firstIndex(of: vol.p2pAudience) ?? 0)
         proxyModalError = ""
+        if let matching = compatibleServers.first(where: { srv in
+            srv.host.caseInsensitiveCompare(cfg.host) == .orderedSame
+                && srv.port == cfg.port
+                && srv.isGuest == cfg.isGuest
+                && (cfg.isGuest || srv.username == cfg.username)
+        }) {
+            proxySelectedSavedServerKey = matching.key
+            if !cfg.isGuest && !proxyHasSavedPassword {
+                let stored = GUIKeychain.loadLoginPassword(account: matching.key)
+                    ?? GUIKeychain.loadLoginPassword(account: matching.legacyKey)
+                proxyHasSavedPassword = (stored?.isEmpty == false) || matching.hasSavedPassword
+            }
+        } else {
+            proxySelectedSavedServerKey = nil
+        }
         showProxyVolumeModal = true
     }
 

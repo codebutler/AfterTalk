@@ -301,7 +301,7 @@ extension SettingsScreen {
                                 guard !sharing.isStarting else { return }
                                 sharing.selectedVolumeIndex = Int32(i)
                                 if v.isRemoteAFP {
-                                    sharing.openEditProxyVolumeModal(at: i)
+                                    sharing.openEditProxyVolumeModal(at: i, compatibleServers: compatibleTCPSavedServers)
                                 } else {
                                     appState.p2pService.showFolderEditModal = true
                                 }
@@ -389,7 +389,7 @@ extension SettingsScreen {
                 SameLine(spacing: 6)
                 BeginDisabled(!canAddRemoteAFP) { [self] in
                     Button("Remote AFP...", size: ImVec2(98, 0)) { [self] in
-                        sharing.openAddProxyVolumeModal()
+                        sharing.openAddProxyVolumeModal(compatibleServers: compatibleTCPSavedServers)
                     }
                     .tooltip(
                         canAddRemoteAFP
@@ -416,7 +416,7 @@ extension SettingsScreen {
                     Button("Edit...", size: ImVec2(58, 0)) { [self] in
                         let idx = Int(sharing.selectedVolumeIndex)
                         if idx >= 0, idx < sharing.volumes.count, sharing.volumes[idx].isRemoteAFP {
-                            sharing.openEditProxyVolumeModal(at: idx)
+                            sharing.openEditProxyVolumeModal(at: idx, compatibleServers: compatibleTCPSavedServers)
                         } else {
                             appState.p2pService.showFolderEditModal = true
                         }
@@ -744,6 +744,12 @@ extension SettingsScreen {
         }
     }
 
+    /// Saved servers compatible with AFP-over-TCP (DSI) proxying (`transportType == "tcp"`).
+    /// Excludes AppleTalk-only saved servers (`ethertalk`, `ltoudp`, `aurp`).
+    private var compatibleTCPSavedServers: [SavedServer] {
+        appState.savedServerStore.servers.filter { $0.transportType == "tcp" }
+    }
+
     @UIBuilder private func renderProxyVolumeModal() -> Void {
         let isEditing = sharing.editingProxyVolumeID != nil
         let modalTitle = isEditing ? "Edit Remote AFP Volume###fs_remote_afp_modal" : "Add Remote AFP Volume###fs_remote_afp_modal"
@@ -753,9 +759,15 @@ extension SettingsScreen {
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
         )
         PopupModal(modalTitle, flags: modalFlags) { [self] in
+            let compatibleServers = compatibleTCPSavedServers
+            let selectedSavedServer: SavedServer? = sharing.proxySelectedSavedServerKey.flatMap { key in
+                compatibleServers.first(where: { $0.key == key })
+            }
+            let usingSavedServer = selectedSavedServer != nil
+
             let modalW: Float = 440
             let lblX = PlatinumForm.labelColumnX(
-                labels: ["Server Host:", "Remote Volume:", "Display Name:", "Access:", "Username:", "Password:", "Peer Access:"],
+                labels: ["Server:", "Server Host:", "Remote Volume:", "Display Name:", "Access:", "Options:", "Username:", "Password:", "Peer Access:"],
                 startX: PlatinumForm.windowPadX,
                 gap: 10
             )
@@ -772,57 +784,106 @@ extension SettingsScreen {
             Separator()
             Spacing()
 
-            // Host + Port row
-            let portLabelW = UI.calcTextSize("Port:").x
-            let portFieldW: Float = 60
-            let hostFieldW = max(120, fldW - portLabelW - portFieldW - 18)
-
-            let portBinding = Binding<String>(
-                get: { sharing.proxyPort },
-                set: { sharing.proxyPort = String($0.filter(\.isNumber).prefix(5)) }
-            )
-
-            Text("Server Host:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: lblX)
-            SetNextItemWidth(hostFieldW)
-            InputTextWithHint("##fs_proxy_host", hint: "192.168.1.50 or mac.local", text: sharing.$proxyHost)
-            SameLine(spacing: 10)
-            Text("Port:").alignTextToFramePadding()
-            SameLine(spacing: 6)
-            SetNextItemWidth(portFieldW)
-            InputText("##fs_proxy_port", text: portBinding)
-
-            Text("Remote Volume:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: lblX)
-            SetNextItemWidth(fldW)
-            InputTextWithHint("##fs_proxy_remote_vol", hint: "Snow Leopard HD", text: sharing.$proxyRemoteVolume)
-
-            Text("Display Name:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: lblX)
-            SetNextItemWidth(fldW)
-            InputTextWithHint("##fs_proxy_display_name", hint: "Same as remote volume", text: sharing.$proxyDisplayName)
-
-            Text("Access:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: lblX)
-            Checkbox("Guest access", value: sharing.$proxyIsGuest)
-            SameLine(spacing: 20)
-            Checkbox("Read-only", value: sharing.$proxyIsReadOnly)
-
-            if !sharing.proxyIsGuest {
-                Text("Username:").alignTextToFramePadding()
+            // Saved Server picker (shown whenever at least one compatible TCP AFP saved server exists)
+            if !compatibleServers.isEmpty {
+                let serverPreview: String
+                if let srv = selectedSavedServer {
+                    serverPreview = "\(srv.name) (\(srv.connectionDescription))"
+                } else {
+                    serverPreview = "Add New Server..."
+                }
+                Text("Server:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: lblX)
                 SetNextItemWidth(fldW)
-                InputTextWithHint("##fs_proxy_user", hint: "Registered user", text: sharing.$proxyUsername)
+                Combo("##fs_proxy_saved_server", previewValue: serverPreview) {
+                    ForEachIndex(0..<compatibleServers.count) { si in
+                        let srv = compatibleServers[si]
+                        let isSel = (selectedSavedServer?.key == srv.key)
+                        Selectable("\(srv.name) (\(srv.connectionDescription))##fs_proxy_srv_\(si)", selected: .constant(isSel)) {
+                            sharing.applySavedServerToProxyModal(srv)
+                        }
+                    }
+                    Separator()
+                    Selectable("Add New Server...##fs_proxy_srv_new", selected: .constant(!usingSavedServer)) {
+                        sharing.selectAddNewServerInProxyModal()
+                    }
+                }
+            }
 
-                Text("Password:").alignTextToFramePadding()
+            if let srv = selectedSavedServer {
+                // Compact 1-line summary for the selected saved TCP server (commas, never middots)
+                let authLabel = srv.isGuest ? "Guest" : srv.username
+                let summary = "\(srv.host):\(srv.port), \(authLabel)"
+                Text("Address:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: lblX)
+                TextDisabled(summary).alignTextToFramePadding()
+
+                Text("Remote Volume:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: lblX)
                 SetNextItemWidth(fldW)
-                InputTextWithHint(
-                    "##fs_proxy_pass",
-                    hint: sharing.proxyHasSavedPassword ? "Saved in Keychain (leave blank to keep)" : "Stored in Keychain",
-                    text: sharing.$proxyPassword
+                InputTextWithHint("##fs_proxy_remote_vol", hint: "Snow Leopard HD", text: sharing.$proxyRemoteVolume)
+
+                Text("Display Name:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: lblX)
+                SetNextItemWidth(fldW)
+                InputTextWithHint("##fs_proxy_display_name", hint: "Same as remote volume", text: sharing.$proxyDisplayName)
+
+                Text("Options:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: lblX)
+                Checkbox("Read-only", value: sharing.$proxyIsReadOnly)
+            } else {
+                // Manual "Add New Server..." form (full Host, Port, Guest/Username/Password inputs)
+                let portLabelW = UI.calcTextSize("Port:").x
+                let portFieldW: Float = 60
+                let hostFieldW = max(120, fldW - portLabelW - portFieldW - 18)
+
+                let portBinding = Binding<String>(
+                    get: { sharing.proxyPort },
+                    set: { sharing.proxyPort = String($0.filter(\.isNumber).prefix(5)) }
                 )
-                .flags(ImGuiInputTextFlags(ImGuiInputTextFlags_Password.rawValue))
+
+                Text("Server Host:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: lblX)
+                SetNextItemWidth(hostFieldW)
+                InputTextWithHint("##fs_proxy_host", hint: "192.168.1.50 or mac.local", text: sharing.$proxyHost)
+                SameLine(spacing: 10)
+                Text("Port:").alignTextToFramePadding()
+                SameLine(spacing: 6)
+                SetNextItemWidth(portFieldW)
+                InputText("##fs_proxy_port", text: portBinding)
+
+                Text("Remote Volume:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: lblX)
+                SetNextItemWidth(fldW)
+                InputTextWithHint("##fs_proxy_remote_vol", hint: "Snow Leopard HD", text: sharing.$proxyRemoteVolume)
+
+                Text("Display Name:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: lblX)
+                SetNextItemWidth(fldW)
+                InputTextWithHint("##fs_proxy_display_name", hint: "Same as remote volume", text: sharing.$proxyDisplayName)
+
+                Text("Access:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: lblX)
+                Checkbox("Guest access", value: sharing.$proxyIsGuest)
+                SameLine(spacing: 20)
+                Checkbox("Read-only", value: sharing.$proxyIsReadOnly)
+
+                if !sharing.proxyIsGuest {
+                    Text("Username:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: lblX)
+                    SetNextItemWidth(fldW)
+                    InputTextWithHint("##fs_proxy_user", hint: "Registered user", text: sharing.$proxyUsername)
+
+                    Text("Password:").alignTextToFramePadding()
+                    SameLine(offsetFromStartX: lblX)
+                    SetNextItemWidth(fldW)
+                    InputTextWithHint(
+                        "##fs_proxy_pass",
+                        hint: sharing.proxyHasSavedPassword ? "Saved in Keychain (leave blank to keep)" : "Stored in Keychain",
+                        text: sharing.$proxyPassword
+                    )
+                    .flags(ImGuiInputTextFlags(ImGuiInputTextFlags_Password.rawValue))
+                }
             }
 
             Text("Peer Access:").alignTextToFramePadding()
@@ -841,14 +902,16 @@ extension SettingsScreen {
 
             Spacing()
 
-            let trimmedHost = sharing.proxyHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectiveHost = (selectedSavedServer?.host ?? sharing.proxyHost).trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectivePort: UInt16 = selectedSavedServer?.port
+                ?? (UInt16(sharing.proxyPort.trimmingCharacters(in: .whitespaces)) ?? 0)
+            let effectiveIsGuest = selectedSavedServer?.isGuest ?? sharing.proxyIsGuest
+            let effectiveUser = (selectedSavedServer?.username ?? sharing.proxyUsername).trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedRemote = sharing.proxyRemoteVolume.trimmingCharacters(in: .whitespacesAndNewlines)
-            let trimmedUser = sharing.proxyUsername.trimmingCharacters(in: .whitespacesAndNewlines)
-            let parsedPort = UInt16(sharing.proxyPort.trimmingCharacters(in: .whitespaces)) ?? 0
-            let canSubmit = !trimmedHost.isEmpty
+            let canSubmit = !effectiveHost.isEmpty
                 && !trimmedRemote.isEmpty
-                && parsedPort > 0
-                && (sharing.proxyIsGuest || !trimmedUser.isEmpty)
+                && effectivePort > 0
+                && (effectiveIsGuest || !effectiveUser.isEmpty)
 
             DialogButtonBar(
                 trailing: [
@@ -863,13 +926,23 @@ extension SettingsScreen {
                         let audience = (audienceIdx >= 0 && audienceIdx < audienceCases.count)
                             ? audienceCases[audienceIdx]
                             : .localLANOnly
+                        let resolvedPassword: String?
+                        if let srv = selectedSavedServer {
+                            resolvedPassword = srv.isGuest ? nil : (
+                                GUIKeychain.loadLoginPassword(account: srv.key)
+                                ?? GUIKeychain.loadLoginPassword(account: srv.legacyKey)
+                                ?? (sharing.proxyPassword.isEmpty ? nil : sharing.proxyPassword)
+                            )
+                        } else {
+                            resolvedPassword = sharing.proxyIsGuest ? nil : sharing.proxyPassword
+                        }
                         let cfg = RemoteAFPProxyConfig(
-                            host: trimmedHost,
-                            port: parsedPort,
+                            host: effectiveHost,
+                            port: effectivePort,
                             remoteVolume: trimmedRemote,
                             displayName: sharing.proxyDisplayName.trimmingCharacters(in: .whitespacesAndNewlines),
-                            isGuest: sharing.proxyIsGuest,
-                            username: sharing.proxyIsGuest ? "" : trimmedUser,
+                            isGuest: effectiveIsGuest,
+                            username: effectiveIsGuest ? "" : effectiveUser,
                             password: nil,
                             isReadOnly: sharing.proxyIsReadOnly
                         )
@@ -877,14 +950,14 @@ extension SettingsScreen {
                             sharing.updateProxyVolume(
                                 id: editID,
                                 config: cfg,
-                                password: sharing.proxyPassword,
+                                password: resolvedPassword,
                                 keepExistingPassword: sharing.proxyHasSavedPassword,
                                 p2pAudience: audience
                             )
                         } else {
                             sharing.addProxyVolume(
                                 config: cfg,
-                                password: sharing.proxyPassword,
+                                password: resolvedPassword,
                                 p2pAudience: audience
                             )
                         }

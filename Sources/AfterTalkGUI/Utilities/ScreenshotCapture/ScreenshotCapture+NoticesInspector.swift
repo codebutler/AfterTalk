@@ -621,8 +621,8 @@ extension ScreenshotCapture {
         Application.quit()
     }
 
-    /// Captures Settings → AppleShare and the Add/Edit Remote AFP Volume dialog in Light and Dark
-    /// Platinum showing a bridged AFP-over-TCP volume alongside a local folder and classic disk image.
+    /// Captures Settings → AppleShare and the Add Remote AFP Volume dialog (both compatible
+    /// Saved Server compact mode and Add New Server full manual mode) in Light and Dark Platinum.
     static func runRemoteAFPProxyCaptureSequence(appState: AppState, outputDir: URL) async {
         let initialAppearance = appState.appearanceOverride
         let sharing = appState.fileSharingService
@@ -633,18 +633,58 @@ extension ScreenshotCapture {
         let savedServerName = sharing.serverName
         let savedTCPAddress = sharing.boundTCPAddress
         let savedSelectedIdx = sharing.selectedVolumeIndex
+        let savedServersBackup = appState.savedServerStore.servers
 
         appState.showMainWindow = false
         appState.selectScheme(10) // Lavender Platinum
         appState.p2pService.seedDemo()
 
+        // Seed both compatible TCP saved servers and an incompatible EtherTalk saved server
+        // so the picker demonstrates filtering to TCP/IP AFP servers only.
+        let demoTCPServers: [SavedServer] = [
+            SavedServer(
+                name: "Snow Leopard Mac",
+                transportType: "tcp",
+                host: "192.168.1.50",
+                port: 548,
+                interface: nil,
+                isGuest: false,
+                username: "eric",
+                lastVolume: "Macintosh HD",
+                hasSavedPassword: true
+            ),
+            SavedServer(
+                name: "Netatalk NAS",
+                transportType: "tcp",
+                host: "192.168.1.20",
+                port: 548,
+                interface: nil,
+                isGuest: true,
+                username: "",
+                lastVolume: "RetroArchive",
+                hasSavedPassword: false,
+                preferredReadOnly: true
+            ),
+        ]
+        let demoAppleTalkServer = SavedServer(
+            name: "Macintosh Quadra 650",
+            transportType: "ethertalk",
+            host: "65280.42.250",
+            port: 548,
+            interface: "en0",
+            isGuest: true,
+            username: "",
+            lastVolume: "Quadra HD"
+        )
+        appState.savedServerStore.seedDemo(demoTCPServers + [demoAppleTalkServer])
+
         let snowLeopardCfg = RemoteAFPProxyConfig(
-            host: "snowleopard.local",
+            host: "192.168.1.50",
             port: 548,
             remoteVolume: "Macintosh HD",
             displayName: "Snow Leopard HD",
             isGuest: false,
-            username: "alex",
+            username: "eric",
             isReadOnly: false
         )
         let nasCfg = RemoteAFPProxyConfig(
@@ -699,44 +739,49 @@ extension ScreenshotCapture {
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
 
-        // 1. Light Platinum: Settings -> AppleShare with bridged TCP AFP volumes
+        // 1. Light & Dark Platinum: Add Remote AFP Volume dialog with a compatible Saved Server selected (compact form)
+        sharing.openAddProxyVolumeModal(compatibleServers: demoTCPServers)
+        sharing.proxyDisplayName = "Snow Leopard HD"
+        sharing.proxyP2PAudienceIndex = 1 // Trusted Peers (Read-Only)
         appState.appearanceOverride = .light
         appState.applyCurrentAppearance()
         await waitFrames(450)
-        await snap("settings-appleshare-proxy-light.png", in: outputDir, focusedOnly: true)
+        await snap("settings-appleshare-proxy-saved-light.png", in: outputDir, focusedOnly: false)
 
-        // 2. Light Platinum: Add Remote AFP Volume modal dialog
-        sharing.openAddProxyVolumeModal()
+        appState.appearanceOverride = .dark
+        appState.applyCurrentAppearance()
+        await waitFrames(450)
+        await snap("settings-appleshare-proxy-saved-dark.png", in: outputDir, focusedOnly: false)
+
+        // 2. Light & Dark Platinum: Add Remote AFP Volume dialog with "Add New Server..." selected (full manual form)
+        sharing.selectAddNewServerInProxyModal()
         sharing.proxyHost = "snowleopard.local"
         sharing.proxyPort = "548"
         sharing.proxyRemoteVolume = "Macintosh HD"
         sharing.proxyDisplayName = "Snow Leopard HD"
         sharing.proxyIsGuest = false
-        sharing.proxyUsername = "alex"
+        sharing.proxyUsername = "eric"
         sharing.proxyPassword = "demo-password"
         sharing.proxyIsReadOnly = false
-        sharing.proxyP2PAudienceIndex = 1 // Trusted Peers (Read-Only)
+        sharing.proxyP2PAudienceIndex = 1
+        appState.appearanceOverride = .light
+        appState.applyCurrentAppearance()
         await waitFrames(450)
-        await snap("settings-appleshare-proxy-dialog-light.png", in: outputDir, focusedOnly: false)
+        await snap("settings-appleshare-proxy-new-light.png", in: outputDir, focusedOnly: false)
 
-        // 3. Dark Platinum: Add Remote AFP Volume modal dialog
         appState.appearanceOverride = .dark
         appState.applyCurrentAppearance()
         await waitFrames(450)
-        await snap("settings-appleshare-proxy-dialog-dark.png", in: outputDir, focusedOnly: false)
+        await snap("settings-appleshare-proxy-new-dark.png", in: outputDir, focusedOnly: false)
 
         NativeWindowManager.shared.dismissAllModals()
         sharing.showProxyVolumeModal = false
         sharing.proxyPassword = ""
         await waitFrames(250)
 
-        // 4. Dark Platinum: Settings -> AppleShare with bridged TCP AFP volumes
-        SetWindowFocus.now(AfterTalkWindowID.settings)
-        await waitFrames(450)
-        await snap("settings-appleshare-proxy-dark.png", in: outputDir, focusedOnly: true)
-
         // Restore state
         appState.showSettings = false
+        appState.savedServerStore.seedDemo(savedServersBackup)
         sharing.volumes = savedVolumes
         sharing.isRunning = savedRunning
         sharing.readOnly = savedReadOnly
