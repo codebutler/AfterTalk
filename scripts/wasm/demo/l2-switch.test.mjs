@@ -302,3 +302,36 @@ test('onTopologyChange fires for port attach, first-seen MAC learning, and port 
     { type: 'port_detached', portId: 'aftertalk' },
   ]);
 });
+
+test('onMirrorFrame passively mirrors unicast EtherTalk DDP between peers without altering L2 targets or stats', () => {
+  const mirrored = [];
+  const sw = new L2EthernetSwitch({
+    onMirrorFrame(fromPortId, toPortIds, frame) {
+      mirrored.push({ fromPortId, toPortIds: [...toPortIds], byteLength: frame.byteLength });
+    },
+  });
+  const rxAfterTalk = [];
+  const rxSys6 = [];
+  const rxSys75 = [];
+
+  sw.attach('aftertalk', (f) => rxAfterTalk.push(f));
+  sw.attach('sys6', (f) => rxSys6.push(f));
+  sw.attach('sys75', (f) => rxSys75.push(f));
+
+  // Learn MAC_SYS75 and MAC_MACOS9 (used as sys6) on their respective ports via broadcast AARP
+  sw.send('sys6', makeEtherTalkAARP(MAC_ETHERTALK_MCAST, MAC_MACOS9, 3));
+  sw.send('sys75', makeEtherTalkAARP(MAC_ETHERTALK_MCAST, MAC_SYS75, 3));
+  // Broadcast/AARP frames must NOT invoke onMirrorFrame
+  assert.equal(mirrored.length, 0);
+
+  // Unicast EtherTalk DDP from sys6 -> sys75: L2 switches ONLY to sys75, NOT aftertalk,
+  // while onMirrorFrame fires passively so AfterTalk can observe the third-party flow.
+  const targets = sw.send('sys6', makeEtherTalkDDP(MAC_SYS75, MAC_MACOS9, 3));
+  assert.deepEqual(targets, ['sys75']);
+  assert.equal(rxAfterTalk.length, 2); // Only the 2 earlier AARP multicasts
+  assert.equal(rxSys75.length, 2); // 1 AARP + 1 DDP
+  assert.equal(sw.stats.perPortRx.aftertalk, 2);
+  assert.equal(mirrored.length, 1);
+  assert.equal(mirrored[0].fromPortId, 'sys6');
+  assert.deepEqual(mirrored[0].toPortIds, ['sys75']);
+});

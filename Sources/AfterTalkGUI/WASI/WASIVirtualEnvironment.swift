@@ -64,13 +64,16 @@ func aftertalk_eth_mac(_ outPtr: UnsafeMutableRawPointer?) -> Int32 {
 /// Delivers one raw IEEE 802.3 / Ethernet II frame (without FCS, 14–1514 bytes) from the
 /// browser's JS L2 learning switch into AfterTalk's `QueuedFrameDevice` (`RawFrameDevice`)
 /// and pumps pending Swift concurrency tasks so AARP, NBP, AEP, and ASP/AFP replies leave promptly.
+/// Passively mirrored third-party unicast EtherTalk DDP frames record peer-to-peer flows without
+/// queueing into `QueuedFrameDevice` or forcing an executor poll.
 @_expose(wasm, "aftertalk_eth_rx")
 @_cdecl("aftertalk_eth_rx")
 func aftertalk_eth_rx(_ framePtr: UnsafeRawPointer?, _ frameLen: Int32) {
     guard wasiRuntimeReady, let framePtr, frameLen >= 14, frameLen <= 1518 else { return }
     let frame = Data(bytes: framePtr, count: Int(frameLen))
-    WASIVirtualEnvironment.receiveEthernetFrame(frame)
-    _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+    if WASIVirtualEnvironment.receiveEthernetFrame(frame) {
+        _ = WASIReactorExecutor.shared.poll(budget: 1_000)
+    }
 }
 
 /// Requests an immediate NBP `=:=@*` discovery pass across the virtual EtherTalk Phase 2 LAN.
@@ -394,11 +397,42 @@ final class WASIVirtualEnvironment {
 
     /// Delivers a raw Ethernet frame from the browser L2 switch into `frameDevice` (and the
     /// optional WASI ARAP router bridge tap when active).
-    nonisolated static func receiveEthernetFrame(_ frame: Data) {
+    ///
+    /// Third-party unicast EtherTalk DDP (`0x809B`) frames addressed to another station's MAC
+    /// (neither AfterTalk's own `virtualMAC` nor broadcast/multicast) are recorded passively as
+    /// direct `(src -> dst)` peer flows — waking the renderer ONLY when the Network Map is
+    /// visible — without delivering to `frameDevice`, incrementing Hub RX/TX counters, or
+    /// disrupting AfterTalk's own DDP reception.
+    ///
+    /// - Returns: `true` if the frame was delivered to `frameDevice` or `routerFrameTap` and
+    ///   should be pumped by the WASI reactor; `false` if handled solely as passive peer telemetry.
+    @discardableResult
+    nonisolated static func receiveEthernetFrame(_ frame: Data) -> Bool {
+        if let flow = AppleTalkNode.extractThirdPartyDDPFlow(
+            fromEthernetFrame: frame,
+            localMAC: virtualMAC,
+            localAddress: node.address
+        ) {
+            // `recordObservedPeerFlow` invokes `node`'s traffic observer, which calls
+            // `markTrafficDirtyIfMapVisible()` (no redraw when Network Map is hidden).
+            node.recordObservedPeerFlow(
+                sourceNetwork: flow.source.network,
+                sourceNode: flow.source.node,
+                destinationNetwork: flow.destination.network,
+                destinationNode: flow.destination.node
+            )
+            if let routerTap = routerFrameTap {
+                routerTap.deliver(frame)
+                return true
+            }
+            return false
+        }
+
         ethRxCount &+= 1
         markTrafficDirtyIfMapVisible()
         frameDevice.deliver(frame)
         routerFrameTap?.deliver(frame)
+        return true
     }
 
     /// Boots the real EtherTalk Phase 2 `AppleTalkNode` (`QueuedFrameDevice`), starts AfterTalk's
@@ -409,8 +443,11 @@ final class WASIVirtualEnvironment {
         guard !booted else { return }
         booted = true
 
-        // Wake the renderer cleanly whenever real DDP frames flow on our virtual EtherTalk node.
+        // Wake the renderer cleanly whenever real DDP frames or peer flows occur while Map is visible.
         Self.node.setTrafficObserver {
+            WASIVirtualEnvironment.markTrafficDirtyIfMapVisible()
+        }
+        AppleTalkInterfaceTrafficRegistry.shared.setPacketObserver {
             WASIVirtualEnvironment.markTrafficDirtyIfMapVisible()
         }
 

@@ -236,9 +236,11 @@ extension WASIVirtualEnvironment {
         let nodeTitles: [String]
         let inspectorOpen: Bool
         let activePulseCount: Int
+        let activePeerPulseCount: Int
         let activeLEDCount: Int
         let needsAnimationFrame: Bool
         let totalNodePackets: UInt64
+        let totalPeerFlowPackets: UInt64
     }
 
     private struct DemoStatusSnapshot: Encodable {
@@ -520,6 +522,10 @@ extension WASIVirtualEnvironment {
         let totalNodePackets = mapSnap?.nodes
             .filter { $0.kind != .hub }
             .reduce(UInt64(0)) { $0 &+ $1.packetCounter } ?? 0
+        let totalPeerFlowPackets = mapSnap?.peerFlows
+            .reduce(UInt64(0)) { $0 &+ $1.packetCounter } ?? 0
+        let activePeerPulseCount = appState?.networkMapState.activePulses
+            .filter(\.isPeerToPeer).count ?? 0
         let networkMapStatus = NetworkMapStatusSnapshot(
             viewMode: appState?.mainWindowViewMode.rawValue ?? "map",
             orientation: appState?.networkMapState.orientation.rawValue ?? "topDown",
@@ -530,9 +536,11 @@ extension WASIVirtualEnvironment {
             nodeTitles: mapSnap?.nodes.map(\.title) ?? [],
             inspectorOpen: appState?.networkMapState.isInspectorOpen ?? false,
             activePulseCount: appState?.networkMapState.activePulses.count ?? 0,
+            activePeerPulseCount: activePeerPulseCount,
             activeLEDCount: appState?.networkMapState.nodeLEDs.count ?? 0,
             needsAnimationFrame: appState?.networkMapState.needsAnimationFrame ?? false,
-            totalNodePackets: totalNodePackets
+            totalNodePackets: totalNodePackets,
+            totalPeerFlowPackets: totalPeerFlowPackets
         )
 
         let snapshot = DemoStatusSnapshot(

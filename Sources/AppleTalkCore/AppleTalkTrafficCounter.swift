@@ -27,6 +27,22 @@ public struct AppleTalkPeerKey: Hashable, Sendable, Equatable {
     }
 }
 
+/// A directed unicast AppleTalk station pair `(source -> destination)` used to track
+/// third-party bus flows and cross-fabric routed DDP traffic without attributing them
+/// to AfterTalk's own Hub endpoint (*Inside AppleTalk, 2nd Ed.*, Ch. 4 pp. 4-6–4-8).
+public struct AppleTalkFlowKey: Hashable, Sendable, Equatable {
+    /// Originating unicast AppleTalk station `(network, node)`.
+    public let source: AppleTalkPeerKey
+    /// Destination unicast AppleTalk station `(network, node)`.
+    public let destination: AppleTalkPeerKey
+
+    /// Creates a directed peer-to-peer flow key from `source` to `destination`.
+    public init(source: AppleTalkPeerKey, destination: AppleTalkPeerKey) {
+        self.source = source
+        self.destination = destination
+    }
+}
+
 /// Monotonic RX and TX DDP packet counters for a single AppleTalk peer or interface.
 public struct AppleTalkPacketCounts: Equatable, Sendable {
     /// Total valid DDP datagrams received from this peer or on this interface.
@@ -44,12 +60,16 @@ public struct AppleTalkPacketCounts: Equatable, Sendable {
     }
 }
 
-/// Immutable point-in-time snapshot of interface-total and per-peer DDP packet counts.
+/// Immutable point-in-time snapshot of interface-total, per-peer, and third-party
+/// peer-to-peer DDP packet counts.
 public struct AppleTalkTrafficSnapshot: Equatable, Sendable {
     /// Interface-wide RX and TX DDP totals (including broadcasts).
     public let interfaceCounts: AppleTalkPacketCounts
     /// Per-peer `(network, node)` RX and TX DDP totals (unicast station addresses only).
     public let peerCounts: [AppleTalkPeerKey: AppleTalkPacketCounts]
+    /// Directed unicast `(source -> destination)` packet counts for third-party bus and
+    /// cross-fabric routed traffic (strictly separate from Hub `interfaceCounts` / `peerCounts`).
+    public let peerFlows: [AppleTalkFlowKey: UInt64]
 
     /// Total received DDP datagrams on this node/interface.
     public var rxPackets: UInt64 { interfaceCounts.rxPackets }
@@ -57,14 +77,20 @@ public struct AppleTalkTrafficSnapshot: Equatable, Sendable {
     public var txPackets: UInt64 { interfaceCounts.txPackets }
     /// Combined RX + TX DDP datagrams on this node/interface.
     public var totalPackets: UInt64 { interfaceCounts.totalPackets }
+    /// Combined third-party / routed peer-to-peer flow packets.
+    public var totalPeerFlowPackets: UInt64 {
+        peerFlows.values.reduce(UInt64(0), &+)
+    }
 
     /// Creates an immutable traffic snapshot.
     public init(
         interfaceCounts: AppleTalkPacketCounts = AppleTalkPacketCounts(),
-        peerCounts: [AppleTalkPeerKey: AppleTalkPacketCounts] = [:]
+        peerCounts: [AppleTalkPeerKey: AppleTalkPacketCounts] = [:],
+        peerFlows: [AppleTalkFlowKey: UInt64] = [:]
     ) {
         self.interfaceCounts = interfaceCounts
         self.peerCounts = peerCounts
+        self.peerFlows = peerFlows
     }
 
     /// Returns the accumulated RX/TX packet counts for `(network, node)`.
@@ -82,8 +108,9 @@ public struct AppleTalkTrafficSnapshot: Equatable, Sendable {
     }
 }
 
-/// Thread-safe, bounded-memory DDP traffic tracker recording interface totals and
-/// per-peer `(network, node)` RX/TX counts with zero allocations on steady-state updates.
+/// Thread-safe, bounded-memory DDP traffic tracker recording interface totals,
+/// per-peer `(network, node)` RX/TX counts, and directed third-party / routed
+/// `(source -> destination)` peer flows with zero allocations on steady-state updates.
 ///
 /// Backed by ``FrameDeviceLock`` so it works identically on macOS, Linux, and WASI
 /// without ever blocking Swift's cooperative thread pool.
@@ -91,15 +118,23 @@ public final class AppleTalkTrafficTracker: @unchecked Sendable {
     /// Upper bound on distinct tracked peer keys per node/interface so spoofed or
     /// hostile networks cannot cause unbounded memory growth.
     public static let maxTrackedPeers = 256
+    /// Upper bound on distinct tracked directed peer-to-peer flows per tracker;
+    /// once full, new distinct flows evict the oldest tracked entry in O(1) via a ring buffer.
+    public static let maxTrackedFlows = 256
 
     private let lock = FrameDeviceLock()
     private var interfaceCounts = AppleTalkPacketCounts()
     private var peers: [AppleTalkPeerKey: AppleTalkPacketCounts] = [:]
+    private var flows: [AppleTalkFlowKey: UInt64] = [:]
+    /// Fixed-capacity FIFO ring tracking insertion order for O(1) bounded flow eviction.
+    private var flowRing: [AppleTalkFlowKey] = []
+    private var flowRingCursor: Int = 0
     private var packetObserver: (@Sendable () -> Void)?
 
     /// Creates an empty traffic tracker.
     public init() {
         peers.reserveCapacity(16)
+        flows.reserveCapacity(16)
     }
 
     /// Installs or clears an optional lightweight callback invoked (outside the lock)
@@ -156,12 +191,60 @@ public final class AppleTalkTrafficTracker: @unchecked Sendable {
         observer?()
     }
 
-    /// Returns a consistent immutable snapshot of current interface and per-peer counters.
+    /// Records `count` unicast third-party or routed DDP datagram(s) flowing directly
+    /// from `(sourceNetwork, sourceNode)` to `(destinationNetwork, destinationNode)`.
+    ///
+    /// Per *Inside AppleTalk, 2nd Ed.* Ch. 4 (pp. 4-6–4-8):
+    /// - Rejects unknown (`0x00`) and broadcast (`0xFF`) node IDs on either endpoint.
+    /// - Rejects self-loops where `source == destination`.
+    /// - Strictly preserves separation from Hub accounting: NEVER modifies `interfaceCounts`
+    ///   or `peers` (`Hub <-> Node`), so third-party traffic never spawns misleading Hub pulses.
+    /// - Bounded to ``maxTrackedFlows`` distinct flows using O(1) FIFO ring eviction.
+    public func recordPeerFlow(
+        sourceNetwork: UInt16,
+        sourceNode: UInt8,
+        destinationNetwork: UInt16,
+        destinationNode: UInt8,
+        count: UInt64 = 1
+    ) {
+        guard count > 0 else { return }
+        // Unicast station IDs only (Inside AppleTalk Ch. 4 p. 4-8: 0x00 unknown, 0xFF broadcast).
+        guard sourceNode != 0 && sourceNode != 0xFF,
+              destinationNode != 0 && destinationNode != 0xFF else {
+            return
+        }
+        let source = AppleTalkPeerKey(network: sourceNetwork, node: sourceNode)
+        let destination = AppleTalkPeerKey(network: destinationNetwork, node: destinationNode)
+        guard source != destination else { return }
+
+        let key = AppleTalkFlowKey(source: source, destination: destination)
+        let observer: (@Sendable () -> Void)? = lock.withLock {
+            if let existing = flows[key] {
+                // Steady-state hit: O(1) in-place update with zero allocations.
+                flows[key] = existing &+ count
+            } else if flows.count < Self.maxTrackedFlows {
+                flows[key] = count
+                flowRing.append(key)
+            } else if !flowRing.isEmpty {
+                // Bounded FIFO eviction in O(1) using the fixed-size ring cursor.
+                let evicted = flowRing[flowRingCursor]
+                flows.removeValue(forKey: evicted)
+                flowRing[flowRingCursor] = key
+                flowRingCursor = (flowRingCursor + 1) % flowRing.count
+                flows[key] = count
+            }
+            return packetObserver
+        }
+        observer?()
+    }
+
+    /// Returns a consistent immutable snapshot of current interface, per-peer, and peer-flow counters.
     public func snapshot() -> AppleTalkTrafficSnapshot {
         lock.withLock {
             AppleTalkTrafficSnapshot(
                 interfaceCounts: interfaceCounts,
-                peerCounts: peers
+                peerCounts: peers,
+                peerFlows: flows
             )
         }
     }
@@ -171,6 +254,9 @@ public final class AppleTalkTrafficTracker: @unchecked Sendable {
         lock.withLock {
             interfaceCounts = AppleTalkPacketCounts()
             peers.removeAll(keepingCapacity: true)
+            flows.removeAll(keepingCapacity: true)
+            flowRing.removeAll(keepingCapacity: true)
+            flowRingCursor = 0
         }
     }
 }
@@ -186,17 +272,21 @@ public final class AppleTalkInterfaceTrafficRegistry: @unchecked Sendable {
     private static let maxTrackedInterfaces = 32
     private let lock = FrameDeviceLock()
     private var trackersByInterface: [String: AppleTalkTrafficTracker] = [:]
+    /// Dedicated tracker for cross-fabric unicast flows forwarded by `AppleTalkRouter`
+    /// (e.g. LocalTalk <-> EtherTalk, EtherTalk <-> P2P Peer, ARAP <-> EtherTalk, AURP <-> EtherTalk).
+    private let routedFlowTracker = AppleTalkTrafficTracker()
     private var globalObserver: (@Sendable () -> Void)?
 
     private init() {}
 
     /// Installs or clears an optional lightweight callback invoked whenever any tracked
-    /// interface records a DDP packet.
+    /// interface or cross-fabric router flow records a DDP packet.
     public func setPacketObserver(_ observer: (@Sendable () -> Void)?) {
         let trackers: [AppleTalkTrafficTracker] = lock.withLock {
             globalObserver = observer
             return Array(trackersByInterface.values)
         }
+        routedFlowTracker.setPacketObserver(observer)
         for tracker in trackers {
             tracker.setPacketObserver(observer)
         }
@@ -243,6 +333,44 @@ public final class AppleTalkInterfaceTrafficRegistry: @unchecked Sendable {
         tracker(for: interface)?.recordTx(destinationNetwork: destinationNetwork, destinationNode: destinationNode, count: count)
     }
 
+    /// Records `count` third-party unicast DDP datagram(s) observed on a shared bus `interface`
+    /// flowing directly from `(sourceNetwork, sourceNode)` to `(destinationNetwork, destinationNode)`
+    /// without touching Hub `rxPackets` / `txPackets` counters.
+    public func recordPeerFlow(
+        interface: String,
+        sourceNetwork: UInt16,
+        sourceNode: UInt8,
+        destinationNetwork: UInt16,
+        destinationNode: UInt8,
+        count: UInt64 = 1
+    ) {
+        tracker(for: interface)?.recordPeerFlow(
+            sourceNetwork: sourceNetwork,
+            sourceNode: sourceNode,
+            destinationNetwork: destinationNetwork,
+            destinationNode: destinationNode,
+            count: count
+        )
+    }
+
+    /// Records `count` cross-fabric unicast DDP datagram(s) forwarded between two distinct
+    /// ports by `AppleTalkRouter` without touching per-interface Hub RX/TX counters.
+    public func recordRoutedFlow(
+        sourceNetwork: UInt16,
+        sourceNode: UInt8,
+        destinationNetwork: UInt16,
+        destinationNode: UInt8,
+        count: UInt64 = 1
+    ) {
+        routedFlowTracker.recordPeerFlow(
+            sourceNetwork: sourceNetwork,
+            sourceNode: sourceNode,
+            destinationNetwork: destinationNetwork,
+            destinationNode: destinationNode,
+            count: count
+        )
+    }
+
     /// Returns the current traffic snapshot for `interface`, or an empty snapshot if unseen.
     public func snapshot(forInterface interface: String) -> AppleTalkTrafficSnapshot {
         let key = Self.normalizedInterfaceKey(interface)
@@ -253,10 +381,32 @@ public final class AppleTalkInterfaceTrafficRegistry: @unchecked Sendable {
         return existing?.snapshot() ?? AppleTalkTrafficSnapshot()
     }
 
-    /// Clears all tracked interface counters (intended for unit test isolation).
+    /// Returns the current snapshot of cross-fabric unicast flows recorded by `AppleTalkRouter`.
+    public func routedFlowSnapshot() -> AppleTalkTrafficSnapshot {
+        routedFlowTracker.snapshot()
+    }
+
+    /// Returns all currently tracked non-empty peer-to-peer flow tables keyed by normalized
+    /// interface name (excluding cross-fabric routed flows, which live in ``routedFlowSnapshot()``).
+    public func allPeerFlowsByInterface() -> [String: [AppleTalkFlowKey: UInt64]] {
+        let pairs: [(String, AppleTalkTrafficTracker)] = lock.withLock {
+            Array(trackersByInterface)
+        }
+        var result: [String: [AppleTalkFlowKey: UInt64]] = [:]
+        for (iface, tracker) in pairs {
+            let flows = tracker.snapshot().peerFlows
+            if !flows.isEmpty {
+                result[iface] = flows
+            }
+        }
+        return result
+    }
+
+    /// Clears all tracked interface and routed flow counters (intended for unit test isolation).
     public func resetForTesting() {
         lock.withLock {
             trackersByInterface.removeAll()
         }
+        routedFlowTracker.reset()
     }
 }

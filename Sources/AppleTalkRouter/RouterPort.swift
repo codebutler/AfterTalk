@@ -794,6 +794,7 @@ public actor LToUDPRouterPort: RouterPort {
 
     private var isOpen = false
     private var address: AppleTalkAddress = AppleTalkAddress(network: 0, node: 0, socket: 0)
+    private var trackedInterface: String?
     private var probingNode: UInt8?
     private var collisionDetected = false
 
@@ -843,6 +844,7 @@ public actor LToUDPRouterPort: RouterPort {
         }
 
         self.isOpen = true
+        self.trackedInterface = LToUDPConstants.interfaceString(group: parsed.group, port: parsed.port)
         self.rxTask = Task { [weak self] in
             for await raw in stream {
                 guard let self else { break }
@@ -983,7 +985,13 @@ public actor LToUDPRouterPort: RouterPort {
 
         case LToUDPConstants.lapDDPShort, LToUDPConstants.lapDDPLong:
             guard address.node != 0 else { return }
-            guard pkt.destinationNode == address.node || pkt.destinationNode == 0xFF else { return }
+            if pkt.destinationNode != address.node && pkt.destinationNode != 0xFF {
+                // Third-party unicast LLAP/DDP frame between two other nodes on the shared
+                // LToUDP multicast bus (*Inside AppleTalk, 2nd Ed.* Ch. 1 p. 1-5, Ch. 4 pp. 4-6–4-8):
+                // Record the direct `(src -> dst)` peer flow without forwarding or counting as Hub traffic.
+                recordObservedThirdPartyFlow(packet: pkt)
+                return
+            }
             guard let parsed = DDPHelper.parse(pkt.payload, lapType: pkt.lapType) else { return }
 
             let ddp: DDPDatagram
@@ -1012,6 +1020,52 @@ public actor LToUDPRouterPort: RouterPort {
         default:
             break
         }
+    }
+
+    /// Passively extracts and records a third-party unicast `(source -> destination)` DDP flow
+    /// observed on the shared LToUDP multicast bus without affecting router port RX/TX counts.
+    private func recordObservedThirdPartyFlow(packet: LToUDPPacket) {
+        guard let trackedInterface,
+              packet.destinationNode != 0 && packet.destinationNode != 0xFF,
+              packet.sourceNode != 0 && packet.sourceNode != 0xFF,
+              packet.sourceNode != address.node,
+              let parsed = DDPHelper.parse(packet.payload, lapType: packet.lapType) else {
+            return
+        }
+
+        let srcNet: UInt16
+        let srcNode: UInt8
+        let dstNet: UInt16
+        let dstNode: UInt8
+        if packet.lapType == LToUDPConstants.lapDDPShort {
+            srcNet = address.network
+            srcNode = packet.sourceNode
+            dstNet = address.network
+            dstNode = packet.destinationNode
+        } else {
+            srcNet = parsed.source.network
+            srcNode = parsed.source.node
+            dstNet = parsed.destination.network
+            dstNode = parsed.destination.node
+        }
+
+        guard DDPWireDoctor.isValidSource(network: srcNet, node: srcNode),
+              dstNode != 0 && dstNode != 0xFF else {
+            return
+        }
+        let myNet = address.network
+        let myNode = address.node
+        let srcIsLocal = (srcNode == myNode) && (myNet == 0 || srcNet == 0 || srcNet == myNet)
+        let dstIsLocal = (dstNode == myNode) && (myNet == 0 || dstNet == 0 || dstNet == myNet)
+        guard !srcIsLocal && !dstIsLocal else { return }
+
+        AppleTalkInterfaceTrafficRegistry.shared.recordPeerFlow(
+            interface: trackedInterface,
+            sourceNetwork: srcNet,
+            sourceNode: srcNode,
+            destinationNetwork: dstNet,
+            destinationNode: dstNode
+        )
     }
 }
 

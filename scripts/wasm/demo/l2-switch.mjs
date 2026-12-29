@@ -200,12 +200,14 @@ export class L2EthernetSwitch {
    * @param {number} [options.macAgingMs=300000] MAC forwarding table aging time in ms
    * @param {number} [options.maxMacEntries=256] Maximum learned MAC entries
    * @param {((info: object) => void)|null} [options.onFrame=null] Optional telemetry callback
+   * @param {((fromPortId: string, toPortIds: string[], frame: Uint8Array) => void)|null} [options.onMirrorFrame=null] Optional passive mirror callback for unicast EtherTalk DDP frames
    * @param {((event: { type: 'port_attached'|'port_detached'|'mac_learned', portId: string, mac?: string }) => void)|null} [options.onTopologyChange=null] Optional port/MAC topology callback
    */
   constructor(options = {}) {
     this.macAgingMs = options.macAgingMs ?? 300_000;
     this.maxMacEntries = options.maxMacEntries ?? 256;
     this.onFrame = options.onFrame ?? null;
+    this.onMirrorFrame = options.onMirrorFrame ?? null;
     this.onTopologyChange = options.onTopologyChange ?? null;
 
     /** @type {Map<string, (frame: Uint8Array) => void>} */
@@ -345,6 +347,17 @@ export class L2EthernetSwitch {
       if (!deliver) continue;
       this.stats.perPortRx[pid] = (this.stats.perPortRx[pid] || 0) + 1;
       deliver(frame.slice());
+    }
+
+    // 4b. Passively mirror unicast EtherTalk DDP (0x809B) frames to an optional observer
+    //     (used by AfterTalk's Network Map for direct Node A -> Node B peer pulses)
+    //     without modifying IEEE 802.1D forwarding targets or per-port RX stats.
+    if (
+      this.onMirrorFrame
+      && !isGroup
+      && (proto.kind === 'ddp' || proto.kind === 'ethertalk-p1')
+    ) {
+      this.onMirrorFrame(fromPortId, targets, frame);
     }
 
     if (learnedNewMac) {

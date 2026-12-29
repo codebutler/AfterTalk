@@ -484,4 +484,62 @@ struct LToUDPTests {
         header.append(uamBlock)
         return header
     }
+
+    @Test("LToUDPService passively tracks third-party unicast peer flows on the shared bus without touching Hub counters")
+    func ltoUDPTracksThirdPartyPeerFlowsWithoutHubPollution() async throws {
+        let bus = LToUDPPacketBus()
+        let ifaceKey = "ltoudp://239.192.76.84:19991"
+
+        // Observer station representing AfterTalk on node 10
+        let observer = LToUDPService(
+            preferredNode: 10,
+            senderID: 0x7777_0010,
+            probeCount: 2,
+            probeInterval: .milliseconds(5),
+            bus: bus
+        )
+        try await observer.open(interface: ifaceKey, promiscuous: true)
+        defer { Task { await observer.close() } }
+
+        let before = AppleTalkInterfaceTrafficRegistry.shared.snapshot(forInterface: ifaceKey)
+        let flowKey = AppleTalkFlowKey(
+            source: AppleTalkPeerKey(network: 0, node: 41),
+            destination: AppleTalkPeerKey(network: 0, node: 52)
+        )
+        let beforeFlowCount = before.peerFlows[flowKey] ?? 0
+        let beforeRx = before.rxPackets
+        let beforeTx = before.txPackets
+
+        // Inject a third-party unicast Short DDP frame from node 41 -> node 52 on the shared bus
+        let shortDDP = DDPHelper.buildShortHeader(
+            destination: AppleTalkAddress(network: 0, node: 52, socket: 250),
+            source: AppleTalkAddress(network: 0, node: 41, socket: 130),
+            protocolType: DDPConstants.protocolATP,
+            payload: Data([0x40, 0x01, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00])
+        )
+        let thirdPartyPkt = LToUDPPacket(
+            senderID: 0x7777_0041,
+            destinationNode: 52,
+            sourceNode: 41,
+            lapType: LToUDPConstants.lapDDPShort,
+            payload: shortDDP
+        ).encode()
+        await bus.broadcast(thirdPartyPkt)
+
+        // Wait briefly for observer's rxTask to process the bus packet
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            let snap = AppleTalkInterfaceTrafficRegistry.shared.snapshot(forInterface: ifaceKey)
+            if (snap.peerFlows[flowKey] ?? 0) >= beforeFlowCount + 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let after = AppleTalkInterfaceTrafficRegistry.shared.snapshot(forInterface: ifaceKey)
+        #expect((after.peerFlows[flowKey] ?? 0) == beforeFlowCount + 1)
+        // Crucial separation: third-party bus frame must NOT increment AfterTalk's Hub RX/TX counters
+        #expect(after.rxPackets == beforeRx)
+        #expect(after.txPackets == beforeTx)
+        #expect(after.peerCounts[AppleTalkPeerKey(network: 0, node: 41)] == nil)
+        #expect(after.peerCounts[AppleTalkPeerKey(network: 0, node: 52)] == nil)
+    }
 }
