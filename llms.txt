@@ -12,7 +12,7 @@
 
 ## Features
 
-- [File sharing](https://codebutler.github.io/AfterTalk/docs/file-sharing/): Use AfterTalk as an AppleShare file server or AFP client, mount vintage Mac disks in Finder or Linux FUSE, preview classic Mac files and resource forks, and browse StuffIt/MacBinary/BinHex archives and HFS disk images.
+- [File sharing](https://codebutler.github.io/AfterTalk/docs/file-sharing/): Use AfterTalk as an AppleShare file server or AFP client, mount vintage Mac disks in Finder or Linux FUSE, preview classic Mac files and resource forks, and recursively unpack StuffIt/MacBinary/BinHex/Mac .zip archives and HFS disk images.
 - [Printing](https://codebutler.github.io/AfterTalk/docs/printing/): Print in both directions between vintage Macs and modern printers, or save printouts as PDF files.
 - [Remote control](https://codebutler.github.io/AfterTalk/docs/remote/): View and control a vintage Mac’s screen, project your screen onto it, chat, send audio, push files, and run remote admin actions over Apple Network Assistant, ARD 1.x, or Timbuktu Pro.
 - [Program Linking & AppleScript](https://codebutler.github.io/AfterTalk/docs/linking/): Send AppleScript commands to applications on a vintage Mac and browse their scripting dictionaries.
