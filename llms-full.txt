@@ -1115,6 +1115,14 @@ When any trusted peer has **Bridge Local Macs** enabled, AfterTalk automatically
 - **Plays nicely with your own router:** If you already configured and started **Settings → Router**, AfterTalk attaches bridged peers directly to your running router without disturbing your ports or stopping your router when peers disconnect.
 - **Easy opt-out & clean fallback:** Uncheck **Automatically bridge local AppleTalk LAN for bridged peers** in **Settings → Peers** (or pass `--no-auto-lan-bridge` to `aft p2p run`) to opt out. If a local interface cannot be opened (for example, missing BPF permissions), AfterTalk keeps direct P2P file sharing and printing online and notes the fallback status.
 
+### Peering Classic Macs in the Web Demo
+
+The interactive browser [Web Demo](https://codebutler.github.io/AfterTalk/demo/) runs the exact same AppleTalk Router, `NetworkNumberRemapper`, and low-latency P2P transport inside WebAssembly — bridging its virtual EtherTalk switch (`wasm0`) directly across WebRTC and same-browser tabs:
+
+- **Two browsers, or browser to native Mac/Linux:** Open the Web Demo in two tabs (peered automatically over `BroadcastChannel`) or connect two browsers / a browser and native AfterTalk over WebRTC. Booted System 6.0.8 and System 7.5.5 virtual Macs learn each other’s zones in Chooser, mount remote AppleShare volumes, print, and play AppleTalk LAN games seamlessly.
+- **Zero network-number collisions:** Even when two browsers boot identical virtual LANs on the same default cable range, AfterTalk automatically remaps colliding ranges per peer so every virtual Mac remains uniquely reachable.
+- **Strict isolation by default:** Public Internet Guests and non-bridged Trusted Peers can only reach AfterTalk’s own shared volumes and services — never your virtual Macs on `wasm0` unless you explicitly enable **Bridge Local Macs** for a Trusted Peer (or peer two local demo tabs).
+
 ![Peers settings in AfterTalk with three trusted peers and their connection status](https://codebutler.github.io/AfterTalk/gui/light/09-peers.png)
 ![Peers settings in AfterTalk with three trusted peers and their connection status](https://codebutler.github.io/AfterTalk/gui/dark/09-peers.png)
 

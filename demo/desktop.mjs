@@ -173,11 +173,12 @@ export async function bootDesktop(bootOptions = {}) {
     p2pIdentity = deriveNodeIdentity();
     await persistence.setMeta('p2pIdentitySeedHex', p2pIdentity.seedHex);
   }
+  const defaultPeerName = defaultBrowserDisplayName(p2pIdentity.fingerprint);
   const p2pBridge = new BrowserP2PBridge({
     ethSwitch,
     identity: p2pIdentity,
-    displayName: defaultBrowserDisplayName(p2pIdentity.fingerprint),
-    zoneName: 'AfterTalk',
+    displayName: defaultPeerName,
+    zoneName: defaultPeerName.slice(0, 32),
     roomName: 'aftertalk-lan',
     relays: nostrRelaysParam.length > 0 ? nostrRelaysParam : undefined,
     nostrDisabled: noNostr,
