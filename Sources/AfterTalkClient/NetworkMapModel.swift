@@ -169,6 +169,7 @@ public enum NetworkMapIconKind: String, Codable, Sendable, Hashable {
     case macOS9
     case fileServer
     case printer
+    case imageWriter
     case remoteControl
     case workstation
 }
@@ -929,7 +930,7 @@ extension NetworkMapSnapshot {
             return .pap
         }
         switch rawType.lowercased() {
-        case "laserwriter", "imagewriter", "lq", "deskwriter",
+        case "laserwriter", "imagewriter", "imagewriter ii", "lq", "imagewriter lq", "deskwriter",
              "color stylewriter", "color stylewriter pro", "colorstylewriter", "stylewriter", "grayshare":
             return .pap
         case "mls 2.0", "network assistant":
@@ -949,8 +950,20 @@ extension NetworkMapSnapshot {
         }
     }
 
+    /// Returns `true` when an AppleTalk NBP type string identifies a dot-matrix ImageWriter
+    /// (`"ImageWriter"`, `"ImageWriter II"`, `"LQ"`, `"ImageWriter LQ"`).
+    public static func isImageWriterNBPType(_ rawType: String) -> Bool {
+        switch rawType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "imagewriter", "imagewriter ii", "lq", "imagewriter lq":
+            return true
+        default:
+            return false
+        }
+    }
+
     /// Picks the OS-era Classic Mac or server icon dynamically from available OS/protocol info:
-    /// 1. Dedicated printer (only PAP) -> `.printer` (`laserWriter_32`)
+    /// 1. Dedicated printer (only PAP) -> `.imageWriter` (`imageWriter_32`) for ImageWriter II / LQ,
+    ///    or `.printer` (`laserWriter_32`) for LaserWriter and other AppleTalk printers
     /// 2. ANA `Gestalt('sysv')` BCD (`0x06xx` -> System 6, `0x07xx` -> System 7 Happy Mac,
     ///    `0x08xx`/`0x09xx` -> Mac OS 8/9, `0x10xx`+ -> `appleShare_32`)
     /// 3. Human-readable `osVersion` string fallback
@@ -963,10 +976,14 @@ extension NetworkMapSnapshot {
         osVersionBCD: UInt32? = nil,
         osVersion: String? = nil,
         machineType: String? = nil,
-        afpVersions: [String] = []
+        afpVersions: [String] = [],
+        rawServiceNames: [String] = []
     ) -> NetworkMapIconKind {
         let meaningful = capabilities.filter { $0 != .workstation && $0 != .other }
         if meaningful == [.pap] {
+            if rawServiceNames.contains(where: { Self.isImageWriterNBPType($0) }) {
+                return .imageWriter
+            }
             return .printer
         }
 
@@ -1617,7 +1634,8 @@ extension NetworkMapSnapshot {
                 osVersionBCD: dev.osVersionBCD,
                 osVersion: dev.osVersion,
                 machineType: dev.machineType,
-                afpVersions: dev.afpVersions
+                afpVersions: dev.afpVersions,
+                rawServiceNames: dev.rawServiceNames
             )
 
             let nodeObj = NetworkMapNode(

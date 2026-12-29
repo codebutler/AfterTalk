@@ -7,6 +7,7 @@ import Foundation
 import CImGui
 import AfterTalkClient
 import AFPProtocol
+import PAPProtocol
 import Utilities
 
 /// Pre-loaded system icon textures, created once at startup from bundled PNGs
@@ -56,6 +57,7 @@ final class SystemIconTextures {
     private(set) var finder32: ImTextureID = ImTextureID_Invalid
     private(set) var devices32: ImTextureID = ImTextureID_Invalid
     private(set) var laserWriter32: ImTextureID = ImTextureID_Invalid
+    private(set) var imageWriter32: ImTextureID = ImTextureID_Invalid
     private(set) var peers32: ImTextureID = ImTextureID_Invalid
     private(set) var peer32: ImTextureID = ImTextureID_Invalid
     private(set) var macSystem6_32: ImTextureID = ImTextureID_Invalid
@@ -100,6 +102,7 @@ final class SystemIconTextures {
     private(set) var finder16: ImTextureID = ImTextureID_Invalid
     private(set) var devices16: ImTextureID = ImTextureID_Invalid
     private(set) var laserWriter16: ImTextureID = ImTextureID_Invalid
+    private(set) var imageWriter16: ImTextureID = ImTextureID_Invalid
     private(set) var peers16: ImTextureID = ImTextureID_Invalid
     private(set) var peer16: ImTextureID = ImTextureID_Invalid
     private(set) var mcp16: ImTextureID = ImTextureID_Invalid
@@ -165,6 +168,7 @@ final class SystemIconTextures {
         finder32 = loadIcon("finder_32")
         devices32 = loadIcon("devices_32")
         laserWriter32 = loadIcon("laserWriter_32")
+        imageWriter32 = loadIcon("imageWriter_32")
         peers32 = loadIcon("peers_32")
         peer32 = loadIcon("peer_32")
         macSystem6_32 = loadIcon("macSystem6_32")
@@ -215,6 +219,7 @@ final class SystemIconTextures {
         finder16 = loadIcon("finder_16")
         devices16 = loadIcon("devices_16")
         laserWriter16 = loadIcon("laserWriter_16")
+        imageWriter16 = loadIcon("imageWriter_16")
         peers16 = loadIcon("peers_16")
         peer16 = loadIcon("peer_16")
         mcp16 = loadIcon("mcp_16")
@@ -280,6 +285,32 @@ final class SystemIconTextures {
         return rgba.withUnsafeBufferPointer { ptr in
             CImGui_CreateTextureRGBA(ptr.baseAddress, Int32(size), Int32(size))
         }
+    }
+
+    /// Returns the 32x32 or 16x16 Classic Mac Platinum printer icon for a `ClassicPrinterType`
+    /// (distinct Apple ImageWriter II dot-matrix icon for ImageWriter II / LQ; LaserWriter icon otherwise).
+    func printerIcon(for printerType: ClassicPrinterType, large: Bool) -> ImTextureID {
+        switch printerType {
+        case .imageWriterII, .imageWriterLQ:
+            let tex = large ? imageWriter32 : imageWriter16
+            if tex != ImTextureID_Invalid { return tex }
+            return large ? laserWriter32 : laserWriter16
+        case .laserWriter, .deskWriter, .styleWriter:
+            return large ? laserWriter32 : laserWriter16
+        }
+    }
+
+    /// Returns the 32x32 or 16x16 Classic Mac Platinum printer icon matching an AppleTalk NBP type string
+    /// (e.g. `"ImageWriter"`, `"ImageWriter II"`, `"LQ"` -> ImageWriter icon; `"LaserWriter"` -> LaserWriter icon).
+    func printerIcon(forNBPType nbpType: String, large: Bool) -> ImTextureID {
+        if let printerType = ClassicPrinterType.from(nbpType: nbpType) {
+            return printerIcon(for: printerType, large: large)
+        }
+        if NetworkMapSnapshot.isImageWriterNBPType(nbpType) {
+            let tex = large ? imageWriter32 : imageWriter16
+            if tex != ImTextureID_Invalid { return tex }
+        }
+        return large ? laserWriter32 : laserWriter16
     }
 
     /// Returns the 32x32 full-color icon when a toolbar service is running/starting,

@@ -261,7 +261,7 @@ final class NetworkMapModelTests: XCTestCase {
             .fileServer
         )
 
-        // 3. Default Classic Mac -> System 7 Happy Mac; dedicated printer -> laserWriter_32
+        // 3. Default Classic Mac -> System 7 Happy Mac; dedicated LaserWriter -> .printer; ImageWriter -> .imageWriter
         XCTAssertEqual(
             NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.afp], fabric: .etherTalk),
             .macSystem7
@@ -270,6 +270,102 @@ final class NetworkMapModelTests: XCTestCase {
             NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .etherTalk),
             .printer
         )
+        XCTAssertEqual(
+            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .etherTalk, rawServiceNames: ["LaserWriter"]),
+            .printer
+        )
+        XCTAssertEqual(
+            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .localTalk, rawServiceNames: ["ImageWriter"]),
+            .imageWriter
+        )
+        XCTAssertEqual(
+            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .localTalk, rawServiceNames: ["ImageWriter II"]),
+            .imageWriter
+        )
+        XCTAssertEqual(
+            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .localTalk, rawServiceNames: ["LQ"]),
+            .imageWriter
+        )
+        XCTAssertEqual(
+            NetworkMapSnapshot.resolveDeviceIcon(capabilities: [.pap], fabric: .etherTalk, rawServiceNames: ["DeskWriter"]),
+            .printer
+        )
+    }
+
+    func testImageWriterVsLaserWriterIconResolutionInSnapshotBuild() {
+        XCTAssertTrue(NetworkMapSnapshot.isImageWriterNBPType("ImageWriter"))
+        XCTAssertTrue(NetworkMapSnapshot.isImageWriterNBPType("imagewriter"))
+        XCTAssertTrue(NetworkMapSnapshot.isImageWriterNBPType("ImageWriter II"))
+        XCTAssertTrue(NetworkMapSnapshot.isImageWriterNBPType("LQ"))
+        XCTAssertTrue(NetworkMapSnapshot.isImageWriterNBPType("ImageWriter LQ"))
+        XCTAssertFalse(NetworkMapSnapshot.isImageWriterNBPType("LaserWriter"))
+        XCTAssertFalse(NetworkMapSnapshot.isImageWriterNBPType("DeskWriter"))
+        XCTAssertFalse(NetworkMapSnapshot.isImageWriterNBPType("ColorStyleWriter2400"))
+
+        let input = NetworkMapInput(
+            hubName: "AfterTalk",
+            localPorts: [
+                NetworkMapPortInput(id: "port:etherTalk:en0", label: "EtherTalk", fabric: .etherTalk, interfaceName: "en0"),
+                NetworkMapPortInput(id: "port:localTalk:tt0", label: "LocalTalk", fabric: .localTalk, interfaceName: "tashtalk:/dev/cu.usbserial-1"),
+            ],
+            nbpEntities: [
+                NetworkMapNBPEntityInput(
+                    id: "lw-1",
+                    object: "LaserWriter 16/600 PS",
+                    type: "LaserWriter",
+                    zone: "Engineering",
+                    network: 100,
+                    node: 71,
+                    socket: 129,
+                    interfaceName: "en0",
+                    isPrinter: true
+                ),
+                NetworkMapNBPEntityInput(
+                    id: "iw-1",
+                    object: "ImageWriter II",
+                    type: "ImageWriter",
+                    zone: "LocalTalk",
+                    network: 200,
+                    node: 44,
+                    socket: 250,
+                    interfaceName: "tashtalk:/dev/cu.usbserial-1",
+                    isPrinter: true
+                ),
+                NetworkMapNBPEntityInput(
+                    id: "iw-lq",
+                    object: "Office LQ",
+                    type: "LQ",
+                    zone: "LocalTalk",
+                    network: 200,
+                    node: 45,
+                    socket: 249,
+                    interfaceName: "tashtalk:/dev/cu.usbserial-1",
+                    isPrinter: true
+                ),
+            ]
+        )
+
+        let snap = NetworkMapSnapshot.build(from: input)
+
+        let lw = snap.nodes.first { $0.title == "LaserWriter 16/600 PS" }
+        XCTAssertNotNil(lw)
+        XCTAssertEqual(lw?.icon, .printer)
+        XCTAssertTrue(lw?.isDedicatedPrinter ?? false)
+        XCTAssertTrue(lw?.visibleCardServices.isEmpty ?? false)
+
+        let iw2 = snap.nodes.first { $0.title == "ImageWriter II" }
+        XCTAssertNotNil(iw2)
+        XCTAssertEqual(iw2?.icon, .imageWriter)
+        XCTAssertTrue(iw2?.isDedicatedPrinter ?? false)
+        XCTAssertTrue(iw2?.visibleCardServices.isEmpty ?? false)
+
+        let iwlq = snap.nodes.first { $0.title == "Office LQ" }
+        XCTAssertNotNil(iwlq)
+        XCTAssertEqual(iwlq?.icon, .imageWriter)
+        XCTAssertTrue(iwlq?.isDedicatedPrinter ?? false)
+        XCTAssertTrue(iwlq?.visibleCardServices.isEmpty ?? false)
+
+        assertBothOrientationsValid(snap)
     }
 
     // MARK: - Dedicated Printer Service-Icon Suppression & Multi-Service Deduplication

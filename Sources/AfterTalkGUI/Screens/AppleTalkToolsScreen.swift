@@ -1371,7 +1371,7 @@ struct AppleTalkToolsScreen: Screen {
         case .fileServer:
             return icons.appleShare16
         case .printer:
-            return icons.laserWriter16
+            return icons.printerIcon(forNBPType: entity.type, large: false)
         case .workstation:
             return icons.finder16
         case .remoteAdmin:

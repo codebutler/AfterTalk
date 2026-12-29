@@ -589,7 +589,10 @@ struct ChooserBodyView: Screen {
             } else {
                 SelectableList(count: printers.count, selection: selectionBinding) { i in
                     let printer = printers[i]
-                    Image(textureID: SystemIconTextures.shared.laserWriter16, size: ImVec2(16, 16))
+                    Image(
+                        textureID: SystemIconTextures.shared.printerIcon(forNBPType: printer.type, large: false),
+                        size: ImVec2(16, 16)
+                    )
                     SameLine(spacing: 6)
                     let key = printer.displayName.lowercased()
                     var label = printer.displayName

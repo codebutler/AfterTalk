@@ -102,6 +102,7 @@ export class PrintPDFManager {
     const filename = ensurePDFFilename(meta?.suggestedFilename || meta?.documentTitle || 'Print Job');
     const title = String(meta?.documentTitle || filename.replace(/\.pdf$/i, ''));
     const printerName = String(meta?.printerName || 'AfterTalk LaserWriter');
+    const printerType = String(meta?.printerType || 'laserwriter').toLowerCase();
     const fromAddress = String(meta?.fromAddress || '');
     const payloadKind = String(meta?.payloadKind || 'postscript');
 
@@ -110,6 +111,7 @@ export class PrintPDFManager {
       title,
       filename,
       printerName,
+      printerType,
       fromAddress,
       payloadKind,
       sourceByteCount: rawBytes?.byteLength || 0,
@@ -238,7 +240,8 @@ export class PrintPDFManager {
     this.bannerEl.innerHTML = '';
 
     const icon = document.createElement('img');
-    icon.src = './assets/Icons/laserWriter_32.png';
+    const isImageWriter = record.printerType === 'imagewriter' || record.printerType === 'lq';
+    icon.src = isImageWriter ? './assets/Icons/imageWriter_32.png' : './assets/Icons/laserWriter_32.png';
     icon.alt = '';
     icon.width = 24;
     icon.height = 24;

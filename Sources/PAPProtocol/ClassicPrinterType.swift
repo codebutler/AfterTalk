@@ -412,7 +412,7 @@ public enum ClassicPrinterType: String, CaseIterable, Codable, Sendable, Hashabl
         switch lowered {
         case "laserwriter", "laserwriter_cscp":
             return .laserWriter
-        case "imagewriter":
+        case "imagewriter", "imagewriter ii":
             return .imageWriterII
         case "lq", "imagewriter lq":
             return .imageWriterLQ
