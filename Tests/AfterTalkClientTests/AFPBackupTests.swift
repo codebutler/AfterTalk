@@ -107,6 +107,29 @@ struct AFPBackupTests {
         try await session.closeFork(ref)
     }
 
+    private func setFinderInfoOverAFP(
+        port: UInt16,
+        volumeName: String = "Macintosh HD",
+        directoryPath: String = "/",
+        fileName: String,
+        finderInfo: Data
+    ) async throws {
+        let session = try await openGuestSession(port: port, readOnly: false)
+        defer { Task { await session.disconnect() } }
+        try await session.openVolume(volumeName)
+        if directoryPath != "/" {
+            try await session.changeDirectory(directoryPath)
+        }
+        guard let volumeID = await session.activeVolumeID else { return }
+        let info = try await session.getFileInfo(fileName)
+        try await session.afpClient.setFileDirParams(
+            volumeID: volumeID,
+            directoryID: info.parentDirectoryID,
+            path: fileName,
+            finderInfo: FinderInfo(data: finderInfo)
+        )
+    }
+
     // MARK: - Loopback End-to-End Incremental Backup Tests
 
     @Test("Full backup, incremental skip (hard-link), modified fork re-copy, dual-fork + FinderInfo + date preservation", .timeLimit(.minutes(1)))
@@ -127,8 +150,7 @@ struct AFPBackupTests {
         let readmeFinder = makeFinderInfo(type: "TEXT", creator: "ttxt")
         let readmeModDate = Date(timeIntervalSince1970: 1_700_000_000)
         try readmeData.write(to: readmeURL)
-        try MetadataWriter.writeFinderInfo(readmeFinder, to: readmeURL)
-        try MetadataWriter.writeModificationDate(readmeModDate, to: readmeURL)
+        try FileManager.default.setAttributes([.modificationDate: readmeModDate], ofItemAtPath: readmeURL.path)
 
         let appURL = sourceRoot.appendingPathComponent("TeachText")
         let appData = Data([0x01, 0x02, 0x03, 0x04, 0x05])
@@ -136,8 +158,7 @@ struct AFPBackupTests {
         let appFinder = makeFinderInfo(type: "APPL", creator: "ttxt", flags: 0x2000)
         let appModDate = Date(timeIntervalSince1970: 1_650_000_000)
         try appData.write(to: appURL)
-        try MetadataWriter.writeFinderInfo(appFinder, to: appURL)
-        try MetadataWriter.writeModificationDate(appModDate, to: appURL)
+        try FileManager.default.setAttributes([.modificationDate: appModDate], ofItemAtPath: appURL.path)
 
         let (server, serverTask, port) = try await startLoopbackAFPServer(volumeRoot: sourceRoot)
         defer {
@@ -147,9 +168,14 @@ struct AFPBackupTests {
             }
         }
 
-        // Write TeachText's resource fork via AFP so LocalFilesystemVolume serves it natively.
+        // Seed Classic Mac FinderInfo & TeachText's resource fork via AFP so LocalFilesystemVolume
+        // serves them identically on both macOS and Linux (without creating ._ AppleDouble files
+        // inside LocalFilesystemVolume's raw-sidecar directory).
+        try await setFinderInfoOverAFP(port: port, directoryPath: "/Documents", fileName: "ReadMe.txt", finderInfo: readmeFinder)
         try await writeResourceForkOverAFP(port: port, fileName: "TeachText", resourceFork: appRsrc)
-        try MetadataWriter.writeModificationDate(appModDate, to: appURL)
+        try await setFinderInfoOverAFP(port: port, directoryPath: "/", fileName: "TeachText", finderInfo: appFinder)
+        try FileManager.default.setAttributes([.modificationDate: readmeModDate], ofItemAtPath: readmeURL.path)
+        try FileManager.default.setAttributes([.modificationDate: appModDate], ofItemAtPath: appURL.path)
 
         let job = AFPBackupJobConfig(
             id: "test-quadra",
@@ -232,8 +258,7 @@ struct AFPBackupTests {
         let updatedReadmeData = Data("Welcome to Macintosh — Revised Edition!\r".utf8)
         let updatedModDate = Date(timeIntervalSince1970: 1_710_000_000)
         try updatedReadmeData.write(to: readmeURL)
-        try MetadataWriter.writeFinderInfo(readmeFinder, to: readmeURL)
-        try MetadataWriter.writeModificationDate(updatedModDate, to: readmeURL)
+        try FileManager.default.setAttributes([.modificationDate: updatedModDate], ofItemAtPath: readmeURL.path)
 
         let t3 = t1.addingTimeInterval(120)
         let session3 = try await openGuestSession(port: port)
@@ -268,8 +293,7 @@ struct AFPBackupTests {
 
         let fileURL = sourceRoot.appendingPathComponent("HyperStack")
         try Data("stack-data".utf8).write(to: fileURL)
-        try MetadataWriter.writeFinderInfo(makeFinderInfo(type: "STAK", creator: "WILD"), to: fileURL)
-        try MetadataWriter.writeModificationDate(Date(timeIntervalSince1970: 1_700_000_000), to: fileURL)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)], ofItemAtPath: fileURL.path)
 
         let (server, serverTask, port) = try await startLoopbackAFPServer(volumeRoot: sourceRoot)
         defer {
@@ -279,6 +303,7 @@ struct AFPBackupTests {
             }
         }
 
+        try await setFinderInfoOverAFP(port: port, fileName: "HyperStack", finderInfo: makeFinderInfo(type: "STAK", creator: "WILD"))
         try await writeResourceForkOverAFP(port: port, fileName: "HyperStack", resourceFork: Data(repeating: 0x11, count: 100))
 
         let job = AFPBackupJobConfig(
@@ -509,5 +534,44 @@ struct AFPBackupTests {
         var errRec = rec
         errRec.action = .error
         #expect(!errRec.matchesRemote(dataForkLength: 512, resourceForkLength: 128, modificationTimestamp: 1_700_000_000, finderInfoHex: hexA))
+    }
+
+    @Test("Hard-linking preserves companion AppleDouble sidecars (FinderInfo + ResourceFork + FileDates)")
+    func hardLinkPreservesAppleDoubleSidecar() throws {
+        let dirA = try makeTempDir("afp-ad-a")
+        let dirB = try makeTempDir("afp-ad-b")
+        defer {
+            try? FileManager.default.removeItem(at: dirA)
+            try? FileManager.default.removeItem(at: dirB)
+        }
+
+        let srcFile = dirA.appendingPathComponent("App")
+        let dstFile = dirB.appendingPathComponent("App")
+        try Data("data-fork".utf8).write(to: srcFile)
+
+        let created = Date(timeIntervalSince1970: 1_600_000_000)
+        let modified = Date(timeIntervalSince1970: 1_700_000_000)
+        let finderInfo = makeFinderInfo(type: "APPL", creator: "MACS", flags: 0x0100)
+        let rsrc = Data(repeating: 0x7E, count: 192)
+        let appleDoubleBytes = AppleDouble.build(
+            finderInfo: finderInfo,
+            resourceFork: rsrc,
+            dates: AppleDouble.FileDates(creationDate: created, modificationDate: modified)
+        )
+        let srcSidecar = MetadataWriter.appleDoubleURL(for: srcFile)
+        try appleDoubleBytes.write(to: srcSidecar)
+
+        try AFPBackupEngine.linkOrCopyWithSidecar(from: srcFile, to: dstFile)
+
+        let dstSidecar = MetadataWriter.appleDoubleURL(for: dstFile)
+        #expect(FileManager.default.fileExists(atPath: dstSidecar.path))
+        if let srcIno = inodeNumber(at: srcSidecar), let dstIno = inodeNumber(at: dstSidecar) {
+            #expect(srcIno == dstIno)
+        }
+        let parsed = try #require(AppleDouble.parse(try Data(contentsOf: dstSidecar)))
+        #expect(parsed.finderInfo?.prefix(10) == finderInfo.prefix(10))
+        #expect(parsed.resourceFork == rsrc)
+        #expect(parsed.dates?.creationDate?.timeIntervalSince1970 == created.timeIntervalSince1970)
+        #expect(parsed.dates?.modificationDate?.timeIntervalSince1970 == modified.timeIntervalSince1970)
     }
 }
