@@ -1,6 +1,7 @@
 // MacZipArchiveTests.swift
 // ClassicMacArchivesTests
 
+import Dispatch
 import Foundation
 import Testing
 import Utilities
@@ -320,8 +321,29 @@ struct MacZipArchiveTests {
     // MARK: - macOS Native ditto / unzip Interop Tests
 
     #if os(macOS)
+    /// Runs a host command off Swift's cooperative thread pool so blocking `Process.waitUntilExit()`
+    /// never stalls `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` runners.
+    private static func runExternalCommand(executablePath: String, arguments: [String]) async throws -> Int32 {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: executablePath)
+                    proc.arguments = arguments
+                    proc.standardOutput = Pipe()
+                    proc.standardError = Pipe()
+                    try proc.run()
+                    proc.waitUntilExit()
+                    continuation.resume(returning: proc.terminationStatus)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
     @Test("Generated Mac .zip passes /usr/bin/unzip -t and /usr/bin/ditto -xk restores resource fork + FinderInfo")
-    func macOSDittoAndUnzipInterop() throws {
+    func macOSDittoAndUnzipInterop() async throws {
         let fm = FileManager.default
         let tmpRoot = fm.temporaryDirectory.appendingPathComponent("aftertalk-maczip-interop-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
@@ -350,26 +372,20 @@ struct MacZipArchiveTests {
         try zipBytes.write(to: zipURL)
 
         // 1. Validate ZIP structure and CRC-32 with system `/usr/bin/unzip -t`
-        let unzipProc = Process()
-        unzipProc.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
-        unzipProc.arguments = ["-t", zipURL.path]
-        unzipProc.standardOutput = Pipe()
-        unzipProc.standardError = Pipe()
-        try unzipProc.run()
-        unzipProc.waitUntilExit()
-        #expect(unzipProc.terminationStatus == 0)
+        let unzipStatus = try await Self.runExternalCommand(
+            executablePath: "/usr/bin/unzip",
+            arguments: ["-t", zipURL.path]
+        )
+        #expect(unzipStatus == 0)
 
         // 2. Extract with `/usr/bin/ditto -xk` (same engine as macOS Finder Archive Utility)
         let extractDir = tmpRoot.appendingPathComponent("extracted", isDirectory: true)
         try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
-        let dittoProc = Process()
-        dittoProc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        dittoProc.arguments = ["-xk", zipURL.path, extractDir.path]
-        dittoProc.standardOutput = Pipe()
-        dittoProc.standardError = Pipe()
-        try dittoProc.run()
-        dittoProc.waitUntilExit()
-        #expect(dittoProc.terminationStatus == 0)
+        let dittoStatus = try await Self.runExternalCommand(
+            executablePath: "/usr/bin/ditto",
+            arguments: ["-xk", zipURL.path, extractDir.path]
+        )
+        #expect(dittoStatus == 0)
 
         let extractedApp = extractDir.appendingPathComponent("Suite/ClassicApp")
         #expect(fm.fileExists(atPath: extractedApp.path))
@@ -387,7 +403,7 @@ struct MacZipArchiveTests {
     }
 
     @Test("Parses real macOS /usr/bin/ditto -ck --sequesterRsrc archive (bit-3 data descriptors + __MACOSX ATTR)")
-    func parseRealMacOSDittoArchive() throws {
+    func parseRealMacOSDittoArchive() async throws {
         let fm = FileManager.default
         let tmpRoot = fm.temporaryDirectory.appendingPathComponent("aftertalk-ditto-src-\(UUID().uuidString)", isDirectory: true)
         let srcFolder = tmpRoot.appendingPathComponent("DemoFolder", isDirectory: true)
@@ -408,14 +424,11 @@ struct MacZipArchiveTests {
         MetadataPreserver.setFinderInfo(expectedFI, at: srcFile.path)
 
         let dittoZip = tmpRoot.appendingPathComponent("DemoFolder.zip")
-        let dittoProc = Process()
-        dittoProc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-        dittoProc.arguments = ["-ck", "--sequesterRsrc", "--keepParent", srcFolder.path, dittoZip.path]
-        dittoProc.standardOutput = Pipe()
-        dittoProc.standardError = Pipe()
-        try dittoProc.run()
-        dittoProc.waitUntilExit()
-        #expect(dittoProc.terminationStatus == 0)
+        let dittoStatus = try await Self.runExternalCommand(
+            executablePath: "/usr/bin/ditto",
+            arguments: ["-ck", "--sequesterRsrc", "--keepParent", srcFolder.path, dittoZip.path]
+        )
+        #expect(dittoStatus == 0)
 
         let zipData = try Data(contentsOf: dittoZip)
         #expect(MacZipArchive.isZip(zipData))

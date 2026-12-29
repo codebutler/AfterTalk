@@ -64,13 +64,38 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
     private var receivedInputs: [ReceivedInput] = []
     private var receivedFiles: [ReceivedFile] = []
     private var clipboardFlavors: [MacScrapFlavor]
-    private var activeTasks: [Task<Void, Never>] = []
+    private var activeTasks: [UUID: Task<Void, Never>] = [:]
+    private var activeStreams: [UUID: TimbuktuLoopbackStream] = [:]
 
     public nonisolated let endpointDescription: String = "mock-timbuktu-host"
 
     public init(configuration: Configuration = Configuration()) {
         self.config = configuration
         self.clipboardFlavors = configuration.initialClipboardFlavors
+    }
+
+    /// Stops all active mock stream handlers and closes all server-side loopback streams.
+    ///
+    /// Call on test teardown so no background mock-host tasks outlive the test.
+    public func stop() async {
+        let streams = Array(activeStreams.values)
+        activeStreams.removeAll()
+        let tasks = Array(activeTasks.values)
+        activeTasks.removeAll()
+        for task in tasks {
+            task.cancel()
+        }
+        for stream in streams {
+            await stream.close()
+        }
+        for task in tasks {
+            await task.value
+        }
+    }
+
+    private func finishStreamTask(id: UUID) {
+        activeTasks.removeValue(forKey: id)
+        activeStreams.removeValue(forKey: id)
     }
 
     public func recordedInputs() -> [ReceivedInput] {
@@ -125,11 +150,27 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
     public func openStream(port: UInt16, timeout: Duration) async throws -> any TimbuktuStreamTransport {
         let (client, server) = TimbuktuLoopbackStream.makePair()
         if config.legacyOnlyMode {
-            let task = Task { await self.serveLegacyStream(server) }
-            activeTasks.append(task)
+            let taskID = UUID()
+            activeStreams[taskID] = server
+            activeTasks[taskID] = Task { [weak self] in
+                guard let self else {
+                    await server.close()
+                    return
+                }
+                await self.serveLegacyStream(server)
+                await self.finishStreamTask(id: taskID)
+            }
         } else if let pending = pendingSessions.removeValue(forKey: port) {
-            let task = Task { await self.serveModernStream(server, pending: pending) }
-            activeTasks.append(task)
+            let taskID = UUID()
+            activeStreams[taskID] = server
+            activeTasks[taskID] = Task { [weak self] in
+                guard let self else {
+                    await server.close()
+                    return
+                }
+                await self.serveModernStream(server, pending: pending)
+                await self.finishStreamTask(id: taskID)
+            }
         } else {
             await server.close()
         }
@@ -302,9 +343,27 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
 
     // MARK: - Stream Service Runners
 
+    /// Reads exactly `count` bytes from an in-memory loopback `stream` without an artificial
+    /// wall-clock timeout (exits cleanly on EOF or task cancellation via ``stop()``).
+    ///
+    /// Using an EOF/cancellation-driven read prevents the mock host from spuriously closing
+    /// loopback sessions under heavy CI CPU contention while the client is still scheduled.
+    private func readExactLoopback(from stream: TimbuktuLoopbackStream, count: Int) async -> Data? {
+        var acc = Data(capacity: count)
+        while acc.count < count {
+            if Task.isCancelled { return nil }
+            guard let chunk = try? await stream.receive(maxBytes: count - acc.count),
+                  !chunk.isEmpty else {
+                return nil
+            }
+            acc.append(chunk)
+        }
+        return acc
+    }
+
     private func serveModernStream(_ stream: TimbuktuLoopbackStream, pending: PendingSession) async {
         defer { Task { await stream.close() } }
-        guard let bind = try? await TimbuktuClient.readExact(from: stream, count: 16, timeout: .seconds(5)) else {
+        guard let bind = await readExactLoopback(from: stream, count: 16) else {
             return
         }
         let cookie = TimbuktuWire.readU32BE(bind, at: 0)
@@ -317,7 +376,7 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
 
     private func serveLegacyStream(_ stream: TimbuktuLoopbackStream) async {
         defer { Task { await stream.close() } }
-        guard let req = try? await TimbuktuClient.readExact(from: stream, count: 0xA2, timeout: .seconds(5)),
+        guard let req = await readExactLoopback(from: stream, count: 0xA2),
               req[req.startIndex] == TimbuktuConstants.legacyStreamMagic else {
             return
         }
@@ -374,13 +433,13 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
     /// Simulates Timbuktu Pro 5.0 Service 4 (`CH_TClipboardServiceHandler`,
     /// `pef_2_Host.ScreenSharingHost.ppc.pef @ 0x1000aba0..0x1000add4`) over `stream`.
     private func runClipboardHost(_ stream: TimbuktuLoopbackStream) async {
-        while let opData = try? await TimbuktuClient.readExact(from: stream, count: 1, timeout: .seconds(5)) {
+        while let opData = await readExactLoopback(from: stream, count: 1) {
             let op = opData[opData.startIndex]
             if op == TimbuktuClipboardOpcode.noop.rawValue {
                 continue
             } else if op == TimbuktuClipboardOpcode.pushStart.rawValue {
                 // Read 4-byte allocSize, reply Int16 status.
-                guard (try? await TimbuktuClient.readExact(from: stream, count: 4, timeout: .seconds(5))) != nil else {
+                guard (await readExactLoopback(from: stream, count: 4)) != nil else {
                     return
                 }
                 let startErr = config.clipboardErrorStatus
@@ -389,22 +448,22 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
 
                 var incoming = Data()
                 var aborted = false
-                while let subOpData = try? await TimbuktuClient.readExact(from: stream, count: 1, timeout: .seconds(5)) {
+                while let subOpData = await readExactLoopback(from: stream, count: 1) {
                     let subOp = subOpData[subOpData.startIndex]
                     if subOp == TimbuktuClipboardOpcode.pushChunk.rawValue {
-                        guard let lenData = try? await TimbuktuClient.readExact(from: stream, count: 2, timeout: .seconds(5)) else {
+                        guard let lenData = await readExactLoopback(from: stream, count: 2) else {
                             return
                         }
                         let len = Int(TimbuktuWire.readU16BE(lenData, at: 0))
                         guard len < 0x404 else { return }
                         if len > 0 {
-                            guard let chunk = try? await TimbuktuClient.readExact(from: stream, count: len, timeout: .seconds(5)) else {
+                            guard let chunk = await readExactLoopback(from: stream, count: len) else {
                                 return
                             }
                             incoming.append(chunk)
                         }
                     } else if subOp == TimbuktuClipboardOpcode.pushEnd.rawValue {
-                        guard let flagData = try? await TimbuktuClient.readExact(from: stream, count: 1, timeout: .seconds(5)) else {
+                        guard let flagData = await readExactLoopback(from: stream, count: 1) else {
                             return
                         }
                         aborted = flagData[flagData.startIndex] != 0
@@ -433,7 +492,7 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
                 )
                 try? await stream.send(header)
 
-                guard let ackData = try? await TimbuktuClient.readExact(from: stream, count: 2, timeout: .seconds(5)),
+                guard let ackData = await readExactLoopback(from: stream, count: 2),
                       let ackStatus = try? TimbuktuClipboardWire.decodeStatus(ackData),
                       ackStatus == 0 else {
                     continue
@@ -529,33 +588,33 @@ public actor TimbuktuMockHost: TimbuktuTransportProvider {
         var currentRsrc = Data()
         var inRsrc = false
 
-        while let opData = try? await TimbuktuClient.readExact(from: stream, count: 1, timeout: .seconds(5)) {
+        while let opData = await readExactLoopback(from: stream, count: 1) {
             let op = opData[opData.startIndex]
             switch op {
             case TimbuktuWire.SendOpcode.startTransfer.rawValue:
                 if version >= 5 {
-                    _ = try? await TimbuktuClient.readExact(from: stream, count: 8, timeout: .seconds(5))
+                    _ = await readExactLoopback(from: stream, count: 8)
                 }
             case TimbuktuWire.SendOpcode.startFile.rawValue:
-                guard let meta = try? await TimbuktuClient.readExact(from: stream, count: 0x36, timeout: .seconds(5)),
-                      let nameLenB = try? await TimbuktuClient.readExact(from: stream, count: 1, timeout: .seconds(5)) else {
+                guard let meta = await readExactLoopback(from: stream, count: 0x36),
+                      let nameLenB = await readExactLoopback(from: stream, count: 1) else {
                     return
                 }
                 let nameLen = Int(nameLenB[nameLenB.startIndex])
-                let nameBytes = (nameLen > 0) ? ((try? await TimbuktuClient.readExact(from: stream, count: nameLen, timeout: .seconds(5))) ?? Data()) : Data()
+                let nameBytes = (nameLen > 0) ? (await readExactLoopback(from: stream, count: nameLen) ?? Data()) : Data()
                 currentName = MacRomanCodec.decode(nameBytes) ?? ""
                 currentType = TimbuktuWire.readU32BE(meta, at: 0x04)
                 currentCreator = TimbuktuWire.readU32BE(meta, at: 0x08)
                 currentData = Data()
                 currentRsrc = Data()
             case TimbuktuWire.SendOpcode.startFork.rawValue:
-                if let forkB = try? await TimbuktuClient.readExact(from: stream, count: 1, timeout: .seconds(5)) {
+                if let forkB = await readExactLoopback(from: stream, count: 1) {
                     inRsrc = forkB[forkB.startIndex] != 0
                 }
             case TimbuktuWire.SendOpcode.dataChunk.rawValue:
-                guard let lenB = try? await TimbuktuClient.readExact(from: stream, count: 2, timeout: .seconds(5)) else { return }
+                guard let lenB = await readExactLoopback(from: stream, count: 2) else { return }
                 let len = Int(TimbuktuWire.readI16BE(lenB, at: 0))
-                if len > 0, let chunk = try? await TimbuktuClient.readExact(from: stream, count: len, timeout: .seconds(5)) {
+                if len > 0, let chunk = await readExactLoopback(from: stream, count: len) {
                     if inRsrc { currentRsrc.append(chunk) } else { currentData.append(chunk) }
                 }
             case TimbuktuWire.SendOpcode.endFork.rawValue:

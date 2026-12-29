@@ -548,6 +548,72 @@ class EndToEndSubprocessTests(unittest.TestCase):
         self.assertEqual(ubsan.line, 296)
         self.assertEqual(ubsan.col, 18)
 
+    def test_slow_downstream_stdout_never_backpressures_child_pipe(self) -> None:
+        """Child emitting >256 KiB (>4x macOS pipe size) must finish immediately even if sys.stdout stalls."""
+        import time
+
+        class _SlowStdoutBuffer:
+            def __init__(self) -> None:
+                self.captured = bytearray()
+                self.write_calls = 0
+
+            def write(self, b: bytes) -> int:
+                self.write_calls += 1
+                time.sleep(0.05)
+                self.captured.extend(b)
+                return len(b)
+
+            def flush(self) -> None:
+                pass
+
+        class _FakeStdout:
+            def __init__(self) -> None:
+                self.buffer = _SlowStdoutBuffer()
+                self.text_parts: list[str] = []
+
+            def write(self, s: str) -> int:
+                self.text_parts.append(s)
+                return len(s)
+
+            def flush(self) -> None:
+                pass
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            timing_file = Path(tmpdir) / "child_elapsed.txt"
+            summary_path = Path(tmpdir) / "summary.md"
+            # Emit 300 KiB of UTF-8 Swift Testing lines (>> 64 KiB macOS pipe buffer)
+            # and record how long the child spent writing to stdout.
+            child_code = (
+                "import sys, time\n"
+                "t0 = time.monotonic()\n"
+                "line = '✔ Test \"Slow stdout burst check — café\" passed after 0.001 seconds.\\n'\n"
+                "for _ in range(4200):\n"
+                "    sys.stdout.write(line)\n"
+                "sys.stdout.flush()\n"
+                f"open({str(timing_file)!r}, 'w').write(f'{{time.monotonic() - t0:.4f}}')\n"
+            )
+            fake_out = _FakeStdout()
+            orig_stdout = sys.stdout
+            try:
+                sys.stdout = fake_out  # type: ignore[assignment]
+                rc = mod.run_command_and_annotate(
+                    [sys.executable, "-c", child_code],
+                    title="Backpressure Smoke",
+                    repo_root=REPO_ROOT,
+                    summary_file=str(summary_path),
+                )
+            finally:
+                sys.stdout = orig_stdout
+
+            self.assertEqual(rc, 0)
+            child_elapsed = float(timing_file.read_text(encoding="utf-8"))
+            # With the dedicated reader thread draining 64 KiB chunks into RAM,
+            # the child finishes writing 300 KiB well under 1s despite slow downstream writes.
+            self.assertLess(child_elapsed, 1.0, f"Child blocked on stdout pipe for {child_elapsed:.3f}s")
+            # Every single UTF-8 line must pass through intact.
+            self.assertEqual(fake_out.buffer.captured.count(b"\n"), 4200)
+            self.assertIn("café".encode("utf-8"), fake_out.buffer.captured)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

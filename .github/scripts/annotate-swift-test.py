@@ -19,10 +19,12 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import os
+import queue
 import re
 import signal
 import subprocess
 import sys
+import threading
 import urllib.parse
 from collections import defaultdict, deque
 from pathlib import Path
@@ -1178,7 +1180,6 @@ def run_command_and_annotate(
         list(command),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        bufsize=0,
     )
 
     def _forward_term(signum: int, _frame) -> None:
@@ -1186,18 +1187,83 @@ def run_command_and_annotate(
             proc.terminate()
 
     prev_sigterm = signal.signal(signal.SIGTERM, _forward_term)
-    try:
+    # Decouple draining `proc.stdout` from writing `sys.stdout`!
+    # On macOS CI (`LIBDISPATCH_COOPERATIVE_POOL_STRICT=1`, 3-core runner),
+    # GitHub Actions' `Runner.Worker` can briefly throttle stdout ingestion
+    # (~10 ms/line). If this wrapper reads `proc.stdout` synchronously on the
+    # same thread that calls `sys.stdout.buffer.write(...)`, the 64 KiB kernel
+    # pipe fills and pins Swift Testing's cooperative worker threads inside
+    # blocking `write(2)` calls for 20+ seconds, tripping wall-clock timeouts.
+    # A dedicated reader thread drains `proc.stdout` in 64 KiB chunks into an
+    # unbounded in-memory queue so the child process never experiences pipe
+    # backpressure regardless of downstream stdout speed.
+    chunk_queue: queue.Queue[bytes | None] = queue.Queue()
+
+    def _drain_child_stdout() -> None:
         assert proc.stdout is not None
+        fd = proc.stdout.fileno()
+        try:
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                chunk_queue.put(chunk)
+        finally:
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+            chunk_queue.put(None)
+
+    reader = threading.Thread(
+        target=_drain_child_stdout,
+        name="annotate-swift-test-reader",
+        daemon=True,
+    )
+    reader.start()
+
+    try:
         out_buf = sys.stdout.buffer
-        while True:
-            raw_line = proc.stdout.readline()
-            if not raw_line:
+        pending_line = bytearray()
+        eof = False
+        while not eof:
+            first = chunk_queue.get()
+            if first is None:
                 break
-            out_buf.write(raw_line)
+            batch = [first]
+            # Coalesce any already-buffered chunks so downstream stdout writes
+            # stay fast even when `Runner.Worker` backpressures per-write.
+            while True:
+                try:
+                    nxt = chunk_queue.get_nowait()
+                except queue.Empty:
+                    break
+                if nxt is None:
+                    eof = True
+                    break
+                batch.append(nxt)
+
+            payload = b"".join(batch)
+            out_buf.write(payload)
             out_buf.flush()
-            parser.feed_line(raw_line.decode("utf-8", errors="replace"))
+
+            pending_line.extend(payload)
+            start = 0
+            while True:
+                nl = pending_line.find(b"\n", start)
+                if nl == -1:
+                    break
+                line_bytes = bytes(pending_line[start : nl + 1])
+                parser.feed_line(line_bytes.decode("utf-8", errors="replace"))
+                start = nl + 1
+            if start:
+                del pending_line[:start]
+
+        if pending_line:
+            parser.feed_line(bytes(pending_line).decode("utf-8", errors="replace"))
         returncode = proc.wait()
     finally:
+        reader.join(timeout=5.0)
         signal.signal(signal.SIGTERM, prev_sigterm)
 
     diagnostics = parser.finalize(returncode, title)

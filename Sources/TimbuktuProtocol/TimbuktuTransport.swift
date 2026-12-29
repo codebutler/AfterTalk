@@ -464,10 +464,14 @@ public final class TimbuktuADSPStream: TimbuktuStreamTransport, @unchecked Senda
 #if !os(WASI)
 
 /// Inbound async byte-chunk queue shared between SwiftNIO channel handlers and Swift async callers.
+///
+/// Waiters are keyed by `UUID` and support cooperative task cancellation via
+/// `withTaskCancellationHandler` so timing out a `pop()` inside a task group never hangs.
 private final class NIOInboundQueue: @unchecked Sendable {
     private let lock = TimbuktuLock()
     private var buffer: [Data] = []
-    private var waiters: [CheckedContinuation<Data?, any Error>] = []
+    private var waiters: [(id: UUID, cont: CheckedContinuation<Data?, any Error>)] = []
+    private var cancelledIDs: Set<UUID> = []
     private var finished = false
     private var terminalError: (any Error)?
 
@@ -475,7 +479,7 @@ private final class NIOInboundQueue: @unchecked Sendable {
         let waiter: CheckedContinuation<Data?, any Error>? = lock.withLock {
             guard !finished else { return nil }
             if !waiters.isEmpty {
-                return waiters.removeFirst()
+                return waiters.removeFirst().cont
             }
             buffer.append(element)
             return nil
@@ -488,8 +492,9 @@ private final class NIOInboundQueue: @unchecked Sendable {
             guard !finished else { return [] }
             finished = true
             terminalError = error
-            let w = waiters
+            let w = waiters.map(\.cont)
             waiters.removeAll()
+            cancelledIDs.removeAll()
             return w
         }
         for waiter in pending {
@@ -499,6 +504,19 @@ private final class NIOInboundQueue: @unchecked Sendable {
                 waiter.resume(returning: nil)
             }
         }
+    }
+
+    private func cancelWaiter(id: UUID) {
+        let cont: CheckedContinuation<Data?, any Error>? = lock.withLock {
+            if let idx = waiters.firstIndex(where: { $0.id == id }) {
+                return waiters.remove(at: idx).cont
+            }
+            // Cancellation arrived before the waiter registered; remember it so
+            // registration fails immediately instead of parking indefinitely.
+            cancelledIDs.insert(id)
+            return nil
+        }
+        cont?.resume(throwing: CancellationError())
     }
 
     func pop() async throws -> Data? {
@@ -523,24 +541,33 @@ private final class NIOInboundQueue: @unchecked Sendable {
         case .eof: return nil
         case .error(let err): throw err
         case .wait:
-            return try await withCheckedThrowingContinuation { cont in
-                enum PostAction { case resume(Data?), fail(any Error), none }
-                let action: PostAction = lock.withLock {
-                    if !buffer.isEmpty {
-                        return .resume(buffer.removeFirst())
+            try Task.checkCancellation()
+            let waiterID = UUID()
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { cont in
+                    enum PostAction { case resume(Data?), fail(any Error), none }
+                    let action: PostAction = lock.withLock {
+                        if cancelledIDs.remove(waiterID) != nil {
+                            return .fail(CancellationError())
+                        }
+                        if !buffer.isEmpty {
+                            return .resume(buffer.removeFirst())
+                        }
+                        if finished {
+                            if let err = terminalError { return .fail(err) }
+                            return .resume(nil)
+                        }
+                        waiters.append((id: waiterID, cont: cont))
+                        return .none
                     }
-                    if finished {
-                        if let err = terminalError { return .fail(err) }
-                        return .resume(nil)
+                    switch action {
+                    case .resume(let v): cont.resume(returning: v)
+                    case .fail(let e): cont.resume(throwing: e)
+                    case .none: break
                     }
-                    waiters.append(cont)
-                    return .none
                 }
-                switch action {
-                case .resume(let v): cont.resume(returning: v)
-                case .fail(let e): cont.resume(throwing: e)
-                case .none: break
-                }
+            } onCancel: {
+                self.cancelWaiter(id: waiterID)
             }
         }
     }
@@ -779,31 +806,64 @@ private final class TimbuktuTCPStream: TimbuktuStreamTransport, @unchecked Senda
 // MARK: - In-Memory Loopback Stream Pair (Testing & Mock Host)
 
 /// Bidirectional in-memory byte stream pair for deterministic unit & loopback testing
-/// with zero sockets, zero timers, and WASI compatibility.
+/// with zero sockets, zero timers, cooperative task cancellation, and WASI compatibility.
 public final class TimbuktuLoopbackStream: TimbuktuStreamTransport, @unchecked Sendable {
     private final class Pipe: @unchecked Sendable {
+        private struct Waiter {
+            let id: UUID
+            let maxBytes: Int
+            let cont: CheckedContinuation<Data?, any Error>
+        }
+
         private let lock = TimbuktuLock()
         private var buffer = Data()
-        private var waiters: [CheckedContinuation<Data?, Never>] = []
+        private var waiters: [Waiter] = []
+        private var cancelledIDs: Set<UUID> = []
         private var closed = false
 
         func write(_ data: Data) {
             guard !data.isEmpty else { return }
-            let waiter: CheckedContinuation<Data?, Never>? = lock.withLock {
-                guard !closed else { return nil }
-                if !waiters.isEmpty {
-                    return waiters.removeFirst()
+            // Slice chunks for queued waiters atomically under the lock so excess bytes
+            // never get re-inserted out of order relative to subsequent writes/reads.
+            let deliveries: [(CheckedContinuation<Data?, any Error>, Data)] = lock.withLock {
+                guard !closed else { return [] }
+                var out: [(CheckedContinuation<Data?, any Error>, Data)] = []
+                var offset = data.startIndex
+                while offset < data.endIndex && !waiters.isEmpty {
+                    let w = waiters.removeFirst()
+                    let count = min(max(1, w.maxBytes), data.endIndex - offset)
+                    let slice = Data(data[offset..<(offset + count)])
+                    offset += count
+                    out.append((w.cont, slice))
                 }
-                buffer.append(data)
-                return nil
+                if offset < data.endIndex {
+                    buffer.append(contentsOf: data[offset..<data.endIndex])
+                }
+                return out
             }
-            waiter?.resume(returning: data)
+            for (cont, slice) in deliveries {
+                cont.resume(returning: slice)
+            }
         }
 
-        func read(maxBytes: Int) async -> Data? {
+        private func cancelWaiter(id: UUID) {
+            let cont: CheckedContinuation<Data?, any Error>? = lock.withLock {
+                if let idx = waiters.firstIndex(where: { $0.id == id }) {
+                    return waiters.remove(at: idx).cont
+                }
+                // Cancellation arrived before the waiter registered; mark it so
+                // registration resumes immediately instead of deadlocking.
+                cancelledIDs.insert(id)
+                return nil
+            }
+            cont?.resume(throwing: CancellationError())
+        }
+
+        func read(maxBytes: Int) async throws -> Data? {
+            let limit = max(1, maxBytes)
             let immediate: Data?? = lock.withLock {
                 if !buffer.isEmpty {
-                    let n = min(maxBytes, buffer.count)
+                    let n = min(limit, buffer.count)
                     let chunk = Data(buffer.prefix(n))
                     buffer.removeFirst(n)
                     return .some(chunk)
@@ -814,38 +874,45 @@ public final class TimbuktuLoopbackStream: TimbuktuStreamTransport, @unchecked S
                 return nil
             }
             if let immediate { return immediate }
-            let received = await withCheckedContinuation { (cont: CheckedContinuation<Data?, Never>) in
-                let post: Data?? = lock.withLock {
-                    if !buffer.isEmpty {
-                        let n = min(maxBytes, buffer.count)
-                        let chunk = Data(buffer.prefix(n))
-                        buffer.removeFirst(n)
-                        return .some(chunk)
+            try Task.checkCancellation()
+            let waiterID = UUID()
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data?, any Error>) in
+                    enum Action { case value(Data?), cancelled, park }
+                    let action: Action = lock.withLock {
+                        if cancelledIDs.remove(waiterID) != nil {
+                            return .cancelled
+                        }
+                        if !buffer.isEmpty {
+                            let n = min(limit, buffer.count)
+                            let chunk = Data(buffer.prefix(n))
+                            buffer.removeFirst(n)
+                            return .value(chunk)
+                        }
+                        if closed {
+                            return .value(nil)
+                        }
+                        waiters.append(Waiter(id: waiterID, maxBytes: limit, cont: cont))
+                        return .park
                     }
-                    if closed {
-                        return .some(nil)
+                    switch action {
+                    case .value(let data): cont.resume(returning: data)
+                    case .cancelled: cont.resume(throwing: CancellationError())
+                    case .park: break
                     }
-                    waiters.append(cont)
-                    return nil
                 }
-                if let post { cont.resume(returning: post) }
+            } onCancel: {
+                self.cancelWaiter(id: waiterID)
             }
-            guard let received else { return nil }
-            if received.count <= maxBytes { return received }
-            let head = Data(received.prefix(maxBytes))
-            let tail = Data(received.dropFirst(maxBytes))
-            lock.withLock {
-                buffer.insert(contentsOf: tail, at: buffer.startIndex)
-            }
-            return head
         }
 
         func close() {
-            let pending: [CheckedContinuation<Data?, Never>] = lock.withLock {
+            let pending: [CheckedContinuation<Data?, any Error>] = lock.withLock {
                 guard !closed else { return [] }
                 closed = true
-                let w = waiters
+                let w = waiters.map(\.cont)
                 waiters.removeAll()
+                cancelledIDs.removeAll()
                 return w
             }
             for w in pending { w.resume(returning: nil) }
@@ -875,7 +942,7 @@ public final class TimbuktuLoopbackStream: TimbuktuStreamTransport, @unchecked S
     }
 
     public func receive(maxBytes: Int) async throws -> Data? {
-        await inbound.read(maxBytes: maxBytes)
+        try await inbound.read(maxBytes: maxBytes)
     }
 
     public func close() async {
