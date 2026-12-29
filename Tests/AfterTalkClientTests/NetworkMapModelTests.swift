@@ -525,9 +525,19 @@ final class NetworkMapModelTests: XCTestCase {
             XCTAssertEqual(lrHub.rect.midY, lrHubExit.points[0].y, accuracy: 0.5, "Hub card must shift to match hubDropY so the trunk exits dead-center!")
         }
         let lrTrunkDots = lr.tapDots.filter(\.isTrunk)
-        XCTAssertEqual(lrTrunkDots.count, 1)
-        XCTAssertEqual(lrTrunkDots[0].x, lrHubExit.points[1].x, accuracy: 0.5)
-        XCTAssertEqual(lrTrunkDots[0].y, lrHubExit.points[1].y, accuracy: 0.5)
+        let lrMinY = lrGateways.map(\.rect.midY).min()!
+        let lrMaxY = lrGateways.map(\.rect.midY).max()!
+        let lrExpectedInteriorYs: [Double] = ([lrHubExit.points[1].y] + lrGateways.map(\.rect.midY))
+            .filter { $0 > lrMinY + 0.5 && $0 < lrMaxY - 0.5 }
+            .reduce(into: [Double]()) { acc, y in
+                if !acc.contains(where: { abs($0 - y) <= 0.5 }) { acc.append(y) }
+            }
+        XCTAssertEqual(lrTrunkDots.count, lrExpectedInteriorYs.count, "Every interior L-R trunk T/cross split gets one dot; outer 90° elbows stay clean")
+        for (dot, expectedY) in zip(lrTrunkDots, lrExpectedInteriorYs) {
+            XCTAssertEqual(dot.x, lrHubExit.points[1].x, accuracy: 0.5)
+            XCTAssertEqual(dot.y, expectedY, accuracy: 0.5)
+        }
+        XCTAssertFalse(lrTrunkDots.contains { abs($0.y - lrMinY) <= 0.5 || abs($0.y - lrMaxY) <= 0.5 }, "Outer L-R 90° elbows must never have trunk dots")
 
         // Verify 2-gateway T-split gets exactly 1 center trunk dot in both orientations
         let mixedInput = NetworkMapInput(
@@ -570,6 +580,9 @@ final class NetworkMapModelTests: XCTestCase {
         let sevenDevs = sevenTD.nodes.filter { $0.node.kind == .localDevice }
         XCTAssertEqual(Set(sevenDevs.map { Int($0.rect.minX.rounded()) }).count, 1, "6+ devices on one fabric must use uniform 1-col left-rail")
         XCTAssertEqual(sevenTD.tapDots.count, 7)
+        XCTAssertTrue(sevenTD.tapDots.filter(\.isTrunk).isEmpty, "Single-gateway Top-Down straight trunk must remain dot-free")
+        let sevenLR = NetworkMapLayoutEngine.layout(snapshot: sevenSnap, orientation: .leftToRight)
+        XCTAssertTrue(sevenLR.tapDots.filter(\.isTrunk).isEmpty, "Single-gateway Left-to-Right straight trunk must remain dot-free")
     }
 
     // MARK: - Wire Styling (Solid Local, Dashed Remote, Dotted Relayed P2P Trunk Stub)
