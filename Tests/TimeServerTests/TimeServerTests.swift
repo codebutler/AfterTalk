@@ -580,6 +580,12 @@ struct SNTPServerLoopbackTests {
         let followUp = try await SNTPClient.query(host: "127.0.0.1", port: boundPort, version: 4, timeout: .seconds(5))
         #expect(followUp.reply.mode == SNTPConstants.modeServer)
 
+        // The server replies before it updates its counters, so the last reply can arrive first.
+        let servedDeadline = ContinuousClock.now + .seconds(3)
+        while await server.snapshot().requestsServed < 3 && ContinuousClock.now < servedDeadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+
         let snap = await server.snapshot()
         #expect(snap.isRunning)
         #expect(snap.boundPort == boundPort)
