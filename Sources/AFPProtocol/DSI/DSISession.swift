@@ -358,6 +358,10 @@ public actor DSISession: AFPTransport {
 
         let timeoutNs = UInt64(requestTimeoutSeconds * 1_000_000_000)
 
+        // `disconnect()` restarts request IDs, so the next connection reuses this ID. The tasks
+        // below can still be running by then, and must only ever fail this connection's request.
+        let gen = connectionGeneration
+
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 // Register pending request before sending
@@ -365,8 +369,13 @@ public actor DSISession: AFPTransport {
 
                 // Start per-request timeout task
                 requestTimeoutTasks[reqID] = Task { [weak self] in
-                    try? await Task.sleep(nanoseconds: timeoutNs)
-                    await self?.failPendingRequest(reqID, error: DSIError.timeout)
+                    do {
+                        try await Task.sleep(nanoseconds: timeoutNs)
+                    } catch {
+                        // Cancelled because the request already finished: not a timeout.
+                        return
+                    }
+                    await self?.failPendingRequest(reqID, generation: gen, error: DSIError.timeout)
                 }
 
                 // Send via frame transport; route failures through the actor so continuation resumes at most once
@@ -376,13 +385,13 @@ public actor DSISession: AFPTransport {
                     do {
                         try await transport.send(dataToSend)
                     } catch {
-                        await self?.failPendingRequest(reqID, error: error)
+                        await self?.failPendingRequest(reqID, generation: gen, error: error)
                     }
                 }
             }
         } onCancel: { [weak self] in
             Task {
-                await self?.failPendingRequest(reqID, error: CancellationError())
+                await self?.failPendingRequest(reqID, generation: gen, error: CancellationError())
             }
         }
     }
@@ -393,7 +402,17 @@ public actor DSISession: AFPTransport {
         return requestID
     }
 
-    private func failPendingRequest(_ id: UInt16, error: any Error) {
+    /// Fails one outstanding request, if it is still waiting on the connection that sent it.
+    ///
+    /// A DSI request ID only identifies a request within one connection: the server echoes it in
+    /// the reply header (AppleShare over TCP/IP), and `disconnect()` resets the counter.
+    /// - Parameters:
+    ///   - id: The DSI request ID.
+    ///   - generation: `connectionGeneration` when the request was sent. Requests from an earlier
+    ///     connection were already failed when that connection closed, so a mismatch is ignored.
+    ///   - error: The error to throw to the caller.
+    private func failPendingRequest(_ id: UInt16, generation: UInt64, error: any Error) {
+        guard generation == connectionGeneration else { return }
         requestTimeoutTasks.removeValue(forKey: id)?.cancel()
         if let continuation = pendingRequests.removeValue(forKey: id) {
             continuation.resume(throwing: error)
