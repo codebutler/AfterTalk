@@ -1793,6 +1793,28 @@ sctp_process_cookie_existing(struct mbuf *m, int iphlen, int offset,
 				}
 			}
 		}
+		/*
+		 * AfterTalk change, not in upstream usrsctp: sctp_process_init()
+		 * replaces the array of incoming streams. Drop the stream resets
+		 * and the data waiting for them first, since they belong to the
+		 * old streams. Case A below does the same. Mozilla fixed its copy
+		 * this way in bug 2029734.
+		 */
+		TAILQ_FOREACH_SAFE(strrst, &asoc->resetHead, next_resp, nstrrst) {
+			TAILQ_REMOVE(&asoc->resetHead, strrst, next_resp);
+			SCTP_FREE(strrst, SCTP_M_STRESET);
+		}
+		TAILQ_FOREACH_SAFE(sq, &asoc->pending_reply_queue, next, nsq) {
+			TAILQ_REMOVE(&asoc->pending_reply_queue, sq, next);
+			if (sq->data) {
+				sctp_m_freem(sq->data);
+				sq->data = NULL;
+			}
+			sctp_free_remote_addr(sq->whoFrom);
+			sq->whoFrom = NULL;
+			sq->stcb = NULL;
+			sctp_free_a_readq(stcb, sq);
+		}
 		/* process the INIT info (peer's info) */
 		if (sctp_process_init(init_cp, stcb) < 0) {
 			if (how_indx < sizeof(asoc->cookie_how))
