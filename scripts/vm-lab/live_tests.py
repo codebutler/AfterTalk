@@ -19,8 +19,9 @@ import sys
 import threading
 import time
 import traceback
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, List
+from typing import Callable, Dict, List, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -39,12 +40,61 @@ SERVER_NAME = "AfterTalk"
 VOLUME_NAME = "AfterTalk Shared"
 PRINTER_NAME = "AfterTalk LaserWriter"
 
-# System 7.5.5 at 640x480, in screen coordinates.
-HARD_DISK_ICON = (597, 50)
-UPLOAD_ICON = (597, 100)  # A file on the desktop pushes the Trash down one place
-SHARED_VOLUME_ICON = (598, 196)
-STICKY_NOTE_CORNER, STICKY_YELLOW = (200, 190), (255, 255, 153)
-CHOOSER_FIRST_ROW = (332, 105, 520, 115)
+Point = Tuple[int, int]
+
+
+@dataclass(frozen=True)
+class Desktop:
+    """Where things are on one Mac's 640x480 screen."""
+
+    machine: str
+    ready_pixel: Point  # Yellow once Stickies, the last startup item, has drawn its note
+    chooser_item: Point  # Chooser in the Apple menu
+    chooser_moved: Tuple[Point, Point]  # Title bar drag that brings the whole window on screen
+    chooser_close: Point
+    appleshare: Point
+    laserwriter: Point
+    first_choice: Tuple[int, int, int, int]  # First row of the Chooser's list
+    special_menu: Point
+    shut_down_item: Point
+    hard_disk: Point
+    upload: Point  # "Upload Me" on the desktop
+    shared_volume: Point  # The mounted volume, with "Upload Me" also on the desktop
+
+
+SYSTEM_755 = Desktop(
+    machine="system-7.5.5",
+    ready_pixel=(200, 190),
+    chooser_item=(48, 106),
+    chooser_moved=((0, 0), (0, 0)),
+    chooser_close=(100, 70),
+    appleshare=(150, 104),
+    laserwriter=(245, 222),
+    first_choice=(332, 105, 520, 115),
+    special_menu=(231, 10),
+    shut_down_item=(231, 140),
+    hard_disk=(597, 50),
+    upload=(597, 100),
+    shared_volume=(598, 196),
+)
+
+MAC_OS_81 = Desktop(
+    machine="mac-os-8.1",
+    ready_pixel=(200, 210),
+    chooser_item=(48, 122),
+    chooser_moved=((574, 162), (274, 112)),
+    chooser_close=(48, 112),
+    appleshare=(104, 154),
+    laserwriter=(201, 211),
+    first_choice=(292, 152, 420, 162),
+    special_menu=(181, 10),
+    shut_down_item=(181, 130),
+    hard_disk=(588, 50),
+    upload=(587, 108),
+    shared_volume=(588, 176),
+)
+
+STICKY_YELLOW = (255, 255, 153)
 
 
 def payload(seed: int, size: int) -> bytes:
@@ -55,8 +105,9 @@ def payload(seed: int, size: int) -> bytes:
 class Lab:
     """Everything one test uses: a network, the servers and a Mac."""
 
-    def __init__(self, name: str, index: int, aft: Path, root: Path, cache: Path, shots: Path):
+    def __init__(self, name: str, desktop: Desktop, index: int, aft: Path, root: Path, cache: Path, shots: Path):
         self.aft = aft
+        self.at = desktop
         self.dir = root / name
         shutil.rmtree(self.dir, ignore_errors=True)
         self.share = self.dir / "share"
@@ -65,7 +116,7 @@ class Lab:
         self.prints.mkdir()
         self.network = Network(f"aft{index}")
         self.shots = shots / name
-        self.mac = Mac("system-7.5.5", self.network, self.dir, cache, self.shots, 70 + index)
+        self.mac = Mac(desktop.machine, self.network, self.dir, cache, self.shots, 70 + index)
         self.servers: List[Server] = []
 
     def __enter__(self) -> "Lab":
@@ -102,24 +153,32 @@ class Lab:
     def boot(self) -> None:
         self.mac.boot()
         # Stickies is the last thing to open at startup.
-        self.mac.wait_colour(*STICKY_NOTE_CORNER, STICKY_YELLOW, 90)
+        self.mac.wait_colour(*self.at.ready_pixel, STICKY_YELLOW, 90)
         self.mac.wait_stable(3)
         self.mac.screenshot("desktop")
 
     def open_chooser(self) -> None:
-        self.mac.act(lambda: self.mac.drag((18, 10), (48, 106)))
+        self.mac.act(lambda: self.mac.drag((18, 10), self.at.chooser_item))
+        start, end = self.at.chooser_moved
+        if start != end:
+            self.mac.act(lambda: self.mac.drag(start, end))
 
     def close_chooser(self) -> None:
-        self.mac.act(lambda: self.mac.click(100, 70))
+        self.mac.act(lambda: self.mac.click(*self.at.chooser_close))
+
+    def pick_first_choice(self) -> None:
+        left, top, right, bottom = self.at.first_choice
+        self.mac.click((left + right) // 2, (top + bottom) // 2)
 
     def mount(self, server: Server) -> None:
         mac, start = self.mac, server.size()
         self.open_chooser()
-        mac.click(150, 104)
-        mac.wait_ink(*CHOOSER_FIRST_ROW)
+        mac.click(*self.at.appleshare)
+        mac.wait_ink(*self.at.first_choice)
         mac.screenshot("server-in-chooser")
-        mac.click(380, 110)
+        self.pick_first_choice()
         mac.act(lambda: mac.key("Return"))
+        mac.screenshot("login")
         mac.act(lambda: mac.key("Return"))
         mac.screenshot("volume-list")
         mac.act(lambda: mac.key("Return"))
@@ -130,7 +189,7 @@ class Lab:
     def shut_down(self) -> None:
         """Shut down from the Finder so the guest writes its disk cache out."""
         self.mac.click(400, 400)
-        self.mac.drag((231, 10), (231, 140), shot="shut-down-menu")
+        self.mac.drag(self.at.special_menu, self.at.shut_down_item, shot="shut-down-menu")
         self.mac.wait_power_off()
 
 
@@ -160,12 +219,12 @@ def test_mount_and_copy(lab: Lab) -> None:
     lab.mount(server)
 
     log("Copying the shared volume to the Mac's hard disk")
-    lab.mac.act(lambda: lab.mac.drag(SHARED_VOLUME_ICON, HARD_DISK_ICON), 120)
+    lab.mac.act(lambda: lab.mac.drag(lab.at.shared_volume, lab.at.hard_disk), 120)
     lab.mac.screenshot("downloaded")
 
     log("Copying a file from the Mac to the shared volume")
     uploaded, sidecar = lab.share / "Upload Me", lab.share / "._Upload Me"
-    lab.mac.act(lambda: lab.mac.drag(UPLOAD_ICON, SHARED_VOLUME_ICON), 120)
+    lab.mac.act(lambda: lab.mac.drag(lab.at.upload, lab.at.shared_volume), 120)
     lab.mac.screenshot("uploaded")
     log(f"Share now holds: {sorted((p.name, p.stat().st_size) for p in lab.share.iterdir())}")
     expect(uploaded.is_file(), "The Mac's file never reached the server")
@@ -186,9 +245,9 @@ def test_print(lab: Lab) -> None:
     lab.boot()
     mac = lab.mac
     lab.open_chooser()
-    mac.click(245, 222)
-    mac.wait_ink(*CHOOSER_FIRST_ROW)
-    mac.click(390, 110)
+    mac.click(*lab.at.laserwriter)
+    mac.wait_ink(*lab.at.first_choice)
+    lab.pick_first_choice()
     mac.wait_stable()
     mac.screenshot("printer-in-chooser")
     lab.close_chooser()
@@ -227,7 +286,7 @@ def test_disconnect_mid_write(lab: Lab) -> None:
     lab.mount(server)
     mac, upload = lab.mac, lab.share / "Upload Me"
 
-    mac.drag(UPLOAD_ICON, SHARED_VOLUME_ICON)
+    mac.drag(lab.at.upload, lab.at.shared_volume)
     # The Finder sets the full length first, so progress is how far the contents match.
     mark = 500_000
 
@@ -261,7 +320,7 @@ def test_disconnect_mid_write(lab: Lab) -> None:
         mac.screenshot("after-return")
 
     lab.mount(server)
-    mac.drag(UPLOAD_ICON, SHARED_VOLUME_ICON)
+    mac.drag(lab.at.upload, lab.at.shared_volume)
     time.sleep(3)
     mac.screenshot("replace-partial-file")
     mac.key("Return")
@@ -271,57 +330,23 @@ def test_disconnect_mid_write(lab: Lab) -> None:
     expect_same("Untouched file", lab.share.joinpath("Keep.bin").read_bytes(), payload(4, 200_000))
 
 
-def test_explore81(lab: Lab) -> None:
-    """Temporary."""
-    m = lab.mac
-    m.stop(); m = lab.mac = Mac("mac-os-8.1", lab.network, lab.dir, Path("/tmp/aft-assets"), lab.shots, 79); m.prepare()
-    with HFSDisk(m.disk) as d:
-        d.add_file(":Desktop Folder:", "Upload Me", b"x" * 1000, b"")
-        for f in (":", ":System Folder:Apple Menu Items:", ":System Folder:Startup Items:", ":Desktop Folder:", ":System Folder:Extensions:"):
-            print(f, d.listing(f))
-    lab.start_file_server()
-    m.boot()
-    time.sleep(35)
-    m.drag((18, 10), (48, 124)); time.sleep(5); m.screenshot("chooser")
-    m.click(150, 104); time.sleep(5); m.screenshot("click")
-    m.key("alt+w"); time.sleep(2); m.screenshot("closed")
-    m.click(400, 400); m.drag((181, 10), (181, 100), shot="special"); time.sleep(3); m.screenshot("x")
-
-
-def test_explore_copy(lab: Lab) -> None:
-    """Temporary."""
-    for n in ("Hello.txt", "Payload.bin"):
-        lab.share.joinpath(n).write_bytes(payload(1, 300_000))
-    server = lab.start_file_server(); lab.boot(); lab.mount(server)
-    m = lab.mac; vol = (598, 144)
-    at = server.size()
-    m.drag(vol, HARD_DISK_ICON)
-    for _ in range(6):
-        m.screenshot("copying"); time.sleep(0.5)
-    time.sleep(6); m.screenshot("done")
-    print("LOG-DRAG\n" + server.log_path.read_bytes()[at:].decode()[:60000]); at = server.size()
-    m.click(*vol, count=2); time.sleep(5); m.screenshot("volume-window")
-    m.click(*HARD_DISK_ICON, count=2); time.sleep(5); m.screenshot("disk-window")
-    print("LOG-OPEN\n" + server.log_path.read_bytes()[at:].decode()[:30000])
-
-
-TESTS: Dict[str, Callable[[Lab], None]] = {
-    "copy": test_mount_and_copy,
-    "print": test_print,
-    "explore81": test_explore81,
-    "explorecopy": test_explore_copy,
-    "disconnect": test_disconnect_mid_write,
+TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
+    "copy-7.5.5": (test_mount_and_copy, SYSTEM_755),
+    "print-7.5.5": (test_print, SYSTEM_755),
+    "disconnect-7.5.5": (test_disconnect_mid_write, SYSTEM_755),
+    "copy-8.1": (test_mount_and_copy, MAC_OS_81),
 }
 
 
 def run_test(name: str, index: int, args: argparse.Namespace) -> bool:
     threading.current_thread().name = name
     started = time.monotonic()
-    lab = Lab(name, index, args.aft.resolve(), args.work, args.cache, args.shots)
+    test, desktop = TESTS[name]
+    lab = Lab(name, desktop, index, args.aft.resolve(), args.work, args.cache, args.shots)
     try:
         with lab:
             try:
-                TESTS[name](lab)
+                test(lab)
             except Exception:
                 try:
                     lab.mac.screenshot("failure")
@@ -361,7 +386,7 @@ def main() -> int:
     if args.print_screenshots:
         print_screenshots(sorted(args.shots.rglob("*.png")))
     for name, ok in zip(names, passed):
-        print(f"{'PASS' if ok else 'FAIL'}  {name}: {(TESTS[name].__doc__ or '').strip()}")
+        print(f"{'PASS' if ok else 'FAIL'}  {name}: {(TESTS[name][0].__doc__ or '').strip()}")
     return 0 if all(passed) else 1
 
 
