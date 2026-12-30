@@ -79,6 +79,16 @@ public protocol AFPDesktopDatabase: Sendable {
     func setComment(nodeID: UInt32, comment: Data?) async throws -> Bool
 }
 
+/// Everything in a Desktop database, for saving and restoring it (``AFPVolumeStateStore``).
+struct AFPDesktopContents: Sendable {
+    /// In the order they were added, which is the order of FPGetIconInfo's indexes
+    /// (*Inside AppleTalk, 2nd Ed.* Ch. 13, FPGetIconInfo).
+    var icons: [(creator: UInt32, fileType: UInt32, iconType: UInt8, icon: AFPDesktopIcon)] = []
+    /// In the order of FPGetAPPL's indexes for each creator.
+    var appls: [(creator: UInt32, mapping: AFPApplMapping)] = []
+    var comments: [UInt32: Data] = [:]
+}
+
 /// The in-memory Desktop database: what a volume without storage of its own
 /// keeps while the server runs. Bounded, since every entry comes from the
 /// network.
@@ -106,9 +116,46 @@ public actor InMemoryDesktopDatabase: AFPDesktopDatabase {
     private var appls: [UInt32: [AFPApplMapping]] = [:]
     private var applCount = 0
     private var comments: [UInt32: Data] = [:]
+    /// Called after every change, so a volume that keeps its state on disk can save it.
+    private var onChange: (@Sendable () -> Void)?
 
     public init(limits: Limits = Limits()) {
         self.limits = limits
+    }
+
+    /// A copy of everything.
+    func contents() -> AFPDesktopContents {
+        AFPDesktopContents(
+            icons: iconOrder.values.joined().compactMap { key in
+                icons[key].map { (key.creator, key.fileType, key.iconType, $0) }
+            },
+            appls: appls.flatMap { creator, list in list.map { (creator, $0) } },
+            comments: comments
+        )
+    }
+
+    /// Replaces everything, within the limits; what does not fit or is not valid is dropped.
+    /// `onChange` is called after later changes, not for this one.
+    func restore(_ contents: AFPDesktopContents, onChange: (@Sendable () -> Void)?) {
+        self.onChange = nil
+        (icons, iconOrder, iconBytes, appls, applCount, comments) = ([:], [:], 0, [:], 0, [:])
+        for icon in contents.icons where (1...AFPDesktopLimits.maxIconBytes).contains(icon.icon.bitmap.count) {
+            try? addIcon(creator: icon.creator, fileType: icon.fileType, iconType: icon.iconType, icon: icon.icon)
+        }
+        for appl in contents.appls { try? addAPPL(creator: appl.creator, mapping: appl.mapping) }
+        for (nodeID, comment) in contents.comments { _ = try? setComment(nodeID: nodeID, comment: comment) }
+        self.onChange = onChange
+    }
+
+    /// Drops the comments of deleted objects and the APPL mappings of applications in deleted
+    /// folders: their IDs are never used again (*Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-15).
+    func forget(nodeIDs: Set<UInt32>) {
+        guard comments.keys.contains(where: nodeIDs.contains)
+            || appls.values.contains(where: { $0.contains { nodeIDs.contains($0.directoryID) } }) else { return }
+        for nodeID in nodeIDs { comments[nodeID] = nil }
+        appls = appls.mapValues { $0.filter { !nodeIDs.contains($0.directoryID) } }.filter { !$0.value.isEmpty }
+        applCount = appls.values.reduce(0) { $0 + $1.count }
+        onChange?()
     }
 
     public func icon(creator: UInt32, fileType: UInt32, iconType: UInt8) -> AFPDesktopIcon? {
@@ -126,7 +173,9 @@ public actor InMemoryDesktopDatabase: AFPDesktopDatabase {
         let key = IconKey(creator: creator, fileType: fileType, iconType: iconType)
         if let existing = icons[key] {
             guard existing.bitmap.count == icon.bitmap.count else { throw AFPVolumeError(.iconTypeErr) }
+            guard existing != icon else { return }
             icons[key] = icon
+            onChange?()
             return
         }
         guard icons.count < limits.maxIcons, iconBytes + icon.bitmap.count <= limits.maxIconBytes else {
@@ -135,6 +184,7 @@ public actor InMemoryDesktopDatabase: AFPDesktopDatabase {
         icons[key] = icon
         iconBytes += icon.bitmap.count
         iconOrder[creator, default: []].append(key)
+        onChange?()
     }
 
     public func addAPPL(creator: UInt32, mapping: AFPApplMapping) throws {
@@ -150,6 +200,7 @@ public actor InMemoryDesktopDatabase: AFPDesktopDatabase {
             applCount += 1
         }
         appls[creator] = list
+        onChange?()
     }
 
     public func removeAPPL(creator: UInt32, directoryID: UInt32, name: String) -> Bool {
@@ -160,6 +211,7 @@ public actor InMemoryDesktopDatabase: AFPDesktopDatabase {
         list.remove(at: index)
         applCount -= 1
         appls[creator] = list.isEmpty ? nil : list
+        onChange?()
         return true
     }
 
@@ -181,6 +233,7 @@ public actor InMemoryDesktopDatabase: AFPDesktopDatabase {
         } else {
             comments[nodeID] = nil
         }
+        if existed || comment != nil { onChange?() }
         return existed
     }
 }

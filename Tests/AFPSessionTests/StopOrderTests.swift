@@ -117,7 +117,8 @@ private func startAlpha(
 ) async throws -> (AFPServerCore, Task<Void, any Error>, AppleTalkAddress) {
     let local = try await node.start()
     let socket = try await node.openSocket(250, capacity: 256)
-    let config = AFPServerConfig(serverName: "Alpha", interface: "node", localNode: local.node, network: local.network)
+    let config = AFPServerConfig(serverName: "Alpha", interface: "node", localNode: local.node, network: local.network,
+                                 volumeAccess: [volume.volumeID: AFPVolumeAccess(guestReadOnly: false)])
     let core = try await AFPServerCore(config: config, volumes: [volume], ioFactory: { socket })
     await core.setSessionObserver { events.add($0) }
     let task = Task { try await core.start() }

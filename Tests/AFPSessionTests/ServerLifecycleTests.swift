@@ -98,7 +98,8 @@ private func startServer(
 ) async throws -> (AFPServerCore, Task<Void, any Error>, AppleTalkAddress) {
     let local = try await node.start()
     let socket = try await node.openSocket(250, capacity: 256)
-    let config = AFPServerConfig(serverName: "Alpha", interface: "node", localNode: local.node, network: local.network, sessionTiming: timing)
+    let config = AFPServerConfig(serverName: "Alpha", interface: "node", localNode: local.node, network: local.network, sessionTiming: timing,
+                                 volumeAccess: [volume.volumeID: AFPVolumeAccess(guestReadOnly: false)])
     let core = try await AFPServerCore(config: config, volumes: [volume], ioFactory: { socket })
     await core.setSessionObserver { events.add($0) }
     try socket.registerNBPName(object: "Alpha", type: "AFPServer", zone: "*")
@@ -329,7 +330,7 @@ struct DesktopDatabaseTests {
         await session.add(cat([0x3A, 0], be16(1), be32(2), [2], pstr("SimpleText")))                                  // 12 GetComment
         await session.add(cat([0x37, 0], be16(1), be32(creator), be16(2), be16(0)))                                   // 13 GetAPPL past end
         await session.add(cat([0x31, 0], be16(1)))                                                                       // 14 CloseDT
-        let handler = AFPSessionHandler(session: session, serverName: "Test", volumes: [volume])
+        let handler = AFPSessionHandler(session: session, serverName: "Test", volumes: [volume], volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
         await handler.run()
         return await session.responses
     }
@@ -367,7 +368,7 @@ struct DesktopDatabaseTests {
         await session.add(copy(1, "Doc copy"))
         await session.add(copy(1, "Doc copy"))
         await session.add(copy(2, "Doc copy"))
-        let handler = AFPSessionHandler(session: session, serverName: "Test", volumes: [volume, locked])
+        let handler = AFPSessionHandler(session: session, serverName: "Test", volumes: [volume, locked], volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false), 2: AFPVolumeAccess(guestReadOnly: false)])
         await handler.run()
         let codes = await session.responses.map(\.errorCode)
         #expect(codes == [0, 0, 0, 0, AFPServerResultCode.objectExists.rawValue, AFPServerResultCode.volLocked.rawValue])

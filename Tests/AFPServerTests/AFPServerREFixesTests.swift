@@ -451,7 +451,8 @@ struct AFPServerREFixesTests {
             enableBonjour: false,
             enableSLP: false,
             supportedUAMs: ["No User Authent"],
-            allowGuest: true
+            allowGuest: true,
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
         )
 
         let server = try await AFPServerCore(config: config, volumes: [volume])
@@ -640,7 +641,8 @@ struct AFPServerREFixesTests {
         defer { try? FileManager.default.removeItem(at: rootDir) }
 
         let volume = LocalFilesystemVolume(name: "AlignVol", volumeID: 1, rootPath: rootDir)
-        let handler = AFPSessionHandler(session: StubSession(), serverName: "AlignServer", volumes: [volume])
+        let handler = AFPSessionHandler(session: StubSession(), serverName: "AlignServer", volumes: [volume],
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
 
         // Guest login
         let loginResp = await handler.handleLogin(

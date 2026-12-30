@@ -1060,8 +1060,16 @@ public actor AFPServerCore {
     ///   - access: Optional per-volume access policy; defaults to `config.access(for: volume.volumeID)`.
     /// - Returns: The registered `volumeID`.
     @discardableResult
-    public func addVolume(_ volume: any AFPServerVolume, access: AFPVolumeAccess? = nil) -> UInt16 {
+    public func addVolume(_ volume: any AFPServerVolume, access: AFPVolumeAccess? = nil) async -> UInt16 {
         let effectiveAccess = access ?? config.access(for: volume.volumeID)
+        // `start()` does this for the volumes it finds.
+        if isRunning, !stopping, let directory = config.volumeStateDirectory {
+            // A new object for a volume already served (its settings changed) takes over its store.
+            if let old = shared.volume(id: volume.volumeID)?.volume, (old as AnyObject) !== (volume as AnyObject) {
+                await old.closeStateStore()
+            }
+            await volume.openStateStore(in: directory)
+        }
         let vid = shared.addVolume(volume, access: effectiveAccess)
         refreshTimeMachineAdvertisement()
         logger.info("Live added AFP volume '\(volume.name)' (id=\(vid), readOnly=\(volume.isReadOnly), timeMachine=\(volume.isTimeMachineTarget))")
@@ -1098,6 +1106,7 @@ public actor AFPServerCore {
             await proxy.disconnect()
         }
         #endif
+        await removed.volume.closeStateStore()
         logger.info("Live removed AFP volume '\(removed.name)' (id=\(volumeID)) across \(activeHandlers.count) session(s)")
         return true
     }
@@ -1362,6 +1371,16 @@ public actor AFPServerCore {
 
         logger.info("AFP Server '\(config.serverName)' starting...")
 
+        // Before anyone can connect: a client must not see an ID that loading would replace.
+        if let directory = config.volumeStateDirectory {
+            for entry in shared.allVolumes() { await entry.volume.openStateStore(in: directory) }
+            if stopping || stopped {
+                await closeStateStores()
+                isRunning = false
+                return
+            }
+        }
+
         // Start TCP/DSI listener first so ephemeral port 0 resolves before building FPGetSrvrInfo
         var resolvedTCPPort: UInt16?
         #if !os(WASI)
@@ -1371,6 +1390,7 @@ public actor AFPServerCore {
                 resolvedTCPPort = await dsiTransport.boundPort
             } catch {
                 isRunning = false
+                await closeStateStores()
                 throw error
             }
         }
@@ -1535,6 +1555,12 @@ public actor AFPServerCore {
                     }
                 }
             }
+        }
+
+        // The listeners end before `stop()` has saved the volumes' state. A program that exits
+        // when this method returns must not cut that short.
+        if stopping, !stopped {
+            await withCheckedContinuation { stopWaiters.append($0) }
         }
     }
 
@@ -1707,6 +1733,7 @@ public actor AFPServerCore {
             }
         }
         #endif
+        await closeStateStores()
 
         isRunning = false
         stopped = true
@@ -1715,6 +1742,25 @@ public actor AFPServerCore {
         for waiter in stopWaiters { waiter.resume() }
         stopWaiters.removeAll()
         logger.info("AFPServer stopped")
+    }
+
+    /// Has every volume save its state, for at most ten seconds each way out: a volume stuck in a
+    /// host file system call (a dead network mount) must not keep the server from stopping.
+    private func closeStateStores() async {
+        guard config.volumeStateDirectory != nil else { return }
+        let volumes = shared.allVolumes().map(\.volume)
+        let gate = OnceGate()
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            let limit = Task {
+                try? await Task.sleep(for: .seconds(10))
+                if gate.claim() { done.resume() }
+            }
+            Task {
+                for volume in volumes { await volume.closeStateStore() }
+                limit.cancel()
+                if gate.claim() { done.resume() }
+            }
+        }
     }
 
     private func waitForGraceStep(_ duration: Duration) async {

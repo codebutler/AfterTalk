@@ -141,7 +141,7 @@ struct HostVolumeStatusTests {
     private func run(_ host: StatusHost, _ commands: [ClientCommand], before: (Int) -> Void = { _ in }) async -> [Int32] {
         let session = ScriptedSession()
         let volume = HostVolume(name: "Shared", volumeID: 1, isReadOnly: false, hostsDesktop: true, canMove: true, host: host)
-        let handler = AFPSessionHandler(session: session, serverName: "Test", volumes: [volume])
+        let handler = AFPSessionHandler(session: session, serverName: "Test", volumes: [volume], volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
         let all = [ClientCommand(AFPCommandBuilder.loginGuest(afpVersion: "AFPVersion 2.1").map { $0 }),
                    ClientCommand(AFPCommandBuilder.openVolume(name: "Shared").map { $0 })] + commands
         for (index, command) in all.enumerated() {
@@ -304,7 +304,7 @@ struct HostVolumeStatusTests {
         let host = StatusHost()
         let session = ScriptedSession()
         let volume = HostVolume(name: "Shared", volumeID: 1, isReadOnly: false, hostsDesktop: true, canMove: true, host: host)
-        let handler = AFPSessionHandler(session: session, serverName: "Test", volumes: [volume])
+        let handler = AFPSessionHandler(session: session, serverName: "Test", volumes: [volume], volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
         let commands = [
             ClientCommand(AFPCommandBuilder.loginGuest(afpVersion: "AFPVersion 2.1").map { $0 }),
             ClientCommand(AFPCommandBuilder.openVolume(name: "Shared").map { $0 }),

@@ -280,6 +280,7 @@ struct AFPServerHardeningTests {
             serverName: "Hardening", enableAppleTalk: false, enableTCP: true, tcpHost: "127.0.0.1", tcpPort: 0,
             advertisedTCPAddresses: ["127.0.0.1"], enableBonjour: false, enableSLP: false
         )
+        config.volumeAccess[1] = AFPVolumeAccess(guestReadOnly: false)
         configure(&config)
         let server = try await AFPServerCore(
             config: config, volumes: [LocalFilesystemVolume(name: "Share", volumeID: 1, rootPath: root)]

@@ -363,9 +363,10 @@ struct TimeMachineAFPTests {
             serverName: "TimeCapsule",
             enableAppleTalk: false,
             enableTCP: true,
-            allowGuest: true
+            allowGuest: true,
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
         )
-        let shared = AFPServerSharedState(users: [], volumes: [volume])
+        let shared = AFPServerSharedState(users: [], volumes: [volume], volumeAccess: config.volumeAccess)
         let session = StubSession(supportsAFP3: true)
         let handler = AFPSessionHandler(session: session, id: 1, config: config, volumes: [volume], shared: shared)
 
@@ -507,9 +508,10 @@ struct TimeMachineAFPTests {
             serverName: "TMServer",
             enableAppleTalk: false,
             enableTCP: true,
-            allowGuest: true
+            allowGuest: true,
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
         )
-        let shared = AFPServerSharedState(users: [], volumes: [volume])
+        let shared = AFPServerSharedState(users: [], volumes: [volume], volumeAccess: config.volumeAccess)
 
         // 1. AFP 3.2 session: verify FPGetVolParms attributes match Time Machine expectations
         let s32 = StubSession(supportsAFP3: true)

@@ -39,7 +39,8 @@ struct SessionHandlerAccessTests {
         let session = ScriptedSession()
         await session.add(AFPCommandBuilder.loginGuest(afpVersion: "AFPVersion 2.1"))
         await script(session)
-        let handler = AFPSessionHandler(session: session, serverName: "Test", volumes: volumes)
+        let handler = AFPSessionHandler(session: session, serverName: "Test", volumes: volumes,
+            volumeAccess: Dictionary(uniqueKeysWithValues: volumes.map { ($0.volumeID, AFPVolumeAccess(guestReadOnly: false)) }))
         await handler.run()
         return await session.responses.map(\.errorCode)
     }

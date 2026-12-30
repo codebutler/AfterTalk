@@ -108,8 +108,8 @@ public struct AFPServerConfig: Sendable {
     /// Optional login greeting returned by `FPGetSrvrMsg(type: .login)`.
     public var loginMessage: String
 
-    /// Per-volume access, by volume ID. A volume not listed: guests
-    /// allowed, read/write as the volume says, no volume password.
+    /// Per-volume access, by volume ID. A volume not listed: guests may read, users may write
+    /// unless the volume is read-only, no volume password.
     public var volumeAccess: [UInt16: AFPVolumeAccess] = [:]
 
     /// Optional dynamic per-session volume access resolver evaluated live on each
@@ -118,6 +118,12 @@ public struct AFPServerConfig: Sendable {
     /// Optional dynamic origin resolver mapping an ASP workstation address (e.g. a P2P peer's
     /// virtual or remapped AppleTalk network) to `.p2pTrusted` or `.p2pPublicGuest`.
     public var sessionOriginResolver: (@Sendable (AppleTalkAddress?) -> AFPSessionOrigin)?
+
+    /// Directory where shared folders keep their file IDs, AFP attributes, backup dates, ProDOS
+    /// info and Desktop database between runs (``AFPVolumeStateStore/defaultDirectory``). It is
+    /// private to the user and must not lie inside a shared folder. Nil keeps them in memory: they
+    /// are lost when the server stops, and aliases on client Macs stop working.
+    public var volumeStateDirectory: URL?
 
     public func access(for volumeID: UInt16) -> AFPVolumeAccess {
         volumeAccess[volumeID] ?? AFPVolumeAccess()
@@ -150,7 +156,8 @@ public struct AFPServerConfig: Sendable {
         minimumPasswordLength: Int = 0,
         disallowSamePassword: Bool = false,
         sessionTiming: ASPServerTiming = .standard,
-        loginMessage: String = ""
+        loginMessage: String = "",
+        volumeAccess: [UInt16: AFPVolumeAccess] = [:]
     ) {
         self.serverName = serverName
         self.interface = interface
@@ -179,6 +186,7 @@ public struct AFPServerConfig: Sendable {
         self.disallowSamePassword = disallowSamePassword
         self.sessionTiming = sessionTiming
         self.loginMessage = loginMessage
+        self.volumeAccess = volumeAccess
     }
 
     /// True when the server is backed by a mutable user store or password-change callback,
@@ -243,6 +251,7 @@ public struct AFPServerConfig: Sendable {
     ///   - disallowSamePassword: Reject changing to the identical password with `-5040`.
     ///   - loginMessage: Optional `FPGetSrvrMsg(type: .login)` greeting string.
     ///   - volumeAccess: Per-volume access overrides keyed by volume ID.
+    ///   - volumeStateDirectory: See ``volumeStateDirectory``.
     public static func build(
         serverName: String = Defaults.serverName,
         interface: String = "",
@@ -269,7 +278,8 @@ public struct AFPServerConfig: Sendable {
         disallowSamePassword: Bool = Defaults.disallowSamePassword,
         sessionTiming: ASPServerTiming = .standard,
         loginMessage: String = Defaults.loginMessage,
-        volumeAccess: [UInt16: AFPVolumeAccess] = [:]
+        volumeAccess: [UInt16: AFPVolumeAccess] = [:],
+        volumeStateDirectory: URL? = nil
     ) -> AFPServerConfig {
         let trimmedName = trimWhitespace(serverName)
         let effectiveName = trimmedName.isEmpty ? Defaults.serverName : trimmedName
@@ -316,6 +326,7 @@ public struct AFPServerConfig: Sendable {
             loginMessage: loginMessage
         )
         config.volumeAccess = volumeAccess
+        config.volumeStateDirectory = volumeStateDirectory
         return config
     }
 
@@ -505,8 +516,8 @@ public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable 
     public var autoRestoreTypeCreator: Bool
     /// Upstream AFP-over-TCP proxy settings when `kind == .remoteAFP` (secrets stripped before disk persistence).
     public var remoteAFPConfig: RemoteAFPProxyConfig?
-    /// Guests may read but not change files, while signed-in users keep the volume's own access.
-    /// `false` for shares saved before this setting existed.
+    /// Guests may read but not change files (the default), while signed-in users keep the
+    /// volume's own access.
     public var guestReadOnly: Bool
 
     /// Convenience predicate returning `true` when this share is backed by a classic Mac disk image.
@@ -531,7 +542,7 @@ public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable 
         legacyVolumeSizeCap: AFPLegacyVolumeSizeCap = .none,
         autoRestoreTypeCreator: Bool = false,
         remoteAFPConfig: RemoteAFPProxyConfig? = nil,
-        guestReadOnly: Bool = false
+        guestReadOnly: Bool = true
     ) {
         self.guestReadOnly = guestReadOnly
         self.id = id
@@ -567,7 +578,7 @@ public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable 
         remoteAFPConfig = (decodedKind == .remoteAFP)
             ? try c.decodeIfPresent(RemoteAFPProxyConfig.self, forKey: .remoteAFPConfig)?.withoutSecrets()
             : nil
-        guestReadOnly = try c.decodeIfPresent(Bool.self, forKey: .guestReadOnly) ?? false
+        guestReadOnly = try c.decodeIfPresent(Bool.self, forKey: .guestReadOnly) ?? true
     }
 
     /// Editable gigabytes string for Settings → AppleShare `Max Size (GB)` input fields.
@@ -607,8 +618,8 @@ public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable 
 public struct AFPVolumeAccess: Sendable, Equatable {
     /// Guests may open the volume (on local LAN).
     public var guestAllowed: Bool
-    /// Guests may open it, but not change it (on local LAN). `false` by default, for programs
-    /// embedding the server; anything that serves a person's files should set it.
+    /// Guests may open it, but not change it (on local LAN). The default: a guest is anyone who
+    /// can reach the server.
     public var guestReadOnly: Bool
     /// The volume password (FPOpenVol; at most 8 bytes, compared exactly).
     public var password: [UInt8]?
@@ -625,7 +636,7 @@ public struct AFPVolumeAccess: Sendable, Equatable {
 
     public init(
         guestAllowed: Bool = true,
-        guestReadOnly: Bool = false,
+        guestReadOnly: Bool = true,
         password: [UInt8]? = nil,
         hasConfigInfo: Bool = false,
         p2pAudience: AFPP2PAudience = .localLANOnly,

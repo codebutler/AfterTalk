@@ -253,6 +253,7 @@ struct AFPCatSearchTests {
     ) async -> (AFPSessionHandler, StubSession) {
         let session = StubSession(supportsAFP3: supportsAFP3, maxReplyQuantum: maxReplyQuantum)
         var config = AFPServerConfig(serverName: "CatSearchSrv", enableAppleTalk: false, enableTCP: false)
+        for volume in volumes { config.volumeAccess[volume.volumeID] = AFPVolumeAccess(guestReadOnly: false) }
         config.allowGuest = true
         let shared = AFPServerSharedState(users: config.users, volumes: volumes, volumeAccess: config.volumeAccess)
         let handler = AFPSessionHandler(session: session, id: 1, config: config, shared: shared)

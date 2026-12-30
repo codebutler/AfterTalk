@@ -388,7 +388,7 @@ struct AFPQuirkGuardsTests {
 
         let vol = LocalFilesystemVolume(name: "LongVol", volumeID: 1, rootPath: rootDir)
         let session = QuirkMockSession(transportKind: .etherTalk, supportsAFP3: false)
-        let handler = AFPSessionHandler(session: session, serverName: "LongSrv", volumes: [vol])
+        let handler = AFPSessionHandler(session: session, serverName: "LongSrv", volumes: [vol], volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
 
         // 1. Login with AFPVersion 2.1 and open LongVol
         await session.enqueue(makeGuestLoginPayload(version: "AFPVersion 2.1"))
@@ -516,10 +516,11 @@ struct AFPQuirkGuardsTests {
             serverName: "JPServer",
             enableAppleTalk: false,
             enableTCP: false,
-            macEncoding: .shiftJIS
+            macEncoding: .shiftJIS,
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
         )
         let session = QuirkMockSession(transportKind: .etherTalk, supportsAFP3: false)
-        let shared = AFPServerSharedState(users: cfg.users, volumes: [vol])
+        let shared = AFPServerSharedState(users: cfg.users, volumes: [vol], volumeAccess: cfg.volumeAccess)
         let handler = AFPSessionHandler(session: session, id: 1, config: cfg, shared: shared)
 
         let jpName = "日本語.txt"

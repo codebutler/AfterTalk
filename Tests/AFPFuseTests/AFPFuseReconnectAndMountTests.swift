@@ -139,7 +139,8 @@ private actor FaultInjectingAFPTransport: AFPTransport {
         volumeIDCounter &+= 1
         let vol = LocalFilesystemVolume(name: "Macintosh HD", volumeID: volumeIDCounter, rootPath: rootDir, readOnly: false)
         let s = FaultServerSession()
-        let h = AFPSessionHandler(session: s, serverName: serverName, volumes: [vol])
+        let h = AFPSessionHandler(session: s, serverName: serverName, volumes: [vol],
+            volumeAccess: [volumeIDCounter: AFPVolumeAccess(guestReadOnly: false)])
         self.session = s
         self.handler = h
         self.dropped = false

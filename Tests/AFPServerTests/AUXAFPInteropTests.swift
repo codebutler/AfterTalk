@@ -234,9 +234,9 @@ struct AUXAFPInteropTests {
         defer { try? FileManager.default.removeItem(at: rootDir) }
 
         let volume = LocalFilesystemVolume(name: "AUXEnum", volumeID: 1, rootPath: rootDir)
-        let config = AFPServerConfig(serverName: "AUX", enableAppleTalk: true, enableTCP: false, allowGuest: true)
+        let config = AFPServerConfig(serverName: "AUX", enableAppleTalk: true, enableTCP: false, allowGuest: true, volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
         let session = StubSession()
-        let handler = AFPSessionHandler(session: session, id: 1, config: config, volumes: [volume], shared: AFPServerSharedState(users: [], volumes: [volume], volumeAccess: [:]))
+        let handler = AFPSessionHandler(session: session, id: 1, config: config, volumes: [volume], shared: AFPServerSharedState(users: [], volumes: [volume], volumeAccess: config.volumeAccess))
 
         #expect(await send(buildLogin(version: "AFPVersion 2.1", uam: "No User Authent"), to: handler, session: session).errorCode == 0)
         #expect(await send(buildOpenVol(bitmap: 0x0020, name: "AUXEnum"), to: handler, session: session).errorCode == 0)
@@ -271,9 +271,9 @@ struct AUXAFPInteropTests {
         defer { try? FileManager.default.removeItem(at: rootDir) }
 
         let volume = LocalFilesystemVolume(name: "AUXCreate", volumeID: 1, rootPath: rootDir)
-        let config = AFPServerConfig(serverName: "AUX", enableAppleTalk: true, enableTCP: false, allowGuest: true)
+        let config = AFPServerConfig(serverName: "AUX", enableAppleTalk: true, enableTCP: false, allowGuest: true, volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)])
         let session = StubSession()
-        let handler = AFPSessionHandler(session: session, id: 1, config: config, volumes: [volume], shared: AFPServerSharedState(users: [], volumes: [volume], volumeAccess: [:]))
+        let handler = AFPSessionHandler(session: session, id: 1, config: config, volumes: [volume], shared: AFPServerSharedState(users: [], volumes: [volume], volumeAccess: config.volumeAccess))
 
         #expect(await send(buildLogin(version: "AFPVersion 2.1", uam: "No User Authent"), to: handler, session: session).errorCode == 0)
         #expect(await send(buildOpenVol(bitmap: 0x0020, name: "AUXCreate"), to: handler, session: session).errorCode == 0)

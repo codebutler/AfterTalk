@@ -700,7 +700,8 @@ struct DiskImageVolumeTests {
             enableBonjour: false,
             enableSLP: false,
             supportedUAMs: [AFPServerUAM.guest.rawValue],
-            allowGuest: true
+            allowGuest: true,
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
         )
 
         let server = try await AFPServerCore(config: config, volumes: [diskVol])
@@ -834,14 +835,15 @@ struct DiskImageVolumeTests {
                 serverName: "MultiVer",
                 supportedVersions: [v.wire],
                 supportedUAMs: [AFPServerUAM.guest.rawValue],
-                allowGuest: true
+                allowGuest: true,
+                volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
             )
             let handler = AFPSessionHandler(
                 session: session,
                 id: 1,
                 config: config,
                 volumes: [diskVol],
-                shared: AFPServerSharedState(users: [], volumes: [diskVol])
+                shared: AFPServerSharedState(users: [], volumes: [diskVol], volumeAccess: config.volumeAccess)
             )
 
             let loginResp = await send(buildLogin(version: v.wire), to: handler, session: session)

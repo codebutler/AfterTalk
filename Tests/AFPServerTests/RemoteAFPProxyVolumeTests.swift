@@ -146,7 +146,8 @@ struct RemoteAFPProxyVolumeTests {
             enableSLP: false,
             supportedVersions: ["AFP3.2", "AFP3.1", "AFPX03"],
             allowGuest: false,
-            users: [upstreamUser]
+            users: [upstreamUser],
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
         )
         let upstreamServer = try await AFPServerCore(config: upstreamConfig, volumes: [upstreamLocalVol])
         let upstreamTask = Task { try? await upstreamServer.start() }
@@ -219,7 +220,8 @@ struct RemoteAFPProxyVolumeTests {
             enableSLP: false,
             supportedVersions: ["AFPVersion 2.1", "AFPVersion 2.0"],
             supportedUAMs: ["No User Authent"],
-            allowGuest: true
+            allowGuest: true,
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
         )
         let downstreamServer = try await AFPServerCore(
             config: downstreamConfig,
@@ -428,7 +430,8 @@ struct RemoteAFPProxyVolumeTests {
             tcpPort: 0,
             enableBonjour: false,
             enableSLP: false,
-            allowGuest: true
+            allowGuest: true,
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
         )
         let upstreamServer = try await AFPServerCore(config: upstreamConfig, volumes: [upstreamVol])
         let upstreamTask = Task { try? await upstreamServer.start() }
@@ -460,7 +463,8 @@ struct RemoteAFPProxyVolumeTests {
             enableSLP: false,
             supportedVersions: ["AFPVersion 2.1"],
             supportedUAMs: ["No User Authent"],
-            allowGuest: true
+            allowGuest: true,
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
         )
         let downstreamServer = try await AFPServerCore(
             config: downstreamConfig,
@@ -580,7 +584,8 @@ struct RemoteAFPProxyVolumeTests {
                 tcpPort: port,
                 enableBonjour: false,
                 enableSLP: false,
-                allowGuest: true
+                allowGuest: true,
+                volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
             )
             let srv = try await AFPServerCore(config: cfg, volumes: [vol])
             let task = Task<Void, Never> {
@@ -616,7 +621,8 @@ struct RemoteAFPProxyVolumeTests {
             enableSLP: false,
             supportedVersions: ["AFPVersion 2.1"],
             supportedUAMs: ["No User Authent"],
-            allowGuest: true
+            allowGuest: true,
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
         )
         let downstreamServer = try await AFPServerCore(
             config: downstreamCfg,

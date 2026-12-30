@@ -167,8 +167,12 @@ public actor AFPSessionHandler {
     }
 
     /// A session handler outside a running server (tests, a single session).
-    public init(session: any AFPServerSession, serverName: String, volumes: [any AFPServerVolume]) {
-        let cfg = AFPServerConfig(serverName: serverName, interface: "", localNode: 0)
+    /// `volumeAccess` as in ``AFPServerConfig/volumeAccess``: guests may only read a volume not listed.
+    public init(
+        session: any AFPServerSession, serverName: String, volumes: [any AFPServerVolume],
+        volumeAccess: [UInt16: AFPVolumeAccess] = [:]
+    ) {
+        let cfg = AFPServerConfig(serverName: serverName, interface: "", localNode: 0, volumeAccess: volumeAccess)
         self.init(
             session: session,
             id: 0,

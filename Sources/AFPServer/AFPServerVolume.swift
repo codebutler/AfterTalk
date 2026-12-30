@@ -268,6 +268,13 @@ public protocol AFPServerVolume: Sendable {
     /// Incremented whenever the volume's directory tree or searchable catalog metadata changes
     /// so paused `CatPosition` cursors detect mutations reliably (*AFP Version 2.1* pp. 23, 28).
     func catalogModificationStamp() async -> UInt64
+    /// Load what this volume keeps outside itself (IDs, attributes, Desktop database) from
+    /// `directory`, and save changes there from now on. Called by ``AFPServerCore`` before the
+    /// volume is served, when ``AFPServerConfig/volumeStateDirectory`` is set. A volume that
+    /// cannot use it goes on in memory.
+    func openStateStore(in directory: URL) async
+    /// Save what is unsaved and release the store (server stopped or volume removed).
+    func closeStateStore() async
 }
 
 extension AFPServerVolume {
@@ -308,6 +315,11 @@ extension AFPServerVolume {
     public func updateQuirkGuardMetadata(legacyVolumeSizeCap: AFPLegacyVolumeSizeCap?, autoRestoreTypeCreator: Bool?) {}
 
     public func catalogModificationStamp() async -> UInt64 { 0 }
+
+    /// Disk images and remote volumes have IDs of their own; there is nothing to keep.
+    public func openStateStore(in directory: URL) async {}
+
+    public func closeStateStore() async {}
 }
 
 #if !os(WASI) // FileHandle, URL resource values: a wasm embedder supplies its own volume
@@ -657,7 +669,24 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     /// Monotonic counter incremented on every catalog mutation so `FPCatSearch` / `FPCatSearchExt`
     /// detects stale `CatPosition` cursors and returns `kFPCatalogChanged` (`-5037`).
     private var catalogMutationCount: UInt64 = 0
-    private var nextNodeID: UInt32 = 3  // 2 is root
+    /// The ID the next new file or folder gets (0 to 2 are reserved, *Inside AppleTalk, 2nd Ed.*
+    /// Ch. 13 p. 13-15).
+    private var nextNodeID: UInt32 = 3
+    /// What each ID stands for on the host. Kept only while there is a store.
+    private var identities: [UInt32: AFPHostIdentity] = [:]
+    /// Where the IDs, attributes, backup dates, ProDOS info and Desktop database are saved; nil
+    /// keeps them in memory only.
+    private var stateStore: AFPVolumeStateStore?
+    /// A save is scheduled (``stateChanged()``).
+    private var savePending = false
+    /// The pause between a change and saving it, so a burst of changes is written once. Grows
+    /// with the time a save takes, up to half a minute, so that saving a large share takes little
+    /// of a busy server's time.
+    private var saveDelay = LocalFilesystemVolume.minimumSaveDelay
+    private static let minimumSaveDelay: Duration = .seconds(2)
+    private nonisolated let desktop = InMemoryDesktopDatabase()
+    /// This volume's Desktop database (*Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-37).
+    public nonisolated var desktopDatabase: (any AFPDesktopDatabase)? { desktop }
 
     public init(
         name: String,
@@ -734,6 +763,177 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
     public func catalogModificationStamp() async -> UInt64 {
         catalogMutationCount
+    }
+
+    // MARK: - Saved State
+
+    /// Loads the folder's store and keeps it up to date from now on (``AFPVolumeStateStore``).
+    ///
+    /// An entry whose file is gone is dropped. An entry whose file is another one than before
+    /// (``AFPHostIdentity``) keeps its settings but gets a new ID, because a client may still use
+    /// the old ID for the old file. If the store cannot be used, the folder is served from memory,
+    /// numbered from a random place for the same reason.
+    public func openStateStore(in directory: URL) async {
+        guard stateStore == nil else { return }
+        let store: AFPVolumeStateStore, contents: AFPVolumeStateStore.Contents
+        do {
+            (store, contents) = try AFPVolumeStateStore.open(root: rootPath, directory: directory)
+        } catch {
+            logger.warning("Volume '\(name)': file IDs, comments and attributes will be lost when the server stops: \(error)")
+            nextNodeID = AFPVolumeStateStore.freshStart()
+            return
+        }
+        for problem in contents.problems { logger.warning("Volume '\(name)': \(problem)") }
+
+        stateStore = store
+        nextNodeID = contents.nextID
+        pathToNodeID = [foldedPathKey(""): 2]
+        nodeIDToPath = [2: ""]
+        identities = [:]
+        (attributesCache, backupDateCache, proDOSInfoCache) = ([:], [:], [:])
+        var desktopContents = contents.desktop
+        var renumbered: [UInt32: UInt32] = [:]
+        for node in contents.nodes {
+            let key = foldedPathKey(node.path)
+            var nodeID = node.nodeID
+            if nodeID != 2 {
+                guard pathToNodeID[key] == nil, let found = AFPHostIdentity(path: hostPath(node.path)),
+                      found.kind == node.identity.kind else { continue }
+                // Without a creation time an inode number may have been given to another file, so
+                // it is trusted only when the store was up to date at the last stop.
+                if found != node.identity || (found.created == 0 && !contents.stoppedCleanly) {
+                    guard let fresh = try? issueNodeID() else { continue }
+                    renumbered[nodeID] = fresh
+                    nodeID = fresh
+                }
+                identities[nodeID] = found
+                pathToNodeID[key] = nodeID
+                nodeIDToPath[nodeID] = node.path
+            }
+            attributesCache[key] = node.attributes
+            backupDateCache[key] = node.backupDate
+            proDOSInfoCache[key] = node.proDOSInfo.flatMap { AFPProDOSInfo(wireData: $0) }
+        }
+        desktopContents.comments = [:]
+        for (nodeID, comment) in contents.desktop.comments {
+            let current = renumbered[nodeID] ?? nodeID
+            if nodeIDToPath[current] != nil { desktopContents.comments[current] = comment }
+        }
+        desktopContents.appls = contents.desktop.appls.compactMap { creator, mapping in
+            var mapping = mapping
+            mapping.directoryID = renumbered[mapping.directoryID] ?? mapping.directoryID
+            return nodeIDToPath[mapping.directoryID] == nil ? nil : (creator, mapping)
+        }
+        if !renumbered.isEmpty || nodeIDToPath.count < contents.nodes.count { stateChanged() }
+        logger.debug("Volume '\(name)': \(nodeIDToPath.count - 1) of \(contents.nodes.count) saved items restored, \(renumbered.count) with a new ID")
+        await desktop.restore(desktopContents) { [weak self] in
+            Task { [weak self] in await self?.stateChanged() }
+        }
+    }
+
+    /// Saves what is unsaved and lets another server have the store.
+    public func closeStateStore() async {
+        let desktopContents = await desktop.contents()
+        guard let store = stateStore else { return }
+        // Taken before the write ends: a request that is still running must not get an ID the
+        // next server will issue.
+        stateStore = nil
+        let next = nextNodeID
+        nextNodeID = AFPVolumeStateStore.freshStart()
+        do {
+            try await store.finish(savedState(desktopContents), next: next)
+        } catch {
+            logger.error("Volume '\(name)': file IDs, comments and attributes could not be saved: \(error)")
+        }
+    }
+
+    /// Schedules a save of changed state.
+    private func stateChanged() {
+        guard stateStore != nil, !savePending else { return }
+        savePending = true
+        let delay = saveDelay
+        Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            await self?.saveState()
+        }
+    }
+
+    /// Writes the state now. Called after a pause (``stateChanged()``).
+    func saveState() async {
+        // Cleared first: a change made from here on needs a save of its own.
+        savePending = false
+        let desktopContents = await desktop.contents()
+        guard let store = stateStore else { return }
+        do {
+            let elapsed = try await store.write(savedState(desktopContents))
+            saveDelay = min(max(Self.minimumSaveDelay, elapsed * 20), .seconds(30))
+        } catch {
+            logger.error("Volume '\(name)': file IDs, comments and attributes could not be saved, trying again in a minute: \(error)")
+            saveDelay = .seconds(60)
+            stateChanged()
+        }
+    }
+
+    private func savedState(_ desktop: AFPDesktopContents) -> AFPVolumeState {
+        AFPVolumeState(
+            nodeIDs: pathToNodeID, paths: nodeIDToPath, identities: identities, attributes: attributesCache,
+            backupDates: backupDateCache, proDOSInfo: proDOSInfoCache, desktop: desktop
+        )
+    }
+
+    /// The host path behind a volume-relative one, without resolving links (``AFPHostIdentity``
+    /// describes the entry itself). Only for looking, never for opening: see ``contained(_:)``.
+    private func hostPath(_ relativePath: String) -> String {
+        (stateStore?.rootPath ?? rootPath.path) + "/" + relativePath
+    }
+
+    /// An ID that was never issued before, on disk first when the block runs out.
+    ///
+    /// *Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-15: a Directory ID is unique within the volume.
+    private func issueNodeID() throws -> UInt32 {
+        if let store = stateStore, nextNodeID >= store.reservedEnd {
+            do {
+                try store.reserve(upTo: nextNodeID + AFPVolumeStateStore.reservationBlock)
+            } catch {
+                // IDs that are not on record would be issued again after a restart. A random
+                // place will not be.
+                logger.error("Volume '\(name)': file IDs, comments and attributes are no longer saved: \(error)")
+                stateStore = nil
+                nextNodeID = AFPVolumeStateStore.freshStart()
+            }
+        }
+        while nodeIDToPath[nextNodeID] != nil { nextNodeID += 1 }
+        guard nextNodeID < AFPVolumeStateStore.maxNodeID else { throw AFPVolumeError(.miscErr, "out of file IDs") }
+        defer { nextNodeID += 1 }
+        return nextNodeID
+    }
+
+    /// Drops everything known about the object at `relativePath` and all below it, which is gone
+    /// or about to be replaced. Its IDs are never issued again. Returns them.
+    @discardableResult
+    private func forgetSubtree(_ relativePath: String) -> Set<UInt32> {
+        let key = foldedPathKey(relativePath)
+        guard !key.isEmpty else { return [] }
+        // Folded keys separate path components with 0x00, so a prefix match is a subtree match.
+        let below = key + [0]
+        func drop<Value>(_ cache: inout [[UInt8]: Value]) {
+            guard !cache.isEmpty else { return }
+            cache[key] = nil
+            for child in cache.keys.filter({ $0.starts(with: below) }) { cache[child] = nil }
+        }
+        let gone = Set(pathToNodeID.lazy.filter { $0.key == key || $0.key.starts(with: below) }.map(\.value))
+        for nodeID in gone {
+            nodeIDToPath[nodeID] = nil
+            identities[nodeID] = nil
+        }
+        drop(&pathToNodeID)
+        drop(&finderInfoCache)
+        drop(&fixAForkCache)
+        drop(&proDOSInfoCache)
+        drop(&attributesCache)
+        drop(&backupDateCache)
+        stateChanged()
+        return gone
     }
 
     public func getVolumeInfo() async throws -> VolumeInfo {
@@ -834,7 +1034,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         }
 
         // Get parent nodeID
-        let parentNodeID = getOrCreateNodeID(for: dirPath)
+        let parentNodeID = try getOrCreateNodeID(for: dirPath)
 
         return contents.compactMap { url -> ServerFileInfo? in
             // Skip hidden files starting with .
@@ -891,7 +1091,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         }
 
         let parentPath = Self.parentPath(relativePath)
-        let parentNodeID = getOrCreateNodeID(for: parentPath)
+        let parentNodeID = try getOrCreateNodeID(for: parentPath)
 
         return try buildFileInfo(for: fullPath, parentID: parentNodeID, basePath: parentPath)
     }
@@ -910,6 +1110,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         guard FileManager.default.createFile(atPath: fullPath.path, contents: nil) else {
             throw AFPVolumeError(.miscErr, "Failed to create file")
         }
+        await forgetReplaced(join(dirPath, hostLeaf))
 
         catalogMutationCount &+= 1
         logger.debug("Created file: \(fullPath.path)")
@@ -931,9 +1132,10 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         } catch {
             throw AFPVolumeError(.miscErr, "Failed to create directory: \(error)")
         }
+        await forgetReplaced(join(dirPath, hostLeaf))
 
         let relativePath = dirPath.isEmpty ? hostLeaf : dirPath + "/" + hostLeaf
-        let nodeID = getOrCreateNodeID(for: relativePath)
+        let nodeID = try getOrCreateNodeID(for: relativePath)
 
         catalogMutationCount &+= 1
         logger.debug("Created directory: \(fullPath.path) nodeID=\(nodeID)")
@@ -1013,15 +1215,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             }
         }
 
-        // Remove from nodeID, FinderInfo, ProDOSInfo, and attributes caches
-        if let removedID = pathToNodeID.removeValue(forKey: foldedKey) {
-            nodeIDToPath.removeValue(forKey: removedID)
-        }
-        finderInfoCache.removeValue(forKey: foldedKey)
-        fixAForkCache.removeValue(forKey: foldedKey)
-        proDOSInfoCache.removeValue(forKey: foldedKey)
-        attributesCache.removeValue(forKey: foldedKey)
-        backupDateCache.removeValue(forKey: foldedKey)
+        // The IDs, attributes and comments go with the object.
+        let gone = isDirectory ? forgetSubtree(relativePath) : forgetFile(relativePath)
+        await desktop.forget(nodeIDs: gone)
         catalogMutationCount &+= 1
 
         logger.debug("Deleted: \(fullPath.path)")
@@ -1064,8 +1260,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
         let newRelative = join(parentRelativePath, newHostLeaf)
         try moveWithSidecar(from: relativePath, to: newRelative)
-        remapSubtree(from: relativePath, to: newRelative)
+        let replaced = remapSubtree(from: relativePath, to: newRelative)
         catalogMutationCount &+= 1
+        await desktop.forget(nodeIDs: replaced)
 
         logger.debug("Renamed: \(srcPath.path) -> \(dstPath.path)")
     }
@@ -1081,7 +1278,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         // Netatalk #3574: On AFP 2.x drag-moves of a >31-char host file or folder, Classic Finder
         // sends `FPMoveAndRename` with `newName` equal to the CNID-mangled `foo#CNID.ext` name
         // it originally saw. Detect a move-without-rename and preserve the full host filename!
-        let sourceNodeID = getOrCreateNodeID(for: relativePath)
+        let sourceNodeID = try getOrCreateNodeID(for: relativePath)
         let sourceHostLeaf = (relativePath as NSString).lastPathComponent
         let sourceHostMacName = Self.macName(sourceHostLeaf)
         let preserveOriginalName = AFPLongNameMangler.isMangledMoveWithoutRename(
@@ -1115,8 +1312,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError.objectExists
         }
         try moveWithSidecar(from: relativePath, to: newPath)
-        remapSubtree(from: relativePath, to: newPath)
+        let replaced = remapSubtree(from: relativePath, to: newPath)
         catalogMutationCount &+= 1
+        await desktop.forget(nodeIDs: replaced)
     }
 
     /// Rename a file or folder on the host together with its AppleDouble sidecar. If the sidecar
@@ -1148,12 +1346,16 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     /// Node IDs and cached metadata follow a renamed or moved object and everything under it, so
     /// the directory IDs clients hold stay valid (*Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-16: a
     /// Directory ID identifies the directory, not its path).
-    private func remapSubtree(from relativePath: String, to newRelative: String) {
+    ///
+    /// Returns the IDs of something the host removed from the new place earlier: those must not
+    /// come to mean the object that is there now.
+    private func remapSubtree(from relativePath: String, to newRelative: String) -> Set<UInt32> {
+        let oldKey = foldedPathKey(relativePath), newKey = foldedPathKey(newRelative)
+        let replaced = oldKey != newKey && pathToNodeID[newKey] != nil ? forgetSubtree(newRelative) : []
         for (nodeID, oldPath) in nodeIDToPath
         where oldPath == relativePath || oldPath.hasPrefix(relativePath + "/") {
             nodeIDToPath[nodeID] = newRelative + oldPath.dropFirst(relativePath.count)
         }
-        let oldKey = foldedPathKey(relativePath), newKey = foldedPathKey(newRelative)
         // Folded keys separate path components with 0x00, so a prefix match is a subtree match.
         func remap<Value>(_ cache: inout [[UInt8]: Value]) {
             let moved = cache.filter { $0.key == oldKey || $0.key.starts(with: oldKey + [0]) }
@@ -1166,6 +1368,32 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         remap(&proDOSInfoCache)
         remap(&attributesCache)
         remap(&backupDateCache)
+        stateChanged()
+        return replaced
+    }
+
+    /// ``forgetSubtree(_:)`` for a file, which has nothing below it.
+    private func forgetFile(_ relativePath: String) -> Set<UInt32> {
+        let key = foldedPathKey(relativePath)
+        let nodeID = pathToNodeID.removeValue(forKey: key)
+        if let nodeID {
+            nodeIDToPath[nodeID] = nil
+            identities[nodeID] = nil
+        }
+        finderInfoCache[key] = nil
+        fixAForkCache[key] = nil
+        proDOSInfoCache[key] = nil
+        attributesCache[key] = nil
+        backupDateCache[key] = nil
+        stateChanged()
+        return nodeID.map { [$0] } ?? []
+    }
+
+    /// After creating an object: whatever had this name before was removed by a host program, and
+    /// its ID must not mean the new object.
+    private func forgetReplaced(_ relativePath: String) async {
+        guard pathToNodeID[foldedPathKey(relativePath)] != nil else { return }
+        await desktop.forget(nodeIDs: forgetSubtree(relativePath))
     }
 
     /// Persists settable AFP file/directory parameters (`FPSetFileDirParms` `0x23`,
@@ -1271,6 +1499,12 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             try? FileManager.default.setAttributes(fsAttrs, ofItemAtPath: resolvedURL.path)
         }
         catalogMutationCount &+= 1
+        // Attributes, backup date and ProDOS info are saved with the object's ID, so it needs one.
+        // Setting dates can change the creation time, which is part of its identity.
+        if stateStore != nil {
+            _ = try getOrCreateNodeID(for: relativePath, refresh: true)
+            stateChanged()
+        }
     }
 
     public func openFork(directoryID: UInt32, path: String, resourceFork: Bool, accessMode: UInt16) async throws -> any ForkHandle {
@@ -1515,22 +1749,34 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         return direct
     }
 
-    private func getOrCreateNodeID(for path: String) -> UInt32 {
+    /// The ID of the object at `path`, a new one if it has none.
+    ///
+    /// `refresh` looks at the host again for an object already known, so its saved identity
+    /// follows a host program that replaces the file when saving.
+    private func getOrCreateNodeID(for path: String, refresh: Bool = false) throws -> UInt32 {
         let key = foldedPathKey(path)
         if let existing = pathToNodeID[key] {
+            if refresh, stateStore != nil, existing != 2, let found = AFPHostIdentity(path: hostPath(path)),
+               identities[existing] != found {
+                identities[existing] = found
+                stateChanged()
+            }
             return existing
         }
 
-        let id = nextNodeID
-        nextNodeID += 1
+        let id = try issueNodeID()
         pathToNodeID[key] = id
         nodeIDToPath[id] = path
+        if stateStore != nil {
+            identities[id] = AFPHostIdentity(path: hostPath(path))
+            stateChanged()
+        }
         return id
     }
 
     private func buildFileInfo(for url: URL, parentID: UInt32, basePath: String) throws -> ServerFileInfo {
         let relativePath = basePath.isEmpty ? url.lastPathComponent : basePath + "/" + url.lastPathComponent
-        let nodeID = getOrCreateNodeID(for: relativePath)
+        let nodeID = try getOrCreateNodeID(for: relativePath, refresh: true)
 
         // A contained link reports its target.
         let resolvedURL = url.resolvingSymlinksInPath()

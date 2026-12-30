@@ -513,6 +513,10 @@ public final class EmbedStation: VolumeCalling, @unchecked Sendable {
                 supportedUAMs: AFPServerUAM.allNames, allowGuest: allowGuest, users: users,
                 sessionTiming: timing
             )
+            // The volume record's own read-only bit decides for volumes without an access record.
+            for volume in volumes where access[volume.volumeID] == nil {
+                access[volume.volumeID] = AFPVolumeAccess(guestReadOnly: false)
+            }
             config.volumeAccess = access
             let core: AFPServerCore
             do {

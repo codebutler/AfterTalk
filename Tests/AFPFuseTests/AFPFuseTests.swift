@@ -80,7 +80,8 @@ private actor InProcessAFPTransport: AFPTransport {
         let session = InProcessServerSession()
         self.session = session
         self.serverName = serverName
-        self.handler = AFPSessionHandler(session: session, serverName: serverName, volumes: [volume])
+        self.handler = AFPSessionHandler(session: session, serverName: serverName, volumes: [volume],
+            volumeAccess: [volume.volumeID: AFPVolumeAccess(guestReadOnly: false)])
     }
 
     func connect() async throws {}
