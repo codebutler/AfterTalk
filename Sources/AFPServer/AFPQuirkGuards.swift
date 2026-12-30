@@ -150,10 +150,11 @@ public struct AFPTransportUAMPolicy: Equatable, Hashable, Codable, Sendable {
     public var localTalkUAMs: [String]?
     /// Allowed UAM names for extended AppleTalk (`EtherTalk` / `AURP`); `nil` inherits `supportedUAMs`.
     public var etherTalkUAMs: [String]?
-    /// Allowed UAM names for AFP-over-TCP/IP (`DSI`); `nil` inherits `supportedUAMs`.
+    /// Allowed UAM names for AFP-over-TCP/IP (`DSI`); `nil` inherits `supportedUAMs` without cleartext.
     public var tcpUAMs: [String]?
 
-    /// Uniform policy: every transport uses `AFPServerConfig.supportedUAMs` identically (default).
+    /// Uniform policy: every transport uses `AFPServerConfig.supportedUAMs` (default), except that
+    /// TCP/IP does not offer unencrypted passwords.
     public static let uniform = AFPTransportUAMPolicy(
         localTalkUAMs: nil,
         etherTalkUAMs: nil,
@@ -187,11 +188,13 @@ public struct AFPTransportUAMPolicy: Equatable, Hashable, Codable, Sendable {
         self.tcpUAMs = tcpUAMs
     }
 
-    /// Resolve a named preset (`"uniform"`, `"strict-tcp"`, `"modern-tcp"`).
+    /// Resolve a named preset (`"uniform"`, `"all"`, `"strict-tcp"`, `"modern-tcp"`).
     public static func preset(named raw: String) -> AFPTransportUAMPolicy? {
         switch trimWhitespace(raw).lowercased() {
-        case "uniform", "default", "all":
+        case "uniform", "default":
             return .uniform
+        case "all":
+            return AFPTransportUAMPolicy(tcpUAMs: AFPServerUAM.allNames)
         case "strict-tcp", "strict_tcp", "dhx2-tcp", "dhx2_tcp":
             return .strictTCP
         case "modern-tcp", "modern_tcp", "dhx-tcp", "dhx_tcp":
@@ -248,7 +251,10 @@ public struct AFPTransportUAMPolicy: Equatable, Hashable, Codable, Sendable {
         switch transport {
         case .localTalk: return localTalkUAMs ?? fallback
         case .etherTalk: return etherTalkUAMs ?? fallback
-        case .tcp: return tcpUAMs ?? fallback
+        case .tcp:
+            // An unencrypted password is not offered on TCP/IP, which reaches further than a
+            // LocalTalk or EtherTalk segment, unless `tcpUAMs` names it.
+            return tcpUAMs ?? fallback.filter { AFPServerUAM(name: $0) != .cleartext }
         }
     }
 }

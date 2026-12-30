@@ -180,7 +180,7 @@ public enum AFPFuseReconnect {
                     || lower.contains("not connected")
                     || lower.contains("broken pipe")
                     || lower.contains("connection reset")
-            case .authenticationFailed, .unsupportedVersion, .unsupportedUAM, .readOnlyMode:
+            case .authenticationFailed, .cleartextPasswordRequired, .unsupportedVersion, .unsupportedUAM, .readOnlyMode:
                 return false
             }
         }

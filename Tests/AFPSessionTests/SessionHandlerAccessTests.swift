@@ -14,6 +14,7 @@ import Testing
 actor ScriptedSession: AFPServerSession {
     nonisolated let sessionID: UInt8 = 1
     nonisolated let clientDescription = "script"
+    nonisolated let transportKind = AFPTransportKind.etherTalk
     private var pending: [AFPIncomingCommand] = []
     private(set) var responses: [AFPServerResponse] = []
 
@@ -48,7 +49,7 @@ struct SessionHandlerAccessTests {
         let volume = MemoryVolume(name: "Shared", volumeID: 1, files: ["Read Me": Data("hello".utf8)])
         let codes = await run([volume]) { session in
             await session.add(AFPCommandBuilder.openVolume(name: "Shared"))
-            await session.add(AFPCommandBuilder.openFork(volumeID: 1, directoryID: 2, path: "Read Me", accessMode: .readOnly))
+            await session.add(AFPCommandBuilder.openFork(volumeID: 1, directoryID: 2, path: "Read Me", accessMode: .read))
             // Fork refs start at 1.
             await session.add(AFPCommandBuilder.write(forkRefNum: 1, offset: 0, length: 3), writeData: Data("bad".utf8))
             await session.add(AFPCommandBuilder.setForkParams(forkRefNum: 1, dataForkLength: 0))

@@ -204,7 +204,7 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
                 return POSIXError(.EROFS)
             case .notConnected, .connectionFailed:
                 return POSIXError(.EIO)
-            case .authenticationFailed, .unsupportedUAM:
+            case .authenticationFailed, .unsupportedUAM, .cleartextPasswordRequired:
                 return POSIXError(.EACCES)
             case .protocolError, .unsupportedVersion:
                 return POSIXError(.EIO)
@@ -260,7 +260,7 @@ final class AFPVolume: FSVolume, @unchecked Sendable {
                     || lower.contains("not connected")
                     || lower.contains("broken pipe")
                     || lower.contains("connection reset")
-            case .authenticationFailed, .unsupportedVersion, .unsupportedUAM, .readOnlyMode:
+            case .authenticationFailed, .cleartextPasswordRequired, .unsupportedVersion, .unsupportedUAM, .readOnlyMode:
                 return false
             }
         }

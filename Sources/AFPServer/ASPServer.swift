@@ -470,6 +470,8 @@ public actor ASPServer: AFPServerTransport {
         }
     }
     private var lastTrustRenewal: [UInt8: ContinuousClock.Instant] = [:]
+    /// A Mac opens one session per server; more are left behind by restarts.
+    private static let maxSessionsPerNode = 32
     /// Session IDs being opened (held across an await in OpenSess).
     private var reservedSessionIDs: Set<UInt8> = []
 
@@ -481,6 +483,9 @@ public actor ASPServer: AFPServerTransport {
         guard let session = sessions.removeValue(forKey: sessionID) else { return nil }
         let workstation0 = session.workstationSocket
         xoResponses = xoResponses.filter { $0.key.node != workstation0.node || $0.key.network != workstation0.network }
+        // A request cut off by the close never completes; left here, a later one with the same
+        // transaction ID would be taken for its retransmission and dropped.
+        xoInProgress = xoInProgress.filter { $0.node != workstation0.node || $0.network != workstation0.network }
         if session.link != nil, let verifier = io as? any AppleTalkLinkVerifying {
             let workstation = session.workstationSocket
             await verifier.unpinBinding(AppleTalkAddress(network: workstation.network, node: workstation.node, socket: 0))
@@ -765,8 +770,12 @@ public actor ASPServer: AFPServerTransport {
         }
         guard acceptingSessions, isRunning else { return }
 
+        // One node may not take every session ID there is.
+        let held = sessions.values.count {
+            $0.workstationSocket.node == datagram.sourceNode && $0.workstationSocket.network == datagram.sourceNet
+        }
         // Allocate session ID
-        let sessionID = allocateSessionID()
+        let sessionID = held < Self.maxSessionsPerNode ? allocateSessionID() : 0
         guard sessionID != 0 else {
             // Too many sessions
             await sendOpenSessionError(
@@ -1447,6 +1456,9 @@ actor ASPServerSessionImpl: AFPServerSession {
 
     // Pending commands queue
     private var pendingCommands: [PendingCommand] = []
+    /// Most commands held for the AFP layer. A workstation normally has one outstanding; ATP
+    /// asks again for one that is dropped.
+    private static let maxPendingCommands = 64
     private var commandContinuation: CheckedContinuation<PendingCommand?, Never>?
 
     // WriteContinue tracking: the response of each WriteContinue
@@ -1734,8 +1746,10 @@ actor ASPServerSessionImpl: AFPServerSession {
         if let continuation = commandContinuation {
             commandContinuation = nil
             continuation.resume(returning: cmd)
-        } else {
+        } else if pendingCommands.count < Self.maxPendingCommands {
             pendingCommands.append(cmd)
+        } else {
+            logger.warning("Session \(sessionID): too many commands waiting; one dropped")
         }
     }
 

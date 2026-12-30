@@ -338,7 +338,7 @@ enum ErrorHelpers {
                 ]
                 return recoverableCodes.contains(code)
 
-            case .notConnected, .connectionFailed, .protocolError, .unsupportedVersion, .unsupportedUAM, .authenticationFailed:
+            case .notConnected, .connectionFailed, .protocolError, .unsupportedVersion, .unsupportedUAM, .authenticationFailed, .cleartextPasswordRequired:
                 // These are unrecoverable - session is broken
                 return false
 

@@ -16,6 +16,7 @@ import Glibc
 #endif
 import Logging
 public import Utilities
+import AFPProtocol
 
 /// Error type for volume operations
 public struct AFPVolumeError: Error, Sendable {
@@ -606,6 +607,10 @@ enum AFPVolumeDurableSync {
 
 /// Local filesystem volume implementation
 public actor LocalFilesystemVolume: AFPServerVolume {
+    /// File system calls block, so they run on the volume's own queue.
+    private nonisolated let ioExecutor = BlockingIOExecutor(label: "com.codebutler.aftertalk.volume.io")
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { unsafe ioExecutor.asUnownedSerialExecutor() }
+
     private let logger = Logger(label: "com.codebutler.aftertalk.volume")
 
     private nonisolated let metadata: LocalVolumeMetadataBox
@@ -634,9 +639,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     private var nodeIDToPath: [UInt32: String] = [:]
     /// In-memory cache of 32-byte Classic Mac HFS FinderInfo set via `FPSetFileDirParms` (`0x23`),
     /// `FPSetFileParms` (`0x1E`), or `FPSetDirParms` (`0x1D`), keyed by folded path.
-    /// On macOS, FinderInfo is also persisted to the `com.apple.FinderInfo` xattr via
-    /// ``MetadataPreserver`` so it survives server restarts without colliding with raw `._*`
-    /// resource-fork sidecars on Linux.
+    /// Also kept on disk (``persistFinderInfo(_:isDirectory:resolvedURL:relativePath:)``).
     private var finderInfoCache: [[UInt8]: Data] = [:]
     /// Cached Fix-a-Fork auto-detected HFS Type/Creator keyed by folded path and validated
     /// against `(modificationDate, dataForkLength)` so repeated directory enumerations avoid
@@ -801,6 +804,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     }
 
     public func enumerate(directoryID: UInt32, path: String) async throws -> [ServerFileInfo] {
+        // Inside AppleTalk p. 13-74: for FPEnumerate a missing directory is DirNotFound.
+        guard nodeIDToPath[directoryID] != nil else { throw AFPVolumeError.dirNotFound }
         let dirPath = try resolveExistingPath(directoryID: directoryID, path: path)
         let fullPath = try contained(dirPath)
 
@@ -831,14 +836,21 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         // Get parent nodeID
         let parentNodeID = getOrCreateNodeID(for: dirPath)
 
-        return try contents.compactMap { url -> ServerFileInfo? in
+        return contents.compactMap { url -> ServerFileInfo? in
             // Skip hidden files starting with .
             let fileName = url.lastPathComponent
             if fileName.hasPrefix(".") { return nil }
             // A link leading out of the share is not listed.
             guard (try? contained(join(dirPath, fileName))) != nil else { return nil }
 
-            return try buildFileInfo(for: url, parentID: parentNodeID, basePath: dirPath)
+            // An entry removed on the host since the directory was read is left out, rather than
+            // failing the whole listing.
+            do {
+                return try buildFileInfo(for: url, parentID: parentNodeID, basePath: dirPath)
+            } catch {
+                logger.debug("enumerate: skipping '\(fileName)': \(error)")
+                return nil
+            }
         }
     }
 
@@ -848,9 +860,10 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
         // Root directory check: empty path, or path equals volume name under active Mac script folding
         // (Mac OS 7 sometimes passes the volume name as the path to query root; ASIP 6.2.0 s1[0x2904c])
-        let isRoot = relativePath.isEmpty
-            || macEncoding.equal(relativePath, Self.hostName(name))
-            || macEncoding.equal(path, name)
+        // Only under directory ID 2, and only when no real child has that name.
+        let isRoot = try relativePath.isEmpty
+            || (directoryID == 2 && macEncoding.equal(path, name)
+                && !FileManager.default.fileExists(atPath: contained(relativePath).path))
 
         if isRoot {
             // Root directory
@@ -877,7 +890,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError.objectNotFound
         }
 
-        let parentPath = (relativePath as NSString).deletingLastPathComponent
+        let parentPath = Self.parentPath(relativePath)
         let parentNodeID = getOrCreateNodeID(for: parentPath)
 
         return try buildFileInfo(for: fullPath, parentID: parentNodeID, basePath: parentPath)
@@ -939,10 +952,19 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         guard unsafe FileManager.default.fileExists(atPath: fullPath.path, isDirectory: &isDir) else {
             throw AFPVolumeError.objectNotFound
         }
-        if isDir.boolValue {
-            let contents = try? FileManager.default.contentsOfDirectory(atPath: fullPath.path)
-            if let contents = contents, !contents.isEmpty {
-                throw AFPVolumeError.dirNotEmpty
+        // A link is removed itself, never its target.
+        let isLink = (try? FileManager.default.destinationOfSymbolicLink(atPath: fullPath.path)) != nil
+        let isDirectory = isDir.boolValue && !isLink
+        // Host housekeeping a Mac user cannot see: AppleDouble files whose file is gone, and the
+        // macOS Finder's view settings. Anything else hidden still makes the folder not empty.
+        var leftovers: [URL] = []
+        if isDirectory {
+            let contents = Set((try? FileManager.default.contentsOfDirectory(atPath: fullPath.path)) ?? [])
+            for entry in contents {
+                guard entry == ".DS_Store" || (entry.hasPrefix("._") && !contents.contains(String(entry.dropFirst(2)))) else {
+                    throw AFPVolumeError.dirNotEmpty
+                }
+                leftovers.append(fullPath.appendingPathComponent(entry))
             }
         }
 
@@ -953,25 +975,36 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError(.objectLocked, "DeleteInhibit set")
         }
 
-        let removedFileSize: UInt64 = (!isDir.boolValue)
+        let removedFileSize: UInt64 = (!isDirectory)
             ? UInt64(max(0, (try? FileManager.default.attributesOfItem(atPath: fullPath.path)[.size] as? Int64) ?? 0))
             : 0
 
         do {
-            try FileManager.default.removeItem(at: fullPath)
+            if isDirectory {
+                for leftover in leftovers { try FileManager.default.removeItem(at: leftover) }
+                // rmdir(2), not a recursive removal: something the host put in the folder since
+                // it was checked must survive.
+                guard unsafe rmdir(fullPath.path) == 0 else {
+                    if errno == ENOTEMPTY || errno == EEXIST { throw AFPVolumeError.dirNotEmpty }
+                    throw AFPVolumeError(.miscErr, "rmdir: errno \(errno)")
+                }
+            } else {
+                try FileManager.default.removeItem(at: fullPath)
+            }
+        } catch let error as AFPVolumeError {
+            throw error
         } catch {
             throw AFPVolumeError(.miscErr, "Failed to delete: \(error)")
         }
 
-        if isDir.boolValue {
+        if isDirectory {
             quotaTracker.markDirty()
         } else if removedFileSize > 0 {
             quotaTracker.recordShrink(removedFileSize)
         }
 
-        // Remove any AppleDouble resource-fork sidecar alongside a deleted file.
-        if !isDir.boolValue,
-           let sidecarURL = try? sidecar(relativePath),
+        // Remove the AppleDouble sidecar alongside a deleted file or folder.
+        if let sidecarURL = try? sidecar(relativePath),
            FileManager.default.fileExists(atPath: sidecarURL.path) {
             let sidecarSize = UInt64(max(0, (try? FileManager.default.attributesOfItem(atPath: sidecarURL.path)[.size] as? Int64) ?? 0))
             try? FileManager.default.removeItem(at: sidecarURL)
@@ -1000,7 +1033,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         let newHostLeaf = try hostElement(newName)
         let relativePath = try resolveExistingPath(directoryID: directoryID, path: oldPath)
         guard !relativePath.isEmpty else { throw AFPVolumeError(.cantRename) }
-        let parentRelativePath = (relativePath as NSString).deletingLastPathComponent
+        let parentRelativePath = Self.parentPath(relativePath)
         let srcPath = try contained(relativePath)
         let dstPath = try contained(join(parentRelativePath, newHostLeaf))
 
@@ -1029,39 +1062,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError(.objectLocked, "RenameInhibit set")
         }
 
-        do {
-            try FileManager.default.moveItem(at: srcPath, to: dstPath)
-        } catch {
-            throw AFPVolumeError(.miscErr, "Failed to rename: \(error)")
-        }
-
-        // The resource fork (AppleDouble) travels with its renamed file.
-        let newRelative = parentRelativePath.isEmpty ? newHostLeaf : parentRelativePath + "/" + newHostLeaf
-        if let srcFork = try? sidecar(relativePath),
-           FileManager.default.fileExists(atPath: srcFork.path),
-           let dstFork = try? sidecar(newRelative) {
-            try? FileManager.default.moveItem(at: srcFork, to: dstFork)
-        }
-
-        // Update nodeID, FinderInfo, ProDOSInfo, and attributes caches (keyed by folded path)
-        let newKey = foldedPathKey(newRelative)
-        if let nodeID = pathToNodeID.removeValue(forKey: oldKey) {
-            pathToNodeID[newKey] = nodeID
-            nodeIDToPath[nodeID] = newRelative
-        }
-        if let fi = finderInfoCache.removeValue(forKey: oldKey) {
-            finderInfoCache[newKey] = fi
-        }
-        fixAForkCache.removeValue(forKey: oldKey)
-        if let pd = proDOSInfoCache.removeValue(forKey: oldKey) {
-            proDOSInfoCache[newKey] = pd
-        }
-        if let attrs = attributesCache.removeValue(forKey: oldKey) {
-            attributesCache[newKey] = attrs
-        }
-        if let bdate = backupDateCache.removeValue(forKey: oldKey) {
-            backupDateCache[newKey] = bdate
-        }
+        let newRelative = join(parentRelativePath, newHostLeaf)
+        try moveWithSidecar(from: relativePath, to: newRelative)
+        remapSubtree(from: relativePath, to: newRelative)
         catalogMutationCount &+= 1
 
         logger.debug("Renamed: \(srcPath.path) -> \(dstPath.path)")
@@ -1106,46 +1109,63 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError(.cantMove)
         }
         if newPath == relativePath { return }
-        let source = try contained(relativePath)
         let destination = try contained(newPath)
         if try FileManager.default.fileExists(atPath: destination.path)
             || findMatchingChild(in: destinationDir, macName: targetMacName) != nil {
             throw AFPVolumeError.objectExists
         }
+        try moveWithSidecar(from: relativePath, to: newPath)
+        remapSubtree(from: relativePath, to: newPath)
+        catalogMutationCount &+= 1
+    }
+
+    /// Rename a file or folder on the host together with its AppleDouble sidecar. If the sidecar
+    /// cannot follow, the item is put back and the call fails: a file must not silently lose its
+    /// resource fork and FinderInfo.
+    private func moveWithSidecar(from relativePath: String, to newRelative: String) throws {
+        let manager = FileManager.default
+        let source = try contained(relativePath), destination = try contained(newRelative)
+        let sourceFork = try sidecar(relativePath), destinationFork = try sidecar(newRelative)
         do {
-            try FileManager.default.moveItem(at: source, to: destination)
+            try manager.moveItem(at: source, to: destination)
         } catch {
             throw AFPVolumeError(.miscErr, "Failed to move: \(error)")
         }
-        // The resource fork (AppleDouble) travels with its file.
-        if let sourceFork = try? sidecar(relativePath), FileManager.default.fileExists(atPath: sourceFork.path),
-           let destinationFork = try? sidecar(newPath) {
-            try? FileManager.default.moveItem(at: sourceFork, to: destinationFork)
+        guard manager.fileExists(atPath: sourceFork.path) else { return }
+        do {
+            // A sidecar already at the new name belongs to no file (the name was free).
+            if sourceFork.path.lowercased() != destinationFork.path.lowercased(),
+               manager.fileExists(atPath: destinationFork.path) {
+                try manager.removeItem(at: destinationFork)
+            }
+            try manager.moveItem(at: sourceFork, to: destinationFork)
+        } catch {
+            try? manager.moveItem(at: destination, to: source)
+            throw AFPVolumeError(.miscErr, "Failed to move the resource fork: \(error)")
         }
-        // Node IDs and cached metadata follow the object and everything under it.
-        let snapshot = nodeIDToPath
-        for (nodeID, oldPath) in snapshot where oldPath == relativePath || oldPath.hasPrefix(relativePath + "/") {
-            let moved = newPath + oldPath.dropFirst(relativePath.count)
-            let oldKey = foldedPathKey(oldPath)
-            let newKey = foldedPathKey(moved)
-            pathToNodeID.removeValue(forKey: oldKey)
-            pathToNodeID[newKey] = nodeID
-            nodeIDToPath[nodeID] = moved
-            if let fi = finderInfoCache.removeValue(forKey: oldKey) {
-                finderInfoCache[newKey] = fi
-            }
-            fixAForkCache.removeValue(forKey: oldKey)
-            if let pd = proDOSInfoCache.removeValue(forKey: oldKey) {
-                proDOSInfoCache[newKey] = pd
-            }
-            if let attrs = attributesCache.removeValue(forKey: oldKey) {
-                attributesCache[newKey] = attrs
-            }
-            if let bdate = backupDateCache.removeValue(forKey: oldKey) {
-                backupDateCache[newKey] = bdate
-            }
+    }
+
+    /// Node IDs and cached metadata follow a renamed or moved object and everything under it, so
+    /// the directory IDs clients hold stay valid (*Inside AppleTalk, 2nd Ed.* Ch. 13 p. 13-16: a
+    /// Directory ID identifies the directory, not its path).
+    private func remapSubtree(from relativePath: String, to newRelative: String) {
+        for (nodeID, oldPath) in nodeIDToPath
+        where oldPath == relativePath || oldPath.hasPrefix(relativePath + "/") {
+            nodeIDToPath[nodeID] = newRelative + oldPath.dropFirst(relativePath.count)
         }
-        catalogMutationCount &+= 1
+        let oldKey = foldedPathKey(relativePath), newKey = foldedPathKey(newRelative)
+        // Folded keys separate path components with 0x00, so a prefix match is a subtree match.
+        func remap<Value>(_ cache: inout [[UInt8]: Value]) {
+            let moved = cache.filter { $0.key == oldKey || $0.key.starts(with: oldKey + [0]) }
+            for key in moved.keys { cache.removeValue(forKey: key) }
+            for (key, value) in moved { cache[newKey + key.dropFirst(oldKey.count)] = value }
+        }
+        remap(&pathToNodeID)
+        remap(&finderInfoCache)
+        remap(&fixAForkCache)
+        remap(&proDOSInfoCache)
+        remap(&attributesCache)
+        remap(&backupDateCache)
     }
 
     /// Persists settable AFP file/directory parameters (`FPSetFileDirParms` `0x23`,
@@ -1200,18 +1220,13 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         // Capture existing FinderInfo before overwriting so we can apply Inside AppleTalk p. 13-19's
         // bidirectional FinderInfo <-> ProDOSInfo derivation only when fdType/fdCreator actually change.
         let previousFinderInfo: Data = finderInfoCache[foldedKey]
-            ?? MetadataPreserver.getFinderInfo(at: resolvedURL.path)?.data
+            ?? storedFinderInfo(resolvedURL: resolvedURL, relativePath: relativePath)
             ?? Data(count: 32)
 
         // Bit 5 (0x0020): 32-byte FinderInfo (FInfo + FXInfo for files, DInfo + DXInfo for folders).
         if settingFinderInfo {
             finderInfoCache[foldedKey] = params.finderInfo
-            #if os(macOS)
-            // Persist to native `com.apple.FinderInfo` xattr on macOS; avoids colliding with
-            // Linux raw resource-fork `._*` sidecars managed by `sidecar(_:)`.
-            let fi = FinderInfo(data: params.finderInfo, isDirectory: isDir.boolValue)
-            MetadataPreserver.setFinderInfo(fi, at: resolvedURL.path)
-            #endif
+            persistFinderInfo(params.finderInfo, isDirectory: isDir.boolValue, resolvedURL: resolvedURL, relativePath: relativePath)
             // Inside AppleTalk pp. 13-19–13-20: if FinderInfo is set without ProDOSInfo on a file,
             // derive ProDOSInfo only when fdType or fdCreator actually changed.
             if !settingProDOSInfo && !isDir.boolValue {
@@ -1235,10 +1250,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
                 // derive FinderInfo (fdCreator='pdos', mapped fdType) preserving bytes 8..<32.
                 let derivedFinderInfo = pd.applyingToFinderInfo(previousFinderInfo)
                 finderInfoCache[foldedKey] = derivedFinderInfo
-                #if os(macOS)
-                let fi = FinderInfo(data: derivedFinderInfo, isDirectory: false)
-                MetadataPreserver.setFinderInfo(fi, at: resolvedURL.path)
-                #endif
+                persistFinderInfo(derivedFinderInfo, isDirectory: false, resolvedURL: resolvedURL, relativePath: relativePath)
             }
         }
 
@@ -1269,6 +1281,12 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             throw AFPVolumeError.objectNotFound
         }
 
+        // Inside AppleTalk p. 13-118: ObjectTypeErr, "Input parameters point to a directory."
+        var isDirectory: ObjCBool = false
+        if unsafe FileManager.default.fileExists(atPath: fullPath.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            throw AFPVolumeError(.objectTypeErr, "Cannot open a fork of a directory")
+        }
+
         let readOnly = isReadOnly || (accessMode & 0x0002) == 0  // No write access
         // Inside AppleTalk p. 13-118: enforce WriteInhibit (0x0020) when opening for write
         // with kFPObjectLocked (-5032) (remapped to kFPAccessDenied -5000 on AFP 1.1).
@@ -1278,9 +1296,11 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         logger.debug("openFork: isReadOnly=\(isReadOnly) accessMode=0x\(accessMode.hex(4)) calculated readOnly=\(readOnly)")
 
         if resourceFork {
-            // Resource fork - use AppleDouble ._filename
-            let rsrcPath = try sidecar(relativePath)
-            let fork = LocalForkHandle(url: rsrcPath, readOnly: readOnly, isResourceFork: true, quotaTracker: quotaTracker)
+            let location = try resourceForkLocation(relativePath)
+            let fork = LocalForkHandle(
+                url: location.url, readOnly: readOnly, isResourceFork: true,
+                isSidecar: location.isSidecar, quotaTracker: quotaTracker
+            )
             // Opened now, on the URL just checked, not on first use.
             try await fork.openNow()
             return fork
@@ -1352,27 +1372,56 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 
     /// The AppleDouble resource fork beside a file, contained like the file.
     private func sidecar(_ relativePath: String) throws -> URL {
-        let parent = (relativePath as NSString).deletingLastPathComponent
+        let parent = Self.parentPath(relativePath)
         return try contained(join(parent, "._" + (relativePath as NSString).lastPathComponent))
+    }
+
+    /// Where a file's resource fork is. A `._name` sidecar, if there is one, or anywhere but
+    /// macOS; else the file's native resource fork (`name/..namedfork/rsrc`).
+    private func resourceForkLocation(_ relativePath: String) throws -> (url: URL, isSidecar: Bool) {
+        let sidecarURL = try sidecar(relativePath)
+        #if os(macOS)
+        if !FileManager.default.fileExists(atPath: sidecarURL.path) {
+            let file = try contained(relativePath).resolvingSymlinksInPath()
+            return (URL(fileURLWithPath: file.path + "/..namedfork/rsrc"), false)
+        }
+        #endif
+        return (sidecarURL, true)
+    }
+
+    /// FinderInfo kept on disk: the `com.apple.FinderInfo` extended attribute on macOS, else the
+    /// AppleDouble sidecar.
+    private func storedFinderInfo(resolvedURL: URL, relativePath: String) -> Data? {
+        #if os(macOS)
+        if let stored = MetadataPreserver.getFinderInfo(at: resolvedURL.path) { return stored.data }
+        #endif
+        guard !relativePath.isEmpty, let url = try? sidecar(relativePath) else { return nil }
+        return AppleDoubleSidecar.finderInfo(at: url)
+    }
+
+    /// Keep FinderInfo on disk so Type, Creator and icon positions survive a server restart. On
+    /// failure it is still served from memory while the server runs.
+    private func persistFinderInfo(_ finderInfo: Data, isDirectory: Bool, resolvedURL: URL, relativePath: String) {
+        #if os(macOS)
+        MetadataPreserver.setFinderInfo(FinderInfo(data: finderInfo, isDirectory: isDirectory), at: resolvedURL.path)
+        #else
+        // The root's sidecar would lie outside the share.
+        guard !relativePath.isEmpty else { return }
+        do {
+            try AppleDoubleSidecar.writeFinderInfo(finderInfo, at: sidecar(relativePath))
+        } catch {
+            logger.warning("FinderInfo could not be saved: \(error)")
+        }
+        #endif
     }
 
     // MARK: - Private Helpers
 
-    /// The volume-relative host path of (directory ID, one Mac name
-    /// element); "" names the directory itself.
-    private func resolvePath(directoryID: UInt32, path: String) throws -> String {
-        let basePath = nodeIDToPath[directoryID] ?? ""
-
-        if path.isEmpty {
-            return basePath
-        }
-        let path = try hostElement(path)
-
-        if basePath.isEmpty {
-            return path
-        }
-
-        return basePath + "/" + path
+    /// The volume-relative path of the directory holding `relativePath` ("" for the root).
+    /// (`NSString.deletingLastPathComponent` traps on a one-character string in
+    /// swift-corelibs-foundation, so a file named `a` in the root would end the server.)
+    private static func parentPath(_ relativePath: String) -> String {
+        relativePath.lastIndex(of: "/").map { String(relativePath[..<$0]) } ?? ""
     }
 
     /// Canonical script-aware folded cache key for a host-relative path:
@@ -1417,7 +1466,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     /// script-aware directory scan and AFP 2.x CNID-mangled `#<HEX>` demangling (`Netatalk #3574`)
     /// when direct lookup misses.
     private func resolveExistingPath(directoryID: UInt32, path: String) throws -> String {
-        let basePath = nodeIDToPath[directoryID] ?? ""
+        // Inside AppleTalk p. 13-71 and others: ObjectNotFound, "Input parameters do not point to
+        // an existing file or directory." An unknown or stale ID must never mean the root.
+        guard let basePath = nodeIDToPath[directoryID] else { throw AFPVolumeError.objectNotFound }
         if path.isEmpty {
             return basePath
         }
@@ -1427,11 +1478,16 @@ public actor LocalFilesystemVolume: AFPServerVolume {
            FileManager.default.fileExists(atPath: directURL.path) {
             // Confirm exact script match against on-disk entry so non-folding System 6/7
             // accented characters (e.g. á 0x87 vs Á 0xE7) don't falsely alias on case-insensitive APFS.
+            #if os(Linux)
+            // Case-sensitive: the direct hit is the entry itself, no need to scan the folder.
+            return direct
+            #else
             if let matched = try findMatchingChild(in: basePath, macName: path) {
                 return join(basePath, matched)
             }
             // Direct path existed on a case-insensitive filesystem only via non-FastRelString Unicode folding
             return direct
+            #endif
         }
         if let matched = try findMatchingChild(in: basePath, macName: path) {
             return join(basePath, matched)
@@ -1441,7 +1497,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         if let cnid = AFPLongNameMangler.parseMangledCNID(from: path),
            let candidateRelative = nodeIDToPath[cnid],
            !candidateRelative.isEmpty {
-            let candidateParent = (candidateRelative as NSString).deletingLastPathComponent
+            let candidateParent = Self.parentPath(candidateRelative)
             if candidateParent == basePath,
                let candidateURL = try? contained(candidateRelative),
                FileManager.default.fileExists(atPath: candidateURL.path) {
@@ -1507,8 +1563,8 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             info.backupDate = backupDateCache[foldedKey] ?? 0x8000_0000
             if let cachedFinderInfo = finderInfoCache[foldedKey], cachedFinderInfo.count == 32 {
                 info.finderInfo = cachedFinderInfo
-            } else if let storedFinderInfo = MetadataPreserver.getFinderInfo(at: resolvedURL.path) {
-                info.finderInfo = storedFinderInfo.data
+            } else if let stored = storedFinderInfo(resolvedURL: resolvedURL, relativePath: relativePath) {
+                info.finderInfo = stored
             }
 
             // Optional Fix-a-Fork automatic HFS Type/Creator restoration: when enabled on this
@@ -1568,8 +1624,10 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             }
 
             // Check for resource fork
-            if let rsrcPath = try? sidecar(relativePath), let rsrcSize = try? FileManager.default.attributesOfItem(atPath: rsrcPath.path)[.size] as? Int64 {
-                info.resourceForkLength = rsrcSize
+            if let fork = try? resourceForkLocation(relativePath) {
+                info.resourceForkLength = fork.isSidecar
+                    ? AppleDoubleSidecar.forkLength(at: fork.url)
+                    : (try? FileManager.default.attributesOfItem(atPath: fork.url.path)[.size] as? Int64) ?? 0
             }
         } else {
             // Load cached/persisted folder FinderInfo (DInfo + DXInfo) when set via FPSetDirParms.
@@ -1579,16 +1637,13 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             info.proDOSInfo = (proDOSInfoCache[foldedKey] ?? AFPProDOSInfo.defaultDirectory).wireData
             if let cachedFinderInfo = finderInfoCache[foldedKey], cachedFinderInfo.count == 32 {
                 info.finderInfo = cachedFinderInfo
-            } else {
-                #if os(macOS)
-                if let storedFinderInfo = MetadataPreserver.getFinderInfo(at: resolvedURL.path) {
-                    info.finderInfo = storedFinderInfo.data
-                }
-                #endif
+            } else if let stored = storedFinderInfo(resolvedURL: resolvedURL, relativePath: relativePath) {
+                info.finderInfo = stored
             }
             // Count offspring
             if let contents = try? FileManager.default.contentsOfDirectory(atPath: url.path) {
-                info.offspringCount = UInt16(contents.filter { !$0.hasPrefix(".") }.count)
+                // A 2-byte field (p. 13-84, bit 9); a larger folder reports the most it can hold.
+                info.offspringCount = UInt16(clamping: contents.count { !$0.hasPrefix(".") })
             }
         }
 
@@ -1596,8 +1651,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     }
 
     private func afpTimestamp(from date: Date) -> UInt32 {
-        let afpEpoch: TimeInterval = 946_684_800  // Jan 1, 2000 UTC
-        return UInt32(bitPattern: Int32(date.timeIntervalSince1970 - afpEpoch))
+        AFPDateConverter.toAFPTimestamp(date)
     }
 
     private func dateFromAFPTimestamp(_ timestamp: UInt32) -> Date {
@@ -1609,10 +1663,16 @@ public actor LocalFilesystemVolume: AFPServerVolume {
 // MARK: - Local Fork Handle
 
 actor LocalForkHandle: ForkHandle {
+    /// File system calls block, so they run on the fork's own queue.
+    private nonisolated let ioExecutor = BlockingIOExecutor(label: "com.codebutler.aftertalk.fork.io")
+    nonisolated var unownedExecutor: UnownedSerialExecutor { unsafe ioExecutor.asUnownedSerialExecutor() }
+
     private let logger = Logger(label: "com.codebutler.aftertalk.fork")
     private let url: URL
     private let readOnly: Bool
     private let isResourceFork: Bool
+    /// `url` is an AppleDouble file containing the fork, not the fork itself.
+    private let isSidecar: Bool
     private let quotaTracker: VolumeQuotaTracker?
     private var fileHandle: FileHandle?
 
@@ -1620,11 +1680,13 @@ actor LocalForkHandle: ForkHandle {
         url: URL,
         readOnly: Bool,
         isResourceFork: Bool,
+        isSidecar: Bool = false,
         quotaTracker: VolumeQuotaTracker? = nil
     ) {
         self.url = url
         self.readOnly = readOnly
         self.isResourceFork = isResourceFork
+        self.isSidecar = isSidecar
         self.quotaTracker = quotaTracker
     }
 
@@ -1639,8 +1701,17 @@ actor LocalForkHandle: ForkHandle {
             throw AFPVolumeError(.paramErr, "Negative read offset or length")
         }
         let handle = try getHandle(forWriting: false)
-        try handle.seek(toOffset: UInt64(offset))
-        return handle.readData(ofLength: Int(length))
+        // The throwing calls: `readData(ofLength:)` ends the process on any I/O error.
+        var count = Int(length)
+        var base: UInt64 = 0
+        if isSidecar {
+            let layout = try AppleDoubleSidecar(reading: handle)
+            guard UInt64(offset) < layout.forkLength else { return Data() }
+            count = min(count, Int(clamping: layout.forkLength - UInt64(offset)))
+            base = layout.forkOffset
+        }
+        try handle.seek(toOffset: base + UInt64(offset))
+        return try handle.read(upToCount: count) ?? Data()
     }
 
     func write(offset: Int64, data: Data) async throws -> Int64 {
@@ -1667,8 +1738,17 @@ actor LocalForkHandle: ForkHandle {
         }
 
         do {
-            try handle.seek(toOffset: UInt64(offset))
-            try handle.write(contentsOf: data)
+            if isSidecar {
+                let layout = try AppleDoubleSidecar(reading: handle)
+                try handle.seek(toOffset: layout.forkOffset + UInt64(offset))
+                try handle.write(contentsOf: data)
+                if UInt64(newEnd) > layout.forkLength {
+                    try layout.setForkLength(UInt64(newEnd), in: handle)
+                }
+            } else {
+                try handle.seek(toOffset: UInt64(offset))
+                try handle.write(contentsOf: data)
+            }
             return newEnd
         } catch {
             if growthBytes > 0 {
@@ -1701,7 +1781,13 @@ actor LocalForkHandle: ForkHandle {
         }
 
         do {
-            try handle.truncate(atOffset: UInt64(length))
+            if isSidecar {
+                let layout = try AppleDoubleSidecar(reading: handle)
+                try layout.setForkLength(UInt64(length), in: handle)
+                try handle.truncate(atOffset: layout.forkOffset + UInt64(length))
+            } else {
+                try handle.truncate(atOffset: UInt64(length))
+            }
             if shrinkBytes > 0 {
                 quotaTracker?.recordShrink(shrinkBytes)
             }
@@ -1770,11 +1856,8 @@ actor LocalForkHandle: ForkHandle {
     }
 
     private func currentFileLength(_ handle: FileHandle) throws -> Int64 {
-        let current = handle.offsetInFile
-        handle.seekToEndOfFile()
-        let length = Int64(handle.offsetInFile)
-        try? handle.seek(toOffset: current)
-        return length
+        if isSidecar { return Int64(clamping: try AppleDoubleSidecar(reading: handle).forkLength) }
+        return Int64(clamping: try handle.seekToEnd())
     }
 
     private static func isNoSpaceError(_ error: any Error) -> Bool {
@@ -1798,6 +1881,7 @@ actor LocalForkHandle: ForkHandle {
         }
 
         if forWriting && !readOnly {
+            if isSidecar { try AppleDoubleSidecar.makeWritable(at: url) }
             // Create file if it doesn't exist (including resource fork AppleDouble files)
             if !FileManager.default.fileExists(atPath: url.path) {
                 _ = FileManager.default.createFile(atPath: url.path, contents: nil)

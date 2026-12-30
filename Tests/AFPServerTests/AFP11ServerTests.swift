@@ -26,6 +26,7 @@ struct AFP11ServerTests {
     private actor StubSession: AFPServerSession {
         nonisolated let sessionID: UInt8 = 1
         nonisolated let clientDescription = "afp11-test"
+        nonisolated let transportKind = AFPTransportKind.etherTalk
         private var queue: [AFPIncomingCommand] = []
         private(set) var responses: [AFPServerResponse] = []
 
@@ -759,7 +760,11 @@ struct AFP11ServerTests {
         let openWO20 = await send(buildOpenFork(volID: 1, dirID: 2, bitmap: 0, accessMode: 0x0002, path: "NOTES.TXT"), to: h20, session: s20)
         let woRef20 = openWO20.payload.readUInt16(at: 2)
         #expect(await send(buildGetForkParms(forkRef: woRef20, bitmap: 0x0200), to: h20, session: s20).errorCode == 0)
-        let nlRead20 = await send(buildRead(forkRef: woRef20, offset: 0, reqCount: 100, newlineMask: 0x7F, newlineChar: 0x0D), to: h20, session: s20)
+        // Reading needs read access (p. 13-123), so NewlineMask = $7F is tried on a readable fork.
+        #expect(await send(buildRead(forkRef: woRef20, offset: 0, reqCount: 100, newlineMask: 0, newlineChar: 0), to: h20, session: s20).errorCode == AFPServerResultCode.accessDenied.rawValue)
+        let openRO20 = await send(buildOpenFork(volID: 1, dirID: 2, bitmap: 0, accessMode: 0x0001, path: "NOTES.TXT"), to: h20, session: s20)
+        let roRef20 = openRO20.payload.readUInt16(at: 2)
+        let nlRead20 = await send(buildRead(forkRef: roRef20, offset: 0, reqCount: 100, newlineMask: 0x7F, newlineChar: 0x0D), to: h20, session: s20)
         #expect(nlRead20.errorCode == 0)
         #expect(nlRead20.payload == Data("Line1\r".utf8))
     }

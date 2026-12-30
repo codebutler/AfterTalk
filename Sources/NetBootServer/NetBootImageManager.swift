@@ -1110,6 +1110,11 @@ public actor NetBootServerCoordinator {
                         allowGuest: false,
                         users: users
                     )
+                    // TCP normally leaves out unencrypted passwords, but the Mac OS 9 boot client has no
+                    // alternative: `Mac OS ROM` (0x1064DB) hardcodes "Cleartxt Passwrd" and `.LANDisk`
+                    // (`afp_login` @ 0x10002840) sends it to TCP port 548
+                    // (docs/reverse-engineering/07-netboot-slp.md). This server holds only the boot images.
+                    afpConfig.transportUAMPolicy = AFPTransportUAMPolicy(tcpUAMs: uams)
                     afpConfig.volumeAccess[1] = AFPVolumeAccess(guestAllowed: false, guestReadOnly: true)
                     afpConfig.volumeAccess[2] = AFPVolumeAccess(guestAllowed: false, guestReadOnly: false)
 

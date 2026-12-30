@@ -21,6 +21,8 @@ public enum AFPError: Error, LocalizedError {
     case unsupportedUAM(String)
     case authenticationFailed(String)
     case readOnlyMode
+    /// The server accepts passwords only unencrypted, and the caller has not allowed that.
+    case cleartextPasswordRequired
 
     // AFP result codes (from server)
     case afpError(code: Int32, payload: Data = Data())
@@ -48,6 +50,8 @@ public enum AFPError: Error, LocalizedError {
             return "Unsupported authentication method: \(uam)"
         case .authenticationFailed(let message):
             return "Authentication failed: \(message)"
+        case .cleartextPasswordRequired:
+            return "This server accepts passwords only unencrypted, so anyone on the network could read yours. It was not sent."
         case .readOnlyMode:
             return "Operation not permitted in read-only mode"
         case .afpError(let code, _):
@@ -225,7 +229,7 @@ extension AFPError {
             return EROFS
         case .notConnected:
             return ENOTCONN
-        case .authenticationFailed:
+        case .authenticationFailed, .cleartextPasswordRequired:
             return EACCES
         case .unsupportedVersion, .unsupportedUAM:
             return ENOTSUP

@@ -19,6 +19,7 @@ public struct DSIFramer: Sendable {
     public static let maxBufferSize: Int = maxPayloadSize + DSIHeader.size
 
     private var buffer: Data
+    private let payloadLimit: Int
 
     /// Represents a complete DSI packet
     public struct Packet: Sendable, Equatable {
@@ -37,8 +38,10 @@ public struct DSIFramer: Sendable {
         case payloadTooLarge(UInt32)
     }
 
-    public init() {
+    /// - Parameter maxPayloadSize: Refuse packets with a larger payload.
+    public init(maxPayloadSize: Int = DSIFramer.maxPayloadSize) {
         self.buffer = Data()
+        self.payloadLimit = min(maxPayloadSize, Self.maxPayloadSize)
     }
 
     /// Feed incoming data and extract any complete packets
@@ -74,7 +77,7 @@ public struct DSIFramer: Sendable {
             }
 
             // Enforce payload upper bound before adding header size
-            guard UInt64(header.totalLength) <= UInt64(Self.maxPayloadSize) else {
+            guard UInt64(header.totalLength) <= UInt64(payloadLimit) else {
                 buffer.removeAll()
                 throw FramingError.payloadTooLarge(header.totalLength)
             }

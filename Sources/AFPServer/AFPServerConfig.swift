@@ -601,7 +601,8 @@ public struct AFPSharedVolumeConfig: Identifiable, Codable, Equatable, Sendable 
 public struct AFPVolumeAccess: Sendable, Equatable {
     /// Guests may open the volume (on local LAN).
     public var guestAllowed: Bool
-    /// Guests may open it, but not change it (on local LAN).
+    /// Guests may open it, but not change it (on local LAN). `false` by default, for programs
+    /// embedding the server; anything that serves a person's files should set it.
     public var guestReadOnly: Bool
     /// The volume password (FPOpenVol; at most 8 bytes, compared exactly).
     public var password: [UInt8]?

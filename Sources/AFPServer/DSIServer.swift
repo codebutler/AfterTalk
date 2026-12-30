@@ -29,6 +29,7 @@ public enum DSIServerError: Error, LocalizedError, Sendable {
     case noPendingCommand
     case invalidWriteOffset
     case bindFailed(String)
+    case tooManyConnections
 
     public var errorDescription: String? {
         switch self {
@@ -36,6 +37,7 @@ public enum DSIServerError: Error, LocalizedError, Sendable {
         case .noPendingCommand: return "No pending DSI command to reply to"
         case .invalidWriteOffset: return "Invalid DSIWrite dataOffset"
         case .bindFailed(let msg): return "Failed to bind DSI TCP listener: \(msg)"
+        case .tooManyConnections: return "Too many DSI connections"
         }
     }
 }
@@ -221,6 +223,11 @@ public actor DSIServer: AFPServerTransport {
 
     private var sessions: [UInt8: DSIServerSessionImpl] = [:]
     private var nextSessionID: UInt8 = 1
+    private let connectionLimiter = DSIConnectionLimiter()
+    /// Time a new connection has to open a session (`DSIGetStatus` connections close at once).
+    private static let openSessionDeadline: TimeAmount = .seconds(60)
+    /// Time a session has to log in. Generous: a person may be typing the password.
+    private static let loginDeadline: Duration = .seconds(600)
     private var maintenanceTask: Task<Void, Never>?
 
     private let sessionStream: AsyncStream<any AFPServerSession>
@@ -274,12 +281,20 @@ public actor DSIServer: AFPServerTransport {
         }
         let group = NIOSingletons.posixEventLoopGroup
         let server = self
+        let limiter = connectionLimiter
 
         let bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.backlog, value: 64)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
+                    let peer = channel.remoteAddress?.ipAddress ?? ""
+                    guard limiter.admit(peer) else { throw DSIServerError.tooManyConnections }
+                    channel.closeFuture.whenComplete { _ in limiter.left(peer) }
+                    // A connection that never opens a session does not stay.
+                    channel.eventLoop.scheduleTask(in: Self.openSessionDeadline) {
+                        (try? channel.pipeline.syncOperations.handler(type: DSIConnectionHandler.self))?.closeIfNoSession()
+                    }
                     try channel.pipeline.syncOperations.addHandler(DSIConnectionHandler(server: server, channel: channel))
                 }
             }
@@ -448,7 +463,11 @@ public actor DSIServer: AFPServerTransport {
                 continue
             }
             let idle = await session.idleDuration(now: now)
-            if idle >= timing.maintenanceTimeout {
+            if await session.isOverdue(now: now, limit: Self.loginDeadline) {
+                logger.info("DSI session \(session.sessionID) never logged in; closing it")
+                removeSession(session.sessionID)
+                await session.terminate(reason: .timedOut, sendCloseSession: true)
+            } else if idle >= timing.maintenanceTimeout {
                 logger.info("DSI session \(session.sessionID) timed out after \(idle)")
                 removeSession(session.sessionID)
                 await session.terminate(reason: .timedOut, sendCloseSession: true)
@@ -458,13 +477,16 @@ public actor DSIServer: AFPServerTransport {
         }
     }
 
-    static func writeToChannel(_ channel: any Channel, data: Data) {
-        guard channel.isActive else { return }
+    /// Send `data`; `sent` runs on the event loop once it is written, or cannot be.
+    static func writeToChannel(_ channel: any Channel, data: Data, sent: (@Sendable () -> Void)? = nil) {
         channel.eventLoop.execute {
-            guard channel.isActive else { return }
+            guard channel.isActive else {
+                sent?()
+                return
+            }
             var buf = channel.allocator.buffer(capacity: data.count)
             buf.writeBytes(data)
-            channel.writeAndFlush(buf, promise: nil)
+            channel.writeAndFlush(buf).whenComplete { _ in sent?() }
         }
     }
 
@@ -477,6 +499,33 @@ public actor DSIServer: AFPServerTransport {
     }
 }
 
+/// Caps on simultaneous connections, so one host cannot use up the server's descriptors.
+private final class DSIConnectionLimiter: @unchecked Sendable {
+    /// AFP allows 255 sessions (one-byte session IDs); status queries come and go besides.
+    static let maxTotal = 512
+    static let maxPerPeer = 64
+    private let lock = ServerLock()
+    private var total = 0
+    private var byPeer: [String: Int] = [:]
+
+    func admit(_ peer: String) -> Bool {
+        lock.withLock {
+            guard total < Self.maxTotal, byPeer[peer, default: 0] < Self.maxPerPeer else { return false }
+            total += 1
+            byPeer[peer, default: 0] += 1
+            return true
+        }
+    }
+
+    func left(_ peer: String) {
+        lock.withLock {
+            total -= 1
+            let count = byPeer[peer, default: 1] - 1
+            byPeer[peer] = count > 0 ? count : nil
+        }
+    }
+}
+
 // MARK: - Per-Connection NIO Channel Handler
 
 private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Sendable {
@@ -485,8 +534,18 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
     private let logger = Logger(label: "com.codebutler.aftertalk.dsiserver.conn")
     private let server: DSIServer
     private let channel: any Channel
-    private var framer = DSIFramer()
+    /// No request exceeds the 128 KiB quantum the server offers in `DSIOpenSession` by more than
+    /// its AFP header; twice that leaves room for clients that count differently.
+    private var framer = DSIFramer(maxPayloadSize: 2 * 131_072)
     private var session: DSIServerSessionImpl?
+    /// Packets reach the session through one consumer, in the order they arrived. (A task per
+    /// packet has no ordering: a write could overtake the FPSetForkParms sent before it.)
+    private let work: AsyncStream<@Sendable () async -> Void>.Continuation
+    /// Requests accepted and not yet answered on the wire. At `maxUnanswered` the connection is
+    /// not read any further until some are, so a client that sends without reading its replies
+    /// holds a bounded amount of memory.
+    private var unanswered = 0
+    private static let maxUnanswered = 32
     /// Queue packets that arrive on the same TCP segment right behind DSIOpenSession
     private var sessionSetupPending = false
     private var isChannelInactive = false
@@ -495,6 +554,30 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
     init(server: DSIServer, channel: any Channel) {
         self.server = server
         self.channel = channel
+        let (stream, continuation) = AsyncStream.makeStream(of: (@Sendable () async -> Void).self)
+        work = continuation
+        Task { for await item in stream { await item() } }
+    }
+
+    /// The connection had its time to open a session. (On the event loop.)
+    func closeIfNoSession() {
+        if session == nil && !sessionSetupPending { channel.close(promise: nil) }
+    }
+
+    /// A request was accepted. (On the event loop.)
+    private func accepted() {
+        unanswered += 1
+        if unanswered == Self.maxUnanswered {
+            channel.setOption(ChannelOptions.autoRead, value: false).whenFailure { _ in }
+        }
+    }
+
+    /// The reply to a request was written, or never will be. (On the event loop.)
+    private func answered() {
+        unanswered -= 1
+        if unanswered == Self.maxUnanswered - 1 {
+            channel.setOption(ChannelOptions.autoRead, value: true).whenFailure { _ in }
+        }
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -520,11 +603,12 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
         session = nil
         deferredPackets.removeAll()
         if let activeSession {
-            Task {
+            work.yield { [server] in
                 await server.removeSession(activeSession.sessionID)
                 await activeSession.handleDisconnect()
             }
         }
+        work.finish()
     }
 
     func errorCaught(context: ChannelHandlerContext, error: any Error) {
@@ -534,6 +618,10 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
 
     private func handlePacket(_ packet: DSIFramer.Packet) {
         if sessionSetupPending {
+            guard deferredPackets.count < Self.maxUnanswered else {
+                channel.close(promise: nil)
+                return
+            }
             deferredPackets.append(packet)
             return
         }
@@ -541,7 +629,7 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
         // Ignore client replies to server-initiated DSIAttention / DSITickle
         if packet.header.isReply {
             if let activeSession = session {
-                Task { await activeSession.noteActivity() }
+                work.yield { await activeSession.noteActivity() }
             }
             return
         }
@@ -551,7 +639,8 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
             let reqID = packet.header.requestID
             let ch = self.channel
             let srv = self.server
-            Task {
+            accepted()
+            work.yield { [weak self] in
                 let info = (try? await srv.handleGetStatus()) ?? Data()
                 var reply = DSIPacketBuilder.replyHeader(
                     command: .getStatus,
@@ -560,7 +649,7 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
                     payloadLength: UInt32(info.count)
                 )
                 reply.append(info)
-                DSIServer.writeToChannel(ch, data: reply)
+                DSIServer.writeToChannel(ch, data: reply) { [weak self] in self?.answered() }
             }
 
         case .openSession:
@@ -614,7 +703,7 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
 
         case .tickle:
             if let activeSession = session {
-                Task { await activeSession.noteActivity() }
+                work.yield { await activeSession.noteActivity() }
             }
 
         case .closeSession:
@@ -628,7 +717,7 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
             let activeSession = session
             session = nil
             if let activeSession {
-                Task {
+                work.yield { [server] in
                     await server.removeSession(activeSession.sessionID)
                     await activeSession.terminate(reason: .clientClosed, sendCloseSession: false)
                 }
@@ -643,12 +732,14 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
             }
             let reqID = packet.header.requestID
             let payload = packet.payload
-            Task {
+            accepted()
+            work.yield { [weak self] in
                 await activeSession.enqueueCommand(
                     dsiCommand: .command,
                     requestID: reqID,
                     afpPayload: payload,
-                    writeData: nil
+                    writeData: nil,
+                    answered: { [weak self] in self?.answered() }
                 )
             }
 
@@ -672,18 +763,20 @@ private final class DSIConnectionHandler: ChannelInboundHandler, @unchecked Send
             let base = packet.payload.startIndex
             let afpPayload = Data(packet.payload[base..<(base + dataOffset)])
             let writeBody = Data(packet.payload[(base + dataOffset)..<packet.payload.endIndex])
-            Task {
+            accepted()
+            work.yield { [weak self] in
                 await activeSession.enqueueCommand(
                     dsiCommand: .write,
                     requestID: reqID,
                     afpPayload: afpPayload,
-                    writeData: writeBody
+                    writeData: writeBody,
+                    answered: { [weak self] in self?.answered() }
                 )
             }
 
         case .attention:
             if let activeSession = session {
-                Task { await activeSession.noteActivity() }
+                work.yield { await activeSession.noteActivity() }
             }
         }
     }
@@ -705,6 +798,8 @@ actor DSIServerSessionImpl: AFPServerSession {
         let dsiCommand: DSICommand
         let requestID: UInt16
         let command: AFPIncomingCommand
+        /// Runs on the event loop once the reply is written.
+        let answered: @Sendable () -> Void
     }
 
     private var pending: [QueuedRequest] = []
@@ -750,6 +845,18 @@ actor DSIServerSessionImpl: AFPServerSession {
     /// independently rather than sharing the AppleTalk `nil` bucket.
     public nonisolated var clientThrottleKey: String { "tcp:\(clientIPAddress)" }
 
+    private let openedAt = ContinuousClock.now
+    private var isLoggedIn = false
+
+    func noteLogin(_ loggedIn: Bool) {
+        isLoggedIn = loggedIn
+    }
+
+    /// Open for longer than `limit` without a login.
+    func isOverdue(now: ContinuousClock.Instant, limit: Duration) -> Bool {
+        !isLoggedIn && now - openedAt > limit
+    }
+
     func noteActivity() {
         lastActivity = .now
     }
@@ -784,7 +891,8 @@ actor DSIServerSessionImpl: AFPServerSession {
         dsiCommand: DSICommand,
         requestID: UInt16,
         afpPayload: Data,
-        writeData: Data?
+        writeData: Data?,
+        answered: @escaping @Sendable () -> Void
     ) {
         lastActivity = .now
         // Any subsequent AFP command wakes the session out of FPZzzzz sleep mode.
@@ -792,17 +900,17 @@ actor DSIServerSessionImpl: AFPServerSession {
         guard !isClosed else { return }
 
         guard let afpCode = afpPayload.first else {
-            sendWireReply(dsiCommand: dsiCommand, requestID: requestID, errorCode: AFPServerResultCode.paramErr.rawValue, payload: Data())
+            sendWireReply(dsiCommand: dsiCommand, requestID: requestID, errorCode: AFPServerResultCode.paramErr.rawValue, payload: Data(), answered: answered)
             return
         }
 
         if draining {
-            sendWireReply(dsiCommand: dsiCommand, requestID: requestID, errorCode: drainReply, payload: Data())
+            sendWireReply(dsiCommand: dsiCommand, requestID: requestID, errorCode: drainReply, payload: Data(), answered: answered)
             return
         }
 
         let cmd = AFPIncomingCommand(commandCode: afpCode, payload: afpPayload, writeData: writeData)
-        let req = QueuedRequest(dsiCommand: dsiCommand, requestID: requestID, command: cmd)
+        let req = QueuedRequest(dsiCommand: dsiCommand, requestID: requestID, command: cmd, answered: answered)
 
         if let waiter = commandWaiter {
             commandWaiter = nil
@@ -846,7 +954,8 @@ actor DSIServerSessionImpl: AFPServerSession {
             dsiCommand: req.dsiCommand,
             requestID: req.requestID,
             errorCode: response.errorCode,
-            payload: response.payload
+            payload: response.payload,
+            answered: req.answered
         )
     }
 
@@ -882,7 +991,7 @@ actor DSIServerSessionImpl: AFPServerSession {
         let queued = pending
         pending.removeAll()
         for req in queued {
-            sendWireReply(dsiCommand: req.dsiCommand, requestID: req.requestID, errorCode: reply, payload: Data())
+            sendWireReply(dsiCommand: req.dsiCommand, requestID: req.requestID, errorCode: reply, payload: Data(), answered: req.answered)
         }
         if let waiter = commandWaiter {
             commandWaiter = nil
@@ -935,7 +1044,7 @@ actor DSIServerSessionImpl: AFPServerSession {
         }
     }
 
-    private func sendWireReply(dsiCommand: DSICommand, requestID: UInt16, errorCode: Int32, payload: Data) {
+    private func sendWireReply(dsiCommand: DSICommand, requestID: UInt16, errorCode: Int32, payload: Data, answered: @escaping @Sendable () -> Void) {
         var reply = DSIPacketBuilder.replyHeader(
             command: dsiCommand,
             requestID: requestID,
@@ -943,7 +1052,7 @@ actor DSIServerSessionImpl: AFPServerSession {
             payloadLength: UInt32(payload.count)
         )
         reply.append(payload)
-        DSIServer.writeToChannel(channel, data: reply)
+        DSIServer.writeToChannel(channel, data: reply, sent: answered)
     }
 
     private func nextServerReqID() -> UInt16 {

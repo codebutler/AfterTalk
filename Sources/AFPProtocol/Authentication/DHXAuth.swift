@@ -309,16 +309,19 @@ public enum DHX2Auth {
 
     // MARK: - Server Operations
 
-    /// Default 512-bit Sophie Germain safe prime (`p = 2q + 1`, 64 bytes, pi-derived RFC 2409/3526
-    /// construction) matching Apple AFP 3.1+ `DHX2` minimum (`minKeyLength = 64`) and Netatalk
-    /// `uams_dhx2` default prime size so PowerPC Mac OS X clients and strict-pool Swift tests
-    /// complete DHX2 handshakes rapidly without stalling.
+    /// Default 1024-bit safe prime (`p = 2q + 1`, 128 bytes): the Second Oakley Group of
+    /// RFC 2409 section 6.2, the size Netatalk's `uams_dhx2` uses by default. The 512-bit prime
+    /// used before could be broken for every session after one precomputation.
     public static let defaultServerPrimeBytes: [UInt8] = {
         let words: [UInt64] = [
             0xFFFF_FFFF_FFFF_FFFF, 0xC90F_DAA2_2168_C234,
             0xC4C6_628B_80DC_1CD1, 0x2902_4E08_8A67_CC74,
             0x020B_BEA6_3B13_9B22, 0x514A_0879_8E34_04DD,
-            0xEF95_19B3_CD3A_439D, 0xFFFF_FFFF_FFFF_FFFF,
+            0xEF95_19B3_CD3A_431B, 0x302B_0A6D_F25F_1437,
+            0x4FE1_356D_6D51_C245, 0xE485_B576_625E_7EC6,
+            0xF44C_42E9_A637_ED6B, 0x0BFF_5CB6_F406_B7ED,
+            0xEE38_6BFB_5A89_9FA5, 0xAE9F_2411_7C4B_1FE6,
+            0x4928_6651_ECE6_5381, 0xFFFF_FFFF_FFFF_FFFF,
         ]
         var bytes: [UInt8] = []
         bytes.reserveCapacity(words.count * 8)
@@ -330,7 +333,7 @@ public enum DHX2Auth {
         return bytes
     }()
 
-    /// Default generator `g = 5` (primitive root mod ``defaultServerPrimeBytes``, matching Netatalk `uams_dhx2`).
+    /// Default generator (smallest primitive root mod ``defaultServerPrimeBytes``).
     public static let defaultServerGenerator: UInt32 = 5
 
     /// Exact Stage 2 encrypted client-nonce size (16 bytes).

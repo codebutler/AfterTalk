@@ -55,6 +55,8 @@ public actor AFPSessionHandler {
     /// updates take effect immediately without stale snapshots.
     var openVolumes: Set<UInt16> = []
     var openForks: [UInt16: OpenFork] = [:]
+    /// The folder listing an `FPEnumerate` sequence is paging through (see ``listing(_:directoryID:path:continuing:)``).
+    var enumeration: (volumeID: UInt16, directoryID: UInt32, path: String, generation: UInt64, taken: ContinuousClock.Instant, items: [ServerFileInfo])?
     var nextForkRef: UInt16 = 1
 
     struct OpenFork {
@@ -70,7 +72,13 @@ public actor AFPSessionHandler {
         /// Where the file is, for FPGetForkParms.
         var directoryID: UInt32 = 2
         var path: String = ""
+        /// This fork in the server-wide open and lock table.
+        let syncKey: AFPByteRangeLockTable.ForkKey
     }
+
+    /// Most forks one session may have open (`kFPTooManyFilesOpen` beyond it): each holds a file
+    /// descriptor, which every other session needs too.
+    static let maxOpenForks = 512
 
     /// A multi-stage login (Randnum, 2-Way Randnum, DHCAST128, or DHX2) waiting for `FPLoginCont`.
     struct PendingLogin {
@@ -137,6 +145,9 @@ public actor AFPSessionHandler {
 
     /// AFP access mode bit 1: the fork is opened for writing.
     static let writeAccess: UInt16 = 0x0002
+
+    /// AFP access mode bit 5: others may not open the fork for writing (p. 13-117).
+    static let denyWrite: UInt16 = 0x0020
 
     init(session: any AFPServerSession, id: UInt32, config: AFPServerConfig, shared: AFPServerSharedState) {
         self.session = session
@@ -228,6 +239,8 @@ public actor AFPSessionHandler {
             desktopRefs = desktopRefs.filter { $0.value != volumeID }
             return nil
         }
+        // Access is checked on every use, so revoking it takes effect on volumes already open.
+        guard effectiveAccess(for: entry) != .hidden else { return nil }
         return entry
     }
 
@@ -240,6 +253,10 @@ public actor AFPSessionHandler {
             openForks.removeValue(forKey: forkRef)
             shared.byteRangeLocks.release(sessionID: id, forkRef: forkRef)
             try? await fork.handle.close(reason: .cleanup)
+            return nil
+        }
+        guard effectiveAccess(for: entry) != .hidden else {
+            await invalidateVolume(fork.volumeID)
             return nil
         }
         return (fork, entry)
@@ -376,7 +393,9 @@ public actor AFPSessionHandler {
     /// the table first, so nothing can close them again; a caller arriving
     /// while they close waits for the same closes, and forks opened since
     /// (by a command that finished late) are closed after them.
-    private func closeForks() async {
+    func closeForks() async {
+        shared.byteRangeLocks.release(sessionID: id)
+        enumeration = nil
         while true {
             if let (turn, task) = forkClosing {
                 await task.value
@@ -650,11 +669,15 @@ public actor AFPSessionHandler {
         return r(code)
     }
 
-    func allocateForkRef() -> UInt16 {
-        let ref = nextForkRef
-        nextForkRef &+= 1
-        if nextForkRef == 0 { nextForkRef = 1 }
-        return ref
+    /// A reference number not in use by an open fork; 0 is invalid (*Inside AppleTalk*
+    /// p. 13-23). `nil` when the session has `maxOpenForks` open.
+    func allocateForkRef() -> UInt16? {
+        guard openForks.count < Self.maxOpenForks else { return nil }
+        while true {
+            let ref = nextForkRef
+            nextForkRef = nextForkRef == UInt16.max ? 1 : nextForkRef + 1
+            if openForks[ref] == nil { return ref }
+        }
     }
 
     /// Resolve (directory ID, pathname) to the directory that holds the

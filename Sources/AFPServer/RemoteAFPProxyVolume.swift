@@ -86,6 +86,9 @@ public struct RemoteAFPProxyConfig: Sendable, Codable, Equatable {
     /// When `true`, enforces read-only mode (`kFPVolLocked -5031`) at the proxy boundary even if
     /// the upstream share is writable.
     public var isReadOnly: Bool
+    /// Send the login password unencrypted if the upstream server accepts nothing else.
+    /// Optional so that configurations saved before it existed still decode.
+    public var allowCleartextPassword: Bool?
 
     public init(
         host: String,
@@ -96,8 +99,10 @@ public struct RemoteAFPProxyConfig: Sendable, Codable, Equatable {
         username: String = "",
         password: String? = nil,
         volumePassword: String? = nil,
-        isReadOnly: Bool = false
+        isReadOnly: Bool = false,
+        allowCleartextPassword: Bool? = nil
     ) {
+        self.allowCleartextPassword = allowCleartextPassword
         let trimmedHost = Self.trimWhitespace(host)
         let trimmedRemote = Self.trimWhitespace(remoteVolume)
         let trimmedDisplay = Self.trimWhitespace(displayName)
@@ -630,7 +635,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
                 if cfg.isGuest {
                     try await client.loginGuest()
                 } else {
-                    try await client.login(username: cfg.username, password: cfg.password ?? "")
+                    try await client.login(username: cfg.username, password: cfg.password ?? "", allowCleartext: cfg.allowCleartextPassword ?? false)
                 }
                 let volID = try await client.openVolume(name: cfg.remoteVolume, password: cfg.volumePassword)
                 let version = await client.afpVersion
@@ -1032,7 +1037,8 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
             path: path,
             isResourceFork: resourceFork,
             accessMode: upstreamMode,
-            isReadOnly: forkReadOnly
+            isReadOnly: forkReadOnly,
+            identity: try await identity(directoryID: directoryID, path: path)
         )
     }
 
@@ -1062,13 +1068,15 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         directoryID: UInt32,
         path: String,
         isResourceFork: Bool,
-        accessMode: ForkAccessMode
+        accessMode: ForkAccessMode,
+        identity: RemoteFileIdentity
     ) async throws -> (client: AFPClient, forkRef: UInt16, generation: UInt64) {
         if let client = upstreamClient, upstreamVolumeID != nil, sessionGeneration == generation {
             return (client, currentForkRef, generation)
         }
         let session = try await ensureConnected()
         let upDir = try await resolveUpstreamDirID(directoryID, client: session.client, upstreamVolID: session.volumeID)
+        try await verify(identity, client: session.client, volumeID: session.volumeID, directoryID: upDir, path: path)
         let newRef = try await session.client.openFork(
             volumeID: session.volumeID,
             directoryID: upDir,
@@ -1079,6 +1087,26 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         return (session.client, newRef, session.generation)
     }
 
+    /// The upstream file (directory ID, name) means now, to tell whether it is still the same one.
+    fileprivate func identity(directoryID: UInt32, path: String) async throws -> RemoteFileIdentity {
+        try await withUpstream { client, volID in
+            let upDir = try await self.resolveUpstreamDirID(directoryID, client: client, upstreamVolID: volID)
+            let info = try await client.getFileDirParams(volumeID: volID, directoryID: upDir, path: path)
+            return RemoteFileIdentity(nodeID: info.nodeID, creationDate: info.creationDate)
+        }
+    }
+
+    /// Refuse to go on with an open fork whose file was replaced or renamed while the upstream
+    /// connection was down: the data would go into another file.
+    private func verify(
+        _ identity: RemoteFileIdentity, client: AFPClient, volumeID: UInt16, directoryID: UInt32, path: String
+    ) async throws {
+        let info = try await client.getFileDirParams(volumeID: volumeID, directoryID: directoryID, path: path)
+        guard identity.matches(RemoteFileIdentity(nodeID: info.nodeID, creationDate: info.creationDate)) else {
+            throw AFPVolumeError(.miscErr, "the remote file was replaced while disconnected")
+        }
+    }
+
     /// Force a reconnect after a fork I/O call encountered a dropped upstream TCP/DSI socket,
     /// re-opening the same fork on the new upstream session.
     fileprivate func reopenForkAfterFailure(
@@ -1086,11 +1114,13 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
         directoryID: UInt32,
         path: String,
         isResourceFork: Bool,
-        accessMode: ForkAccessMode
+        accessMode: ForkAccessMode,
+        identity: RemoteFileIdentity
     ) async throws -> (client: AFPClient, forkRef: UInt16, generation: UInt64) {
         let recovered = try await reconnectAfterFailure(expectedGeneration: failedGeneration)
         do {
             let upDir = try await resolveUpstreamDirID(directoryID, client: recovered.client, upstreamVolID: recovered.volumeID)
+            try await verify(identity, client: recovered.client, volumeID: recovered.volumeID, directoryID: upDir, path: path)
             let newRef = try await recovered.client.openFork(
                 volumeID: recovered.volumeID,
                 directoryID: upDir,
@@ -1177,7 +1207,7 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
             case .notConnected, .connectionFailed:
                 return true
             case .afpError, .authenticationFailed, .unsupportedVersion,
-                 .unsupportedUAM, .protocolError, .readOnlyMode:
+                 .unsupportedUAM, .protocolError, .readOnlyMode, .cleartextPasswordRequired:
                 return false
             }
         }
@@ -1203,6 +1233,17 @@ public actor RemoteAFPProxyVolume: AFPServerVolume {
 
 // MARK: - Remote AFP Fork Handle
 
+/// Which upstream file an open fork belongs to.
+struct RemoteFileIdentity: Sendable {
+    let nodeID: UInt32
+    let creationDate: Date?
+
+    /// The same node ID, or (a restarted server may number its files anew) the same creation date.
+    func matches(_ other: RemoteFileIdentity) -> Bool {
+        nodeID == other.nodeID || (creationDate != nil && creationDate == other.creationDate)
+    }
+}
+
 /// ``ForkHandle`` delegating open data-fork and resource-fork I/O directly to an open fork
 /// on an upstream AFP-over-TCP (DSI) server managed by ``RemoteAFPProxyVolume``.
 ///
@@ -1217,6 +1258,8 @@ public actor RemoteAFPForkHandle: ForkHandle {
     private let isResourceFork: Bool
     private let accessMode: ForkAccessMode
     private let isReadOnly: Bool
+    /// The file opened, checked again whenever the fork is reopened.
+    private let identity: RemoteFileIdentity
     private var isClosed: Bool = false
 
     init(
@@ -1227,8 +1270,10 @@ public actor RemoteAFPForkHandle: ForkHandle {
         path: String,
         isResourceFork: Bool,
         accessMode: ForkAccessMode,
-        isReadOnly: Bool
+        isReadOnly: Bool,
+        identity: RemoteFileIdentity
     ) {
+        self.identity = identity
         self.proxy = proxy
         self.upstreamForkRef = upstreamForkRef
         self.sessionGeneration = sessionGeneration
@@ -1253,7 +1298,8 @@ public actor RemoteAFPForkHandle: ForkHandle {
             directoryID: directoryID,
             path: path,
             isResourceFork: isResourceFork,
-            accessMode: accessMode
+            accessMode: accessMode,
+            identity: identity
         )
         upstreamForkRef = active.forkRef
         sessionGeneration = active.generation
@@ -1269,7 +1315,8 @@ public actor RemoteAFPForkHandle: ForkHandle {
                 directoryID: directoryID,
                 path: path,
                 isResourceFork: isResourceFork,
-                accessMode: accessMode
+                accessMode: accessMode,
+                identity: identity
             )
             upstreamForkRef = reopened.forkRef
             sessionGeneration = reopened.generation
