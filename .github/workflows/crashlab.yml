@@ -12,7 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        arm: [demo-gate, demo-open, lab-0-4, lab-10-4]
+        n: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v4
@@ -27,4 +28,10 @@ jobs:
       - run: |
           mkdir -p /tmp/pw && npm --prefix /tmp/pw install --no-audit --no-fund playwright >/dev/null
           /tmp/pw/node_modules/.bin/playwright install --with-deps chromium >/dev/null
-          NODE_PATH=/tmp/pw/node_modules node scripts/wasm/demo/crashlab/demo.mjs website/dist 6 16000
+          export NODE_PATH=/tmp/pw/node_modules
+          case "${{ matrix.arm }}" in
+            demo-gate) sed -i "s/^      if (!etherWriter.push(frameBytes)) return;/      if (!window.__lab.n) return;\n&/" website/dist/demo/basilisk-host.mjs; grep -n "__lab.n" website/dist/demo/basilisk-host.mjs; node scripts/wasm/demo/crashlab/demo.mjs website/dist 6 6000;;
+            demo-open) node scripts/wasm/demo/crashlab/demo.mjs website/dist 6 6000;;
+            lab-0-4) node scripts/wasm/demo/crashlab/run.mjs 0 4 6;;
+            lab-10-4) node scripts/wasm/demo/crashlab/run.mjs 10 4 6;;
+          esac
