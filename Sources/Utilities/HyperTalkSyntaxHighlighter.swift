@@ -17,8 +17,6 @@
 //   splitting a multi-byte UTF-8 code point.
 // - Case-insensitive ASCII keyword matching per HyperTalk lexical rules.
 
-import Foundation
-
 /// Semantic token category emitted by ``HyperTalkSyntaxHighlighter``.
 ///
 /// Mirrors Classic Mac OS Script Editor / HyperCard 2.x colorized script styling across
