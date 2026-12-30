@@ -295,7 +295,6 @@ test('SignedDirectoryCard, X25519 Sealed Inbox, PairwiseSignalMessage, and BIP-3
     fromPeerID: alice.peerID,
     sessionNonce: 'sess01',
     sdp: 'v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n',
-    candidates: [],
     timestamp: fixedTs,
   };
   const enc = await encryptPairwiseSignal(sigObj, pairKeyA);
@@ -520,6 +519,11 @@ test('an inbox message is valid only for its recipient, within its lifetime and 
   assert.equal(ok(make(), { nowSeconds: now + 8 * 24 * 3600 }), false);
   assert.equal(ok(make(), { nowSeconds: now - 301 }), false);
   assert.equal(ok(make({ kind: 'public_hello', powDifficulty: 0 }), { nowSeconds: now + 301 }), false);
+  // The first format had no version and named no recipient.
+  for (const old of [{ version: undefined }, { version: 1 }, { toPeerID: undefined }]) {
+    assert.equal(ok({ ...make(), ...old }), false);
+  }
+  assert.equal(ok({ ...make(), signatureHex: undefined }), false);
   // Text cannot move from one field to the next.
   assert.equal(ok({ ...make({ displayName: 'A|B', zoneName: '' }), displayName: 'A', zoneName: 'B|' }), false);
   // Neither a hello nor an invite token is free of proof of work.
@@ -582,7 +586,7 @@ test('expired and replayed pairwise signals are ignored and bye needs the sessio
   const key = derivePairwiseKey(alice, bob.encryptionPublicKeyHex);
   const now = Math.floor(Date.now() / 1000);
   const send = async (fields) => {
-    const sealed = await encryptPairwiseSignal({ fromPeerID: alice.peerID, candidates: [], timestamp: now, ...fields }, key);
+    const sealed = await encryptPairwiseSignal({ fromPeerID: alice.peerID, timestamp: now, ...fields }, key);
     await bridge._handlePairwiseEvent(info, sealed);
     return sealed;
   };
@@ -657,5 +661,35 @@ test('a failed trusted link is offered again with growing pauses', async (t) => 
   t.mock.timers.tick(10_000);
   await settle();
   assert.ok(session());
+  bridge.stop();
+});
+
+test('a presence card without a valid signature is refused', () => {
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const card = createSignedDirectoryCard({
+    identity: seededIdentity(1), displayName: 'A', zoneName: 'Z', note: '', accessMode: 'public', services: [], powDifficulty: 0, nowSeconds,
+  });
+  const ok = (c) => verifySignedDirectoryCard(c, { minPowDifficulty: 0, nowSeconds });
+  assert.equal(ok(card), true);
+  for (const signatureHex of [undefined, '', '00'.repeat(64)]) assert.equal(ok({ ...card, signatureHex }), false);
+});
+
+test('only the ddp and ctrl DataChannels of an offer are used', async () => {
+  const { MockNostrWebSocket } = createMockNostrRelayFactory();
+  const alice = seededIdentity(1);
+  const bob = seededIdentity(2);
+  const bridge = makeBridge(bob, MockNostrWebSocket, { RTCPeerConnectionImpl: createMockRTCClass(), storage: null });
+  bridge.start();
+  bridge._registerPairwisePeer(alice.peerID, alice.encryptionPublicKeyHex, 'Alice', false);
+  await bridge._handlePairwiseEvent(bridge._pairwisePeers.get(alice.peerID), await encryptPairwiseSignal({
+    kind: 'offer', fromPeerID: alice.peerID, sessionNonce: 'one', sdp: 'v=0', timestamp: Math.floor(Date.now() / 1000),
+  }, derivePairwiseKey(alice, bob.encryptionPublicKeyHex)));
+  const session = bridge._webrtcSessions.get(alice.peerID);
+  const channel = (label) => ({ label, readyState: 'connecting', send() {}, close() {} });
+  session.pc.ondatachannel({ channel: channel('aftertalk-l2') });
+  assert.equal(session.ddpDc, null);
+  const ddp = channel('ddp');
+  session.pc.ondatachannel({ channel: ddp });
+  assert.equal(session.ddpDc, ddp);
   bridge.stop();
 });

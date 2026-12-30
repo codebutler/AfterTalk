@@ -111,7 +111,6 @@ jobs:
                   - 'Sources/AFPSession/**'
                   - 'scripts/build-wasm.sh'
                   - 'scripts/wasm/test/**'
-                  - 'scripts/wasm/web/**'
                   - '.github/workflows/swift.yml'
                   - '.github/scripts/**'
               - '!**/*.md'

@@ -965,7 +965,6 @@ export class BrowserP2PBridge {
         fromPeerID: this.identity.peerID,
         sessionNonce,
         sdp,
-        candidates: [],
         timestamp: Math.floor(Date.now() / 1000),
       });
     } catch (err) {
@@ -1028,7 +1027,6 @@ export class BrowserP2PBridge {
                 fromPeerID: this.identity.peerID,
                 sessionNonce: existing.sessionNonce,
                 sdp: existing.localOfferSDP,
-                candidates: [],
                 timestamp: Math.floor(Date.now() / 1000),
               });
             }
@@ -1065,7 +1063,7 @@ export class BrowserP2PBridge {
         const ch = ev.channel;
         ch.binaryType = 'arraybuffer';
         const label = String(ch.label || '').toLowerCase();
-        if (label === 'ddp' || label === 'aftertalk-l2') {
+        if (label === 'ddp') {
           session.ddpDc = ch;
           this._attachDataChannel(session, ch, 'ddp');
         } else if (label === 'ctrl') {
@@ -1086,7 +1084,6 @@ export class BrowserP2PBridge {
           fromPeerID: this.identity.peerID,
           sessionNonce: signal.sessionNonce,
           sdp: answerSdp,
-          candidates: [],
           timestamp: Math.floor(Date.now() / 1000),
         });
       } catch {
@@ -1365,7 +1362,6 @@ export class BrowserP2PBridge {
         kind: 'bye',
         fromPeerID: this.identity.peerID,
         sessionNonce: session?.sessionNonce || '',
-        candidates: [],
         timestamp: Math.floor(Date.now() / 1000),
       }).catch(() => {});
     }
@@ -1387,7 +1383,7 @@ export class BrowserP2PBridge {
   }
 
   // -------------------------------------------------------------------------
-  // Manual WebRTC Copy/Paste Offer/Answer Peering (Backward Compatibility)
+  // Manual WebRTC Copy/Paste Offer/Answer Peering
   // -------------------------------------------------------------------------
 
   async createWebRTCOffer(iceTimeoutMs = 2500) {

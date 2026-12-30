@@ -105,36 +105,73 @@ export function resolvePeerPublicKeyBytes(peerIDOrCode) {
   return bytes && bytes.length === 32 ? bytes : null;
 }
 
+const utf8 = (text) => new TextEncoder().encode(text);
+
 /**
- * Computes SHA-256("aftertalk-admin-pair-v1" || clientPub || daemonPub || nonce || hmacProof)
- * matching `AdminPairingAuthority.signingTranscript` byte-for-byte.
+ * Transcript hash of the admin handshake, version 2 (docs/P2P_PROTOCOL.md, section 10.1). Matches
+ * `AdminHandshakeCrypto.transcript` byte for byte.
  */
-export async function computePairingTranscript(clientPub, daemonPub, nonce, hmacProof) {
-  const domain = new TextEncoder().encode('aftertalk-admin-pair-v1');
-  const payload = new Uint8Array(domain.length + clientPub.length + daemonPub.length + nonce.length + hmacProof.length);
-  let off = 0;
-  payload.set(domain, off); off += domain.length;
-  payload.set(clientPub, off); off += clientPub.length;
-  payload.set(daemonPub, off); off += daemonPub.length;
-  payload.set(nonce, off); off += nonce.length;
-  payload.set(hmacProof, off);
-  const hash = await crypto.subtle.digest('SHA-256', payload);
-  return new Uint8Array(hash);
+export async function computeHandshakeTranscript(clientPub, daemonPub, clientNonce, daemonNonce, channelBinding) {
+  return sha256Bytes(concatBytes(
+    utf8('aftertalk-admin-handshake-v2'), clientPub, daemonPub, clientNonce, daemonNonce, utf8(channelBinding),
+  ));
+}
+
+/** Whether the daemon's key signed this transcript. */
+export async function verifyDaemonChallenge(daemonPub, transcript, signature) {
+  const key = await crypto.subtle.importKey('raw', daemonPub, { name: 'Ed25519' }, false, ['verify']);
+  return crypto.subtle.verify('Ed25519', key, signature, concatBytes(utf8('aftertalk-admin-challenge-v2'), transcript));
+}
+
+/** The message that a paired client signs. Matches `AdminHandshakeCrypto.authMessage`. */
+export function authMessage(transcript) {
+  return concatBytes(utf8('aftertalk-admin-auth-v2'), transcript);
 }
 
 /**
- * Computes "aftertalk-admin-auth-v1" || clientPub || daemonPub || nonce
- * matching `LocalAdminControlClientConnector.makeAuthHandshake` byte-for-byte.
+ * SHA-256("aftertalk-admin-pair-v2" || clientPub || daemonPub || nonce || hmacProof || sessionTranscript).
+ * Matches `AdminPairingAuthority.signingTranscript`.
  */
-export function computeAuthTranscript(clientPub, daemonPub, nonce) {
-  const domain = new TextEncoder().encode('aftertalk-admin-auth-v1');
-  const payload = new Uint8Array(domain.length + clientPub.length + daemonPub.length + nonce.length);
-  let off = 0;
-  payload.set(domain, off); off += domain.length;
-  payload.set(clientPub, off); off += clientPub.length;
-  payload.set(daemonPub, off); off += daemonPub.length;
-  payload.set(nonce, off);
-  return payload;
+export async function computePairingTranscript(clientPub, daemonPub, nonce, hmacProof, sessionTranscript) {
+  return sha256Bytes(concatBytes(
+    utf8('aftertalk-admin-pair-v2'), clientPub, daemonPub, nonce, hmacProof, sessionTranscript,
+  ));
+}
+
+/** Names a WebRTC channel by both SDPs. Matches `AdminChannelBinding.webRTC`. */
+export async function webRTCChannelBinding(offerSDP, answerSDP) {
+  const text = `aftertalk-admin-webrtc-v2\n${await sha256Hex(offerSDP)}\n${await sha256Hex(answerSDP)}`;
+  return `webrtc:${await sha256Hex(text)}`;
+}
+
+/** The text that a signaling message (version 2) signs. Matches `P2PAdminSignalMessage`. */
+export function signalMessageBytes(msg) {
+  return utf8([
+    'aftertalk-admin-signal-v2', msg.kind, msg.session_id, msg.from_peer_id, msg.to_peer_id, msg.offer_sha256, msg.sdp,
+  ].join('\n'));
+}
+
+/** Whether `msg` is a version 2 signaling message signed by `publicKey`. */
+export async function verifySignalMessage(msg, publicKey) {
+  const fields = [msg.kind, msg.session_id, msg.from_peer_id, msg.to_peer_id, msg.offer_sha256];
+  if (msg.v !== 2 || typeof msg.sdp !== 'string' || typeof msg.signature !== 'string') return false;
+  if (fields.some((f) => typeof f !== 'string' || /[\r\n]/.test(f))) return false;
+  if (msg.from_peer_id.toLowerCase() !== bytesToHex(publicKey)) return false;
+  try {
+    const signature = base64ToBytes(msg.signature);
+    const key = await crypto.subtle.importKey('raw', publicKey, { name: 'Ed25519' }, false, ['verify']);
+    return await crypto.subtle.verify('Ed25519', key, signature, signalMessageBytes(msg));
+  } catch {
+    return false;
+  }
+}
+
+export function bytesToBase64(bytes) {
+  return btoa(String.fromCharCode(...bytes));
+}
+
+function base64ToBytes(text) {
+  return Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 }
 
 /**
@@ -212,21 +249,18 @@ export function parseAdminPairingKey(raw) {
 }
 
 /**
- * Computes RFC 2104 HMAC-SHA256(oneTimeSecret, clientPub || daemonPub || nonce).
+ * RFC 2104 HMAC-SHA256(key: SHA-256(oneTimeSecret), clientPub || daemonPub || nonce || sessionTranscript).
+ * The daemon stores only the hash of the secret, and the secret itself is never sent.
  */
-export async function computePairingHMAC(oneTimeSecret, clientPub, daemonPub, nonce) {
+export async function computePairingHMAC(oneTimeSecret, clientPub, daemonPub, nonce, sessionTranscript) {
   const key = await crypto.subtle.importKey(
     'raw',
-    oneTimeSecret,
+    await sha256Bytes(oneTimeSecret),
     { name: 'HMAC', hash: 'SHA-256' },
     false,
     ['sign']
   );
-  const msg = new Uint8Array(clientPub.length + daemonPub.length + nonce.length);
-  msg.set(clientPub, 0);
-  msg.set(daemonPub, clientPub.length);
-  msg.set(nonce, clientPub.length + daemonPub.length);
-  const mac = await crypto.subtle.sign('HMAC', key, msg);
+  const mac = await crypto.subtle.sign('HMAC', key, concatBytes(clientPub, daemonPub, nonce, sessionTranscript));
   return new Uint8Array(mac);
 }
 

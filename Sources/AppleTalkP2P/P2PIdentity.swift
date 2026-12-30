@@ -459,6 +459,8 @@ public struct NodeIdentity: Sendable, Equatable {
     // MARK: - Local File Persistence
 
     private struct StoredIdentityFile: Codable {
+        static let currentVersion = 1
+
         let version: Int
         let seedHex: String
     }
@@ -476,6 +478,7 @@ public struct NodeIdentity: Sendable, Equatable {
             // from every peer that trusts the old one.
             guard let data = try? Data(contentsOf: url),
                   let stored = try? JSONDecoder().decode(StoredIdentityFile.self, from: data),
+                  stored.version == StoredIdentityFile.currentVersion,
                   let seed = Data(p2pHexString: stored.seedHex),
                   seed.count == 32 else {
                 throw P2PIdentityError.unreadableIdentityFile(url.path)
@@ -489,7 +492,7 @@ public struct NodeIdentity: Sendable, Equatable {
 
     public func save(to url: URL = defaultStorageURL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let stored = StoredIdentityFile(version: 1, seedHex: seed.p2pHexString)
+        let stored = StoredIdentityFile(version: StoredIdentityFile.currentVersion, seedHex: seed.p2pHexString)
         let data = try JSONEncoder().encode(stored)
         try PrivateFile.write(data, to: url)
     }
@@ -1101,16 +1104,17 @@ private func wasiSHA256(_ data: Data) -> [UInt8] {
 
 public struct NodeIdentity: Sendable, Equatable {
     private struct PersistedWASIIdentity: Codable {
-        var version: Int = 2
+        static let currentVersion = 2
+
+        var version: Int = Self.currentVersion
+        /// Nil for an identity that the host did not supply.
         var seedHex: String?
         var peerID: String
-        var encryptionPublicKeyHex: String?
-        var peerCode: String?
-        var fingerprint: String?
-        var defaultVirtualNetwork: UInt16?
+        var encryptionPublicKeyHex: String
+        var peerCode: String
+        var fingerprint: String
+        var defaultVirtualNetwork: UInt16
     }
-
-    private static let defaultsKey = "AfterTalk.WASI.P2PPeerID.v1"
 
     private static var wasiStorageURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -1204,8 +1208,8 @@ public struct NodeIdentity: Sendable, Equatable {
         }
         if let data = try? Data(contentsOf: wasiStorageURL),
            let decoded = try? JSONDecoder().decode(PersistedWASIIdentity.self, from: data),
-           decoded.peerID.count >= 32 {
-            let identity = NodeIdentity(
+           decoded.version == PersistedWASIIdentity.currentVersion, decoded.peerID.count == 64 {
+            return NodeIdentity(
                 seedHex: decoded.seedHex ?? "",
                 peerID: decoded.peerID,
                 encryptionPublicKeyHex: decoded.encryptionPublicKeyHex,
@@ -1213,13 +1217,6 @@ public struct NodeIdentity: Sendable, Equatable {
                 fingerprint: decoded.fingerprint,
                 defaultVirtualNetwork: decoded.defaultVirtualNetwork
             )
-            UserDefaults.standard.set(identity.peerID, forKey: defaultsKey)
-            return identity
-        }
-        if let saved = UserDefaults.standard.string(forKey: defaultsKey), saved.count >= 32 {
-            let identity = NodeIdentity(peerID: saved)
-            try? identity.save()
-            return identity
         }
         var bytes = [UInt8](repeating: 0, count: 32)
         for i in 0..<bytes.count { bytes[i] = UInt8.random(in: 0...255) }
@@ -1230,8 +1227,6 @@ public struct NodeIdentity: Sendable, Equatable {
     }
 
     public func save() throws {
-        UserDefaults.standard.set(peerID, forKey: Self.defaultsKey)
-        UserDefaults.standard.synchronize()
         let url = Self.wasiStorageURL
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(),
@@ -1240,7 +1235,6 @@ public struct NodeIdentity: Sendable, Equatable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let stored = PersistedWASIIdentity(
-            version: 2,
             seedHex: seedHex.isEmpty ? nil : seedHex,
             peerID: peerID,
             encryptionPublicKeyHex: encryptionPublicKeyHex,

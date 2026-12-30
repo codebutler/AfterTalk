@@ -112,7 +112,7 @@
       "phase": 1,
       "arch": "wasm32-wasi",
       "machine": "wasi-preview1",
-      "description": "AfterTalkEmbed.wasm build, wasm-opt -Oz, two-station proof, and browser P2P client (scripts/wasm/web/)"
+      "description": "AfterTalkEmbed.wasm build, wasm-opt -Oz, and two-station proof"
     }
   ],
   "statuses": {
@@ -3631,8 +3631,8 @@
     {
       "id": "PKG-001",
       "area": "wasm-packaging-planned",
-      "title": "AfterTalkEmbed.wasm build + wasm-opt -Oz + two-station proof + scripts/wasm/web/",
-      "description": "Builds AfterTalkEmbed.wasm for wasm32-wasi, optimizes with wasm-opt -Oz, runs two-station loopback/scripted client proofs, and validates scripts/wasm/web/ browser P2P client assets.",
+      "title": "AfterTalkEmbed.wasm build + wasm-opt -Oz + two-station proof",
+      "description": "Builds AfterTalkEmbed.wasm for wasm32-wasi, optimizes with wasm-opt -Oz, and runs two-station loopback/scripted client proofs.",
       "verification": "scripts/build-wasm.sh and EmbedClientOpsTests/EmbedClientScriptedTests succeed cleanly.",
       "targets": [
         "wasm"

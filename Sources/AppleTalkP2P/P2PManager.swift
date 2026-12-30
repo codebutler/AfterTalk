@@ -31,7 +31,7 @@ public import AFPServer
 
 // MARK: - Configuration & Notifications
 
-public struct P2PNodeConfig: Codable, Equatable, Sendable {
+public struct P2PNodeConfig: Equatable, Sendable {
     public var displayName: String
     public var zoneName: String
     public var note: String
@@ -77,26 +77,6 @@ public struct P2PNodeConfig: Codable, Equatable, Sendable {
         self.advertisedServices = advertisedServices
         self.powDifficulty = powDifficulty
         self.autoLANBridge = autoLANBridge
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case displayName, zoneName, note, visibility, privacyPolicy, relays
-        case turnServer, advertisedServices, powDifficulty, autoLANBridge
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? Self.defaultLocalHostName
-        self.zoneName = try c.decodeIfPresent(String.self, forKey: .zoneName) ?? "AfterTalk"
-        self.note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
-        self.visibility = try c.decodeIfPresent(PeerVisibility.self, forKey: .visibility) ?? .unlisted
-        self.privacyPolicy = try c.decodeIfPresent(RequestPrivacyPolicy.self, forKey: .privacyPolicy) ?? .directoryAndCodes
-        let decodedRelays = try c.decodeIfPresent([String].self, forKey: .relays) ?? []
-        self.relays = decodedRelays.isEmpty ? TrysteroTopics.defaultRelays : decodedRelays
-        self.turnServer = try c.decodeIfPresent(TURNServerConfig.self, forKey: .turnServer) ?? TURNServerConfig()
-        self.advertisedServices = try c.decodeIfPresent([String].self, forKey: .advertisedServices) ?? ["AppleShare"]
-        self.powDifficulty = try c.decodeIfPresent(Int.self, forKey: .powDifficulty) ?? 12
-        self.autoLANBridge = try c.decodeIfPresent(P2PAutoLANBridgeConfig.self, forKey: .autoLANBridge) ?? P2PAutoLANBridgeConfig()
     }
 }
 

@@ -317,8 +317,8 @@ public final class TrustStore: @unchecked Sendable {
         var blockedPeers: [BlockedPeerRecord] = []
         var inviteTokens: [OneTimeInviteToken] = []
         var ignoredCooldownUntil: [String: Date] = [:]
-        /// Newest inbox message handled per sender. Absent in files written before it existed.
-        var inboxMarks: [String: InboxMark]?
+        /// Newest inbox message handled per sender.
+        var inboxMarks: [String: InboxMark] = [:]
     }
 
     /// The newest `timestamp` handled from one sender, with the signatures seen at that second.
@@ -432,7 +432,7 @@ public final class TrustStore: @unchecked Sendable {
         let key = peerID.lowercased()
         let signature = signatureHex.lowercased()
         return lock.withLock {
-            var marks = state.inboxMarks ?? [:]
+            var marks = state.inboxMarks
             if let mark = marks[key], timestamp <= mark.timestamp {
                 guard timestamp == mark.timestamp, !mark.signatures.contains(signature),
                       mark.signatures.count < 16 else { return false }

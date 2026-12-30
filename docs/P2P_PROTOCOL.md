@@ -299,8 +299,6 @@ Published on `inboxTag(recipientPeerID)` as a Base64-encoded X25519 ephemeral se
 - **Receiver validation:** `version == 2`; `toPeerID` is the receiver's own `peerID`, so a recipient cannot pass a message on to somebody else as if it were addressed to them; the timestamp is at most **7 days** old (the inbox retention) and at most **300 seconds** in the future; PoW and signature are valid.
 - **Once only:** Relays keep inbox messages and deliver them again on every subscription. A receiver remembers what it has handled, across restarts, and ignores a message that it has seen or that is older than the newest one handled from the same peer. Otherwise an old `trust_accepted` could undo a later revocation.
 
-> **Compatibility:** Version 1 of this message (no `version`, `toPeerID` or `viaDirectory`; fields joined with `|`) had neither a recipient nor an expiry, so it could be replayed. Version 2 nodes reject it, and older nodes reject version 2. Both peers must be up to date to send trust requests, approvals, revocations and guest announcements. Peers that already trust each other are not affected: pairwise signaling, the DataChannels and Directory cards have not changed format.
-
 #### Outer X25519 Ephemeral Sealed Box (`NodeIdentity.seal` / `sealInboxBox`)
 
 Because the sender generates a fresh ephemeral X25519 keypair per message, relays cannot link the sender even across multiple inbox messages:
@@ -349,8 +347,6 @@ Published on `pairwiseTopicHash(peerA, peerB)` as NIP-01 **kind `20000`** (ephem
   "sdp": "v=0\r\no=- ... a=fingerprint:sha-256 ...",
   "candidate": null,
   "mid": null,
-  "ephemeralPublicKeyHex": null,
-  "candidates": [],
   "timestamp": 1735387200
 }
 ```
@@ -363,9 +359,7 @@ Published on `pairwiseTopicHash(peerA, peerB)` as NIP-01 **kind `20000`** (ephem
 | `sdp` | `String?` | RFC 8866 / RFC 8841 WebRTC SDP offer or answer (present for `"offer"`, `"answer"`, `"ice_restart"`) |
 | `candidate` | `String?` | Optional trickle ICE candidate line (`a=candidate:...`, present for `"candidate"`) |
 | `mid` | `String?` | Optional SDP media ID for trickle ICE (`"0"` default in browser) |
-| `ephemeralPublicKeyHex` | `String?` | Optional legacy field (unused by WebRTC DTLS-SCTP; omitted or `null`) |
-| `candidates` | `[EndpointCandidate]` | Optional legacy `{host, port, kind}` list (defaults to `[]` for WebRTC SDP signaling) |
-| `timestamp` | `Int64` | Unix epoch seconds. Required: a signal without it counts as expired. |
+| `timestamp` | `Int64` | Unix epoch seconds. Required: a signal without it is refused. |
 
 #### Freshness & Replay
 
@@ -429,8 +423,10 @@ The offerer opens two DCEP-negotiated DataChannels:
 
 | Channel Label | Ordered | Reliability | Binary / Payload | Pre-Open Queue (Native) | Purpose |
 | --- | --- | --- | --- | --- | --- |
-| **`"ddp"`** *(incoming also accepts legacy `"aftertalk-l2"`)* | `false` (`unordered = true`) | Unreliable, `maxRetransmits = 0` (PR-SCTP) | Binary (`arraybuffer` in JS) | Up to `32` frames | Raw Long-Header AppleTalk DDP datagrams (`13..599` bytes) |
+| **`"ddp"`** | `false` (`unordered = true`) | Unreliable, `maxRetransmits = 0` (PR-SCTP) | Binary (`arraybuffer` in JS) | Up to `32` frames | Raw Long-Header AppleTalk DDP datagrams (`13..599` bytes) |
 | **`"ctrl"`** | `true` (`unordered = false`) | Reliable (`unreliable = false`) | Binary UTF-8 JSON (`arraybuffer` in JS) | Up to `64` messages | `P2PControlMessage` handshake, route sync, capabilities, teardown |
+
+A native node closes the connection when more than **8 MiB** or **4096 messages** wait unread, counted over all channels. It drops `"ddp"` messages longer than 599 bytes and deletes incoming channels with another label or a repeated one.
 
 > **Why unordered + zero retransmits for `"ddp"`?** AppleTalk DDP is a best-effort datagram layer; higher layers (ATP, ASP, PAP, ADSP) implement their own retransmission and sequencing, while real-time LAN games (Marathon, Bolo, Spectre) require immediate delivery without SCTP head-of-line blocking.
 
@@ -454,7 +450,7 @@ In the browser `/demo/`, `BrowserP2PBridge` connects the in-browser `L2EthernetS
   - When `routedLinkMode` is `false` (standalone JS harnesses/tests), `BrowserP2PBridge` performs EtherTalk Phase 2 ↔ raw DDP adaptation and proxy AARP directly against `L2EthernetSwitch` (`"ddp"` DataChannel) and sends a minimal `"ctrl"` `hello` JSON message.
 - **Optional Same-Browser Multi-Tab Shortcut & Manual Copy/Paste SDP:**
   - Same-origin tabs also discover each other offline via `BroadcastChannel("aftertalk-demo-p2p-v1:<roomName>")` (`hello` / `hello-ack` / `ddp` / `ctrl` / `bye` in `routedLinkMode`, or `eth` in standalone JS mode; 3-second heartbeat, 12-second stale pruning).
-  - Manual copy/paste SDP peering (`aftertalk-offer:<base64url>` / `aftertalk-answer:<base64url>`) opens standard `"ddp"` + `"ctrl"` DataChannels in `routedLinkMode` (or legacy `"aftertalk-l2"` in standalone JS mode) for air-gapped or relay-less testing.
+  - Manual copy/paste SDP peering (`aftertalk-offer:<base64url>` / `aftertalk-answer:<base64url>`) opens standard `"ddp"` + `"ctrl"` DataChannels in `routedLinkMode` (or one `"aftertalk-l2"` channel with Ethernet frames in standalone JS mode) for air-gapped or relay-less testing.
 - **WASI C-ABI Bridge (`WASIVNetBridge.swift` ↔ `aftertalk-host.mjs`):**
   - WASI → JS imports: `aftertalk_p2p_start`, `aftertalk_p2p_update_config`, `aftertalk_p2p_stop`, `aftertalk_p2p_action` (`send_trust_request`, `connect_public_guest`, `accept_public_guest`, `approve_request`, `connect_trusted`, `revoke_peer`, `disconnect_peer`), `aftertalk_p2p_accept_signal`, `aftertalk_p2p_send_ddp`, `aftertalk_p2p_send_ctrl`.
   - JS → WASI exports: `aftertalk_p2p_set_identity_json`, `aftertalk_p2p_on_state_json` (peers, verified directory cards, per-relay statuses), `aftertalk_p2p_on_inbox_json` (unsealed & signature-verified `SignedInboxMessage` delivery into WASI `P2PManager`), `aftertalk_p2p_on_ddp_rx`, `aftertalk_p2p_on_ctrl_rx`.
@@ -582,7 +578,7 @@ Graceful teardown notification sent before closing `"ctrl"` and the WebRTC `Peer
    - Sends `hello` immediately, followed by `routesSync`:
      - If `policy.allowLocalLANBridge == true` and `AppleTalkRouter` exports one or more eligible directly-connected local routes, `routesSync` advertises those ranges and their filtered zones.
      - Otherwise (standalone or empty local table), `routesSync` advertises a single-network route `[localVirtualNetwork, localVirtualNetwork]` at `distance = 1` with `[localZoneName.isEmpty ? "*" : localZoneName]`.
-2. **Fallback on `hello`:** When a `P2PRouterPort` receives `hello` from a peer that has not yet sent `routesSync` (such as a browser `/demo/` peer, which sends only `hello`), it immediately synthesizes a 1-hop fallback route for `[virtualNetwork, virtualNetwork]` in `zoneName` (or `"*"`) and feeds it through `NetworkNumberRemapper` into `AppleTalkRouter`.
+2. **Routes come only from `routesSync` and `routesDelta`:** `hello` names the peer's virtual network for information. It creates no route.
 3. **Runtime Updates:** When local routes change, `AppleTalkRouter` calls `pushExteriorUpdate(_:)` on eligible `.p2p` ports, which triggers `syncLocalRoutesToPeer()` to emit a fresh `routesSync`.
 4. **Teardown:** Receiving `goodbye` (or EOF on `incomingDDP`) closes the port and emits `ExteriorPortRoutingEvent.peerDisconnected(portID:)` so `AppleTalkRouter` withdraws all remote routes and zones immediately.
 
@@ -753,7 +749,6 @@ Executed on every inbound DDP datagram in both `P2PRouterPort` and `P2PAppleTalk
 
 - During `P2PRouterPort.open()` (before `activePorts[port.id]` is registered), `AppleTalkRouter.attachPort` passes `fallbackKind` and `fallbackPolicy` into `exportRoutesAndZones` so initial `routesSync` enforces identical isolation rules (and unknown ports fail closed with `([], [:])`).
 - **Source ownership:** An inbound datagram is dropped unless its source is a unicast node on a network that this peer advertised on `"ctrl"`, after remapping (standalone mode also accepts its key-derived virtual network). Source network 0 is dropped as well. Without this rule a guest could write the address of a trusted peer, or of the local LAN, into the source field and get that origin's access. The one addition is a router-bridged peer's own router, which sends NBP and ZIP datagrams, and only those, from its key-derived network although it advertises just the cables behind it.
-  > **Compatibility:** Older browser nodes answer NBP lookups with the address of their in-page machine, usually one in the startup range `65280...65534`, which they never advertised. A node that follows this rule still lists such a service but cannot reach it. Current browser nodes write their own virtual address into `LkUp` and `LkUp-Reply` tuples. If a browser peer's services appear but do not open, reload its page to get the current version.
 - **Reaching a standalone peer's server from a browser node:** The in-page machine answers AARP for the networks of standalone peers itself, although it also has a router. It treats the key-derived network of each connected peer, and only that one, as directly reachable, so the check that ties an AFP session to a verified hardware address asks for the peer's address and not the router's. The entry goes when the peer disconnects. Networks that a peer merely advertises are not included, so an AFP session to a server on one of them is refused in this mode.
 - `P2PManager.PeerOriginTable` maintains a lock-protected synchronous map from each peer's virtual network and remapped alias ranges to `AFPSessionOrigin`. The networks of a departed peer stay attributed to it for 10 minutes, because an ASP session can outlive the link. It powers both `AFPServerConfig.sessionOriginResolver` and `dynamicAccessResolver`.
 
@@ -891,7 +886,7 @@ pair signature    = Ed25519(client, SHA256("aftertalk-admin-pair-v2" || clientKe
 - The client sends frame 3 only if the signature of frame 2 verifies with the key that it already trusts and `channel_binding` names the channel that it sees.
 - The daemon takes the role from the key that signed. `clientPeerID` in the frame is only information.
 - The one-time secret is never sent.
-- There is no fallback to version 1. Both sides refuse a peer that does not speak version 2.
+- Both sides refuse a peer that does not speak version 2. There is no fallback to a weaker exchange.
 
 **Channel binding** (in the sense of RFC 5056) makes a forwarded handshake fail:
 

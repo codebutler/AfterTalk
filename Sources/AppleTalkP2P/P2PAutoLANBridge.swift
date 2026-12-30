@@ -32,7 +32,7 @@ public import AppleTalkRouter
 /// on the active local AppleTalk interface(s) and attaches bridged `P2PRouterPort`s to it.
 /// When P2P stops, all bridged peers disable `allowRouterBridge`, or `enabled` is turned off,
 /// the auto-started bridge is torn down cleanly without ever touching a user-managed router.
-public struct P2PAutoLANBridgeConfig: Codable, Equatable, Sendable {
+public struct P2PAutoLANBridgeConfig: Equatable, Sendable {
     /// Default starting network number for `.softSeed` EtherTalk fallback ranges
     /// (*Inside AppleTalk, 2nd Ed.*, Ch. 4 p. 4-6: valid extended range `1...65279`, avoiding
     /// the P2P remapper alias pool `40000...64999` and startup range `65280...65534`).
@@ -67,19 +67,6 @@ public struct P2PAutoLANBridgeConfig: Codable, Equatable, Sendable {
         self.interfaces = interfaces
         self.fallbackZoneName = fallbackZoneName
         self.fallbackNetworkBase = fallbackNetworkBase
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case enabled, interfaces, fallbackZoneName, fallbackNetworkBase
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
-        self.interfaces = try c.decodeIfPresent([String].self, forKey: .interfaces) ?? []
-        self.fallbackZoneName = try c.decodeIfPresent(String.self, forKey: .fallbackZoneName) ?? ""
-        self.fallbackNetworkBase = try c.decodeIfPresent(UInt16.self, forKey: .fallbackNetworkBase)
-            ?? Self.defaultFallbackNetworkBase
     }
 }
 

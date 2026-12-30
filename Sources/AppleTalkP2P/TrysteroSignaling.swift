@@ -285,53 +285,33 @@ public struct PairwiseSignalMessage: Codable, Equatable, Sendable {
         case bye = "bye"
     }
 
-    public struct EndpointCandidate: Codable, Equatable, Sendable {
-        public let host: String
-        public let port: UInt16
-        /// `"host"`, `"srflx"`, or `"relay"`
-        public let kind: String
-
-        public init(host: String, port: UInt16, kind: String) {
-            self.host = host
-            self.port = port
-            self.kind = kind
-        }
-    }
-
     public let kind: Kind
     public let fromPeerID: String
     public let sessionNonce: String
-    /// Optional legacy ephemeral X25519 key (unused by standard WebRTC DTLS-SCTP).
-    public let ephemeralPublicKeyHex: String?
     /// Standard WebRTC SDP string (RFC 8866 / RFC 8841 DataChannel offer or answer).
     public let sdp: String?
     /// Optional trickle ICE candidate line (`a=candidate:...`).
     public let candidate: String?
     /// Optional SDP media ID (`mid`) for trickle ICE candidates.
     public let mid: String?
-    /// Optional legacy endpoint candidates list (defaults to empty for WebRTC SDP signaling).
-    public let candidates: [EndpointCandidate]
+    /// Unix time in seconds. A message without it does not decode and is dropped.
     public let timestamp: Int64
 
     public init(
         kind: Kind,
         fromPeerID: String,
         sessionNonce: String,
-        ephemeralPublicKeyHex: String? = nil,
         sdp: String? = nil,
         candidate: String? = nil,
         mid: String? = nil,
-        candidates: [EndpointCandidate] = [],
         now: Date = Date()
     ) {
         self.kind = kind
         self.fromPeerID = fromPeerID.lowercased()
         self.sessionNonce = sessionNonce
-        self.ephemeralPublicKeyHex = ephemeralPublicKeyHex
         self.sdp = sdp
         self.candidate = candidate
         self.mid = mid
-        self.candidates = candidates
         self.timestamp = Int64(now.timeIntervalSince1970)
     }
 
@@ -340,13 +320,10 @@ public struct PairwiseSignalMessage: Codable, Equatable, Sendable {
         self.kind = try c.decode(Kind.self, forKey: .kind)
         self.fromPeerID = try c.decode(String.self, forKey: .fromPeerID).lowercased()
         self.sessionNonce = try c.decode(String.self, forKey: .sessionNonce)
-        self.ephemeralPublicKeyHex = try c.decodeIfPresent(String.self, forKey: .ephemeralPublicKeyHex)
         self.sdp = try c.decodeIfPresent(String.self, forKey: .sdp)
         self.candidate = try c.decodeIfPresent(String.self, forKey: .candidate)
         self.mid = try c.decodeIfPresent(String.self, forKey: .mid)
-        self.candidates = try c.decodeIfPresent([EndpointCandidate].self, forKey: .candidates) ?? []
-        // Without a timestamp the signal counts as expired (`isFresh`).
-        self.timestamp = try c.decodeIfPresent(Int64.self, forKey: .timestamp) ?? 0
+        self.timestamp = try c.decode(Int64.self, forKey: .timestamp)
     }
 
     /// Accepted age, in either direction, of a pairwise signal. It equals the tolerance for

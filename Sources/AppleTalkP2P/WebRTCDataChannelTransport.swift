@@ -43,6 +43,58 @@ private enum LibDataChannelGlobalInit {
     }
 }
 
+// MARK: - Inbound Limits
+
+/// Counts the messages that a remote peer has sent and nobody has read yet, from the
+/// libdatachannel callback up to the reader of the stream.
+///
+/// The peer decides how much it sends, and on the `"admin"` channel it has not authenticated at
+/// first, so an unread queue without a limit would let it use up the memory.
+private final class InboundBudget: @unchecked Sendable {
+    static let maxBytes = 8 * 1024 * 1024
+    static let maxMessages = 4096
+
+    private let lock = NSLock()
+    private var bytes = 0
+    private var messages = 0
+    private var overflowed = false
+
+    enum Outcome { case accepted, overflow, ignored }
+
+    /// Counts a message. The first one over the limit reports `overflow`, and all later ones are
+    /// ignored because the connection is then closing.
+    func reserve(_ byteCount: Int) -> Outcome {
+        lock.withLock {
+            if overflowed { return .ignored }
+            guard messages < Self.maxMessages, bytes + byteCount <= Self.maxBytes else {
+                overflowed = true
+                return .overflow
+            }
+            messages += 1
+            bytes += byteCount
+            return .accepted
+        }
+    }
+
+    func release(_ byteCount: Int) {
+        lock.withLock {
+            messages -= 1
+            bytes -= byteCount
+        }
+    }
+
+    /// `base` with each message released as it is read.
+    func releasing(_ base: AsyncStream<Data>) -> AsyncStream<Data> {
+        AsyncStream(unfolding: {
+            // All iterators of an `AsyncStream` read the same queue.
+            var iterator = base.makeAsyncIterator()
+            guard let message = await iterator.next() else { return nil }
+            self.release(message.count)
+            return message
+        })
+    }
+}
+
 // MARK: - Memory-Safe Handle Registry for C Callbacks
 
 /// Reference-counted callback bridge stored in ``WebRTCCallbackRegistry`` keyed by
@@ -51,14 +103,16 @@ private final class WebRTCCallbackBox: @unchecked Sendable {
     private let lock = NSLock()
     private weak var owner: WebRTCDataChannelTransport?
     private let eventContinuation: AsyncStream<Event>.Continuation
+    let budget: InboundBudget
 
     typealias Event = @Sendable (isolated WebRTCDataChannelTransport) async -> Void
 
     /// Delivers all callback events to the transport one after another in the order the
     /// callbacks ran. A `Task` per callback would not keep that order, and `"ctrl"` and
     /// `"admin"` are ordered channels whose messages carry no sequence number.
-    init(owner: WebRTCDataChannelTransport) {
+    init(owner: WebRTCDataChannelTransport, budget: InboundBudget) {
         self.owner = owner
+        self.budget = budget
         let (events, continuation) = AsyncStream.makeStream(of: Event.self)
         self.eventContinuation = continuation
         Task { [weak owner] in
@@ -237,13 +291,16 @@ private func rtcOnDCError(dc: Int32, error: UnsafePointer<CChar>?, ptr: UnsafeMu
 private func rtcOnDCMessage(dc: Int32, message: UnsafePointer<CChar>?, size: Int32, ptr: UnsafeMutableRawPointer?) {
     _ = ptr
     guard let message, let box = WebRTCCallbackRegistry.lookup(handle: dc) else { return }
-    let data: Data
-    if size >= 0 {
-        data = Data(bytes: message, count: Int(size))
-    } else {
-        // Negative size indicates a null-terminated UTF-8 text message in libdatachannel's C API.
-        data = Data(String(cString: message).utf8)
+    // A negative size means a null-terminated UTF-8 text message in libdatachannel's C API.
+    let byteCount = size >= 0 ? Int(size) : strlen(message)
+    switch box.budget.reserve(byteCount) {
+    case .accepted: break
+    case .ignored: return
+    case .overflow:
+        box.enqueue { await $0.closeAfterOverflow() }
+        return
     }
+    let data = Data(bytes: message, count: byteCount)
     box.enqueue { $0.handleDataChannelMessage(dc: dc, data: data) }
 }
 
@@ -260,6 +317,9 @@ private func rtcOnDCMessage(dc: Int32, message: UnsafePointer<CChar>?, size: Int
 public actor WebRTCDataChannelTransport: PeerChannelLink {
     /// Standard DataChannel label for unordered AppleTalk DDP datagrams.
     public static let ddpChannelLabel = "ddp"
+    /// Largest DDP datagram: a 13-byte long header and 586 bytes of data (*Inside AppleTalk,
+    /// 2nd Ed.*, Ch. 4, "DDP packet format").
+    static let maxDatagramBytes = 599
     /// Standard DataChannel label for ordered reliable P2P control messages.
     public static let ctrlChannelLabel = "ctrl"
     /// Standard DataChannel label for ordered reliable remote daemon admin & tunnels.
@@ -286,11 +346,12 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
     private var ddpDC: Int32 = -1
     private var ctrlDC: Int32 = -1
     private var adminDC: Int32 = -1
-    private var extraDCs: [Int32] = []
+    private let inboundBudget = InboundBudget()
 
     private var ddpOpen = false
     private var ctrlOpen = false
     private var adminOpen = false
+    private var isOpeningAdmin = false
     private var pcState: rtcState = RTC_NEW
     private var gatheringComplete = false
     private var lastLocalDescriptionSDP: String?
@@ -352,10 +413,10 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
         self.incomingDDP = ddpStream
         self.ddpContinuation = ddpCont
         let (ctrlStream, ctrlCont) = AsyncStream.makeStream(of: Data.self)
-        self.incomingControl = ctrlStream
+        self.incomingControl = inboundBudget.releasing(ctrlStream)
         self.ctrlContinuation = ctrlCont
         let (adminStream, adminCont) = AsyncStream.makeStream(of: Data.self)
-        self.incomingAdmin = adminStream
+        self.incomingAdmin = inboundBudget.releasing(adminStream)
         self.adminContinuation = adminCont
     }
 
@@ -392,7 +453,7 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
             iceURLs.append(Self.turnURL(for: turn))
         }
         let relayOnly = (turnConfig?.relayOnly == true)
-        let box = WebRTCCallbackBox(owner: self)
+        let box = WebRTCCallbackBox(owner: self, budget: inboundBudget)
         self.callbackBox = box
 
         let urlsCopy = iceURLs
@@ -564,9 +625,11 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
     /// WebRTC PeerConnection via SCTP/DCEP (RFC 8832) without disturbing `"ddp"` or `"ctrl"`.
     public func openAdminChannel() async throws {
         guard !isClosed, pc >= 0, let box = callbackBox else { throw PeerTransportError.closed }
-        if adminDC >= 0 { return }
+        if adminDC >= 0 || isOpeningAdmin { return }
+        isOpeningAdmin = true
+        defer { isOpeningAdmin = false }
         let handle = pc
-        let (dcHandle, alreadyOpen): (Int32, Bool) = try await runOnRTCQueue {
+        let dcHandle: Int32 = try await runOnRTCQueue {
             var adminInit = rtcDataChannelInit()
             adminInit.reliability.unordered = false
             adminInit.reliability.unreliable = false
@@ -576,21 +639,25 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
             guard dc >= 0 else {
                 throw PeerTransportError.stunFailed("rtcCreateDataChannelEx(admin) failed (\(dc))")
             }
-            WebRTCCallbackRegistry.register(handle: dc, box: box)
-            rtcSetOpenCallback(dc, rtcOnDCOpen)
-            rtcSetClosedCallback(dc, rtcOnDCClosed)
-            rtcSetErrorCallback(dc, rtcOnDCError)
-            rtcSetMessageCallback(dc, rtcOnDCMessage)
-            return (dc, rtcIsOpen(dc))
+            return dc
         }
         guard !isClosed else {
-            WebRTCCallbackRegistry.unregister(handle: dcHandle)
             await runOnRTCQueueNonThrowing {
                 detachAndDeleteDataChannel(dcHandle)
             }
             throw PeerTransportError.closed
         }
+        // Callbacks only now: an "open" event for a handle not stored yet would be ignored, and
+        // everything sent on the channel would wait forever.
         self.adminDC = dcHandle
+        WebRTCCallbackRegistry.register(handle: dcHandle, box: box)
+        let alreadyOpen: Bool = await runOnRTCQueueNonThrowing {
+            rtcSetOpenCallback(dcHandle, rtcOnDCOpen)
+            rtcSetClosedCallback(dcHandle, rtcOnDCClosed)
+            rtcSetErrorCallback(dcHandle, rtcOnDCError)
+            rtcSetMessageCallback(dcHandle, rtcOnDCMessage)
+            return rtcIsOpen(dcHandle)
+        }
         if alreadyOpen {
             await handleDataChannelOpen(dc: dcHandle)
         }
@@ -731,20 +798,17 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
         let ddpHandle = ddpDC
         let ctrlHandle = ctrlDC
         let adminHandle = adminDC
-        let extras = extraDCs
         let box = callbackBox
         pc = -1
         ddpDC = -1
         ctrlDC = -1
         adminDC = -1
-        extraDCs.removeAll()
         callbackBox = nil
 
         box?.detach()
         if ddpHandle >= 0 { WebRTCCallbackRegistry.unregister(handle: ddpHandle) }
         if ctrlHandle >= 0 { WebRTCCallbackRegistry.unregister(handle: ctrlHandle) }
         if adminHandle >= 0 { WebRTCCallbackRegistry.unregister(handle: adminHandle) }
-        for h in extras { WebRTCCallbackRegistry.unregister(handle: h) }
         if pcHandle >= 0 { WebRTCCallbackRegistry.unregister(handle: pcHandle) }
 
         await runOnRTCQueueNonThrowing {
@@ -761,7 +825,6 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
             detachAndDeleteDataChannel(ddpHandle)
             detachAndDeleteDataChannel(ctrlHandle)
             detachAndDeleteDataChannel(adminHandle)
-            for h in extras { detachAndDeleteDataChannel(h) }
             if pcHandle >= 0 {
                 _ = rtcClosePeerConnection(pcHandle)
                 _ = rtcDeletePeerConnection(pcHandle)
@@ -848,7 +911,7 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
             return
         }
         let lower = label.lowercased()
-        let isDDP = (lower == Self.ddpChannelLabel || lower == "aftertalk-l2")
+        let isDDP = (lower == Self.ddpChannelLabel)
         let isCtrl = (lower == Self.ctrlChannelLabel)
         let isAdmin = (lower == Self.adminChannelLabel)
 
@@ -859,7 +922,9 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
         } else if isAdmin && adminDC < 0 {
             adminDC = dc
         } else {
-            extraDCs.append(dc)
+            // Unknown or repeated label.
+            await runOnRTCQueueNonThrowing { detachAndDeleteDataChannel(dc) }
+            return
         }
 
         WebRTCCallbackRegistry.register(handle: dc, box: box)
@@ -921,13 +986,20 @@ public actor WebRTCDataChannelTransport: PeerChannelLink {
 
     fileprivate func handleDataChannelMessage(dc: Int32, data: Data) {
         guard !isClosed else { return }
-        if dc == ddpDC {
-            ddpContinuation.yield(data)
-        } else if dc == ctrlDC {
+        if dc == ctrlDC {
             ctrlContinuation.yield(data)
         } else if dc == adminDC {
             adminContinuation.yield(data)
+        } else {
+            // The `"ddp"` stream drops its oldest datagrams instead of waiting for its reader.
+            inboundBudget.release(data.count)
+            if dc == ddpDC, data.count <= Self.maxDatagramBytes { ddpContinuation.yield(data) }
         }
+    }
+
+    fileprivate func closeAfterOverflow() async {
+        webrtcLogger.warning("WebRTC peer \(peerID.prefix(12)) sent more unread data than allowed; closing the connection")
+        await close()
     }
 
     // MARK: - Helpers

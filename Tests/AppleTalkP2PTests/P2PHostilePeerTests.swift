@@ -264,6 +264,29 @@ struct P2PHostileSignalingTests {
         json["version"] = 1
         let old = try JSONDecoder().decode(SignedInboxMessage.self, from: JSONSerialization.data(withJSONObject: json))
         #expect(!old.verify(recipientPeerID: bob.peerID, now: now))
+        // The first format had no version and named no recipient.
+        json["version"] = nil
+        json["toPeerID"] = nil
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(SignedInboxMessage.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+    }
+
+    @Test("A presence card without a valid signature is refused")
+    func unsignedCard() throws {
+        let card = try SignedDirectoryCard(
+            identity: identity(1), displayName: "A", zoneName: "Z", note: "", accessMode: "public", services: [],
+            powDifficulty: 0, now: now
+        )
+        #expect(card.verify(minPowDifficulty: 0, now: now))
+        var json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(card)) as? [String: Any])
+        json["signatureHex"] = ""
+        let unsigned = try JSONDecoder().decode(SignedDirectoryCard.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(!unsigned.verify(minPowDifficulty: 0, now: now))
+        json["signatureHex"] = nil
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(SignedDirectoryCard.self, from: JSONSerialization.data(withJSONObject: json))
+        }
     }
 
     @Test("Swift signs the same inbox and event bytes as the browser")
@@ -283,7 +306,7 @@ struct P2PHostileSignalingTests {
         #expect(decoded.verify(recipientPeerID: bob.peerID, minRequestPowDifficulty: 8, now: now))
     }
 
-    @Test("Pairwise signals expire, and one without a timestamp is expired")
+    @Test("Pairwise signals expire, and one without a timestamp is refused")
     func pairwiseFreshness() throws {
         func signal(_ timestamp: String) throws -> PairwiseSignalMessage {
             try JSONDecoder().decode(PairwiseSignalMessage.self, from: Data(
@@ -293,7 +316,7 @@ struct P2PHostileSignalingTests {
         #expect(try !signal(",\"timestamp\":1799999699").isFresh(now: now))
         #expect(try !signal(",\"timestamp\":1800000301").isFresh(now: now))
         #expect(try !signal(",\"timestamp\":-9223372036854775808").isFresh(now: now))
-        #expect(try !signal("").isFresh(now: now))
+        #expect(throws: DecodingError.self) { try signal("") }
     }
 
     @Test("Hex decoding accepts digits only and a peer ID has one spelling")
@@ -623,6 +646,35 @@ struct P2PLinkAndGuestTests {
         #expect(received == expected)
         await alice.close()
         await bob.close()
+    }
+
+    @Test("Unread admin data is limited and closes the connection, read data is not limited", .timeLimit(.minutes(1)))
+    func inboundLimit() async throws {
+        let (alice, bob) = try transportPair()
+        let answer = try await bob.acceptOfferAndCreateAnswerSDP(alice.createOfferSDP(gatherTimeoutMs: 1200), gatherTimeoutMs: 1200)
+        try await alice.applyAnswerSDP(answer)
+        #expect(await poll { await bob.connectionState().isConnected })
+        // 12 MB, more than may wait unread, passes a reader.
+        let chunk = Data(count: 100_000)
+        let reader = Task {
+            var count = 0
+            for await message in bob.incomingAdmin {
+                count += message.count
+                if count == 120 * chunk.count { break }
+            }
+            return count
+        }
+        for _ in 0..<120 { try await alice.sendAdmin(chunk) }
+        #expect(await reader.value == 120 * chunk.count)
+        #expect(await bob.connectionState().isConnected)
+        // The same amount without a reader does not.
+        for _ in 0..<120 { try? await alice.sendAdmin(chunk) }
+        #expect(await poll { await bob.connectionState() == .offline })
+        await bob.close()
+        var kept = 0
+        for await message in bob.incomingAdmin { kept += message.count }
+        #expect(kept <= 8 * 1024 * 1024)
+        await alice.close()
     }
 
     @Test("An offer with very many rid attributes is parsed in reasonable time")

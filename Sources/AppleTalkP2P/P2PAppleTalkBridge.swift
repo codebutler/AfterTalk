@@ -405,16 +405,9 @@ public actor P2PRouterPort: RouterPort {
             return
         }
         switch msg {
-        case .hello(_, _, let zoneName, let virtualNet, _):
-            if remoteRoutes.isEmpty {
-                let fallback = P2PRouteAdvertisement(
-                    networkStart: virtualNet,
-                    networkEnd: virtualNet,
-                    distance: 1,
-                    zones: zoneName.isEmpty ? ["*"] : [zoneName]
-                )
-                await applyRemoteRoutes([fallback])
-            }
+        case .hello:
+            // Routes come from `routesSync`, which every node sends after `hello`.
+            break
 
         case .routesSync(let routes):
             remoteRoutes = routes
