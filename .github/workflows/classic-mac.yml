@@ -28,7 +28,7 @@ jobs:
 
       - name: Restore aft built from these sources
         id: aft
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: aft-bin
           key: aft-linux-swift-6.4.4-${{ hashFiles('Package.swift', 'Package.resolved', 'Sources/**') }}
@@ -41,6 +41,14 @@ jobs:
           mkdir -p aft-bin
           sudo cp -rL .build/debug/aft aft-bin/
           sudo find .build/debug/ -maxdepth 1 -name '*.resources' -exec cp -r {} aft-bin/ \;
+
+      # Saved right away so a failing test does not cost the next run a rebuild.
+      - name: Save aft
+        if: steps.aft.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: aft-bin
+          key: ${{ steps.aft.outputs.cache-primary-key }}
 
       - name: Install emulator
         run: |

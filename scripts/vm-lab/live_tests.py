@@ -15,7 +15,7 @@ servers = []
 mac = Mac("system-7.5.5", net, work, Path("/tmp/aft-assets"), shots, 71)
 try:
     mac.prepare()
-    print(subprocess.run(f"file {mac.disk}; ls -l {mac.disk}; hmount {mac.disk}; hls -la; hls -la ':System Folder:Startup Items'; hls -la ':System Folder:Extensions'; hls -la ':System Folder:Control Panels'; hls -la ':System Folder:Apple Menu Items'; humount", shell=True, capture_output=True, text=True).stdout)
+    print(subprocess.run(f"file {mac.disk}; ls -l {mac.disk}; hmount {mac.disk}; hls -la; hls -la ':System Folder:Startup Items'; hls -la ':System Folder:Extensions'; hls -la ':System Folder:Control Panels'; hls -la ':System Folder:Apple Menu Items'; humount", shell=True, capture_output=True, encoding='mac_roman').stdout)
     # AppleTalk active on the printer port
     x = bytearray(256)
     x[0x0c:0x10] = b"NuMc"; x[0x01] = 0x80
