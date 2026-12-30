@@ -1,5 +1,5 @@
 // admin-webrtc.mjs
-// Browser-side ordered/reliable WebRTC `"admin"` DataChannel and air-gapped LAN
+// Browser-side ordered/reliable WebRTC `"admin"` DataChannel and direct LAN
 // WSS `/ws` transport speaking the identical Plane 1 CBOR + Plane 2 Binary Tunnel
 // protocol as `Sources/AfterTalkDaemon/RemoteAdminSession.swift`.
 
@@ -55,7 +55,7 @@ export class BrowserAdminTransport {
   }
 
   /**
-   * Connects to an air-gapped LAN HTTPS/WSS `/ws` endpoint, performs the real
+   * Connects to a direct LAN HTTPS/WSS `/ws` endpoint, performs the real
    * CBOR `AdminDirectHandshake` (either single-use `pair` or mutual Ed25519 `auth`),
    * and fetches the live `DaemonRuntimeStatus` via Plane 1 CBOR `getStatus` RPC.
    */

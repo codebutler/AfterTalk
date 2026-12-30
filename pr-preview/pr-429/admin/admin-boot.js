@@ -4,7 +4,7 @@
 //   Classic Mac OS 9 Platinum WebAssembly app directly onto `#aftertalk-canvas`
 //   in standalone `adminMode` (no local virtual Macs booted).
 // - Manages persistent Ed25519 browser identity in IndexedDB (`admin-crypto.mjs`),
-//   real WebRTC `"admin"` DataChannel / air-gapped LAN WSS CBOR transport
+//   real WebRTC `"admin"` DataChannel / direct LAN WSS CBOR transport
 //   (`admin-webrtc.mjs`), and hash-only `#key=...` / `#aftertalk://admin/...` pre-fill.
 // - Shares the single compiled WASM module + assets staged in `../demo/` (with
 //   automatic `./` fallback when served standalone from a single folder).

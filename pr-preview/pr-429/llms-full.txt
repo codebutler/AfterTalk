@@ -1425,7 +1425,7 @@ AfterTalk’s remote control plane rides directly over the same encrypted, NAT-t
   - **Plane 1 (`0x01`):** Deterministic RFC 8949 **CBOR** typed RPCs (`DaemonRequest` / `DaemonResponse` / `DaemonEvent`) for status, service start/stop/reload, remote folder browsing, and configuration edits.
   - **Plane 2 (`0x02`):** Credit-windowed multiplexed binary tunnels (`[0x02][u32 channelID][u8 opcode][payload]`) carrying MCP JSON-RPC, streaming file uploads/downloads with incremental SHA-256 verification, AFP, AppleTalk DDP, Timbuktu Pro, Program Linking (`eppc://`), Apple Network Assistant UDP, and batched live Packet Monitor frames.
 - **Role-based access control:** Issue **`admin`** keys for full supervision and protocol access, or **`read_only`** keys for monitoring, Packet Monitor inspection, and read-only browsing.
-- **Air-gapped LAN HTTPS/WSS fallback:** On isolated networks without internet access, pass `--listen 0.0.0.0:8749` to expose the exact same CBOR + binary tunnel protocol over TLS WebSocket (`/ws`) and streaming HTTP transfers (`/api/v1/transfers/{id}`) with an auto-generated persistent self-signed X.509 P-256 certificate and SHA-256 fingerprint pinning.
+- **Direct LAN HTTPS/WSS connections:** On local networks without P2P signaling, pass `--listen 0.0.0.0:8749` to expose the exact same CBOR + binary tunnel protocol over TLS WebSocket (`/ws`) and streaming HTTP transfers (`/api/v1/transfers/{id}`) with an auto-generated persistent self-signed X.509 P-256 certificate and SHA-256 fingerprint pinning.
 
 ***
 
@@ -1482,7 +1482,7 @@ aft daemon keys revoke <peer-id-or-fingerprint>
 ## Control from the native AfterTalk app
 
 1. On a desktop host you want to manage remotely, open **Settings → Remote Management**, toggle remote management on, review **Allow MCP Tunneling** and **Allowed Root Folders**, and click **Generate Admin Key…**.
-2. On your client Mac or Linux desktop, choose **Connect to a remote AfterTalk host** right in the first-run **Setup Assistant** (or open **AfterTalk → Switch Host…**, the toolbar **Utilities ▾ → Switch Host…** menu, the Network Map Hub right-click menu, or click an `aftertalk://admin/…` invite link). Paste the key or link into the 3-line wrapping **Admin Key or Link** box and click **Connect** (air-gapped direct LAN WebSocket fields stay tucked inside the collapsed **Direct LAN Connection (Advanced)** disclosure).
+2. On your client Mac or Linux desktop, choose **Connect to a remote AfterTalk host** right in the first-run **Setup Assistant** (or open **AfterTalk → Switch Host…**, the toolbar **Utilities ▾ → Switch Host…** menu, the Network Map Hub right-click menu, or click an `aftertalk://admin/…` invite link). Paste the key or link into the 3-line wrapping **Admin Key or Link** box and click **Connect** (direct LAN WebSocket fields stay tucked inside the collapsed **Direct LAN Connection (Advanced)** disclosure).
 3. While connected to a remote host, AfterTalk displays unmistakable Classic Platinum remote indicators — the window title bar appends the host name (`AfterTalk — Studio Pi`), a sunken Finder-style header bar sits directly beneath the title bar above the toolbar (`Remote Host: Studio Pi (P2P Direct, Admin)` with the dedicated Remote Management icon and **Disconnect**), and folder pickers open the sandboxed **Choose Folder on Studio Pi** remote path browser.
 
 ![AfterTalk Setup Assistant remote host pairing step with 3-line wrapping admin key box](https://codebutler.github.io/AfterTalk/pr-preview/pr-429/gui/light/wizard-remote-host.png)
@@ -1521,7 +1521,7 @@ aft daemon keys revoke <peer-id-or-fingerprint>
 
 Manage your headless daemon from any modern browser — including Chromebooks, tablets, or locked-down workstations — using the **real WebAssembly Classic Mac OS 9 Platinum app** at `/AfterTalk/admin/` (sharing the exact same compiled WebAssembly module as `/AfterTalk/demo/`, booted directly onto a full-viewport WebGL2 canvas in standalone remote-admin mode with zero custom HTML forms and zero local virtual Macs).
 
-- Launches straight into the same 3-line wrapping **Connect to Remote Host** Platinum window (**Admin Key or Link** + **Connect**, supporting `aftadmin1…`, `aftertalk://admin/…`, and `#key=…` hash-only deep links, with air-gapped direct LAN WebSocket fields tucked under a collapsed **Direct LAN Connection (Advanced)** disclosure triangle).
+- Launches straight into the same 3-line wrapping **Connect to Remote Host** Platinum window (**Admin Key or Link** + **Connect**, supporting `aftadmin1…`, `aftertalk://admin/…`, and `#key=…` hash-only deep links, with direct LAN WebSocket fields tucked under a collapsed **Direct LAN Connection (Advanced)** disclosure triangle).
 - Once paired, transitions seamlessly on the exact same WebGL2 canvas into `AfterTalk — <Host>` with the sunken `Remote Host` bar above the toolbar.
 - Generates a persistent browser Ed25519 identity stored locally in **IndexedDB** (reconnecting automatically on reload with no repeated pairing).
 - Dynamically adapts capability gates (NetBoot, MCP, FUSE, FSKit, AirPrint) to the remote host’s reported platform capabilities rather than the browser’s sandbox.
@@ -1576,7 +1576,7 @@ AfterTalk prints `afp://127.0.0.1:<port>/Vintage` so Finder or `aft afp mount` c
 
 ***
 
-## Air-gapped LAN HTTPS/WSS fallback
+## Direct LAN Connections (HTTPS / WSS)
 
 When running on an isolated retro LAN with no internet access for WebRTC signaling, start the daemon with `--listen`:
 
@@ -2547,7 +2547,7 @@ Load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.codebu
 
 ## `aft daemon` — Headless daemon & remote management
 
-Run a single supervised multi-service headless daemon (`daemon.json` + `0600` encrypted credential vault) and control it remotely over encrypted P2P WebRTC `"admin"` channels or air-gapped LAN HTTPS/WSS.
+Run a single supervised multi-service headless daemon (`daemon.json` + `0600` encrypted credential vault) and control it remotely over encrypted P2P WebRTC `"admin"` channels or direct LAN HTTPS/WSS.
 
 | Subcommand          | Description                                                                                                                                                                                                        | Key flags                                                                                                                                                                                                                                                    |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -2560,7 +2560,7 @@ Run a single supervised multi-service headless daemon (`daemon.json` + `0600` en
 | `aft daemon remote` | Pair and operate against a remote daemon (`pair`, `status`, `browse`, `upload`, `download`, `afp-check`, `ws-status`, `mount-proxy`)                                                                               | `--peer <aft1…>`, `--endpoint <host:port\|wss://…>`, `--tls-fingerprint <sha256>`, `--identity-path <json>`                                                                                                                                                  |
 
 ```bash
-# Initialize and run with air-gapped LAN HTTPS/WSS fallback
+# Initialize and run with direct LAN HTTPS/WSS enabled
 aft daemon init --host-name "Studio Pi" --interface eth0
 aft daemon invite --role admin --label "MacBook Pro"
 aft daemon run --listen 0.0.0.0:8749 --tls-mode auto
