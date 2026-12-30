@@ -20,6 +20,7 @@
 - [Program Linking & AppleScript](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/docs/linking/): Send AppleScript commands to applications on a vintage Mac and browse their scripting dictionaries.
 - [Retro Proxy & TLS Bridge](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/docs/retro-proxy/): Browse modern HTTPS websites in Netscape, Internet Explorer, or Classilla and connect classic email, IRC, and Usenet apps to TLS 1.3 and STARTTLS servers.
 - [Internet Peering](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/docs/peers/): Link your vintage Mac network directly to a friend’s over the internet with a single invite code.
+- [Headless Daemon & Remote Control](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/docs/remote-daemon/): Run AfterTalk headlessly on a Raspberry Pi, Linux server, or headless Mac and control it securely from the native AfterTalk desktop app, Browser Admin GUI, or AI assistants.
 - [AppleTalk Router](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/docs/routing/): Route AppleTalk between Phase 1 and Phase 2 local networks and tunnel AppleTalk over IP with AURP and GlobalTalk.
 - [Dial-In & MacIP](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/docs/dial-in/): Connect a vintage Mac by serial cable, modem, or emulator (ARAP & PPP), or give LocalTalk and AppleTalk-only Macs IPv4 internet access with MacIP.
 - [Time Server](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/docs/time/): Set a vintage Mac’s clock from the computer running AfterTalk over AppleTalk or a local IP network.
@@ -1430,6 +1431,198 @@ aft p2p status
 
 See [`aft p2p`](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/docs/cli/#aft-p2p--internet-peering) in the [CLI reference](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/docs/cli/) for trust approvals, per-folder ACLs, backups, and running the headless peering daemon.
 
+# Headless Daemon & Remote Control
+
+https://codebutler.github.io/AfterTalk/pr-preview/pr-431/docs/remote-daemon/
+
+Run AfterTalk as a single always-on headless daemon (`aft daemon`) on a Raspberry Pi, Linux server, Docker container, or headless Mac mini — then manage every Classic Mac service, browse shared volumes, stream Packet Monitor captures, upload disk images, and tunnel MCP AI assistants securely from your desktop or browser with **zero port forwarding, VPNs, or SSH tunnels**.
+
+## How it works
+
+AfterTalk’s remote control plane rides directly over the same encrypted, NAT-traversing WebRTC stack used by [Internet Peering](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/docs/peers/), adding an ordered, reliable **`"admin"`** DataChannel alongside the existing `"ddp"` and `"ctrl"` channels:
+
+- **Single-key pairing (`aftadmin1…`):** Generate a one-time Bech32 invite key on the headless daemon. The daemon stores only `SHA256(oneTimeSecret)` on disk, verifies an HMAC-SHA256 + Ed25519 proof over Nostr signaling, burns the key immediately on first use, and records your client’s persistent Ed25519 `aft1…` key in `authorized_admins`.
+- **Two binary wire planes (zero base64 overhead):**
+  - **Plane 1 (`0x01`):** Deterministic RFC 8949 **CBOR** typed RPCs (`DaemonRequest` / `DaemonResponse` / `DaemonEvent`) for status, service start/stop/reload, remote folder browsing, and configuration edits.
+  - **Plane 2 (`0x02`):** Credit-windowed multiplexed binary tunnels (`[0x02][u32 channelID][u8 opcode][payload]`) carrying MCP JSON-RPC, streaming file uploads/downloads with incremental SHA-256 verification, AFP, AppleTalk DDP, Timbuktu Pro, Program Linking (`eppc://`), Apple Network Assistant UDP, and batched live Packet Monitor frames.
+- **Role-based access control:** Issue **`admin`** keys for full supervision and protocol access, or **`read_only`** keys for monitoring, Packet Monitor inspection, and read-only browsing.
+- **Direct LAN HTTPS/WSS connections:** On local networks without P2P signaling, pass `--listen 0.0.0.0:8749` to expose the exact same CBOR + binary tunnel protocol over TLS WebSocket (`/ws`) and streaming HTTP transfers (`/api/v1/transfers/{id}`) with an auto-generated persistent self-signed X.509 P-256 certificate and SHA-256 fingerprint pinning.
+
+***
+
+## Set up a headless daemon
+
+### 1. Initialize configuration and encrypted vault
+
+```bash
+# Create daemon.json and a 0600 ChaCha20-Poly1305 encrypted credential vault
+aft daemon init --host-name "Studio Pi" --interface eth0
+
+# Store service passwords securely in the vault (never plaintext in daemon.json)
+printf 'my-afp-password\n' | aft daemon config set-secret afp.admin --value-stdin
+
+# Add a supervised service
+aft daemon config add-service afp_server --config-json '{
+  "server_name": "Studio Pi",
+  "enable_tcp": true,
+  "tcp_port": 548,
+  "allow_guest": true,
+  "auth_user": "admin",
+  "auth_pass_secret": "afp.admin",
+  "volumes": [{"local_path": "/srv/shares/Vintage", "name": "Vintage"}]
+}'
+```
+
+### 2. Run under systemd, launchd, Docker, or Raspberry Pi appliance
+
+```bash
+# Run directly in the foreground (SIGHUP hot-reloads daemon.json; SIGTERM shuts down cleanly)
+aft daemon run
+
+# Or run the turnkey Raspberry Pi OS installer (sets up systemd + prints your first pairing key)
+sudo ./deploy/raspberry-pi/install-pi-daemon.sh --host-name "Studio Pi" --interface eth0
+```
+
+Reference templates for Linux (`systemd`), macOS (`launchd`), Docker (`Dockerfile` & `docker-compose.yml`), and Debian `.deb` appliance builds live in [`deploy/`](https://github.com/codebutler/AfterTalk/tree/main/deploy).
+
+### 3. Generate a single-use pairing key
+
+```bash
+aft daemon invite --role admin --label "MacBook Pro"
+```
+
+Manage paired keys anytime from the daemon:
+
+```bash
+aft daemon keys list
+aft daemon keys revoke <peer-id-or-fingerprint>
+```
+
+***
+
+## Control from the native AfterTalk app
+
+1. On a desktop host you want to manage remotely, open **Settings → Remote Management**, toggle remote management on, review **Allow Remote Management over P2P**, **Allow MCP Tunneling**, **Allow Direct LAN Connections**, and **Allowed Remote Browse Folders**, and click **Add…** beneath **Authorized Admin Keys** to generate a one-time key.
+2. On your client Mac or Linux desktop, choose **Connect to a remote host** right in the first-run **Setup Assistant** (or open **AfterTalk → Switch Host…**, the toolbar **Utilities ▾ → Switch Host…** menu, the Network Map Hub right-click menu, or click an `aftertalk://admin/…` invite link). Paste the key or link into the 3-line wrapping **Admin Key or Link** box and click **Connect** (optional direct LAN WebSocket URL entry stays tucked inside the collapsed **Direct LAN Connection (Advanced)** disclosure, using Trust-On-First-Use certificate pinning so you never have to type SHA-256 fingerprints manually).
+3. While connected to a remote host, AfterTalk displays unmistakable Classic Platinum remote indicators — the window title bar appends the host name (`AfterTalk — Studio Pi`), a sunken Finder-style header bar sits directly beneath the title bar above the toolbar (`Connected to Studio Pi` in Charcoal 12pt with transport and role details on hover, plus the dedicated Remote Management icon and **Disconnect**), and folder pickers open the sandboxed **Choose Folder on Studio Pi** remote path browser.
+
+![AfterTalk Setup Assistant remote host pairing step with 3-line wrapping admin key box](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/gui/light/wizard-remote-host.png)
+![AfterTalk Setup Assistant remote host pairing step with 3-line wrapping admin key box](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/gui/dark/wizard-remote-host.png)
+
+*First-run Setup Assistant — Connect to Remote Host*
+
+![Remote Management settings in AfterTalk showing Authorized Admin Keys, Add and Revoke actions, Allow MCP Tunneling, and Allowed Root Folders](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/gui/light/remote-management-settings.png)
+![Remote Management settings in AfterTalk showing Authorized Admin Keys, Add and Revoke actions, Allow MCP Tunneling, and Allowed Root Folders](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/gui/dark/remote-management-settings.png)
+
+*Settings → Remote Management on a managed host*
+
+![Add Admin Key modal in AfterTalk showing Label, Role, Generate, and 3-line wrapping admin key with Copy Key](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/gui/light/add-admin-key-modal.png)
+![Add Admin Key modal in AfterTalk showing Label, Role, Generate, and 3-line wrapping admin key with Copy Key](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/gui/dark/add-admin-key-modal.png)
+
+*Add Admin Key modal*
+
+![AfterTalk connected to a remote headless daemon showing the sunken Connected to Studio Pi header bar and remote Network Map](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/gui/light/remote-client-main.png)
+![AfterTalk connected to a remote headless daemon showing the sunken Connected to Studio Pi header bar and remote Network Map](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/gui/dark/remote-client-main.png)
+
+*Connected to a remote host in AfterTalk*
+
+![Host Switcher dialog in AfterTalk listing This Mac (Local) and paired remote daemons](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/gui/light/host-switcher.png)
+![Host Switcher dialog in AfterTalk listing This Mac (Local) and paired remote daemons](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/gui/dark/host-switcher.png)
+
+*AfterTalk → Switch Host… dialog (default single-box view)*
+
+![Host Switcher dialog with Direct LAN Connection (Advanced) expanded showing WebSocket URL input](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/gui/light/host-switcher-advanced.png)
+![Host Switcher dialog with Direct LAN Connection (Advanced) expanded showing WebSocket URL input](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/gui/dark/host-switcher-advanced.png)
+
+*Switch Host… with Direct LAN Connection (Advanced) expanded*
+
+![Trust Certificate dialog in AfterTalk displaying the daemon's self-signed TLS SHA-256 fingerprint for Trust-On-First-Use verification](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/gui/light/trust-certificate-tofu.png)
+![Trust Certificate dialog in AfterTalk displaying the daemon's self-signed TLS SHA-256 fingerprint for Trust-On-First-Use verification](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/gui/dark/trust-certificate-tofu.png)
+
+*Trust-On-First-Use (TOFU) certificate confirmation dialog for direct LAN connections*
+
+![Choose Folder on Studio Pi remote path browser dialog in AfterTalk](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/gui/light/remote-folder-browser.png)
+![Choose Folder on Studio Pi remote path browser dialog in AfterTalk](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/gui/dark/remote-folder-browser.png)
+
+*Remote host folder browser dialog*
+
+***
+
+## Browser Admin GUI (`/admin/`)
+
+Manage your headless daemon from any modern browser — including Chromebooks, tablets, or locked-down workstations — using the **real WebAssembly Classic Mac OS 9 Platinum app** at `/AfterTalk/admin/` (sharing the exact same compiled WebAssembly module as `/AfterTalk/demo/`, booted directly onto a full-viewport WebGL2 canvas in standalone remote-admin mode with zero custom HTML forms, zero fake browser menu bar, and zero local virtual Macs).
+
+- Launches straight into the pure-P2P 3-line wrapping **Connect to Remote Host** Platinum window (**Admin Key or Link** + **Connect**, supporting `aftadmin1…`, `aftertalk://admin/…`, and `#key=…` hash-only deep links — P2P WebRTC automatically picks direct LAN ICE candidates when on the same network).
+- Once paired, transitions seamlessly on the exact same WebGL2 canvas into `AfterTalk — <Host>` with the sunken `Connected to <Host>` bar above the toolbar.
+- Generates a persistent browser Ed25519 identity stored locally in **IndexedDB** (reconnecting automatically on reload with no repeated pairing).
+- Dynamically adapts capability gates (NetBoot, MCP, FUSE, FSKit, AirPrint) to the remote host’s reported platform capabilities rather than the browser’s sandbox.
+
+![AfterTalk Browser Admin GUI pairing screen in Classic Platinum](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/gui/light/browser-admin-pair.png)
+![AfterTalk Browser Admin GUI pairing screen in Classic Platinum](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/gui/dark/browser-admin-pair.png)
+
+*Browser Admin GUI (`/admin/`) pairing screen*
+
+![AfterTalk Browser Admin GUI connected to a remote headless daemon showing live supervised services](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/gui/light/browser-admin-connected.png)
+![AfterTalk Browser Admin GUI connected to a remote headless daemon showing live supervised services](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/gui/dark/browser-admin-connected.png)
+
+*Browser Admin GUI connected to a remote daemon*
+
+***
+
+## Tunnel MCP AI assistants (`aft mcp --remote`)
+
+Point Claude Desktop, Claude Code, Codex, Cursor, or VS Code at your remote headless daemon without SSH tunnels or exposed HTTP ports:
+
+```bash
+# First-time pair and start stdio MCP bridge
+aft mcp --pair aftadmin1... --remote-endpoint 192.168.1.50:8749
+
+# Reconnect using the paired Ed25519 identity
+aft mcp --remote aft1... --remote-endpoint 192.168.1.50:8749
+```
+
+Standard MCP JSON-RPC 2.0 frames stream directly through an encrypted remote tunnel; the daemon enforces `allow_mcp_tunneling` and automatically locks `read_only` keys to read-only MCP tools.
+
+***
+
+## Local Finder & FUSE mount forwarding
+
+Mount a vintage Mac or NAS volume served behind a remote daemon directly in **macOS Finder (FSKit)** or **Linux FUSE 3** using a local loopback DSI proxy over the encrypted tunnel:
+
+```bash
+aft daemon remote mount-proxy \
+  --peer aft1... \
+  --endpoint wss://192.168.1.50:8749/ws \
+  --tls-fingerprint AA:BB:CC:... \
+  --identity-path ~/.config/aftertalk/client-id.json \
+  --afp-host 127.0.0.1 --afp-port 548 --volume "Vintage"
+```
+
+AfterTalk prints `afp://127.0.0.1:<port>/Vintage` so Finder or `aft afp mount` can attach transparently through the remote daemon.
+
+***
+
+## Direct LAN Connections (HTTPS / WSS)
+
+When running on a local network without internet access, start the daemon with `--listen`:
+
+```bash
+# Auto-generates persistent self-signed X.509 P-256 cert + prints SHA-256 fingerprint
+aft daemon run --listen 0.0.0.0:8749 --tls-mode auto
+
+# Verify from a client with strict SHA-256 certificate pinning
+aft daemon remote ws-status wss://192.168.1.50:8749/ws \
+  --pair aftadmin1... \
+  --tls-fingerprint AA:BB:CC:... \
+  --identity-path ~/.config/aftertalk/client-id.json
+```
+
+Supported `--tls-mode` values:
+
+- `auto` *(default)* — generates and persists a self-signed X.509 v3 ECDSA P-256 certificate (`lan-tls-cert.pem` / `0600` `lan-tls-key.pem`) next to `daemon.json` and reports its SHA-256 fingerprint in `daemon-status.json` and `/healthz`.
+- `custom` — uses your own PEM files via `--tls-cert` and `--tls-key`.
+- `proxy` — serves plain HTTP/WS behind an existing TLS-terminating reverse proxy (such as Caddy or Nginx).
+
 # AppleTalk Router
 
 https://codebutler.github.io/AfterTalk/pr-preview/pr-431/docs/routing/
@@ -2376,6 +2569,37 @@ For background services on macOS without keeping the desktop app open, save a La
 
 Load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.codebutler.aftertalk.proxy.plist`.
 
+***
+
+## `aft daemon` — Headless daemon & remote management
+
+Run a single supervised multi-service headless daemon (`daemon.json` + `0600` encrypted credential vault) and control it remotely over encrypted P2P WebRTC `"admin"` channels or direct LAN HTTPS/WSS.
+
+| Subcommand          | Description                                                                                                                                                                                                        | Key flags                                                                                                                                                                                                                                                    |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `aft daemon init`   | Initialize versioned `daemon.json` and `0600` ChaCha20-Poly1305 credential vault                                                                                                                                   | `--config <path>`, `--host-name <name>`, `--interface <iface>`, `--force`                                                                                                                                                                                    |
+| `aft daemon run`    | Run the multi-service daemon supervisor in the foreground (`SIGHUP` hot-reload, `SIGTERM` clean shutdown)                                                                                                          | `--config <path>`, `--status-file <path>`, `--interface <iface>`, `--admin-port <port>`, `--admin-bind <host>`, `--listen <host:port>`, `--tls-mode <auto\|custom\|proxy>`, `--tls-cert <pem>`, `--tls-key <pem>`, `--admin-assets-dir <dir>`, `--auto-init` |
+| `aft daemon status` | Inspect live running daemon PID, supervised services, peer ID, and LAN endpoint                                                                                                                                    | `--config <path>`, `--status-file <path>`, `--json`                                                                                                                                                                                                          |
+| `aft daemon config` | Inspect, validate, edit supervised services, and store/read encrypted vault secrets (`path`, `show`, `validate`, `add-service`, `remove-service`, `enable-service`, `disable-service`, `set-secret`, `get-secret`) | `--config <path>`, `--config-json <json>`, `--value-stdin`                                                                                                                                                                                                   |
+| `aft daemon invite` | Generate a single-use `aftadmin1…` pairing key (persists only `SHA256(secret)`, burned on first use)                                                                                                               | `--config <path>`, `--role <admin\|read_only>`, `--label <name>`, `--ttl-minutes <n>`, `--json`                                                                                                                                                              |
+| `aft daemon keys`   | List or revoke paired remote administrator Ed25519 keys (`list`, `revoke <peer-or-fp>`)                                                                                                                            | `--config <path>`, `--json`                                                                                                                                                                                                                                  |
+| `aft daemon remote` | Pair and operate against a remote daemon (`pair`, `status`, `browse`, `upload`, `download`, `afp-check`, `ws-status`, `mount-proxy`)                                                                               | `--peer <aft1…>`, `--endpoint <host:port\|wss://…>`, `--tls-fingerprint <sha256>`, `--identity-path <json>`                                                                                                                                                  |
+
+```bash
+# Initialize and run with direct LAN HTTPS/WSS enabled
+aft daemon init --host-name "Studio Pi" --interface eth0
+aft daemon invite --role admin --label "MacBook Pro"
+aft daemon run --listen 0.0.0.0:8749 --tls-mode auto
+
+# Verify remote status over fingerprint-pinned WSS and expose local AFP mount proxy
+aft daemon remote ws-status wss://192.168.1.50:8749/ws --peer aft1... \
+  --tls-fingerprint AA:BB:... --identity-path ~/.config/aftertalk/client-id.json
+aft daemon remote mount-proxy --peer aft1... --endpoint wss://192.168.1.50:8749/ws \
+  --tls-fingerprint AA:BB:... --identity-path ~/.config/aftertalk/client-id.json --volume "Vintage"
+```
+
+See [Headless Daemon & Remote Control](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/docs/remote-daemon/) for full setup, Browser Admin GUI (`/admin/`), and Raspberry Pi appliance packaging.
+
 # MCP & AI assistants
 
 https://codebutler.github.io/AfterTalk/pr-preview/pr-431/docs/mcp/
@@ -2584,6 +2808,28 @@ AI assistants can inspect active Classic Mac multiplayer game lobbies, AEP laten
 - `p2p_configure` accepts `auto_lan_bridge` (boolean, default `true`) and optional `auto_lan_bridge_interfaces` (array of local AppleTalk interfaces such as `en0`, `ltoudp`, or `tashtalk@/dev/...`) to control automatic safe soft-seed LAN bridging for bridged trusted peers.
 
 Standalone mode communicates over standard input and output (or `--transport http`) outside the desktop app’s **Clients** list. With the `services` or `all` profile, assistants can start, stop, inspect, and control background services — including AppleShare, **Scheduled Incremental Backups** (`kind: "backup"`, with `list_jobs`, `add_job`, `remove_job`, `run_now`, `cancel`, `list_snapshots`, and `refresh` via `service_action`), virtual printers, the **AirPrint / IPP 2.0 Bridge** (`kind: "airprint_bridge"`, with `list_printers` and `list_jobs` actions via `service_action`), Retro Proxy, MacIP, Time, NetBoot, Router, and Dial-In. See [`aft mcp`](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/docs/cli/#aft-mcp--model-context-protocol-server) for every profile, pacing, and HTTP flag.
+
+## Control a remote headless daemon (`aft mcp --remote`)
+
+Connect local AI clients (Claude Desktop, Claude Code, Codex, Cursor, VS Code) to a remote headless AfterTalk host over its encrypted remote tunnel — with zero port forwarding or SSH tunnels:
+
+```json title="claude_desktop_config.json"
+{
+  "mcpServers": {
+    "aftertalk-pi": {
+      "command": "aft",
+      "args": [
+        "mcp",
+        "--remote", "aft1...",
+        "--remote-endpoint", "192.168.1.50:8749",
+        "--identity-path", "~/.config/aftertalk/client-id.json"
+      ]
+    }
+  }
+}
+```
+
+For first-time pairing, pass `--pair aftadmin1...` once to register the client’s Ed25519 identity on the daemon. The daemon enforces `allow_mcp_tunneling` from `daemon.json` and automatically restricts `read_only` keys to read-only MCP tools. See [Headless Daemon & Remote Control](https://codebutler.github.io/AfterTalk/pr-preview/pr-431/docs/remote-daemon/).
 
 ## Real-hardware service & transport options
 
