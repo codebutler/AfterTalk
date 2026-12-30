@@ -239,8 +239,8 @@ sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft              # 
 sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft copy-7.5.5   # one test
 ```
 
-The ROM and disk images are the browser demo's, listed in `scripts/wasm/demo/machines.json`. They are downloaded to `/tmp/aft-assets` and never committed. Every test gets its own bridge, servers and copy of the disk, so the tests cannot affect each other.
+The ROM and disk images are the browser demo's, listed in `scripts/wasm/demo/machines.json`. They are downloaded to `/var/cache/aft-live/assets` and never committed. Every test gets its own bridge, servers and copy of the disk, so the tests cannot affect each other.
 
-Screenshots of each step go to `/tmp/aft-live-shots`, and the workflow uploads them as the `classic-mac-screenshots` artifact. `--print-screenshots` also writes them to the log as base64, for places that can read job logs but not artifacts.
+Screenshots of each step go to `/var/cache/aft-live/shots`, and the workflow uploads them as the `classic-mac-screenshots` artifact. `--print-screenshots` also writes them to the log as base64, for places that can read job logs but not artifacts.
 
 To add a Mac that Basilisk II can run, add it to `machines.json`, describe where things are on its screen in a `Desktop` in `live_tests.py`, and list its tests in `TESTS`.

@@ -40,6 +40,9 @@ SERVER_NAME = "AfterTalk"
 VOLUME_NAME = "AfterTalk Shared"
 PRINTER_NAME = "AfterTalk LaserWriter"
 
+# The tests run as root, so their files stay out of /tmp, where any user could plant some first.
+ROOT = Path("/var/cache/aft-live")
+
 Point = Tuple[int, int]
 
 
@@ -406,9 +409,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("tests", nargs="*", metavar="test", help=f"tests to run (default: all): {', '.join(TESTS)}")
     parser.add_argument("--aft", type=Path, required=True, help="the aft binary to test")
-    parser.add_argument("--work", type=Path, default=Path("/tmp/aft-live"), help="scratch directory")
-    parser.add_argument("--cache", type=Path, default=Path("/tmp/aft-assets"), help="downloaded ROMs and disk images")
-    parser.add_argument("--shots", type=Path, default=Path("/tmp/aft-live-shots"), help="screenshot directory")
+    parser.add_argument("--work", type=Path, default=ROOT / "work", help="scratch directory")
+    parser.add_argument("--cache", type=Path, default=ROOT / "assets", help="downloaded ROMs and disk images")
+    parser.add_argument("--shots", type=Path, default=ROOT / "shots", help="screenshot directory")
     parser.add_argument("--print-screenshots", action="store_true", help="also write screenshots to the log as base64")
     args = parser.parse_args()
     names = args.tests or list(TESTS)

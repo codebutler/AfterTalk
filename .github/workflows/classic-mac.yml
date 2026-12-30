@@ -9,6 +9,7 @@ on:
     paths: &paths
       - 'Sources/**'
       - 'Package.*'
+      - 'Packages/**'
       - 'scripts/vm-lab/live_*'
       - 'scripts/wasm/demo/machines.json'
       - '.github/workflows/classic-mac.yml'
@@ -33,7 +34,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: aft-bin
-          key: aft-linux-swift-6.4.4-${{ hashFiles('Package.swift', 'Package.resolved', 'Sources/**') }}
+          key: aft-linux-swift-6.4.4-${{ hashFiles('Package.swift', 'Package.resolved', 'Packages/**', 'Sources/**') }}
 
       - name: Build aft
         if: steps.aft.outputs.cache-hit != 'true'
@@ -66,5 +67,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: classic-mac-screenshots
-          path: /tmp/aft-live-shots
+          path: /var/cache/aft-live/shots
           if-no-files-found: ignore

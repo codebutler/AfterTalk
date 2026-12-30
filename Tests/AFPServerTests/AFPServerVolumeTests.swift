@@ -143,15 +143,23 @@ struct LocalFilesystemVolumeTests {
         for name in ["One.txt", "Two.txt", "._Two.txt", "Folder/Three.txt"] {
             try Data("x".utf8).write(to: tempDir.appendingPathComponent(name))
         }
+        // Links that dangle or lead out of the share are not listed, so they are not counted.
+        for (name, target) in [("Inside", "One.txt"), ("Dangling", "Missing"), ("Outside", "/")] {
+            for folder in [tempDir, folder] {
+                try FileManager.default.createSymbolicLink(
+                    atPath: folder.appendingPathComponent(name).path,
+                    withDestinationPath: target == "One.txt" ? tempDir.appendingPathComponent(target).path : target)
+            }
+        }
 
         let volume = LocalFilesystemVolume(name: "Test", volumeID: 1, rootPath: tempDir, readOnly: false)
 
         let root = try await volume.getFileDirParams(directoryID: 2, path: "")
-        #expect(root.offspringCount == 3)
+        #expect(root.offspringCount == 4)
         let listed = try await volume.enumerate(directoryID: 2, path: "")
-        #expect(listed.count == 3)
+        #expect(listed.count == 4)
         let inner = try await volume.getFileDirParams(directoryID: 2, path: "Folder")
-        #expect(inner.offspringCount == 1)
+        #expect(inner.offspringCount == 2)
     }
 
     @Test("LocalFilesystemVolume read-only mode")

@@ -18,6 +18,7 @@ import binascii
 import hashlib
 import json
 import os
+import secrets
 import shutil
 import signal
 import struct
@@ -116,6 +117,13 @@ def appletalk_pram() -> bytes:
     # Network connection: 'adev' resource 10, EtherTalk Phase 2. Found by experiment.
     pram[0xE0:0xE4] = bytes([0x00, 0xF1, 0x00, 0x0A])
     return bytes(pram)
+
+
+def x_authority(cookie: bytes) -> bytes:
+    """An Xauthority file (libXau's Xauth(3) format) whose one cookie fits any display."""
+    any_display = b"\xff\xff"  # FamilyWild
+    fields = (b"", b"", b"MIT-MAGIC-COOKIE-1", cookie)  # Address, display number, name, data
+    return any_display + b"".join(struct.pack(">H", len(field)) + field for field in fields)
 
 
 def macbinary(name: str, data: bytes, resource: bytes) -> bytes:
@@ -265,7 +273,8 @@ class Mac:
         self._cache = cache_dir
         self._processes: List[subprocess.Popen] = []
         self._shot = 0
-        self._env = {**os.environ, "DISPLAY": self.display, "SDL_VIDEODRIVER": "x11", "SDL_AUDIODRIVER": "dummy"}
+        self._env = {**os.environ, "DISPLAY": self.display, "SDL_VIDEODRIVER": "x11", "SDL_AUDIODRIVER": "dummy",
+                     "XAUTHORITY": str(self.dir / "xauthority")}
 
     # Setup
 
@@ -310,7 +319,12 @@ class Mac:
 
     def boot(self) -> None:
         log(f"{self.id}: booting")
-        self._spawn(["Xvfb", self.display, "-screen", "0", f"{self.width}x{self.height}x24", "-ac", "-noreset"], "xvfb")
+        # Only processes that can read this cookie may use the display.
+        authority = self.dir / "xauthority"
+        authority.touch(mode=0o600)
+        authority.write_bytes(x_authority(secrets.token_bytes(16)))
+        self._spawn(["Xvfb", self.display, "-screen", "0", f"{self.width}x{self.height}x24", "-noreset",
+                     "-auth", str(authority)], "xvfb")
         wait_until("Xvfb", lambda: self._x(["xdotool", "getdisplaygeometry"], check=False).returncode == 0, 15)
         self._spawn(["BasiliskII", "--config", str(self.dir / "prefs")], "emulator")
         # With no window manager, SDL takes the keyboard focus itself once its window is up.

@@ -867,7 +867,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
             info.modificationDate = afpTimestamp(from: Date())
             // The System 7.5 Finder trusts this count when a whole volume is dragged to another
             // disk: with 0 it makes an empty folder and never asks for the contents.
-            info.offspringCount = offspringCount(ofDirectoryAt: rootPath)
+            info.offspringCount = offspringCount(ofDirectoryAt: rootPath, relativePath: "")
             logger.debug("getFileDirParams: returning root directory info")
             return info
         }
@@ -1589,20 +1589,28 @@ public actor LocalFilesystemVolume: AFPServerVolume {
                 }
                 #endif
             }
-            info.offspringCount = offspringCount(ofDirectoryAt: url)
+            info.offspringCount = offspringCount(ofDirectoryAt: url, relativePath: relativePath)
         }
 
         return info
     }
 
     /// Offspring Count (directory bitmap bit 9): the files and directories directly inside a
-    /// directory, leaving out the dot files that ``enumerate(directoryID:path:)`` hides
+    /// directory, leaving out what ``enumerate(directoryID:path:)`` leaves out: dot files, and
+    /// links that dangle or lead out of the share
     /// (*Inside AppleTalk*, 2nd Ed., Ch. 13, directory parameters, pp. 13-15–13-16).
     ///
     /// The field is two bytes, so larger directories report 65,535.
-    private func offspringCount(ofDirectoryAt url: URL) -> UInt16 {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
-        return UInt16(clamping: names.count { !$0.hasPrefix(".") })
+    private func offspringCount(ofDirectoryAt url: URL, relativePath: String) -> UInt16 {
+        let contents = (try? FileManager.default.contentsOfDirectory(
+            at: url, includingPropertiesForKeys: [.isSymbolicLinkKey])) ?? []
+        return UInt16(clamping: contents.count { item in
+            let name = item.lastPathComponent
+            if name.hasPrefix(".") { return false }
+            // Only a link can lead out, and checking every file would slow down large folders.
+            let isLink = (try? item.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink ?? true
+            return !isLink || (try? contained(join(relativePath, name))) != nil
+        })
     }
 
     private func afpTimestamp(from date: Date) -> UInt32 {
