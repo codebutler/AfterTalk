@@ -438,8 +438,11 @@ def test_friends(lab: Lab) -> None:
 
     for name, icon in zip(FRIENDS, lab.at.friend_volumes):
         log(f"Copying {name}'s files to the Mac's hard disk")
+        start = friends[name].size()
         lab.mac.act(lambda: lab.mac.drag(icon, lab.at.hard_disk), 120)
-        lab.mac.wait_stable(6, 120)
+        friends[name].wait_for("CloseFork", 60, since=start)
+        # Mac OS 8.1 redraws a shared volume's icon every few seconds, so don't ask for longer.
+        lab.mac.wait_stable(3, 120)
         lab.mac.screenshot(f"copied-{name.lower()}")
 
     lab.shut_down()
