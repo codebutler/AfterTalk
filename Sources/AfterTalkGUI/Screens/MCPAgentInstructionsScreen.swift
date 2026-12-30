@@ -191,8 +191,17 @@ struct MCPAgentInstructionsView: Screen {
         }
     }
 
-    /// One labeled read-only monospace code well with a fixed-width, right-aligned Copy button
-    /// that swaps its label in place (`"Copy JSON"` → `"Copied!"`) without shifting layout.
+    /// Vertical frame padding for single-line command/URL wells so the monospace text sits
+    /// cleanly centered with equal top and bottom interior margins (14px top / 14px bottom @2x).
+    private let singleLineWellPadY: Float = 6
+    /// Total vertical padding added to single-line command/URL well height so top & bottom
+    /// margins around the monospace glyphs are optically identical.
+    private let singleLineWellExtraHeight: Float = 14
+
+    /// One labeled read-only monospace code well with a fixed-width Copy button that swaps
+    /// its label in place (`"Copy Command"` → `"Copied!"`) without shifting layout.
+    /// Single-line command/URL wells place the Copy button cleanly below the input well;
+    /// multi-line JSON/TOML config blocks keep it on the label header row.
     @UIBuilder
     private func renderSnippet(_ snippet: MCPAgentSnippet, innerWidth: Float) -> Void {
         let copyW = copyButtonWidth
@@ -200,30 +209,59 @@ struct MCPAgentInstructionsView: Screen {
         let label = isCopied
             ? "Copied!###\(idPrefix)_copy_\(snippet.id)"
             : "\(snippet.copyLabel)###\(idPrefix)_copy_\(snippet.id)"
-
-        Caption(snippet.title).alignTextToFramePadding()
-        SameLine(offsetFromStartX: max(0, innerWidth - copyW))
-        Button(label, size: ImVec2(copyW, 0)) { [self] in
-            state.copy(snippet)
-        }
-
+        let isSingleLine = snippet.lineCount == 1
         let isDark = UI.isDarkMode
-        MonospaceScope { [self] in
-            HighlightedTextView(
-                "##\(idPrefix)_snippet_\(snippet.id)",
-                text: snippet.text,
-                size: ImVec2(innerWidth, wellHeight(for: snippet, innerWidth: innerWidth))
-            ) { _ in
-                state.highlightedSpans(for: snippet, darkMode: isDark)
-            }
-            .contextMenu { [self] in
-                MenuItem(snippet.copyLabel) { [self] in
-                    state.copy(snippet)
+
+        if isSingleLine {
+            Caption(snippet.title)
+
+            MonospaceScope { [self] in
+                HighlightedTextView(
+                    "##\(idPrefix)_snippet_\(snippet.id)",
+                    text: snippet.text,
+                    size: ImVec2(innerWidth, wellHeight(for: snippet, innerWidth: innerWidth))
+                ) { _ in
+                    state.highlightedSpans(for: snippet, darkMode: isDark)
                 }
+                .contextMenu { [self] in
+                    MenuItem(snippet.copyLabel) { [self] in
+                        state.copy(snippet)
+                    }
+                }
+                .styleVar(ImGuiStyleVar(ImGuiStyleVar_FramePadding.rawValue), ImVec2(6, singleLineWellPadY))
+                .styleColor(ImGuiCol(ImGuiCol_FrameBg.rawValue), UI.platinumDocumentBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_FrameBgHovered.rawValue), UI.platinumDocumentBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_FrameBgActive.rawValue), UI.platinumDocumentBgColor)
             }
-            .styleColor(ImGuiCol(ImGuiCol_FrameBg.rawValue), UI.platinumDocumentBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_FrameBgHovered.rawValue), UI.platinumDocumentBgColor)
-            .styleColor(ImGuiCol(ImGuiCol_FrameBgActive.rawValue), UI.platinumDocumentBgColor)
+
+            Spacing()
+            Button(label, size: ImVec2(copyW, 0)) { [self] in
+                state.copy(snippet)
+            }
+        } else {
+            Caption(snippet.title).alignTextToFramePadding()
+            SameLine(offsetFromStartX: max(0, innerWidth - copyW))
+            Button(label, size: ImVec2(copyW, 0)) { [self] in
+                state.copy(snippet)
+            }
+
+            MonospaceScope { [self] in
+                HighlightedTextView(
+                    "##\(idPrefix)_snippet_\(snippet.id)",
+                    text: snippet.text,
+                    size: ImVec2(innerWidth, wellHeight(for: snippet, innerWidth: innerWidth))
+                ) { _ in
+                    state.highlightedSpans(for: snippet, darkMode: isDark)
+                }
+                .contextMenu { [self] in
+                    MenuItem(snippet.copyLabel) { [self] in
+                        state.copy(snippet)
+                    }
+                }
+                .styleColor(ImGuiCol(ImGuiCol_FrameBg.rawValue), UI.platinumDocumentBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_FrameBgHovered.rawValue), UI.platinumDocumentBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_FrameBgActive.rawValue), UI.platinumDocumentBgColor)
+            }
         }
         Spacing()
     }
@@ -238,14 +276,18 @@ struct MCPAgentInstructionsView: Screen {
         return max(112, ceil(widest + 28))
     }
 
-    /// Height of a code well: monospace text block + frame padding, plus room for a
+    /// Height of a code well: monospace text block + symmetric frame padding, plus room for a
     /// horizontal scrollbar when a line is wider than the well (e.g. long dev build paths).
     private func wellHeight(for snippet: MCPAgentSnippet, innerWidth: Float) -> Float {
         let mono = AppFonts.monospace ?? AppFonts.geneva
         let textSize = UI.calcTextSize(snippet.text, font: mono)
-        let framePadY = max(3, (UI.frameHeight - UI.fontSize) * 0.5)
         let framePadX: Float = 8
         let needsHScroll = textSize.x + framePadX * 2 > innerWidth
+        if snippet.lineCount == 1 {
+            let lineH = UI.calcTextSize("Ag", font: mono).y
+            return ceil(lineH + singleLineWellExtraHeight + (needsHScroll ? scrollbarReserve : 0))
+        }
+        let framePadY = max(3, (UI.frameHeight - UI.fontSize) * 0.5)
         return ceil(textSize.y + framePadY * 2 + 4 + (needsHScroll ? scrollbarReserve : 0))
     }
 
@@ -254,20 +296,29 @@ struct MCPAgentInstructionsView: Screen {
     private func estimatedBodyHeight(for item: MCPAgentInstructions, innerWidth: Float) -> Float {
         let spacingY = UI.itemSpacing.y
         let geneva = AppFonts.geneva
+        let genevaLineH = UI.calcTextSize("Ag", font: geneva).y
         var h: Float = 0
         // Summary paragraph + Spacing()
         h += UI.calcTextSize(item.summary, font: geneva, wrapWidth: innerWidth).y + spacingY
         h += spacingY
         // Config file row + Spacing()
         if item.configFilePath != nil {
-            h += UI.calcTextSize("Ag", font: geneva).y + spacingY
+            h += genevaLineH + spacingY
             h += spacingY
         }
-        // Each snippet: title/copy row, code well, Spacing()
+        // Each snippet: title, code well, Copy button (below for single-line, header row for multi-line), Spacing()
         for snippet in item.snippets {
-            h += UI.frameHeight + spacingY
-            h += wellHeight(for: snippet, innerWidth: innerWidth) + spacingY
-            h += spacingY
+            if snippet.lineCount == 1 {
+                h += genevaLineH + spacingY
+                h += wellHeight(for: snippet, innerWidth: innerWidth) + spacingY
+                h += spacingY
+                h += UI.frameHeight + spacingY
+                h += spacingY
+            } else {
+                h += UI.frameHeight + spacingY
+                h += wellHeight(for: snippet, innerWidth: innerWidth) + spacingY
+                h += spacingY
+            }
         }
         if let note = item.note {
             h += UI.calcTextSize(note, font: geneva, wrapWidth: innerWidth).y + spacingY

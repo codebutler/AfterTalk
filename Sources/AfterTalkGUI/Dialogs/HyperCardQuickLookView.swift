@@ -220,19 +220,28 @@ struct HyperCardQuickLookView: UIComponent {
                 let codeW = max(140, avail.x - listW - 8)
                 let paneH = max(100, avail.y)
 
-                // Left pane: standard Platinum bordered SelectableList of scripted objects
-                Child("##hc_script_list",
-                      size: ImVec2(listW, paneH),
-                      childFlags: ImGuiChildFlags(
-                          ImGuiChildFlags_Borders.rawValue |
-                          ImGuiChildFlags_AlwaysUseWindowPadding.rawValue
-                      )) { [self] in
-                    ListFontScope { [self] in
-                        SelectableList(
-                            count: scripts.count,
-                            selection: controller.$hyperCardSelectedScriptIndex
-                        ) { i in
+                // Left pane: standard Classic Mac Platinum single-column Table of scripted objects
+                let scriptTableFlags = PlatinumForm.tableFlags & ~Int32(ImGuiTableFlags_Resizable.rawValue)
+                let selIdx = max(0, min(scripts.count - 1, Int(controller.hyperCardSelectedScriptIndex)))
+                ListFontScope { [self] in
+                    Table(
+                        "##hc_script_table",
+                        columns: 1,
+                        flags: scriptTableFlags,
+                        outerSize: ImVec2(listW, paneH)
+                    ) { [self] in
+                        TableSetupColumn(
+                            "Script",
+                            flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue),
+                            initWidthOrWeight: 1.0
+                        )
+                        TableSetupScrollFreeze(cols: 0, rows: 1)
+                        TableHeadersRow()
+
+                        ForEachIndex(0..<scripts.count) { i in
                             let entry = scripts[i]
+                            let isSelected = (i == selIdx)
+                            let rowTextCol = UI.platinumRowTextColor(selected: isSelected)
                             let label: String = if entry.ownerKind == "Stack" {
                                 "Stack Script (\(entry.lineCount)L)"
                             } else if !entry.ownerName.isEmpty {
@@ -240,18 +249,41 @@ struct HyperCardQuickLookView: UIComponent {
                             } else {
                                 "\(entry.ownerKind) #\(entry.ownerID)"
                             }
+
+                            TableNextRow()
+                            if isSelected {
+                                TableSetBgColor(
+                                    target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                                    color: UI.platinumRowHighlightU32()
+                                )
+                            }
+
+                            TableNextColumn()
+                            Selectable(
+                                "##hc_script_row_\(i)",
+                                selected: .constant(isSelected),
+                                flags: ImGuiSelectableFlags(
+                                    ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                    ImGuiSelectableFlags_AllowOverlap.rawValue
+                                )
+                            ) { [self] in
+                                controller.hyperCardSelectedScriptIndex = Int32(i)
+                            }
+                            .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
+                            .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
+                            .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
+                            SameLine(spacing: 0)
                             Text(label)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
                         }
-                        .rowHeight(20)
-                        .typeAheadLabels { i in scripts[i].displayTitle }
                     }
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                    .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
-                .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(8, 6))
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
                 SameLine(spacing: 8)
 
-                let selIdx = max(0, min(scripts.count - 1, Int(controller.hyperCardSelectedScriptIndex)))
                 let selected = scripts[selIdx]
 
                 // Right pane: header + Copy button + syntax-highlighted read-only HyperTalk source well

@@ -107,46 +107,89 @@ struct NetworkMapInspectorDialog: Screen {
 
                 Dummy(size: ImVec2(0, 2))
 
-                // 1. Classic Mac OS 9 Get Info header: 32x32 host icon (clickable for devices!) + title + subtitle
-                let headerStartX = PlatinumForm.windowPadX + 4
-                let headerRightX = PlatinumForm.windowPadX + (contentWidth - 4)
-                SetCursorPosX(headerStartX)
+                // 1. Classic Mac OS 9 Get Info header: 32x32 host icon (clickable for devices) +
+                //    vertically centered title/subtitle + top-right `Actions ▾` popup menu
+                let groupBoxW = contentWidth - 4
+                let headerStartX = UI.cursorPos.x
+                let headerRightX = headerStartX + groupBoxW
+                let headerTopY = UI.cursorPos.y
+                let iconDim: Float = node.supportsCustomHardwareIcon ? 40 : 32
                 let customTex = inspector.customIconTextureID
                 let iconTex = (!node.isManualIconOverride && customTex != ImTextureID_Invalid)
                     ? customTex
                     : NetworkMapView.iconTexture(for: node.icon, dark: isDark)
+                let hasIcon = iconTex != ImTextureID_Invalid
                 let subtitle = headerSubtitle(for: node, info: liveInfo)
-                if iconTex != ImTextureID_Invalid {
+                let showDeepProbeButton = shouldOfferDeepProbe(for: node, info: liveInfo)
+                let actions = parityActions(for: node, info: liveInfo, layout: layout)
+                let isProbing = liveInfo?.isProbing == true
+
+                if hasIcon {
+                    SetCursorPos(ImVec2(headerStartX, headerTopY))
                     if node.supportsCustomHardwareIcon {
-                        Group {
-                            renderClickableHostIcon(iconTex: iconTex, node: node, isDark: isDark)
-                        }
+                        renderClickableHostIcon(iconTex: iconTex, node: node, isDark: isDark)
                     } else {
                         Image(textureID: iconTex, size: ImVec2(32, 32))
                     }
-                    SameLine(spacing: 12)
-                }
-                Group {
-                    if let subtitle, !subtitle.isEmpty {
-                        Dummy(size: ImVec2(0, node.supportsCustomHardwareIcon ? 4 : 0))
-                        Text(node.title)
-                        Caption(subtitle)
-                    } else {
-                        Dummy(size: ImVec2(0, node.supportsCustomHardwareIcon ? 12 : 7))
-                        Text(node.title)
-                    }
                 }
 
-                // Right-aligned fixed-width Refresh button in header (no layout shift while probing)
-                if node.kind.isDevice {
-                    let isProbing = liveInfo?.isProbing == true
-                    let refreshW: Float = 82
-                    SameLine(offsetFromStartX: max(headerStartX + 260, headerRightX - refreshW))
-                    CursorOffsetY(4)
-                    BeginDisabled(isProbing) {
-                        Button(isProbing ? "Probing...###nm_refresh" : "Refresh###nm_refresh", size: ImVec2(refreshW, 0)) { [self] in
-                            state.refreshRemoteHostInspector()
+                let textX = hasIcon ? (headerStartX + iconDim + 12) : headerStartX
+                let titleH = UI.calcTextSize(node.title).y
+                if let subtitle, !subtitle.isEmpty {
+                    let subH = UI.calcTextSize(subtitle, font: AppFonts.geneva).y
+                    let textGap: Float = 2
+                    let textBlockH = titleH + textGap + subH
+                    let titleY = headerTopY + floor((iconDim - textBlockH) * 0.5)
+                    SetCursorPos(ImVec2(textX, titleY))
+                    Text(node.title)
+                    SetCursorPos(ImVec2(textX, titleY + titleH + textGap))
+                    Caption(subtitle)
+                } else {
+                    let titleY = headerTopY + floor((iconDim - titleH) * 0.5)
+                    SetCursorPos(ImVec2(textX, titleY))
+                    Text(node.title)
+                }
+
+                // Right-aligned clean Platinum `Actions ▾` menu button (vertically centered in header)
+                let actionBtnFont = AppFonts.charcoalToolbar ?? AppFonts.charcoal
+                let actionBtnH = max(24, UI.frameHeight)
+                let actionsW = InspectorActionsMenuButton.width(label: "Actions", font: actionBtnFont)
+                let actionsX = max(textX + 120, headerRightX - actionsW)
+                let actionsY = headerTopY + floor((iconDim - actionBtnH) * 0.5)
+                SetCursorPos(ImVec2(actionsX, actionsY))
+                InspectorActionsMenuButton(
+                    id: "##nm_insp_actions_btn",
+                    popupID: "##nm_insp_actions_menu",
+                    label: "Actions",
+                    font: actionBtnFont,
+                    width: actionsW,
+                    height: actionBtnH
+                ) { [self] in
+                    ForEachIndex(actions.indices) { i in
+                        let item = actions[i]
+                        if item.startsGroup && i > 0 {
+                            Separator()
                         }
+                        MenuItem(item.label, shortcut: item.shortcut) {
+                            item.action()
+                        }
+                    }
+                    if node.kind.isDevice {
+                        if !actions.isEmpty { Separator() }
+                        BeginDisabled(isProbing) {
+                            MenuItem(isProbing ? "Refreshing..." : "Refresh", shortcut: "Cmd+R") {
+                                state.refreshRemoteHostInspector()
+                            }
+                        }
+                        if showDeepProbeButton {
+                            MenuItem("Deep Probe...") {
+                                state.promptOrRunDeepProbeForInspector(for: node)
+                            }
+                        }
+                    }
+                    Separator()
+                    MenuItem("Copy Info") {
+                        state.copyNetworkMapNodeInfo(node)
                     }
                 }
 
@@ -155,7 +198,7 @@ struct NetworkMapInspectorDialog: Screen {
                     OpenPopupTrigger(Self.iconPickerModalName, trigger: state.networkMapState.$pendingOpenIconPicker)
                     renderChooseIconModal(for: node, isDark: isDark)
                 }
-                Dummy(size: ImVec2(0, 6))
+                SetCursorPos(ImVec2(headerStartX, headerTopY + iconDim + 8))
 
                 // 2. Identity & Network metadata group box
                 let netRows = identityNetworkRows(for: node, info: liveInfo, snapshot: snapshot)
@@ -163,7 +206,7 @@ struct NetworkMapInspectorDialog: Screen {
                 let allLabels = netRows.map(\.0) + sysRows.map(\.0)
                 let widestLabel = allLabels.map { UI.calcTextSize($0, font: labelFont).x }.max() ?? 96
 
-                PlatinumGroupBox("Identity & Network", width: contentWidth - 4) { [self] in
+                PlatinumGroupBox("Identity & Network", width: groupBoxW) { [self] in
                     let innerLeftX = UI.cursorPos.x
                     let labelRightX = innerLeftX + widestLabel + 4
                     let valueX = labelRightX + 8
@@ -182,7 +225,6 @@ struct NetworkMapInspectorDialog: Screen {
                 }
 
                 // 3. System & Software progressive group box (Mac/workstation devices)
-                let showDeepProbeButton = shouldOfferDeepProbe(for: node, info: liveInfo)
                 if node.kind.isDevice && !node.isDedicatedPrinter && (!sysRows.isEmpty || showDeepProbeButton) {
                     Dummy(size: ImVec2(0, 4))
                     PlatinumGroupBox("System & Software", width: contentWidth - 4) { [self] in
@@ -353,85 +395,9 @@ struct NetworkMapInspectorDialog: Screen {
 
                 if !state.networkMapState.clipboardStatusText.isEmpty {
                     Dummy(size: ImVec2(0, 4))
-                    SetCursorPosX(PlatinumForm.windowPadX + 4)
+                    SetCursorPosX(headerStartX)
                     Caption(state.networkMapState.clipboardStatusText)
                 }
-                Dummy(size: ImVec2(0, 6))
-                Separator()
-                Dummy(size: ImVec2(0, 4))
-
-                // 5. Classic Mac OS 9 Get Info bottom bar:
-                //    Left: `Actions ▾` dropdown (100% context-menu parity) + fixed-width `Copy Info`
-                //    Right: optional concise primary action button + `Done` (default)
-                let actions = parityActions(for: node, info: liveInfo, layout: layout)
-                let primary = primaryQuickAction(for: node, info: liveInfo, layout: layout)
-                let barStartX = UI.cursorPos.x
-                let barRightX = barStartX + (contentWidth - 4)
-                let actionBtnFont = AppFonts.charcoalToolbar ?? AppFonts.charcoal
-                let actionsW = PlatinumBevelButton.compactWidth(
-                    label: "Actions",
-                    iconSize: 16,
-                    font: actionBtnFont
-                )
-                PlatinumBevelButton(
-                    "nm_insp_actions_menu",
-                    label: "Actions",
-                    labelFont: actionBtnFont,
-                    icon: SystemIconTextures.shared.tools16,
-                    iconSize: 16,
-                    size: ImVec2(actionsW, max(24, UI.frameHeight))
-                ) { [self] in
-                    ForEachIndex(actions.indices) { i in
-                        let item = actions[i]
-                        if item.startsGroup && i > 0 {
-                            Separator()
-                        }
-                        MenuItem(item.label, shortcut: item.shortcut) {
-                            item.action()
-                        }
-                    }
-                    if node.kind.isDevice {
-                        if !actions.isEmpty { Separator() }
-                        MenuItem("Refresh Info", shortcut: "Cmd+R") {
-                            state.refreshRemoteHostInspector()
-                        }
-                        if showDeepProbeButton {
-                            MenuItem("Deep Probe...") {
-                                state.promptOrRunDeepProbeForInspector(for: node)
-                            }
-                        }
-                    }
-                    Separator()
-                    MenuItem("Copy Info") {
-                        state.copyNetworkMapNodeInfo(node)
-                    }
-                }
-
-                let copyW: Float = 84
-                SameLine(spacing: 8)
-                Button(
-                    inspector.isCopiedFeedbackActive ? "Copied!###nm_copy_info" : "Copy Info###nm_copy_info",
-                    size: ImVec2(copyW, 0)
-                ) { [self] in
-                    state.copyNetworkMapNodeInfo(node)
-                }
-
-                let doneW: Float = 76
-                let primaryW: Float = primary.map { max(88, UI.calcTextSize($0.label).x.rounded(.up) + 22) } ?? 0
-                let rightButtonsW = doneW + (primary != nil ? (primaryW + 8) : 0)
-                let rightStartX = max(barStartX + actionsW + copyW + 20, barRightX - rightButtonsW - 3)
-                SameLine(offsetFromStartX: rightStartX)
-                if let primary {
-                    Button(primary.label, size: ImVec2(primaryW, 0)) {
-                        primary.action()
-                    }
-                    SameLine(spacing: 8)
-                }
-                Button("Done", size: ImVec2(doneW, 0)) { [self] in
-                    state.closeNetworkMapInspector()
-                }
-                .isDefault(true)
-
                 Dummy(size: ImVec2(0, 2))
 
                 // On-demand Deep Probe credential modal
@@ -1085,61 +1051,6 @@ struct NetworkMapInspectorDialog: Screen {
         }
     }
 
-    /// Returns a single concise primary quick action for the Get Info bottom bar, or `nil` if none applies.
-    private func primaryQuickAction(
-        for node: NetworkMapNode,
-        info: RemoteHostInfo?,
-        layout: NetworkMapLayout
-    ) -> ActionItem? {
-        switch node.kind {
-        case .hub:
-            return ActionItem(label: "Settings...") {
-                state.closeNetworkMapInspector()
-                state.openSettingsWindow()
-            }
-        case .p2pPeer:
-            return ActionItem(label: "Ping Peer") {
-                state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
-                state.closeNetworkMapInspector()
-                state.pingP2PPeerFromNetworkMap(node)
-            }
-        case .localPort, .routerGateway, .arapGateway:
-            return ActionItem(label: "Settings...") {
-                state.closeNetworkMapInspector()
-                state.openSettingsForNetworkMapGateway(node)
-            }
-        case .localDevice, .remoteDevice, .arapClient:
-            if node.isDedicatedPrinter {
-                if isLaserWriterPrinter(node: node, info: info) {
-                    return ActionItem(label: "LaserWriter Utility") {
-                        state.closeNetworkMapInspector()
-                        state.openLaserWriterUtilityForNetworkMapNode(node)
-                    }
-                }
-                return ActionItem(label: "Print...") {
-                    state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
-                    state.closeNetworkMapInspector()
-                    state.printToNetworkMapNode(node)
-                }
-            }
-            if node.supportsAFP {
-                return ActionItem(label: "Browse Files") {
-                    state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
-                    state.closeNetworkMapInspector()
-                    state.connectNetworkMapNodeAFP(node)
-                }
-            }
-            if node.supportsRemoteControl {
-                return ActionItem(label: "Remote Control") {
-                    state.networkMapState.firePulse(toNodeID: node.id, layout: layout, roundTrip: true)
-                    state.closeNetworkMapInspector()
-                    state.openRemoteControlForNetworkMapNode(node)
-                }
-            }
-            return nil
-        }
-    }
-
     // MARK: - Clickable 32x32 Host Icon & Classic Mac Platinum "Choose Icon" Popover
 
     @UIBuilder private func renderClickableHostIcon(
@@ -1310,7 +1221,7 @@ struct NetworkMapInspectorDialog: Screen {
         onPick: @escaping (VintageHardwareIcon) -> Void
     ) -> Void {
         let rowCount = (icons.count + cols - 1) / cols
-        PlatinumListSectionHeader(title: title, isFirst: isFirst, font: AppFonts.geneva ?? AppFonts.genevaList)
+        PlatinumListSectionHeader(title: title, isFirst: isFirst, font: AppFonts.genevaList ?? AppFonts.geneva)
         Dummy(size: ImVec2(0, 4))
         let baseX = UI.cursorPos.x
         let baseY = UI.cursorPos.y
@@ -1414,8 +1325,105 @@ struct NetworkMapInspectorDialog: Screen {
     }
 }
 
+/// Clean text-only Classic Mac OS 9 Platinum bevel popup button (`Actions ▾`, no icon)
+/// anchored to a dropdown menu directly beneath the button.
+@MainActor
+private struct InspectorActionsMenuButton: Screen {
+    let id: String
+    let popupID: String
+    let label: String
+    let font: UnsafeMutablePointer<ImFont>?
+    let width: Float
+    let height: Float
+    let menuContent: () -> Void
+
+    private static let sidePad: Float = 8
+    private static let arrowGap: Float = 5
+    private static let arrowWidth: Float = 7
+
+    init(
+        id: String,
+        popupID: String,
+        label: String,
+        font: UnsafeMutablePointer<ImFont>?,
+        width: Float,
+        height: Float,
+        @UIBuilder menu: @escaping () -> Void
+    ) {
+        self.id = id
+        self.popupID = popupID
+        self.label = label
+        self.font = font
+        self.width = width
+        self.height = height
+        self.menuContent = menu
+    }
+
+    static func width(label: String, font: UnsafeMutablePointer<ImFont>?) -> Float {
+        let textW = UI.calcTextSize(label, font: font).x.rounded(.up)
+        return (sidePad * 2 + textW + arrowGap + arrowWidth).rounded(.up)
+    }
+
+    @UIBuilder var body: Void {
+        let btnOrigin = UI.cursorScreenPos
+        let winActive = PlatinumIsWindowActive()
+        let popupAnchor = ImVec2(btnOrigin.x + width, btnOrigin.y + height + 2)
+
+        WithFont(font) { [self] in
+            let textSz = UI.calcTextSize(label)
+            let fontSize = UI.fontSize
+
+            TapArea(id, size: ImVec2(width, height), navFocusable: true) { [self] in
+                Canvas(width: width, height: height) { dl, rect in
+                    let l = Int32(rect.minX.rounded())
+                    let t = Int32(rect.minY.rounded())
+                    let r = Int32(rect.maxX.rounded())
+                    let b = Int32(rect.maxY.rounded())
+                    platinum_draw_bevel_button(dl, l, t, r, b, winActive, false, false, 0)
+
+                    let contentW = textSz.x + Self.arrowGap + Self.arrowWidth
+                    let startX = (rect.minX + (width - contentW) * 0.5).rounded()
+                    let textY = (rect.minY + (height - textSz.y) * 0.5 - 0.5).rounded()
+                    let textCol: ImU32 = winActive
+                        ? UI.colorU32(ImGuiCol(ImGuiCol_Text.rawValue))
+                        : UI.colorU32(ImGuiCol(ImGuiCol_TextDisabled.rawValue))
+
+                    label.withCString { cstr in
+                        if let font {
+                            CImGui_DrawListAddText(dl, font, fontSize, startX, textY, textCol, cstr)
+                        } else {
+                            dl.pointee.AddText(ImVec2(startX, textY), textCol, cstr, nil)
+                        }
+                    }
+
+                    let arrowLeft = Int32((startX + textSz.x + Self.arrowGap).rounded())
+                    let arrowTop = Int32((rect.minY + (height - 4.0) * 0.5).rounded())
+                    platinum_draw_popup_arrow(
+                        dl,
+                        arrowLeft,
+                        arrowTop,
+                        arrowLeft + 6,
+                        arrowTop + 4,
+                        3,
+                        true,
+                        winActive,
+                        false
+                    )
+                }
+            }
+            .onTap { [self] in
+                OpenPopup.now(popupID, anchor: popupAnchor)
+            }
+        }
+
+        Popup(popupID, anchor: popupAnchor, pivot: ImVec2(1, 0)) { [self] in
+            menuContent()
+        }
+    }
+}
+
 /// Authentic Mac OS 9 Appearance Manager beveled Platinum inline list section header
-/// matching `SelectableList.rowSectionHeader` (used inside bordered list/icon wells).
+/// matching `TableHeadersRow` and `SelectableList.rowSectionHeader` (used inside bordered list/icon wells).
 @MainActor
 private struct PlatinumListSectionHeader: Screen {
     let title: String
@@ -1424,42 +1432,45 @@ private struct PlatinumListSectionHeader: Screen {
     var childPadY: Float = 6
 
     @UIBuilder var body: Void {
-        let cursor = UI.cursorScreenPos
-        let availX = UI.contentRegionAvail.x
-        let textSz = UI.calcTextSize(title, font: font)
-        let drawTop = !isFirst
-        let rowH = drawTop ? max(21.0, textSz.y + 7.0) : max(20.0, textSz.y + 6.0)
-        let winActive = UI.isWindowActive
-        let textCol: ImU32 = winActive
-            ? UI.colorU32(ImGuiCol(ImGuiCol_Text.rawValue))
-            : UI.colorU32(ImGuiCol(ImGuiCol_TextDisabled.rawValue))
-        let y1 = drawTop ? floor(cursor.y) : floor(cursor.y - max(0.0, childPadY - 1.0))
-        let y2 = y1 + rowH
-        let advanceH = max(0.0, y2 - cursor.y + 2.0)
+        WithFont(font) { [self] in
+            let cursor = UI.cursorScreenPos
+            let availX = UI.contentRegionAvail.x
+            let textSz = UI.calcTextSize(title)
+            let fontSize = UI.fontSize
+            let drawTop = !isFirst
+            let rowH = drawTop ? max(21.0, textSz.y + 7.0) : max(20.0, textSz.y + 6.0)
+            let winActive = UI.isWindowActive
+            let textCol: ImU32 = winActive
+                ? UI.colorU32(ImGuiCol(ImGuiCol_Text.rawValue))
+                : UI.colorU32(ImGuiCol(ImGuiCol_TextDisabled.rawValue))
+            let y1 = drawTop ? floor(cursor.y) : floor(cursor.y - max(0.0, childPadY - 1.0))
+            let y2 = y1 + rowH
+            let advanceH = max(0.0, y2 - cursor.y + 2.0)
 
-        DrawList(.window) { dl in
-            let clipMin = dl.pointee.GetClipRectMin()
-            let clipMax = dl.pointee.GetClipRectMax()
-            let x1 = floor(clipMin.x)
-            let x2 = ceil(clipMax.x)
-            platinum_draw_list_header_cell(
-                dl,
-                Int32(x1), Int32(y1), Int32(x2), Int32(y2),
-                winActive, false, false,
-                drawTop, false, false
-            )
-            let tx = floor(cursor.x)
-            let innerTop = drawTop ? (y1 + 2.0) : (y1 + 1.0)
-            let innerBot = y2 - 2.0
-            let ty = floor(innerTop + (innerBot - innerTop - textSz.y) * 0.5)
-            title.withCString { cstr in
-                if let font {
-                    CImGui_DrawListAddText(dl, font, 0, tx, ty, textCol, cstr)
-                } else {
-                    dl.pointee.AddText(ImVec2(tx, ty), textCol, cstr, nil)
+            DrawList(.window) { dl in
+                let clipMin = dl.pointee.GetClipRectMin()
+                let clipMax = dl.pointee.GetClipRectMax()
+                let x1 = floor(clipMin.x)
+                let x2 = ceil(clipMax.x)
+                platinum_draw_list_header_cell(
+                    dl,
+                    Int32(x1), Int32(y1), Int32(x2), Int32(y2),
+                    winActive, false, false,
+                    drawTop, false, false
+                )
+                let tx = max(floor(cursor.x), floor(x1 + 8.0))
+                let innerTop = drawTop ? (y1 + 2.0) : (y1 + 1.0)
+                let innerBot = y2 - 2.0
+                let ty = floor(innerTop + (innerBot - innerTop - textSz.y) * 0.5)
+                title.withCString { cstr in
+                    if let font {
+                        CImGui_DrawListAddText(dl, font, fontSize, tx, ty, textCol, cstr)
+                    } else {
+                        dl.pointee.AddText(ImVec2(tx, ty), textCol, cstr, nil)
+                    }
                 }
             }
+            Dummy(size: ImVec2(availX, advanceH))
         }
-        Dummy(size: ImVec2(availX, advanceH))
     }
 }

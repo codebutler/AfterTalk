@@ -180,13 +180,10 @@ struct QuickLookDialog: Screen {
     private func preferredWindowSize(leftExclude: Float, rightExclude: Float) -> ImVec2 {
         let headerH = Self.headerHeight
         let nameFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
-        let metaFont = AppFonts.geneva
         let displayName = controller.fileName.isEmpty ? "Quick Look" : controller.fileName
-        let metaText = compactHeaderMeta
         let nameW = UI.calcTextSize(displayName, font: nameFont).x
-        let metaW = metaText.isEmpty ? 0 : (8 + UI.calcTextSize(metaText, font: metaFont).x)
         // Ensure the compact Platinum titlebar header fits comfortably without clipping buttons
-        let minHeaderW = ceil(leftExclude + rightExclude + nameW + metaW + 52)
+        let minHeaderW = ceil(leftExclude + rightExclude + nameW + 52)
 
         switch controller.content {
         case .loading:
@@ -574,50 +571,6 @@ struct QuickLookDialog: Screen {
         return result
     }
 
-    private var compactHeaderMeta: String {
-        var parts: [String] = []
-        if let position, position.count > 1 {
-            parts.append("\(position.index + 1)/\(position.count)")
-        }
-        switch controller.content {
-        case .loading:
-            parts.append("Loading...")
-        case .image(let img):
-            if img.formatLabel.hasPrefix("MacPaint") {
-                parts.append("MacPaint, \(img.width) x \(img.height)")
-            } else {
-                parts.append("\(img.width) x \(img.height)")
-            }
-        case .styledText:
-            parts.append("SimpleText")
-        case .plainText(let doc):
-            parts.append(Formatters.formatSize(doc.totalBytes))
-        case .sound(let snd):
-            if let first = snd.entries.first {
-                parts.append(String(format: "%.2f s", first.decoded.duration))
-            }
-        case .archive(let arc):
-            let shortFormat = arc.summary.formatLabel
-                .replacingOccurrences(of: "HFS Disk Image (", with: "")
-                .replacingOccurrences(of: ")", with: "")
-            if arc.summary.itemCount > 0 {
-                parts.append("\(shortFormat), \(arc.summary.itemCount) \(arc.summary.itemCount == 1 ? "item" : "items")")
-            } else {
-                parts.append(shortFormat)
-            }
-        case .hyperCard(let hc):
-            let total = max(1, hc.stack.cards.count)
-            parts.append("HyperCard, Card \(hc.cardIndex + 1)/\(total)")
-        case .fallbackInfo(let info):
-            parts.append(Formatters.kindString(for: info.item))
-        case .custom(let custom):
-            if !custom.headerSubtitle.isEmpty {
-                parts.append(custom.headerSubtitle)
-            }
-        }
-        return parts.joined(separator: ", ")
-    }
-
     @UIBuilder private func renderCompactHeaderStrip(
         actions headerActions: [QuickLookHeaderAction],
         showSteppers: Bool,
@@ -731,7 +684,7 @@ struct QuickLookDialog: Screen {
             }()
         }
 
-        // 4. Single-line filename + quiet metadata centered in the open stripe span,
+        // 4. Single-line filename centered in the open stripe span,
         //    with clean ~6pt Platinum bar-bg knockout on both sides (stripes stay visible around it!)
         let spanMinX = leftExclude + 6
         let spanMaxX = max(spanMinX + 24, winSize.x - rightExclude - 6)
@@ -750,14 +703,11 @@ struct QuickLookDialog: Screen {
         }
 
         let nameFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
-        let metaFont = AppFonts.geneva
         let displayName = controller.fileName.isEmpty ? "Quick Look" : controller.fileName
-        let metaText = compactHeaderMeta
 
         let _ = {
             if let dl = ImGui.GetWindowDrawList() {
                 let textCol = ImGui.GetColorU32(ImGuiCol(ImGuiCol_Text.rawValue))
-                let disabledCol = ImGui.GetColorU32(ImGuiCol(ImGuiCol_TextDisabled.rawValue))
 
                 var nameW: Float = 0
                 var nameH: Float = 13
@@ -775,32 +725,12 @@ struct QuickLookDialog: Screen {
                     nameH = sz.y
                 }
 
-                var metaW: Float = 0
-                var metaH: Float = 11
-                var metaFontSize: Float = 0
-                if !metaText.isEmpty {
-                    if let mf = metaFont {
-                        ImGui.PushFont(mf)
-                        let sz = ImGui.CalcTextSize(metaText, nil, false, 0)
-                        metaW = sz.x
-                        metaH = sz.y
-                        metaFontSize = ImGui.GetFontSize()
-                        ImGui.PopFont()
-                    } else {
-                        let sz = ImGui.CalcTextSize(metaText, nil, false, 0)
-                        metaW = sz.x
-                        metaH = sz.y
-                    }
-                }
-
-                let metaGap: Float = 8
                 let knockoutPad: Float = 6
                 let maxContentW = max(16, spanW - knockoutPad * 2)
-                let showMeta = !metaText.isEmpty && (nameW + metaGap + metaW <= maxContentW)
-                let totalContentW = min(maxContentW, showMeta ? (nameW + metaGap + metaW) : nameW)
+                let totalContentW = min(maxContentW, nameW)
                 let blockX = floorf(spanMinX + max(knockoutPad, (spanW - totalContentW) * 0.5))
 
-                // Knock out stripes cleanly behind the filename + metadata pill
+                // Knock out stripes cleanly behind the filename
                 let koMinX = max(spanMinX, blockX - knockoutPad)
                 let koMaxX = min(spanMaxX, blockX + totalContentW + knockoutPad)
                 dl.pointee.AddRectFilled(
@@ -818,16 +748,6 @@ struct QuickLookDialog: Screen {
                     dl.pointee.AddText(nf, nameFontSize, ImVec2(winPos.x + blockX, nameY), textCol, displayName, nil, 0, nil)
                 } else {
                     dl.pointee.AddText(ImVec2(winPos.x + blockX, nameY), textCol, displayName, nil)
-                }
-
-                if showMeta {
-                    let metaX = blockX + nameW + metaGap
-                    let metaY = winPos.y + floorf((h - metaH) * 0.5)
-                    if let mf = metaFont {
-                        dl.pointee.AddText(mf, metaFontSize, ImVec2(winPos.x + metaX, metaY), disabledCol, metaText, nil, 0, nil)
-                    } else {
-                        dl.pointee.AddText(ImVec2(winPos.x + metaX, metaY), disabledCol, metaText, nil)
-                    }
                 }
 
                 dl.pointee.PopClipRect()
