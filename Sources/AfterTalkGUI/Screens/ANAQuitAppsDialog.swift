@@ -39,6 +39,7 @@ struct ANAQuitAppsModal: Screen {
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
         )
         PopupModal(popupID, flags: modalFlags) { [self] in
+            let startX = UI.cursorPos.x
             let modalW: Float = 420
             let resolvedMachine = targetMachine
                 ?? ana.machines.first(where: { $0.id == ana.quitAppsTargetMachineID })
@@ -48,7 +49,7 @@ struct ANAQuitAppsModal: Screen {
             Image(textureID: SystemIconTextures.shared.stop32, size: ImVec2(32, 32))
             SameLine(spacing: 12)
             Group {
-                let wrapX = PlatinumForm.windowPadX + modalW
+                let wrapX = startX + modalW
                 Text("Are you sure you want to quit all the applications running on workstation \"\(targetName)\"?")
                     .wrapped(at: wrapX)
                 Spacing()
@@ -58,27 +59,22 @@ struct ANAQuitAppsModal: Screen {
                 }
             }
 
-            Spacing()
-            Spacing()
-
-            let cancelW: Float = 84
-            let quitW: Float = 84
-            SetCursorPosX(PlatinumForm.windowPadX + modalW - cancelW - quitW - 8)
-            Button("Cancel", size: ImVec2(cancelW, 0)) { [self] in
-                trigger.value = false
-                CloseCurrentPopup.now()
-            }
-            SameLine(spacing: 8)
-            BeginDisabled(resolvedMachine == nil) { [self] in
-                Button("Quit", size: ImVec2(quitW, 0)) { [self] in
-                    if let m = resolvedMachine {
-                        ana.quitApplications(on: m, useHelper: useHelper(for: m))
-                    }
-                    trigger.value = false
-                    CloseCurrentPopup.now()
-                }
-                .isDefault(true)
-            }
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Cancel", minWidth: 84) { [self] in
+                        trigger.value = false
+                        CloseCurrentPopup.now()
+                    },
+                    DialogButton("Quit", minWidth: 84, enabled: resolvedMachine != nil, isDefault: true) { [self] in
+                        if let m = resolvedMachine {
+                            ana.quitApplications(on: m, useHelper: useHelper(for: m))
+                        }
+                        trigger.value = false
+                        CloseCurrentPopup.now()
+                    },
+                ],
+                width: modalW
+            )
         }
     }
 }

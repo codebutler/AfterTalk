@@ -963,7 +963,9 @@ struct SetupWizardScreen: Screen {
             leading: leading,
             trailing: trailing,
             width: width - padX * 2,
-            spacing: 12
+            spacing: 12,
+            topSpacing: 0,
+            bottomInset: 0
         )
 
         // Comfortable bottom margin inside zero-padding window
@@ -988,7 +990,6 @@ struct SetupWizardScreen: Screen {
                 Child("##setup_help_text", size: ImVec2(popupW, 0), childFlags: ImGuiChildFlags(ImGuiChildFlags_AutoResizeY.rawValue)) {
                     Caption(wizard.currentStep.helpText, wrapped: true)
                 }
-                Spacing()
                 DialogButtonBar(
                     trailing: [
                         DialogButton("OK", minWidth: 68, isDefault: true) {
@@ -999,7 +1000,7 @@ struct SetupWizardScreen: Screen {
                 )
             }
         }
-        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(12, 10))
+        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), DialogButtonBar.dialogWindowPadding)
     }
 
     // MARK: - Helpers

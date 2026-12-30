@@ -13,9 +13,7 @@ import AppleTalkCore
 struct ServerAddressDialog: Screen {
     let state: AppState
 
-    // Outer 440pt -> usable content width = 440 - 29 = 411pt
-    private let dialogWidth: Float = 440
-    private let contentWidth: Float = 411
+    private let dialogWidth: Float = 448
 
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoResize.rawValue |
@@ -52,18 +50,23 @@ struct ServerAddressDialog: Screen {
                 )
 
                 let transport = ServerAddressTransport(rawValue: state.addressDraftTransport) ?? .tcp
-                let labelColX = PlatinumForm.labelColumnX(labels: [
-                    "Connect using:",
-                    "Server:",
-                    "Port:",
-                    "Interface:",
-                    "USB Device:",
-                    "Device Path:",
-                    "Address:",
-                    "Multicast Group:",
-                    "AURP Peer:"
-                ])
-                let rightEdgeX = PlatinumForm.windowPadX + contentWidth
+                let startX = UI.cursorPos.x
+                let availW = UI.contentRegionAvail.x
+                let labelColX = PlatinumForm.labelColumnX(
+                    labels: [
+                        "Connect using:",
+                        "Server:",
+                        "Port:",
+                        "Interface:",
+                        "USB Device:",
+                        "Device Path:",
+                        "Address:",
+                        "Multicast Group:",
+                        "AURP Peer:"
+                    ],
+                    startX: startX
+                )
+                let rightEdgeX = startX + availW
                 let fieldWidth = max(120, rightEdgeX - labelColX)
 
                 Text("Connect using:").alignTextToFramePadding()
@@ -202,31 +205,21 @@ struct ServerAddressDialog: Screen {
                     }
                 }
 
-                Spacing()
-                Separator()
-                Spacing()
-
                 let canSubmit = validatedSelection() != nil
-                let cancelW: Float = 84
-                let connectW: Float = 92
-                let btnGap: Float = 12
-                let btnStartX = (rightEdgeX - 3) - (cancelW + btnGap + connectW)
-
-                Dummy(size: ImVec2(0, 0))
-                SameLine(offsetFromStartX: btnStartX)
-                Button("Cancel", size: ImVec2(cancelW, 0)) { [self] in
-                    state.addressDraftError = ""
-                    state.showServerAddressModal = false
-                }
-                SameLine(spacing: btnGap)
-                BeginDisabled(!canSubmit) { [self] in
-                    Button("Connect", size: ImVec2(connectW, 0)) {
-                        submitIfValid()
-                    }
-                    .isDefault(canSubmit)
-                }
-                Spacing()
+                DialogButtonBar(
+                    trailing: [
+                        DialogButton("Cancel", minWidth: 84) { [self] in
+                            state.addressDraftError = ""
+                            state.showServerAddressModal = false
+                        },
+                        DialogButton("Connect", minWidth: 92, enabled: canSubmit, isDefault: true) { [self] in
+                            submitIfValid()
+                        },
+                    ],
+                    width: availW
+                )
             }
+            .dialogPadding()
         }
     }
 

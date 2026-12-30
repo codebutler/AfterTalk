@@ -337,13 +337,14 @@ extension SettingsScreen {
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
         )
         PopupModal("Add TLS Bridge Rule###proxy_add_rule_modal", flags: modalFlags) { [self] in
+            let startX = UI.cursorPos.x
             let modalW: Float = 420
             let lblX = PlatinumForm.labelColumnX(
                 labels: ["Preset:", "Local Port:", "Remote Endpoint:", "Mode:"],
-                startX: PlatinumForm.windowPadX,
+                startX: startX,
                 gap: 10
             )
-            let fldW = max(180, PlatinumForm.windowPadX + modalW - lblX)
+            let fldW = max(180, startX + modalW - lblX)
 
             let presetItems = ["Custom"] + TLSBridgePreset.allCases.map(\.displayName)
             let presetBinding = Binding<Int32>(
@@ -391,7 +392,6 @@ extension SettingsScreen {
             )
             .itemWidth(140)
 
-            Spacing()
             DialogButtonBar(
                 trailing: [
                     DialogButton("Cancel", minWidth: 80) { [self] in

@@ -23,7 +23,7 @@ import AfterTalkDaemon
 struct RemoteFolderBrowserDialog: Screen {
     let appState: AppState
 
-    private let dialogWidth: Float = 520
+    private let dialogWidth: Float = 528
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoResize.rawValue |
         ImGuiWindowFlags_NoCollapse.rawValue |
@@ -69,7 +69,7 @@ struct RemoteFolderBrowserDialog: Screen {
                 }
             }
 
-            let innerW = dialogWidth - 28
+            let innerW = UI.contentRegionAvail.x
 
             // Top path bar with Up button and current remote path
             let upBtnW: Float = 54
@@ -180,8 +180,6 @@ struct RemoteFolderBrowserDialog: Screen {
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
 
-            Spacing()
-
             // Clean bottom-right Platinum dialog button bar:
             // - Subfolder selected: `Cancel` + default `Open`
             // - No subfolder selected: `Cancel` + default `Choose`
@@ -211,6 +209,7 @@ struct RemoteFolderBrowserDialog: Screen {
                 )
             }
         }
+        .dialogPadding()
     }
 
     private func openSubfolder(_ folder: RemoteHostDirectoryEntry) {

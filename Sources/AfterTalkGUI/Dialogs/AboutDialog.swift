@@ -65,8 +65,6 @@ struct AboutDialog: Screen {
             let availW = UI.contentRegionAvail.x
             let startX = UI.cursorPos.x
 
-            Spacing()
-
             // Crisp 64x64pt (@2x+ from 256x256 Liquid Glass render) AfterTalk app icon
             let iconSize: Float = 64
             SetCursorPosX(startX + floor((availW - iconSize) * 0.5))
@@ -125,16 +123,13 @@ struct AboutDialog: Screen {
                 Caption("MIT License", wrapped: true)
             }
 
-            Spacing()
-            Separator()
-            Spacing()
-
             DialogButtonBar(trailing: [
                 DialogButton("OK", minWidth: 80, isDefault: true) { [self] in
                     dismiss()
                 }
             ])
         }
+        .dialogPadding()
     }
 
     private func dismiss() {
