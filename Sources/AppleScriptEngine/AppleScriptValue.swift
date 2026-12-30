@@ -13,6 +13,72 @@
 public import Foundation
 public import PPCToolbox
 
+/// Items of an AppleScript list, together with how deeply they nest.
+///
+/// Releasing, printing, comparing, or coercing a value recurses into it, so a script that runs
+/// `set x to {x}` in a long loop could overflow the stack. Keeping the depth here lets
+/// ``AppleScriptInterpreter`` check each new list or record from its direct items alone, without
+/// walking the whole value again.
+public struct AppleScriptList: RandomAccessCollection, ExpressibleByArrayLiteral, Sendable {
+    /// The items in order.
+    public private(set) var elements: [AppleScriptValue]
+    /// Levels of lists and records, this one included: 1 for a list of plain values.
+    public private(set) var nesting: Int
+
+    public init(_ elements: [AppleScriptValue]) {
+        self.elements = elements
+        nesting = Self.nesting(of: elements)
+    }
+
+    public init(arrayLiteral elements: AppleScriptValue...) { self.init(elements) }
+
+    public var startIndex: Int { 0 }
+    public var endIndex: Int { elements.count }
+    public subscript(index: Int) -> AppleScriptValue { elements[index] }
+
+    private static func nesting(of elements: [AppleScriptValue]) -> Int {
+        1 + elements.reduce(0) { Swift.max($0, $1.nesting) }
+    }
+
+    /// Adds the items of `other` at the end.
+    mutating func append(contentsOf other: AppleScriptList) {
+        elements += other.elements
+        nesting = Swift.max(nesting, other.nesting)
+    }
+
+    /// Replaces the item at `index`. Looks at the other items only if the deepest one may be gone.
+    mutating func replace(at index: Int, with value: AppleScriptValue) {
+        let oldNesting = elements[index].nesting
+        elements[index] = value
+        if value.nesting + 1 >= nesting {
+            nesting = value.nesting + 1
+        } else if oldNesting + 1 == nesting {
+            nesting = Self.nesting(of: elements)
+        }
+    }
+}
+
+/// Fields of an AppleScript record, together with how deeply they nest. See ``AppleScriptList``.
+public struct AppleScriptRecord: RandomAccessCollection, ExpressibleByArrayLiteral, Sendable {
+    public typealias Element = (key: String, value: AppleScriptValue)
+
+    /// The fields in order.
+    public let fields: [Element]
+    /// Levels of lists and records, this one included.
+    public let nesting: Int
+
+    public init(_ fields: [Element]) {
+        self.fields = fields
+        nesting = 1 + fields.reduce(0) { Swift.max($0, $1.value.nesting) }
+    }
+
+    public init(arrayLiteral elements: Element...) { self.init(elements) }
+
+    public var startIndex: Int { 0 }
+    public var endIndex: Int { fields.count }
+    public subscript(index: Int) -> Element { fields[index] }
+}
+
 /// A runtime AppleScript value, bridging local interpreter data structures and
 /// Classic Mac OS Apple Event Manager descriptors (`AEDesc`).
 public indirect enum AppleScriptValue: Equatable, Sendable {
@@ -29,9 +95,9 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
     /// Text string (`'TEXT'` / `'utxt'` / `'utf8'`).
     case string(String)
     /// Ordered AppleScript list (`{a, b, c}`, `'list'`).
-    case list([AppleScriptValue])
+    case list(AppleScriptList)
     /// Named-field AppleScript record (`{name:"Finder", version:"9.2.2"}`, `'reco'`).
-    case record([(key: String, value: AppleScriptValue)])
+    case record(AppleScriptRecord)
     /// Unresolved or returned Apple Event Object Specifier (`'obj '`).
     case objectSpecifier(AEObjectSpecifier)
     /// Apple Event type code (`'type'`).
@@ -42,6 +108,15 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
     case alias(Data)
     /// Uninterpreted descriptor of arbitrary 4CC type.
     case raw(type: AEFourCC, data: Data)
+
+    /// Levels of lists and records in this value: 0 for a plain value, 1 for a flat list.
+    public var nesting: Int {
+        switch self {
+        case .list(let items): return items.nesting
+        case .record(let fields): return fields.nesting
+        default: return 0
+        }
+    }
 
     public static func == (lhs: AppleScriptValue, rhs: AppleScriptValue) -> Bool {
         switch (lhs, rhs) {
@@ -60,7 +135,7 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
         case (.string(let a), .string(let b)):
             return a == b
         case (.list(let a), .list(let b)):
-            return a == b
+            return a.elements == b.elements
         case (.record(let a), .record(let b)):
             guard a.count == b.count else { return false }
             return zip(a, b).allSatisfy { $0.key.lowercased() == $1.key.lowercased() && $0.value == $1.value }
@@ -568,7 +643,7 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
         case .aete(let data):
             return .raw(type: AEConstants.typeAETE, data: data)
         case .list(let items):
-            return .list(items.map { fromAEDesc($0, termResolver: termResolver) })
+            return .list(AppleScriptList(items.map { fromAEDesc($0, termResolver: termResolver) }))
         case .record(let fields):
             var result: [(key: String, value: AppleScriptValue)] = []
             for field in fields {
@@ -585,7 +660,7 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
                     result.append((key: name, value: fromAEDesc(field.value, termResolver: termResolver)))
                 }
             }
-            return .record(result)
+            return .record(AppleScriptRecord(result))
         case .objectSpecifier(let spec):
             return .objectSpecifier(spec)
         case .appleEvent(let ev):
