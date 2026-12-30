@@ -196,7 +196,7 @@ extension SettingsScreen {
         let nbEmptyReserve: Float = netBoot.discoveredImages.isEmpty ? 18 : 0
         let nb1Reserve: Float = netBoot.enableNetBoot1 ? 142 : 70
         let nbErrorReserve: Float = netBoot.errorMessage.isEmpty ? 0 : 24
-        let nbImagesTableH = max(68, (UI.contentRegionAvail.y - 90 - nbEmptyReserve - nb1Reserve - nbErrorReserve).rounded(.down))
+        let nbImagesTableH = max(68, (UI.contentRegionAvail.y - 68 - nbEmptyReserve - nb1Reserve - nbErrorReserve).rounded(.down))
 
         PlatinumGroupBox("NetBoot Images", width: innerWidth) { [self] in
             let chooseW: Float = 76
@@ -329,17 +329,6 @@ extension SettingsScreen {
             }
         }
 
-        Spacing()
-
-        let summaryText: String = {
-            if netBoot.isRunning && netBoot.enablePowerPCNetBoot {
-                let sentText = Formatters.formatSize(Int64(min(netBoot.tftpBytesSent, UInt64(Int64.max))))
-                return "BSDP: \(netBoot.bsdpListCount) LIST, \(netBoot.bsdpSelectCount) SELECT, TFTP: \(PlatinumForm.plural(Int(min(netBoot.tftpTransfersCompleted, UInt64(Int.max))), "transfer")) (\(sentText)), AFP: \(PlatinumForm.plural(netBoot.afpConnectedClients, "session"))"
-            }
-            return "Hold 'N' at startup on a New World PowerPC Mac to NetBoot."
-        }()
-        Caption(summaryText, wrapped: true)
-
         renderPaneError(netBoot.errorMessage)
     }
 
@@ -461,7 +450,7 @@ extension SettingsScreen {
 
         // Group 2: Discovered Stage 0–2 Apple II Boot Files
         let a2ErrorReserve: Float = netBoot.errorMessage.isEmpty ? 0 : 24
-        let a2TableH = max(78, (UI.contentRegionAvail.y - 124 - a2ErrorReserve).rounded(.down))
+        let a2TableH = max(78, (UI.contentRegionAvail.y - 102 - a2ErrorReserve).rounded(.down))
         let filesByKind = Dictionary(uniqueKeysWithValues: netBoot.apple2BootFiles.map { ($0.kind, $0) })
 
         PlatinumGroupBox("Stage 0–2 Boot Block Files (NBP Types)", width: innerWidth) { [self] in
@@ -540,20 +529,6 @@ extension SettingsScreen {
                 wrapped: true
             )
         }
-
-        Spacing()
-
-        let a2SummaryText: String = {
-            if netBoot.apple2Running {
-                let nbpText = netBoot.apple2RegisteredNBPTypes.isEmpty
-                    ? "no NBP names"
-                    : netBoot.apple2RegisteredNBPTypes.joined(separator: ", ")
-                let sentText = Formatters.formatSize(Int64(min(netBoot.apple2BytesServed, UInt64(Int64.max))))
-                return "a2boot \(netBoot.apple2BoundAddress) (\(nbpText)), \(netBoot.apple2BlocksServed) blocks (\(sentText)), AFP: \(PlatinumForm.plural(netBoot.apple2AFPConnectedClients, "session"))"
-            }
-            return "Set Startup Slot to AppleTalk on an Apple IIgs or Apple IIe Workstation Card to NetBoot."
-        }()
-        Caption(a2SummaryText, wrapped: true)
 
         renderPaneError(netBoot.errorMessage)
     }

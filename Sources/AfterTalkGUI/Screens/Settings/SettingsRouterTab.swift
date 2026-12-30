@@ -4,6 +4,7 @@
 // Settings Tab 12: AppleTalk Internet Router configuration with Classic Mac OS 9 CDEF 8 tabs:
 // - Ports:        Local EtherTalk, LocalTalk over UDP, and TashTalk port configuration
 // - AURP Tunnels: Remote GlobalTalk / Apple Internet Router / jrouter AURP peers
+// - Advanced:     Phase 1 transition routing and advanced compatibility options
 // Live port counters, RTMP Routing Table, ZIP Zones, and Router Log live in RouterActivityScreen.
 
 import Foundation
@@ -66,7 +67,7 @@ extension SettingsScreen {
 
         PlatinumTabView(
             "##settings_router_tabs",
-            tabs: ["Ports", "AURP Tunnels"],
+            tabs: ["Ports", "AURP Tunnels", "Advanced"],
             selection: router.$selectedSettingsTab,
             width: width,
             height: -2
@@ -74,8 +75,10 @@ extension SettingsScreen {
             switch router.selectedSettingsTab {
             case 0:
                 renderRouterPortsTab(innerWidth: tabInnerWidth)
-            default:
+            case 1:
                 renderRouterAURPTunnelsTab(innerWidth: tabInnerWidth)
+            default:
+                renderRouterAdvancedTab(innerWidth: tabInnerWidth)
             }
         }
     }
@@ -93,8 +96,8 @@ extension SettingsScreen {
         }()
 
         let errorReserve: Float = router.errorMessage.isEmpty ? 0 : 24
-        // Add/Edit/Remove row (~30) + Phase 1 transition checkbox row (~24) + spacing (12)
-        let tableHeight = max(140, (UI.contentRegionAvail.y - 66 - errorReserve).rounded(.down))
+        // Add/Edit/Remove row (~26) + Spacing (8)
+        let tableHeight = max(140, (UI.contentRegionAvail.y - 34 - errorReserve).rounded(.down))
 
         ListFontScope { [self] in
             Table(
@@ -207,18 +210,29 @@ extension SettingsScreen {
             }
         }
 
-        Spacing()
+        renderRouterPortModal()
+        renderPaneError(router.errorMessage)
+    }
 
-        BeginDisabled(!canEdit) { [self] in
-            let phase1Binding = Binding<Bool>(
-                get: { router.phase1TransitionRouting },
-                set: { router.setPhase1TransitionRouting($0) }
+    // MARK: - Tab 2: Advanced
+
+    @UIBuilder private func renderRouterAdvancedTab(innerWidth: Float) -> Void {
+        let canEdit = !router.isRunning && !router.isStarting
+
+        PlatinumGroupBox("EtherTalk Compatibility", width: innerWidth) { [self] in
+            BeginDisabled(!canEdit) { [self] in
+                let phase1Binding = Binding<Bool>(
+                    get: { router.phase1TransitionRouting },
+                    set: { router.setPhase1TransitionRouting($0) }
+                )
+                Checkbox("Phase 1 transition routing", value: phase1Binding)
+            }
+            Caption(
+                "Serve EtherTalk Phase 1 (Ethernet II 0x809B / 0x80F3) alongside Phase 2 on Ethernet ports for System 6 and early Mac OS clients. LocalTalk, TashTalk, and LToUDP ports serve Phase 1 automatically.",
+                wrapped: true
             )
-            Checkbox("Phase 1 transition routing", value: phase1Binding)
-                .tooltip("Serve EtherTalk Phase 1 (Ethernet II 0x809B / 0x80F3) alongside Phase 2 on Ethernet ports. LocalTalk, TashTalk, and LToUDP ports serve Phase 1 automatically.")
         }
 
-        renderRouterPortModal()
         renderPaneError(router.errorMessage)
     }
 

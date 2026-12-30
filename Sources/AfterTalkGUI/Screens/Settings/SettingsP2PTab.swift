@@ -71,14 +71,14 @@ extension SettingsScreen {
 
         PlatinumTabView(
             "##settings_p2p_peers_tabs",
-            tabs: ["Identity", "Trusted", reqTabTitle, dirTabTitle],
+            tabs: ["Settings", "Trusted", reqTabTitle, dirTabTitle],
             selection: p2p.$selectedPeersTab,
             width: width,
             height: tabHeight
         ) { [self] in
             switch p2p.selectedPeersTab {
             case 0:
-                renderP2PIdentityTab(snap: snap, innerWidth: tabInnerW)
+                renderP2PSettingsTab(snap: snap, innerWidth: tabInnerW)
             case 1:
                 renderP2PTrustedTab(snap: snap, innerWidth: tabInnerW)
             case 2:
@@ -99,9 +99,9 @@ extension SettingsScreen {
         renderP2PBackupPassphraseModal()
     }
 
-    // MARK: - Tab 0: Identity (Identity, Visibility, Peer Code, Backup/Restore, TURN & LAN Bridging)
+    // MARK: - Tab 0: Settings (Identity, Visibility, Peer Code, Backup/Restore, TURN & LAN Bridging)
 
-    @UIBuilder private func renderP2PIdentityTab(snap: P2PSnapshot, innerWidth: Float) -> Void {
+    @UIBuilder private func renderP2PSettingsTab(snap: P2PSnapshot, innerWidth: Float) -> Void {
         let boxInnerWidth = max(240, innerWidth - 20)
         let labelColX = PlatinumForm.labelColumnX(
             labels: ["Display Name:", "Visibility:", "Peer ID:", "TURN Relay:"],
@@ -167,9 +167,7 @@ extension SettingsScreen {
             let rightClusterW = copyW + idBtnW * 2 + 16
             Text("Peer ID:").alignTextToFramePadding()
             SameLine(offsetFromStartX: labelColX)
-            GenevaScope {
-                Text(snap.fingerprint.isEmpty ? "—" : snap.fingerprint).alignTextToFramePadding()
-            }
+            Text(snap.fingerprint.isEmpty ? "—" : snap.fingerprint).alignTextToFramePadding()
             SameLine(spacing: 0)
             SetCursorPosX(max(UI.cursorPos.x + 8, idRowOriginX + boxInnerWidth - rightClusterW))
             let copyPeerCodeLabel = p2p.peerCodeCopied ? "Copied!###copy_peer_code" : "Copy My Peer Code###copy_peer_code"
@@ -221,7 +219,6 @@ extension SettingsScreen {
                 }
             )
             Checkbox("Automatically bridge local AppleTalk LAN for bridged peers", value: autoBridgeBinding)
-            Caption(snap.autoLANBridgeStatus.summaryText, wrapped: true)
         }
     }
 
@@ -447,7 +444,42 @@ extension SettingsScreen {
         }
 
         Spacing()
-        renderP2PPeerActionBar(innerWidth: innerWidth, snap: snap)
+
+        let selectedRequest: PendingTrustRequest? = {
+            let idx = Int(p2p.selectedRequestIndex)
+            return (idx >= 0 && idx < allRequests.count) ? allRequests[idx] : nil
+        }()
+        let selectedIncoming: PendingTrustRequest? = (selectedRequest?.direction == .incoming) ? selectedRequest : nil
+        let actionOriginX = UI.cursorPos.x
+        let acceptW: Float = 84
+        let rejectW: Float = 84
+        let totalBtnsW = acceptW + rejectW + 8
+        SetCursorPosX(max(actionOriginX, actionOriginX + innerWidth - totalBtnsW))
+        BeginDisabled(selectedIncoming == nil) { [self] in
+            Button("Accept##p2p_req_accept", size: ImVec2(acceptW, 0)) { [self] in
+                if let req = selectedIncoming {
+                    p2p.approveRequest(req)
+                    let remaining = allRequests.count - 1
+                    if remaining <= 0 {
+                        p2p.selectedRequestIndex = -1
+                    } else if Int(p2p.selectedRequestIndex) >= remaining {
+                        p2p.selectedRequestIndex = Int32(remaining - 1)
+                    }
+                }
+            }
+            SameLine(spacing: 8)
+            Button("Reject##p2p_req_reject", size: ImVec2(rejectW, 0)) { [self] in
+                if let req = selectedIncoming {
+                    p2p.ignoreRequest(req)
+                    let remaining = allRequests.count - 1
+                    if remaining <= 0 {
+                        p2p.selectedRequestIndex = -1
+                    } else if Int(p2p.selectedRequestIndex) >= remaining {
+                        p2p.selectedRequestIndex = Int32(remaining - 1)
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Tab 3: Directory (N) (Clean List -> Double-Click for Connect/Request Dialog)
@@ -837,15 +869,14 @@ extension SettingsScreen {
                 if !card.note.isEmpty {
                     metaRows.append(("About:", card.note))
                 }
-                if !card.services.isEmpty {
-                    metaRows.append(("Services:", card.services.joined(separator: ", ")))
-                }
-                let widestLabel = metaRows.map { UI.calcTextSize($0.0, font: labelFont).x }.max() ?? 72
+                let allLabels = metaRows.map(\.0) + (card.services.isEmpty ? [] : ["Services:"])
+                let widestLabel = allLabels.map { UI.calcTextSize($0, font: labelFont).x }.max() ?? 72
 
-                PlatinumGroupBox("Peer Information", width: modalW) {
+                PlatinumGroupBox("Peer Information", width: modalW) { [self] in
                     let innerLeftX = UI.cursorPos.x
                     let labelRightX = innerLeftX + widestLabel + 4
                     let valueX = labelRightX + 8
+                    let maxRightX = innerLeftX + modalW - 22
                     ForEachIndex(metaRows.indices) { i in
                         let row = metaRows[i]
                         let lw = UI.calcTextSize(row.0, font: labelFont).x
@@ -857,6 +888,63 @@ extension SettingsScreen {
                         SetCursorPosX(valueX)
                         WithFont(valueFont) {
                             TextWrapped(row.1)
+                        }
+                    }
+
+                    if !card.services.isEmpty {
+                        let svcLabel = "Services:"
+                        let lw = UI.calcTextSize(svcLabel, font: labelFont).x
+                        let itemGap: Float = 12
+                        let maxLineW = max(120, maxRightX - valueX)
+                        let wrappedServiceRows: [[(name: String, icon: ImTextureID)]] = {
+                            var rows: [[(String, ImTextureID)]] = []
+                            var currentRow: [(String, ImTextureID)] = []
+                            var currentW: Float = 0
+                            for svc in card.services {
+                                let icon = p2pServiceIconTexture(for: svc)
+                                let hasIcon = (icon != ImTextureID_Invalid)
+                                let textW = UI.calcTextSize(svc, font: valueFont).x
+                                let badgeW = (hasIcon ? Float(16 + 4) : Float(0)) + textW
+                                if !currentRow.isEmpty && currentW + itemGap + badgeW > maxLineW {
+                                    rows.append(currentRow)
+                                    currentRow = [(svc, icon)]
+                                    currentW = badgeW
+                                } else {
+                                    if !currentRow.isEmpty { currentW += itemGap }
+                                    currentRow.append((svc, icon))
+                                    currentW += badgeW
+                                }
+                            }
+                            if !currentRow.isEmpty { rows.append(currentRow) }
+                            return rows
+                        }()
+
+                        ForEachIndex(wrappedServiceRows.indices) { rowIdx in
+                            let rowItems = wrappedServiceRows[rowIdx]
+                            if rowIdx == 0 {
+                                SetCursorPosX(max(innerLeftX, labelRightX - lw))
+                                WithFont(labelFont) {
+                                    Text(svcLabel)
+                                }
+                                SameLine(spacing: 0)
+                            }
+                            SetCursorPosX(valueX)
+                            ForEachIndex(rowItems.indices) { itemIdx in
+                                let item = rowItems[itemIdx]
+                                if itemIdx > 0 {
+                                    SameLine(spacing: itemGap)
+                                }
+                                if item.icon != ImTextureID_Invalid {
+                                    let iconStartY = UI.cursorPos.y
+                                    SetCursorPosY(iconStartY - 1)
+                                    Image(textureID: item.icon, size: ImVec2(16, 16))
+                                    SameLine(spacing: 4)
+                                    SetCursorPosY(iconStartY)
+                                }
+                                WithFont(valueFont) {
+                                    Text(item.name)
+                                }
+                            }
                         }
                     }
                 }
@@ -1122,6 +1210,56 @@ extension SettingsScreen {
                 Text(full.line2)
             }
         }
+    }
+
+    /// Maps advertised Directory service labels to the same 16×16 Platinum icons
+    /// used in Network Map's Get Info (`NetworkMapInspectorDialog` / `NetworkMapView`).
+    private func p2pServiceIconTexture(for serviceName: String) -> ImTextureID {
+        let icons = SystemIconTextures.shared
+        let lower = serviceName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.contains("appleshare") || lower.contains("afp") || lower.contains("file sharing") {
+            return icons.fileSharing16
+        }
+        if lower.contains("imagewriter") {
+            return icons.imageWriter16 != ImTextureID_Invalid ? icons.imageWriter16 : icons.laserWriter16
+        }
+        if lower.contains("stylewriter") || lower.contains("deskwriter") || lower.contains("grayshare") {
+            return icons.styleWriter16 != ImTextureID_Invalid ? icons.styleWriter16 : icons.laserWriter16
+        }
+        if lower.contains("laserwriter") || lower.contains("print") || lower.contains("pap") || lower.contains("lpr") {
+            return icons.laserWriter16
+        }
+        if lower.contains("remote") || lower.contains("ana") || lower.contains("timbuktu") || lower.contains("ard") {
+            return icons.remoteControl16
+        }
+        if lower.contains("program linking") || lower.contains("ppc") || lower.contains("eppc") {
+            return icons.application16
+        }
+        if lower.contains("game") || lower.contains("marathon") || lower.contains("bbolo") {
+            return icons.gameLobby16 != ImTextureID_Invalid ? icons.gameLobby16 : icons.application16
+        }
+        if lower.contains("macip") || lower.contains("ipgateway") {
+            return icons.macip16
+        }
+        if lower.contains("time") || lower.contains("ntp") || lower.contains("sntp") {
+            return icons.time16
+        }
+        if lower.contains("router") || lower.contains("aurp") {
+            return icons.router16
+        }
+        if lower.contains("peer") || lower.contains("p2p") {
+            return icons.peers16
+        }
+        if lower.contains("proxy") {
+            return icons.proxy16
+        }
+        if lower.contains("dial") || lower.contains("arap") || lower.contains("ppp") {
+            return icons.modem16
+        }
+        if lower.contains("netboot") {
+            return icons.volume16
+        }
+        return ImTextureID_Invalid
     }
 
     private func p2pStatusColor(for state: PeerConnectionState) -> ImU32 {

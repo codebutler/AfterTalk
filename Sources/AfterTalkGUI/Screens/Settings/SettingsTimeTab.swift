@@ -131,9 +131,7 @@ extension SettingsScreen {
                 }
             }
 
-            if timeServer.timeLordRunning {
-                Caption("Advertising \(timeServer.serverName):TimeLord@* at \(timeServer.timeLordAddress)")
-            } else if !timeServer.timeLordWarning.isEmpty {
+            if !timeServer.timeLordWarning.isEmpty {
                 Text(timeServer.timeLordWarning)
                     .wrapped()
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
@@ -172,8 +170,6 @@ extension SettingsScreen {
 
             if !sntpSupported {
                 Caption("UDP SNTP/NTP requires the native desktop app. TimeLord over AppleTalk runs live in the browser.", wrapped: true)
-            } else if timeServer.sntpRunning, let boundPort = timeServer.sntpBoundPort {
-                Caption("Listening on UDP port \(boundPort) (RFC 4330 SNTPv3/v4, Stratum 1 LOCL)")
             } else if !timeServer.sntpWarning.isEmpty {
                 Text(timeServer.sntpWarning)
                     .wrapped()

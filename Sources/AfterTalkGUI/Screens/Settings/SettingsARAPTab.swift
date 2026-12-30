@@ -346,10 +346,7 @@ extension SettingsScreen {
             BeginDisabled(mode == .arap) {
                 let pppGW = arap.pppGatewayIPDisplay
                 let proxyPort = proxy.effectiveHTTPPort
-                let pppHostCaption = proxy.isHTTPRunning
-                    ? "PPP gateway \(pppGW) routes to this host, Retro Proxy active at \(pppGW):\(proxyPort) (AFP :548, LPR :515)."
-                    : "PPP gateway \(pppGW) routes to this host (Retro Proxy \(pppGW):\(proxyPort), AFP :548, LPR :515)."
-                Caption(pppHostCaption)
+                Caption("PPP gateway \(pppGW) routes to this host (Retro Proxy \(pppGW):\(proxyPort), AFP :548, LPR :515).")
             }
         }
 
