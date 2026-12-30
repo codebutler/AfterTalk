@@ -5,6 +5,7 @@
 import { startBasiliskMachine } from '../basilisk-host.mjs';
 import { startSnowMachine } from '../snow-host.mjs';
 import {
+  DESKTOP_LAYOUT_CONSTANTS,
   computeMachineWindowPlacement,
   computeResizedMachineBox,
   selectMainAfterTalkRect,
@@ -156,7 +157,8 @@ export function createMachineLauncher({
         <div class="mac-title-stripes"></div>
         <span class="mac-title-text">${spec.name}</span>
         <div class="mac-title-stripes"></div>
-        <span class="mac-led" title="EtherTalk LAN Activity"></span>
+        <button class="mac-zoom-box" title="Actual Size" aria-label="Actual Size"></button>
+        <button class="mac-collapse-box" title="Collapse" aria-label="Collapse"></button>
       </div>
       <div class="mac-window-body machine-body">
         <canvas class="machine-canvas" width="${macW}" height="${macH}" tabindex="0"></canvas>
@@ -170,6 +172,7 @@ export function createMachineLauncher({
       </div>
       <div class="mac-status-strip">
         <span class="machine-hw-label">${spec.subtitle}</span>
+        <span class="mac-led" title="EtherTalk LAN Activity"></span>
         <span class="machine-net-label">EtherTalk: initializing…</span>
       </div>
       <div class="mac-resize-handle" title="Resize ${spec.name}"></div>
@@ -178,7 +181,10 @@ export function createMachineLauncher({
     stageEl.appendChild(winEl);
     const canvas = winEl.querySelector('.machine-canvas');
     const bodyEl = winEl.querySelector('.machine-body');
+    let scale = 1;
+    let zoomedFromScale = null; // scale to return to when zooming back from actual size
     const applyBox = (box) => {
+      scale = box.scale;
       winEl.style.width = `${box.outerW}px`;
       bodyEl.style.width = `${box.bodyW}px`;
       bodyEl.style.height = `${box.bodyH}px`;
@@ -186,6 +192,30 @@ export function createMachineLauncher({
       canvas.classList.toggle('is-scaled', !Number.isInteger(box.scale));
     };
     applyBox(placement);
+    const boxAtScale = (s) => {
+      const bodyW = Math.round(canvas.width * s);
+      const bodyH = Math.round(canvas.height * s);
+      return {
+        bodyW,
+        bodyH,
+        outerW: bodyW + DESKTOP_LAYOUT_CONSTANTS.MACHINE_CHROME_W,
+        scale: s,
+      };
+    };
+    // Classic zoom box: toggles between actual size (1 guest pixel = 1 CSS pixel)
+    // and the last size the user chose.
+    const toggleZoom = () => {
+      if (scale !== 1) {
+        zoomedFromScale = scale;
+        applyBox(boxAtScale(1));
+      } else if (zoomedFromScale) {
+        applyBox(boxAtScale(zoomedFromScale));
+      }
+      // Pull the window back so a larger size stays on the stage where it can fit.
+      const keepInside = (pos, size, stage) => Math.max(0, Math.min(pos, stage - size - 8));
+      winEl.style.left = `${keepInside(winEl.offsetLeft, winEl.offsetWidth, stageEl.clientWidth)}px`;
+      winEl.style.top = `${keepInside(winEl.offsetTop, winEl.offsetHeight, stageEl.clientHeight)}px`;
+    };
     const bootCover = winEl.querySelector('.machine-boot-cover');
     const bootSub = winEl.querySelector('.machine-boot-sub');
     const netLabel = winEl.querySelector('.machine-net-label');
@@ -210,6 +240,7 @@ export function createMachineLauncher({
 
     wm.register(winId, winEl, {
       onClose: () => { void stopMachine(machineId, { savePram: true }); },
+      onZoom: toggleZoom,
       // The canvas backing store tracks the guest's current video mode.
       onResize: ({ w, h, maxW, maxH }) => applyBox(computeResizedMachineBox({
         nativeW: canvas.width,

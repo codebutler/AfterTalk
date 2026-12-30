@@ -14,8 +14,10 @@ export class DesktopWindowManager {
    * `onResize({ w, h, maxW, maxH })` makes the window resizable via its
    * `.mac-resize-handle` grow box: it receives the requested outer size plus the
    * largest size that stays on the stage, and applies whatever size it accepts.
+   * `onZoom()` handles the `.mac-zoom-box`. A `.mac-collapse-box`, when present,
+   * rolls the window up to its titlebar and back.
    */
-  register(id, el, { onClose, onResize } = {}) {
+  register(id, el, { onClose, onResize, onZoom } = {}) {
     this.windows.set(id, { el, onClose });
     const titlebar = el.querySelector('.mac-titlebar');
     const closeBtn = el.querySelector('.mac-close-box');
@@ -30,6 +32,17 @@ export class DesktopWindowManager {
       });
     }
 
+    const zoomBtn = el.querySelector('.mac-zoom-box');
+    if (zoomBtn && onZoom) {
+      zoomBtn.addEventListener('click', () => {
+        this.setCollapsed(el, false);
+        onZoom();
+      });
+    }
+    el.querySelector('.mac-collapse-box')?.addEventListener('click', () => {
+      this.setCollapsed(el, !el.classList.contains('is-collapsed'));
+    });
+
     if (titlebar) {
       let dragging = false;
       let startX = 0;
@@ -38,7 +51,7 @@ export class DesktopWindowManager {
       let origTop = 0;
 
       titlebar.addEventListener('pointerdown', (e) => {
-        if (e.button !== 0 || e.target.closest('.mac-close-box')) return;
+        if (e.button !== 0 || e.target.closest('button')) return;
         this.focus(id);
         dragging = true;
         startX = e.clientX;
@@ -66,6 +79,14 @@ export class DesktopWindowManager {
 
     const resizeHandle = el.querySelector('.mac-resize-handle');
     if (resizeHandle && onResize) this.attachResize(id, el, resizeHandle, onResize);
+  }
+
+  setCollapsed(el, collapsed) {
+    el.classList.toggle('is-collapsed', collapsed);
+    const btn = el.querySelector('.mac-collapse-box');
+    if (!btn) return;
+    btn.title = collapsed ? 'Expand' : 'Collapse';
+    btn.setAttribute('aria-label', btn.title);
   }
 
   attachResize(id, el, handle, onResize) {
