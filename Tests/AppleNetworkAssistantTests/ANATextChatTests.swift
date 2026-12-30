@@ -189,7 +189,6 @@ struct ANATextChatTests {
         let session = try await ANAClient.connectUDP(
             host: "127.0.0.1",
             port: port,
-            username: "admin",
             password: "xyzzy",
             adminName: "AfterTalk-Host"
         )

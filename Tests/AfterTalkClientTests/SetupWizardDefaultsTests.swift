@@ -258,12 +258,16 @@ final class SetupWizardDefaultsTests: XCTestCase {
         XCTAssertEqual(url, "http://127.0.0.1:9000/mcp")
         let withHTTP = MCPAgentSetupInstructions.instructions(
             for: .other,
-            context: MCPAgentSetupContext(command: Self.spacedCLI, platform: .linux, httpURL: url)
+            context: MCPAgentSetupContext(command: Self.spacedCLI, platform: .linux, httpURL: url, httpToken: "abc123")
         )
-        XCTAssertEqual(withHTTP.snippets.map(\.format), [.json, .shell, .url])
+        XCTAssertEqual(withHTTP.snippets.map(\.format), [.json, .shell, .json])
         XCTAssertEqual(withHTTP.snippets[1].text, "'\(Self.spacedCLI)' mcp")
-        XCTAssertEqual(withHTTP.snippets[2].text, "http://127.0.0.1:9000/mcp")
-        XCTAssertEqual(withHTTP.snippets[2].copyLabel, "Copy URL")
+        let http = try XCTUnwrap(
+            (parseJSONObject(withHTTP.snippets[2].text)["mcpServers"] as? [String: Any])?["aftertalk"] as? [String: Any]
+        )
+        XCTAssertEqual(http["type"] as? String, "http")
+        XCTAssertEqual(http["url"] as? String, "http://127.0.0.1:9000/mcp")
+        XCTAssertEqual(http["headers"] as? [String: String], ["Authorization": "Bearer abc123"])
         XCTAssertNil(withHTTP.note)
 
         XCTAssertNil(MCPAgentSetupInstructions.localHTTPURL(enabled: false, port: "9000"))

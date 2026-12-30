@@ -705,6 +705,7 @@ public actor LocalAdminControlServer {
     private let requestedPort: UInt16
     private let group: MultiThreadedEventLoopGroup
     private var serverChannel: (any Channel)?
+    private let connections = AdminConnectionTracker()
     public private(set) var boundPort: UInt16 = 0
     private var onOpenTunnelChannel: TunnelOpenHandler?
 
@@ -731,18 +732,20 @@ public actor LocalAdminControlServer {
         let disp = dispatcher
         let identity = daemonIdentity
         let openHandler = onOpenTunnelChannel
+        let tracker = connections
 
         let bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(.backlog, value: 64)
             .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
             .childChannelOption(.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
+                tracker.add(channel)
                 let (stream, cont) = AsyncStream.makeStream(of: Data.self)
                 let budget = AdminInboundBudget()
                 let handler = LengthPrefixedFrameHandler(continuation: cont, budget: budget)
                 return channel.pipeline.addHandler(handler).map {
                     let transport = NIOAdminFrameTransport(channel: channel, incomingFrames: stream, budget: budget)
-                    Task {
+                    tracker.run {
                         await Self.runAdminSession(
                             transport: transport,
                             dispatcher: disp,
@@ -764,6 +767,7 @@ public actor LocalAdminControlServer {
             try? await ch.close().get()
             serverChannel = nil
         }
+        await connections.shutDown()
         try? await group.shutdownGracefully()
     }
 

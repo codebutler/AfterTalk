@@ -15,7 +15,7 @@
 //
 // The client already knows the daemon's Ed25519 key, from the pairing key or from an earlier
 // pairing. It sends no credential before step 2 has proved that the daemon holds that key and
-// sees the same channel. There is no fallback to the older unsigned exchange, because an
+// sees the same channel. There is no fallback to an unsigned exchange, because an
 // attacker between the two sides could always ask for it.
 
 #if !os(WASI)

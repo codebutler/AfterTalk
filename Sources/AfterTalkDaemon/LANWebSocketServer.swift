@@ -96,6 +96,7 @@ public actor LANWebSocketServer {
     private let onOpenTunnelChannel: TunnelOpenHandler?
 
     private var group: MultiThreadedEventLoopGroup?
+    private let connections = AdminConnectionTracker()
     private var serverChannel: (any Channel)?
     public private(set) var serverInfo: LANFallbackServerInfo?
 
@@ -128,12 +129,14 @@ public actor LANWebSocketServer {
         let openHandler = onOpenTunnelChannel
         let assetsDir = config.serveBrowserAdminGUI ? adminAssetsDirectory : nil
         let capturedSHA256 = tlsSHA256
+        let tracker = connections
 
         let bootstrap = ServerBootstrap(group: elg)
             .serverChannelOption(.backlog, value: 128)
             .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
             .childChannelOption(.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
+                tracker.add(channel)
                 let wsUpgrader = NIOWebSocketServerUpgrader(
                     maxFrameSize: 16 * 1024 * 1024,
                     automaticErrorHandling: true,
@@ -156,7 +159,7 @@ public actor LANWebSocketServer {
                                 maskOutboundFrames: false,
                                 budget: budget
                             )
-                            Task {
+                            tracker.run {
                                 await LocalAdminControlServer.runAdminSession(
                                     transport: transport,
                                     dispatcher: disp,
@@ -174,7 +177,8 @@ public actor LANWebSocketServer {
                     dispatcher: disp,
                     daemonIdentity: identity,
                     tlsSHA256Fingerprint: capturedSHA256,
-                    adminAssetsDirectory: assetsDir
+                    adminAssetsDirectory: assetsDir,
+                    connections: tracker
                 )
 
                 let upgradeConfig: NIOHTTPServerUpgradeConfiguration = (
@@ -233,6 +237,7 @@ public actor LANWebSocketServer {
             serverChannel = nil
             try? await ch.close().get()
         }
+        await connections.shutDown()
         if let elg = group {
             group = nil
             try? await elg.shutdownGracefully()
@@ -471,6 +476,7 @@ private final class LANHTTPRequestHandler: ChannelInboundHandler, RemovableChann
 
     /// Time a client may take between two parts of a request.
     private static let idleTimeout: TimeAmount = .seconds(30)
+    private let connections: AdminConnectionTracker
     private var requestBody: HTTPRequestBody?
     private var idleTimer: Scheduled<Void>?
 
@@ -478,8 +484,10 @@ private final class LANHTTPRequestHandler: ChannelInboundHandler, RemovableChann
         dispatcher: RemoteAdminDispatcher,
         daemonIdentity: NodeIdentity,
         tlsSHA256Fingerprint: String?,
-        adminAssetsDirectory: URL?
+        adminAssetsDirectory: URL?,
+        connections: AdminConnectionTracker
     ) {
+        self.connections = connections
         self.dispatcher = dispatcher
         self.daemonIdentity = daemonIdentity
         self.tlsSHA256Fingerprint = tlsSHA256Fingerprint
@@ -522,7 +530,7 @@ private final class LANHTTPRequestHandler: ChannelInboundHandler, RemovableChann
             let body = HTTPRequestBody(channel: channel)
             requestBody = body
             let (disp, identity, tlsFP, assetsDir) = (dispatcher, daemonIdentity, tlsSHA256Fingerprint, adminAssetsDirectory)
-            Task {
+            connections.run {
                 await Self.handleRequest(
                     head: head,
                     body: body,

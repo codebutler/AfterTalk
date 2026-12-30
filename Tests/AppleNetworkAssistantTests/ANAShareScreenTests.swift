@@ -384,7 +384,6 @@ struct ANAShareScreenTests {
             host: "127.0.0.1",
             port: port,
             name: "Share Target 922",
-            username: "admin",
             password: "secret"
         )
         defer { Task { await session.disconnect() } }

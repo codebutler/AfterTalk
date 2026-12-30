@@ -81,7 +81,7 @@ struct DaemonCoreTests {
                     "bind_host": .string("127.0.0.1"),
                     "http_port": .int(0),
                     "enable_http": .bool(true),
-                    "enable_tls": .bool(false),
+                    "enable_tls_bridge": .bool(false),
                 ]
             ),
             DaemonServiceConfig(

@@ -9,10 +9,8 @@
 //   [0..7]   Magic:    "AFTCRED1" (8 ASCII bytes)
 //   [8]      Version:  0x01
 //   [9]      KDF Mode: 0x00 = raw 256-bit key file / SymmetricKey
-//                      0x01 = HKDF-SHA256 (RFC 5869) derived from passphrase + salt.
-//                             Read only: HKDF is fast, so a stolen file allows quick guessing.
 //                      0x02 = PBKDF2-HMAC-SHA256 (RFC 8018 section 5.2), 600,000 iterations
-//   [10..41] Salt:     32 bytes (all zero for mode 0x00; CSPRNG salt for 0x01 and 0x02)
+//   [10..41] Salt:     32 bytes (all zero for mode 0x00; CSPRNG salt for 0x02)
 //   [42..53] Nonce:    12 bytes (RFC 8439 ChaCha20-Poly1305 96-bit nonce)
 //   [54..]   Payload:  ChaCha20-Poly1305 ciphertext || 16-byte Poly1305 tag
 //                      AAD = header bytes [0..41] (magic || version || kdfMode || salt)
@@ -85,9 +83,6 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
     private static let formatVersion: UInt8 = 1
     /// KDF mode byte: raw 256-bit symmetric key (key file or in-memory key).
     private static let kdfModeRawKey: UInt8 = 0x00
-    /// KDF mode byte: RFC 5869 HKDF-SHA256 from passphrase + 32-byte salt.
-    /// Older vaults use it. The next change to such a vault replaces it with PBKDF2.
-    private static let kdfModePassphraseHKDF: UInt8 = 0x01
     /// KDF mode byte: RFC 8018 PBKDF2-HMAC-SHA256 from passphrase + 32-byte salt.
     private static let kdfModePassphrasePBKDF2: UInt8 = 0x02
     /// Work factor of mode 0x02. The mode byte implies it, so another value needs another mode.
@@ -102,8 +97,6 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
     private static let aadHeaderLength = 8 + 1 + 1 + saltLength
     /// Minimum valid vault size: header (42) + nonce (12) + tag (16) = 70 bytes.
     private static let minimumVaultSize = aadHeaderLength + nonceLength + tagLength
-    /// Domain-separation info string for RFC 5869 HKDF-SHA256 key derivation.
-    private static let hkdfInfo = Data("AfterTalk-EncryptedCredentialStore-v1".utf8)
 
     private struct VaultPayload: Codable {
         var version: Int = 1
@@ -407,8 +400,6 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
             return key
         case (.keyFile(let keyURL), Self.kdfModeRawKey):
             return try loadExistingKeyFile(at: keyURL)
-        case (.passphrase(let passphrase), Self.kdfModePassphraseHKDF):
-            return Self.deriveLegacyKeyFromPassphrase(passphrase, salt: salt)
         case (.passphrase(let passphrase), Self.kdfModePassphrasePBKDF2):
             return passphraseKeyLocked(passphrase, salt: salt)
         default:
@@ -446,17 +437,6 @@ public final class EncryptedFileCredentialStore: CredentialStoring, @unchecked S
             }
         }
         return SymmetricKey(data: result)
-    }
-
-    /// Derives a 256-bit key from a passphrase using RFC 5869 HKDF-SHA256, for older vaults.
-    private static func deriveLegacyKeyFromPassphrase(_ passphrase: String, salt: Data) -> SymmetricKey {
-        let ikm = SymmetricKey(data: Data(passphrase.utf8))
-        return HKDF<SHA256>.deriveKey(
-            inputKeyMaterial: ikm,
-            salt: salt,
-            info: hkdfInfo,
-            outputByteCount: 32
-        )
     }
 
     private func loadOrCreateKeyFile(at keyURL: URL) throws -> SymmetricKey {

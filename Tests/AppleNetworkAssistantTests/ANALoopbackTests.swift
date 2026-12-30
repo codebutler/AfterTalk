@@ -268,6 +268,22 @@ struct ANALoopbackTests {
         await session.disconnect()
     }
 
+    /// The mock declines DHEX like anyone who forges a `-6411` reply can.
+    @Test func userNameIsNeverDowngradedToClassicHash() async throws {
+        let agent = ANAMockClientAgent(
+            configuration: ANAMockClientAgent.Configuration(password: "xyzzy", authProfile: .classicANA4)
+        )
+        let port = try await agent.startUDP(bindHost: "127.0.0.1", port: 0)
+        defer { Task { await agent.stop() } }
+
+        await #expect(throws: ANAClientError.self) {
+            _ = try await ANAClient.connectUDP(host: "127.0.0.1", port: port, username: "admin", password: "xyzzy")
+        }
+        let session = try await ANAClient.connectUDP(host: "127.0.0.1", port: port, password: "xyzzy")
+        #expect(session.authTier == .classicANA4)
+        await session.disconnect()
+    }
+
     @Test func ard12OSXUDPDiscoveryDHEXAuthAndEncryptedInputLoopback() async throws {
         let agent = ANAMockClientAgent(
             configuration: ANAMockClientAgent.Configuration(

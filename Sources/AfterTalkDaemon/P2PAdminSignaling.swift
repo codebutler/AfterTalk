@@ -442,7 +442,7 @@ public enum P2PAdminSignalingClient {
                         guard msg.fromPeerID.lowercased() == daemonPeerIDHex,
                               msg.offerSHA256 == offerHash,
                               msg.isAuthentic else {
-                            p2pAdminLogger.warning("Ignored a WebRTC answer that the daemon did not sign. The daemon may run an older AfterTalk version, or someone is interfering.")
+                            p2pAdminLogger.warning("Ignored a WebRTC answer that the daemon did not sign. Someone may be interfering.")
                             continue
                         }
                         return msg.sdp

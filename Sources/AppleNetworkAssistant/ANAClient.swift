@@ -564,7 +564,10 @@ public enum ANAClient {
     /// (`Remote Desktop` `FUN_0000b08c @ 0x0000b08c`).
     ///
     /// Automatic fallback order when `preferredTier == nil`:
-    /// - Over UDP/IPv4: `0x012D` (`"DHEX"`) → `0x006E` (ARD 1.0 `crypt`+SHA-1, if username non-empty) → `0x0001` (Classic ANA 4.0 / 3.x).
+    /// - Over UDP/IPv4: `0x012D` (`"DHEX"`) → `0x006E` (ARD 1.0 `crypt`+SHA-1, if username non-empty) → `0x0001` (Classic ANA 4.0 / 3.x, only if username empty).
+    ///   Classic sign-in has no user name (`01-ana-ard.md` §4.3), so a caller that gives one expects a
+    ///   Mac OS X workstation. The `-6411` reply that starts the fallback is not authenticated, and
+    ///   the 32-bit classic hash would let whoever forged it recover the password.
     /// - Over AppleTalk DDP: `0x0001` (Classic ANA 4.0 / 3.x) → `0x012D` (`"DHEX"`).
     internal static func authenticate(
         transport: any ANADatagramTransport,
@@ -580,7 +583,7 @@ public enum ANAClient {
             if let explicit = preferredTier {
                 tiersToTry = [explicit]
             } else if transport.transportKind == .udpIPv4 {
-                tiersToTry = [.ard12DHEX, .ard10CryptSHA1, .classicANA4]
+                tiersToTry = username.isEmpty ? [.ard12DHEX, .classicANA4] : [.ard12DHEX, .ard10CryptSHA1]
             } else {
                 tiersToTry = [.classicANA4, .ard12DHEX]
             }
@@ -620,10 +623,12 @@ public enum ANAClient {
                 switch challengeReply {
                 case .error(let code):
                     if code == .unsupportedVersion {
-                        lastError = ANAClientError.remoteError(code, "Auth tier \(tier) not supported by workstation")
-                        // Authentic behavior (`01-ana-ard.md` §3), but this reply is unauthenticated and
-                        // later tiers are weaker, so leave a trace. `preferredTier` disables fallback.
-                        ANASession.logger.warning("Workstation declined auth tier \(tier); trying the next, weaker tier if one is available")
+                        lastError = ANAClientError.remoteError(
+                            code,
+                            tier == tiersToTry.last && !username.isEmpty
+                                ? "The workstation offers no sign-in that takes a user name. For a classic Mac, connect without one"
+                                : "Auth tier \(tier) not supported by workstation"
+                        )
                         continue // Fall back to next tier!
                     } else if code == .lockedOut {
                         throw ANAClientError.authenticationFailed("Workstation has no password set or is locked out (-6410).")

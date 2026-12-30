@@ -72,7 +72,8 @@ struct AFPBackupTests {
             enableBonjour: false,
             supportedVersions: ["AFP2.2", "AFPVersion 2.1"],
             supportedUAMs: ["No User Authent"],
-            allowGuest: true
+            allowGuest: true,
+            volumeAccess: [1: AFPVolumeAccess(guestReadOnly: false)]
         )
         let server = try await AFPServerCore(config: config, volumes: [volume])
         let task = Task<Void, Never> { _ = try? await server.start() }

@@ -104,19 +104,24 @@ public struct DaemonSupervisorOptions: Sendable, Equatable {
     public var defaultTransportType: String?
     public var defaultReceiveInterface: String?
     public var afterTalkVersion: String
+    /// Where shared folders keep file IDs, comments and attributes between runs
+    /// (``AFPServerConfig/volumeStateDirectory``); nil keeps them in memory.
+    public var volumeStateDirectory: URL?
 
     public init(
         useXPC: Bool = false,
         defaultInterface: String? = nil,
         defaultTransportType: String? = nil,
         defaultReceiveInterface: String? = nil,
-        afterTalkVersion: String = "1.0.0"
+        afterTalkVersion: String = "1.0.0",
+        volumeStateDirectory: URL? = nil
     ) {
         self.useXPC = useXPC
         self.defaultInterface = defaultInterface
         self.defaultTransportType = defaultTransportType
         self.defaultReceiveInterface = defaultReceiveInterface
         self.afterTalkVersion = afterTalkVersion
+        self.volumeStateDirectory = volumeStateDirectory
     }
 }
 
@@ -599,6 +604,7 @@ public actor DaemonSupervisor {
                 )
             }
             var serverConfig = parsed.config
+            serverConfig.volumeStateDirectory = options.volumeStateDirectory
             for (idx, vol) in parsed.volumes.enumerated() {
                 serverConfig.volumeAccess[UInt16(idx + 1)] = AFPVolumeAccess(
                     guestAllowed: serverConfig.allowGuest,
@@ -1274,7 +1280,7 @@ public actor DaemonSupervisor {
             ])
         }
         if serviceID.lowercased() == "backup" && lowerAction == "list_snapshots" {
-            guard let rawDest = (p["destination"]?.stringValue ?? p["dest"]?.stringValue)?.trimmingCharacters(in: .whitespacesAndNewlines),
+            guard let rawDest = p["destination"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !rawDest.isEmpty else {
                 throw DaemonError.invalidArgument("'destination' is required for stateless backup list_snapshots.")
             }
@@ -1457,7 +1463,7 @@ public actor DaemonSupervisor {
             } else {
                 legacyCap = .none
             }
-            let fixAFork = p["fix_a_fork"]?.boolValue ?? p["auto_restore_type_creator"]?.boolValue ?? false
+            let fixAFork = p["fix_a_fork"]?.boolValue ?? false
             let vid = await server.allocateVolumeID()
             let vol = LocalFilesystemVolume(
                 name: name,
@@ -1535,7 +1541,7 @@ public actor DaemonSupervisor {
             } else {
                 newLegacyCap = nil
             }
-            let newFixAFork = p["fix_a_fork"]?.boolValue ?? p["auto_restore_type_creator"]?.boolValue
+            let newFixAFork = p["fix_a_fork"]?.boolValue
             let newAudience = p["p2p_audience"]?.stringValue.flatMap(AFPP2PAudience.init(rawValue:))
             var access = snap.access
             // Without an explicit `guest_write`, guests keep write access only if they have it now.
@@ -1652,7 +1658,7 @@ public actor DaemonSupervisor {
             let updated = RetroHTTPProxyConfiguration(
                 bindHost: current.bindHost,
                 port: current.port,
-                transformMode: p["mode"] != nil || p["transform_mode"] != nil || p["transform"] != nil ? parsed.httpConfig.transformMode : current.transformMode,
+                transformMode: p["mode"] != nil || p["transform_mode"] != nil ? parsed.httpConfig.transformMode : current.transformMode,
                 upgradeHTTPToHTTPS: p["upgrade_http_to_https"]?.boolValue ?? current.upgradeHTTPToHTTPS,
                 waybackDate: p["wayback_date"] != nil ? parsed.httpConfig.waybackDate : current.waybackDate,
                 transcodeModernImages: p["transcode_modern_images"]?.boolValue ?? current.transcodeModernImages,
@@ -1776,7 +1782,7 @@ public actor DaemonSupervisor {
                     "snapshots": DaemonValue.fromEncodable(snaps),
                 ])
             }
-            guard let rawDest = (p["destination"]?.stringValue ?? p["dest"]?.stringValue), !rawDest.isEmpty else {
+            guard let rawDest = p["destination"]?.stringValue, !rawDest.isEmpty else {
                 throw DaemonError.invalidArgument("'job_id' or 'destination' is required for list_snapshots.")
             }
             let dest = DaemonConfigStore.expandPath(rawDest)

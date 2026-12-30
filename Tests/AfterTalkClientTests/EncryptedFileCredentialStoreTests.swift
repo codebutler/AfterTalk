@@ -130,29 +130,19 @@ struct EncryptedFileCredentialStoreTests {
         }
     }
 
-    @Test("A passphrase vault uses PBKDF2, and one from an earlier version still opens")
-    func passphraseVaultVersions() throws {
+    @Test("A passphrase vault uses PBKDF2 and opens again only with the same passphrase")
+    func passphraseVaultMode() throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("vault.enc")
 
-        // Mode 0x01: HKDF-SHA256, written byte for byte as the earlier version did.
-        let salt = Data(repeating: 7, count: 32)
-        let key = HKDF<SHA256>.deriveKey(
-            inputKeyMaterial: SymmetricKey(data: Data("pass".utf8)), salt: salt,
-            info: Data("AfterTalk-EncryptedCredentialStore-v1".utf8), outputByteCount: 32
-        )
-        let header = Data("AFTCRED1".utf8) + Data([1, 1]) + salt
-        let box = try ChaChaPoly.seal(Data(#"{"secrets":{"k":"old"},"version":1}"#.utf8), using: key, authenticating: header)
-        try (header + Data(box.nonce) + box.ciphertext + box.tag).write(to: url)
-
-        let store = EncryptedFileCredentialStore(vaultURL: url, keySource: .passphrase("pass"))
-        #expect(try store.getSecret(forKey: "k") == "old")
-        try store.setSecret("new", forKey: "k2")
+        try EncryptedFileCredentialStore(vaultURL: url, keySource: .passphrase("pass")).setSecret("s", forKey: "k")
+        // Byte 9 names the key derivation; 2 is PBKDF2.
         #expect(try Data(contentsOf: url)[9] == 2)
         let reopened = EncryptedFileCredentialStore(vaultURL: url, keySource: .passphrase("pass"))
-        #expect(try reopened.getSecret(forKey: "k") == "old")
-        #expect(try reopened.getSecret(forKey: "k2") == "new")
+        #expect(try reopened.getSecret(forKey: "k") == "s")
+        let wrong = EncryptedFileCredentialStore(vaultURL: url, keySource: .passphrase("other"))
+        #expect(throws: (any Error).self) { _ = try wrong.getSecret(forKey: "k") }
     }
 
     @Test("Two stores that write at the same time lose no secret")

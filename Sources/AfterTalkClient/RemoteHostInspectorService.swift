@@ -194,6 +194,15 @@ public struct RemoteHostDeepProbeCredentials: Sendable, Equatable {
         return ANAConstants.defaultClassicPassword
     }
 
+    /// User name for the ANA sign-in over UDP, or `""` when no password was given.
+    ///
+    /// With a user name, `ANAClient` refuses the weak classic `Hash32` sign-in
+    /// (`docs/reverse-engineering/01-ana-ard.md`) to protect the password, and classic Macs offer
+    /// nothing else. The public default password needs no such protection.
+    var effectiveANAUsername: String {
+        password.isEmpty && (anaPassword ?? "").isEmpty ? "" : username
+    }
+
     /// Effective Program Linking ``PPCAuth`` mode.
     public var ppcAuth: PPCAuth {
         let user = RemoteHostFormatting.trimASCII(username)
@@ -1050,7 +1059,7 @@ public enum RemoteHostInspectorService {
                 host: udpHost,
                 port: udpPort,
                 name: target.title,
-                username: credentials.username,
+                username: credentials.effectiveANAUsername,
                 password: credentials.effectiveANAPassword,
                 requestTimeout: timeout
             )

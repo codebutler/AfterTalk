@@ -333,6 +333,32 @@ struct RemoteHostInspectorTests {
         #expect(stages.values.first == .probingPassive)
         #expect(stages.values.last == .passiveComplete)
     }
+
+    /// A user name makes `ANAClient` refuse the weak classic sign-in, the only one a classic Mac
+    /// has. That must not stop a probe with nothing but the public default password.
+    @Test("Deep probe signs in to a classic Mac unless that would expose a real password", .timeLimit(.minutes(1)))
+    func deepProbeOfClassicMac() async throws {
+        for (password, reached) in [("", true), ("private", false)] {
+            let agent = ANAMockClientAgent(configuration: .init(
+                computerName: "Lab Mac",
+                password: password.isEmpty ? ANAConstants.defaultClassicPassword : password,
+                authProfile: .classicANA4
+            ))
+            let port = try await agent.startUDP(bindHost: "127.0.0.1", port: 0)
+            let target = RemoteHostProbeTarget(
+                id: "test:classic", title: "Lab Mac", zone: "*", fabricLabel: "UDP",
+                tcpHost: "127.0.0.1", anaUDPPort: port
+            )
+            let info = await RemoteHostInspectorService.probeDeep(
+                target: target,
+                existing: target.initialInfo(),
+                credentials: .init(username: "eve", password: password),
+                timeout: .seconds(2)
+            )
+            await agent.stop()
+            #expect((info.sourceStatus["ana_deep"] == .succeeded) == reached, "\(String(describing: info.lastError))")
+        }
+    }
 }
 
 private final class StageRecorder: @unchecked Sendable {

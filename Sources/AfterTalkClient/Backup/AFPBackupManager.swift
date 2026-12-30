@@ -55,7 +55,7 @@ public actor AFPBackupManager {
     ///
     /// - Parameters:
     ///   - configURL: Optional JSON file for persisting configured jobs (`nil` for ephemeral/in-memory).
-    ///   - credentialsStore: Optional credential store (e.g. `KeychainCredentials`) for saved server secrets.
+    ///   - credentialsStore: Optional credential store for saved server secrets.
     ///   - pollInterval: How often the background scheduler wakes to check due jobs (default 30 seconds).
     ///   - sessionOpener: Optional custom AFP session opener. Defaults to the native transport opener on macOS/Linux.
     public init(

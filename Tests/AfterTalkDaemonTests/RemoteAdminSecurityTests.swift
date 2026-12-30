@@ -13,6 +13,8 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+import NIOCore
+import NIOPosix
 import Shared
 import Testing
 @testable import AfterTalkDaemon
@@ -365,6 +367,31 @@ struct RemoteAdminFileAccessTests {
 
 @Suite("Signed admin HTTP requests")
 struct SignedAdminHTTPTests {
+    @Test("The server stops cleanly while it still reads a refused upload", .timeLimit(.minutes(1)))
+    func stopDuringUpload() async throws {
+        let daemonID = try NodeIdentity()
+        let config = DaemonConfig(hostName: "Stop Pi")
+        for _ in 0..<10 {
+            let server = LANWebSocketServer(
+                dispatcher: RemoteAdminDispatcher(
+                    supervisor: DaemonSupervisor(config: config), daemonIdentity: daemonID, config: config
+                ),
+                daemonIdentity: daemonID,
+                config: RemoteLANFallbackConfig(enabled: true, bindHost: "127.0.0.1", port: 0, tlsMode: .behindReverseProxy, serveBrowserAdminGUI: false)
+            )
+            let info = try await server.start()
+            let client = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+                .connect(host: "127.0.0.1", port: Int(info.port)).get()
+            // The body never comes, so the server is still waiting for it when it stops.
+            let request = "PUT /api/v1/transfers/1?path=/x HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\n"
+            try await client.writeAndFlush(ByteBuffer(string: request))
+            try await Task.sleep(for: .milliseconds(20))
+            await server.stop()
+            // The server closes its connections when it stops.
+            try await client.closeFuture.get()
+        }
+    }
+
     @Test("Uploads need a signature by an admin, for this daemon, used once")
     func uploadAuthorization() async throws {
         let dir = try makeTempDir()
