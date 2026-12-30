@@ -41,6 +41,7 @@ jobs:
           mkdir -p aft-bin
           sudo cp -rL .build/debug/aft aft-bin/
           sudo find .build/debug/ -maxdepth 1 -name '*.resources' -exec cp -r {} aft-bin/ \;
+          du -sh aft-bin
 
       # Saved right away so a failing test does not cost the next run a rebuild.
       - name: Save aft

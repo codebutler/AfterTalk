@@ -21,7 +21,7 @@ import time
 import traceback
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, List, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -54,7 +54,7 @@ class Desktop:
     chooser_moved: Tuple[Point, Point]  # Title bar drag that brings the whole window on screen
     chooser_moved_pixel: Point  # Also white in the Chooser, once moved
     chooser_close: Point
-    creates_desktop_printer: bool  # The Chooser needs a click on Create for a new printer
+    generic_ppd: Optional[Point]  # Generic in the dialog that follows Create, on Macs that have it
     appleshare: Point
     laserwriter: Point
     first_choice: Tuple[int, int, int, int]  # First row of the Chooser's list
@@ -73,7 +73,7 @@ SYSTEM_755 = Desktop(
     chooser_moved=((0, 0), (0, 0)),
     chooser_moved_pixel=(400, 250),
     chooser_close=(100, 70),
-    creates_desktop_printer=False,
+    generic_ppd=None,
     appleshare=(150, 104),
     laserwriter=(245, 222),
     first_choice=(332, 105, 520, 115),
@@ -92,7 +92,7 @@ MAC_OS_81 = Desktop(
     chooser_moved=((574, 162), (274, 112)),
     chooser_moved_pixel=(150, 350),
     chooser_close=(48, 112),
-    creates_desktop_printer=True,
+    generic_ppd=(394, 260),
     appleshare=(104, 154),
     laserwriter=(201, 211),
     first_choice=(292, 152, 420, 162),
@@ -163,29 +163,31 @@ class Lab:
 
     def boot(self) -> None:
         self.mac.boot()
-        # Stickies is the last thing to open at startup.
-        self.mac.wait_colour(*self.at.ready_pixel, STICKY_YELLOW, 90)
+        wait_until("the desktop", lambda: self.mac.shows(*self.at.ready_pixel, STICKY_YELLOW), 90)
         self.mac.wait_stable(3)
         self.mac.screenshot("desktop")
 
-    def open_chooser(self) -> None:
-        self.mac.choose_menu(APPLE_MENU, self.at.chooser_item, "apple-menu")
-        self.mac.wait_colour(*self.at.chooser_open_pixel, WHITE, 30)
-        self.mac.wait_stable(1)
-        start, end = self.at.chooser_moved
-        if start != end:
-            self.mac.drag(start, end)
-            self.mac.wait_colour(*self.at.chooser_moved_pixel, WHITE, 30)
-            self.mac.wait_stable(1)
+    def chooser_in_place(self) -> bool:
+        return self.mac.shows(*self.at.chooser_moved_pixel, WHITE)
 
-    def close_chooser(self, alert: bool = False) -> None:
-        """Close the Chooser, first answering its "changed your current printer" alert if expected."""
+    def open_chooser(self) -> None:
+        mac, at = self.mac, self.at
+        mac.choose_menu(APPLE_MENU, at.chooser_item, "apple-menu")
+        # The Chooser reopens where it was last left, so it may not need moving.
+        wait_until("the Chooser", lambda: mac.shows(*at.chooser_open_pixel, WHITE) or self.chooser_in_place(), 30)
+        mac.wait_stable(1)
+        if not self.chooser_in_place():
+            mac.drag(*at.chooser_moved)
+            wait_until("the Chooser to move", self.chooser_in_place, 30)
+            mac.wait_stable(1)
+
+    def close_chooser(self) -> None:
         self.mac.click(*self.at.chooser_close)
-        if alert:
-            self.mac.wait_stable()
+        self.mac.wait_stable()
+        if self.chooser_in_place():
             self.mac.screenshot("chooser-alert")
-            self.mac.key("Return")
-        self.mac.wait_colour(*self.at.chooser_moved_pixel, WHITE, 30, gone=True)
+            self.mac.key("Return")  # "You have changed your current printer"
+        wait_until("the Chooser to close", lambda: not self.chooser_in_place(), 30)
         self.mac.wait_stable()
 
     def pick_first_choice(self) -> None:
@@ -242,11 +244,13 @@ def test_mount_and_copy(lab: Lab) -> None:
 
     log("Copying the shared volume to the Mac's hard disk")
     lab.mac.act(lambda: lab.mac.drag(lab.at.shared_volume, lab.at.hard_disk), 120)
+    lab.mac.wait_stable(6, 120)  # A progress bar can pause for a second or two
     lab.mac.screenshot("downloaded")
 
     log("Copying a file from the Mac to the shared volume")
     uploaded, sidecar = lab.share / "Upload Me", lab.share / "._Upload Me"
     lab.mac.act(lambda: lab.mac.drag(lab.at.upload, lab.at.shared_volume), 120)
+    lab.mac.wait_stable(6, 120)
     lab.mac.screenshot("uploaded")
     log(f"Share now holds: {sorted((p.name, p.stat().st_size) for p in lab.share.iterdir())}")
     expect(uploaded.is_file(), "The Mac's file never reached the server")
@@ -273,11 +277,13 @@ def test_print(lab: Lab) -> None:
     lab.pick_first_choice()
     mac.wait_stable()
     mac.screenshot("printer-in-chooser")
-    if lab.at.creates_desktop_printer:
-        mac.act(lambda: mac.key("Return"))
-        mac.wait_stable(6)
+    if lab.at.generic_ppd:
+        mac.act(lambda: mac.key("Return"))  # Create
+        mac.wait_stable(5)
+        mac.act(lambda: mac.click(*lab.at.generic_ppd))
+        mac.wait_stable(5)
         mac.screenshot("printer-created")
-    lab.close_chooser(alert=True)
+    lab.close_chooser()
     mac.click(120, 100)
     mac.act(lambda: mac.key("alt+p"))
     mac.screenshot("print-dialog")
