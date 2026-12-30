@@ -169,8 +169,7 @@ jobs:
       - name: Build (products + test targets)
         run: |
           echo "::add-matcher::.github/problem-matchers/swift-compiler.json"
-          ./scripts/ci-stuck-compiler.sh & WATCH=$!
-          trap 'kill $WATCH; echo "::remove-matcher owner=swift-compiler::"' EXIT
+          trap 'echo "::remove-matcher owner=swift-compiler::"' EXIT
           swift build --build-tests --disable-index-store
 
       - name: Run tests
@@ -225,8 +224,7 @@ jobs:
         run: |
           set -o pipefail
           echo "::add-matcher::.github/problem-matchers/swift-compiler.json"
-          ./scripts/ci-stuck-compiler.sh & WATCH=$!
-          trap 'kill $WATCH; echo "::remove-matcher owner=swift-compiler::"' EXIT
+          trap 'echo "::remove-matcher owner=swift-compiler::"' EXIT
           xcodebuild \
             -project AfterTalk.xcodeproj \
             -scheme AfterTalk \
