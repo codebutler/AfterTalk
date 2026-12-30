@@ -11,6 +11,7 @@ import Logging
 import AfterTalkClient
 import AfterTalkDaemon
 import AfterTalkMCP
+import AFPProtocol
 import AFPSession
 import AppleTalkCore
 import AppleTalkP2P
@@ -168,6 +169,7 @@ struct DaemonCommand: AsyncParsableCommand {
                 pid: pid
             )
 
+            let protocolTunnelHandler = DaemonProtocolTunnelHandler(supervisor: supervisor)
             var adminServer: LocalAdminControlServer? = nil
             var boundAdminPort: UInt16? = nil
             if let requestedAdminPort = adminPort {
@@ -189,7 +191,7 @@ struct DaemonCommand: AsyncParsableCommand {
                                 role: role
                             )
                         }
-                        return BinaryTunnelOpenAck(ok: false, error: "Unsupported tunnel kind '\(req.kind.rawValue)'.")
+                        return await protocolTunnelHandler.accept(channel: channel, request: req, role: role)
                     }
                 )
                 boundAdminPort = try await srv.start()
@@ -552,7 +554,7 @@ struct DaemonCommand: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "remote",
             abstract: "Pair with and control a remote AfterTalk host",
-            subcommands: [Pair.self, RemoteStatus.self, Browse.self, Upload.self, Download.self]
+            subcommands: [Pair.self, RemoteStatus.self, Browse.self, Upload.self, Download.self, TunneledAFPRoundTrip.self]
         )
 
         struct Pair: AsyncParsableCommand {
@@ -755,6 +757,60 @@ struct DaemonCommand: AsyncParsableCommand {
                 await mux.closeAll()
                 await client.close()
                 print("Downloaded \(summary.bytesTransferred) bytes to \(summary.path) (sha256: \(summary.sha256Hex))")
+            }
+        }
+
+        struct TunneledAFPRoundTrip: AsyncParsableCommand {
+            static let configuration = CommandConfiguration(
+                commandName: "afp-check",
+                abstract: "Connect to a Classic Mac or AFP server through a remote host"
+            )
+            @OptionGroup var root: AFTCommand
+            @Option(name: .long, help: "Daemon peer ID (aft1...)") var peer: String
+            @Option(name: .long, help: "Direct host:port admin endpoint") var endpoint: String
+            @Option(name: .long, help: "Path to paired client Ed25519 identity JSON file") var identityPath: String
+            @Option(name: .long, help: "AFP server host behind the remote daemon") var afpHost: String = "127.0.0.1"
+            @Option(name: .long, help: "AFP server TCP port behind the remote daemon") var afpPort: UInt16 = 548
+            @Option(name: .long, help: "Volume name to open") var volume: String
+            @Option(name: .long, help: "Optional file name to write & read back") var testFile: String?
+
+            func run() async throws {
+                root.globalOptions.configureLogging()
+                let (host, port) = try parseHostPort(endpoint)
+                let clientIdentity = try NodeIdentity.loadOrCreate(at: URL(fileURLWithPath: DaemonConfigStore.expandPath(identityPath)))
+                let (client, _) = try await LocalAdminControlClientConnector.connectAuthenticated(
+                    host: host,
+                    port: port,
+                    clientIdentity: clientIdentity,
+                    daemonPeerID: peer
+                )
+                let mux = await client.makeBinaryTunnelMultiplexer()
+                let transport = TunneledAFPTransport(mux: mux, host: afpHost, port: afpPort, transportType: "tcp")
+                let afpClient = AFPClient(transport: transport)
+                try await afpClient.connect()
+                let serverName = await afpClient.serverInfo?.serverName ?? afpHost
+                try await afpClient.loginGuest()
+                let volID = try await afpClient.openVolume(name: volume)
+                let items = try await afpClient.enumerate(volumeID: volID, directoryID: 2)
+                print("Tunneled AFP server '\(serverName)', volume '\(volume)', items: \(items.map(\.name).joined(separator: ", "))")
+                if let name = testFile, !name.isEmpty {
+                    let payload = Data("Tunneled AFP write proof via AfterTalk Phase 3!\n".utf8)
+                    try await afpClient.createFile(volumeID: volID, directoryID: 2, name: name)
+                    let forkRef = try await afpClient.openFork(volumeID: volID, directoryID: 2, path: name, resourceFork: false, accessMode: .readWrite)
+                    _ = try await afpClient.write(forkRefNum: forkRef, offset: 0, data: payload)
+                    try await afpClient.closeFork(forkRef)
+                    let readRef = try await afpClient.openFork(volumeID: volID, directoryID: 2, path: name, resourceFork: false, accessMode: .readOnly)
+                    let readBack = try await afpClient.read(forkRefNum: readRef, offset: 0, length: Int32(payload.count))
+                    try await afpClient.closeFork(readRef)
+                    guard readBack == payload else {
+                        throw ValidationError("Tunneled AFP readback mismatch!")
+                    }
+                    print("Tunneled AFP write+read verified (\(readBack.count) bytes).")
+                }
+                try await afpClient.closeVolume(volID)
+                await afpClient.disconnect()
+                await mux.closeAll()
+                await client.close()
             }
         }
     }
