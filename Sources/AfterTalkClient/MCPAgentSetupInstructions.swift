@@ -183,8 +183,9 @@ public enum MCPAgentSetupInstructions {
         case .claudeDesktop:
             return MCPAgentInstructions(
                 agent: agent,
-                summary: "Add this to Claude Desktop\u{2019}s config file (if it already lists servers, add just the "
-                    + "\u{201C}aftertalk\u{201D} entry). Restart Claude Desktop, then approve it in Settings > MCP.",
+                summary: "In Claude Desktop, open Settings > Developer and click Edit Config, then add this to the "
+                    + "file (if it already lists servers, add just the \u{201C}aftertalk\u{201D} entry). "
+                    + "Restart Claude Desktop, then approve it in Settings > MCP.",
                 configFilePath: claudeDesktopConfigPath(platform: context.platform),
                 snippets: [
                     MCPAgentSnippet(
@@ -199,21 +200,15 @@ public enum MCPAgentSetupInstructions {
         case .codex:
             return MCPAgentInstructions(
                 agent: agent,
-                summary: "Run this command in Terminal, or add the TOML block to Codex\u{2019}s config file. "
+                summary: "Run this command in Terminal to add AfterTalk to Codex. "
                     + "Restart Codex, then approve it in Settings > MCP.",
-                configFilePath: codexConfigPath,
+                configFilePath: nil,
                 snippets: [
                     MCPAgentSnippet(
                         id: "codex.command",
                         title: "Run in Terminal:",
                         format: .shell,
                         text: codexCommand(command: cmd)
-                    ),
-                    MCPAgentSnippet(
-                        id: "codex.toml",
-                        title: "Or add to config.toml:",
-                        format: .toml,
-                        text: codexConfigTOML(command: cmd)
                     ),
                 ]
             )

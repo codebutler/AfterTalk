@@ -181,7 +181,55 @@ struct NetworkMapInspectorDialog: Screen {
                     }
                 }
 
-                // 3. Services & Capabilities — authentic Classic Mac OS 9 multi-column Geneva list
+                // 3. System & Software progressive group box (Mac/workstation devices)
+                let showDeepProbeButton = shouldOfferDeepProbe(for: node, info: liveInfo)
+                if node.kind.isDevice && !node.isDedicatedPrinter && (!sysRows.isEmpty || showDeepProbeButton) {
+                    Dummy(size: ImVec2(0, 4))
+                    PlatinumGroupBox("System & Software", width: contentWidth - 4) { [self] in
+                        let innerLeftX = UI.cursorPos.x
+                        let labelRightX = innerLeftX + widestLabel + 4
+                        let valueX = labelRightX + 8
+                        if !sysRows.isEmpty {
+                            ForEachIndex(sysRows.indices) { i in
+                                let row = sysRows[i]
+                                infoRow(
+                                    row.0,
+                                    row.1,
+                                    minLeftX: innerLeftX,
+                                    labelRightX: labelRightX,
+                                    valueX: valueX,
+                                    labelFont: labelFont,
+                                    valueFont: valueFont
+                                )
+                            }
+                        } else {
+                            WithFont(valueFont) {
+                                TextDisabled("Authenticate with ANA or Program Linking to inspect OS, hardware, volumes, and running apps.")
+                            }
+                        }
+                        if showDeepProbeButton {
+                            Dummy(size: ImVec2(0, 4))
+                            SetCursorPosX(valueX)
+                            let isDeepBusy = liveInfo?.stage == .probingDeep
+                            BeginDisabled(isDeepBusy) {
+                                Button(
+                                    isDeepBusy ? "Probing System...###nm_deep_probe" : "Deep Probe...###nm_deep_probe",
+                                    size: ImVec2(126, 0)
+                                ) { [self] in
+                                    state.promptOrRunDeepProbeForInspector(for: node)
+                                }
+                            }
+                            if !inspector.deepError.isEmpty {
+                                SameLine(spacing: 8)
+                                WithFont(valueFont) {
+                                    TextDisabled(inspector.deepError).alignTextToFramePadding()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 4. Services & Capabilities — authentic Classic Mac OS 9 multi-column Geneva list
                 let serviceRows = buildServiceRows(for: node, info: liveInfo, snapshot: snapshot)
                 if !serviceRows.isEmpty {
                     Dummy(size: ImVec2(0, 4))
@@ -234,54 +282,6 @@ struct NetworkMapInspectorDialog: Screen {
                             .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
                             .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
                             .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
-                        }
-                    }
-                }
-
-                // 4. System & Software progressive group box (Mac/workstation devices)
-                let showDeepProbeButton = shouldOfferDeepProbe(for: node, info: liveInfo)
-                if node.kind.isDevice && !node.isDedicatedPrinter && (!sysRows.isEmpty || showDeepProbeButton) {
-                    Dummy(size: ImVec2(0, 4))
-                    PlatinumGroupBox("System & Software", width: contentWidth - 4) { [self] in
-                        let innerLeftX = UI.cursorPos.x
-                        let labelRightX = innerLeftX + widestLabel + 4
-                        let valueX = labelRightX + 8
-                        if !sysRows.isEmpty {
-                            ForEachIndex(sysRows.indices) { i in
-                                let row = sysRows[i]
-                                infoRow(
-                                    row.0,
-                                    row.1,
-                                    minLeftX: innerLeftX,
-                                    labelRightX: labelRightX,
-                                    valueX: valueX,
-                                    labelFont: labelFont,
-                                    valueFont: valueFont
-                                )
-                            }
-                        } else {
-                            WithFont(valueFont) {
-                                TextDisabled("Authenticate with ANA or Program Linking to inspect OS, hardware, volumes, and running apps.")
-                            }
-                        }
-                        if showDeepProbeButton {
-                            Dummy(size: ImVec2(0, 4))
-                            SetCursorPosX(valueX)
-                            let isDeepBusy = liveInfo?.stage == .probingDeep
-                            BeginDisabled(isDeepBusy) {
-                                Button(
-                                    isDeepBusy ? "Probing System...###nm_deep_probe" : "Deep Probe...###nm_deep_probe",
-                                    size: ImVec2(126, 0)
-                                ) { [self] in
-                                    state.promptOrRunDeepProbeForInspector(for: node)
-                                }
-                            }
-                            if !inspector.deepError.isEmpty {
-                                SameLine(spacing: 8)
-                                WithFont(valueFont) {
-                                    TextDisabled(inspector.deepError).alignTextToFramePadding()
-                                }
-                            }
                         }
                     }
                 }
@@ -1191,7 +1191,6 @@ struct NetworkMapInspectorDialog: Screen {
     }
 
     @UIBuilder private func renderChooseIconModal(for node: NetworkMapNode, isDark: Bool) -> Void {
-        let modalWidth: Float = 382
         let wellWidth: Float = 368
         let tileW: Float = 86
         let tileH: Float = 58
@@ -1205,7 +1204,7 @@ struct NetworkMapInspectorDialog: Screen {
 
         PopupModal(
             Self.iconPickerModalName,
-            contentSize: ImVec2(modalWidth, 0),
+            contentSize: ImVec2(wellWidth, 0),
             flags: ImGuiWindowFlags(
                 ImGuiWindowFlags_AlwaysAutoResize.rawValue
                 | ImGuiWindowFlags_NoScrollbar.rawValue
@@ -1214,27 +1213,28 @@ struct NetworkMapInspectorDialog: Screen {
             dismissOnEscape: true
         ) { [self] in
             Dummy(size: ImVec2(0, 2))
-            SetCursorPosX(PlatinumForm.windowPadX)
-            Caption("Select a hardware icon for \"\(node.title)\", or reset to Automatic:")
-            Dummy(size: ImVec2(0, 4))
 
             // Classic Mac OS 9 beveled Platinum icon well (`#FFFFFF` light / `#22242D` dark)
             let computerRows = (computers.count + cols - 1) / cols
             let printerRows = (printers.count + cols - 1) / cols
-            let wellH: Float = 16
-                + 20 + Float(computerRows) * (tileH + rowGap)
-                + 12
-                + 20 + Float(printerRows) * (tileH + rowGap)
+            let wellH: Float = 6
+                + 26 + Float(computerRows) * (tileH + rowGap)
                 + 8
+                + 30 + Float(printerRows) * (tileH + rowGap)
+                + 14
 
-            SetCursorPosX(PlatinumForm.windowPadX)
             Child(
                 "##nm_choose_icon_well",
                 size: ImVec2(wellWidth, wellH),
-                childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue),
+                windowFlags: ImGuiWindowFlags(
+                    ImGuiWindowFlags_NoScrollbar.rawValue |
+                    ImGuiWindowFlags_NoScrollWithMouse.rawValue
+                )
             ) { [self] in
                 renderIconPickerSection(
                     title: "Vintage Computers",
+                    isFirst: true,
                     icons: computers,
                     selected: activeHardwareOverride,
                     cols: cols,
@@ -1249,11 +1249,10 @@ struct NetworkMapInspectorDialog: Screen {
                 }
 
                 Dummy(size: ImVec2(0, 2))
-                Separator()
-                Dummy(size: ImVec2(0, 2))
 
                 renderIconPickerSection(
                     title: "Printers",
+                    isFirst: false,
                     icons: printers,
                     selected: activeHardwareOverride,
                     cols: cols,
@@ -1275,8 +1274,7 @@ struct NetworkMapInspectorDialog: Screen {
             Dummy(size: ImVec2(0, 4))
 
             // Classic Mac Platinum dialog button bar: "Automatic" reset on left, "Close" on right
-            let barStartX = PlatinumForm.windowPadX
-            SetCursorPosX(barStartX)
+            let barStartX = UI.cursorPos.x
             let autoLabel = isAutomatic ? "Automatic (Active)" : "Reset to Automatic"
             let autoBtnW = max(124, UI.calcTextSize(autoLabel).x.rounded(.up) + 22)
             BeginDisabled(isAutomatic) { [self] in
@@ -1300,6 +1298,7 @@ struct NetworkMapInspectorDialog: Screen {
 
     @UIBuilder private func renderIconPickerSection(
         title: String,
+        isFirst: Bool,
         icons: [VintageHardwareIcon],
         selected: VintageHardwareIcon?,
         cols: Int,
@@ -1311,8 +1310,8 @@ struct NetworkMapInspectorDialog: Screen {
         onPick: @escaping (VintageHardwareIcon) -> Void
     ) -> Void {
         let rowCount = (icons.count + cols - 1) / cols
-        Caption(title)
-        Dummy(size: ImVec2(0, 2))
+        PlatinumListSectionHeader(title: title, isFirst: isFirst, font: AppFonts.geneva ?? AppFonts.genevaList)
+        Dummy(size: ImVec2(0, 4))
         let baseX = UI.cursorPos.x
         let baseY = UI.cursorPos.y
 
@@ -1412,5 +1411,55 @@ struct NetworkMapInspectorDialog: Screen {
         WithFont(valueFont) {
             TextWrapped(value)
         }
+    }
+}
+
+/// Authentic Mac OS 9 Appearance Manager beveled Platinum inline list section header
+/// matching `SelectableList.rowSectionHeader` (used inside bordered list/icon wells).
+@MainActor
+private struct PlatinumListSectionHeader: Screen {
+    let title: String
+    let isFirst: Bool
+    let font: UnsafeMutablePointer<ImFont>?
+    var childPadY: Float = 6
+
+    @UIBuilder var body: Void {
+        let cursor = UI.cursorScreenPos
+        let availX = UI.contentRegionAvail.x
+        let textSz = UI.calcTextSize(title, font: font)
+        let drawTop = !isFirst
+        let rowH = drawTop ? max(21.0, textSz.y + 7.0) : max(20.0, textSz.y + 6.0)
+        let winActive = UI.isWindowActive
+        let textCol: ImU32 = winActive
+            ? UI.colorU32(ImGuiCol(ImGuiCol_Text.rawValue))
+            : UI.colorU32(ImGuiCol(ImGuiCol_TextDisabled.rawValue))
+        let y1 = drawTop ? floor(cursor.y) : floor(cursor.y - max(0.0, childPadY - 1.0))
+        let y2 = y1 + rowH
+        let advanceH = max(0.0, y2 - cursor.y + 2.0)
+
+        DrawList(.window) { dl in
+            let clipMin = dl.pointee.GetClipRectMin()
+            let clipMax = dl.pointee.GetClipRectMax()
+            let x1 = floor(clipMin.x)
+            let x2 = ceil(clipMax.x)
+            platinum_draw_list_header_cell(
+                dl,
+                Int32(x1), Int32(y1), Int32(x2), Int32(y2),
+                winActive, false, false,
+                drawTop, false, false
+            )
+            let tx = floor(cursor.x)
+            let innerTop = drawTop ? (y1 + 2.0) : (y1 + 1.0)
+            let innerBot = y2 - 2.0
+            let ty = floor(innerTop + (innerBot - innerTop - textSz.y) * 0.5)
+            title.withCString { cstr in
+                if let font {
+                    CImGui_DrawListAddText(dl, font, 0, tx, ty, textCol, cstr)
+                } else {
+                    dl.pointee.AddText(ImVec2(tx, ty), textCol, cstr, nil)
+                }
+            }
+        }
+        Dummy(size: ImVec2(availX, advanceH))
     }
 }

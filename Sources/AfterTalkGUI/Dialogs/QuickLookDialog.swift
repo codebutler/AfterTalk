@@ -102,14 +102,24 @@ struct QuickLookDialog: Screen {
                 ImGuiWindowFlags_NoScrollbar.rawValue |
                 ImGuiWindowFlags_NoScrollWithMouse.rawValue
             )
+            let fitKey = contentFitKey()
+            let preferredSize = preferredWindowSize(
+                leftExclude: leftExclude,
+                rightExclude: rightExclude
+            )
+            let shouldAutoFit = (fitKey != controller.lastAppliedFitKey)
+            if shouldAutoFit {
+                let _ = { controller.lastAppliedFitKey = fitKey }()
+            }
 
             Window("\(title)\(windowID)",
                    open: controller.$isOpen,
-                   size: ImVec2(600, 456),
-                   sizeCondition: .firstUseEver,
+                   size: preferredSize,
+                   sizeCondition: shouldAutoFit ? .always : .firstUseEver,
                    position: viewerPos,
                    positionCondition: .firstUseEver,
-                   minSize: ImVec2(400, 280),
+                   minSize: ImVec2(360, 160),
+                   maxSize: ImVec2(1400, 1000),
                    flags: panelFlags) { [self] in
                 OnWindowFocused { [self] in
                     actions.onFocused()
@@ -135,6 +145,159 @@ struct QuickLookDialog: Screen {
         } else if controller.soundPlayer.isPlaying {
             let _ = { controller.close() }()
         }
+    }
+
+    // MARK: - Content-Aware Window Sizing
+
+    /// Stable key identifying the active content payload so the window auto-fits once
+    /// per loaded item/mode without fighting user resizing on subsequent frames.
+    private func contentFitKey() -> String {
+        let itemPart = controller.currentItem.map { "\($0.nodeID)" } ?? controller.fileName
+        switch controller.content {
+        case .loading(let name):
+            return "loading:\(name)"
+        case .image(let img):
+            return "image:\(itemPart):\(img.width)x\(img.height)"
+        case .styledText(let doc):
+            return "styled:\(itemPart):\(doc.rawData.count):\(controller.showStyledText)"
+        case .plainText(let doc):
+            return "text:\(itemPart):\(doc.rawData.count)"
+        case .sound(let snd):
+            return "sound:\(itemPart):\(snd.entries.count)"
+        case .archive(let arc):
+            return "archive:\(itemPart):\(arc.summary.topLevelEntries.count)"
+        case .hyperCard(let hc):
+            return "hypercard:\(itemPart):\(hc.cardWidth)x\(hc.cardHeight)"
+        case .fallbackInfo(let info):
+            return "fallback:\(itemPart):\(info.item.isDirectory):\(info.wherePath.count):\(info.note?.count ?? 0)"
+        case .custom(let custom):
+            return "custom:\(itemPart):\(custom.headerSubtitle)"
+        }
+    }
+
+    /// Computes a snug, clamped window size that fits the current Quick Look payload
+    /// without leaving an empty vertical abyss around short files or info cards.
+    private func preferredWindowSize(leftExclude: Float, rightExclude: Float) -> ImVec2 {
+        let headerH = Self.headerHeight
+        let nameFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
+        let metaFont = AppFonts.geneva
+        let displayName = controller.fileName.isEmpty ? "Quick Look" : controller.fileName
+        let metaText = compactHeaderMeta
+        let nameW = UI.calcTextSize(displayName, font: nameFont).x
+        let metaW = metaText.isEmpty ? 0 : (8 + UI.calcTextSize(metaText, font: metaFont).x)
+        // Ensure the compact Platinum titlebar header fits comfortably without clipping buttons
+        let minHeaderW = ceil(leftExclude + rightExclude + nameW + metaW + 52)
+
+        switch controller.content {
+        case .loading:
+            return ImVec2(max(420, min(560, minHeaderW)), 140)
+
+        case .fallbackInfo(let info):
+            let item = info.item
+            let labelFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
+            let valueFont = AppFonts.genevaList ?? AppFonts.geneva
+            let widestLabel = Self.infoLabels.map { UI.calcTextSize($0, font: labelFont).x }.max() ?? 90
+            let leftPad: Float = 28
+            let valueX = leftPad + widestLabel + 10
+
+            var values: [String] = []
+            if item.isDirectory {
+                let countStr = item.offspringCount == 1 ? "1 item" : "\(item.offspringCount) items"
+                values.append(countStr)
+            } else {
+                let totalBytes = item.dataForkLength + item.resourceForkLength
+                values.append("\(Formatters.formatSize(totalBytes)) (\(Formatters.formatNumber(totalBytes)) bytes)")
+                values.append("Data \(Formatters.formatSize(item.dataForkLength)), Resource \(Formatters.formatSize(item.resourceForkLength))")
+                values.append("'XXXX' / 'XXXX'")
+            }
+            if !info.wherePath.isEmpty { values.append(info.wherePath) }
+            if let modified = item.modificationDate { values.append(Formatters.formatDate(modified)) }
+
+            let widestValue = values.map { UI.calcTextSize($0, font: valueFont).x }.max() ?? 200
+            let contentW = ceil(valueX + widestValue + leftPad + 12)
+            let targetW = max(420, min(580, max(minHeaderW, contentW)))
+
+            let availValueW = max(140, targetW - valueX - leftPad)
+            let rowLineH = max(17, UI.calcTextSize("Ag", font: valueFont).y + 4)
+            var rowsH: Float = 0
+            for val in values {
+                let wrappedH = UI.calcTextSize(val, font: valueFont, wrapWidth: availValueW).y
+                rowsH += max(rowLineH, wrappedH + 4)
+            }
+            var noteH: Float = 0
+            if let note = info.note, !note.isEmpty {
+                noteH = 8 + UI.calcTextSize(note, font: AppFonts.geneva, wrapWidth: availValueW).y
+            }
+            // Top pad (22) + 32px icon header (34) + rule & gaps (22) + rows + note + bottom pad (24)
+            let bodyH = ceil(22 + 34 + 22 + rowsH + noteH + 24)
+            return ImVec2(targetW, max(172, min(380, headerH + bodyH + 2)))
+
+        case .plainText(let doc):
+            return preferredTextWindowSize(doc: doc, isStyled: false, minHeaderW: minHeaderW)
+
+        case .styledText(let doc):
+            return preferredTextWindowSize(doc: doc, isStyled: true, minHeaderW: minHeaderW)
+
+        case .sound(let snd):
+            let targetW = max(480, min(580, minHeaderW))
+            let extraTrackH: Float = snd.entries.count > 1 ? 30 : 0
+            let bodyH: Float = 16 + 38 + 14 + 120 + 10 + 22 + extraTrackH + 16
+            return ImVec2(targetW, headerH + bodyH)
+
+        case .image(let img):
+            let targetW = max(420, min(680, max(minHeaderW, Float(img.width) + 28)))
+            let targetH = max(220, min(540, headerH + Float(img.height) + 28))
+            return ImVec2(targetW, targetH)
+
+        case .archive(let arc):
+            let count = arc.summary.topLevelEntries.count
+            if count == 0 {
+                return ImVec2(max(460, min(580, minHeaderW)), 176)
+            }
+            let targetW = max(520, min(620, minHeaderW))
+            let tableH = 26 + Float(count) * 21 + 10
+            return ImVec2(targetW, max(200, min(456, headerH + tableH)))
+
+        case .hyperCard(let hc):
+            let targetW = max(600, min(720, max(minHeaderW, Float(hc.cardWidth) + 56)))
+            let targetH = max(456, min(580, headerH + Float(hc.cardHeight) + 96))
+            return ImVec2(targetW, targetH)
+
+        case .custom:
+            return ImVec2(max(600, minHeaderW), 456)
+        }
+    }
+
+    private func preferredTextWindowSize(
+        doc: QuickLookTextPreview,
+        isStyled: Bool,
+        minHeaderW: Float
+    ) -> ImVec2 {
+        let headerH = Self.headerHeight
+        let padX: Float = 32
+        let padY: Float = 28
+        if doc.text.isEmpty {
+            return ImVec2(max(400, min(520, minHeaderW)), 160)
+        }
+        let font = (isStyled && doc.styledDocument != nil && controller.showStyledText)
+            ? AppFonts.geneva
+            : (AppFonts.monospace ?? AppFonts.geneva)
+        // Measure natural longest line width (sampled over first 120 lines to stay O(1) on large files)
+        let lines = doc.text.split(separator: "\n", omittingEmptySubsequences: false)
+        var maxLineW: Float = 0
+        for line in lines.prefix(120) {
+            let w = UI.calcTextSize(String(line), font: font).x
+            if w > maxLineW { maxLineW = w }
+        }
+        let targetW = max(420, min(640, max(minHeaderW, ceil(maxLineW + padX + 20))))
+        let wrapW = max(200, targetW - padX - 18)
+        let sampleText: String = lines.count > 120
+            ? lines.prefix(120).joined(separator: "\n")
+            : doc.text
+        let textH = UI.calcTextSize(sampleText, font: font, wrapWidth: wrapW).y
+        let truncH: Float = doc.isTruncated ? 26 : 0
+        let targetH = max(168, min(500, ceil(headerH + padY + textH + truncH + 10)))
+        return ImVec2(targetW, targetH)
     }
 
     // MARK: - Keyboard Shortcuts
@@ -1079,7 +1242,7 @@ struct QuickLookDialog: Screen {
             let labelRightX = leftPad + widestLabel
             let valueX = labelRightX + 10
             let cardH: Float = item.isDirectory ? 136 : 186
-            let topY = max(20, floorf((height - cardH) * 0.44))
+            let topY: Float = max(18, floorf((height - cardH) * 0.44))
 
             SetCursorPos(ImVec2(leftPad, topY))
             renderItemIcon(item, size: 32)

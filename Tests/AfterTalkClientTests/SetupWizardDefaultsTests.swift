@@ -166,6 +166,8 @@ final class SetupWizardDefaultsTests: XCTestCase {
             context: MCPAgentSetupContext(command: Self.appCLI, platform: .macOS)
         )
         XCTAssertEqual(mac.configFilePath, "~/Library/Application Support/Claude/claude_desktop_config.json")
+        XCTAssertTrue(mac.summary.contains("Settings > Developer"))
+        XCTAssertTrue(mac.summary.contains("Edit Config"))
         XCTAssertEqual(mac.snippets.first?.format, .json)
         XCTAssertEqual(mac.snippets.first?.copyLabel, "Copy JSON")
 
@@ -188,20 +190,20 @@ final class SetupWizardDefaultsTests: XCTestCase {
             for: .codex,
             context: MCPAgentSetupContext(command: Self.appCLI, platform: .macOS)
         )
-        XCTAssertEqual(item.configFilePath, "~/.codex/config.toml")
-        XCTAssertEqual(item.snippets.map(\.format), [.shell, .toml])
+        XCTAssertNil(item.configFilePath)
+        XCTAssertEqual(item.snippets.map(\.format), [.shell])
+        XCTAssertEqual(item.snippets[0].copyLabel, "Copy Command")
         XCTAssertEqual(item.snippets[0].text, "codex mcp add aftertalk -- \(Self.appCLI) mcp")
-        XCTAssertEqual(item.snippets[1].copyLabel, "Copy TOML")
+
+        // TOML helper still escapes quotes and backslashes for direct callers
         XCTAssertEqual(
-            item.snippets[1].text,
+            MCPAgentSetupInstructions.codexConfigTOML(command: Self.appCLI),
             """
             [mcp_servers.aftertalk]
             command = "\(Self.appCLI)"
             args = ["mcp"]
             """
         )
-
-        // TOML basic strings escape quotes and backslashes
         XCTAssertEqual(
             MCPAgentSetupInstructions.codexConfigTOML(command: #"/opt/a"b\aft"#).split(separator: "\n")[1],
             #"command = "/opt/a\"b\\aft""#

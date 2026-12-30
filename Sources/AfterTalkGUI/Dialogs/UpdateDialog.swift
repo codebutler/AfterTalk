@@ -66,7 +66,7 @@ struct UpdateDialog: Screen {
 
             switch service.status {
             case .idle:
-                Caption("Click Check Again to check GitHub Releases for a newer version of AfterTalk.", wrapped: true)
+                Caption("Open the GitHub Release page to check for a newer version of AfterTalk.", wrapped: true)
 
             case .checking:
                 ProgressBar(fraction: -1.0, size: ImVec2(availW, 14))
@@ -244,32 +244,15 @@ struct UpdateDialog: Screen {
     // MARK: - Bottom Action Bar
 
     @UIBuilder private func renderButtonBar() -> Void {
-        let isChecking: Bool = {
-            if case .checking = service.status { return true }
-            return false
-        }()
-        let hasDownload = service.status.result?.instructions.downloadURL != nil
-
-        var trailingButtons: [DialogButton] = []
-        if hasDownload {
-            trailingButtons.append(DialogButton("Download...", minWidth: 94) { [self] in
-                service.openDownloadURL()
-            })
-        }
-        trailingButtons.append(DialogButton("Open Releases...", minWidth: 122) { [self] in
-            service.openReleasesPage()
-        })
-        trailingButtons.append(DialogButton("OK", minWidth: 76, isDefault: true) { [self] in
-            dismiss()
-        })
-
         DialogButtonBar(
-            leading: [
-                DialogButton("Check Again", minWidth: 96, enabled: !isChecking) { [self] in
-                    service.recheckInDialog()
+            trailing: [
+                DialogButton("Open Release...", minWidth: 118) { [self] in
+                    service.openReleasesPage()
+                },
+                DialogButton("OK", minWidth: 76, isDefault: true) { [self] in
+                    dismiss()
                 }
-            ],
-            trailing: trailingButtons
+            ]
         )
     }
 

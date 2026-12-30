@@ -216,14 +216,17 @@ struct HyperCardQuickLookView: UIComponent {
             Caption("This stack contains no HyperTalk scripts.")
         } else {
             ContentRegion { [self] avail in
-                let listW: Float = min(230, max(165, avail.x * 0.40))
+                let listW: Float = min(216, max(165, avail.x * 0.37))
                 let codeW = max(140, avail.x - listW - 8)
                 let paneH = max(100, avail.y)
 
-                // Left pane: list of all scripted objects (Stack, Backgrounds, Cards, Buttons, Fields)
+                // Left pane: standard Platinum bordered SelectableList of scripted objects
                 Child("##hc_script_list",
                       size: ImVec2(listW, paneH),
-                      childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
+                      childFlags: ImGuiChildFlags(
+                          ImGuiChildFlags_Borders.rawValue |
+                          ImGuiChildFlags_AlwaysUseWindowPadding.rawValue
+                      )) { [self] in
                     ListFontScope { [self] in
                         SelectableList(
                             count: scripts.count,
@@ -239,9 +242,11 @@ struct HyperCardQuickLookView: UIComponent {
                             }
                             Text(label)
                         }
+                        .rowHeight(20)
                         .typeAheadLabels { i in scripts[i].displayTitle }
                     }
                 }
+                .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(8, 6))
                 .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
                 SameLine(spacing: 8)
@@ -249,7 +254,7 @@ struct HyperCardQuickLookView: UIComponent {
                 let selIdx = max(0, min(scripts.count - 1, Int(controller.hyperCardSelectedScriptIndex)))
                 let selected = scripts[selIdx]
 
-                // Right pane: header + Copy button + Monaco read-only HyperTalk source well
+                // Right pane: header + Copy button + syntax-highlighted read-only HyperTalk source well
                 Group {
                     let cardSuffix = selected.cardIndex.map { ", Card \($0 + 1)" } ?? ""
                     Text("\(selected.displayTitle)\(cardSuffix)").alignTextToFramePadding()
@@ -261,19 +266,24 @@ struct HyperCardQuickLookView: UIComponent {
                     }
 
                     let codeH = max(60, paneH - 28)
-                    Child("##hc_script_code",
-                          size: ImVec2(codeW, codeH),
-                          childFlags: ImGuiChildFlags(
-                              ImGuiChildFlags_Borders.rawValue |
-                              ImGuiChildFlags_AlwaysUseWindowPadding.rawValue
-                          ),
-                          windowFlags: ImGuiWindowFlags(ImGuiWindowFlags_HorizontalScrollbar.rawValue)) {
-                        MonospaceScope {
-                            Text(selected.script)
+                    let isDark = UI.isDarkMode
+                    MonospaceScope {
+                        HighlightedTextView(
+                            "##hc_script_code_\(selIdx)",
+                            text: selected.script,
+                            size: ImVec2(codeW, codeH)
+                        ) { source in
+                            Self.highlightHyperTalk(source, darkMode: isDark)
                         }
+                        .contextMenu {
+                            MenuItem("Copy Script") {
+                                PlatformBridge.copyToClipboard(scriptCopy)
+                            }
+                        }
+                        .styleColor(ImGuiCol(ImGuiCol_FrameBg.rawValue), UI.platinumDocumentBgColor)
+                        .styleColor(ImGuiCol(ImGuiCol_FrameBgHovered.rawValue), UI.platinumDocumentBgColor)
+                        .styleColor(ImGuiCol(ImGuiCol_FrameBgActive.rawValue), UI.platinumDocumentBgColor)
                     }
-                    .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(10, 8))
-                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
                 }
             }
         }
@@ -344,6 +354,46 @@ struct HyperCardQuickLookView: UIComponent {
         SameLine(offsetFromStartX: valueX)
         WithFont(valueFont) {
             TextWrapped(value)
+        }
+    }
+
+    // MARK: - HyperTalk Syntax Color Mapping (Light & Dark Platinum)
+
+    /// Maps pure-Swift `HyperTalkSyntaxHighlighter` tokens to Light and Dark Platinum
+    /// Classic Mac Script Editor colors for `HighlightedTextView`.
+    private static func highlightHyperTalk(_ source: String, darkMode: Bool) -> [CodeEditorSpan] {
+        HyperTalkSyntaxHighlighter.tokenize(source).map { tok in
+            CodeEditorSpan(
+                utf8Range: tok.utf8Range,
+                color: hyperTalkColor(for: tok.kind, darkMode: darkMode),
+                isBold: tok.isBold
+            )
+        }
+    }
+
+    private static func hyperTalkColor(for kind: HyperTalkTokenKind, darkMode: Bool) -> ImU32 {
+        if darkMode {
+            switch kind {
+            case .keyword:        return CodeEditorSpan.packColor(r: 0x7A, g: 0xA8, b: 0xFF) // Crisp periwinkle blue
+            case .handlerName:    return CodeEditorSpan.packColor(r: 0xD2, g: 0x9B, b: 0xFF) // Soft lavender
+            case .builtin:        return CodeEditorSpan.packColor(r: 0x56, g: 0xD4, b: 0xE8) // Bright sky cyan
+            case .string:         return CodeEditorSpan.packColor(r: 0xFF, g: 0x85, b: 0x7A) // Warm coral red
+            case .number:         return CodeEditorSpan.packColor(r: 0x7D, g: 0xE2, b: 0xB8) // Mint emerald
+            case .comment:        return CodeEditorSpan.packColor(r: 0x8E, g: 0x96, b: 0xA4) // Soft cool gray
+            case .operatorSymbol: return CodeEditorSpan.packColor(r: 0xA6, g: 0xAA, b: 0xBB) // Cool silver
+            case .plain:          return CodeEditorSpan.packColor(r: 0xEC, g: 0xEC, b: 0xF2) // Crisp off-white
+            }
+        } else {
+            switch kind {
+            case .keyword:        return CodeEditorSpan.packColor(r: 0x00, g: 0x00, b: 0xA8) // Classic Script Editor navy
+            case .handlerName:    return CodeEditorSpan.packColor(r: 0x6B, g: 0x3F, b: 0xA0) // Deep plum
+            case .builtin:        return CodeEditorSpan.packColor(r: 0x00, g: 0x5A, b: 0x8D) // Royal blue-teal
+            case .string:         return CodeEditorSpan.packColor(r: 0xA3, g: 0x15, b: 0x15) // Deep crimson
+            case .number:         return CodeEditorSpan.packColor(r: 0x09, g: 0x69, b: 0x5B) // Deep emerald teal
+            case .comment:        return CodeEditorSpan.packColor(r: 0x5C, g: 0x66, b: 0x70) // Muted slate gray
+            case .operatorSymbol: return CodeEditorSpan.packColor(r: 0x4A, g: 0x4A, b: 0x52) // Crisp slate
+            case .plain:          return CodeEditorSpan.packColor(r: 0x00, g: 0x00, b: 0x00) // Black
+            }
         }
     }
 
