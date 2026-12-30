@@ -329,7 +329,9 @@ public actor UserspaceNATEngine {
     private var isStopped = false
 
     private static let udpIdleTimeout: TimeInterval = 60
-    private static let tcpIdleTimeout: TimeInterval = 300
+    /// Silence after which a TCP connection is dropped and reset. A variable for tests only.
+    private var tcpIdleTimeout: TimeInterval = 300
+    func setTCPIdleTimeout(_ seconds: TimeInterval) { tcpIdleTimeout = seconds }
     private static let tcpRetransmitBase: TimeInterval = 0.4
     private static let tcpMaxRetries = 8
     private static let maxSendBufferBytes = 65_536
@@ -1472,7 +1474,7 @@ public actor UserspaceNATEngine {
         var toRetransmit: [(NATFlowKey, UnackedSegment, UInt32)] = []
 
         for (key, var flow) in tcpFlows {
-            if now.timeIntervalSince(flow.lastActivity) > Self.tcpIdleTimeout {
+            if now.timeIntervalSince(flow.lastActivity) > tcpIdleTimeout {
                 // Tell the Mac, or it waits for data on a connection that is gone.
                 toTeardown.append((key, true))
                 continue

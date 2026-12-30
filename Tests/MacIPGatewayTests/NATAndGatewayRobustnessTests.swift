@@ -231,6 +231,22 @@ struct NATAndGatewayRobustnessTests {
         try await server.close()
     }
 
+    @Test("The Mac is told when an idle connection is dropped")
+    func idleConnectionIsReset() async throws {
+        let (server, port) = try await tcpServer()
+        let harness = await Harness(ports: [port])
+        await harness.sendTCP(to: port, [.syn], seq: 100)
+        let synAck = try #require(try await harness.nextTCP())
+        await harness.sendTCP(to: port, [.ack], seq: 101, ack: synAck.sequenceNumber &+ 1)
+        #expect(try await harness.nextTCP(within: .milliseconds(300)) == nil)
+        await harness.nat.setTCPIdleTimeout(0)
+        let reset = try #require(try await harness.nextTCP())
+        #expect(reset.flags.contains(.rst))
+        #expect(reset.sequenceNumber == synAck.sequenceNumber &+ 1) // RFC 9293 section 3.10.7.4
+        await harness.nat.stop()
+        try await server.close()
+    }
+
     @Test("UDP replies are only taken from the server that was asked")
     func udpSender() async throws {
         final class Receiver: ChannelInboundHandler, @unchecked Sendable {
