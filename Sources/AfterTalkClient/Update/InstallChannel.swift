@@ -157,15 +157,23 @@ public struct AfterTalkBuildInfo: Codable, Sendable, Equatable {
         self.channel = channel
     }
 
+    /// Shared data directory for an executable at `<prefix>/bin/<name>`:
+    /// `<prefix>/share/aftertalk`.
+    ///
+    /// Holds for every Linux layout `scripts/package-linux.sh` produces, including a `.tar.gz`
+    /// run from wherever it was unpacked.
+    public static func sharedDataDirectory(forExecutable executablePath: String) -> URL {
+        URL(fileURLWithPath: executablePath)
+            .deletingLastPathComponent()        // <prefix>/bin
+            .deletingLastPathComponent()        // <prefix>
+            .appendingPathComponent("share", isDirectory: true)
+            .appendingPathComponent("aftertalk", isDirectory: true)
+    }
+
     /// Location of `build-info.json` relative to an executable at `<prefix>/bin/<name>`:
     /// `<prefix>/share/aftertalk/build-info.json`.
     public static func bakedFilePath(forExecutable executablePath: String) -> String {
-        let exeURL = URL(fileURLWithPath: executablePath)
-        return exeURL
-            .deletingLastPathComponent()        // <prefix>/bin
-            .deletingLastPathComponent()        // <prefix>
-            .appendingPathComponent("share")
-            .appendingPathComponent("aftertalk")
+        sharedDataDirectory(forExecutable: executablePath)
             .appendingPathComponent("build-info.json")
             .path
     }
