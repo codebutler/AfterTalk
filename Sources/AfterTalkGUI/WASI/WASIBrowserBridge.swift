@@ -1280,6 +1280,7 @@ func wasi_gui_init(
                 appState.showPrinters = false
                 appState.showRouterActivity = false
                 appState.showRetroProxyLog = false
+                appState.showTimeActivity = false
                 appState.showNetBootActivity = false
                 appState.showARAPActivity = false
                 appState.showMCPActivity = false
@@ -1679,6 +1680,9 @@ private func closeAfterTalkWindowByRawName(_ rawName: String, appState: AppState
         return true
     case AfterTalkWindowID.retroProxyLog:
         appState.showRetroProxyLog = false
+        return true
+    case AfterTalkWindowID.timeActivity:
+        appState.showTimeActivity = false
         return true
     case AfterTalkWindowID.netBootActivity:
         appState.showNetBootActivity = false

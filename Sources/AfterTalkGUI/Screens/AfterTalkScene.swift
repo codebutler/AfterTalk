@@ -124,6 +124,9 @@ struct AfterTalkScene: Scene {
         if state.showRetroProxyLog {
             ProxyActivityScreen(appState: state).render()
         }
+        if state.showTimeActivity {
+            TimeActivityScreen(appState: state).render()
+        }
         if state.showNetBootActivity {
             NetBootActivityScreen(appState: state).render()
         }

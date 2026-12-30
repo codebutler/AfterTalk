@@ -60,6 +60,8 @@ final class RetroProxyService {
     @State var draftLocalPort: String = ""
     @State var draftRemoteEndpoint: String = ""
     @State var draftStartTLSIndex: Int32 = 0
+    @State var showAddRuleModal: Bool = false
+    @State var draftPresetIndex: Int32 = 0
 
     // TLS Bridge runtime state
     @State var isTLSRunning: Bool = false
@@ -275,6 +277,25 @@ final class RetroProxyService {
     }
 
     // MARK: - TLS Bridge Rule Management
+
+    func openAddRuleModal() {
+        draftPresetIndex = 0
+        draftLocalPort = ""
+        draftRemoteEndpoint = ""
+        draftStartTLSIndex = 0
+        showAddRuleModal = true
+    }
+
+    func applyDraftPreset(index: Int32) {
+        draftPresetIndex = index
+        let presets = TLSBridgePreset.allCases
+        let presetIdx = Int(index) - 1
+        guard presetIdx >= 0 && presetIdx < presets.count else { return }
+        let rule = presets[presetIdx].makeRule(enabled: true)
+        draftLocalPort = "\(rule.localPort)"
+        draftRemoteEndpoint = rule.remoteEndpoint
+        draftStartTLSIndex = Int32(STARTTLSProtocol.allCases.firstIndex(of: rule.startTLS) ?? 0)
+    }
 
     func addPreset(_ preset: TLSBridgePreset) {
         let rule = preset.makeRule(enabled: true)

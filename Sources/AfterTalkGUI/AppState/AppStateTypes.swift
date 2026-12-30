@@ -276,6 +276,7 @@ enum FocusedWindowKind {
     case helperMonitor
     case p2pActivity
     case retroProxyLog
+    case timeActivity
     case netBootActivity
     case arapActivity
     case mcpActivity
@@ -314,6 +315,7 @@ enum AfterTalkWindowID {
     static let helperMonitor = "###helper_monitor"
     static let p2pActivity = "###p2p_activity"
     static let retroProxyLog = "###retro_proxy_log"
+    static let timeActivity = "###time_activity"
     static let netBootActivity = "###netboot_activity"
     static let arapActivity = "###arap_activity"
     static let mcpActivity = "###mcp_activity"

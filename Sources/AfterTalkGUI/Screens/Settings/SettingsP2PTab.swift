@@ -64,112 +64,53 @@ extension SettingsScreen {
         let reqTabTitle = snap.pendingRequestCount > 0 ? "Requests (\(snap.pendingRequestCount))" : "Requests"
         let dirTabTitle = snap.directoryCount > 0 ? "Directory (\(snap.directoryCount))" : "Directory"
         let tabInnerW = max(320, width - 24)
-        let boxInnerWidth = max(320, width - 20)
-
-        // 1. Peers management tabs (Trusted / Requests / Directory) stretched to fill available height
-        let availY = UI.contentRegionAvail.y
         let errorReserve: Float = p2p.errorMessage.isEmpty ? 0 : 24
-        // Action button bar (~32) + Identity & Network group box (~156 incl. auto-LAN-bridge checkbox & caption) + spacing (10)
-        let bottomReserve: Float = 198 + errorReserve
-        let tabHeight = max(172, (availY - bottomReserve).rounded(.down))
+        let tabHeight: Float = errorReserve > 0
+            ? max(200, (UI.contentRegionAvail.y - errorReserve - 2).rounded(.down))
+            : -2
 
         PlatinumTabView(
             "##settings_p2p_peers_tabs",
-            tabs: ["Trusted", reqTabTitle, dirTabTitle],
+            tabs: ["Identity", "Trusted", reqTabTitle, dirTabTitle],
             selection: p2p.$selectedPeersTab,
             width: width,
             height: tabHeight
         ) { [self] in
             switch p2p.selectedPeersTab {
             case 0:
-                renderP2PTrustedTab(snap: snap, innerWidth: tabInnerW)
+                renderP2PIdentityTab(snap: snap, innerWidth: tabInnerW)
             case 1:
+                renderP2PTrustedTab(snap: snap, innerWidth: tabInnerW)
+            case 2:
                 renderP2PRequestsTab(snap: snap, innerWidth: tabInnerW)
             default:
                 renderP2PDirectoryTab(snap: snap, innerWidth: tabInnerW)
             }
         }
 
-        Spacing()
+        renderPaneError(p2p.errorMessage)
 
-        // Peer quick-action bar
-        let actionOriginX = UI.cursorPos.x
-        let copyPeerCodeLabel = p2p.peerCodeCopied ? "Copied!###copy_peer_code" : "Copy My Peer Code###copy_peer_code"
-        Button(copyPeerCodeLabel, size: ImVec2(148, 0)) { [self] in
-            p2p.copyMyPeerCode()
-        }
-        SameLine(spacing: 8)
-        Button("Create Invite Link...", size: ImVec2(152, 0)) { [self] in
-            p2p.openCreateInviteModal()
-        }
-        let selectedTrustedPeer: TrustedPeerRecord? = {
-            guard p2p.selectedPeersTab == 0 else { return nil }
-            let idx = Int(p2p.selectedTrustedIndex)
-            return (idx >= 0 && idx < snap.trustedPeers.count) ? snap.trustedPeers[idx] : nil
-        }()
-        let peerBtnW: Float = 104
-        let rightGroupW = peerBtnW * 2 + 8
-        SameLine(spacing: 0)
-        SetCursorPosX(max(UI.cursorPos.x + 8, actionOriginX + width - rightGroupW))
-        Button("Add Peer...", size: ImVec2(peerBtnW, 0)) { [self] in
-            p2p.errorMessage = ""
-            p2p.showAddPeerModal = true
-        }
-        SameLine(spacing: 8)
-        BeginDisabled(selectedTrustedPeer == nil) { [self] in
-            Button("Remove Peer", size: ImVec2(peerBtnW, 0)) { [self] in
-                if let peer = selectedTrustedPeer {
-                    p2p.revokePeer(peer)
-                    let remaining = snap.trustedPeers.count - 1
-                    if remaining <= 0 {
-                        p2p.selectedTrustedIndex = -1
-                    } else if Int(p2p.selectedTrustedIndex) >= remaining {
-                        p2p.selectedTrustedIndex = Int32(remaining - 1)
-                    }
-                }
-            }
-        }
+        // Detail & action modals
+        renderP2PTrustedDetailModal(snap: snap)
+        renderP2PRequestDetailModal(snap: snap)
+        renderP2PDirectoryDetailModal(snap: snap)
+        renderP2PCreateInviteModal()
+        renderP2PAddPeerModal()
+        renderP2PBackupPassphraseModal()
+    }
 
-        Spacing()
+    // MARK: - Tab 0: Identity (Identity, Visibility, Peer Code, Backup/Restore, TURN & LAN Bridging)
 
-        // 2. Identity & Discovery configuration
+    @UIBuilder private func renderP2PIdentityTab(snap: P2PSnapshot, innerWidth: Float) -> Void {
+        let boxInnerWidth = max(240, innerWidth - 20)
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Visibility:", "Display Name:", "Zone Name:", "TURN Relay:"],
+            labels: ["Display Name:", "Visibility:", "Peer ID:", "TURN Relay:"],
             startX: 0,
             gap: 10
         )
         let fieldWidth = max(160, boxInnerWidth - labelColX)
 
-        PlatinumGroupBox("Identity & Network", width: width) { [self] in
-            let visBinding = Binding<Int32>(
-                get: { p2p.visibilityIndex },
-                set: { idx in
-                    guard idx != p2p.visibilityIndex else { return }
-                    let all = PeerVisibility.allCases
-                    if idx >= 0 && Int(idx) < all.count {
-                        p2p.setVisibility(all[Int(idx)])
-                    }
-                }
-            )
-            let idBtnW: Float = 92
-            let visComboW = max(140, fieldWidth - idBtnW * 2 - 16)
-            Text("Visibility:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: labelColX)
-            Combo(
-                "##p2p_visibility_combo",
-                currentItem: visBinding,
-                items: PeerVisibility.allCases.map(\.displayLabel)
-            )
-            .itemWidth(visComboW)
-            SameLine(spacing: 8)
-            Button("Export ID...", size: ImVec2(idBtnW, 0)) { [self] in
-                p2p.beginExportIdentity()
-            }
-            SameLine(spacing: 8)
-            Button("Import ID...", size: ImVec2(idBtnW, 0)) { [self] in
-                p2p.beginImportIdentity()
-            }
-
+        PlatinumGroupBox("Peer Identity", width: innerWidth) { [self] in
             let nameBinding = Binding<String>(
                 get: { p2p.displayName },
                 set: { val in
@@ -199,6 +140,55 @@ extension SettingsScreen {
             SetNextItemWidth(zoneInputW)
             InputTextWithHint("##p2p_zone_name", hint: "AfterTalk", text: zoneBinding)
 
+            let visBinding = Binding<Int32>(
+                get: { p2p.visibilityIndex },
+                set: { idx in
+                    guard idx != p2p.visibilityIndex else { return }
+                    let all = PeerVisibility.allCases
+                    if idx >= 0 && Int(idx) < all.count {
+                        p2p.setVisibility(all[Int(idx)])
+                    }
+                }
+            )
+            Text("Visibility:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: labelColX)
+            Combo(
+                "##p2p_visibility_combo",
+                currentItem: visBinding,
+                items: PeerVisibility.allCases.map(\.displayLabel)
+            )
+            .itemWidth(fieldWidth)
+
+            Spacing()
+
+            let idRowOriginX = UI.cursorPos.x
+            let copyW: Float = 148
+            let idBtnW: Float = 92
+            let rightClusterW = copyW + idBtnW * 2 + 16
+            Text("Peer ID:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: labelColX)
+            GenevaScope {
+                Text(snap.fingerprint.isEmpty ? "—" : snap.fingerprint).alignTextToFramePadding()
+            }
+            SameLine(spacing: 0)
+            SetCursorPosX(max(UI.cursorPos.x + 8, idRowOriginX + boxInnerWidth - rightClusterW))
+            let copyPeerCodeLabel = p2p.peerCodeCopied ? "Copied!###copy_peer_code" : "Copy My Peer Code###copy_peer_code"
+            Button(copyPeerCodeLabel, size: ImVec2(copyW, 0)) { [self] in
+                p2p.copyMyPeerCode()
+            }
+            SameLine(spacing: 8)
+            Button("Export ID...", size: ImVec2(idBtnW, 0)) { [self] in
+                p2p.beginExportIdentity()
+            }
+            SameLine(spacing: 8)
+            Button("Import ID...", size: ImVec2(idBtnW, 0)) { [self] in
+                p2p.beginImportIdentity()
+            }
+        }
+
+        Spacing()
+
+        PlatinumGroupBox("Network & LAN Bridging", width: innerWidth) { [self] in
             let turnHostBinding = Binding<String>(
                 get: { p2p.turnHost },
                 set: { val in
@@ -222,6 +212,8 @@ extension SettingsScreen {
             SameLine(spacing: 8)
             Checkbox("Relay Only", value: relayOnlyBinding)
 
+            Spacing()
+
             let autoBridgeBinding = Binding<Bool>(
                 get: { p2p.autoLANBridgeEnabled },
                 set: { val in
@@ -229,24 +221,56 @@ extension SettingsScreen {
                 }
             )
             Checkbox("Automatically bridge local AppleTalk LAN for bridged peers", value: autoBridgeBinding)
-            Caption(snap.autoLANBridgeStatus.summaryText)
+            Caption(snap.autoLANBridgeStatus.summaryText, wrapped: true)
         }
-
-        renderPaneError(p2p.errorMessage)
-
-        // Detail & action modals
-        renderP2PTrustedDetailModal(snap: snap)
-        renderP2PRequestDetailModal(snap: snap)
-        renderP2PDirectoryDetailModal(snap: snap)
-        renderP2PCreateInviteModal()
-        renderP2PAddPeerModal()
-        renderP2PBackupPassphraseModal()
     }
 
-    // MARK: - Tab 0: Trusted (Clean List Only -> Double-Click for Details Dialog)
+    // MARK: - Shared Peer List Action Bar (Trusted, Requests, Directory)
+
+    @UIBuilder private func renderP2PPeerActionBar(
+        innerWidth: Float,
+        showRemovePeer: Bool = false,
+        selectedTrustedPeer: TrustedPeerRecord? = nil,
+        snap: P2PSnapshot
+    ) -> Void {
+        let actionOriginX = UI.cursorPos.x
+        Button("Create Invite Link...", size: ImVec2(152, 0)) { [self] in
+            p2p.openCreateInviteModal()
+        }
+        let peerBtnW: Float = 104
+        let rightGroupW = showRemovePeer ? (peerBtnW * 2 + 8) : peerBtnW
+        SameLine(spacing: 0)
+        SetCursorPosX(max(UI.cursorPos.x + 8, actionOriginX + innerWidth - rightGroupW))
+        Button("Add Peer...", size: ImVec2(peerBtnW, 0)) { [self] in
+            p2p.errorMessage = ""
+            p2p.showAddPeerModal = true
+        }
+        if showRemovePeer {
+            SameLine(spacing: 8)
+            BeginDisabled(selectedTrustedPeer == nil) { [self] in
+                Button("Remove Peer", size: ImVec2(peerBtnW, 0)) { [self] in
+                    if let peer = selectedTrustedPeer {
+                        p2p.revokePeer(peer)
+                        let remaining = snap.trustedPeers.count - 1
+                        if remaining <= 0 {
+                            p2p.selectedTrustedIndex = -1
+                        } else if Int(p2p.selectedTrustedIndex) >= remaining {
+                            p2p.selectedTrustedIndex = Int32(remaining - 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 1: Trusted (Clean List -> Double-Click for Details Dialog)
 
     @UIBuilder private func renderP2PTrustedTab(snap: P2PSnapshot, innerWidth: Float) -> Void {
-        let tableHeight = max(120, UI.contentRegionAvail.y)
+        let tableHeight = max(140, (UI.contentRegionAvail.y - 34).rounded(.down))
+        let selectedTrustedPeer: TrustedPeerRecord? = {
+            let idx = Int(p2p.selectedTrustedIndex)
+            return (idx >= 0 && idx < snap.trustedPeers.count) ? snap.trustedPeers[idx] : nil
+        }()
         ListFontScope { [self] in
             Table(
                 "##p2p_trusted_table",
@@ -331,13 +355,21 @@ extension SettingsScreen {
             .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
             .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
+
+        Spacing()
+        renderP2PPeerActionBar(
+            innerWidth: innerWidth,
+            showRemovePeer: true,
+            selectedTrustedPeer: selectedTrustedPeer,
+            snap: snap
+        )
     }
 
-    // MARK: - Tab 1: Requests (N) (Clean List Only -> Double-Click for Verification Dialog)
+    // MARK: - Tab 2: Requests (N) (Clean List -> Double-Click for Verification Dialog)
 
     @UIBuilder private func renderP2PRequestsTab(snap: P2PSnapshot, innerWidth: Float) -> Void {
         let allRequests = snap.incomingRequests + snap.outgoingRequests
-        let tableHeight = max(120, UI.contentRegionAvail.y)
+        let tableHeight = max(140, (UI.contentRegionAvail.y - 34).rounded(.down))
 
         ListFontScope { [self] in
             Table(
@@ -413,9 +445,12 @@ extension SettingsScreen {
             .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
             .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
+
+        Spacing()
+        renderP2PPeerActionBar(innerWidth: innerWidth, snap: snap)
     }
 
-    // MARK: - Tab 2: Directory (N) (Clean List Only -> Double-Click for Connect/Request Dialog)
+    // MARK: - Tab 3: Directory (N) (Clean List -> Double-Click for Connect/Request Dialog)
 
     @UIBuilder private func renderP2PDirectoryTab(snap: P2PSnapshot, innerWidth: Float) -> Void {
         let query = p2p.directorySearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -434,7 +469,7 @@ extension SettingsScreen {
 
         Spacing()
 
-        let dirTableHeight = max(110, UI.contentRegionAvail.y)
+        let dirTableHeight = max(120, (UI.contentRegionAvail.y - 34).rounded(.down))
         ListFontScope { [self] in
             Table(
                 "##p2p_directory_table",
@@ -517,6 +552,9 @@ extension SettingsScreen {
             .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
             .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
         }
+
+        Spacing()
+        renderP2PPeerActionBar(innerWidth: innerWidth, snap: snap)
     }
 
     // MARK: - Modal 1: Trusted Peer Details
@@ -540,13 +578,13 @@ extension SettingsScreen {
                     Caption("\(connState.displayLabel), Zone: \(peer.zoneName.isEmpty ? "—" : peer.zoneName)")
                 }
 
-                Spacing()
-                renderP2PFingerprintBox(peerID: peer.peerID, shortFingerprint: peer.fingerprint, width: modalW)
-
                 if let firstRemapped = aliases.first(where: { !$0.isIdentity }) {
                     Spacing()
                     Caption("Auto-remapped colliding range \(firstRemapped.remoteRange.start)–\(firstRemapped.remoteRange.end) to \(firstRemapped.localAliasRange.start)–\(firstRemapped.localAliasRange.end)")
                 }
+
+                Spacing()
+                renderP2PFingerprintBox(peerID: peer.peerID, shortFingerprint: peer.fingerprint, width: modalW)
 
                 Spacing()
                 PlatinumGroupBox("Permissions", width: modalW) { [self] in
@@ -643,7 +681,20 @@ extension SettingsScreen {
 
                 if !req.note.isEmpty {
                     Spacing()
-                    TextWrapped("\"\(req.note)\"")
+                    let noteFont = AppFonts.genevaList ?? AppFonts.geneva
+                    let wrapW = max(120, modalW - 18)
+                    let lines = max(1, Int((UI.calcTextSize(req.note, font: noteFont).x / wrapW).rounded(.up)))
+                    let wellH = min(84, max(32, Float(lines) * 18 + 14))
+                    Child(
+                        "##p2p_req_note_well",
+                        size: ImVec2(modalW, wellH),
+                        childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                    ) {
+                        WithFont(noteFont) {
+                            TextWrapped(req.note)
+                        }
+                    }
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
                 }
 
                 Spacing()
@@ -749,7 +800,7 @@ extension SettingsScreen {
         }
     }
 
-    // MARK: - Modal 3: Directory Peer Details
+    // MARK: - Modal 3: Directory Peer Details (Classic Mac OS 9 Get Info style)
 
     @UIBuilder private func renderP2PDirectoryDetailModal(snap: P2PSnapshot) -> Void {
         OpenPopupTrigger("Directory Peer###p2p_directory_detail_modal", trigger: p2p.$showDirectoryDetailModal)
@@ -761,35 +812,82 @@ extension SettingsScreen {
             if let card = snap.directoryPeers.first(where: { $0.peerID == p2p.detailDirectoryPeerID }) {
                 let isTrusted = snap.trustedPeers.contains { $0.peerID == card.peerID }
                 let isPending = snap.outgoingRequests.contains { $0.peerID == card.peerID }
-                let modalW: Float = 420
+                let modalW: Float = 444
+                let labelFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
+                let valueFont = AppFonts.genevaList ?? AppFonts.geneva
+                let modeStr = card.isPublicOpen ? "Public Access" : "Requires Approval"
+                let zoneStr = card.zoneName.isEmpty ? "—" : card.zoneName
 
-                Image(textureID: SystemIconTextures.shared.peer16, size: ImVec2(16, 16))
-                SameLine(spacing: 8)
+                // 1. Classic Mac OS 9 Get Info header: 32x32 icon + Charcoal title + Geneva subtitle
+                Image(textureID: SystemIconTextures.shared.peers32, size: ImVec2(32, 32))
+                SameLine(spacing: 12)
                 Group {
+                    Dummy(size: ImVec2(0, 1))
                     Text(card.displayName)
-                    let modeStr = card.isPublicOpen ? "Public Access" : "Requires Approval"
-                    Caption("\(modeStr), Zone: \(card.zoneName.isEmpty ? "—" : card.zoneName)")
-                }
-
-                if !card.note.isEmpty {
-                    Spacing()
-                    TextWrapped(card.note)
-                }
-                if !card.services.isEmpty {
-                    Spacing()
-                    Caption("Services: \(card.services.joined(separator: ", "))")
+                    Caption("\(modeStr), Zone: \(zoneStr)")
                 }
 
                 Spacing()
-                renderP2PFingerprintBox(peerID: card.peerID, shortFingerprint: card.fingerprint, width: modalW)
+
+                // 2. Aligned key-value metadata rows (matching NetworkMapInspectorDialog)
+                var metaRows: [(String, String)] = [
+                    ("Access:", modeStr),
+                    ("Zone:", zoneStr),
+                ]
+                if !card.note.isEmpty {
+                    metaRows.append(("About:", card.note))
+                }
+                if !card.services.isEmpty {
+                    metaRows.append(("Services:", card.services.joined(separator: ", ")))
+                }
+                let widestLabel = metaRows.map { UI.calcTextSize($0.0, font: labelFont).x }.max() ?? 72
+
+                PlatinumGroupBox("Peer Information", width: modalW) {
+                    let innerLeftX = UI.cursorPos.x
+                    let labelRightX = innerLeftX + widestLabel + 4
+                    let valueX = labelRightX + 8
+                    ForEachIndex(metaRows.indices) { i in
+                        let row = metaRows[i]
+                        let lw = UI.calcTextSize(row.0, font: labelFont).x
+                        SetCursorPosX(max(innerLeftX, labelRightX - lw))
+                        WithFont(labelFont) {
+                            Text(row.0)
+                        }
+                        SameLine(spacing: 0)
+                        SetCursorPosX(valueX)
+                        WithFont(valueFont) {
+                            TextWrapped(row.1)
+                        }
+                    }
+                }
+
+                Spacing()
+
+                // 3. Crisp recessed Fingerprint well inside group box
+                let full = P2PService.formattedFullPublicKey(card.peerID)
+                PlatinumGroupBox("Public Key Fingerprint — \(card.fingerprint)", width: modalW) {
+                    Child(
+                        "##p2p_dir_fp_well",
+                        size: ImVec2(modalW - 20, 44),
+                        childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)
+                    ) {
+                        GenevaScope {
+                            Text(full.line1)
+                            Text(full.line2)
+                        }
+                    }
+                    .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                }
 
                 if !card.isPublicOpen && !isTrusted && !isPending {
                     Spacing()
-                    Text("Greeting note:")
+                    Text("Greeting Note:")
                     SetNextItemWidth(modalW)
                     InputTextWithHint("##p2p_dir_req_note", hint: "Optional message included with your request...", text: p2p.$directoryRequestNoteDraft)
                 }
 
+                Spacing()
+                Separator()
                 Spacing()
                 if isTrusted || isPending {
                     DialogButtonBar(
@@ -880,11 +978,19 @@ extension SettingsScreen {
 
             Spacing()
             Text("One-Time Invite Link:")
-            SetNextItemWidth(modalW)
-            InputText(
+            let readOnlyInvite = Binding<String>(
+                get: { p2p.generatedInviteURI },
+                set: { _ in }
+            )
+            InputTextMultiline(
                 "##p2p_generated_invite",
-                text: p2p.$generatedInviteURI,
-                flags: ImGuiInputTextFlags(ImGuiInputTextFlags_ReadOnly.rawValue)
+                text: readOnlyInvite,
+                bufferSize: 1024,
+                size: ImVec2(modalW, 58),
+                flags: ImGuiInputTextFlags(
+                    ImGuiInputTextFlags_ReadOnly.rawValue |
+                    ImGuiInputTextFlags_WordWrap.rawValue
+                )
             )
 
             Spacing()
@@ -914,13 +1020,39 @@ extension SettingsScreen {
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
         )
         PopupModal("Add Peer###p2p_add_peer_modal", flags: modalFlags) { [self] in
+            let modalW: Float = 420
             Text("Paste a friend's Peer Code or One-Time Invite Link:")
             Spacing()
-            SetNextItemWidth(400)
-            InputTextWithHint("##p2p_add_code", hint: "aft1... or aftertalk://peer/...", text: p2p.$addPeerCodeDraft)
+            let boxOrigin = UI.cursorScreenPos
+            InputTextMultiline(
+                "##p2p_add_code",
+                text: p2p.$addPeerCodeDraft,
+                bufferSize: 1024,
+                size: ImVec2(modalW, 58),
+                flags: ImGuiInputTextFlags(ImGuiInputTextFlags_WordWrap.rawValue)
+            )
+            if p2p.addPeerCodeDraft.isEmpty {
+                let hintText = "aft1... or aftertalk://peer/..."
+                let dark = UI.isDarkMode
+                let hintCol: ImU32 = dark ? IM_COL32(0x88, 0x88, 0x98, 255) : IM_COL32(0x88, 0x88, 0x88, 255)
+                DrawList(.window) { dl in
+                    hintText.withCString { cstr in
+                        dl.pointee.AddText(
+                            AppFonts.geneva,
+                            12.0,
+                            ImVec2((boxOrigin.x + 7).rounded(), (boxOrigin.y + 5).rounded()),
+                            hintCol,
+                            cstr,
+                            nil,
+                            0,
+                            nil
+                        )
+                    }
+                }
+            }
             Spacing()
             Text("Greeting note:")
-            SetNextItemWidth(400)
+            SetNextItemWidth(modalW)
             InputTextWithHint("##p2p_add_note", hint: "Hey, it's Eric from 68kMLA!", text: p2p.$addPeerNoteDraft)
 
             if !p2p.errorMessage.isEmpty {
@@ -942,7 +1074,7 @@ extension SettingsScreen {
                         CloseCurrentPopup.now()
                     },
                 ],
-                width: 400
+                width: modalW
             )
         }
     }

@@ -193,6 +193,9 @@ extension AppState {
         case .retroProxyLog:
             showRetroProxyLog = false
             _focusedWindow = nil
+        case .timeActivity:
+            showTimeActivity = false
+            _focusedWindow = nil
         case .netBootActivity:
             showNetBootActivity = false
             _focusedWindow = nil
@@ -240,7 +243,7 @@ extension AppState {
         showWidgetGallery || showSetupWizard || showAbout || showUpdateDialog || showCustomizeToolbar || showSettings || showAppleShareActivity || showBackupActivity || showPrinters || showLaserWriterUtility
             || networkMapState.isInspectorOpen
             || showMountedVolumes || showAppleTalkTools || showRouterActivity || showP2PActivity
-            || showProgramLinking || showScriptEditor || showHelperMonitor || showRetroProxyLog
+            || showProgramLinking || showScriptEditor || showHelperMonitor || showRetroProxyLog || showTimeActivity
             || showNetBootActivity || showARAPActivity || showMCPActivity || showMCPAgentInstructions
             || anaService.remoteWindows.contains(where: \.isOpen)
             || anaService.chatWindows.contains(where: \.isOpen)
@@ -379,6 +382,11 @@ extension AppState {
 
     func openTimeSettingsWindow() {
         openSettingsWindow(tab: 5)
+    }
+
+    func openTimeActivityWindow() {
+        showTimeActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.timeActivity)
     }
 
     func openRetroProxySettingsWindow() {

@@ -91,11 +91,17 @@ extension SettingsScreen {
     @UIBuilder private func renderNetBootPowerPCTab(innerWidth: Float, locked: Bool) -> Void {
         let boxInnerWidth: Float = innerWidth - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Images Folder:", "Server IP:", "Ports (UDP/TCP):", "IP Range:", "MAC=IP List:"],
+            labels: ["Server IP:", "Ports (UDP/TCP):", "IP Range:", "MAC=IP List:"],
             startX: 0,
             gap: 10
         )
         let fieldWidth = max(140, boxInnerWidth - labelColX)
+        let imgLabelColX = PlatinumForm.labelColumnX(
+            labels: ["Images Folder:"],
+            startX: 0,
+            gap: 10
+        )
+        let imgFieldWidth = max(140, boxInnerWidth - imgLabelColX)
 
         BeginDisabled(locked) { [self] in
             let enablePPCBinding = Binding<Bool>(
@@ -110,29 +116,6 @@ extension SettingsScreen {
 
         // Group 1: Boot Server configuration (ProxyDHCP BSDP + TFTP + AFP)
         PlatinumGroupBox("Boot Server (ProxyDHCP BSDP + TFTP + AFP)", width: innerWidth) { [self] in
-            let chooseW: Float = 76
-            let rescanW: Float = 66
-            let folderFieldW = max(120, fieldWidth - chooseW - rescanW - 12)
-
-            BeginDisabled(ppcDisabled) { [self] in
-                let dirBinding = Binding<String>(
-                    get: { netBoot.imagesDirectory },
-                    set: { netBoot.imagesDirectory = $0; netBoot.persistConfig() }
-                )
-                Text("Images Folder:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                SetNextItemWidth(folderFieldW)
-                InputText("##netboot_images_dir", text: dirBinding)
-                SameLine(spacing: 6)
-                Button("Choose...##netboot_choose", size: ImVec2(chooseW, 0)) { [self] in
-                    appState.chooseNetBootImagesDirectory()
-                }
-            }
-            SameLine(spacing: 6)
-            Button("Rescan##netboot_rescan", size: ImVec2(rescanW, 0)) { [self] in
-                netBoot.rescanImages()
-            }
-
             BeginDisabled(ppcDisabled) { [self] in
                 let nameLabelW = UI.calcTextSize("Name:").x
                 let ipFieldW: Float = 124
@@ -213,9 +196,34 @@ extension SettingsScreen {
         let nbEmptyReserve: Float = netBoot.discoveredImages.isEmpty ? 18 : 0
         let nb1Reserve: Float = netBoot.enableNetBoot1 ? 142 : 70
         let nbErrorReserve: Float = netBoot.errorMessage.isEmpty ? 0 : 24
-        let nbImagesTableH = max(68, (UI.contentRegionAvail.y - 60 - nbEmptyReserve - nb1Reserve - nbErrorReserve).rounded(.down))
+        let nbImagesTableH = max(68, (UI.contentRegionAvail.y - 90 - nbEmptyReserve - nb1Reserve - nbErrorReserve).rounded(.down))
 
         PlatinumGroupBox("NetBoot Images", width: innerWidth) { [self] in
+            let chooseW: Float = 76
+            let rescanW: Float = 66
+            let folderFieldW = max(120, imgFieldWidth - chooseW - rescanW - 12)
+
+            BeginDisabled(ppcDisabled) { [self] in
+                let dirBinding = Binding<String>(
+                    get: { netBoot.imagesDirectory },
+                    set: { netBoot.imagesDirectory = $0; netBoot.persistConfig() }
+                )
+                Text("Images Folder:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: imgLabelColX)
+                SetNextItemWidth(folderFieldW)
+                InputText("##netboot_images_dir", text: dirBinding)
+                SameLine(spacing: 6)
+                Button("Choose...##netboot_choose", size: ImVec2(chooseW, 0)) { [self] in
+                    appState.chooseNetBootImagesDirectory()
+                }
+            }
+            SameLine(spacing: 6)
+            Button("Rescan##netboot_rescan", size: ImVec2(rescanW, 0)) { [self] in
+                netBoot.rescanImages()
+            }
+
+            Spacing()
+
             ListFontScope { [self] in
                 Table(
                     "##netboot_images_table",
@@ -340,11 +348,17 @@ extension SettingsScreen {
     @UIBuilder private func renderNetBootApple2Tab(innerWidth: Float, locked: Bool) -> Void {
         let boxInnerWidth: Float = innerWidth - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Boot Folder:", "Interface:", "NBP Name:", "AFP Volume:", "Volume Folder:"],
+            labels: ["Interface:", "NBP Name:", "AFP Volume:"],
             startX: 0,
             gap: 10
         )
         let fieldWidth = max(140, boxInnerWidth - labelColX)
+        let bootFolderLabelColX = PlatinumForm.labelColumnX(
+            labels: ["Boot Folder:"],
+            startX: 0,
+            gap: 10
+        )
+        let bootFolderFieldWidth = max(140, boxInnerWidth - bootFolderLabelColX)
         let interfaceItems = appState.printSharingInterfaceItems
 
         BeginDisabled(locked) { [self] in
@@ -360,29 +374,6 @@ extension SettingsScreen {
 
         // Group 1: a2boot AppleTalk Boot Responder & AFP 1.1/2.0 ProDOS Volume
         PlatinumGroupBox("Apple II Boot Server (a2boot NBP/ATP + AFP 1.1/2.0)", width: innerWidth) { [self] in
-            let chooseW: Float = 76
-            let rescanW: Float = 66
-            let folderFieldW = max(120, fieldWidth - chooseW - rescanW - 12)
-
-            BeginDisabled(a2Disabled) { [self] in
-                let bootDirBinding = Binding<String>(
-                    get: { netBoot.apple2BootDirectory },
-                    set: { netBoot.apple2BootDirectory = $0; netBoot.persistConfig() }
-                )
-                Text("Boot Folder:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                SetNextItemWidth(folderFieldW)
-                InputText("##netboot_a2_dir", text: bootDirBinding)
-                SameLine(spacing: 6)
-                Button("Choose...##netboot_a2_choose", size: ImVec2(chooseW, 0)) { [self] in
-                    appState.chooseNetBootApple2BootDirectory()
-                }
-            }
-            SameLine(spacing: 6)
-            Button("Rescan##netboot_a2_rescan", size: ImVec2(rescanW, 0)) { [self] in
-                netBoot.rescanImages()
-            }
-
             BeginDisabled(a2Disabled) { [self] in
                 // AppleTalk Interface picker (EtherTalk, LToUDP, TashTalk LocalTalk)
                 let ifaceBinding = Binding<String>(
@@ -442,6 +433,7 @@ extension SettingsScreen {
                     set: { netBoot.apple2EnableAFP = $0; netBoot.persistConfig() }
                 )
                 Checkbox("Pair AppleTalk AFP 1.1/2.0 startup volume (ProDOS Info + HasConfigInfo)", value: enableAFPBinding)
+                    .tooltip("Serves startup files automatically from <Boot Folder>/A2FILES (falling back to <Boot Folder>).", allowWhenDisabled: true)
 
                 BeginDisabled(!netBoot.apple2EnableAFP) { [self] in
                     let volNameBinding = Binding<String>(
@@ -452,28 +444,15 @@ extension SettingsScreen {
                         get: { netBoot.apple2AFPAllowGuest },
                         set: { netBoot.apple2AFPAllowGuest = $0; netBoot.persistConfig() }
                     )
-                    let volDirBinding = Binding<String>(
-                        get: { netBoot.apple2AFPVolumeDirectory },
-                        set: { netBoot.apple2AFPVolumeDirectory = $0; netBoot.persistConfig() }
-                    )
 
                     Text("AFP Volume:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: labelColX)
                     let guestW = UI.calcTextSize("Allow Guest").x + 30
                     SetNextItemWidth(max(130, fieldWidth - guestW - 10))
                     InputText("##netboot_a2_volname", text: volNameBinding)
+                        .tooltip("Startup volume served from <Boot Folder>/A2FILES (or <Boot Folder> if A2FILES is absent).", allowWhenDisabled: true)
                     SameLine(spacing: 10)
                     Checkbox("Allow Guest", value: guestBinding)
-
-                    let volFieldW = max(120, fieldWidth - chooseW - 6)
-                    Text("Volume Folder:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    SetNextItemWidth(volFieldW)
-                    InputTextWithHint("##netboot_a2_voldir", hint: "Default: <Boot Folder>/A2FILES or <Boot Folder>", text: volDirBinding)
-                    SameLine(spacing: 6)
-                    Button("Choose...##netboot_a2_volchoose", size: ImVec2(chooseW, 0)) { [self] in
-                        appState.chooseNetBootApple2VolumeDirectory()
-                    }
                 }
             }
         }
@@ -482,10 +461,35 @@ extension SettingsScreen {
 
         // Group 2: Discovered Stage 0–2 Apple II Boot Files
         let a2ErrorReserve: Float = netBoot.errorMessage.isEmpty ? 0 : 24
-        let a2TableH = max(86, (UI.contentRegionAvail.y - 68 - a2ErrorReserve).rounded(.down))
+        let a2TableH = max(78, (UI.contentRegionAvail.y - 124 - a2ErrorReserve).rounded(.down))
         let filesByKind = Dictionary(uniqueKeysWithValues: netBoot.apple2BootFiles.map { ($0.kind, $0) })
 
-        PlatinumGroupBox("Stage 0–2 Boot Block Files (NBP Types)", width: innerWidth) {
+        PlatinumGroupBox("Stage 0–2 Boot Block Files (NBP Types)", width: innerWidth) { [self] in
+            let chooseW: Float = 76
+            let rescanW: Float = 66
+            let folderFieldW = max(120, bootFolderFieldWidth - chooseW - rescanW - 12)
+
+            BeginDisabled(a2Disabled) { [self] in
+                let bootDirBinding = Binding<String>(
+                    get: { netBoot.apple2BootDirectory },
+                    set: { netBoot.apple2BootDirectory = $0; netBoot.persistConfig() }
+                )
+                Text("Boot Folder:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: bootFolderLabelColX)
+                SetNextItemWidth(folderFieldW)
+                InputText("##netboot_a2_dir", text: bootDirBinding)
+                SameLine(spacing: 6)
+                Button("Choose...##netboot_a2_choose", size: ImVec2(chooseW, 0)) { [self] in
+                    appState.chooseNetBootApple2BootDirectory()
+                }
+            }
+            SameLine(spacing: 6)
+            Button("Rescan##netboot_a2_rescan", size: ImVec2(rescanW, 0)) { [self] in
+                netBoot.rescanImages()
+            }
+
+            Spacing()
+
             ListFontScope {
                 Table(
                     "##netboot_a2_files_table",
@@ -532,7 +536,7 @@ extension SettingsScreen {
             }
 
             Caption(
-                "Place 'ProDOS16 Boot Blocks', 'Apple //e Boot Blocks' (or 'Apple :2f:2fe Boot Blocks'), and 'ProDOS16 Image' in the Boot Folder.",
+                "Place 'ProDOS16 Boot Blocks', 'Apple //e Boot Blocks', and 'ProDOS16 Image' in the Boot Folder. Paired AFP startup files are served from an A2FILES subfolder if present.",
                 wrapped: true
             )
         }

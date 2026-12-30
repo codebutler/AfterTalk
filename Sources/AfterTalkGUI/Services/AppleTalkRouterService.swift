@@ -271,6 +271,19 @@ final class AppleTalkRouterService {
     @State var selectedAURPIndex: Int32 = -1
     @State var aurpPeerDraft: String = ""
     @State var aurpLocalPortDraft: String = "\(AppleTalkRouterConfig.Defaults.aurpLocalPort)"
+
+    // Add / Edit Port & AURP Tunnel Modal State
+    @State var showPortModal: Bool = false
+    var editingPortIndex: Int? = nil
+    @State var portModalDraft: RouterPortDraft = RouterPortDraft()
+    @State var portModalUseCustomSerialPath: Bool = false
+    @State var portModalError: String = ""
+
+    @State var showAURPModal: Bool = false
+    var editingAURPPortIndex: Int? = nil
+    @State var aurpModalPeer: String = ""
+    @State var aurpModalLocalPort: String = "\(AppleTalkRouterConfig.Defaults.aurpLocalPort)"
+    @State var aurpModalError: String = ""
     @State var selectedTabIndex: Int32 = 0 // 0 = Ports, 1 = Routing Table, 2 = Zones, 3 = Log
     @State var phase1TransitionRouting: Bool = false
     @State var autoStart: Bool = false
@@ -467,6 +480,129 @@ final class AppleTalkRouterService {
         mutate(&ports[index])
         errorMessage = ""
         persistPorts()
+    }
+
+    // MARK: - Add / Edit Port & AURP Tunnel Modals
+
+    func openAddPortModal(defaultInterface: String) {
+        let nextBase = nextAvailableNetworkBase()
+        let inheritedZone = ports
+            .compactMap { draft -> String? in
+                draft.zones
+                    .split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .first { !$0.isEmpty }
+            }
+            .first ?? RouterPortConfig.defaultZoneName
+        editingPortIndex = nil
+        portModalDraft = RouterPortDraft(
+            kind: .etherTalk,
+            interface: defaultInterface,
+            seedMode: .softSeed,
+            rangeStart: "\(nextBase)",
+            rangeEnd: "\(nextBase + 5)",
+            zones: inheritedZone
+        )
+        portModalUseCustomSerialPath = false
+        portModalError = ""
+        showPortModal = true
+    }
+
+    func openEditPortModal(at index: Int) {
+        guard index >= 0, index < ports.count else { return }
+        selectedPortIndex = Int32(index)
+        editingPortIndex = index
+        portModalDraft = ports[index]
+        portModalUseCustomSerialPath = customSerialPathPortIDs.contains(ports[index].id)
+        portModalError = ""
+        showPortModal = true
+    }
+
+    @discardableResult
+    func savePortModal() -> Bool {
+        let checkIdx = editingPortIndex ?? ports.count
+        do {
+            _ = try portModalDraft.toRouterPortConfig(index: checkIdx)
+        } catch {
+            portModalError = error.localizedDescription
+            return false
+        }
+        if let idx = editingPortIndex, idx >= 0, idx < ports.count {
+            ports[idx] = portModalDraft
+            selectedPortIndex = Int32(idx)
+        } else {
+            ports.append(portModalDraft)
+            selectedPortIndex = Int32(ports.count - 1)
+        }
+        if portModalUseCustomSerialPath {
+            customSerialPathPortIDs.insert(portModalDraft.id)
+        } else {
+            customSerialPathPortIDs.remove(portModalDraft.id)
+        }
+        portModalError = ""
+        errorMessage = ""
+        persistPorts()
+        showPortModal = false
+        return true
+    }
+
+    func openAddAURPModal() {
+        editingAURPPortIndex = nil
+        aurpModalPeer = ""
+        aurpModalLocalPort = "\(AppleTalkRouterConfig.Defaults.aurpLocalPort)"
+        aurpModalError = ""
+        showAURPModal = true
+    }
+
+    func openEditAURPModal(rowIndex: Int) {
+        let indices = aurpPortIndices
+        guard rowIndex >= 0, rowIndex < indices.count else { return }
+        let portIdx = indices[rowIndex]
+        selectedAURPIndex = Int32(rowIndex)
+        editingAURPPortIndex = portIdx
+        aurpModalPeer = ports[portIdx].interface
+        aurpModalLocalPort = ports[portIdx].localPort.isEmpty
+            ? "\(AppleTalkRouterConfig.Defaults.aurpLocalPort)"
+            : ports[portIdx].localPort
+        aurpModalError = ""
+        showAURPModal = true
+    }
+
+    @discardableResult
+    func saveAURPModal() -> Bool {
+        let trimmed = aurpModalPeer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = AURPConstants.parseSpec(trimmed) else {
+            aurpModalError = "Enter a valid AURP peer host or IP (optional :port)."
+            return false
+        }
+        let normalized = parsed.peerPort == AURPConstants.defaultPort
+            ? parsed.peerHost
+            : "\(parsed.peerHost):\(parsed.peerPort)"
+        let cleanLocalPort = String(aurpModalLocalPort.filter(\.isNumber).prefix(5))
+        let resolvedLocalPort = cleanLocalPort.isEmpty ? "\(AURPConstants.defaultPort)" : cleanLocalPort
+
+        if let editIdx = editingAURPPortIndex, editIdx >= 0, editIdx < ports.count {
+            ports[editIdx].interface = normalized
+            ports[editIdx].localPort = resolvedLocalPort
+        } else {
+            if !ports.contains(where: { $0.kind == .aurp && $0.interface.caseInsensitiveCompare(normalized) == .orderedSame }) {
+                ports.append(RouterPortDraft(
+                    kind: .aurp,
+                    interface: normalized,
+                    seedMode: .nonSeed,
+                    rangeStart: "",
+                    rangeEnd: "",
+                    zones: "",
+                    localPort: resolvedLocalPort
+                ))
+                selectedAURPIndex = Int32(max(0, aurpPortIndices.count - 1))
+            }
+        }
+        aurpModalError = ""
+        errorMessage = ""
+        persistPorts()
+        showAURPModal = false
+        return true
     }
 
     private var runToken: UInt64 = 0

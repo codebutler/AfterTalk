@@ -127,7 +127,7 @@ final class P2PService {
     /// Live router snapshot when P2P's automatic `.softSeed` local LAN bridge is active
     /// (nil when off or when using the user's configured `AppleTalkRouterService`).
     @State var autoBridgeRouterSnapshot: RouterSnapshot? = nil
-    @State var selectedPeersTab: Int32 = 0 // 0 = Trusted, 1 = Requests (N), 2 = Directory (N)
+    @State var selectedPeersTab: Int32 = 0 // 0 = Identity, 1 = Trusted, 2 = Requests (N), 3 = Directory (N)
     @State var selectedActivityTab: Int32 = 0 // 0 = Peers, 1 = Relays, 2 = Log
     @State var selectedTrustedIndex: Int32 = -1
     @State var selectedRequestIndex: Int32 = -1

@@ -282,11 +282,6 @@ extension SettingsScreen {
                     return appState.availableSerialDevices
                 }
             )
-
-            if devices.isEmpty {
-                Spacing()
-                Caption("No USB serial devices detected. Connect a TashTalk USB adapter and click Refresh, or choose Custom Path... to enter a device path manually.", wrapped: true)
-            }
         }
     }
 

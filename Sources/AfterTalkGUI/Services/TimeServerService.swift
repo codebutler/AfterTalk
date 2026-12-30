@@ -70,6 +70,7 @@ final class TimeServerService {
     @State var sntpRequests: UInt64 = 0
 
     @State var recentSyncs: [UnifiedTimeSyncRow] = []
+    @State var activityFilterIndex: Int32 = 0 // 0 = All, 1 = TimeLord, 2 = SNTP
 
     var platformRuntime: AnyObject?
     var timeLordServer: TimeLordServer?
@@ -123,6 +124,10 @@ final class TimeServerService {
     }
 
     // Platform lifecycle lives in `DesktopServiceBackends+Native.swift` and `WASI/DesktopServiceBackends+WASI.swift`.
+
+    func clearActivityLog() {
+        recentSyncs = []
+    }
 
     func updateStatusSummary() {
         var parts: [String] = []

@@ -99,6 +99,7 @@ final class AppState {
     @State var showHelperMonitor: Bool = false
     @State var showP2PActivity: Bool = false
     @State var showRetroProxyLog: Bool = false
+    @State var showTimeActivity: Bool = false
     @State var showNetBootActivity: Bool = false
     @State var showARAPActivity: Bool = false
     @State var showMCPActivity: Bool = false
