@@ -4,8 +4,8 @@
 # Builds both the CLI (`aft`) and the Platinum GUI (`AfterTalkGUI`) from source.
 # Supports x86_64 and aarch64 (Apple Silicon Asahi/VMs, Raspberry Pi, etc.).
 #
-# Build requirement: Swift 6.2 or newer must be on PATH (e.g. `swift-bin` from AUR
-# or installed via `swiftly` / official Swift 6.2+ Linux toolchain).
+# Build requirement: Swift 6.4 or newer must be on PATH (e.g. `swift-bin` from AUR
+# or installed via `swiftly` / official Swift 6.4+ Linux toolchain).
 
 pkgname=aftertalk
 pkgver=1.0.0
@@ -40,7 +40,7 @@ sha256sums=('SKIP')
 
 _check_swift_version() {
   if ! command -v swift >/dev/null 2>&1; then
-    echo "ERROR: Swift 6.2+ is required to build AfterTalk (install swift-bin from AUR or via swiftly)." >&2
+    echo "ERROR: Swift 6.4+ is required to build AfterTalk (install swift-bin from AUR or via swiftly)." >&2
     return 1
   fi
 
@@ -49,8 +49,8 @@ _check_swift_version() {
   if [[ "$version_line" =~ Swift[[:space:]]version[[:space:]]([0-9]+)\.([0-9]+) ]]; then
     major="${BASH_REMATCH[1]}"
     minor="${BASH_REMATCH[2]}"
-    if (( major < 6 || (major == 6 && minor < 2) )); then
-      echo "ERROR: Swift 6.2+ is required, found ${major}.${minor} (${version_line})." >&2
+    if (( major < 6 || (major == 6 && minor < 4) )); then
+      echo "ERROR: Swift 6.4+ is required, found ${major}.${minor} (${version_line})." >&2
       return 1
     fi
   else
