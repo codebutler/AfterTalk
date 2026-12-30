@@ -19,6 +19,10 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
     private var readBuffer: [AppleTalkDatagram] = []
     private var readBufferHead = 0
     private let maxBufferedDatagrams = 4096
+    /// Copies of the latest raw frames for `readFrame`. The channel is the only reader of the
+    /// device; a second one would steal frames from it.
+    private var frameQueue: QueuedFrameDevice?
+    private var unreadFrames: [Data] = []
     private var readTask: Task<Void, Never>?
     private var localAddress: AppleTalkAddress?
     private var isOpen = false
@@ -89,8 +93,12 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
 
         // Create and start the channel
         let chan = AppleTalkIOChannel(device: rawDevice, sourceMac: sourceMac)
+        let frames = QueuedFrameDevice(capacity: 64, transmit: { _ in })
+        chan.setFrameObserver { frames.deliver($0) }
         let installed: Bool = stateLock.withLock {
             guard openGeneration == gen else { return false }
+            self.frameQueue = frames
+            self.unreadFrames.removeAll()
             self.device = rawDevice
             self.channel = chan
             self.isOpen = true
@@ -140,7 +148,7 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
     }
 
     public func close() async {
-        let (task, chan, dev) = stateLock.withLock { () -> (Task<Void, Never>?, AppleTalkIOChannel?, (any RawEthernetIO)?) in
+        let (task, chan, dev, frames) = stateLock.withLock { () -> (Task<Void, Never>?, AppleTalkIOChannel?, (any RawEthernetIO)?, QueuedFrameDevice?) in
             openGeneration &+= 1
             let t = readTask
             let c = channel
@@ -151,9 +159,13 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
             isOpen = false
             readBuffer.removeAll()
             readBufferHead = 0
-            return (t, c, d)
+            let f = frameQueue
+            frameQueue = nil
+            unreadFrames.removeAll()
+            return (t, c, d, f)
         }
         task?.cancel()
+        frames?.close()
         if let chan {
             chan.stop()
         } else {
@@ -227,10 +239,27 @@ public final class AppleTalkIOAdapter: AppleTalkDatagramIO, AppleTalkFrameIO, @u
     }
 
     public func readFrame() async throws -> Data? {
-        guard let dev = stateLock.withLock({ device }) else {
-            throw NSError(domain: "AppleTalkCore", code: 7, userInfo: [NSLocalizedDescriptionKey: "Device not open"])
+        try dequeueFrame()
+    }
+
+    /// Reads one frame, parking until one arrives or `deadline` passes.
+    public func readFrame(until deadline: ContinuousClock.Instant) async throws -> Data? {
+        if let frame = try dequeueFrame() { return frame }
+        guard let frames = stateLock.withLock({ frameQueue }) else { return nil }
+        _ = try await frames.waitForFrames(until: deadline)
+        return try dequeueFrame()
+    }
+
+    private func dequeueFrame() throws -> Data? {
+        try stateLock.withLock {
+            guard let frameQueue else {
+                throw NSError(domain: "AppleTalkCore", code: 7, userInfo: [NSLocalizedDescriptionKey: "Device not open"])
+            }
+            if unreadFrames.isEmpty {
+                unreadFrames = try frameQueue.readFrames()
+            }
+            return unreadFrames.isEmpty ? nil : unreadFrames.removeFirst()
         }
-        return try dev.readFrames().first
     }
 
     // MARK: - Private Buffer Helpers

@@ -21,6 +21,8 @@ public final class RawFrameSource: @unchecked Sendable {
     private var readSource: (any DispatchSourceRead)?
     private var closed = false
     private var isSuspended = false
+    /// How often the consumer has asked for more frames.
+    private var demandCount: UInt64 = 0
     private let lock = NIOLock()
     private var frameCount = 0
 
@@ -137,17 +139,31 @@ public final class RawFrameSource: @unchecked Sendable {
 
     // MARK: - Private
 
-    private func resumeReadingIfSuspended() {
+    /// The consumer's demand so far. Take it before `yield`, for `suspendReading(unlessDemandSince:)`.
+    func demandMark() -> UInt64 {
+        lock.withLock { demandCount }
+    }
+
+    var isReadingSuspended: Bool {
+        lock.withLock { isSuspended }
+    }
+
+    func resumeReadingIfSuspended() {
         lock.withLock {
+            demandCount &+= 1
             guard !closed, isSuspended, let source = readSource else { return }
             isSuspended = false
             source.resume()
         }
     }
 
-    private func suspendReadingIfActive() {
+    /// Pause reading after `yield` reported a full buffer.
+    ///
+    /// The consumer runs on another thread and may drain the buffer and ask for more before this
+    /// runs. That request is not repeated, so pausing after it would stop reception for good.
+    func suspendReading(unlessDemandSince mark: UInt64) {
         lock.withLock {
-            guard !closed, !isSuspended, let source = readSource else { return }
+            guard demandCount == mark, !closed, !isSuspended, let source = readSource else { return }
             isSuspended = true
             source.suspend()
         }
@@ -171,11 +187,12 @@ public final class RawFrameSource: @unchecked Sendable {
                     logger.trace("Raw frame #\(frameCount): \(frame.count)B \(srcMac) -> \(destMac) type/len=0x\(typeLen.hex(4))")
                 }
                 if let source = frameSource {
+                    let mark = demandMark()
                     switch source.yield(frame) {
                     case .produceMore:
                         break
                     case .stopProducing:
-                        suspendReadingIfActive()
+                        suspendReading(unlessDemandSince: mark)
                     case .dropped:
                         break
                     }

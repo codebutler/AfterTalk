@@ -70,6 +70,13 @@ public actor ADSPListener {
     private var connIDAllocator = ADSPConnIDAllocator()
 
     private var connectionsByPair: [ADSPPairKey: ADSPConnection] = [:]
+    /// Received packets of each connection. Every connection handles its own, in order, because
+    /// that may wait for a reply to be sent and must not hold up the others.
+    private var inboxes: [UInt16: AsyncStream<ADSPPacket>.Continuation] = [:]
+    /// Packets one connection may have waiting; ADSP retransmits what is dropped beyond it.
+    private static let maxInboxPackets = 256
+    private var denialsInFlight = 0
+    private static let maxDenialsInFlight = 32
     private var connectionsByLocalID: [UInt16: ADSPConnection] = [:]
     private var connectionsByRemoteAddress: [AppleTalkAddress: UInt16] = [:]
     /// Local ConnIDs currently completing the passive 3-way open handshake before entering
@@ -196,6 +203,9 @@ public actor ADSPListener {
 
     deinit {
         readerTask?.cancel()
+        for inbox in inboxes.values {
+            inbox.finish()
+        }
     }
 
     // MARK: - Accepting Connections
@@ -257,6 +267,10 @@ public actor ADSPListener {
         openingLocalIDs.removeAll()
 
         let active = Array(connectionsByLocalID.values)
+        for inbox in inboxes.values {
+            inbox.finish()
+        }
+        inboxes.removeAll()
         connectionsByPair.removeAll()
         connectionsByLocalID.removeAll()
         connectionsByRemoteAddress.removeAll()
@@ -310,7 +324,7 @@ public actor ADSPListener {
 
     /// Demultiplex an incoming ADSP packet to an existing connection end or initiate a new
     /// passive open handshake for a fresh `OpenReq (0x81)`.
-    private func handleIncomingPacket(_ packet: ADSPPacket, from source: AppleTalkAddress) async {
+    private func handleIncomingPacket(_ packet: ADSPPacket, from source: AppleTalkAddress) {
         guard !isClosed else { return }
 
         let pairKey = ADSPPairKey(remoteAddress: source, remoteConnID: packet.header.sourceConnID)
@@ -318,15 +332,16 @@ public actor ADSPListener {
         // 1. Route packets (including retransmitted OpenReq per Fig. 12-12 p. 12-30 & p. 12-36)
         //    to an existing connection matching (sourceAddress, sourceConnID).
         if let existing = connectionsByPair[pairKey] {
-            await existing.deliverIncoming(packet: packet, from: source)
+            inboxes[existing.localConnID]?.yield(packet)
             return
         }
 
         // 2. OpenDenial (0x84) carries Source ConnID = 0 (table p. 12-28); route by Destination ConnID.
         if case .open(let params) = packet.body,
            packet.header.descriptor.controlCode == .openDenial {
-            if let existing = connectionsByLocalID[params.destinationConnID] {
-                await existing.deliverIncoming(packet: packet, from: source)
+            // Only the station this connection is with may refuse it.
+            if connectionsByRemoteAddress[source] == params.destinationConnID {
+                inboxes[params.destinationConnID]?.yield(packet)
             }
             return
         }
@@ -344,13 +359,13 @@ public actor ADSPListener {
 
         // Reject incompatible ADSP protocol versions with OpenDenial (p. 12-28).
         guard params.version == ADSPConstants.protocolVersion else {
-            await sendDenial(to: source, destinationConnID: remoteConnID)
+            sendDenial(to: source, destinationConnID: remoteConnID)
             return
         }
 
         // Apply optional receiver-side connection-opening filter (Fig. 12-18, pp. 12-36–12-37).
         if let filter = openFilter, !filter(source, packet) {
-            await sendDenial(to: source, destinationConnID: remoteConnID)
+            sendDenial(to: source, destinationConnID: remoteConnID)
             return
         }
 
@@ -359,7 +374,7 @@ public actor ADSPListener {
         // connections only when their remote sockets differ).
         if let existingLocalID = connectionsByRemoteAddress[source],
            connectionsByLocalID[existingLocalID] != nil {
-            await sendDenial(to: source, destinationConnID: remoteConnID)
+            sendDenial(to: source, destinationConnID: remoteConnID)
             return
         }
 
@@ -370,7 +385,7 @@ public actor ADSPListener {
         guard connectionsByLocalID.count < maxConnections,
               pendingCount < maxPendingAccepts,
               let localConnID = connIDAllocator.allocate(avoiding: Set(connectionsByLocalID.keys)) else {
-            await sendDenial(to: source, destinationConnID: remoteConnID)
+            sendDenial(to: source, destinationConnID: remoteConnID)
             return
         }
 
@@ -404,15 +419,24 @@ public actor ADSPListener {
         connectionsByRemoteAddress[source] = localConnID
         openingLocalIDs.insert(localConnID)
 
-        let accepted = await conn.startPassiveOpen(request: packet, from: source)
-        guard accepted else {
-            removeConnection(localConnID: localConnID, pairKey: pairKey)
-            return
-        }
+        let (inbox, continuation) = AsyncStream.makeStream(
+            of: ADSPPacket.self,
+            bufferingPolicy: .bufferingOldest(Self.maxInboxPackets)
+        )
+        inboxes[localConnID] = continuation
 
-        // Await completion of the 3-way handshake asynchronously so a slow/dropped peer
-        // never blocks acceptance of other connections on the listening socket.
+        // Everything that waits for this peer happens in its own tasks, so a slow or unreachable
+        // one never blocks the other connections on the listening socket.
         Task { [weak self] in
+            guard await conn.startPassiveOpen(request: packet, from: source) else {
+                await self?.removeConnection(localConnID: localConnID, pairKey: pairKey)
+                return
+            }
+            Task {
+                for await packet in inbox {
+                    await conn.deliverIncoming(packet: packet, from: source)
+                }
+            }
             do {
                 try await conn.waitUntilOpen()
                 await self?.enqueueAcceptedConnection(conn, localConnID: localConnID)
@@ -439,6 +463,7 @@ public actor ADSPListener {
 
     private func removeConnection(localConnID: UInt16, pairKey: ADSPPairKey) {
         openingLocalIDs.remove(localConnID)
+        inboxes.removeValue(forKey: localConnID)?.finish()
         if let idx = acceptedQueue.firstIndex(where: { $0.localConnID == localConnID }) {
             acceptedQueue.remove(at: idx)
         }
@@ -455,9 +480,21 @@ public actor ADSPListener {
 
     /// Transmit an Open Connection Denial (`0x84`) carrying `Source ConnID = 0` and
     /// `Destination ConnID = destinationConnID` (Fig. 12-10 p. 12-27, table p. 12-28).
-    private func sendDenial(to destination: AppleTalkAddress, destinationConnID: UInt16) async {
+    ///
+    /// Sent from its own task so an unreachable station does not hold up the reader. A denial past
+    /// the limit is skipped: the station repeats its request.
+    private func sendDenial(to destination: AppleTalkAddress, destinationConnID: UInt16) {
         let denial = ADSPPacket.openDenial(destinationConnID: destinationConnID)
-        guard let encoded = try? ADSPWire.encode(denial) else { return }
+        guard denialsInFlight < Self.maxDenialsInFlight,
+              let encoded = try? ADSPWire.encode(denial) else { return }
+        denialsInFlight += 1
+        Task {
+            await transmitDenial(encoded, to: destination)
+            denialsInFlight -= 1
+        }
+    }
+
+    private func transmitDenial(_ encoded: Data, to destination: AppleTalkAddress) async {
         do {
             try await io.sendDDP(
                 destination: destination,

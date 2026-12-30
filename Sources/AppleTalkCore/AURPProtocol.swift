@@ -101,6 +101,13 @@ public enum AURPConstants {
         return (host, defaultPort, localPort)
     }
 
+    /// Whether `host` means "wait for any peer to contact us" (empty, `*`, `0.0.0.0` or
+    /// `listen`) rather than naming one.
+    public static func isWildcardPeer(_ host: String) -> Bool {
+        let name = trimWhitespace(host).lowercased()
+        return name.isEmpty || name == "*" || name == "0.0.0.0" || name == "listen"
+    }
+
     static func trimWhitespace(_ s: String) -> String {
         var slice = s[...]
         while let first = slice.first, first.isWhitespace {

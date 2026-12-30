@@ -469,6 +469,39 @@ struct TimeLordServerTests {
         #expect(snap.recentSyncs[1].clientName == "Macintosh SE/30")
     }
 
+    @Test("The reply cache is bounded: the oldest of many unreleased transactions is evicted", .timeLimit(.minutes(1)))
+    func replyCacheIsBounded() async throws {
+        let bus = LToUDPPacketBus()
+        let serverIO = LToUDPService(isServerNode: true, preferredNode: 206, probeCount: 1, probeInterval: .milliseconds(5), bus: bus)
+        let clientIO = LToUDPService(isServerNode: false, preferredNode: 44, probeCount: 1, probeInterval: .milliseconds(5), bus: bus)
+        let server = TimeLordServer(
+            io: serverIO,
+            interface: "ltoudp://timelord-cache",
+            ownsIO: true,
+            configuration: TimeLordServerConfiguration(serverName: "CacheTL", socket: 206)
+        )
+        let serverAddr = try await server.start()
+        try await clientIO.open(interface: "ltoudp://timelord-cache", promiscuous: true)
+        try await clientIO.setLocalAddress(network: serverAddr.network, node: 44)
+
+        // 257 transactions without a TRel, then a repeat of the newest and of the oldest one.
+        for tid in Array(UInt16(1)...257) + [257, 1] {
+            try await clientIO.sendDDP(
+                destination: serverAddr,
+                sourceSocket: 0x35,
+                protocolType: DDPConstants.protocolATP,
+                payload: TimeLordRequest.buildGetTimeATPRequest(
+                    transactionID: tid, xo: true, context: .periodic, clientMacTime: 0, clientName: "Mac"
+                )
+            )
+            _ = try await readNextATPResponse(from: clientIO, socket: 0x35, tid: tid)
+        }
+        // The newest was replayed from the cache; the oldest had been evicted and ran again.
+        #expect(await server.snapshot().requestsServed == 258)
+        await server.stop()
+        await clientIO.close()
+    }
+
     private func readNextATPResponse(
         from io: any AppleTalkDatagramIO,
         socket: UInt8,

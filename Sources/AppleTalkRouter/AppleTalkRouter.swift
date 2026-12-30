@@ -20,6 +20,7 @@ private let routerLogger = Logger(label: "com.codebutler.aftertalk.router")
 public actor AppleTalkRouter {
     private struct ActivePort {
         let port: any RouterPort
+        let packetQueue: PacketQueue
         var address: AppleTalkAddress
         var networkRange: AppleTalkNetworkRange?
         var isSeeded: Bool
@@ -41,6 +42,32 @@ public actor AppleTalkRouter {
         var localDeliveredPackets: UInt64 = 0
     }
 
+    /// Bounded queue with one consumer between a port and the forwarder, so datagrams are handled
+    /// in the order they arrived and a flood cannot pile up tasks.
+    private struct PacketQueue {
+        let continuation: AsyncStream<IncomingRouterPacket>.Continuation
+        let consumer: Task<Void, Never>
+
+        func stop() {
+            continuation.finish()
+            consumer.cancel()
+        }
+    }
+
+    private func makePacketQueue() -> PacketQueue {
+        let (stream, continuation) = AsyncStream.makeStream(
+            of: IncomingRouterPacket.self,
+            bufferingPolicy: .bufferingOldest(RouterPortLimits.receiveQueue)
+        )
+        let consumer = Task { [weak self] in
+            for await packet in stream {
+                guard let self else { return }
+                await self.handleIncomingPacket(packet)
+            }
+        }
+        return PacketQueue(continuation: continuation, consumer: consumer)
+    }
+
     public let config: AppleTalkRouterConfig
     private let injectedPorts: [any RouterPort]?
 
@@ -48,6 +75,9 @@ public actor AppleTalkRouter {
     private var portOrder: [String] = []
     private var routingTable = RoutingTable()
     private var zit = ZoneInformationTable()
+    /// Unanswered ZIP Queries by network, with the port they went out on and the router asked
+    /// (`nil` when broadcast). Only these may change the ZIT.
+    private var pendingZIPQueries: [UInt16: (portID: String, router: AppleTalkAddress?)] = [:]
 
     private var isRunning = false
     private var startedAt: Date?
@@ -104,13 +134,19 @@ public actor AppleTalkRouter {
         portOrder.removeAll()
         routingTable = RoutingTable()
         zit = ZoneInformationTable()
+        pendingZIPQueries.removeAll()
 
         do {
             for port in portsToOpen {
                 guard isRunning, lifecycleGeneration == gen else { return }
+                let packetQueue = makePacketQueue()
+                var isRegistered = false
+                defer {
+                    if !isRegistered { packetQueue.stop() }
+                }
                 let addr = try await port.open(
-                    onPacket: { [weak self] packet in
-                        Task { await self?.handleIncomingPacket(packet) }
+                    onPacket: { [continuation = packetQueue.continuation] packet in
+                        continuation.yield(packet)
                     },
                     onExteriorEvent: { [weak self] event in
                         await self?.handleExteriorEvent(event)
@@ -133,6 +169,7 @@ public actor AppleTalkRouter {
                     && routingTable.entries.contains { $0.portID == port.id }
                 var active = ActivePort(
                     port: port,
+                    packetQueue: packetQueue,
                     address: addr,
                     networkRange: nil,
                     isSeeded: alreadyLearnedExterior,
@@ -156,6 +193,7 @@ public actor AppleTalkRouter {
                 }
 
                 activePorts[port.id] = active
+                isRegistered = true
                 portOrder.append(port.id)
             }
         } catch {
@@ -244,6 +282,9 @@ public actor AppleTalkRouter {
         }
         nonSeedBootstrapTasks.removeAll()
 
+        for active in activePorts.values {
+            active.packetQueue.stop()
+        }
         let portsToClose = portOrder.compactMap { activePorts[$0]?.port }
         activePorts.removeAll()
         portOrder.removeAll()
@@ -271,9 +312,14 @@ public actor AppleTalkRouter {
         }
         let portDetachGen = portDetachGenerations[port.id] ?? 0
 
+        let packetQueue = makePacketQueue()
+        var isRegistered = false
+        defer {
+            if !isRegistered { packetQueue.stop() }
+        }
         let addr = try await port.open(
-            onPacket: { [weak self] packet in
-                Task { await self?.handleIncomingPacket(packet) }
+            onPacket: { [continuation = packetQueue.continuation] packet in
+                continuation.yield(packet)
             },
             onExteriorEvent: { [weak self] event in
                 await self?.handleExteriorEvent(event)
@@ -311,6 +357,7 @@ public actor AppleTalkRouter {
             && routingTable.entries.contains { $0.portID == port.id }
         var active = ActivePort(
             port: port,
+            packetQueue: packetQueue,
             address: addr,
             networkRange: nil,
             isSeeded: alreadyLearnedExterior,
@@ -325,6 +372,7 @@ public actor AppleTalkRouter {
         }
 
         activePorts[port.id] = active
+        isRegistered = true
         if !portOrder.contains(port.id) {
             portOrder.append(port.id)
         }
@@ -357,6 +405,7 @@ public actor AppleTalkRouter {
         }
 
         let removedActive = activePorts.removeValue(forKey: portID)
+        removedActive?.packetQueue.stop()
         let port = removedActive?.port
         let sourcePortIsExterior = removedActive?.port.config.kind.isExterior ?? false
         portOrder.removeAll { $0 == portID }
@@ -845,7 +894,18 @@ public actor AppleTalkRouter {
                 await deliverLocally(packet, effectivePortID: route.portID)
             }
 
-            let nextHopCount = crossingPorts ? min(ddp.hopCount + 1, RTMPConstants.maxDistance) : ddp.hopCount
+            if !crossingPorts {
+                // The destination is on the cable the datagram came from, so its sender should not
+                // have used a router. Help a station that did, but never repeat a link-level
+                // broadcast (every router on the cable would), and count the hop like any other so
+                // that no loop between routers can be endless (Ch. 4 p. 4-17).
+                guard !packet.wasBroadcastOrMulticast, ddp.hopCount < RTMPConstants.maxDistance else {
+                    recordDrop(on: packet.portID)
+                    return
+                }
+            }
+
+            let nextHopCount = min(ddp.hopCount + 1, RTMPConstants.maxDistance)
             let forwarded = DDPDatagram(
                 source: ddp.source,
                 destination: ddp.destination,
@@ -1575,7 +1635,16 @@ public actor AppleTalkRouter {
             }
 
         case ZIPConstants.reply, ZIPConstants.extendedReply:
-            guard let parsed = ZIPParser.parseReply(ddp.payload) else { return }
+            guard let received = ZIPParser.parseReply(ddp.payload) else { return }
+            // Anyone on any port can send a ZIP Reply. Only accept zones this router asked for
+            // (*Inside AppleTalk, 2nd Ed.*, Ch. 8 p. 8-13), from the port and router it asked. The
+            // zones of ranges it seeds itself are never asked for.
+            let parsed = (
+                isExtended: received.isExtended,
+                countField: received.countField,
+                entries: received.entries.filter { isExpectedZIPReply(for: $0.network, in: packet) }
+            )
+            guard !parsed.entries.isEmpty else { return }
             let affectedNets = Set(parsed.entries.map(\.network))
             let prevZonesByDirectPort: [String: (range: AppleTalkNetworkRange, isExtended: Bool, zones: [String])] = {
                 var map: [String: (AppleTalkNetworkRange, Bool, [String])] = [:]
@@ -1591,6 +1660,9 @@ public actor AppleTalkRouter {
                 countField: parsed.countField,
                 entries: parsed.entries
             )
+            for network in affectedNets where zit.entry(forNetworkStart: network)?.isComplete == true {
+                pendingZIPQueries.removeValue(forKey: network)
+            }
             // If this ZIP Reply updated the zone list for a directly connected local port
             // (distance == 0 && nextIR == nil), notify eligible exterior ports. Indirect routes
             // (e.g., GlobalTalk nets learned from an external AIR router) are NEVER included here.
@@ -1609,6 +1681,14 @@ public actor AppleTalkRouter {
         default:
             break
         }
+    }
+
+    /// Whether `packet` may answer our query for `network`'s zones.
+    private func isExpectedZIPReply(for network: UInt16, in packet: IncomingRouterPacket) -> Bool {
+        guard let query = pendingZIPQueries[network], query.portID == packet.portID else { return false }
+        guard let router = query.router else { return true }
+        let source = packet.datagram.source
+        return source.network == router.network && source.node == router.node
     }
 
     private func sendPendingZIPQueries() async {
@@ -1643,11 +1723,17 @@ public actor AppleTalkRouter {
     ) async {
         guard !networks.isEmpty, let active = activePorts[portID] else { return }
         let destAddr: AppleTalkAddress
+        let router: AppleTalkAddress?
         switch target {
         case .unicast(let addr):
             destAddr = AppleTalkAddress(network: addr.network, node: addr.node, socket: ZIPConstants.socket)
+            router = destAddr
         default:
             destAddr = AppleTalkAddress(network: 0, node: 0xFF, socket: ZIPConstants.socket)
+            router = nil
+        }
+        for network in networks {
+            pendingZIPQueries[network] = (portID, router)
         }
         let query = DDPDatagram(
             source: AppleTalkAddress(network: active.address.network, node: active.address.node, socket: ZIPConstants.socket),
@@ -2043,21 +2129,10 @@ public actor AppleTalkRouter {
             for route in routes {
                 let range = AppleTalkNetworkRange(start: route.rangeStart, end: route.rangeEnd)
                 newRanges.insert(range)
-                routingTable.upsertExteriorRoute(
-                    range: range,
-                    distance: route.distance,
-                    portID: portID,
-                    isExtended: route.isExtended
-                )
-                if let zones = zonesByNet[route.rangeStart], !zones.isEmpty {
-                    zit.setCompleteZones(for: range, zones: zones)
-                } else {
-                    zit.ensureNetwork(range)
-                }
+                installExteriorRoute(route, portID: portID, zones: zonesByNet[route.rangeStart])
             }
             for stale in oldRanges.subtracting(newRanges) {
-                routingTable.removeExteriorRoute(range: stale, portID: portID)
-                zit.removeNetwork(stale)
+                withdrawExteriorRoute(range: stale, portID: portID)
             }
             if var active = activePorts[portID] {
                 active.isSeeded = !routes.isEmpty
@@ -2072,26 +2147,16 @@ public actor AppleTalkRouter {
                 let range = AppleTalkNetworkRange(start: route.rangeStart, end: route.rangeEnd)
                 switch ev.eventCode {
                 case .netAdded, .netDistChange:
-                    routingTable.upsertExteriorRoute(
-                        range: range,
-                        distance: route.distance,
-                        portID: portID,
-                        isExtended: route.isExtended
-                    )
-                    if let zones = zonesByNet[route.rangeStart], !zones.isEmpty {
-                        zit.setCompleteZones(for: range, zones: zones)
-                    } else {
-                        zit.ensureNetwork(range)
-                    }
+                    installExteriorRoute(route, portID: portID, zones: zonesByNet[route.rangeStart])
                     routesChanged = true
                 case .netDeleted, .netRouteChange:
                     // RFC 1504 p. 36 & AIR 3.0.1 CODE:1 `0x628c` (`09-appletalk-core-aurp.md` §3.4):
                     // `NRC` (event code 3, `.netRouteChange`) deletes the route from the peer.
-                    routingTable.removeExteriorRoute(range: range, portID: portID)
-                    zit.removeNetwork(range)
+                    withdrawExteriorRoute(range: range, portID: portID)
                     routesChanged = true
                 case .netZoneChange:
-                    if let zones = zonesByNet[route.rangeStart], !zones.isEmpty {
+                    if let zones = zonesByNet[route.rangeStart], !zones.isEmpty,
+                       routingTable.entry(forExactRange: range)?.portID == portID {
                         zit.setCompleteZones(for: range, zones: zones)
                     }
                 case .null:
@@ -2111,6 +2176,36 @@ public actor AppleTalkRouter {
                 active.isSeeded = false
                 activePorts[portID] = active
             }
+        }
+    }
+
+    /// Installs a route advertised by an exterior peer, and its zones only if the routing table
+    /// accepted the route for that port. The table refuses ranges that are directly connected,
+    /// overlap another range or are already routed on a local cable; their zones belong to
+    /// whoever owns the range.
+    private func installExteriorRoute(_ route: AURPRouteTuple, portID: String, zones: [String]?) {
+        let range = AppleTalkNetworkRange(start: route.rangeStart, end: route.rangeEnd)
+        let delta = routingTable.upsertExteriorRoute(
+            range: range,
+            distance: route.distance,
+            portID: portID,
+            isExtended: route.isExtended
+        )
+        for removed in delta.removed {
+            zit.removeNetwork(removed)
+        }
+        guard routingTable.entry(forExactRange: range)?.portID == portID else { return }
+        if let zones, !zones.isEmpty {
+            zit.setCompleteZones(for: range, zones: zones)
+        } else {
+            zit.ensureNetwork(range)
+        }
+    }
+
+    /// Removes a route withdrawn by an exterior peer, and its zones only if it was that peer's.
+    private func withdrawExteriorRoute(range: AppleTalkNetworkRange, portID: String) {
+        for removed in routingTable.removeExteriorRoute(range: range, portID: portID).removed {
+            zit.removeNetwork(removed)
         }
     }
 

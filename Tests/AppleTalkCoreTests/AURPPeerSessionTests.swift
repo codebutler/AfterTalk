@@ -1,0 +1,301 @@
+// AURPPeerSessionTests.swift
+// AppleTalkCoreTests
+//
+// Two `AURPPeerSession` state machines exchange packets under a virtual clock, with loss, restarts
+// and late starts (RFC 1504; `docs/reverse-engineering/09-appletalk-core-aurp.md` §3). These are
+// in-process codec and state tests, not interoperability tests.
+
+#if !os(WASI)
+
+import Foundation
+import Testing
+@testable import AppleTalkCore
+
+@Suite("AURP peer session", .timeLimit(.minutes(1)))
+struct AURPPeerSessionTests {
+    /// A session with its routes, driven by hand.
+    private struct Peer {
+        var session: AURPPeerSession
+        var exports: AURPPeerSession.Exports
+        var events: [AURPPeerSession.Event] = []
+        var sent: [AURPPacket] = []
+
+        init(
+            _ last: UInt8,
+            to other: UInt8,
+            networks: ClosedRange<UInt16>,
+            now: ContinuousClock.Instant,
+            initiates: Bool = true,
+            maxPacketSize: Int = 1024
+        ) {
+            session = AURPPeerSession(
+                configuration: .init(initiates: initiates, maxPacketSize: maxPacketSize),
+                localDI: .ipv4(10, 0, 0, last),
+                peerDI: .ipv4(10, 0, 0, other),
+                now: now
+            )
+            exports = .init(
+                routes: networks.map { AURPRouteTuple(rangeStart: $0, rangeEnd: $0) },
+                zones: Dictionary(uniqueKeysWithValues: networks.map { ($0, ["Zone \($0)"]) })
+            )
+        }
+
+        mutating func absorb(_ output: AURPPeerSession.Output) -> [AURPPacket] {
+            events += output.events
+            sent += output.packets
+            return output.packets
+        }
+
+        mutating func receive(_ packet: AURPPacket, now: ContinuousClock.Instant) -> [AURPPacket] {
+            guard case .routing(let header, let command) = AURPPacket.decode(packet.encode())?.body else { return [] }
+            return absorb(session.receive(header: header, command: command, exports: exports, now: now))
+        }
+    }
+
+    /// Deliver packets both ways until neither side has more to say.
+    private func exchange(
+        _ a: inout Peer, _ b: inout Peer,
+        aToB: [AURPPacket] = [], bToA: [AURPPacket] = [],
+        now: ContinuousClock.Instant,
+        drop: (AURPCommand) -> Bool = { _ in false }
+    ) {
+        func delivered(_ packets: [AURPPacket]) -> [AURPPacket] {
+            packets.filter { packet in
+                guard case .routing(_, let command) = packet.body else { return false }
+                return !drop(command)
+            }
+        }
+        var (toB, toA) = (aToB, bToA)
+        while !toB.isEmpty || !toA.isEmpty {
+            let fromB = delivered(toB).flatMap { b.receive($0, now: now) }
+            let fromA = delivered(toA).flatMap { a.receive($0, now: now) }
+            (toB, toA) = (fromA, fromB)
+        }
+    }
+
+    private func runTimers(
+        _ a: inout Peer, _ b: inout Peer,
+        until end: ContinuousClock.Instant,
+        drop: (AURPCommand) -> Bool = { _ in false }
+    ) {
+        while let next = [a.session.nextDeadline, b.session.nextDeadline].compactMap({ $0 }).min(), next <= end {
+            let fromA = a.absorb(a.session.tick(now: next))
+            let fromB = b.absorb(b.session.tick(now: next))
+            exchange(&a, &b, aToB: fromA, bToA: fromB, now: next, drop: drop)
+        }
+    }
+
+    private func sequence(_ packet: AURPPacket) -> UInt16? {
+        guard case .routing(let header, _) = packet.body else { return nil }
+        return header.sequenceNumber
+    }
+
+    @Test("Routes and zones are learned in both directions")
+    func handshake() {
+        let now = ContinuousClock.now
+        var a = Peer(1, to: 2, networks: 100...102, now: now)
+        var b = Peer(2, to: 1, networks: 200...201, now: now)
+        exchange(&a, &b, aToB: a.absorb(a.session.start(now: now)), bToA: b.absorb(b.session.start(now: now)), now: now)
+        #expect(a.session.routes.keys.sorted() == [200, 201])
+        #expect(b.session.routes.keys.sorted() == [100, 101, 102])
+        #expect(b.session.zones[101] == ["Zone 101"])
+        #expect(a.session.hasAllZones && b.session.hasAllZones)
+    }
+
+    @Test("A lost RI-Rsp and a lost RI-Upd are sent again with the same sequence number")
+    func lostSequencedPacketsAreResent() throws {
+        var now = ContinuousClock.now
+        var a = Peer(1, to: 2, networks: 100...100, now: now)
+        var b = Peer(2, to: 1, networks: 200...200, now: now, initiates: false)
+        exchange(&a, &b, aToB: a.absorb(a.session.start(now: now)), now: now) {
+            if case .riRsp = $0 { true } else { false }
+        }
+        #expect(a.session.routes.isEmpty)
+        now += .seconds(5)
+        runTimers(&a, &b, until: now)
+        #expect(a.session.routes.keys.sorted() == [200])
+
+        let update = AURPEventTuple(eventCode: .netAdded, route: AURPRouteTuple(rangeStart: 300, rangeEnd: 300))
+        b.sent.removeAll()
+        exchange(&a, &b, bToA: b.absorb(b.session.push([update], now: now)), now: now) { _ in true }
+        #expect(a.session.routes[300] == nil)
+        runTimers(&a, &b, until: now + .seconds(5))
+        #expect(a.session.routes[300] != nil)
+        let updates = b.sent.filter { if case .routing(_, .riUpd) = $0.body { true } else { false } }
+        #expect(updates.count == 2)
+        #expect(Set(updates.compactMap(sequence)).count == 1)
+    }
+
+    @Test("A sequenced packet that is neither expected nor a repeat is not acknowledged")
+    func unexpectedSequenceIsIgnored() throws {
+        let now = ContinuousClock.now
+        var a = Peer(1, to: 2, networks: 100...100, now: now)
+        var b = Peer(2, to: 1, networks: 200...200, now: now, initiates: false)
+        exchange(&a, &b, aToB: a.absorb(a.session.start(now: now)), now: now)
+        guard case .routing(let riReq, _) = try #require(a.sent.first(where: {
+            if case .routing(_, .riReq) = $0.body { true } else { false }
+        })).body else { return }
+
+        let command = AURPCommand.riUpd(events: [
+            AURPEventTuple(eventCode: .netAdded, route: AURPRouteTuple(rangeStart: 300, rangeEnd: 300)),
+        ])
+        let early = AURPHeader(connectionID: riReq.connectionID, sequenceNumber: 7, commandCode: .riUpd)
+        #expect(a.session.receive(header: early, command: command, now: now).packets.isEmpty)
+        #expect(a.session.routes[300] == nil)
+
+        let repeated = AURPHeader(connectionID: riReq.connectionID, sequenceNumber: 1, commandCode: .riUpd)
+        let answer = a.session.receive(header: repeated, command: command, now: now).packets
+        #expect(answer.compactMap(sequence) == [1])
+        #expect(a.session.routes[300] == nil)
+    }
+
+    @Test("A peer that restarts gets a new connection and its routes are learned again")
+    func peerRestart() {
+        let now = ContinuousClock.now
+        var a = Peer(1, to: 2, networks: 100...100, now: now)
+        var b = Peer(2, to: 1, networks: 200...200, now: now)
+        exchange(&a, &b, aToB: a.absorb(a.session.start(now: now)), bToA: b.absorb(b.session.start(now: now)), now: now)
+
+        let later = now + .seconds(20)
+        b = Peer(2, to: 1, networks: 210...210, now: later)
+        a.events.removeAll()
+        exchange(&a, &b, bToA: b.absorb(b.session.start(now: later)), now: later)
+        runTimers(&a, &b, until: later + .seconds(40))
+        #expect(a.events.contains(.receiverLost))
+        #expect(a.session.routes.keys.sorted() == [210])
+        #expect(b.session.routes.keys.sorted() == [100])
+    }
+
+    @Test("A side whose peer starts minutes later connects as soon as the peer calls")
+    func peerStartsLater() {
+        let now = ContinuousClock.now
+        var a = Peer(1, to: 2, networks: 100...100, now: now)
+        var b = Peer(2, to: 1, networks: 200...200, now: now)
+        _ = a.absorb(a.session.start(now: now))
+        runTimers(&a, &b, until: now + .seconds(290)) { _ in true }
+        #expect(!a.session.isReceiverOpen)
+
+        let later = now + .seconds(300)
+        exchange(&a, &b, bToA: b.absorb(b.session.start(now: later)), now: later)
+        #expect(a.session.routes.keys.sorted() == [200])
+        #expect(b.session.routes.keys.sorted() == [100])
+    }
+
+    @Test("A silent peer's routes expire even while it still talks on the other connection")
+    func lastHeardIsPerConnection() {
+        let now = ContinuousClock.now
+        var a = Peer(1, to: 2, networks: 100...100, now: now)
+        var b = Peer(2, to: 1, networks: 200...200, now: now)
+        exchange(&a, &b, aToB: a.absorb(a.session.start(now: now)), bToA: b.absorb(b.session.start(now: now)), now: now)
+        // b no longer answers on the connection that carries its routes to a.
+        runTimers(&a, &b, until: now + .seconds(100)) {
+            if case .tickleAck = $0 { true } else { false }
+        }
+        #expect(a.events.contains(.receiverLost))
+        #expect(a.session.isSenderOpen)
+    }
+
+    @Test("Large tables are split into packets within the limit and arrive complete")
+    func packetLimit() {
+        let now = ContinuousClock.now
+        var a = Peer(1, to: 2, networks: 100...100, now: now, maxPacketSize: 200)
+        var b = Peer(2, to: 1, networks: 1000...1149, now: now, maxPacketSize: 200)
+        exchange(&a, &b, aToB: a.absorb(a.session.start(now: now)), bToA: b.absorb(b.session.start(now: now)), now: now)
+        #expect(a.session.routes.count == 150)
+        #expect(a.session.hasAllZones)
+        #expect((a.sent + b.sent).allSatisfy { $0.encode().count <= 200 })
+    }
+
+    // MARK: - UDP link
+
+    /// A plain UDP socket on loopback.
+    private final class LoopbackPeer {
+        let descriptor: Int32
+
+        init() throws {
+            #if canImport(Glibc)
+            descriptor = socket(AF_INET, Int32(SOCK_DGRAM.rawValue), 0)
+            #else
+            descriptor = socket(AF_INET, SOCK_DGRAM, 0)
+            #endif
+            _ = try #require(descriptor >= 0 ? descriptor : nil)
+            _ = fcntl(descriptor, F_SETFL, O_NONBLOCK)
+        }
+
+        deinit { close(descriptor) }
+
+        func send(_ data: Data, to port: UInt16) {
+            var address = sockaddr_in()
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_port = port.bigEndian
+            address.sin_addr.s_addr = UInt32(0x7F00_0001).bigEndian
+            _ = data.withUnsafeBytes { bytes in
+                withUnsafePointer(to: &address) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        sendto(descriptor, bytes.baseAddress, bytes.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
+                }
+            }
+        }
+
+        /// Receives one datagram, or `nil` if none comes within `timeout`.
+        func receive(within timeout: Duration) async throws -> Data? {
+            var buffer = [UInt8](repeating: 0, count: 2048)
+            let deadline = ContinuousClock.now + timeout
+            while ContinuousClock.now < deadline {
+                let count = recv(descriptor, &buffer, buffer.count, 0)
+                if count > 0 { return Data(buffer.prefix(count)) }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            return nil
+        }
+    }
+
+    private static func freeUDPPort() throws -> UInt16 {
+        let probe = try UDPEthernetDevice(interfaceName: "udp://127.0.0.1:9")
+        defer { probe.close() }
+        return probe.boundLocalPort
+    }
+
+    @Test("Without a configured peer, only an Open-Req selects one, and others cannot take over")
+    func wildcardPeerCannotBeHijacked() async throws {
+        let port = try Self.freeUDPPort()
+        let link = AURPUDPWireLink(peerHost: "*", localPort: port)
+        let (received, continuation) = AsyncStream<Data>.makeStream()
+        _ = try await link.open { continuation.yield($0) }
+        var packets = received.makeAsyncIterator()
+
+        func packet(_ command: AURPCommand) -> Data {
+            AURPPacket(
+                domainHeader: AURPDomainHeader(destinationDI: .null, sourceDI: .ipv4(127, 0, 0, 1), packetType: AURPConstants.packetTypeAURP),
+                body: .routing(AURPHeader(connectionID: 5, sequenceNumber: 0, commandCode: command.commandCode), command)
+            ).encode()
+        }
+        let open = packet(.openReq(version: 1, options: []))
+        let peer = try LoopbackPeer()
+        let attacker = try LoopbackPeer()
+
+        attacker.send(packet(.tickle), to: port)
+        try await Task.sleep(for: .milliseconds(50))
+        peer.send(open, to: port)
+        #expect(await packets.next() == open)
+
+        attacker.send(open, to: port)
+        attacker.send(packet(.tickle), to: port)
+        try await Task.sleep(for: .milliseconds(50))
+        peer.send(packet(.riReq), to: port)
+        #expect(await packets.next() == packet(.riReq))
+
+        try await link.send(Data("reply".utf8))
+        #expect(try await peer.receive(within: .seconds(5)) == Data("reply".utf8))
+        #expect(try await attacker.receive(within: .milliseconds(100)) == nil)
+
+        await link.releaseLearnedPeer()
+        attacker.send(open, to: port)
+        #expect(await packets.next() == open)
+        await link.close()
+        continuation.finish()
+    }
+}
+
+#endif

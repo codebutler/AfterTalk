@@ -63,6 +63,8 @@ public struct MacIPGatewayConfiguration: Sendable, Equatable {
     public var mtu: Int
     public var leaseDuration: TimeInterval
     public var enableICMPProxy: Bool
+    /// Services on this host that Macs may reach at the gateway address.
+    public var hostServices: NATHostServices
 
     public init(
         gatewayName: String = Defaults.gatewayName,
@@ -75,8 +77,10 @@ public struct MacIPGatewayConfiguration: Sendable, Equatable {
         socket: UInt8 = Defaults.socket,
         mtu: Int = Defaults.mtu,
         leaseDuration: TimeInterval = Defaults.leaseDuration,
-        enableICMPProxy: Bool = Defaults.enableICMPProxy
+        enableICMPProxy: Bool = Defaults.enableICMPProxy,
+        hostServices: NATHostServices = .standard
     ) {
+        self.hostServices = hostServices
         self.gatewayName = gatewayName
         self.zone = zone
         self.subnet = subnet
@@ -103,7 +107,8 @@ public struct MacIPGatewayConfiguration: Sendable, Equatable {
         socket: UInt8 = Defaults.socket,
         mtu: Int = Defaults.mtu,
         leaseDuration: TimeInterval = Defaults.leaseDuration,
-        enableICMPProxy: Bool = Defaults.enableICMPProxy
+        enableICMPProxy: Bool = Defaults.enableICMPProxy,
+        additionalHostPorts: [UInt16] = []
     ) throws -> MacIPGatewayConfiguration {
         let trimmedName = (gatewayName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveName = trimmedName.isEmpty ? Defaults.gatewayName : trimmedName
@@ -173,7 +178,8 @@ public struct MacIPGatewayConfiguration: Sendable, Equatable {
             socket: socket,
             mtu: mtu,
             leaseDuration: leaseDuration,
-            enableICMPProxy: enableICMPProxy
+            enableICMPProxy: enableICMPProxy,
+            hostServices: .standard(adding: additionalHostPorts)
         )
     }
 }
@@ -303,6 +309,9 @@ public actor MacIPGateway {
     private var pendingNBPPackets: [IPv4Address: [(data: Data, queuedAt: Date)]] = [:]
     private var lastNBPLookupSent: [IPv4Address: Date] = [:]
     private var nextNBPID: UInt8 = 1
+    /// `IPGP_NAME` requests whose hostname is being resolved.
+    private var nameLookups: Set<XOKey> = []
+    private static let maxNameLookups = 16
 
     private var totalPacketsRx: UInt64 = 0
     private var totalPacketsTx: UInt64 = 0
@@ -389,11 +398,16 @@ public actor MacIPGateway {
             // without bounds checks; registering non-IPv4 aliases like `"AfterTalk MacIP"` on
             // the same NBP type would corrupt MacTCP's gateway IP parsing.
             let gwIPStr = configuration.gatewayIP.description
-            try socket.registerNBPName(
-                object: gwIPStr,
-                type: MacIPConstants.nbpGatewayType,
-                zone: configuration.zone
-            )
+            do {
+                try socket.registerNBPName(
+                    object: gwIPStr,
+                    type: MacIPConstants.nbpGatewayType,
+                    zone: configuration.zone
+                )
+            } catch {
+                await socket.close()
+                throw error
+            }
             // Register `<gatewayIP>:IPADDRESS@<zone>` so peers resolve the gateway's own IPv4
             // address to socket 72 (IETF MacIP-1 §3.2.4.3).
             try? socket.registerNBPName(
@@ -416,19 +430,24 @@ public actor MacIPGateway {
                 throw CancellationError()
             }
             let acquired: AppleTalkAddress
-            if let preferred = preferredAddress {
-                try await io.setLocalAddress(network: preferred.network, node: preferred.node)
-                acquired = preferred
-            } else {
-                let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
-                    interface: interface,
-                    io: io,
-                    replySocket: configuration.socket,
-                    fetchZoneList: false,
-                    probeTimeout: .milliseconds(350)
-                )
-                acquired = addr
-                self.learnedLocalZone = discovery.myZone
+            do {
+                if let preferred = preferredAddress {
+                    try await io.setLocalAddress(network: preferred.network, node: preferred.node)
+                    acquired = preferred
+                } else {
+                    let (addr, discovery) = try await AppleTalkZoneDiscovery.acquireRoutedAddress(
+                        interface: interface,
+                        io: io,
+                        replySocket: configuration.socket,
+                        fetchZoneList: false,
+                        probeTimeout: .milliseconds(350)
+                    )
+                    acquired = addr
+                    self.learnedLocalZone = discovery.myZone
+                }
+            } catch {
+                if ownsIO { await io.close() }
+                throw error
             }
             guard lifecycleGeneration == gen else {
                 if ownsIO { await io.close() }
@@ -447,6 +466,7 @@ public actor MacIPGateway {
             dnsServer: configuration.dnsServer,
             maxTCPMSS: MacIPMTU.clampedTCPMSS,
             enableICMPProxy: configuration.enableICMPProxy,
+            hostServices: configuration.hostServices,
             emitIPv4: { [weak self] ipv4Data in
                 await self?.sendOutboundIPv4ToMac(ipv4Data)
             }
@@ -834,8 +854,40 @@ public actor MacIPGateway {
         }
 
         guard let request = KIPControlMessage.parse(atp.data) else { return }
+        if request.knownOpcode == .ipName {
+            // A resolver may take many seconds to give up, and the receive loop carries all IP
+            // traffic. Repeats of a request being answered, and ones past the limit, are dropped:
+            // the client asks again.
+            guard nameLookups.count < Self.maxNameLookups, nameLookups.insert(xoKey).inserted else { return }
+            let generation = lifecycleGeneration
+            Task { [weak self] in
+                await self?.answerNameRequest(request, atp: atp, key: xoKey, linkSource: datagram.linkSource, generation: generation)
+            }
+            return
+        }
         let responseMessage = await processKIPRequest(request, from: requester, linkSource: datagram.linkSource)
+        await sendKIPReply(responseMessage, to: atp, key: xoKey, linkSource: datagram.linkSource)
+    }
 
+    private func answerNameRequest(
+        _ request: KIPControlMessage,
+        atp: KIPATPHeader,
+        key: XOKey,
+        linkSource: [UInt8]?,
+        generation: UInt64
+    ) async {
+        let response = await processKIPRequest(request, from: key.requester, linkSource: linkSource)
+        nameLookups.remove(key)
+        guard isRunning, lifecycleGeneration == generation else { return }
+        await sendKIPReply(response, to: atp, key: key, linkSource: linkSource)
+    }
+
+    private func sendKIPReply(
+        _ responseMessage: KIPControlMessage,
+        to atp: KIPATPHeader,
+        key: XOKey,
+        linkSource: [UInt8]?
+    ) async {
         let atpReply = KIPATPHeader.buildResponse(
             transactionID: atp.transactionID,
             sequenceNumber: 0,
@@ -845,14 +897,14 @@ public actor MacIPGateway {
         )
 
         if atp.isXO {
-            xoCache[xoKey] = CachedXOReply(payload: atpReply, createdAt: now)
+            xoCache[key] = CachedXOReply(payload: atpReply, createdAt: Date())
         }
 
         await sendGatewayReply(
             atpReply,
             protocolType: DDPConstants.protocolATP,
-            to: requester,
-            replyingTo: datagram.linkSource
+            to: key.requester,
+            replyingTo: linkSource
         )
     }
 
@@ -986,12 +1038,15 @@ public actor MacIPGateway {
         if packet.destination != configuration.gatewayIP,
            configuration.subnet.isUsableHost(packet.destination),
            let peer = leases.resolve(ip: packet.destination) {
-            await deliverIPv4ToAppleTalk(
-                ipv4Data: packet.serialize(),
-                destinationIP: packet.destination,
-                appleTalkAddress: peer.address,
-                linkSource: peer.linkSource
-            )
+            // A packet put together from fragments has to be split again to fit DDP.
+            for fragment in packet.fragment(mtu: MacIPMTU.maxDDPPayload) {
+                await deliverIPv4ToAppleTalk(
+                    ipv4Data: fragment,
+                    destinationIP: packet.destination,
+                    appleTalkAddress: peer.address,
+                    linkSource: peer.linkSource
+                )
+            }
             return
         }
 

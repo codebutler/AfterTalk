@@ -89,6 +89,36 @@ public struct NATFlowKey: Hashable, Sendable {
     }
 }
 
+/// The services on this host that a NAT client may reach through the virtual gateway address.
+///
+/// The gateway address maps to IPv4 loopback, where programs listen that expect only local users.
+/// Clients are not authenticated, so only ports AfterTalk itself serves are open to them.
+public struct NATHostServices: Sendable, Equatable {
+    public var tcpPorts: Set<UInt16>
+    public var udpPorts: Set<UInt16>
+
+    public init(tcpPorts: Set<UInt16>, udpPorts: Set<UInt16>) {
+        self.tcpPorts = tcpPorts
+        self.udpPorts = udpPorts
+    }
+
+    /// The default ports of the services AfterTalk offers to classic Macs: LPR 515 (RFC 1179), AFP
+    /// over TCP 548, Program Linking 3031, Retro Proxy 1984, the TLS bridge presets, SNTP 123
+    /// (RFC 4330) and SLP 427 (RFC 2608). DNS on UDP 53 goes to the configured DNS server instead.
+    public static let standard = NATHostServices(
+        tcpPorts: [515, 548, 1984, 3031, 1110, 1119, 1143, 1465, 1587, 6667],
+        udpPorts: [123, 427]
+    )
+
+    /// ``standard`` and `ports`, over both TCP and UDP, for services on other ports.
+    public static func standard(adding ports: some Sequence<UInt16>) -> NATHostServices {
+        NATHostServices(
+            tcpPorts: standard.tcpPorts.union(ports),
+            udpPorts: standard.udpPorts.union(ports)
+        )
+    }
+}
+
 public struct NATStatsSnapshot: Sendable, Equatable {
     public let activeTCPConnections: Int
     public let activeUDPFlows: Int
@@ -119,17 +149,22 @@ private final class NATUDPInboundHandler: ChannelInboundHandler, @unchecked Send
     typealias InboundIn = AddressedEnvelope<ByteBuffer>
 
     private let key: NATFlowKey
-    private let onDatagram: @Sendable (NATFlowKey, Data) -> Void
+    private let remote: SocketAddress
+    private let onDatagram: @Sendable (Data) -> Void
 
-    init(key: NATFlowKey, onDatagram: @escaping @Sendable (NATFlowKey, Data) -> Void) {
+    init(key: NATFlowKey, remote: SocketAddress, onDatagram: @escaping @Sendable (Data) -> Void) {
         self.key = key
+        self.remote = remote
         self.onDatagram = onDatagram
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         var envelope = unwrapInboundIn(data)
+        // The socket is open to anyone, and the client sees every reply as coming from the server
+        // it asked (RFC 4787 section 5, address and port-dependent filtering).
+        guard envelope.remoteAddress == remote else { return }
         if let bytes = envelope.data.readBytes(length: envelope.data.readableBytes) {
-            onDatagram(key, Data(bytes))
+            onDatagram(Data(bytes))
         }
     }
 
@@ -142,18 +177,15 @@ private final class NATUDPInboundHandler: ChannelInboundHandler, @unchecked Send
 private final class NATTCPInboundHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = ByteBuffer
 
-    private let key: NATFlowKey
-    private let onData: @Sendable (NATFlowKey, Data) -> Void
-    private let onEOF: @Sendable (NATFlowKey) -> Void
-    private let onError: @Sendable (NATFlowKey, any Error) -> Void
+    private let onData: @Sendable (Data) -> Void
+    private let onEOF: @Sendable () -> Void
+    private let onError: @Sendable () -> Void
 
     init(
-        key: NATFlowKey,
-        onData: @escaping @Sendable (NATFlowKey, Data) -> Void,
-        onEOF: @escaping @Sendable (NATFlowKey) -> Void,
-        onError: @escaping @Sendable (NATFlowKey, any Error) -> Void
+        onData: @escaping @Sendable (Data) -> Void,
+        onEOF: @escaping @Sendable () -> Void,
+        onError: @escaping @Sendable () -> Void
     ) {
-        self.key = key
         self.onData = onData
         self.onEOF = onEOF
         self.onError = onError
@@ -162,24 +194,24 @@ private final class NATTCPInboundHandler: ChannelInboundHandler, @unchecked Send
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         var buf = unwrapInboundIn(data)
         if let bytes = buf.readBytes(length: buf.readableBytes), !bytes.isEmpty {
-            onData(key, Data(bytes))
+            onData(Data(bytes))
         }
     }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         if let evt = event as? ChannelEvent, evt == .inputClosed {
-            onEOF(key)
+            onEOF()
         } else {
             context.fireUserInboundEventTriggered(event)
         }
     }
 
     func channelInactive(context: ChannelHandlerContext) {
-        onEOF(key)
+        onEOF()
     }
 
     func errorCaught(context: ChannelHandlerContext, error: any Error) {
-        onError(key, error)
+        onError()
         context.close(promise: nil)
     }
 }
@@ -190,6 +222,7 @@ private final class NATTCPInboundHandler: ChannelInboundHandler, @unchecked Send
 public actor UserspaceNATEngine {
     private struct UDPFlow {
         let key: NATFlowKey
+        let id: UInt64
         let targetIP: IPv4Address
         let targetPort: UInt16
         let channel: any Channel
@@ -228,6 +261,9 @@ public actor UserspaceNATEngine {
 
     private struct TCPFlow {
         let key: NATFlowKey
+        /// Tells this flow from earlier ones of the same addresses and ports, whose host sockets may
+        /// still have events on the way.
+        let id: UInt64
         var state: TCPState
         var channel: (any Channel)?
         var effectiveMSS: UInt16
@@ -243,12 +279,25 @@ public actor UserspaceNATEngine {
         var macFinReceived: Bool
         var lastActivity: Date
         var readPaused: Bool
+        /// Bytes from the Mac that the host socket has not taken yet.
+        var hostPendingBytes = 0
+        /// When to probe a peer that closed its window, while it is closed.
+        var nextProbeAt: Date?
+        var probeInterval = UserspaceNATEngine.tcpProbeBase
+        var unansweredProbes = 0
+
+        /// Room left for data from the Mac. Unsent bytes count against it so that a slow server
+        /// slows the Mac down instead of filling memory (RFC 9293 section 3.8.6).
+        var receiveWindow: UInt16 {
+            UInt16(max(0, Int(UserspaceNATEngine.localReceiveWindow) - hostPendingBytes))
+        }
     }
 
     private let gatewayIP: IPv4Address
     private let dnsServer: IPv4Address
     private let maxTCPMSS: UInt16
     private let enableICMPProxy: Bool
+    private let hostServices: NATHostServices
     private let emitIPv4: @Sendable (Data) async -> Void
 
     private let eventLoopGroup: MultiThreadedEventLoopGroup
@@ -256,15 +305,20 @@ public actor UserspaceNATEngine {
     private var udpFlows: [NATFlowKey: UDPFlow] = [:]
     private var tcpFlows: [NATFlowKey: TCPFlow] = [:]
     private var nextIPID: UInt16 = 1
+    private var nextFlowID: UInt64 = 0
+    /// Host connections being opened, by client. They outlive a flow the client has reset.
+    private var pendingConnects: [IPv4Address: Int] = [:]
+    private var pingsInFlight = 0
 
     private var icmpEchoReplies: UInt64 = 0
     private var udpPacketsForwarded: UInt64 = 0
     private var tcpSegmentsForwarded: UInt64 = 0
 
     private enum TCPHostEvent: Sendable {
-        case data(NATFlowKey, Data)
-        case eof(NATFlowKey)
-        case error(NATFlowKey)
+        case data(NATFlowKey, id: UInt64, Data)
+        case written(NATFlowKey, id: UInt64, count: Int)
+        case eof(NATFlowKey, id: UInt64)
+        case error(NATFlowKey, id: UInt64)
     }
 
     private var maintenanceTask: Task<Void, Never>?
@@ -280,14 +334,25 @@ public actor UserspaceNATEngine {
     private static let tcpMaxRetries = 8
     private static let maxSendBufferBytes = 65_536
     private static let localReceiveWindow: UInt16 = 32_768
+    private static let tcpProbeBase: TimeInterval = 0.5
+    private static let tcpProbeMax: TimeInterval = 60
+
+    // Every flow holds a file descriptor of this process, so clients get a limited share.
+    static let maxTCPFlowsPerClient = 64
+    static let maxUDPFlowsPerClient = 64
+    private static let maxTCPFlows = 256
+    private static let maxUDPFlows = 256
+    private static let maxPingsInFlight = 64
 
     public init(
         gatewayIP: IPv4Address,
         dnsServer: IPv4Address,
         maxTCPMSS: UInt16 = MacIPMTU.clampedTCPMSS,
         enableICMPProxy: Bool = true,
+        hostServices: NATHostServices = .standard,
         emitIPv4: @escaping @Sendable (Data) async -> Void
     ) {
+        self.hostServices = hostServices
         self.gatewayIP = gatewayIP
         self.dnsServer = dnsServer
         // Clamp to valid IPv4 TCP MSS bounds (536 default for MacIP DDP, up to 1460 for PPP MTU 1500).
@@ -321,12 +386,14 @@ public actor UserspaceNATEngine {
                 for await event in stream {
                     guard let self else { break }
                     switch event {
-                    case .data(let key, let data):
-                        await self.handleTCPHostData(key: key, data: data)
-                    case .eof(let key):
-                        await self.handleTCPHostEOF(key: key)
-                    case .error(let key):
-                        await self.teardownTCPFlow(key: key, sendRSTToMac: true)
+                    case .data(let key, let id, let data):
+                        await self.handleTCPHostData(key: key, id: id, data: data)
+                    case .written(let key, let id, let count):
+                        await self.handleTCPHostWritten(key: key, id: id, count: count)
+                    case .eof(let key, let id):
+                        await self.handleTCPHostEOF(key: key, id: id)
+                    case .error(let key, let id):
+                        await self.handleTCPHostError(key: key, id: id)
                     }
                 }
             }
@@ -438,20 +505,23 @@ public actor UserspaceNATEngine {
         // Unprivileged ICMP Echo proxy (works rootless on macOS via SOCK_DGRAM + IPPROTO_ICMP).
         // Uses O_NONBLOCK + DispatchSourceRead + timer on `icmpQueue` so unanswered pings never
         // occupy a Swift cooperative executor thread or block a GCD worker thread.
-        guard enableICMPProxy else { return }
+        guard enableICMPProxy,
+              !Self.isHostOnlyAddress(packet.destination),
+              pingsInFlight < Self.maxPingsInFlight else { return }
+        pingsInFlight += 1
         let srcIP = packet.source
         let dstIP = packet.destination
         let queue = icmpQueue
         Task { [weak self] in
-            guard let reply = await Self.performUnprivilegedPingAsync(
+            let reply = await Self.performUnprivilegedPingAsync(
                 target: dstIP,
                 identifier: icmp.identifier,
                 sequence: icmp.sequence,
                 payload: icmp.payload,
                 queue: queue
-            ) else {
-                return
-            }
+            )
+            await self?.pingFinished()
+            guard let reply else { return }
             await self?.emitProxiedICMPReply(
                 from: dstIP,
                 to: srcIP,
@@ -460,6 +530,10 @@ public actor UserspaceNATEngine {
                 payload: reply
             )
         }
+    }
+
+    private func pingFinished() {
+        pingsInFlight -= 1
     }
 
     private func emitProxiedICMPReply(
@@ -637,7 +711,7 @@ public actor UserspaceNATEngine {
     /// on every Mac-facing IPv4/TCP packet header and pseudo-header checksum (RFC 793 §3.1).
     /// This keeps host-local AfterTalk services (Retro Web Proxy, AFP TCP `:548`, LPR `:515`,
     /// TLS Bridge) reachable at a stable address even when the host is offline or its LAN/Wi-Fi
-    /// IP changes.
+    /// IP changes. Only the ports in ``NATHostServices`` are reachable this way.
     ///
     /// - Parameters:
     ///   - remoteIP: Destination IPv4 address from the Classic Mac's inbound IPv4 header.
@@ -680,6 +754,29 @@ public actor UserspaceNATEngine {
         return destinationPort == 53 ? dnsServer : .loopback
     }
 
+    /// Whether `address` only has a meaning on this host or its links: "this network" and loopback
+    /// (RFC 1122 section 3.2.1.3) and link-local (RFC 3927), where cloud hosts serve credentials.
+    /// Such destinations must not leave the client (RFC 3927 section 2.7), so none is translated.
+    static func isHostOnlyAddress(_ address: IPv4Address) -> Bool {
+        let (a, b, _, _) = address.octets
+        return a == 0 || a == 127 || (a == 169 && b == 254)
+    }
+
+    /// Whether clients may reach `port` at `destination`.
+    private func isAllowed(_ destination: IPv4Address, port: UInt16, over proto: IPProtocol) -> Bool {
+        // The operator chose this DNS server and it is handed out to clients, wherever it is.
+        if proto == .udp, port == 53, destination == gatewayIP || destination == dnsServer { return true }
+        if destination == gatewayIP {
+            return (proto == .tcp ? hostServices.tcpPorts : hostServices.udpPorts).contains(port)
+        }
+        return !Self.isHostOnlyAddress(destination)
+    }
+
+    private func allocateFlowID() -> UInt64 {
+        nextFlowID += 1
+        return nextFlowID
+    }
+
     // MARK: - UDP NAT
 
     private func handleUDP(_ packet: IPv4Packet) async {
@@ -698,6 +795,11 @@ public actor UserspaceNATEngine {
             remoteIP: packet.destination,
             remotePort: udp.destinationPort
         )
+
+        guard isAllowed(packet.destination, port: udp.destinationPort, over: .udp) else {
+            natLogger.debug("NAT refused UDP from \(packet.source) to \(packet.destination):\(udp.destinationPort)")
+            return
+        }
 
         // Forward gatewayIP:53 to upstream DNS (RFC 1035), and map non-53 gatewayIP UDP
         // ports to 127.0.0.1 (RFC 1122 §3.2.1.3) while keeping `key.remoteIP == gatewayIP`
@@ -736,10 +838,13 @@ public actor UserspaceNATEngine {
 
     private func createUDPFlow(key: NATFlowKey, targetIP: IPv4Address, targetPort: UInt16) async -> UDPFlow? {
         guard !isStopped else { return nil }
-        let handler = NATUDPInboundHandler(key: key) { [weak self] flowKey, payload in
-            Task { await self?.handleUDPHostResponse(key: flowKey, payload: payload) }
-        }
+        makeRoomForUDPFlow(from: key.clientIP)
+        let id = allocateFlowID()
         do {
+            let remote = try SocketAddress(ipAddress: targetIP.description, port: Int(targetPort))
+            let handler = NATUDPInboundHandler(key: key, remote: remote) { [weak self] payload in
+                Task { await self?.handleUDPHostResponse(key: key, id: id, payload: payload) }
+            }
             // Leave SO_REUSEADDR disabled when binding ephemeral port `0` so concurrent NAT UDP
             // flows never collide on the same Linux ephemeral port (`udp_lib_get_port()`).
             let channel = try await DatagramBootstrap(group: eventLoopGroup)
@@ -764,6 +869,7 @@ public actor UserspaceNATEngine {
 
             let flow = UDPFlow(
                 key: key,
+                id: id,
                 targetIP: targetIP,
                 targetPort: targetPort,
                 channel: channel,
@@ -777,8 +883,24 @@ public actor UserspaceNATEngine {
         }
     }
 
-    private func handleUDPHostResponse(key: NATFlowKey, payload: Data) async {
-        guard !isStopped, var flow = udpFlows[key] else { return }
+    /// Close the longest idle flow if `client`, or all clients together, are at the limit.
+    private func makeRoomForUDPFlow(from client: IPv4Address) {
+        let own = udpFlows.values.filter { $0.key.clientIP == client }
+        let candidates: [UDPFlow]
+        if own.count >= Self.maxUDPFlowsPerClient {
+            candidates = own
+        } else if udpFlows.count >= Self.maxUDPFlows {
+            candidates = Array(udpFlows.values)
+        } else {
+            return
+        }
+        guard let oldest = candidates.min(by: { $0.lastActivity < $1.lastActivity }) else { return }
+        udpFlows.removeValue(forKey: oldest.key)
+        oldest.channel.close(promise: nil)
+    }
+
+    private func handleUDPHostResponse(key: NATFlowKey, id: UInt64, payload: Data) async {
+        guard !isStopped, var flow = udpFlows[key], flow.id == id else { return }
         flow.lastActivity = Date()
         udpFlows[key] = flow
 
@@ -848,15 +970,29 @@ public actor UserspaceNATEngine {
         }
 
         flow.lastActivity = Date()
-        flow.peerWindow = tcp.windowSize
 
         // Process ACK number (handles 32-bit modular wraparound).
         if tcp.flags.contains(.ack) {
             let ackNum = tcp.acknowledgmentNumber
-            if seqGreater(ackNum, flow.serverUnackedSeq) && seqLessOrEqual(ackNum, flow.serverNextSeq) {
+            if seqLessOrEqual(flow.serverUnackedSeq, ackNum) && seqLessOrEqual(ackNum, flow.serverNextSeq) {
                 flow.serverUnackedSeq = ackNum
                 flow.unacked.removeAll { seg in
                     seqLessOrEqual(seg.endSequence, ackNum)
+                }
+                flow.peerWindow = tcp.windowSize
+
+                // The Mac answers, so nothing sent so far counts towards giving up on it. It may
+                // keep its window closed for as long as it likes (RFC 1122 section 4.2.2.17).
+                flow.unansweredProbes = 0
+                if !flow.unacked.isEmpty {
+                    flow.unacked[0].retries = 0
+                }
+                if flow.peerWindow > 0, flow.nextProbeAt != nil {
+                    flow.nextProbeAt = nil
+                    flow.probeInterval = Self.tcpProbeBase
+                    if !flow.unacked.isEmpty {
+                        flow.unacked[0].sentAt = .distantPast
+                    }
                 }
             }
 
@@ -872,16 +1008,19 @@ public actor UserspaceNATEngine {
         // Process inbound payload from Mac -> Host NIO channel.
         var needAck = false
         if !tcp.payload.isEmpty {
-            if tcp.sequenceNumber == flow.clientNextSeq {
+            if tcp.payload.count > Int(flow.receiveWindow) {
+                // Beyond the window we offered; the Mac sends it again once there is room.
+                needAck = true
+            } else if tcp.sequenceNumber == flow.clientNextSeq {
                 flow.clientNextSeq &+= UInt32(tcp.payload.count)
                 needAck = true
-                writeToHostChannel(flow.channel, data: tcp.payload)
+                writeToHostChannel(&flow, data: tcp.payload)
                 tcpSegmentsForwarded &+= 1
 
                 // Drain any contiguous out-of-order segments we buffered.
                 while let nextData = flow.outOfOrder.removeValue(forKey: flow.clientNextSeq) {
                     flow.clientNextSeq &+= UInt32(nextData.count)
-                    writeToHostChannel(flow.channel, data: nextData)
+                    writeToHostChannel(&flow, data: nextData)
                     tcpSegmentsForwarded &+= 1
                 }
             } else if seqLess(tcp.sequenceNumber, flow.clientNextSeq) {
@@ -890,7 +1029,7 @@ public actor UserspaceNATEngine {
                 if overlap < tcp.payload.count {
                     let fresh = Data(tcp.payload.dropFirst(overlap))
                     flow.clientNextSeq &+= UInt32(fresh.count)
-                    writeToHostChannel(flow.channel, data: fresh)
+                    writeToHostChannel(&flow, data: fresh)
                     tcpSegmentsForwarded &+= 1
                 }
                 needAck = true
@@ -910,7 +1049,9 @@ public actor UserspaceNATEngine {
                 flow.clientNextSeq &+= 1
                 flow.macFinReceived = true
                 needAck = true
-                flow.channel?.close(mode: .output, promise: nil)
+                if flow.hostPendingBytes == 0 {
+                    flow.channel?.close(mode: .output, promise: nil)
+                } // Otherwise `handleTCPHostWritten` does, once the data is out.
 
                 switch flow.state {
                 case .established, .synReceived:
@@ -931,7 +1072,7 @@ public actor UserspaceNATEngine {
                 sequence: flow.serverNextSeq,
                 acknowledgment: flow.clientNextSeq,
                 flags: [.ack],
-                window: Self.localReceiveWindow
+                window: flow.receiveWindow
             )
             await teardownTCPFlow(key: key, sendRSTToMac: false)
             return
@@ -946,7 +1087,7 @@ public actor UserspaceNATEngine {
                     sequence: current.serverNextSeq,
                     acknowledgment: current.clientNextSeq,
                     flags: [.ack],
-                    window: Self.localReceiveWindow
+                    window: current.receiveWindow
                 )
             }
         }
@@ -979,19 +1120,37 @@ public actor UserspaceNATEngine {
             }
         }
 
+        let ownFlows = tcpFlows.values.count { $0.key.clientIP == key.clientIP && $0.state != .connecting }
+        guard isAllowed(key.remoteIP, port: key.remotePort, over: .tcp),
+              ownFlows + pendingConnects[key.clientIP, default: 0] < Self.maxTCPFlowsPerClient,
+              tcpFlows.count < Self.maxTCPFlows,
+              pendingConnects.values.reduce(0, +) < Self.maxTCPFlows else {
+            natLogger.debug("NAT refused TCP from \(key.clientIP) to \(key.remoteIP):\(key.remotePort)")
+            emitTCPPacketSync(
+                key: key,
+                sequence: 0,
+                acknowledgment: tcp.sequenceNumber &+ 1,
+                flags: [.rst, .ack],
+                window: 0
+            )
+            return
+        }
+
         let clientMSS = tcp.mssOption ?? maxTCPMSS
         let clampedMSS = max(128, min(clientMSS, maxTCPMSS))
         let serverISN = UInt32.random(in: 1...0x7FFF_FFFF)
 
+        let id = allocateFlowID()
         let flow = TCPFlow(
             key: key,
+            id: id,
             state: .connecting,
             channel: nil,
             effectiveMSS: clampedMSS,
             clientNextSeq: tcp.sequenceNumber &+ 1,
             serverNextSeq: serverISN,
             serverUnackedSeq: serverISN,
-            peerWindow: max(clampedMSS, tcp.windowSize),
+            peerWindow: tcp.windowSize,
             sendBuffer: Data(),
             unacked: [],
             outOfOrder: [:],
@@ -1006,15 +1165,14 @@ public actor UserspaceNATEngine {
         ensureStreamsStarted()
         let eventCont = tcpEventContinuation
         let handler = NATTCPInboundHandler(
-            key: key,
-            onData: { flowKey, data in
-                eventCont?.yield(.data(flowKey, data))
+            onData: { data in
+                eventCont?.yield(.data(key, id: id, data))
             },
-            onEOF: { flowKey in
-                eventCont?.yield(.eof(flowKey))
+            onEOF: {
+                eventCont?.yield(.eof(key, id: id))
             },
-            onError: { flowKey, _ in
-                eventCont?.yield(.error(flowKey))
+            onError: {
+                eventCont?.yield(.error(key, id: id))
             }
         )
 
@@ -1031,19 +1189,26 @@ public actor UserspaceNATEngine {
         // while preserving `key.remoteIP` (`gatewayIP`) on all Mac-facing IPv4/TCP headers.
         let targetIP = Self.resolveTCPTargetIP(remoteIP: key.remoteIP, gatewayIP: gatewayIP)
 
+        pendingConnects[key.clientIP, default: 0] += 1
         Task { [weak self] in
             do {
                 let channel = try await bootstrap.connect(host: targetIP.description, port: Int(key.remotePort)).get()
-                await self?.handleTCPHostConnected(key: key, channel: channel)
+                await self?.handleTCPHostConnected(key: key, id: id, channel: channel)
             } catch {
                 natLogger.debug("NAT TCP connect to \(targetIP):\(key.remotePort) (for \(key.remoteIP):\(key.remotePort)) failed: \(error)")
-                await self?.handleTCPHostConnectFailed(key: key)
+                await self?.handleTCPHostConnectFailed(key: key, id: id)
             }
         }
     }
 
-    private func handleTCPHostConnected(key: NATFlowKey, channel: any Channel) async {
-        guard !isStopped, var flow = tcpFlows[key], flow.state == .connecting else {
+    private func connectFinished(for client: IPv4Address) {
+        let remaining = pendingConnects[client, default: 0] - 1
+        pendingConnects[client] = remaining > 0 ? remaining : nil
+    }
+
+    private func handleTCPHostConnected(key: NATFlowKey, id: UInt64, channel: any Channel) async {
+        connectFinished(for: key.clientIP)
+        guard !isStopped, var flow = tcpFlows[key], flow.id == id, flow.state == .connecting else {
             channel.close(promise: nil)
             return
         }
@@ -1070,13 +1235,15 @@ public actor UserspaceNATEngine {
             sequence: synSeq,
             acknowledgment: flow.clientNextSeq,
             flags: [.syn, .ack],
-            window: Self.localReceiveWindow,
+            window: flow.receiveWindow,
             options: mssOpt
         )
     }
 
-    private func handleTCPHostConnectFailed(key: NATFlowKey) async {
-        guard let flow = tcpFlows.removeValue(forKey: key) else { return }
+    private func handleTCPHostConnectFailed(key: NATFlowKey, id: UInt64) async {
+        connectFinished(for: key.clientIP)
+        guard let flow = tcpFlows[key], flow.id == id else { return }
+        tcpFlows.removeValue(forKey: key)
         await emitTCPPacket(
             key: key,
             sequence: 0,
@@ -1086,8 +1253,35 @@ public actor UserspaceNATEngine {
         )
     }
 
-    private func handleTCPHostData(key: NATFlowKey, data: Data) async {
-        guard !isStopped, var flow = tcpFlows[key] else { return }
+    private func handleTCPHostError(key: NATFlowKey, id: UInt64) async {
+        guard tcpFlows[key]?.id == id else { return }
+        await teardownTCPFlow(key: key, sendRSTToMac: true)
+    }
+
+    /// The host socket took `count` bytes from the Mac.
+    private func handleTCPHostWritten(key: NATFlowKey, id: UInt64, count: Int) {
+        guard !isStopped, var flow = tcpFlows[key], flow.id == id else { return }
+        let wasTight = flow.receiveWindow < Self.localReceiveWindow / 2
+        flow.hostPendingBytes -= count
+        tcpFlows[key] = flow
+        if flow.macFinReceived {
+            if flow.hostPendingBytes == 0 {
+                flow.channel?.close(mode: .output, promise: nil)
+            }
+        } else if wasTight, flow.receiveWindow >= Self.localReceiveWindow / 2 {
+            // The Mac may be waiting for the window to open.
+            emitTCPPacketSync(
+                key: key,
+                sequence: flow.serverNextSeq,
+                acknowledgment: flow.clientNextSeq,
+                flags: [.ack],
+                window: flow.receiveWindow
+            )
+        }
+    }
+
+    private func handleTCPHostData(key: NATFlowKey, id: UInt64, data: Data) async {
+        guard !isStopped, var flow = tcpFlows[key], flow.id == id else { return }
         flow.sendBuffer.append(data)
         flow.lastActivity = Date()
         if flow.sendBuffer.count >= Self.maxSendBufferBytes && !flow.readPaused {
@@ -1099,8 +1293,8 @@ public actor UserspaceNATEngine {
         _ = await flushTCPSendQueue(key: key)
     }
 
-    private func handleTCPHostEOF(key: NATFlowKey) async {
-        guard !isStopped, var flow = tcpFlows[key] else { return }
+    private func handleTCPHostEOF(key: NATFlowKey, id: UInt64) async {
+        guard !isStopped, var flow = tcpFlows[key], flow.id == id else { return }
         flow.hostEOF = true
         flow.lastActivity = Date()
         tcpFlows[key] = flow
@@ -1117,11 +1311,14 @@ public actor UserspaceNATEngine {
 
         var packetsToEmit: [(seq: UInt32, ack: UInt32, flags: TCPFlags, payload: Data)] = []
         let inFlight = Int(flow.serverNextSeq &- flow.serverUnackedSeq)
-        let effectiveWindow = max(Int(flow.peerWindow), Int(flow.effectiveMSS))
-        var availableWindow = max(0, effectiveWindow - inFlight)
+        var availableWindow = max(0, Int(flow.peerWindow) - inFlight)
 
         while !flow.sendBuffer.isEmpty && availableWindow > 0 {
-            let chunkLen = min(flow.sendBuffer.count, min(Int(flow.effectiveMSS), availableWindow))
+            let wanted = min(flow.sendBuffer.count, Int(flow.effectiveMSS))
+            let chunkLen = min(wanted, availableWindow)
+            // Do not cut segments to a sliver of window while the Mac still has data to
+            // acknowledge (RFC 1122 section 4.2.3.4).
+            if chunkLen < wanted && !flow.unacked.isEmpty { break }
             let chunk = Data(flow.sendBuffer.prefix(chunkLen))
             flow.sendBuffer.removeFirst(chunkLen)
 
@@ -1170,7 +1367,7 @@ public actor UserspaceNATEngine {
                 sequence: pkt.seq,
                 acknowledgment: pkt.ack,
                 flags: pkt.flags,
-                window: Self.localReceiveWindow,
+                window: flow.receiveWindow,
                 payload: pkt.payload
             )
         }
@@ -1191,11 +1388,16 @@ public actor UserspaceNATEngine {
         }
     }
 
-    private func writeToHostChannel(_ channel: (any Channel)?, data: Data) {
-        guard let channel else { return }
+    private func writeToHostChannel(_ flow: inout TCPFlow, data: Data) {
+        guard let channel = flow.channel else { return }
         var buf = channel.allocator.buffer(capacity: data.count)
         buf.writeBytes(data)
-        channel.writeAndFlush(buf, promise: nil)
+        flow.hostPendingBytes += data.count
+        let (key, id, count) = (flow.key, flow.id, data.count)
+        let eventCont = tcpEventContinuation
+        channel.writeAndFlush(buf).whenComplete { _ in
+            eventCont?.yield(.written(key, id: id, count: count))
+        }
     }
 
     private func emitTCPPacketSync(
@@ -1271,7 +1473,43 @@ public actor UserspaceNATEngine {
 
         for (key, var flow) in tcpFlows {
             if now.timeIntervalSince(flow.lastActivity) > Self.tcpIdleTimeout {
-                toTeardown.append((key, false))
+                // Tell the Mac, or it waits for data on a connection that is gone.
+                toTeardown.append((key, true))
+                continue
+            }
+            if flow.peerWindow == 0, flow.state != .connecting, flow.state != .synReceived {
+                // Closed window: probe it, ever more slowly, for as long as the Mac answers
+                // (RFC 1122 section 4.2.2.17).
+                guard !flow.unacked.isEmpty || !flow.sendBuffer.isEmpty else { continue }
+                guard let probeAt = flow.nextProbeAt else {
+                    flow.nextProbeAt = now + flow.probeInterval
+                    tcpFlows[key] = flow
+                    continue
+                }
+                guard now >= probeAt else { continue }
+                if flow.unansweredProbes >= Self.tcpMaxRetries {
+                    toTeardown.append((key, true))
+                    continue
+                }
+                if flow.unacked.isEmpty {
+                    let byte = Data(flow.sendBuffer.prefix(1))
+                    flow.sendBuffer.removeFirst()
+                    flow.unacked.append(UnackedSegment(
+                        sequence: flow.serverNextSeq,
+                        flags: [.ack],
+                        options: Data(),
+                        payload: byte,
+                        sentAt: now,
+                        retries: 0
+                    ))
+                    flow.serverNextSeq &+= 1
+                }
+                flow.unacked[0].sentAt = now
+                flow.unansweredProbes += 1
+                flow.probeInterval = min(flow.probeInterval * 2, Self.tcpProbeMax)
+                flow.nextProbeAt = now + flow.probeInterval
+                tcpFlows[key] = flow
+                toRetransmit.append((key, flow.unacked[0], flow.clientNextSeq))
                 continue
             }
             if !flow.unacked.isEmpty {
@@ -1300,7 +1538,7 @@ public actor UserspaceNATEngine {
                 sequence: seg.sequence,
                 acknowledgment: ackNum,
                 flags: seg.flags,
-                window: Self.localReceiveWindow,
+                window: tcpFlows[key]?.receiveWindow ?? Self.localReceiveWindow,
                 options: seg.options,
                 payload: seg.payload
             )
@@ -1322,9 +1560,6 @@ public actor UserspaceNATEngine {
         Int32(bitPattern: a &- b) <= 0
     }
 
-    private func seqGreater(_ a: UInt32, _ b: UInt32) -> Bool {
-        Int32(bitPattern: a &- b) > 0
-    }
 }
 
 #endif

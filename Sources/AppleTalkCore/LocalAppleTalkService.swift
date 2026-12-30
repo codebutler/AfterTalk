@@ -82,6 +82,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         network == 0
             || router.networkRange.contains(network)
             || (0xFF00...0xFFFE).contains(network)
+            || isDirectNetwork(network)
     }
 
     private func nextHopAddress(for destination: AppleTalkAddress) -> AppleTalkAddress {
@@ -91,6 +92,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
         }
         return router.address
     }
+    private let isDirectNetwork: @Sendable (UInt16) -> Bool
     private let aarpCache = AARPCache()
 
     /// Datagrams read but not yet returned by `readDDP()`.
@@ -118,6 +120,7 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     }
 
     public init(autoRespondToAEP: Bool = true) {
+        isDirectNetwork = { _ in false }
         injected = false
         self.autoRespondToAEP = autoRespondToAEP
     }
@@ -126,7 +129,16 @@ public actor LocalAppleTalkService: AppleTalkDatagramIO, AppleTalkFrameIO, Apple
     ///
     /// `open(interface:promiscuous:)` is then a no-op, and `close()` detaches
     /// from the device without closing it.
-    public init(device: any RawFrameDevice, mac: [UInt8], autoRespondToAEP: Bool = true) {
+    ///
+    /// - Parameter isDirectNetwork: Networks outside the cable range whose stations `device`
+    ///   nevertheless reaches without the router, because the host answers AARP for them (Inside
+    ///   AppleTalk Ch. 2), such as peers on a point-to-point link. They are resolved and verified
+    ///   like stations on the cable. By default there are none.
+    public init(
+        device: any RawFrameDevice, mac: [UInt8], autoRespondToAEP: Bool = true,
+        isDirectNetwork: @escaping @Sendable (UInt16) -> Bool = { _ in false }
+    ) {
+        self.isDirectNetwork = isDirectNetwork
         self.device = device
         self.sourceMac = MacAddress(bytes: mac)
         self.injected = true

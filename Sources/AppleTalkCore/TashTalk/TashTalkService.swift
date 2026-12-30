@@ -605,6 +605,8 @@ public actor TashTalkService: AppleTalkDatagramIO, AppleTalkSelfAddressingIO, Ap
                     cont.resume(returning: self.pendingDatagrams.removeFirst())
                     return
                 }
+                // Only one reader can wait; a second one ends the first's wait early.
+                self.readWaiter?.resume(returning: nil)
                 self.readWaiter = cont
                 Task { [weak self] in
                     try? await Task.sleep(for: .milliseconds(20))

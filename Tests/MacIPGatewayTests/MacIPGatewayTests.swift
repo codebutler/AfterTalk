@@ -673,7 +673,8 @@ struct MacIPEndToEndTests {
             gatewayName: "Loopback MacIP",
             subnet: IPv4Subnet(cidr: "192.168.199.0/24")!,
             dnsServer: IPv4Address(1, 1, 1, 1),
-            enableICMPProxy: false
+            enableICMPProxy: false,
+            hostServices: .standard(adding: [udpPort, tcpPort])
         )
         let gateway = MacIPGateway(io: gwIO, interface: "ltoudp://loopback", ownsIO: true, configuration: config)
         let gwAddr = try await gateway.start()
@@ -764,8 +765,8 @@ struct MacIPEndToEndTests {
             identification: 2,
             protocolNumber: IPProtocol.udp.rawValue,
             source: clientIP,
-            destination: .loopback,
-            payload: udpReq.serialize(sourceIP: clientIP, destinationIP: .loopback)
+            destination: config.gatewayIP,
+            payload: udpReq.serialize(sourceIP: clientIP, destinationIP: config.gatewayIP)
         )
         try await macIO.sendDDP(
             destination: gwAddr,
@@ -774,9 +775,9 @@ struct MacIPEndToEndTests {
             payload: udpIP.serialize()
         )
         let udpRespIP = try await readNextIPv4(step: "UDP NAT echo reply")
-        #expect(udpRespIP.source == .loopback)
+        #expect(udpRespIP.source == config.gatewayIP)
         #expect(udpRespIP.destination == clientIP)
-        let udpResp = try #require(UDPPacket.parse(udpRespIP.payload, sourceIP: .loopback, destinationIP: clientIP, validateChecksum: true))
+        let udpResp = try #require(UDPPacket.parse(udpRespIP.payload, sourceIP: config.gatewayIP, destinationIP: clientIP, validateChecksum: true))
         #expect(udpResp.sourcePort == udpPort)
         #expect(udpResp.destinationPort == 54321)
         #expect(udpResp.payload == Data("ECHO:MacTCP-UDP-Test".utf8))
@@ -801,8 +802,8 @@ struct MacIPEndToEndTests {
                 identification: UInt16.random(in: 10...60000),
                 protocolNumber: IPProtocol.tcp.rawValue,
                 source: clientIP,
-                destination: .loopback,
-                payload: seg.serialize(sourceIP: clientIP, destinationIP: .loopback)
+                destination: config.gatewayIP,
+                payload: seg.serialize(sourceIP: clientIP, destinationIP: config.gatewayIP)
             )
             try await macIO.sendDDP(
                 destination: gwAddr,
@@ -817,7 +818,7 @@ struct MacIPEndToEndTests {
         clientSeq &+= 1
 
         let synAckIP = try await readNextIPv4(step: "TCP SYN-ACK")
-        let synAckTCP = try #require(TCPPacket.parse(synAckIP.payload, sourceIP: .loopback, destinationIP: clientIP, validateChecksum: true))
+        let synAckTCP = try #require(TCPPacket.parse(synAckIP.payload, sourceIP: config.gatewayIP, destinationIP: clientIP, validateChecksum: true))
         #expect(synAckTCP.flags.contains(.syn))
         #expect(synAckTCP.flags.contains(.ack))
         #expect(synAckTCP.acknowledgmentNumber == clientSeq)
@@ -843,7 +844,7 @@ struct MacIPEndToEndTests {
         while receivedEcho.count < fullMessage.count && ContinuousClock.now < tcpDeadline {
             let pktIP = try await readNextIPv4(step: "TCP echo data (received \(receivedEcho.count)/\(fullMessage.count)B)", timeout: .seconds(10))
             guard pktIP.protocolNumber == IPProtocol.tcp.rawValue else { continue }
-            let seg = try #require(TCPPacket.parse(pktIP.payload, sourceIP: .loopback, destinationIP: clientIP, validateChecksum: true))
+            let seg = try #require(TCPPacket.parse(pktIP.payload, sourceIP: config.gatewayIP, destinationIP: clientIP, validateChecksum: true))
             #expect(seg.payload.count <= Int(MacIPMTU.clampedTCPMSS))
             if !seg.payload.isEmpty {
                 if seg.sequenceNumber == serverExpectedSeq {
@@ -869,7 +870,7 @@ struct MacIPEndToEndTests {
         while !sawFinOrAck && ContinuousClock.now < closeDeadline {
             let pktIP = try await readNextIPv4(step: "TCP FIN/ACK close", timeout: .seconds(10))
             guard pktIP.protocolNumber == IPProtocol.tcp.rawValue,
-                  let seg = TCPPacket.parse(pktIP.payload, sourceIP: .loopback, destinationIP: clientIP, validateChecksum: true) else {
+                  let seg = TCPPacket.parse(pktIP.payload, sourceIP: config.gatewayIP, destinationIP: clientIP, validateChecksum: true) else {
                 continue
             }
             if seg.flags.contains(.fin) {
@@ -1102,6 +1103,7 @@ struct MacIPEndToEndTests {
             gatewayIP: gatewayIP,
             dnsServer: IPv4Address(1, 1, 1, 1),
             enableICMPProxy: false,
+            hostServices: .standard(adding: [httpPort, udpPort]),
             emitIPv4: { data in
                 packetCont.yield(data)
             }

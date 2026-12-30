@@ -37,6 +37,7 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
     private let device: any RawEthernetIO
     private let sourceMac: [UInt8]
     private var localAddressStorage: AppleTalkAddress?
+    private var frameObserverStorage: (@Sendable (Data) -> Void)?
     private let stateLock = NIOLock()
 
     /// AARP cache & waiters share a single lock so cache-check + waiter-registration is atomic.
@@ -70,6 +71,11 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
         }
     }
 
+    /// Also hand every received frame to `observer`, before it is parsed.
+    func setFrameObserver(_ observer: @escaping @Sendable (Data) -> Void) {
+        stateLock.withLock { frameObserverStorage = observer }
+    }
+
     private var currentLocalAddress: AppleTalkAddress? {
         stateLock.withLock { localAddressStorage }
     }
@@ -99,7 +105,8 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
     /// Async sequence of incoming DDP datagrams
     public var incomingDatagrams: AsyncStream<DDPMessage> {
         let frames = self.frameSource.frames
-        return AsyncStream { continuation in
+        // Past this the newest are dropped, like a full receive ring.
+        return AsyncStream(bufferingPolicy: .bufferingOldest(1024)) { continuation in
             let task = Task { [weak self] in
                 for await frame in frames {
                     guard let self else { break }
@@ -218,6 +225,8 @@ public final class AppleTalkIOChannel: @unchecked Sendable {
         if frameMac == sourceMac {
             return nil  // Don't log - too noisy
         }
+
+        stateLock.withLock { frameObserverStorage }?(frame)
 
         // Parse the frame
         guard let parsed = EtherTalkFramer.parse(frame) else {

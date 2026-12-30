@@ -330,13 +330,13 @@ struct UDPEthernetDeviceTests {
 
     @Test("Two UDPEthernetDevice instances exchange raw EtherTalk SNAP frames and filter non-AppleTalk frames")
     func rawFrameExchangeAndSNAPFilter() async throws {
-        // Bind a localhost hub on ephemeral port 0, bind devB on ephemeral port 0 targeting the hub,
-        // and bind devA on ephemeral port 0 targeting devB's live boundLocalPort directly (zero TOCTOU).
+        // Bind a localhost hub and two devices that target it, all on ephemeral ports (zero TOCTOU). The
+        // devices only accept frames from the hub, so they cannot address each other directly.
         let hub = try LoopbackUDPL2Hub()
         defer { hub.stop() }
 
         let devB = try UDPEthernetDevice(interfaceName: "udp://127.0.0.1:\(hub.port)", enableSNAPFilter: true)
-        let devA = try UDPEthernetDevice(interfaceName: "udp://127.0.0.1:0@\(devB.boundLocalPort)", enableSNAPFilter: true)
+        let devA = try UDPEthernetDevice(interfaceName: "udp://127.0.0.1:\(hub.port)", enableSNAPFilter: true)
         defer {
             devA.close()
             devB.close()
@@ -348,6 +348,8 @@ struct UDPEthernetDeviceTests {
         #expect(devA.hardwareAddress != devB.hardwareAddress)
         #expect((devA.hardwareAddress[0] & 0x03) == 0x02)
         #expect((devB.hardwareAddress[0] & 0x03) == 0x02)
+
+        try #require(await hub.waitForPeerCount(2))
 
         // Send a non-AppleTalk Ethernet II IPv4 frame (EtherType 0x0800) followed by an AARP Probe.
         var ipv4Frame = Data(repeating: 0, count: 60)
