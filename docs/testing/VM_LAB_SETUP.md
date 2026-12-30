@@ -226,7 +226,7 @@ python3 -m http.server -d docs/test-matrix 8080
 
 | Test | What it proves | System 7.5.5 | Mac OS 8.1 |
 | :--- | :--- | :--- | :--- |
-| `copy` | Mount in the Chooser, copy both ways in the Finder; data and resource forks match byte for byte | `copy-7.5.5` | `copy-8.1` |
+| `copy` | Mount in the Chooser, copy both ways in the Finder; data and resource forks match byte for byte, and a folder link inside the share copies like a folder | `copy-7.5.5` | `copy-8.1` |
 | `print` | Choose the printer, print a Stickies note with LaserWriter 8, and find its text on the page | `print-7.5.5` | `print-8.1` |
 | `disconnect` | Pull the network cable mid-upload; the server drops the session, and the Mac remounts and uploads again | `disconnect-7.5.5` | `disconnect-8.1` |
 

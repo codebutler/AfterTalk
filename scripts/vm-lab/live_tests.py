@@ -237,6 +237,10 @@ def test_mount_and_copy(lab: Lab) -> None:
     served = {"Hello.txt": b"Hello from AfterTalk\r", "Payload.bin": payload(1, 700_001)}
     for name, data in served.items():
         lab.share.joinpath(name).write_bytes(data)
+    photo = payload(6, 30_000)
+    lab.share.joinpath("Photos").mkdir()
+    lab.share.joinpath("Photos", "One.jpg").write_bytes(photo)
+    lab.share.joinpath("Album").symlink_to("Photos")
     data, resource = payload(2, 500_003), payload(3, 40_001)
     with HFSDisk(lab.mac.disk) as disk:
         disk.add_file(":Desktop Folder:", "Upload Me", data, resource)
@@ -264,11 +268,14 @@ def test_mount_and_copy(lab: Lab) -> None:
     lab.mac.type("AfterT")  # Selects the copied folder by name
     lab.mac.act(lambda: lab.mac.key("alt+o"))
     lab.mac.screenshot("copied-folder")
+    lab.mac.type("Album")
+    lab.mac.act(lambda: lab.mac.key("alt+o"))
+    lab.mac.screenshot("copied-linked-folder")
 
     lab.shut_down()
     with HFSDisk(lab.mac.disk) as disk:
         print(disk.listing(f":{VOLUME_NAME}:"))
-        for name, wanted in served.items():
+        for name, wanted in {**served, "Photos:One.jpg": photo, "Album:One.jpg": photo}.items():
             expect_same(f"Downloaded {name}", disk.read_file(f":{VOLUME_NAME}:{name}")[0], wanted)
     server.assert_alive()
 

@@ -169,6 +169,33 @@ struct LocalFilesystemVolumeTests {
         #expect(try await linked.getFileDirParams(directoryID: 2, path: "").offspringCount == 4)
     }
 
+    @Test("A link to a folder inside the share lists the folder's items under the link")
+    func testLinkedFolderListing() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        let photos = tempDir.appendingPathComponent("Photos")
+        let album = tempDir.appendingPathComponent("Album")
+        try FileManager.default.createDirectory(
+            at: photos.appendingPathComponent("Trip"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try Data("one".utf8).write(to: photos.appendingPathComponent("One.jpg"))
+        try Data("two".utf8).write(to: photos.appendingPathComponent("Trip/Two.jpg"))
+        try FileManager.default.createSymbolicLink(atPath: album.path, withDestinationPath: "Photos")
+
+        let volume = LocalFilesystemVolume(name: "Test", volumeID: 1, rootPath: tempDir, readOnly: false)
+
+        let folder = try await volume.getFileDirParams(directoryID: 2, path: "Album")
+        #expect(folder.isDirectory)
+        let listed = try await volume.enumerate(directoryID: folder.nodeID, path: "")
+        #expect(listed.map(\.name).sorted() == ["One.jpg", "Trip"])
+        #expect(listed.count == Int(folder.offspringCount))
+        #expect(listed.allSatisfy { $0.parentDirectoryID == folder.nodeID })
+
+        // A folder below the link opens by its ID, the way the Finder walks down.
+        let trip = try #require(listed.first { $0.name == "Trip" })
+        #expect(try await volume.enumerate(directoryID: trip.nodeID, path: "").map(\.name) == ["Two.jpg"])
+    }
+
     @Test("LocalFilesystemVolume read-only mode")
     func testReadOnlyMode() async throws {
         let tempDir = FileManager.default.temporaryDirectory
