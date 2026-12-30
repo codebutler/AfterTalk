@@ -78,6 +78,76 @@ export function bytesToHex(bytes) {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+export function hexToBytes(hex) {
+  const clean = (hex || '').trim();
+  if (!clean || clean.length % 2 !== 0) return null;
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    const byte = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+    if (Number.isNaN(byte)) return null;
+    out[i] = byte;
+  }
+  return out;
+}
+
+export function resolvePeerPublicKeyBytes(peerIDOrCode) {
+  const trimmed = (peerIDOrCode || '').trim();
+  if (!trimmed) return null;
+  if (trimmed.toLowerCase().startsWith('aft1')) {
+    const decoded = bech32Decode(trimmed);
+    if (decoded && decoded.hrp === 'aft' && (decoded.bytes.length === 32 || decoded.bytes.length === 64)) {
+      // 64-byte `aft1...` peer codes pack `[32-byte Ed25519 signingKey][32-byte X25519 keyAgreementKey]`.
+      return decoded.bytes.slice(0, 32);
+    }
+    return null;
+  }
+  const bytes = hexToBytes(trimmed);
+  return bytes && bytes.length === 32 ? bytes : null;
+}
+
+/**
+ * Computes SHA-256("aftertalk-admin-pair-v1" || clientPub || daemonPub || nonce || hmacProof)
+ * matching `AdminPairingAuthority.signingTranscript` byte-for-byte.
+ */
+export async function computePairingTranscript(clientPub, daemonPub, nonce, hmacProof) {
+  const domain = new TextEncoder().encode('aftertalk-admin-pair-v1');
+  const payload = new Uint8Array(domain.length + clientPub.length + daemonPub.length + nonce.length + hmacProof.length);
+  let off = 0;
+  payload.set(domain, off); off += domain.length;
+  payload.set(clientPub, off); off += clientPub.length;
+  payload.set(daemonPub, off); off += daemonPub.length;
+  payload.set(nonce, off); off += nonce.length;
+  payload.set(hmacProof, off);
+  const hash = await crypto.subtle.digest('SHA-256', payload);
+  return new Uint8Array(hash);
+}
+
+/**
+ * Computes "aftertalk-admin-auth-v1" || clientPub || daemonPub || nonce
+ * matching `LocalAdminControlClientConnector.makeAuthHandshake` byte-for-byte.
+ */
+export function computeAuthTranscript(clientPub, daemonPub, nonce) {
+  const domain = new TextEncoder().encode('aftertalk-admin-auth-v1');
+  const payload = new Uint8Array(domain.length + clientPub.length + daemonPub.length + nonce.length);
+  let off = 0;
+  payload.set(domain, off); off += domain.length;
+  payload.set(clientPub, off); off += clientPub.length;
+  payload.set(daemonPub, off); off += daemonPub.length;
+  payload.set(nonce, off);
+  return payload;
+}
+
+/**
+ * Signs `messageBytes` with the browser's IndexedDB Ed25519 private key via WebCrypto.
+ */
+export async function signEd25519(identity, messageBytes) {
+  if (!identity?.privateKey) {
+    throw new Error('This browser does not support WebCrypto Ed25519 signing.');
+  }
+  const sig = await crypto.subtle.sign('Ed25519', identity.privateKey, messageBytes);
+  return new Uint8Array(sig);
+}
+
 export async function fingerprintForPubKey(pubKeyBytes) {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', pubKeyBytes));
   const hex = bytesToHex(digest.slice(0, 4)).toUpperCase();
