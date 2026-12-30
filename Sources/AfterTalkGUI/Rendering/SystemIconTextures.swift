@@ -47,6 +47,7 @@ final class SystemIconTextures {
     private(set) var extension32: ImTextureID = ImTextureID_Invalid
     private(set) var openFolder32: ImTextureID = ImTextureID_Invalid
     private(set) var stop32: ImTextureID = ImTextureID_Invalid
+    private(set) var caution32: ImTextureID = ImTextureID_Invalid
     private(set) var appleShare32: ImTextureID = ImTextureID_Invalid
     private(set) var chooser32: ImTextureID = ImTextureID_Invalid
     private(set) var volume32: ImTextureID = ImTextureID_Invalid
@@ -109,6 +110,7 @@ final class SystemIconTextures {
     private(set) var suitcase16: ImTextureID = ImTextureID_Invalid
     private(set) var extension16: ImTextureID = ImTextureID_Invalid
     private(set) var openFolder16: ImTextureID = ImTextureID_Invalid
+    private(set) var caution16: ImTextureID = ImTextureID_Invalid
     private(set) var appleShare16: ImTextureID = ImTextureID_Invalid
     private(set) var chooser16: ImTextureID = ImTextureID_Invalid
     private(set) var volume16: ImTextureID = ImTextureID_Invalid
@@ -211,6 +213,7 @@ final class SystemIconTextures {
         suitcase32 = loadIcon("suitcase_32")
         extension32 = loadIcon("extension_32")
         stop32 = loadIcon("stop_32")
+        caution32 = loadIcon("caution_32")
         appleShare32 = loadIcon("appleShare_32")
         chooser32 = loadIcon("chooser_32")
         volume32 = loadIcon("volume_32")
@@ -278,6 +281,7 @@ final class SystemIconTextures {
         deskAccessory16 = loadIcon("deskAccessory_16")
         suitcase16 = loadIcon("suitcase_16")
         extension16 = loadIcon("extension_16")
+        caution16 = loadIcon("caution_16")
         appleShare16 = loadIcon("appleShare_16")
         chooser16 = loadIcon("chooser_16")
         volume16 = loadIcon("volume_16")
