@@ -74,6 +74,8 @@ public struct ServerFileInfo: Sendable {
     public var nodeID: UInt32 = 0
     public var parentDirectoryID: UInt32 = 0
     public var isDirectory: Bool = false
+    /// Whether this is a symbolic link on the server's disk. AFP clients see its target.
+    public var isLink: Bool = false
     public var name: String = ""
 
     public var attributes: UInt16 = 0
@@ -1493,6 +1495,7 @@ public actor LocalFilesystemVolume: AFPServerVolume {
         info.parentDirectoryID = parentID
         info.name = Self.macName(url.lastPathComponent)
         info.isDirectory = resourceValues.isDirectory ?? false
+        info.isLink = (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink ?? false
 
         if let created = resourceValues.creationDate {
             info.creationDate = afpTimestamp(from: created)

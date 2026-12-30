@@ -595,6 +595,39 @@ struct AFPCatSearchTests {
         #expect(foldReply.matches[0].longName == "Café\u{00A0}Menu")
     }
 
+    @Test("FPCatSearch does not follow folder links, even when they form a loop", .timeLimit(.minutes(1)))
+    func linkedFoldersAreNotSearchedTwice() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for (folder, other) in [("A", "B"), ("B", "A")] {
+            let url = dir.appendingPathComponent(folder)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: url.appendingPathComponent("Note \(folder)"))
+            for link in ["Link 1", "Link 2"] {
+                try FileManager.default.createSymbolicLink(
+                    atPath: url.appendingPathComponent(link).path, withDestinationPath: "../\(other)")
+            }
+        }
+        let volume = LocalFilesystemVolume(name: "SearchVol", volumeID: 1, rootPath: dir, readOnly: false)
+        let (handler, session) = await makeSession(version: "AFPVersion 2.1", volumes: [volume], supportsAFP3: false)
+
+        for (text, expected) in [("note", ["Note A", "Note B"]), ("link", ["Link 1", "Link 1", "Link 2", "Link 2"])] {
+            let request = AFPCatSearchRequest(
+                isExtended: false,
+                volumeID: 1,
+                requestedMatches: 20,
+                fileResultBitmap: AFPCatSearchBitmap.classicResultMask,
+                dirResultBitmap: AFPCatSearchBitmap.classicResultMask,
+                requestBitmap: AFPCatSearchBitmap.partialName | UInt32(AFPCatSearchBitmap.longName),
+                spec1: AFPCatSearchSpec(longName: text)
+            )
+            let response = await send(request.encode(), to: handler, session: session)
+            #expect(response.errorCode == AFPServerResultCode.eofErr.rawValue)
+            let reply = try AFPCatSearchReply.decode(from: response.payload, isExtended: false)
+            #expect(reply.matches.compactMap(\.longName).sorted() == expected)
+        }
+    }
+
     @Test("FPCatSearchExt supports UTF-8 >31-char names, NFD/NFC equivalence, and 2-byte StructLength")
     func extendedUTF8NameSearch() async throws {
         let longName1 = "Annual_Engineering_Architecture_Review_Café_2026_Draft.md"

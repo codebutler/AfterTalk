@@ -296,7 +296,9 @@ extension AFPSessionHandler {
 
             for item in sorted {
                 result.append(item)
-                if item.isDirectory && visitedDirs.insert(item.nodeID).inserted {
+                // A linked folder is in the share under its own path too, so searching it there
+                // is enough. Following links could go around a loop of them without end.
+                if item.isDirectory && !item.isLink && visitedDirs.insert(item.nodeID).inserted {
                     queue.append(item.nodeID)
                 }
             }
