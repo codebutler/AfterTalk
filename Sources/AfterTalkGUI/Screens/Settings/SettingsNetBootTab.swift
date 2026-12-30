@@ -91,7 +91,7 @@ extension SettingsScreen {
     @UIBuilder private func renderNetBootPowerPCTab(innerWidth: Float, locked: Bool) -> Void {
         let boxInnerWidth: Float = innerWidth - 20
         let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Server IP:", "Ports (UDP/TCP):", "IP Range:", "MAC=IP List:"],
+            labels: ["Server IP:", "Ports (UDP/TCP):", "IP Range:", "Reservations:"],
             startX: 0,
             gap: 10
         )
@@ -193,10 +193,22 @@ extension SettingsScreen {
         Spacing()
 
         // Group 2: Discovered NetBoot Images (.nbi / Mac OS ROM + .img)
+        let nb1Caption = netBoot.enableNetBoot1
+            ? "Strictly ignores non-Apple DHCP/BOOTP traffic. Configure only a non-overlapping IP range or MAC reservations outside your router's DHCP pool."
+            : "Disabled by default for LAN safety. Only needed for 1999 B&W G3 / early iMac G3 Open Firmware lacking BSDP."
+        let nb1CaptionH = ceil(UI.calcTextSize(nb1Caption, font: AppFonts.geneva, wrapWidth: boxInnerWidth).y)
+        let rowStep = UI.frameHeight + UI.itemSpacing.y
+        // Group 2 chrome: group top (21) + folder row + Spacing (8) + table spacing + group bottom (16)
+        let nbGroup2Chrome: Float = 21 + rowStep + 8 + UI.itemSpacing.y + 16
         let nbEmptyReserve: Float = netBoot.discoveredImages.isEmpty ? 18 : 0
-        let nb1Reserve: Float = netBoot.enableNetBoot1 ? 142 : 70
+        // Spacing between groups (8) + Group 3 chrome (21 top + rows + wrapped caption + 14 bottom/margin)
+        let nb1RowsH: Float = netBoot.enableNetBoot1 ? (rowStep * 3) : rowStep
+        let nb1Reserve: Float = 8 + 21 + nb1RowsH + nb1CaptionH + 14
         let nbErrorReserve: Float = netBoot.errorMessage.isEmpty ? 0 : 24
-        let nbImagesTableH = max(68, (UI.contentRegionAvail.y - 68 - nbEmptyReserve - nb1Reserve - nbErrorReserve).rounded(.down))
+        let nbImagesTableH = max(
+            68,
+            (UI.contentRegionAvail.y - nbGroup2Chrome - nbEmptyReserve - nb1Reserve - nbErrorReserve).rounded(.down)
+        )
 
         PlatinumGroupBox("NetBoot Images", width: innerWidth) { [self] in
             let chooseW: Float = 76
@@ -282,54 +294,190 @@ extension SettingsScreen {
                 Checkbox("Enable filtered NetBoot 1.0 BOOTP responder (off by default)", value: nb1Binding)
 
                 if netBoot.enableNetBoot1 {
-                    let maskLabelW = UI.calcTextSize("Mask:").x
-                    let maskFieldW: Float = 110
-                    let rangeFieldW = max(110, fieldWidth - maskLabelW - maskFieldW - 18)
+                    let rangeParts = NetBoot1IPRange.splitRangeText(netBoot.netBoot1RangeText)
+                    let startIPBinding = Binding<String>(
+                        get: { rangeParts.start },
+                        set: { newStart in
+                            netBoot.netBoot1RangeText = NetBoot1IPRange.joinRangeText(start: newStart, end: rangeParts.end)
+                            netBoot.persistConfig()
+                        }
+                    )
+                    let endIPBinding = Binding<String>(
+                        get: { rangeParts.end },
+                        set: { newEnd in
+                            netBoot.netBoot1RangeText = NetBoot1IPRange.joinRangeText(start: rangeParts.start, end: newEnd)
+                            netBoot.persistConfig()
+                        }
+                    )
 
-                    let rangeBinding = Binding<String>(
-                        get: { netBoot.netBoot1RangeText },
-                        set: { netBoot.netBoot1RangeText = $0; netBoot.persistConfig() }
+                    let cidrPrefixes = Array(8...30)
+                    let cidrItems = cidrPrefixes.map { "/\($0)" }
+                    let currentPrefix = NetBootIPv4(string: netBoot.netBoot1MaskText)?.cidrPrefixLength ?? 24
+                    let clampedPrefix = min(max(currentPrefix, 8), 30)
+                    let maskCIDRBinding = Binding<Int32>(
+                        get: { Int32(clampedPrefix - 8) },
+                        set: { newIdx in
+                            let idx = min(max(Int(newIdx), 0), cidrPrefixes.count - 1)
+                            if let maskIP = NetBootIPv4(cidrPrefixLength: cidrPrefixes[idx]) {
+                                netBoot.netBoot1MaskText = maskIP.description
+                                netBoot.persistConfig()
+                            }
+                        }
                     )
-                    let maskBinding = Binding<String>(
-                        get: { netBoot.netBoot1MaskText },
-                        set: { netBoot.netBoot1MaskText = $0; netBoot.persistConfig() }
-                    )
-                    let resBinding = Binding<String>(
-                        get: { netBoot.netBoot1ReservationsText },
-                        set: { netBoot.netBoot1ReservationsText = $0; netBoot.persistConfig() }
-                    )
+
+                    let maskLabelW = UI.calcTextSize("Mask:").x
+                    let maskComboW: Float = 66
+                    let dashW = UI.calcTextSize("–").x
+                    let ipFieldW = max(96, ((fieldWidth - maskLabelW - maskComboW - dashW - 28) * 0.5).rounded(.down))
 
                     Text("IP Range:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: labelColX)
-                    SetNextItemWidth(rangeFieldW)
-                    InputTextWithHint("##netboot1_range", hint: "e.g. 192.168.1.240-192.168.1.249", text: rangeBinding)
+                    SetNextItemWidth(ipFieldW)
+                    InputTextWithHint("##netboot1_range_start", hint: "172.29.84.200", text: startIPBinding)
+                    SameLine(spacing: 5)
+                    Text("–").alignTextToFramePadding()
+                    SameLine(spacing: 5)
+                    SetNextItemWidth(ipFieldW)
+                    InputTextWithHint("##netboot1_range_end", hint: "172.29.84.219", text: endIPBinding)
                     SameLine(spacing: 12)
                     Text("Mask:").alignTextToFramePadding()
                     SameLine(spacing: 6)
-                    SetNextItemWidth(maskFieldW)
-                    InputText("##netboot1_mask", text: maskBinding)
+                    Combo("##netboot1_mask_cidr", currentItem: maskCIDRBinding, items: cidrItems)
+                        .itemWidth(maskComboW)
 
-                    Text("MAC=IP List:").alignTextToFramePadding()
+                    let resCount = netBoot.staticReservationsList.count
+                    let resSummary = resCount == 0 ? "None" : PlatinumForm.plural(resCount, "static reservation")
+                    Text("Reservations:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: labelColX)
-                    SetNextItemWidth(fieldWidth)
-                    InputTextWithHint("##netboot1_reservations", hint: "00:05:02:8a:14:c2=192.168.1.241, ...", text: resBinding)
+                    Text(resSummary).alignTextToFramePadding()
+                    SameLine(spacing: 12)
+                    Button("Edit...##netboot1_res_edit", size: ImVec2(72, 0)) { [self] in
+                        netBoot.openReservationsModal()
+                    }
                 }
             }
 
-            if netBoot.enableNetBoot1 {
-                Caption(
-                    "Safety: Strictly ignores non-Apple DHCP/BOOTP traffic. Configure only a non-overlapping IP range or MAC reservations outside your router's DHCP pool.",
-                    wrapped: true
-                )
-            } else {
-                Caption(
-                    "Disabled by default for LAN safety. Only needed for 1999 B&W G3 / early iMac G3 Open Firmware lacking BSDP.",
-                    wrapped: true
-                )
-            }
+            Caption(nb1Caption, wrapped: true)
         }
 
+        renderNetBootReservationsModal(locked: ppcDisabled)
         renderPaneError(netBoot.errorMessage)
+    }
+
+    // MARK: - NetBoot 1.0 Static Reservations Modal
+
+    @UIBuilder private func renderNetBootReservationsModal(locked: Bool) -> Void {
+        OpenPopupTrigger("NetBoot Static Reservations###netboot1_reservations_modal", trigger: netBoot.$showReservationsModal)
+        let modalFlags = ImGuiWindowFlags(
+            ImGuiWindowFlags_NoResize.rawValue |
+            ImGuiWindowFlags_AlwaysAutoResize.rawValue
+        )
+        PopupModal("NetBoot Static Reservations###netboot1_reservations_modal", flags: modalFlags) { [self] in
+            let modalW: Float = 440
+            let entries = netBoot.staticReservationsList
+
+            ListFontScope { [self] in
+                Table(
+                    "##netboot1_res_table",
+                    columns: 2,
+                    flags: PlatinumForm.tableFlags,
+                    outerSize: ImVec2(modalW, 136)
+                ) { [self] in
+                    TableSetupColumn("MAC Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.54)
+                    TableSetupColumn("IP Address", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.46)
+                    TableSetupScrollFreeze(cols: 0, rows: 1)
+                    TableHeadersRow()
+
+                    ForEachIndex(0..<entries.count) { i in
+                        let entry = entries[i]
+                        let isSelected = (netBoot.selectedReservationIndex == Int32(i))
+                        let rowTextCol = UI.platinumRowTextColor(selected: isSelected)
+                        TableNextRow()
+                        if isSelected {
+                            TableSetBgColor(
+                                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                                color: UI.platinumRowHighlightU32()
+                            )
+                        }
+
+                        TableNextColumn()
+                        Selectable(
+                            "\(entry.mac)##nb1_res_row_\(i)",
+                            selected: .constant(isSelected),
+                            flags: ImGuiSelectableFlags(
+                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                ImGuiSelectableFlags_AllowOverlap.rawValue
+                            )
+                        ) {
+                            netBoot.selectedReservationIndex = Int32(i)
+                        }
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+                        .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
+                        .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
+                        .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
+
+                        TableNextColumn()
+                        Text(entry.ip)
+                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+                    }
+                }
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
+                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
+            }
+
+            Spacing()
+
+            BeginDisabled(locked) { [self] in
+                let macLabelW = UI.calcTextSize("MAC:").x
+                let ipLabelW = UI.calcTextSize("IP:").x
+                let addBtnW: Float = 66
+                let remW = max(180, modalW - macLabelW - ipLabelW - addBtnW - 26)
+                let macFieldW = (remW * 0.54).rounded(.down)
+                let ipFieldW = max(84, remW - macFieldW)
+
+                Text("MAC:").alignTextToFramePadding()
+                SameLine(spacing: 4)
+                SetNextItemWidth(macFieldW)
+                InputTextWithHint("##nb1_res_draft_mac", hint: "00:05:02:8a:14:c2", text: netBoot.$draftReservationMAC)
+                SameLine(spacing: 10)
+                Text("IP:").alignTextToFramePadding()
+                SameLine(spacing: 4)
+                SetNextItemWidth(ipFieldW)
+                InputTextWithHint("##nb1_res_draft_ip", hint: "172.29.84.201", text: netBoot.$draftReservationIP)
+                SameLine(spacing: 8)
+                BeginDisabled(!netBoot.canAddDraftReservation) { [self] in
+                    Button("Add##nb1_res_add", size: ImVec2(addBtnW, 0)) { [self] in
+                        netBoot.addDraftReservation()
+                    }
+                }
+            }
+
+            if !netBoot.reservationModalError.isEmpty {
+                Text(netBoot.reservationModalError)
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+            }
+
+            Spacing()
+
+            let canRemove = !locked
+                && netBoot.selectedReservationIndex >= 0
+                && Int(netBoot.selectedReservationIndex) < entries.count
+            DialogButtonBar(
+                leading: [
+                    DialogButton("Remove", minWidth: 76, enabled: canRemove) { [self] in
+                        netBoot.removeSelectedReservation()
+                    },
+                ],
+                trailing: [
+                    DialogButton("Done", minWidth: 76, isDefault: true) { [self] in
+                        netBoot.showReservationsModal = false
+                        CloseCurrentPopup.now()
+                    },
+                ],
+                width: modalW
+            )
+        }
     }
 
     // MARK: - Sub-Tab 1: Apple IIgs / Apple IIe (a2boot over AppleTalk ATP + AFP 1.1/2.0)

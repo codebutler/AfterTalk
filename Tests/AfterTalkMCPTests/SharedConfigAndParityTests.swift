@@ -261,10 +261,10 @@ struct SharedConfigAndParityTests {
 
         let nb = try NetBootServerConfiguration.build(
             imagesDirectoryPath: tmpDir.path,
-            serverIP: "192.168.1.10",
+            serverIP: "172.29.84.10",
             enableNetBoot1: true,
-            netBoot1IPRange: "192.168.1.240-192.168.1.249",
-            netBoot1Reservations: ["00:0a:95:11:22:33=192.168.1.239"],
+            netBoot1IPRange: "172.29.84.200-172.29.84.219",
+            netBoot1Reservations: ["00:05:02:8a:14:c2=172.29.84.201"],
             netBoot1SubnetMask: "255.255.255.0"
         )
         #expect(nb.netBoot1.isEnabled == true)
