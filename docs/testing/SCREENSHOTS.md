@@ -166,6 +166,7 @@ Regenerate the complete Light & Dark 2× Retina interactive review and annotatio
 | `--icons-only` | Fast path: render only the Light & Dark Platinum `Icons` inspection plates + interactive HTML |
 | `--no-icons` | Skip `Icons` plate rendering |
 | `--with-wasm` | Also rebuild `AfterTalkGUI.wasm` via Docker (`scripts/build-wasm-gui.sh --docker`) and capture live Browser `/admin/` Light & Dark via headless Chrome (by default copies committed `website/public/gui/{light,dark}/browser-admin*.png`) |
+| `--sync-website` | Crop the `56px` offscreen Metal backdrop and sync all freshly captured Light & Dark GUI screenshots into `website/public/gui/{light,dark}/` plus shared icons from `Sources/AfterTalkGUI/Resources/Icons/` into `website/public/icons/` (preserves external platform captures and fails if any non-external committed GUI PNG is unmapped) |
 | `--open` | Open the generated `aftertalk-screenshot-review.html` in the default browser when finished |
 
 ### How It Works
@@ -174,3 +175,24 @@ Regenerate the complete Light & Dark 2× Retina interactive review and annotatio
 - **Auto-discovery for future screens**: Curated slugs, categories, titles, and Swift source mappings live in [`scripts/screenshot-review/metadata.json`](../../scripts/screenshot-review/metadata.json). Any newly added `AFTERTALK_*_CAPTURE` pass in `ScreenshotCapture.swift` or new `snap(...)` output is automatically discovered, categorized, and added to the review viewer without manual script edits.
 - **Icons inspection plates**: [`scripts/screenshot-review/render_icons.py`](../../scripts/screenshot-review/render_icons.py) renders paired Light Platinum (`#DDDDDD`) and Dark Platinum (`#2B2E36`) 2× Retina plates (1× native + 4× nearest-neighbor zoom) covering 100% of `Sources/AfterTalkGUI/Resources/Icons/`, AppIcon/Linux hicolor/favicon/website SVGs, and runtime transforms (`openFolder32` `ttOpen`, `kTransformDisabled`, status LEDs & pixel badge). Uses Pillow directly if installed, automatically falls back to `uv run --with pillow` if `uv` is available, or skips gracefully with a clear notice if Pillow is unavailable.
 - **Zero external dependencies (`file://` ready)**: The viewer HTML ([`scripts/screenshot-review/template.html`](../../scripts/screenshot-review/template.html)) works completely offline via `file://` with trackpad pinch-to-zoom, two-finger pan, Space+drag pan, Pin (`1`) & Box (`2`) annotations, `localStorage` persistence, JSON save/load, annotated PNG export, and `"Export Prompt"` Markdown generation for coding agents. Never commit generated review HTML or output screenshot directories to git.
+
+### Bulk-Refreshing Website Light & Dark GUI Screenshots (`--sync-website`)
+
+To keep the live Starlight documentation website (`website/public/gui/{light,dark}/` and `website/public/icons/`) in sync after GUI polish, icon updates, or shared Platinum widget changes, run:
+
+```bash
+# Refresh all 72 Metal Light & Dark GUI pairs + shared icons (100% headless offscreen Metal)
+./scripts/generate-screenshot-review.sh --sync-website
+
+# Also rebuild AfterTalkGUI.wasm via Docker and refresh Browser /admin/ Light & Dark PNGs (all 74 pairs)
+./scripts/generate-screenshot-review.sh --sync-website --with-wasm
+
+# Verify website links, frontmatter, and assets before committing
+cd website && bun install --frozen-lockfile && bun run build && bun run check
+```
+
+- **Deterministic mapping & drift guard**: Every committed Metal GUI screenshot and Browser `/admin/` PNG is mapped in `website_sync` inside [`scripts/screenshot-review/metadata.json`](../../scripts/screenshot-review/metadata.json). `--sync-website` automatically crops the `56px` (`28pt @ 2×`) offscreen Metal backdrop border so every window sits flush inside Starlight's panel frame, updates any changed shared icons from `Sources/AfterTalkGUI/Resources/Icons/` into `website/public/icons/` (leaving website-only `appleScript_32.png` and 32×32 `aftertalk_32.png` untouched), and fails loudly if any committed non-external PNG in `website/public/gui/{light,dark}/` is missing from the mapping.
+- **Preserved external platform captures**: The 3 external non-Metal pairs are explicitly left untouched by `--sync-website` and come from their respective platform capture workflows:
+  - `website/public/gui/{light,dark}/macos-finder-mounted.png` — macOS UTM VM Finder capture (`./scripts/capture-macos-hero-vm.sh`)
+  - `website/public/gui/{light,dark}/linux-nautilus-mounted.png` — Ubuntu 24.04 Wayland Nautilus capture (`./scripts/test-wayland-headless.sh --docker --hero`)
+  - `website/public/gui/{light,dark}/wasm-embed.png` — live headless Chromium Web Demo capture (`AfterTalkEmbed.wasm`)
