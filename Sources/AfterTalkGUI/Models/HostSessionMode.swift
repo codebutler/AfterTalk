@@ -136,6 +136,14 @@ struct PendingTLSTrustPrompt: Equatable, Sendable {
     var observedFingerprint: String
     /// Non-nil when this host already had a pinned certificate fingerprint that no longer matches.
     var previousPinnedFingerprint: String?
+    /// Optional X.509 certificate metadata displayed when the user clicks "View Certificate...".
+    var subjectCommonName: String? = nil
+    var issuerCommonName: String? = nil
+    var publicKeyAlgorithm: String? = nil
+    var validFrom: String? = nil
+    var validUntil: String? = nil
+    var serialNumber: String? = nil
+    var isSelfSigned: Bool = true
 
     var isCertificateChanged: Bool {
         guard let prev = previousPinnedFingerprint, !prev.isEmpty else { return false }
@@ -218,6 +226,7 @@ final class RemoteManagementService {
     @State var allowedBrowseRoots: [String] = []
     @State var selectedRootIndex: Int32 = -1
     @State var newRootDraft: String = ""
+    @State var selectedSubTab: Int32 = 0 // 0 = Authorized Keys, 1 = Allowed Folders
 
     @State var errorMessage: String = ""
 

@@ -63,8 +63,17 @@ extension AppState {
     func openHostSwitcherDialog() {
         hostSwitcherError = ""
         hostSwitcherShowAdvancedLAN = false
+        showAddRemoteHostModal = false
         showHostSwitcher = true
         SetWindowFocus.now(AfterTalkWindowID.hostSwitcher)
+    }
+
+    /// Opens the Classic Mac OS 9 Platinum `Connect to Remote Host` pairing modal.
+    func openAddRemoteHostDialog() {
+        hostSwitcherError = ""
+        hostSwitcherShowAdvancedLAN = false
+        showAddRemoteHostModal = true
+        SetWindowFocus.now(AfterTalkWindowID.addRemoteHost)
     }
 
     /// Switches back to controlling `This Mac (Local)` cleanly.
@@ -102,9 +111,12 @@ extension AppState {
             setupWizard.setupMode = .remote
             setupWizard.currentStep = .remoteHost
             SetWindowFocus.now(AfterTalkWindowID.setupWizard)
-        } else {
+        } else if PlatformBridge.isBrowserHosted && !showMainWindow {
             showHostSwitcher = true
             SetWindowFocus.now(AfterTalkWindowID.hostSwitcher)
+        } else {
+            showAddRemoteHostModal = true
+            SetWindowFocus.now(AfterTalkWindowID.addRemoteHost)
         }
         return true
     }
@@ -116,7 +128,7 @@ extension AppState {
         // Strip internal whitespace/newlines from pasted multi-line wrapped keys
         let trimmed = rawKey.filter { !$0.isWhitespace && !$0.isNewline }
         guard !trimmed.isEmpty else {
-            hostSwitcherError = "Paste an admin key or link to connect."
+            hostSwitcherError = "Paste an admin key to connect."
             return false
         }
         do {
@@ -162,6 +174,7 @@ extension AppState {
             hostSwitcherKeyDraft = ""
             hostSwitcherError = ""
             showHostSwitcher = false
+            showAddRemoteHostModal = false
             showMainWindow = true
             SetWindowFocus.now(AfterTalkWindowID.main)
             return true
@@ -221,9 +234,10 @@ extension AppState {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 do {
-                    let observedFP = try await LANWebSocketClientConnector.probeServerCertificateFingerprint(
+                    let certInfo = try await LANWebSocketClientConnector.probeServerCertificateInfo(
                         webSocketURL: trimmedURL
                     )
+                    let observedFP = certInfo.sha256Fingerprint
                     if let savedPin, !savedPin.isEmpty {
                         if SelfSignedTLSIdentity.normalizeFingerprint(savedPin) == SelfSignedTLSIdentity.normalizeFingerprint(observedFP) {
                             _ = self.connectViaDirectLAN(
@@ -240,6 +254,7 @@ extension AppState {
                                 adminKey: cleanedKey,
                                 observedFingerprint: observedFP,
                                 previousPinnedFingerprint: savedPin,
+                                certInfo: certInfo,
                                 onConnected: onConnected
                             )
                         }
@@ -251,6 +266,7 @@ extension AppState {
                             adminKey: cleanedKey,
                             observedFingerprint: observedFP,
                             previousPinnedFingerprint: nil,
+                            certInfo: certInfo,
                             onConnected: onConnected
                         )
                     }
@@ -308,6 +324,7 @@ extension AppState {
         hostSwitcherLANURLDraft = ""
         hostSwitcherError = ""
         showHostSwitcher = false
+        showAddRemoteHostModal = false
         showMainWindow = true
         SetWindowFocus.now(AfterTalkWindowID.main)
         onConnected?()
@@ -323,25 +340,72 @@ extension AppState {
         adminKey: String,
         observedFingerprint: String,
         previousPinnedFingerprint: String?,
+        subjectCommonName: String? = nil,
+        issuerCommonName: String? = nil,
+        publicKeyAlgorithm: String? = nil,
+        validFrom: String? = nil,
+        validUntil: String? = nil,
+        serialNumber: String? = nil,
+        isSelfSigned: Bool = true,
         onConnected: (() -> Void)? = nil
     ) {
         pendingTLSTrustOnConnected = onConnected
+        showTrustCertificateDetails = false
         pendingTLSTrustPrompt = PendingTLSTrustPrompt(
             host: host,
             port: port,
             webSocketURL: webSocketURL,
             adminKey: adminKey,
             observedFingerprint: observedFingerprint,
-            previousPinnedFingerprint: previousPinnedFingerprint
+            previousPinnedFingerprint: previousPinnedFingerprint,
+            subjectCommonName: subjectCommonName,
+            issuerCommonName: issuerCommonName,
+            publicKeyAlgorithm: publicKeyAlgorithm,
+            validFrom: validFrom,
+            validUntil: validUntil,
+            serialNumber: serialNumber,
+            isSelfSigned: isSelfSigned
         )
         SetWindowFocus.now(AfterTalkWindowID.trustCertificate)
     }
+
+    #if !os(WASI)
+    /// Convenience overload populating `PendingTLSTrustPrompt` directly from a parsed `TLSCertificateSummary`.
+    func presentTLSTrustPrompt(
+        host: String,
+        port: Int,
+        webSocketURL: String,
+        adminKey: String,
+        observedFingerprint: String,
+        previousPinnedFingerprint: String?,
+        certInfo: TLSCertificateSummary,
+        onConnected: (() -> Void)? = nil
+    ) {
+        presentTLSTrustPrompt(
+            host: host,
+            port: port,
+            webSocketURL: webSocketURL,
+            adminKey: adminKey,
+            observedFingerprint: observedFingerprint,
+            previousPinnedFingerprint: previousPinnedFingerprint,
+            subjectCommonName: certInfo.subjectCommonName,
+            issuerCommonName: certInfo.issuerCommonName,
+            publicKeyAlgorithm: certInfo.publicKeyAlgorithm,
+            validFrom: certInfo.validFrom,
+            validUntil: certInfo.validUntil,
+            serialNumber: certInfo.serialNumber,
+            isSelfSigned: certInfo.isSelfSigned,
+            onConnected: onConnected
+        )
+    }
+    #endif
 
     /// Saves the observed SHA-256 TLS certificate fingerprint for the host (TOFU)
     /// and completes the direct LAN connection.
     func acceptPendingTLSTrustPrompt() {
         guard let prompt = pendingTLSTrustPrompt else { return }
         let completion = pendingTLSTrustOnConnected
+        showTrustCertificateDetails = false
         pendingTLSTrustPrompt = nil
         pendingTLSTrustOnConnected = nil
         _ = connectViaDirectLAN(
@@ -354,6 +418,7 @@ extension AppState {
 
     /// Dismisses the `Trust Certificate` TOFU modal without trusting the certificate.
     func cancelPendingTLSTrustPrompt() {
+        showTrustCertificateDetails = false
         pendingTLSTrustPrompt = nil
         pendingTLSTrustOnConnected = nil
     }
@@ -446,7 +511,7 @@ extension AppState {
                         self.remoteFolderBrowser.parentPath = listing.parentPath
                         self.remoteFolderBrowser.allowedRoots = listing.allowedRoots
                         self.remoteFolderBrowser.entries = listing.entries
-                        self.remoteFolderBrowser.selectedIndex = listing.entries.isEmpty ? -1 : 0
+                        self.remoteFolderBrowser.selectedIndex = -1
                         self.remoteFolderBrowser.isLoading = false
                     case .error(_, let msg):
                         self.remoteFolderBrowser.errorMessage = msg

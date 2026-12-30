@@ -42,6 +42,16 @@ struct Phase4LANFallbackTests {
         #expect(id1.certificateDER == id2.certificateDER)
         #expect(id1.shortFingerprint.count == 9)
         _ = try id1.makeServerTLSConfiguration()
+
+        let summary = SelfSignedTLSIdentity.summarizeCertificateDER(id1.certificateDER)
+        #expect(summary.sha256Fingerprint == id1.sha256Fingerprint)
+        #expect(summary.subjectCommonName == "Studio Pi")
+        #expect(summary.issuerCommonName == "Studio Pi")
+        #expect(summary.publicKeyAlgorithm == "ECDSA P-256")
+        #expect(summary.isSelfSigned == true)
+        #expect(summary.validFrom != nil)
+        #expect(summary.validUntil != nil)
+        #expect(summary.serialNumber != nil)
     }
 
     @Test("Air-gapped LAN WSS /ws runs CBOR pairing + RPC, rejects wrong TLS pin, streams HTTP /api/v1/transfers, and forwards AFP mounts")
@@ -100,7 +110,14 @@ struct Phase4LANFallbackTests {
         #expect(info.webSocketURL.hasPrefix("wss://127.0.0.1:"))
         let pinnedFP = try #require(info.tlsSHA256Fingerprint)
 
-        // 0. Native TOFU certificate probe MUST observe the exact SHA-256 fingerprint before pairing.
+        // 0. Native TOFU certificate probe MUST observe the exact SHA-256 fingerprint and X.509 metadata before pairing.
+        let probedInfo = try await LANWebSocketClientConnector.probeServerCertificateInfo(
+            webSocketURL: info.webSocketURL
+        )
+        #expect(probedInfo.sha256Fingerprint == pinnedFP)
+        #expect(probedInfo.subjectCommonName == "AirGapped Pi")
+        #expect(probedInfo.publicKeyAlgorithm == "ECDSA P-256")
+        #expect(probedInfo.isSelfSigned == true)
         let probedFP = try await LANWebSocketClientConnector.probeServerCertificateFingerprint(
             webSocketURL: info.webSocketURL
         )

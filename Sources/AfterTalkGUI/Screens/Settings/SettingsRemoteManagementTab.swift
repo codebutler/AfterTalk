@@ -3,11 +3,12 @@
 //
 // Settings Pane 14: Remote Management (host-side configuration for headless and
 // desktop AfterTalk instances). Strictly follows Classic Mac OS 8/9 Platinum HIG:
-// - Standard `ServiceHeaderBar` (`Remote Management is on / off.` + Start/Stop)
-// - Group 1: Remote Access (`Allow Remote Admin over P2P WebRTC`,
+// - Standard `ServiceHeaderBar` (`Remote Management is on / off.` + Switch Host... / Start/Stop)
+// - Group 1: Remote Access (`Allow Remote Management over P2P`,
 //   `Allow MCP Tunneling`, optional direct LAN HTTPS/WSS connections)
-// - Group 2: Authorized Admin Keys (Platinum multi-column Geneva table + `Add...` / `Revoke`)
-// - Group 3: Allowed Remote Browse Folders (optional host path allow-list)
+// - Bottom Platinum CDEF 8 `PlatinumTabView` stretching to fill remaining height:
+//   - Tab 0: `Authorized Keys` (multi-column Geneva table + `Add...` / `Revoke`)
+//   - Tab 1: `Allowed Folders` (folder allow-list table + `Add...` folder picker / `Remove`)
 
 import Foundation
 import SwiftImGui
@@ -45,14 +46,13 @@ extension SettingsScreen {
 
     @UIBuilder func renderRemoteManagementBody(width: Float) -> Void {
         let rm = appState.remoteManagementService
-        let boxInnerWidth: Float = width - 20
         let labelColX = PlatinumForm.labelColumnX(
             labels: ["LAN Port:"],
             startX: 0,
             gap: 10
         )
 
-        // Group 1: Remote Access
+        // Group 1: Compact Remote Access settings
         PlatinumGroupBox("Remote Access", width: width) {
             let allowP2PBinding = Binding<Bool>(
                 get: { rm.allowP2P },
@@ -127,152 +127,167 @@ extension SettingsScreen {
 
         Spacing()
 
-        // Group 2: Authorized Admin Keys
-        PlatinumGroupBox("Authorized Admin Keys", width: width) {
-            let tableH: Float = 112
-            ListFontScope {
-                Table(
-                    "##rm_authorized_admins_table",
-                    columns: 4,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(boxInnerWidth, tableH)
-                ) {
-                    TableSetupColumn("Label", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
-                    TableSetupColumn("Fingerprint", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 104)
-                    TableSetupColumn("Role", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
-                    TableSetupColumn("Last Seen", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 112)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
+        // Classic Mac OS 9 CDEF 8 Tabbed Folder stretching cleanly to fill the remaining pane height
+        let tabInnerWidth = max(320, width - 24)
+        PlatinumTabView(
+            "##settings_rm_tabs",
+            tabs: ["Authorized Keys", "Allowed Folders"],
+            selection: rm.$selectedSubTab,
+            width: width,
+            height: -2
+        ) { [self] in
+            switch rm.selectedSubTab {
+            case 0:
+                renderRemoteManagementKeysTab(innerWidth: tabInnerWidth)
+            default:
+                renderRemoteManagementFoldersTab(innerWidth: tabInnerWidth)
+            }
+        }
+    }
 
-                    if rm.authorizedAdmins.isEmpty {
+    // MARK: - Tab 0: Authorized Keys
+
+    @UIBuilder private func renderRemoteManagementKeysTab(innerWidth: Float) -> Void {
+        let rm = appState.remoteManagementService
+        let errorReserve: Float = rm.errorMessage.isEmpty ? 0 : 24
+        let tableH = max(112, (UI.contentRegionAvail.y - 34 - errorReserve).rounded(.down))
+
+        ListFontScope {
+            Table(
+                "##rm_authorized_admins_table",
+                columns: 4,
+                flags: PlatinumForm.tableFlags,
+                outerSize: ImVec2(innerWidth, tableH)
+            ) {
+                TableSetupColumn("Label", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.34)
+                TableSetupColumn("Fingerprint", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 104)
+                TableSetupColumn("Role", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 82)
+                TableSetupColumn("Last Seen", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthFixed.rawValue), initWidthOrWeight: 112)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
+
+                if rm.authorizedAdmins.isEmpty {
+                    TableNextRow()
+                    TableNextColumn()
+                    TextDisabled("No authorized keys yet. Click Add... to pair a client.")
+                    TableNextColumn()
+                    TableNextColumn()
+                    TableNextColumn()
+                } else {
+                    ForEachIndex(0..<rm.authorizedAdmins.count) { i in
+                        let admin = rm.authorizedAdmins[i]
+                        let isSelected = (rm.selectedAdminIndex == Int32(i))
+                        let textCol = UI.platinumRowTextColor(selected: isSelected)
                         TableNextRow()
-                        TableNextColumn()
-                        TextDisabled("No authorized keys yet. Click Add... to pair a client.")
-                        TableNextColumn()
-                        TableNextColumn()
-                        TableNextColumn()
-                    } else {
-                        ForEachIndex(0..<rm.authorizedAdmins.count) { i in
-                            let admin = rm.authorizedAdmins[i]
-                            let isSelected = (rm.selectedAdminIndex == Int32(i))
-                            let textCol = UI.platinumRowTextColor(selected: isSelected)
-                            TableNextRow()
-                            if isSelected {
-                                TableSetBgColor(
-                                    target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                    color: UI.platinumRowHighlightU32()
-                                )
-                            }
-                            TableNextColumn()
-                            Selectable(
-                                "\(admin.label)##rm_admin_\(admin.id)",
-                                selected: .constant(isSelected),
-                                flags: ImGuiSelectableFlags(ImGuiSelectableFlags_SpanAllColumns.rawValue)
-                            ) {
-                                rm.selectedAdminIndex = Int32(i)
-                            }
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                            TableNextColumn()
-                            Text(admin.fingerprint).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                            TableNextColumn()
-                            Text(admin.role.displayName).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                            TableNextColumn()
-                            let seenStr = admin.lastSeenAt.map { Self.remoteAdminDateFormatter.string(from: $0) } ?? "Never"
-                            Text(seenStr).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        if isSelected {
+                            TableSetBgColor(
+                                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                                color: UI.platinumRowHighlightU32()
+                            )
                         }
+                        TableNextColumn()
+                        Selectable(
+                            "\(admin.label)##rm_admin_\(admin.id)",
+                            selected: .constant(isSelected),
+                            flags: ImGuiSelectableFlags(ImGuiSelectableFlags_SpanAllColumns.rawValue)
+                        ) {
+                            rm.selectedAdminIndex = Int32(i)
+                        }
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        TableNextColumn()
+                        Text(admin.fingerprint).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        TableNextColumn()
+                        Text(admin.role.displayName).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
+                        TableNextColumn()
+                        let seenStr = admin.lastSeenAt.map { Self.remoteAdminDateFormatter.string(from: $0) } ?? "Never"
+                        Text(seenStr).styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                     }
-                }
-            }
-
-            Spacing()
-            Button("Add...", size: ImVec2(82, 0)) {
-                rm.generatedAdminKey = ""
-                rm.adminKeyCopied = false
-                rm.errorMessage = ""
-                rm.showAddAdminKeyModal = true
-                SetWindowFocus.now(AfterTalkWindowID.addAdminKey)
-            }
-            SameLine(spacing: 8)
-            let canRevoke = rm.selectedAdminIndex >= 0 && Int(rm.selectedAdminIndex) < rm.authorizedAdmins.count
-            BeginDisabled(!canRevoke) {
-                Button("Revoke", size: ImVec2(82, 0)) {
-                    rm.revokeSelectedAdmin()
                 }
             }
         }
 
         Spacing()
-
-        // Group 3: Allowed Remote Browse Folders
-        PlatinumGroupBox("Allowed Remote Browse Folders", width: width) {
-            let listH: Float = 66
-            ListFontScope {
-                Table(
-                    "##rm_browse_roots_table",
-                    columns: 1,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(boxInnerWidth, listH)
-                ) {
-                    TableSetupColumn("Allowed Folder Path", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
-
-                    if rm.allowedBrowseRoots.isEmpty {
-                        TableNextRow()
-                        TableNextColumn()
-                        TextDisabled("Default (Home and Shared Folders)")
-                    } else {
-                        ForEachIndex(0..<rm.allowedBrowseRoots.count) { i in
-                            let rootPath = rm.allowedBrowseRoots[i]
-                            let isSelected = (rm.selectedRootIndex == Int32(i))
-                            let textCol = UI.platinumRowTextColor(selected: isSelected)
-                            TableNextRow()
-                            if isSelected {
-                                TableSetBgColor(
-                                    target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
-                                    color: UI.platinumRowHighlightU32()
-                                )
-                            }
-                            TableNextColumn()
-                            Selectable("\(rootPath)##rm_root_\(i)", selected: .constant(isSelected)) {
-                                rm.selectedRootIndex = Int32(i)
-                            }
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
-                        }
-                    }
-                }
+        Button("Add...", size: ImVec2(82, 0)) {
+            rm.generatedAdminKey = ""
+            rm.adminKeyCopied = false
+            rm.errorMessage = ""
+            rm.showAddAdminKeyModal = true
+            SetWindowFocus.now(AfterTalkWindowID.addAdminKey)
+        }
+        SameLine(spacing: 8)
+        let canRevoke = rm.selectedAdminIndex >= 0 && Int(rm.selectedAdminIndex) < rm.authorizedAdmins.count
+        BeginDisabled(!canRevoke) {
+            Button("Revoke", size: ImVec2(82, 0)) {
+                rm.revokeSelectedAdmin()
             }
+        }
 
-            Spacing()
-            let btnW: Float = 76
-            let removeW: Float = 84
-            SetNextItemWidth(max(160, boxInnerWidth - btnW - removeW - 16))
-            InputTextWithHint("##rm_new_root", hint: "/srv/shares", text: rm.$newRootDraft)
-            SameLine(spacing: 8)
-            Button("Add...", size: ImVec2(btnW, 0)) {
-                if !rm.newRootDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    rm.addAllowedBrowseRoot(rm.newRootDraft)
-                    rm.newRootDraft = ""
+        renderPaneError(rm.errorMessage)
+    }
+
+    // MARK: - Tab 1: Allowed Folders
+
+    @UIBuilder private func renderRemoteManagementFoldersTab(innerWidth: Float) -> Void {
+        let rm = appState.remoteManagementService
+        let errorReserve: Float = rm.errorMessage.isEmpty ? 0 : 24
+        let tableH = max(112, (UI.contentRegionAvail.y - 34 - errorReserve).rounded(.down))
+
+        ListFontScope {
+            Table(
+                "##rm_browse_roots_table",
+                columns: 1,
+                flags: PlatinumForm.tableFlags,
+                outerSize: ImVec2(innerWidth, tableH)
+            ) {
+                TableSetupColumn("Allowed Folder Path", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 1.0)
+                TableSetupScrollFreeze(cols: 0, rows: 1)
+                TableHeadersRow()
+
+                if rm.allowedBrowseRoots.isEmpty {
+                    TableNextRow()
+                    TableNextColumn()
+                    TextDisabled("Default (Home and Shared Folders)")
                 } else {
-                    PlatformBridge.chooseOpenURLsAsync(
-                        title: "Add Allowed Browse Folder",
-                        prompt: "Allow Folder",
-                        canChooseFiles: false,
-                        canChooseDirectories: true,
-                        allowsMultipleSelection: false
-                    ) { urls in
-                        if let url = urls.first {
-                            rm.addAllowedBrowseRoot(url.path)
+                    ForEachIndex(0..<rm.allowedBrowseRoots.count) { i in
+                        let rootPath = rm.allowedBrowseRoots[i]
+                        let isSelected = (rm.selectedRootIndex == Int32(i))
+                        let textCol = UI.platinumRowTextColor(selected: isSelected)
+                        TableNextRow()
+                        if isSelected {
+                            TableSetBgColor(
+                                target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                                color: UI.platinumRowHighlightU32()
+                            )
                         }
+                        TableNextColumn()
+                        Selectable("\(rootPath)##rm_root_\(i)", selected: .constant(isSelected)) {
+                            rm.selectedRootIndex = Int32(i)
+                        }
+                        .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), textCol)
                     }
                 }
             }
-            SameLine(spacing: 8)
-            let canRemoveRoot = rm.selectedRootIndex >= 0 && Int(rm.selectedRootIndex) < rm.allowedBrowseRoots.count
-            BeginDisabled(!canRemoveRoot) {
-                Button("Remove", size: ImVec2(removeW, 0)) {
-                    rm.removeSelectedBrowseRoot()
+        }
+
+        Spacing()
+        Button("Add...", size: ImVec2(82, 0)) {
+            PlatformBridge.chooseOpenURLsAsync(
+                title: "Add Allowed Browse Folder",
+                prompt: "Allow Folder",
+                canChooseFiles: false,
+                canChooseDirectories: true,
+                allowsMultipleSelection: false
+            ) { urls in
+                if let url = urls.first {
+                    rm.addAllowedBrowseRoot(url.path)
                 }
+            }
+        }
+        SameLine(spacing: 8)
+        let canRemoveRoot = rm.selectedRootIndex >= 0 && Int(rm.selectedRootIndex) < rm.allowedBrowseRoots.count
+        BeginDisabled(!canRemoveRoot) {
+            Button("Remove", size: ImVec2(82, 0)) {
+                rm.removeSelectedBrowseRoot()
             }
         }
 

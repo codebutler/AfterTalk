@@ -1,17 +1,20 @@
 // ServerNoticeBanner.swift
 // AfterTalkGUI
 //
-// Non-intrusive, dismissible Classic Mac OS 9 Platinum CDEF 21 window-header
-// placard strips rendered flush beneath the Finder status bar for AFP login
-// greetings, live server broadcast messages, and shutdown countdown warnings.
+// Reusable Classic Mac OS 9 Platinum CDEF 21 window-header placard banner
+// (`PlatinumBanner`) and its AFP `ServerNoticeBanner` consumer (rendered flush
+// beneath the Finder status bar for login greetings, live server broadcast
+// messages, and shutdown countdown warnings).
 //
 // Strictly period-appropriate Platinum chrome:
 // - Authentic CDEF 21 beveled #DDDDDD surface (white top/left bevel, #AAAAAA
 //   bottom/right shadow, 1px black frame when active; flat #555555 frame and
 //   dimmed text when inactive).
-// - Classic Mac icons (AppleShare / Caution triangle / Stop sign) convey
-//   severity — no modern web pastel tints or colored left accent stripes.
-// - Black Charcoal/Geneva text and a single clean Platinum Dismiss button.
+// - Classic Mac 16x16 icons (AppleShare / Remote Management / Caution triangle
+//   / Stop sign) convey severity — no modern web pastel tints or colored left
+//   accent stripes.
+// - Charcoal Small headline + optional Geneva detail line and right-aligned
+//   Platinum push buttons.
 // - Never steals focus or blocks interaction with modal dialogs.
 
 import Foundation
@@ -19,145 +22,254 @@ import SwiftImGui
 import CImGui
 import AFPProtocol
 
+/// Leading 16x16 classic Mac icon displayed inside a `PlatinumBanner`.
+enum PlatinumBannerIcon {
+    case texture(ImTextureID)
+    case caution
+}
+
+/// Right-aligned Platinum push button action inside a `PlatinumBanner`.
+struct PlatinumBannerAction {
+    let label: String
+    let idSuffix: String
+    let tooltip: String?
+    let minWidth: Float
+    let action: () -> Void
+
+    init(
+        _ label: String,
+        idSuffix: String? = nil,
+        tooltip: String? = nil,
+        minWidth: Float = 58,
+        action: @escaping () -> Void
+    ) {
+        self.label = label
+        self.idSuffix = idSuffix ?? label.lowercased().replacingOccurrences(of: " ", with: "_")
+        self.tooltip = tooltip
+        self.minWidth = minWidth
+        self.action = action
+    }
+}
+
+/// Reusable Classic Mac OS 9 Platinum CDEF 21 beveled placard banner.
+///
+/// Shared by `ServerNoticeBanner` (AFP login greetings, server broadcasts,
+/// shutdown countdowns) and `RemoteHostHeaderBar` (remote daemon connection
+/// header in both the native app and Browser `/admin/`).
 @MainActor
-struct ServerNoticeBanner: Screen {
-    let session: BrowserSession
-    let noticeState: ClientNoticeState
+struct PlatinumBanner: Screen {
+    let id: String
+    let icon: PlatinumBannerIcon
+    let headline: String
+    let detail: String?
+    let detailTooltip: String?
+    let detailTooltipWhenTruncatedOnly: Bool
+    let actions: [PlatinumBannerAction]
+    let explicitWidth: Float?
+    let maxDetailLines: Int
 
-    private enum IconKind {
-        case appleShare
-        case caution
-        case stop
-    }
+    private static let leftPad: Float = 10
+    private static let iconSize: Float = 16
+    private static let iconGap: Float = 8
+    private static let rightPad: Float = 10
+    private static let buttonGap: Float = 6
+    private static let buttonHeight: Float = 20
+    private static let verticalPad: Float = 7
 
-    @UIBuilder var body: Void {
-        if noticeState.isShutdownBannerVisible, let shutdown = noticeState.activeShutdown {
-            let now = Date()
-            let iconKind: IconKind = shutdown.isServerCrash ? .stop : .caution
-            let headline = shutdown.headline(at: now)
-            renderPlacardRow(
-                id: "shutdown_\(session.id)",
-                iconKind: iconKind,
-                headline: headline,
-                detail: shutdown.message,
-                onDismiss: { noticeState.dismissShutdownBanner() }
-            )
-            CursorOffsetY(-UI.itemSpacing.y)
-        }
-
-        if let notice = noticeState.activeInfoNotice {
-            let bodyText = notice.messageText ?? notice.summaryText
-            renderPlacardRow(
-                id: "info_\(session.id)",
-                iconKind: .appleShare,
-                headline: "\(notice.categoryLabel) — \(noticeState.serverName)",
-                detail: bodyText,
-                onDismiss: { noticeState.dismissInfoBanner() }
-            )
-            CursorOffsetY(-UI.itemSpacing.y)
-        }
-    }
-
-    @UIBuilder private func renderPlacardRow(
+    init(
         id: String,
-        iconKind: IconKind,
+        icon: PlatinumBannerIcon,
+        headline: String,
+        detail: String? = nil,
+        detailTooltip: String? = nil,
+        detailTooltipWhenTruncatedOnly: Bool = false,
+        actions: [PlatinumBannerAction] = [],
+        explicitWidth: Float? = nil,
+        maxDetailLines: Int = 2
+    ) {
+        self.id = id
+        self.icon = icon
+        self.headline = headline
+        self.detail = detail
+        self.detailTooltip = detailTooltip
+        self.detailTooltipWhenTruncatedOnly = detailTooltipWhenTruncatedOnly
+        self.actions = actions
+        self.explicitWidth = explicitWidth
+        self.maxDetailLines = maxDetailLines
+    }
+
+    /// Computes the exact logical height of a `PlatinumBanner` for a given width
+    /// and content so callers using explicit cursor positioning (`MainWindowScreen`)
+    /// can advance layout cleanly with zero gap or overlap.
+    static func measureHeight(
+        width: Float,
+        availableHeight: Float = 600,
         headline: String,
         detail: String?,
-        onDismiss: @escaping () -> Void
-    ) -> Void {
+        actionLabels: [(label: String, minWidth: Float)],
+        maxDetailLines: Int = 2
+    ) -> Float {
+        let layout = computeLayout(
+            availWidth: max(200, width),
+            availHeight: max(120, availableHeight),
+            headline: headline,
+            detail: detail,
+            actionSpecs: actionLabels,
+            maxDetailLines: maxDetailLines
+        )
+        return layout.bannerH
+    }
+
+    private struct Layout {
+        let availWidth: Float
+        let textX: Float
+        let textWrapW: Float
+        let cleanDetail: String?
+        let wasTruncated: Bool
+        let headlineSize: ImVec2
+        let textBlockH: Float
+        let bannerH: Float
+        let buttonWidths: [Float]
+    }
+
+    private static func computeLayout(
+        availWidth: Float,
+        availHeight: Float,
+        headline: String,
+        detail: String?,
+        actionSpecs: [(label: String, minWidth: Float)],
+        maxDetailLines: Int
+    ) -> Layout {
         let titleFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
         let bodyFont = AppFonts.genevaList ?? AppFonts.geneva
         let buttonFont = AppFonts.geneva ?? AppFonts.charcoalSmall
 
-        let availWidth = max(200, UI.contentRegionAvail.x)
-        let availHeight = max(120, UI.contentRegionAvail.y)
-        let leftPad: Float = 10
-        let iconSize: Float = 16
-        let iconGap: Float = 8
-        let rightPad: Float = 10
-
-        let dismissLabel = "Dismiss"
-        let dismissW = max(58, UI.calcTextSize(dismissLabel, font: buttonFont).x + 16)
+        let buttonWidths = actionSpecs.map { spec in
+            max(spec.minWidth, UI.calcTextSize(spec.label, font: buttonFont).x + 16)
+        }
+        let buttonsTotalW: Float = buttonWidths.isEmpty
+            ? 0
+            : buttonWidths.reduce(0, +) + buttonGap * Float(max(0, buttonWidths.count - 1))
 
         let textX = leftPad + iconSize + iconGap
-        let textWrapW = max(80, availWidth - textX - dismissW - rightPad - 10)
+        let trailingReserve = buttonsTotalW > 0 ? (buttonsTotalW + rightPad + 10) : rightPad
+        let textWrapW = max(80, availWidth - textX - trailingReserve)
 
         let (cleanDetail, wasTruncated): (String?, Bool) = {
             guard let detail else { return (nil, false) }
             let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return (nil, false) }
-            // Keep inline placards compact (at most 2 wrapped lines) so server-controlled
-            // text with many line breaks can never push the file view or Dismiss offscreen.
-            // Full untruncated message text always remains readable in Connection Info.
-            return Self.clampDetailText(trimmed, font: bodyFont, wrapWidth: textWrapW, maxLines: 2)
+            return clampDetailText(trimmed, font: bodyFont, wrapWidth: textWrapW, maxLines: maxDetailLines)
         }()
 
         let headlineSize = UI.calcTextSize(headline, font: titleFont, wrapWidth: textWrapW)
         let detailSize = cleanDetail.map { UI.calcTextSize($0, font: bodyFont, wrapWidth: textWrapW) } ?? ImVec2(0, 0)
         let textBlockH = headlineSize.y + (cleanDetail != nil ? 2 + detailSize.y : 0)
-        let verticalPad: Float = 7
         let maxBannerH = max(34, min(72, floor(availHeight * 0.25)))
         let bannerH = min(maxBannerH, max(34, ceil(textBlockH + verticalPad * 2)))
+
+        return Layout(
+            availWidth: availWidth,
+            textX: textX,
+            textWrapW: textWrapW,
+            cleanDetail: cleanDetail,
+            wasTruncated: wasTruncated,
+            headlineSize: headlineSize,
+            textBlockH: textBlockH,
+            bannerH: bannerH,
+            buttonWidths: buttonWidths
+        )
+    }
+
+    @UIBuilder var body: Void {
+        let titleFont = AppFonts.charcoalSmall ?? AppFonts.charcoal
+        let bodyFont = AppFonts.genevaList ?? AppFonts.geneva
+        let buttonFont = AppFonts.geneva ?? AppFonts.charcoalSmall
+
+        let availWidth = max(200, explicitWidth ?? UI.contentRegionAvail.x)
+        let availHeight = max(120, UI.contentRegionAvail.y)
+        let layout = Self.computeLayout(
+            availWidth: availWidth,
+            availHeight: availHeight,
+            headline: headline,
+            detail: detail,
+            actionSpecs: actions.map { ($0.label, $0.minWidth) },
+            maxDetailLines: maxDetailLines
+        )
 
         let childFlags = ImGuiWindowFlags(
             ImGuiWindowFlags_NoScrollbar.rawValue |
             ImGuiWindowFlags_NoScrollWithMouse.rawValue
         )
+        let childW: Float = explicitWidth ?? -1
 
-        Child("##srvr_banner_\(id)", size: ImVec2(-1, bannerH), windowFlags: childFlags) { [self] in
+        Child("##platinum_banner_\(id)", size: ImVec2(childW, layout.bannerH), windowFlags: childFlags) { [self] in
             let rowW = max(1, UI.contentRegionAvail.x)
 
             // Authentic Mac OS 9 CDEF 21 beveled Platinum window header background
-            PlatinumWindowHeaderBackground(height: bannerH)
+            PlatinumWindowHeaderBackground(height: layout.bannerH)
 
             // Classic 16x16 Mac icon (vertically centered)
-            let iconY = max(4, floor((bannerH - iconSize) * 0.5))
-            SetCursorPos(x: leftPad, y: iconY)
-            renderBannerIcon(iconKind: iconKind, size: iconSize)
+            let iconY = max(4, floor((layout.bannerH - Self.iconSize) * 0.5))
+            SetCursorPos(x: Self.leftPad, y: iconY)
+            renderIcon()
 
-            // Charcoal Small headline + Geneva wrapped body (standard black Platinum text)
-            let textStartY = max(4, floor((bannerH - textBlockH) * 0.5))
-            SetCursorPos(x: textX, y: textStartY)
+            // Charcoal Small headline + optional Geneva wrapped detail
+            let textStartY = max(4, floor((layout.bannerH - layout.textBlockH) * 0.5))
+            SetCursorPos(x: layout.textX, y: textStartY)
             WithFont(titleFont) {
-                Text(headline).wrapped(at: textX + textWrapW)
+                Text(headline).wrapped(at: layout.textX + layout.textWrapW)
             }
 
-            if let cleanDetail {
-                SetCursorPos(x: textX, y: textStartY + headlineSize.y + 2)
+            if let cleanDetail = layout.cleanDetail {
+                SetCursorPos(x: layout.textX, y: textStartY + layout.headlineSize.y + 2)
                 WithFont(bodyFont) {
-                    if wasTruncated {
+                    if let tip = detailTooltip, (!detailTooltipWhenTruncatedOnly || layout.wasTruncated) {
                         Text(cleanDetail)
-                            .wrapped(at: textX + textWrapW)
-                            .tooltip("Open Connection & Volume Info to read the full message")
+                            .wrapped(at: layout.textX + layout.textWrapW)
+                            .tooltip(tip)
                     } else {
-                        Text(cleanDetail).wrapped(at: textX + textWrapW)
+                        Text(cleanDetail).wrapped(at: layout.textX + layout.textWrapW)
                     }
                 }
             }
 
-            // Single right-aligned Platinum Dismiss button
-            let btnH: Float = 20
-            let btnY = max(4, floor((bannerH - btnH) * 0.5))
-            let dismissX = max(textX + 20, rowW - dismissW - rightPad)
+            // Right-aligned Platinum push buttons
+            if !actions.isEmpty {
+                let btnY = max(4, floor((layout.bannerH - Self.buttonHeight) * 0.5))
+                let totalBtnW = layout.buttonWidths.reduce(0, +)
+                    + Self.buttonGap * Float(max(0, layout.buttonWidths.count - 1))
+                var cursorX = max(layout.textX + 20, rowW - totalBtnW - Self.rightPad)
 
-            WithFont(buttonFont) {
-                SetCursorPos(x: dismissX, y: btnY)
-                Button("\(dismissLabel)##dismiss_\(id)", size: ImVec2(dismissW, btnH)) {
-                    onDismiss()
+                WithFont(buttonFont) {
+                    ForEachIndex(0..<actions.count) { i in
+                        let act = actions[i]
+                        let btnW = layout.buttonWidths[i]
+                        SetCursorPos(x: cursorX, y: btnY)
+                        if let tip = act.tooltip {
+                            Button("\(act.label)##\(id)_\(act.idSuffix)", size: ImVec2(btnW, Self.buttonHeight)) {
+                                act.action()
+                            }
+                            .tooltip(tip)
+                        } else {
+                            Button("\(act.label)##\(id)_\(act.idSuffix)", size: ImVec2(btnW, Self.buttonHeight)) {
+                                act.action()
+                            }
+                        }
+                        cursorX += btnW + Self.buttonGap
+                    }
                 }
-                .tooltip("Dismiss notice (recorded in Connection Info)")
             }
         }
         .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumWindowBgColor)
         .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(0, 0))
     }
 
-    @UIBuilder private func renderBannerIcon(iconKind: IconKind, size: Float) -> Void {
-        switch iconKind {
-        case .appleShare:
-            Image(textureID: SystemIconTextures.shared.appleShare16, size: ImVec2(size, size))
-        case .stop:
-            Image(textureID: SystemIconTextures.shared.stop32, size: ImVec2(size, size))
+    @UIBuilder private func renderIcon() -> Void {
+        let size = Self.iconSize
+        switch icon {
+        case .texture(let tex):
+            Image(textureID: tex, size: ImVec2(size, size))
         case .caution:
             // Classic Mac OS 9 Caution triangle (kAlertCautionIcon: yellow fill, black outline, black '!')
             Canvas(width: size, height: size) { dl, rect in
@@ -189,14 +301,12 @@ struct ServerNoticeBanner: Screen {
 
     /// Collapse excessive line breaks and truncate detail text to fit within `maxLines`
     /// at `wrapWidth`, appending an ellipsis if shortened.
-    private static func clampDetailText(
+    static func clampDetailText(
         _ raw: String,
         font: UnsafeMutablePointer<ImFont>?,
         wrapWidth: Float,
         maxLines: Int
     ) -> (String, Bool) {
-        // Collapse multiline server messages into single spaces for compact inline display
-        // (prevents newline-flood messages from expanding vertical height).
         let collapsed = raw
             .split(whereSeparator: { $0.isNewline })
             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -226,5 +336,62 @@ struct ServerNoticeBanner: Screen {
         }
         let prefix = String(chars[0..<max(1, lo)]).trimmingCharacters(in: .whitespaces)
         return (prefix + "…", true)
+    }
+}
+
+// MARK: - AFP Server Notice Banner
+
+@MainActor
+struct ServerNoticeBanner: Screen {
+    let session: BrowserSession
+    let noticeState: ClientNoticeState
+
+    @UIBuilder var body: Void {
+        if noticeState.isShutdownBannerVisible, let shutdown = noticeState.activeShutdown {
+            let now = Date()
+            let icon: PlatinumBannerIcon = shutdown.isServerCrash
+                ? .texture(SystemIconTextures.shared.stop32)
+                : .caution
+            PlatinumBanner(
+                id: "srvr_shutdown_\(session.id)",
+                icon: icon,
+                headline: shutdown.headline(at: now),
+                detail: shutdown.message,
+                detailTooltip: "Open Connection & Volume Info to read the full message",
+                detailTooltipWhenTruncatedOnly: true,
+                actions: [
+                    PlatinumBannerAction(
+                        "Dismiss",
+                        idSuffix: "dismiss",
+                        tooltip: "Dismiss notice (recorded in Connection Info)"
+                    ) {
+                        noticeState.dismissShutdownBanner()
+                    }
+                ]
+            )
+            CursorOffsetY(-UI.itemSpacing.y)
+        }
+
+        if let notice = noticeState.activeInfoNotice {
+            let bodyText = notice.messageText ?? notice.summaryText
+            PlatinumBanner(
+                id: "srvr_info_\(session.id)",
+                icon: .texture(SystemIconTextures.shared.appleShare16),
+                headline: "\(notice.categoryLabel) — \(noticeState.serverName)",
+                detail: bodyText,
+                detailTooltip: "Open Connection & Volume Info to read the full message",
+                detailTooltipWhenTruncatedOnly: true,
+                actions: [
+                    PlatinumBannerAction(
+                        "Dismiss",
+                        idSuffix: "dismiss",
+                        tooltip: "Dismiss notice (recorded in Connection Info)"
+                    ) {
+                        noticeState.dismissInfoBanner()
+                    }
+                ]
+            )
+            CursorOffsetY(-UI.itemSpacing.y)
+        }
     }
 }

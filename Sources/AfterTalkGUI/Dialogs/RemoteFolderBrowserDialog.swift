@@ -5,6 +5,14 @@
 // picking folders on a remote AfterTalk daemon host (e.g., adding an AFP share
 // or NetBoot image directory on a headless Raspberry Pi). Visually distinct
 // from local OS file pickers so remote and local paths are never confused.
+//
+// Follows Classic Mac OS 8.5/9 Navigation Services (`NavChooseFolder`) semantics:
+// - When a subfolder row is highlighted, the primary default button becomes
+//   `Open` (clicking it or pressing Return navigates inside and clears row
+//   selection), while a leading `Choose "<current>"` button remains available
+//   to pick the currently browsed folder directly.
+// - When no subfolder row is selected, the primary default button is `Choose`
+//   (choosing the currently browsed folder).
 
 import Foundation
 import SwiftImGui
@@ -38,8 +46,27 @@ struct RemoteFolderBrowserDialog: Screen {
             maxSize: ImVec2(dialogWidth, 900),
             flags: windowFlags
         ) { [self] in
+            let selectedSubfolder: RemoteHostDirectoryEntry? = {
+                guard let entry = browser.selectedEntry, entry.isDirectory else { return nil }
+                return entry
+            }()
+
             KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue)) {
                 browser.isOpen = false
+            }
+            KeyboardShortcut(ImGuiKey(ImGuiKey_Enter.rawValue)) { [self] in
+                if let folder = selectedSubfolder {
+                    openSubfolder(folder)
+                } else {
+                    chooseCurrentFolder()
+                }
+            }
+            KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue)) { [self] in
+                if let folder = selectedSubfolder {
+                    openSubfolder(folder)
+                } else {
+                    chooseCurrentFolder()
+                }
             }
 
             let innerW = dialogWidth - 28
@@ -50,6 +77,7 @@ struct RemoteFolderBrowserDialog: Screen {
             BeginDisabled(browser.parentPath == nil || browser.isLoading) {
                 Button("Up", size: ImVec2(upBtnW, 0)) { [self] in
                     if let parent = browser.parentPath {
+                        browser.selectedIndex = -1
                         appState.refreshRemoteFolderListing(path: parent)
                     }
                 }
@@ -126,7 +154,7 @@ struct RemoteFolderBrowserDialog: Screen {
                             .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowCol)
                             .onDoubleClicked { [self] in
                                 if entry.isDirectory {
-                                    appState.refreshRemoteFolderListing(path: entry.fullPath)
+                                    openSubfolder(entry)
                                 }
                             }
                             TableNextColumn()
@@ -147,21 +175,66 @@ struct RemoteFolderBrowserDialog: Screen {
 
             Spacing()
 
-            // Standard Classic Mac dialog button bar (Cancel, Choose)
-            DialogButtonBar(
-                trailing: [
-                    DialogButton("Cancel", minWidth: 80) {
-                        browser.isOpen = false
-                    },
-                    DialogButton("Choose", minWidth: 96, isDefault: true) {
-                        let chosen = browser.effectiveChosenPath
-                        let callback = browser.onChoose
-                        browser.isOpen = false
-                        callback?(chosen)
-                    },
-                ],
-                width: innerW
-            )
+            // Classic Mac Navigation Services button bar:
+            // - Subfolder selected: leading `Choose "<current>"` + trailing `Cancel` & default `Open`
+            // - No subfolder selected: trailing `Cancel` & default `Choose`
+            if let folder = selectedSubfolder {
+                let currentFolderLabel = Self.chooseCurrentLabel(for: browser.currentPath)
+                DialogButtonBar(
+                    leading: [
+                        DialogButton(currentFolderLabel, minWidth: 112, enabled: !browser.isLoading) { [self] in
+                            chooseCurrentFolder()
+                        },
+                    ],
+                    trailing: [
+                        DialogButton("Cancel", minWidth: 80) {
+                            browser.isOpen = false
+                        },
+                        DialogButton("Open", minWidth: 88, enabled: !browser.isLoading, isDefault: true) { [self] in
+                            openSubfolder(folder)
+                        },
+                    ],
+                    width: innerW
+                )
+            } else {
+                DialogButtonBar(
+                    trailing: [
+                        DialogButton("Cancel", minWidth: 80) {
+                            browser.isOpen = false
+                        },
+                        DialogButton("Choose", minWidth: 96, enabled: !browser.isLoading, isDefault: true) { [self] in
+                            chooseCurrentFolder()
+                        },
+                    ],
+                    width: innerW
+                )
+            }
         }
+    }
+
+    private func openSubfolder(_ folder: RemoteHostDirectoryEntry) {
+        appState.remoteFolderBrowser.selectedIndex = -1
+        appState.refreshRemoteFolderListing(path: folder.fullPath)
+    }
+
+    private func chooseCurrentFolder() {
+        let browser = appState.remoteFolderBrowser
+        let chosen = browser.currentPath
+        let callback = browser.onChoose
+        browser.isOpen = false
+        callback?(chosen)
+    }
+
+    private static func chooseCurrentLabel(for path: String) -> String {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "/" else {
+            return "Choose \"/\""
+        }
+        let name = (trimmed as NSString).lastPathComponent
+        guard !name.isEmpty else { return "Choose \"/\"" }
+        if name.count > 18 {
+            return "Choose \"\(name.prefix(17))…\""
+        }
+        return "Choose \"\(name)\""
     }
 }

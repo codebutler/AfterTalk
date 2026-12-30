@@ -23,6 +23,47 @@ import Glibc
 import Crypto
 public import NIOSSL
 
+/// Parsed X.509 v3 leaf certificate metadata extracted from ASN.1 DER bytes
+/// for Trust-On-First-Use (TOFU) certificate inspection (RFC 5280 Section 4.1).
+public struct TLSCertificateSummary: Sendable, Equatable {
+    /// Uppercase colon-separated SHA-256 fingerprint of the DER certificate.
+    public let sha256Fingerprint: String
+    /// Subject Common Name (`id-at-commonName`, OID `2.5.4.3`), if present.
+    public let subjectCommonName: String?
+    /// Issuer Common Name (`id-at-commonName`, OID `2.5.4.3`), if present.
+    public let issuerCommonName: String?
+    /// Human-readable public key / signature algorithm (e.g. `"ECDSA P-256"`).
+    public let publicKeyAlgorithm: String?
+    /// Validity start date formatted for display (`notBefore`, RFC 5280 Section 4.1.2.5).
+    public let validFrom: String?
+    /// Validity expiration date formatted for display (`notAfter`, RFC 5280 Section 4.1.2.5).
+    public let validUntil: String?
+    /// Colon-separated uppercase hexadecimal serial number (RFC 5280 Section 4.1.2.2).
+    public let serialNumber: String?
+    /// Whether the certificate's raw Issuer DN matches its Subject DN.
+    public let isSelfSigned: Bool
+
+    public init(
+        sha256Fingerprint: String,
+        subjectCommonName: String? = nil,
+        issuerCommonName: String? = nil,
+        publicKeyAlgorithm: String? = nil,
+        validFrom: String? = nil,
+        validUntil: String? = nil,
+        serialNumber: String? = nil,
+        isSelfSigned: Bool = true
+    ) {
+        self.sha256Fingerprint = sha256Fingerprint
+        self.subjectCommonName = subjectCommonName
+        self.issuerCommonName = issuerCommonName
+        self.publicKeyAlgorithm = publicKeyAlgorithm
+        self.validFrom = validFrom
+        self.validUntil = validUntil
+        self.serialNumber = serialNumber
+        self.isSelfSigned = isSelfSigned
+    }
+}
+
 /// A persisted or ephemeral self-signed X.509 v3 ECDSA P-256 TLS identity
 /// paired with its copyable SHA-256 certificate fingerprint for certificate pinning.
 public struct SelfSignedTLSIdentity: Sendable, Equatable {
@@ -122,6 +163,216 @@ public struct SelfSignedTLSIdentity: Sendable, Equatable {
     public static func sha256Fingerprint(of certificate: NIOSSLCertificate) throws -> String {
         let der = try Data(certificate.toDERBytes())
         return Data(SHA256.hash(data: der)).map { String(format: "%02X", $0) }.joined(separator: ":")
+    }
+
+    /// Parses leaf X.509 certificate metadata (Subject/Issuer CN, serial number,
+    /// validity dates, public key algorithm, self-signed status, and SHA-256 fingerprint)
+    /// directly from a `NIOSSLCertificate` using a strict ASN.1 DER TLV walker
+    /// (ITU-T X.690 / RFC 5280 Section 4.1).
+    public static func summarizeCertificate(_ certificate: NIOSSLCertificate) throws -> TLSCertificateSummary {
+        let der = try Data(certificate.toDERBytes())
+        return summarizeCertificateDER(der)
+    }
+
+    /// Parses RFC 5280 Section 4.1 `Certificate` / `TBSCertificate` ASN.1 DER fields
+    /// into a `TLSCertificateSummary`, falling back gracefully to fingerprint-only on
+    /// truncated or exotic certificates.
+    public static func summarizeCertificateDER(_ der: Data) -> TLSCertificateSummary {
+        let fp = Data(SHA256.hash(data: der)).map { String(format: "%02X", $0) }.joined(separator: ":")
+
+        // Top-level Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm, signatureValue }
+        var outer = DERReader(data: der)
+        guard let certSeq = outer.readTLV(expectedTag: 0x30) else {
+            return TLSCertificateSummary(sha256Fingerprint: fp)
+        }
+        var certBody = DERReader(data: certSeq.value)
+        guard let tbsSeq = certBody.readTLV(expectedTag: 0x30) else {
+            return TLSCertificateSummary(sha256Fingerprint: fp)
+        }
+
+        // TBSCertificate ::= SEQUENCE {
+        //   version         [0] EXPLICIT Version DEFAULT v1,
+        //   serialNumber        CertificateSerialNumber,
+        //   signature           AlgorithmIdentifier,
+        //   issuer              Name,
+        //   validity            Validity,
+        //   subject             Name,
+        //   subjectPublicKeyInfo SubjectPublicKeyInfo,
+        //   ...
+        // } (RFC 5280 Section 4.1)
+        var tbs = DERReader(data: tbsSeq.value)
+        if tbs.peekTag() == 0xA0 {
+            _ = tbs.readTLV() // Optional explicit [0] version tag
+        }
+
+        // 1. serialNumber (INTEGER, tag 0x02)
+        let serialHex: String? = tbs.readTLV(expectedTag: 0x02).map { elem in
+            var bytes = Array(elem.value)
+            if bytes.count > 1 && bytes[0] == 0x00 { bytes.removeFirst() }
+            return bytes.map { String(format: "%02X", $0) }.joined(separator: ":")
+        }
+
+        // 2. signature AlgorithmIdentifier (SEQUENCE, tag 0x30)
+        _ = tbs.readTLV(expectedTag: 0x30)
+
+        // 3. issuer Name (SEQUENCE, tag 0x30)
+        let issuerTLV = tbs.readTLV(expectedTag: 0x30)
+        let issuerCN = issuerTLV.flatMap { extractCommonName(fromNameDER: $0.value) }
+
+        // 4. validity SEQUENCE { notBefore Time, notAfter Time } (RFC 5280 Section 4.1.2.5)
+        var validFromStr: String?
+        var validUntilStr: String?
+        if let validityTLV = tbs.readTLV(expectedTag: 0x30) {
+            var vr = DERReader(data: validityTLV.value)
+            if let nb = vr.readTLV() { validFromStr = formatASN1Time(tag: nb.tag, value: nb.value) }
+            if let na = vr.readTLV() { validUntilStr = formatASN1Time(tag: na.tag, value: na.value) }
+        }
+
+        // 5. subject Name (SEQUENCE, tag 0x30)
+        let subjectTLV = tbs.readTLV(expectedTag: 0x30)
+        let subjectCN = subjectTLV.flatMap { extractCommonName(fromNameDER: $0.value) }
+        let isSelfSigned: Bool = {
+            if let issuerRaw = issuerTLV?.value, let subjectRaw = subjectTLV?.value {
+                return issuerRaw == subjectRaw
+            }
+            return true
+        }()
+
+        // 6. subjectPublicKeyInfo SEQUENCE { algorithm AlgorithmIdentifier, subjectPublicKey BIT STRING }
+        var keyAlg: String?
+        if let spkiTLV = tbs.readTLV(expectedTag: 0x30) {
+            var sr = DERReader(data: spkiTLV.value)
+            if let algSeq = sr.readTLV(expectedTag: 0x30) {
+                keyAlg = describePublicKeyAlgorithm(algSeq.value)
+            }
+        }
+
+        return TLSCertificateSummary(
+            sha256Fingerprint: fp,
+            subjectCommonName: subjectCN,
+            issuerCommonName: issuerCN,
+            publicKeyAlgorithm: keyAlg,
+            validFrom: validFromStr,
+            validUntil: validUntilStr,
+            serialNumber: serialHex,
+            isSelfSigned: isSelfSigned
+        )
+    }
+
+    // MARK: - Minimal RFC 5280 / X.690 ASN.1 DER Reader
+
+    /// Strict single-pass ASN.1 DER TLV cursor (ITU-T X.690 Section 8.1).
+    private struct DERReader {
+        let data: Data
+        var offset: Int
+
+        init(data: Data) {
+            self.data = data
+            self.offset = data.startIndex
+        }
+
+        func peekTag() -> UInt8? {
+            guard offset < data.endIndex else { return nil }
+            return data[offset]
+        }
+
+        mutating func readTLV(expectedTag: UInt8? = nil) -> (tag: UInt8, value: Data)? {
+            guard offset < data.endIndex else { return nil }
+            let tag = data[offset]
+            if let expectedTag, tag != expectedTag { return nil }
+            var idx = offset + 1
+            guard idx < data.endIndex else { return nil }
+
+            // Length octets (ITU-T X.690 Section 8.1.3)
+            let lenByte = data[idx]
+            idx += 1
+            let length: Int
+            if (lenByte & 0x80) == 0 {
+                length = Int(lenByte)
+            } else {
+                let count = Int(lenByte & 0x7F)
+                guard count > 0 && count <= 4 && idx + count <= data.endIndex else { return nil }
+                var acc = 0
+                for _ in 0..<count {
+                    acc = (acc << 8) | Int(data[idx])
+                    idx += 1
+                }
+                length = acc
+            }
+
+            guard length >= 0 && idx + length <= data.endIndex else { return nil }
+            let val = data[idx..<(idx + length)]
+            offset = idx + length
+            return (tag, val)
+        }
+    }
+
+    /// Extracts the `id-at-commonName` (OID `2.5.4.3`, DER `55 04 03`) string from an X.509 `Name` SEQUENCE.
+    private static func extractCommonName(fromNameDER nameData: Data) -> String? {
+        let cnOIDBytes = Data([0x55, 0x04, 0x03])
+        var rdnReader = DERReader(data: nameData)
+        while let rdnSet = rdnReader.readTLV(expectedTag: 0x31) {
+            var setReader = DERReader(data: rdnSet.value)
+            while let atv = setReader.readTLV(expectedTag: 0x30) {
+                var atvReader = DERReader(data: atv.value)
+                if let oid = atvReader.readTLV(expectedTag: 0x06),
+                   oid.value == cnOIDBytes,
+                   let val = atvReader.readTLV(),
+                   let str = String(data: val.value, encoding: .utf8),
+                   !str.isEmpty {
+                    return str
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Maps common RFC 5480 / RFC 3279 / RFC 8410 SubjectPublicKeyInfo OIDs to readable labels.
+    private static func describePublicKeyAlgorithm(_ algData: Data) -> String? {
+        var r = DERReader(data: algData)
+        guard let algOID = r.readTLV(expectedTag: 0x06) else { return nil }
+        let paramOID = r.readTLV(expectedTag: 0x06)?.value
+
+        // id-ecPublicKey (1.2.840.10045.2.1)
+        if algOID.value == Data([0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01]) {
+            if paramOID == Data([0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07]) {
+                return "ECDSA P-256"
+            }
+            if paramOID == Data([0x2B, 0x81, 0x04, 0x00, 0x22]) {
+                return "ECDSA P-384"
+            }
+            return "ECDSA"
+        }
+        // rsaEncryption (1.2.840.113549.1.1.1)
+        if algOID.value == Data([0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01]) {
+            return "RSA"
+        }
+        // id-Ed25519 (1.3.101.112)
+        if algOID.value == Data([0x2B, 0x65, 0x70]) {
+            return "Ed25519"
+        }
+        return "X.509 Key"
+    }
+
+    /// Parses RFC 5280 Section 4.1.2.5 `UTCTime` (`0x17`, `YYMMDDHHMMSSZ`) or
+    /// `GeneralizedTime` (`0x18`, `YYYYMMDDHHMMSSZ`) into a concise date string (`MMM d, yyyy`).
+    private static func formatASN1Time(tag: UInt8, value: Data) -> String? {
+        guard let raw = String(data: value, encoding: .ascii) else { return nil }
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.timeZone = TimeZone(secondsFromGMT: 0)
+        if tag == 0x17 {
+            parser.dateFormat = "yyMMddHHmmss'Z'"
+        } else if tag == 0x18 {
+            parser.dateFormat = "yyyyMMddHHmmss'Z'"
+        } else {
+            return nil
+        }
+        guard let date = parser.date(from: raw) else { return nil }
+        let out = DateFormatter()
+        out.locale = Locale(identifier: "en_US_POSIX")
+        out.dateFormat = "MMM d, yyyy"
+        return out.string(from: date)
     }
 
     // MARK: - PEM Helpers
