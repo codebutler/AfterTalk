@@ -347,6 +347,31 @@ struct TrustStoreTests {
 @Suite("P2P Network Number Remapper")
 struct NetworkNumberRemapperTests {
 
+    @Test("Ports sharing a registry never claim the same alias, and a closed port can't release its replacement's")
+    func aliasRegistryKeepsClaimsDistinct() {
+        let registry = NetworkAliasRegistry()
+        let lan = [AppleTalkNetworkRange(start: 100, end: 105)]
+        let portB = NetworkNumberRemapper(), portC = NetworkNumberRemapper(), newPortB = NetworkNumberRemapper()
+
+        // The occupied list never mentions the other port's alias, as when both read it early.
+        let b = registry.updateMappings(of: portB, portID: "b", remoteRanges: lan, occupiedRanges: lan)
+        let c = registry.updateMappings(of: portC, portID: "c", remoteRanges: lan, occupiedRanges: lan)
+        #expect(b.map(\.localAliasRange) == [AppleTalkNetworkRange(start: 40000, end: 40005)])
+        #expect(c.map(\.localAliasRange) == [AppleTalkNetworkRange(start: 40006, end: 40011)])
+
+        // Peer B reconnects before its old port closes: the late release must not free the alias.
+        let newB = registry.updateMappings(of: newPortB, portID: "b", remoteRanges: lan, occupiedRanges: lan)
+        #expect(newB == b)
+        registry.release(portID: "b", remapper: portB)
+        let d = registry.updateMappings(of: NetworkNumberRemapper(), portID: "d", remoteRanges: lan, occupiedRanges: lan)
+        #expect(d.map(\.localAliasRange) == [AppleTalkNetworkRange(start: 40012, end: 40017)])
+
+        // Once its owner releases it, the alias is free again.
+        registry.release(portID: "b", remapper: newPortB)
+        let e = registry.updateMappings(of: NetworkNumberRemapper(), portID: "e", remoteRanges: lan, occupiedRanges: lan)
+        #expect(e == b)
+    }
+
     @Test("Non-colliding range stays identity; colliding range allocates alias & rewrites DDP + NBP + checksum")
     func collisionRemappingAndRewriting() {
         let remapper = NetworkNumberRemapper()

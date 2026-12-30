@@ -508,10 +508,20 @@ struct P2PWebDemoWasm0BridgeTests {
         let linkCA = await peerNet.connect(localPeerID: idC.peerID, remotePeerID: idA.peerID)
 
         let policy = PortForwardingPolicy.trustedPeer(allowAppleShare: true, allowPrinting: false, allowLocalLANBridge: true)
+        let aliasRegistryA = NetworkAliasRegistry()
+        // Both peers advertise network 100. Holding A's answer back makes its two ports act on the
+        // same stale list every time, which used to give both peers one alias and drop a zone.
+        // Like `P2PManager`, each port leaves its own routes out of the list.
+        @Sendable func staleRangesA(excluding peerID: String) async -> [AppleTalkNetworkRange] {
+            let ranges = await routerA.usedNetworkRanges(excludingPortID: "p2p-\(peerID.prefix(12))")
+            try? await Task.sleep(for: .milliseconds(200))
+            return ranges
+        }
         let portAB = P2PRouterPort(
             peerID: idB.peerID, displayName: "ZoneB", policy: policy, link: linkAB,
             localPeerID: idA.peerID, localDisplayName: "ZoneA", localZoneName: "ZoneA",
-            localVirtualNetwork: idA.defaultVirtualNetwork, occupiedRangesProvider: { await routerA.usedNetworkRanges() }
+            localVirtualNetwork: idA.defaultVirtualNetwork, aliasRegistry: aliasRegistryA,
+            occupiedRangesProvider: { await staleRangesA(excluding: idB.peerID) }
         )
         let portBA = P2PRouterPort(
             peerID: idA.peerID, displayName: "ZoneA", policy: policy, link: linkBA,
@@ -521,7 +531,8 @@ struct P2PWebDemoWasm0BridgeTests {
         let portAC = P2PRouterPort(
             peerID: idC.peerID, displayName: "ZoneC", policy: policy, link: linkAC,
             localPeerID: idA.peerID, localDisplayName: "ZoneA", localZoneName: "ZoneA",
-            localVirtualNetwork: idA.defaultVirtualNetwork, occupiedRangesProvider: { await routerA.usedNetworkRanges() }
+            localVirtualNetwork: idA.defaultVirtualNetwork, aliasRegistry: aliasRegistryA,
+            occupiedRangesProvider: { await staleRangesA(excluding: idC.peerID) }
         )
         let portCA = P2PRouterPort(
             peerID: idA.peerID, displayName: "ZoneA", policy: policy, link: linkCA,
@@ -535,16 +546,26 @@ struct P2PWebDemoWasm0BridgeTests {
         try await routerC.attachPort(portCA)
 
         // Wait for A to learn BOTH B and C, and for B and C to learn A.
+        // The peers' `hello` alone already yields three zones through its fallback route, so also wait
+        // until A has mapped the network 100 that each peer advertises afterwards.
+        let lan = AppleTalkNetworkRange(start: 100, end: 100)
+        func aliasOfLAN(_ port: P2PRouterPort) -> AppleTalkNetworkRange? {
+            port.remapper.activeAliases.first { $0.remoteRange == lan }?.localAliasRange
+        }
         let deadline = ContinuousClock.now + .seconds(10)
         while ContinuousClock.now < deadline {
             let snapA = await routerA.snapshot()
             let snapB = await routerB.snapshot()
             let snapC = await routerC.snapshot()
-            if snapA.zones.count == 3 && snapB.zones.count >= 2 && snapC.zones.count >= 2 {
+            if aliasOfLAN(portAB) != nil && aliasOfLAN(portAC) != nil
+                && snapA.zones.count == 3 && snapB.zones.count >= 2 && snapC.zones.count >= 2 {
                 break
             }
             try await Task.sleep(for: .milliseconds(25))
         }
+
+        let aliasB = try #require(aliasOfLAN(portAB)), aliasC = try #require(aliasOfLAN(portAC))
+        #expect(aliasB != aliasC)
 
         let snapA = await routerA.snapshot()
         let snapB = await routerB.snapshot()
