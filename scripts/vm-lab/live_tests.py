@@ -70,6 +70,7 @@ class Desktop:
     appleshare: Point
     laserwriter: Point
     first_choice: Tuple[int, int, int, int]  # First row of the Chooser's list
+    first_zone: Point  # First row of the Chooser's zone list, shown once there is a router
     special_menu: Point
     shut_down_item: Point
     hard_disk: Point
@@ -89,6 +90,7 @@ SYSTEM_755 = Desktop(
     appleshare=(150, 104),
     laserwriter=(245, 222),
     first_choice=(332, 105, 520, 115),
+    first_zone=(120, 237),
     special_menu=(231, 10),
     shut_down_item=(231, 140),
     hard_disk=(597, 50),
@@ -108,6 +110,7 @@ MAC_OS_81 = Desktop(
     appleshare=(104, 154),
     laserwriter=(201, 211),
     first_choice=(292, 152, 420, 162),
+    first_zone=(75, 284),
     special_menu=(181, 10),
     shut_down_item=(181, 103),
     hard_disk=(588, 50),
@@ -116,6 +119,7 @@ MAC_OS_81 = Desktop(
 )
 
 APPLE_MENU = (18, 10)
+ZONE_ROW_HEIGHT = 16
 STICKY_YELLOW = (255, 255, 153)
 WHITE = (255, 255, 255)
 
@@ -172,7 +176,7 @@ class Lab:
         server.wait_for("Press Ctrl+C", 30)
         return server
 
-    def start_peers(self) -> Server:
+    def start_peers(self) -> Dict[str, Server]:
         """Bridge the Mac's network to two friends who connect at the same moment."""
         relay_url = f"ws://127.0.0.1:{self.relay_port}"
         relay_module = REPO_ROOT / "scripts" / "wasm" / "demo" / "test-nostr-relay.mjs"
@@ -186,7 +190,7 @@ class Lab:
 
         def start(name: str, *options: str) -> Server:
             peer = Server(name, [
-                str(self.aft), "p2p", "run", "--relay", relay_url, "--no-stun", "--auto-approve", "--bridge-lan",
+                str(self.aft), "--log-level", "debug", "p2p", "run", "--relay", relay_url, "--no-stun", "--auto-approve", "--bridge-lan",
                 "--status-json", "--name", f"{name}'s Mac", "--zone", name, *options,
             ], self.dir / f"{name.lower()}.log")
             self.servers.append(peer)
@@ -196,13 +200,14 @@ class Lab:
         alice.wait_for('"event":"ready"', 30)
         ready = next(line for line in alice.text().splitlines() if '"event":"ready"' in line)
         code = json.loads(ready)["peerCode"]
+        friends = {}
         for name, seed in FRIENDS.items():
             folder = self.dir / name
-            folder.mkdir()
-            start(name, "--seed-hex", seed, "--no-auto-lan-bridge", "--share", f"{name} Files={folder}", "--trust", code)
+            folder.mkdir(exist_ok=True)
+            friends[name] = start(name, "--seed-hex", seed, "--no-auto-lan-bridge", "--share", f"{name} Files={folder}", "--trust", code)
         for name in FRIENDS:
             alice.wait_for(f'"displayName":"{name}\'s Mac","event":"peer_connected"', 60)
-        return alice
+        return friends
 
     # What a person does on the Mac
 
@@ -239,10 +244,15 @@ class Lab:
         left, top, right, bottom = self.at.first_choice
         self.mac.click((left + right) // 2, (top + bottom) // 2)
 
-    def mount(self, server: Server) -> None:
+    def mount(self, server: Server, volume: str = VOLUME_NAME, zone_row: Optional[int] = None) -> None:
         mac, start = self.mac, server.size()
         self.open_chooser()
         mac.click(*self.at.appleshare)
+        if zone_row is not None:
+            mac.wait_stable()
+            x, y = self.at.first_zone
+            mac.click(x, y + zone_row * ZONE_ROW_HEIGHT)
+            mac.wait_stable(3)
         mac.wait_ink(*self.at.first_choice)
         mac.screenshot("server-in-chooser")
         self.pick_first_choice()
@@ -251,7 +261,7 @@ class Lab:
         mac.act(lambda: mac.key("Return"))
         mac.screenshot("volume-list")
         mac.act(lambda: mac.key("Return"))
-        server.wait_for(f"OpenVol: '{VOLUME_NAME}'", 30, since=start)
+        server.wait_for(f"OpenVol: '{volume}'", 30, since=start)
         self.close_chooser()
         mac.screenshot("mounted")
 
@@ -414,22 +424,15 @@ def test_disconnect_mid_write(lab: Lab) -> None:
 
 def test_friends(lab: Lab) -> None:
     """EXPLORE"""
-    lab.start_peers()
     for name in FRIENDS:
+        (lab.dir / name).mkdir()
         (lab.dir / name / f"From {name}.bin").write_bytes(payload(6, 90_001))
+    friends = lab.start_peers()
     lab.boot()
-    mac = lab.mac
-    x = lab.at.appleshare[0]
-    lab.open_chooser()
-    mac.screenshot("chooser")
-    mac.act(lambda: mac.click(*lab.at.appleshare))
-    mac.wait_stable(3)
-    mac.screenshot("zones")
-    region = lab.at.first_choice
-    for y in range(lab.at.appleshare[1] + 60, lab.at.appleshare[1] + 260, 14):
-        mac.click(x, y)
-        time.sleep(4)
-        mac.screenshot(f"y{y}")
+    for row, name in enumerate(FRIENDS, start=1):  # Row 0 is Alice, the Mac's own zone
+        lab.mount(friends[name], f"{name} Files", row)
+    lab.mac.wait_stable(3)
+    lab.mac.screenshot("both")
 
 
 TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
