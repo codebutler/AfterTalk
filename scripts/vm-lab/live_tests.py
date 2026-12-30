@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import json
 import os
 import random
 import shutil
@@ -26,6 +27,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from live_mac import (  # noqa: E402
+    REPO_ROOT,
     HFSDisk,
     LiveMacError,
     Mac,
@@ -39,6 +41,13 @@ from live_mac import (  # noqa: E402
 SERVER_NAME = "AfterTalk"
 VOLUME_NAME = "AfterTalk Shared"
 PRINTER_NAME = "AfterTalk LaserWriter"
+
+# Peer identities found by trial so that both friends advertise AppleTalk network 12511
+# (`NodeIdentity.defaultVirtualNetwork` hashes the public key) and one of them needs an alias.
+FRIENDS = {
+    "Bob": "e24e11787de370252be17ade26ac788a0adf4790bcd187e398a0fd283db73ad5",
+    "Carol": "7551dbef435dac8c7d553f7b483281b8ddef052446505d6f608e610acfe02826",
+}
 
 # The tests run as root, so their files stay out of /tmp, where any user could plant some first.
 ROOT = Path("/var/cache/aft-live")
@@ -131,6 +140,7 @@ class Lab:
         self.network = Network(f"aft{index}")
         self.shots = shots / name
         self.mac = Mac(desktop.machine, self.network, self.dir, cache, self.shots, 70 + index)
+        self.relay_port = 7700 + index
         self.servers: List[Server] = []
 
     def __enter__(self) -> "Lab":
@@ -161,6 +171,38 @@ class Lab:
         self.servers.append(server)
         server.wait_for("Press Ctrl+C", 30)
         return server
+
+    def start_peers(self) -> Server:
+        """Bridge the Mac's network to two friends who connect at the same moment."""
+        relay_url = f"ws://127.0.0.1:{self.relay_port}"
+        relay_module = REPO_ROOT / "scripts" / "wasm" / "demo" / "test-nostr-relay.mjs"
+        relay = Server("relay", [
+            "node", "--input-type=module", "-e",
+            f"import {{ startLocalNostrRelay }} from '{relay_module.as_uri()}';"
+            f"await startLocalNostrRelay({{ port: {self.relay_port}, host: '127.0.0.1' }}); console.log('listening');",
+        ], self.dir / "relay.log")
+        self.servers.append(relay)
+        relay.wait_for("listening", 15)
+
+        def start(name: str, *options: str) -> Server:
+            peer = Server(name, [
+                str(self.aft), "p2p", "run", "--relay", relay_url, "--no-stun", "--auto-approve", "--bridge-lan",
+                "--status-json", "--name", f"{name}'s Mac", "--zone", name, *options,
+            ], self.dir / f"{name.lower()}.log")
+            self.servers.append(peer)
+            return peer
+
+        alice = start("Alice", "--seed-hex", "a1" * 32, "--interface", self.network.add_host_port("p2p"))
+        alice.wait_for('"event":"ready"', 30)
+        ready = next(line for line in alice.text().splitlines() if '"event":"ready"' in line)
+        code = json.loads(ready)["peerCode"]
+        for name, seed in FRIENDS.items():
+            folder = self.dir / name
+            folder.mkdir()
+            start(name, "--seed-hex", seed, "--no-auto-lan-bridge", "--share", f"{name} Files={folder}", "--trust", code)
+        for name in FRIENDS:
+            alice.wait_for(f'"displayName":"{name}\'s Mac","event":"peer_connected"', 60)
+        return alice
 
     # What a person does on the Mac
 
@@ -370,7 +412,31 @@ def test_disconnect_mid_write(lab: Lab) -> None:
     expect_same("Untouched file", lab.share.joinpath("Keep.bin").read_bytes(), payload(4, 200_000))
 
 
+def test_friends(lab: Lab) -> None:
+    """EXPLORE"""
+    lab.start_peers()
+    for name in FRIENDS:
+        (lab.dir / name / f"From {name}.bin").write_bytes(payload(6, 90_001))
+    lab.boot()
+    mac = lab.mac
+    x = lab.at.appleshare[0]
+    lab.open_chooser()
+    mac.screenshot("chooser")
+    mac.act(lambda: mac.click(*lab.at.appleshare))
+    mac.wait_stable(3)
+    mac.screenshot("zones")
+    region = lab.at.first_choice
+    for y in range(lab.at.appleshare[1] + 60, lab.at.appleshare[1] + 260, 14):
+        mac.click(x, y)
+        time.sleep(4)
+        mac.screenshot(f"y{y}")
+
+
 TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
+    "friends-7.5.5": (test_friends, SYSTEM_755),
+    "friends-8.1": (test_friends, MAC_OS_81),
+}
+OTHER_TESTS = {
     "copy-7.5.5": (test_mount_and_copy, SYSTEM_755),
     "print-7.5.5": (test_print, SYSTEM_755),
     "disconnect-7.5.5": (test_disconnect_mid_write, SYSTEM_755),
