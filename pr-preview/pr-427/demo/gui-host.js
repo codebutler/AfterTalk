@@ -560,6 +560,21 @@ async function boot() {
       }
       return 0;
     },
+    aftertalk_admin_connect_p2p(keyPtr, keyLen, peerPtr, peerLen) {
+      if (typeof bootCfg.onAdminConnectP2P === 'function') {
+        const adminKey = readUTF8(keyPtr, keyLen);
+        const daemonPeerID = readUTF8(peerPtr, peerLen);
+        return bootCfg.onAdminConnectP2P({ adminKey, daemonPeerID }) ? 1 : 0;
+      }
+      return 0;
+    },
+    aftertalk_admin_browse_path(pathPtr, pathLen) {
+      if (typeof bootCfg.onAdminBrowsePath === 'function') {
+        const pathStr = readUTF8(pathPtr, pathLen);
+        return bootCfg.onAdminBrowsePath(pathStr) ? 1 : 0;
+      }
+      return 0;
+    },
     aftertalk_admin_disconnect() {
       if (typeof bootCfg.onAdminDisconnect === 'function') {
         bootCfg.onAdminDisconnect();
@@ -900,6 +915,23 @@ async function boot() {
       const ok = withWasmBytes(bytes, (ptr, len) => exports.wasi_gui_admin_apply_live_session(ptr, len)) !== 0;
       wakeRenderer();
       return ok;
+    },
+    applyAdminDirectoryListing(listingObj) {
+      if (typeof exports?.wasi_gui_admin_apply_directory_listing !== 'function') return false;
+      const bytes = encoder.encode(JSON.stringify(listingObj || {}));
+      const ok = withWasmBytes(bytes, (ptr, len) => exports.wasi_gui_admin_apply_directory_listing(ptr, len)) !== 0;
+      wakeRenderer();
+      return ok;
+    },
+    openAdminSettings(paneIndex = 0) {
+      if (typeof exports?.wasi_gui_admin_open_settings !== 'function') return;
+      exports.wasi_gui_admin_open_settings(Number(paneIndex) || 0);
+      wakeRenderer();
+    },
+    openAdminFolderBrowser() {
+      if (typeof exports?.wasi_gui_admin_open_folder_browser !== 'function') return;
+      exports.wasi_gui_admin_open_folder_browser();
+      wakeRenderer();
     },
     setAdminError(message) {
       if (typeof exports?.wasi_gui_admin_set_error !== 'function') return;
