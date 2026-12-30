@@ -84,7 +84,7 @@ rm -f "$ASKPASS"
 5. Collapse Finder's `Favorites` section (`SidebarPlacesSectionDisclosedState = false`, `SidebarDevicesSectionDisclosedState = true`) and set `SidebarWidth2 = 204` so **`Locations → Quadra 800 HD ⏏`** fits unclipped inside the `673×320` window.
 6. Ensure Finder is **actively focused** (`set index of w to 1`, `activate`) so traffic lights are vibrant red/yellow/green (never grayed-out unfocused chrome). Use `id of front Finder window` directly as the `CGWindowID` for `screencapture -x -l "$WID"` (avoiding `CGWindowListCopyWindowInfo`).
 7. Always restore the VM's original `dark mode`, close Finder windows, detach `$ATTACHED_DEV`, remove shadow/temp files, and write the `.done` sentinel inside a `trap cleanup EXIT`.
-8. Standalone VM script: [`scripts/capture-macos-hero-vm.sh`](../../scripts/capture-macos-hero-vm.sh) — updates both `docs/screenshots/aftertalk-action{,-dark}.png` and the standalone window-only Light & Dark Finder PNGs at `website/public/gui/{light,dark}/macos-finder-mounted.png`.
+8. Standalone VM script: [`scripts/capture-macos-hero-vm.sh`](../../scripts/capture-macos-hero-vm.sh) — updates both `docs/screenshots/aftertalk-action{,-dark}.png` and the standalone window-only Light & Dark Finder PNGs at `website/public/gui/{light,dark}/macos-finder-mounted.png`. Pass `--reuse-vm-captures` on a host macOS machine to run **100% headlessly** (skips all Finder/`osascript`/`screencapture` calls, captures fresh Light & Dark AfterTalk Platinum windows via offscreen Metal, and recomposites them onto the committed VM-captured Finder windows and 54px AfterTalk menu bar strips).
 
 ---
 
@@ -186,6 +186,12 @@ To keep the live Starlight documentation website (`website/public/gui/{light,dar
 
 # Also rebuild AfterTalkGUI.wasm via Docker and refresh Browser /admin/ Light & Dark PNGs (all 74 pairs)
 ./scripts/generate-screenshot-review.sh --sync-website --with-wasm
+
+# Refresh the 4 README / homepage hero composites 100% headlessly (macOS + Ubuntu Wayland)
+./scripts/capture-macos-hero-vm.sh --reuse-vm-captures
+./scripts/test-wayland-headless.sh --docker --hero \
+  --out docs/screenshots/aftertalk-linux.png \
+  --out-dark docs/screenshots/aftertalk-linux-dark.png
 
 # Verify website links, frontmatter, and assets before committing
 cd website && bun install --frozen-lockfile && bun run build && bun run check
