@@ -406,6 +406,25 @@ public actor RemoteAdminClient {
         failAllPending(with: DaemonError.operationFailed("Remote daemon connection closed."))
     }
 
+    /// Attaches a ``BinaryTunnelMultiplexer`` to this client's Plane 2 frames so
+    /// callers can open `.mcp`, `.fileUpload`, `.fileDownload`, and protocol tunnels.
+    public func makeBinaryTunnelMultiplexer(
+        onOpenChannel: BinaryTunnelMultiplexer.OpenHandler? = nil
+    ) -> BinaryTunnelMultiplexer {
+        let mux = BinaryTunnelMultiplexer(
+            isClient: true,
+            sendRawFrame: { [weak self] frame in
+                guard let self else { throw DaemonError.operationFailed("RemoteAdminClient deallocated.") }
+                try await self.sendBinaryTunnelFrame(frame)
+            },
+            onOpenChannel: onOpenChannel
+        )
+        self.onBinaryTunnelFrame = { frame in
+            await mux.handleIncomingFrame(frame)
+        }
+        return mux
+    }
+
     /// Sends a raw Plane 2 binary tunnel frame directly onto the underlying transport.
     public func sendBinaryTunnelFrame(_ frame: Data) async throws {
         guard !isClosed else { throw DaemonError.operationFailed("Remote admin client is closed.") }
@@ -485,8 +504,11 @@ public enum AdminDirectHandshakeAck: Codable, Equatable, Sendable {
 }
 
 /// SwiftNIO non-blocking length-prefixed framing server exposing ``RemoteAdminDispatcher``
-/// on a local TCP endpoint (never blocks Swift's cooperative thread pool).
+/// and a per-session ``BinaryTunnelMultiplexer`` on a local TCP endpoint (never blocks
+/// Swift's cooperative thread pool).
 public actor LocalAdminControlServer {
+    public typealias TunnelOpenHandler = @Sendable (BinaryTunnelChannel, BinaryTunnelOpenRequest, AdminRole) async -> BinaryTunnelOpenAck
+
     private let dispatcher: RemoteAdminDispatcher
     private let daemonIdentity: NodeIdentity
     private let bindHost: String
@@ -494,33 +516,31 @@ public actor LocalAdminControlServer {
     private let group: MultiThreadedEventLoopGroup
     private var serverChannel: (any Channel)?
     public private(set) var boundPort: UInt16 = 0
-    private var onBinaryTunnelFrame: (@Sendable (Data, @escaping @Sendable (Data) async throws -> Void) async -> Void)?
+    private var onOpenTunnelChannel: TunnelOpenHandler?
 
     public init(
         dispatcher: RemoteAdminDispatcher,
         daemonIdentity: NodeIdentity,
         bindHost: String = "127.0.0.1",
         port: UInt16 = 0,
-        onBinaryTunnelFrame: (@Sendable (Data, @escaping @Sendable (Data) async throws -> Void) async -> Void)? = nil
+        onOpenTunnelChannel: TunnelOpenHandler? = nil
     ) {
         self.dispatcher = dispatcher
         self.daemonIdentity = daemonIdentity
         self.bindHost = bindHost
         self.requestedPort = port
         self.group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        self.onBinaryTunnelFrame = onBinaryTunnelFrame
+        self.onOpenTunnelChannel = onOpenTunnelChannel
     }
 
-    public func setBinaryTunnelHandler(
-        _ handler: (@Sendable (Data, @escaping @Sendable (Data) async throws -> Void) async -> Void)?
-    ) {
-        self.onBinaryTunnelFrame = handler
+    public func setTunnelOpenHandler(_ handler: TunnelOpenHandler?) {
+        self.onOpenTunnelChannel = handler
     }
 
     public func start() async throws -> UInt16 {
         let disp = dispatcher
         let identity = daemonIdentity
-        let tunnelHandler = onBinaryTunnelFrame
+        let openHandler = onOpenTunnelChannel
 
         let bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(.backlog, value: 64)
@@ -532,11 +552,11 @@ public actor LocalAdminControlServer {
                 return channel.pipeline.addHandler(handler).map {
                     let transport = NIOAdminFrameTransport(channel: channel, incomingFrames: stream)
                     Task {
-                        await Self.handleClientSession(
+                        await Self.runAdminSession(
                             transport: transport,
                             dispatcher: disp,
                             daemonIdentity: identity,
-                            onBinaryTunnelFrame: tunnelHandler
+                            onOpenTunnelChannel: openHandler
                         )
                     }
                 }
@@ -556,11 +576,11 @@ public actor LocalAdminControlServer {
         try? await group.shutdownGracefully()
     }
 
-    internal static func handleClientSession(
+    internal static func runAdminSession(
         transport: any AdminFrameTransport,
         dispatcher: RemoteAdminDispatcher,
         daemonIdentity: NodeIdentity,
-        onBinaryTunnelFrame: (@Sendable (Data, @escaping @Sendable (Data) async throws -> Void) async -> Void)?
+        onOpenTunnelChannel: TunnelOpenHandler?
     ) async {
         var iterator = transport.incomingFrames.makeAsyncIterator()
         guard let firstFrame = await iterator.next() else {
@@ -627,6 +647,29 @@ public actor LocalAdminControlServer {
             return
         }
 
+        // Per-session Plane 2 BinaryTunnelMultiplexer (handles file_upload, file_download, mcp, and protocol tunnels).
+        let sessionRole = role
+        let mux = BinaryTunnelMultiplexer(
+            isClient: false,
+            sendRawFrame: { frame in
+                try await transport.sendFrame(frame)
+            },
+            onOpenChannel: { channel, req in
+                let cfg = await dispatcher.currentConfig()
+                switch req.kind {
+                case .fileUpload:
+                    return ChunkedFileTransfer.acceptUpload(channel: channel, request: req, config: cfg, role: sessionRole)
+                case .fileDownload:
+                    return ChunkedFileTransfer.acceptDownload(channel: channel, request: req, config: cfg)
+                default:
+                    if let custom = onOpenTunnelChannel {
+                        return await custom(channel, req, sessionRole)
+                    }
+                    return BinaryTunnelOpenAck(ok: false, error: "Unsupported tunnel kind '\(req.kind.rawValue)'.")
+                }
+            }
+        )
+
         // Dispatch subsequent CBOR control frames and Plane 2 binary tunnel frames.
         while let frame = await iterator.next() {
             guard let kind = AdminWireFraming.peekKind(frame) else { continue }
@@ -640,11 +683,10 @@ public actor LocalAdminControlServer {
                     }
                 }
             case .binaryTunnel:
-                await onBinaryTunnelFrame?(frame) { reply in
-                    try await transport.sendFrame(reply)
-                }
+                await mux.handleIncomingFrame(frame)
             }
         }
+        await mux.closeAll()
         await transport.close()
     }
 }

@@ -13,6 +13,7 @@ import CImGui
 import SwiftImGui
 import AFPProtocol
 import AfterTalkClient
+import AfterTalkDaemon
 import AppleTalkP2P
 import ClassicMacArchives
 import Utilities
@@ -78,6 +79,33 @@ func wasi_gui_storage_set(
     _ valLen: Int32
 )
 
+@_extern(wasm, module: "aftertalk_gui", name: "aftertalk_admin_connect_lan")
+func aftertalk_admin_connect_lan(
+    _ urlPtr: UnsafeRawPointer?,
+    _ urlLen: Int32,
+    _ fpPtr: UnsafeRawPointer?,
+    _ fpLen: Int32,
+    _ keyPtr: UnsafeRawPointer?,
+    _ keyLen: Int32
+) -> Int32
+
+@_extern(wasm, module: "aftertalk_gui", name: "aftertalk_admin_connect_p2p")
+func aftertalk_admin_connect_p2p(
+    _ keyPtr: UnsafeRawPointer?,
+    _ keyLen: Int32,
+    _ peerPtr: UnsafeRawPointer?,
+    _ peerLen: Int32
+) -> Int32
+
+@_extern(wasm, module: "aftertalk_gui", name: "aftertalk_admin_browse_path")
+func aftertalk_admin_browse_path(
+    _ pathPtr: UnsafeRawPointer?,
+    _ pathLen: Int32
+) -> Int32
+
+@_extern(wasm, module: "aftertalk_gui", name: "aftertalk_admin_disconnect")
+func aftertalk_admin_disconnect()
+
 // Feature-specific host imports (`aftertalk_eth_tx`, `wasi_fs_*`, `aftertalk_print_job_*`,
 // `aftertalk_yorefs_*`) are co-located in their owning `WASI*.swift` files.
 // MARK: - Browser Asset & Runtime Registry
@@ -99,6 +127,8 @@ enum WASIAssetRegistry {
     nonisolated(unsafe) static var isBrowserFocused: Bool = true
     nonisolated(unsafe) static var pendingDroppedFiles: [(name: String, data: Data, dropPos: ImVec2?)] = []
     nonisolated(unsafe) static var hostWorkArea: WASIHostWorkArea? = nil
+    nonisolated(unsafe) static var isRemoteAdminMode: Bool = false
+    nonisolated(unsafe) static var pendingAdminPrefillKey: String? = nil
 
     static func log(_ level: Int32, _ message: String) {
         let bytes = Array(message.utf8)
@@ -207,6 +237,50 @@ enum WASIAssetRegistry {
         bytes.withUnsafeBytes { buf in
             aftertalk_yorefs_reveal(buf.baseAddress, Int32(buf.count))
         }
+    }
+
+    static func requestAdminConnectLAN(url: String, tlsFingerprint: String, adminKey: String) -> Bool {
+        let urlBytes = Array(url.utf8)
+        let fpBytes = Array(tlsFingerprint.utf8)
+        let keyBytes = Array(adminKey.utf8)
+        let handled = urlBytes.withUnsafeBytes { uBuf in
+            fpBytes.withUnsafeBytes { fBuf in
+                keyBytes.withUnsafeBytes { kBuf in
+                    aftertalk_admin_connect_lan(
+                        uBuf.baseAddress, Int32(uBuf.count),
+                        fBuf.baseAddress, Int32(fBuf.count),
+                        kBuf.baseAddress, Int32(kBuf.count)
+                    )
+                }
+            }
+        }
+        return handled != 0
+    }
+
+    static func requestAdminConnectP2P(adminKey: String, daemonPeerID: String) -> Bool {
+        let keyBytes = Array(adminKey.utf8)
+        let peerBytes = Array(daemonPeerID.utf8)
+        let handled = keyBytes.withUnsafeBytes { kBuf in
+            peerBytes.withUnsafeBytes { pBuf in
+                aftertalk_admin_connect_p2p(
+                    kBuf.baseAddress, Int32(kBuf.count),
+                    pBuf.baseAddress, Int32(pBuf.count)
+                )
+            }
+        }
+        return handled != 0
+    }
+
+    static func requestAdminBrowsePath(path: String?) -> Bool {
+        let pathBytes = Array((path ?? "").utf8)
+        let handled = pathBytes.withUnsafeBytes { buf in
+            aftertalk_admin_browse_path(buf.baseAddress, Int32(buf.count))
+        }
+        return handled != 0
+    }
+
+    static func notifyAdminDisconnect() {
+        aftertalk_admin_disconnect()
     }
 }
 
@@ -348,11 +422,12 @@ private struct BrowserDesktopScene: Scene {
     let appState: AppState
 
     func render() {
-        // Render authentic Classic Mac OS 9 Platinum top menu bar in standalone browser mode;
-        // in desktop virtual LAN overlay mode or when a multi-window host supplies an explicit
-        // desktop working area, the host shell owns the top bar / taskbar chrome so every
-        // AfterTalk window floats directly on the desktop.
-        if !WASIVirtualEnvironment.isVirtualLANMode && WASIAssetRegistry.hostWorkArea == nil {
+        // Render authentic Classic Mac OS 9 Platinum top menu bar in standalone browser demo mode;
+        // omit the fake menu bar in Browser Admin (`/admin/`), desktop virtual LAN overlay mode,
+        // or when a multi-window host supplies an explicit desktop working area.
+        if !WASIVirtualEnvironment.isVirtualLANMode
+            && !WASIAssetRegistry.isRemoteAdminMode
+            && WASIAssetRegistry.hostWorkArea == nil {
             renderPlatinumMenuBar()
         }
 
@@ -826,6 +901,297 @@ func wasi_gui_register_icon_rgba(
     WASIAssetRegistry.iconsRGBA[name] = (rgba: bytes, width: Int(width), height: Int(height))
 }
 
+/// Enables standalone Browser Admin mode (`/admin/`), skipping local virtual Mac
+/// emulation and launching straight into the real Platinum `Connect to Remote Host`
+/// 3-line key pairing dialog on the WebGL2 canvas. Call before `wasi_gui_init`.
+@_expose(wasm, "wasi_gui_set_admin_mode")
+@_cdecl("wasi_gui_set_admin_mode")
+func wasi_gui_set_admin_mode(_ enabled: Int32) {
+    WASIAssetRegistry.isRemoteAdminMode = (enabled != 0)
+}
+
+/// Pre-fills the 3-line `Admin Key or Link:` box (from `#key=...` or `#aftertalk://admin/...`
+/// hash fragments) either before `wasi_gui_init` or live on `hashchange`.
+@_expose(wasm, "wasi_gui_set_admin_prefill_key")
+@_cdecl("wasi_gui_set_admin_prefill_key")
+func wasi_gui_set_admin_prefill_key(_ ptr: UnsafeRawPointer?, _ len: Int32) {
+    let key = wasiUTF8String(ptr, len)
+    WASIAssetRegistry.pendingAdminPrefillKey = key
+    MainActor.assumeIsolated {
+        guard let state = wasiAppState else { return }
+        state.hostSwitcherKeyDraft = key
+        state.hostSwitcherError = ""
+        if !state.hostSessionMode.isRemote {
+            state.showHostSwitcher = true
+            SetWindowFocus.now(AfterTalkWindowID.hostSwitcher)
+        }
+    }
+}
+
+/// Triggers remote admin pairing/connection with the supplied `aftadmin1...` or
+/// `aftertalk://admin/...` key inside the live `AppState`. Returns `1` on success.
+@_expose(wasm, "wasi_gui_admin_connect_key")
+@_cdecl("wasi_gui_admin_connect_key")
+func wasi_gui_admin_connect_key(_ ptr: UnsafeRawPointer?, _ len: Int32) -> Int32 {
+    let key = wasiUTF8String(ptr, len)
+    return MainActor.assumeIsolated {
+        guard let state = wasiAppState else { return 0 }
+        return state.connectWithAdminKey(key) ? 1 : 0
+    }
+}
+
+/// Returns `1` when attached to a remote AfterTalk daemon, `0` otherwise.
+@_expose(wasm, "wasi_gui_admin_is_connected")
+@_cdecl("wasi_gui_admin_is_connected")
+func wasi_gui_admin_is_connected() -> Int32 {
+    MainActor.assumeIsolated {
+        guard let state = wasiAppState else { return 0 }
+        return state.hostSessionMode.isRemote ? 1 : 0
+    }
+}
+
+/// Expands or collapses the `Direct LAN Connection (Advanced)` disclosure in
+/// `HostSwitcherDialog` / `RemoteAdminKeyInputPanel`.
+@_expose(wasm, "wasi_gui_admin_set_advanced_lan")
+@_cdecl("wasi_gui_admin_set_advanced_lan")
+func wasi_gui_admin_set_advanced_lan(_ open: Int32) {
+    MainActor.assumeIsolated {
+        guard let state = wasiAppState else { return }
+        state.hostSwitcherShowAdvancedLAN = (open != 0)
+    }
+}
+
+/// Populates the Direct LAN WebSocket URL draft (used by headless E2E harnesses).
+@_expose(wasm, "wasi_gui_admin_set_lan_draft")
+@_cdecl("wasi_gui_admin_set_lan_draft")
+func wasi_gui_admin_set_lan_draft(
+    _ urlPtr: UnsafeRawPointer?,
+    _ urlLen: Int32,
+    _ fpPtr: UnsafeRawPointer?,
+    _ fpLen: Int32
+) {
+    let urlStr = wasiUTF8String(urlPtr, urlLen)
+    _ = (fpPtr, fpLen)
+    MainActor.assumeIsolated {
+        guard let state = wasiAppState else { return }
+        state.hostSwitcherLANURLDraft = urlStr
+    }
+}
+
+/// Triggers `connectViaDirectLAN` using the current LAN URL and optional Admin Key
+/// drafts inside `AppState`. Returns `1` on acceptance/dispatch.
+@_expose(wasm, "wasi_gui_admin_connect_lan")
+@_cdecl("wasi_gui_admin_connect_lan")
+func wasi_gui_admin_connect_lan() -> Int32 {
+    MainActor.assumeIsolated {
+        guard let state = wasiAppState else { return 0 }
+        return state.connectViaDirectLAN(
+            urlString: state.hostSwitcherLANURLDraft,
+            adminKey: state.hostSwitcherKeyDraft
+        ) ? 1 : 0
+    }
+}
+
+private struct WASILiveAdminServicePayload: Decodable {
+    var id: String
+    var kind: String
+    var state: String
+    var serverName: String?
+}
+
+private struct WASILiveAdminSessionPayload: Decodable {
+    var hostName: String
+    var hostID: String
+    var daemonPeerID: String
+    var role: String
+    var transport: String?
+    var lanAddress: String?
+    var platform: String?
+    var afterTalkVersion: String?
+    var supportsEtherTalk: Bool?
+    var supportsNetBoot: Bool?
+    var supportsAirPrint: Bool?
+    var supportsFUSE: Bool?
+    var supportsFSKit: Bool?
+    var supportsMCPTunnel: Bool?
+    var supportsP2P: Bool?
+    var supportsLANFallback: Bool?
+    var services: [WASILiveAdminServicePayload]?
+}
+
+/// Applies a live authenticated remote daemon session (returned over real WebSocket /
+/// WebRTC CBOR handshake + `getStatus`) directly into `AppState` and transitions the
+/// Platinum UI into `AfterTalk — <Host>`.
+@_expose(wasm, "wasi_gui_admin_apply_live_session")
+@_cdecl("wasi_gui_admin_apply_live_session")
+func wasi_gui_admin_apply_live_session(_ jsonPtr: UnsafeRawPointer?, _ jsonLen: Int32) -> Int32 {
+    guard let jsonPtr, jsonLen > 0 else { return 0 }
+    let data = Data(bytes: jsonPtr, count: Int(jsonLen))
+    guard let payload = try? JSONDecoder().decode(WASILiveAdminSessionPayload.self, from: data) else {
+        return 0
+    }
+    MainActor.assumeIsolated {
+        guard let state = wasiAppState else { return }
+        let role: AdminRole = (payload.role == "read_only") ? .readOnly : .admin
+        let transport: RemoteHostTransportKind = (payload.transport == "lan_https") ? .lanHTTPS : .p2pDirect
+        let saved = SavedRemoteHost(
+            hostName: payload.hostName,
+            hostID: payload.hostID,
+            daemonPeerID: payload.daemonPeerID,
+            daemonFingerprint: String(payload.daemonPeerID.prefix(8)).uppercased(),
+            role: role,
+            preferredTransport: transport,
+            lanAddress: payload.lanAddress
+        )
+        state.upsertSavedRemoteHost(saved)
+        let caps = DaemonHostCapabilities(
+            platform: payload.platform ?? "Linux",
+            hostName: payload.hostName,
+            hostID: payload.hostID,
+            afterTalkVersion: payload.afterTalkVersion ?? "1.0.0",
+            supportsEtherTalk: payload.supportsEtherTalk ?? true,
+            supportsNetBoot: payload.supportsNetBoot ?? true,
+            supportsAirPrint: payload.supportsAirPrint ?? true,
+            supportsFUSE: payload.supportsFUSE ?? true,
+            supportsFSKit: payload.supportsFSKit ?? false,
+            supportsMCPTunnel: payload.supportsMCPTunnel ?? true,
+            supportsP2P: payload.supportsP2P ?? true,
+            supportsLANFallback: payload.supportsLANFallback ?? true
+        )
+        let summaries: [DaemonServiceSummary] = (payload.services ?? []).compactMap { svc in
+            guard let kind = DaemonServiceKind(rawValue: svc.kind) else { return nil }
+            let st = DaemonServiceState(rawValue: svc.state) ?? .running
+            return DaemonServiceSummary(id: svc.id, kind: kind, state: st)
+        }
+        state.attachRemoteSession(
+            savedHost: saved,
+            connectionState: .connected,
+            capabilities: caps,
+            remoteServices: summaries
+        )
+        // Hydrate live remote daemon service indicators into Settings tabs
+        let afpRunning = summaries.contains { $0.kind == .afpServer && $0.state == .running }
+        state.fileSharingService.isRunning = afpRunning
+        if let afpName = (payload.services ?? []).first(where: { $0.kind == "afp_server" })?.serverName, !afpName.isEmpty {
+            state.fileSharingService.serverName = afpName
+        } else {
+            state.fileSharingService.serverName = payload.hostName
+        }
+        state.remoteManagementService.isRunning = true
+        state.remoteManagementService.allowP2P = caps.supportsP2P
+        state.remoteManagementService.allowMCPTunneling = caps.supportsMCPTunnel
+        state.remoteManagementService.lanFallbackEnabled = caps.supportsLANFallback
+
+        state.hostSwitcherKeyDraft = ""
+        state.hostSwitcherLANURLDraft = ""
+        state.hostSwitcherError = ""
+        state.showHostSwitcher = false
+        state.showMainWindow = true
+        SetWindowFocus.now(AfterTalkWindowID.main)
+    }
+    return 1
+}
+
+private struct WASIRemoteDirEntryPayload: Decodable {
+    var name: String
+    var fullPath: String
+    var isDirectory: Bool
+    var sizeBytes: UInt64?
+    var isReadable: Bool?
+    var isWritable: Bool?
+}
+
+private struct WASIRemoteDirListingPayload: Decodable {
+    var path: String
+    var parentPath: String?
+    var allowedRoots: [String]?
+    var entries: [WASIRemoteDirEntryPayload]
+    var error: String?
+}
+
+/// Applies a live `browseHostPath` directory listing received over WebRTC `"admin"`
+/// CBOR RPC directly into `appState.remoteFolderBrowser`.
+@_expose(wasm, "wasi_gui_admin_apply_directory_listing")
+@_cdecl("wasi_gui_admin_apply_directory_listing")
+func wasi_gui_admin_apply_directory_listing(_ jsonPtr: UnsafeRawPointer?, _ jsonLen: Int32) -> Int32 {
+    guard let jsonPtr, jsonLen > 0 else { return 0 }
+    let data = Data(bytes: jsonPtr, count: Int(jsonLen))
+    guard let payload = try? JSONDecoder().decode(WASIRemoteDirListingPayload.self, from: data) else {
+        return 0
+    }
+    MainActor.assumeIsolated {
+        guard let state = wasiAppState else { return }
+        if let err = payload.error, !err.isEmpty {
+            state.remoteFolderBrowser.errorMessage = err
+            state.remoteFolderBrowser.isLoading = false
+            return
+        }
+        state.remoteFolderBrowser.currentPath = payload.path
+        state.remoteFolderBrowser.parentPath = payload.parentPath
+        state.remoteFolderBrowser.allowedRoots = payload.allowedRoots ?? []
+        state.remoteFolderBrowser.entries = payload.entries.map { e in
+            RemoteHostDirectoryEntry(
+                name: e.name,
+                fullPath: e.fullPath,
+                isDirectory: e.isDirectory,
+                sizeBytes: e.sizeBytes ?? 0,
+                isReadable: e.isReadable ?? true,
+                isWritable: e.isWritable ?? true
+            )
+        }
+        state.remoteFolderBrowser.selectedIndex = payload.entries.isEmpty ? -1 : 0
+        state.remoteFolderBrowser.errorMessage = ""
+        state.remoteFolderBrowser.isLoading = false
+    }
+    return 1
+}
+
+/// Opens Settings on the specified pane index (`0` = AppleShare / File Sharing,
+/// `14` = Remote Management) in Browser Admin mode.
+@_expose(wasm, "wasi_gui_admin_open_settings")
+@_cdecl("wasi_gui_admin_open_settings")
+func wasi_gui_admin_open_settings(_ paneIndex: Int32) {
+    MainActor.assumeIsolated {
+        guard let state = wasiAppState else { return }
+        state.selectedSettingsTab = paneIndex
+        state.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
+    }
+}
+
+/// Opens the Classic Platinum `Choose Folder on <Host>` modal and triggers a live
+/// CBOR `browseHostPath` RPC over WebRTC.
+@_expose(wasm, "wasi_gui_admin_open_folder_browser")
+@_cdecl("wasi_gui_admin_open_folder_browser")
+func wasi_gui_admin_open_folder_browser() {
+    MainActor.assumeIsolated {
+        guard let state = wasiAppState else { return }
+        state.openRemoteFolderBrowser(initialPath: nil) { _ in }
+    }
+}
+
+/// Displays a live daemon/transport error inside the Platinum `Connect to Remote Host` dialog.
+@_expose(wasm, "wasi_gui_admin_set_error")
+@_cdecl("wasi_gui_admin_set_error")
+func wasi_gui_admin_set_error(_ ptr: UnsafeRawPointer?, _ len: Int32) {
+    let msg = wasiUTF8String(ptr, len)
+    MainActor.assumeIsolated {
+        guard let state = wasiAppState else { return }
+        state.hostSwitcherError = msg
+        state.showHostSwitcher = true
+        SetWindowFocus.now(AfterTalkWindowID.hostSwitcher)
+    }
+}
+
+/// Disconnects the current remote host session cleanly (returning `/admin/` to pairing).
+@_expose(wasm, "wasi_gui_admin_disconnect")
+@_cdecl("wasi_gui_admin_disconnect")
+func wasi_gui_admin_disconnect() {
+    MainActor.assumeIsolated {
+        wasiAppState?.disconnectRemoteHost()
+    }
+}
+
 /// Initializes the Swift concurrency reactor, `AppState`, live in-browser AppleTalk/AFP 2.2
 /// virtual environment, and Dear ImGui + Platinum WebGL2 context.
 @_expose(wasm, "wasi_gui_init")
@@ -853,7 +1219,17 @@ func wasi_gui_init(
         let appState = AppState()
         appState.hasCompletedSetupWizard = true
         appState.showSetupWizard = false
-        appState.showMainWindow = true
+        if WASIAssetRegistry.isRemoteAdminMode {
+            // Standalone Browser Admin (`/admin/`): start cleanly on the real Swift/ImGui
+            // 3-line Platinum `Connect to Remote Host` dialog with zero local virtual Macs.
+            appState.showMainWindow = false
+            appState.showHostSwitcher = true
+            if let prefill = WASIAssetRegistry.pendingAdminPrefillKey, !prefill.isEmpty {
+                appState.hostSwitcherKeyDraft = prefill
+            }
+        } else {
+            appState.showMainWindow = true
+        }
         appState.isMainWindowCompact = false
         if !WASIVirtualEnvironment.isVirtualLANMode {
             if let savedMode = WASIAssetRegistry.readStorage("aftertalk.appearance"),
@@ -917,8 +1293,11 @@ func wasi_gui_init(
             }
         )
 
-        // Boot the live in-process Classic Mac AppleTalk + AFP 2.2 virtual network and open Macintosh HD!
-        WASIVirtualEnvironment.shared.boot(appState: appState)
+        // In standalone Browser Admin mode (`/admin/`), skip local virtual Mac emulation.
+        if !WASIAssetRegistry.isRemoteAdminMode {
+            // Boot the live in-process Classic Mac AppleTalk + AFP 2.2 virtual network and open Macintosh HD!
+            WASIVirtualEnvironment.shared.boot(appState: appState)
+        }
 
         // Attach the live pure-Swift WebMCP bridge to AppState so navigator.modelContext calls
         // dispatch straight against our live EtherTalk Phase 2 node and log to MCP Activity.

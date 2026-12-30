@@ -43,6 +43,15 @@ extension AppState {
         }
     }
 
+    /// Runtime capability gates enabling NetBoot, MCP, AirPrint, and FUSE UIs
+    /// dynamically in Browser Admin (`AfterTalkGUI.wasm`) when connected to a
+    /// remote daemon host that supports them.
+    var canShowNetBootUI: Bool { activeHostCapabilities.supportsNetBoot }
+    var canShowMCPUI: Bool { activeHostCapabilities.supportsMCPTunnel }
+    var canShowFUSEUI: Bool { activeHostCapabilities.supportsFUSE }
+    var canShowFSKitUI: Bool { activeHostCapabilities.supportsFSKit }
+    var canShowAirPrintUI: Bool { activeHostCapabilities.supportsAirPrint }
+
     /// Opens `Settings -> Remote Management`.
     func openRemoteManagementSettingsWindow() {
         selectedSettingsTab = SettingsPane.remoteManagement.rawValue
@@ -69,6 +78,14 @@ extension AppState {
         #endif
         hostSessionMode = .local
         remoteFolderBrowser.isOpen = false
+        #if os(WASI)
+        WASIAssetRegistry.notifyAdminDisconnect()
+        if WASIAssetRegistry.isRemoteAdminMode {
+            showMainWindow = false
+            showHostSwitcher = true
+            SetWindowFocus.now(AfterTalkWindowID.hostSwitcher)
+        }
+        #endif
     }
 
     /// Handles an incoming `aftertalk://admin/...` deep-link invite URL (from macOS
@@ -104,6 +121,12 @@ extension AppState {
         }
         do {
             let parsed = try AdminPairingKey.parse(trimmed)
+            #if os(WASI)
+            if WASIAssetRegistry.requestAdminConnectP2P(adminKey: trimmed, daemonPeerID: "") {
+                hostSwitcherError = ""
+                return true
+            }
+            #endif
             let displayName = !customLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? customLabel.trimmingCharacters(in: .whitespacesAndNewlines)
                 : (parsed.hostNameHint ?? "Remote Host")
@@ -190,6 +213,19 @@ extension AppState {
         }
         let lanAddr = "\(host):\(port)"
         let existingPin = pinnedFingerprint ?? savedRemoteHosts.first(where: { $0.lanAddress == lanAddr })?.pinnedTLSFingerprint
+        #if os(WASI)
+        // Delegate live ws:// / wss:// CBOR pairing & mutual Ed25519 RPC to the
+        // browser admin host shim (`admin-boot.js`), which calls back
+        // `wasi_gui_admin_apply_live_session` or `wasi_gui_admin_set_error`.
+        if WASIAssetRegistry.requestAdminConnectLAN(
+            url: trimmedURL,
+            tlsFingerprint: existingPin ?? "",
+            adminKey: cleanedKey
+        ) {
+            hostSwitcherError = ""
+            return true
+        }
+        #endif
         let saved = SavedRemoteHost(
             hostName: displayHost,
             hostID: "lan-\(host)-\(port)",
@@ -275,6 +311,13 @@ extension AppState {
 
     /// Connects to a previously saved remote daemon host via mutual Ed25519 authentication.
     func connectSavedRemoteHost(_ host: SavedRemoteHost) {
+        #if os(WASI)
+        if !host.daemonPeerID.isEmpty,
+           WASIAssetRegistry.requestAdminConnectP2P(adminKey: "", daemonPeerID: host.daemonPeerID) {
+            hostSwitcherError = ""
+            return
+        }
+        #endif
         var updated = host
         updated.lastConnectedAt = Date()
         upsertSavedRemoteHost(updated)
@@ -368,6 +411,12 @@ extension AppState {
                     self.remoteFolderBrowser.isLoading = false
                 }
             }
+            return
+        }
+        #else
+        if WASIAssetRegistry.requestAdminBrowsePath(path: path) {
+            remoteFolderBrowser.isLoading = true
+            remoteFolderBrowser.errorMessage = ""
             return
         }
         #endif

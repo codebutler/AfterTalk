@@ -155,12 +155,12 @@ async function decodeIconToRGBA(url) {
   return { width: w, height: h, rgba: new Uint8Array(imgData.data.buffer) };
 }
 
-async function fetchAssets(setStatus) {
+async function fetchAssets(setStatus, assetBase = '.') {
   setStatus('Loading Charcoal & Geneva fonts and Classic Mac icons...');
   const [charcoalRes, genevaRes, manifestRes] = await Promise.all([
-    fetch('./assets/Fonts/Charcoal.ttf'),
-    fetch('./assets/Fonts/Geneva.ttf'),
-    fetch('./assets/icons-manifest.json'),
+    fetch(`${assetBase}/assets/Fonts/Charcoal.ttf`),
+    fetch(`${assetBase}/assets/Fonts/Geneva.ttf`),
+    fetch(`${assetBase}/assets/icons-manifest.json`),
   ]);
   if (!charcoalRes.ok || !genevaRes.ok || !manifestRes.ok) {
     throw new Error('Failed to load bundled AfterTalk font or icon assets.');
@@ -174,7 +174,7 @@ async function fetchAssets(setStatus) {
 
   const decodedIcons = await Promise.all(
     iconNames.map(async (name) => {
-      const decoded = await decodeIconToRGBA(`./assets/Icons/${name}.png`);
+      const decoded = await decodeIconToRGBA(`${assetBase}/assets/Icons/${name}.png`);
       return { name, ...decoded };
     })
   );
@@ -535,12 +535,61 @@ async function boot() {
       new Uint8Array(memory.buffer, outPtr, n).set(flat.subarray(0, n));
       return n;
     },
+    aftertalk_p2p_send_ddp(peerIdPtr, peerIdLen, dataPtr, dataLen) {
+      if (typeof bootCfg.onP2PSendDDP === 'function' && dataPtr && dataLen > 0) {
+        const peerId = readUTF8(peerIdPtr, peerIdLen);
+        const bytes = new Uint8Array(memory.buffer, dataPtr, dataLen).slice();
+        return bootCfg.onP2PSendDDP(peerId, bytes) ? 1 : 0;
+      }
+      return 0;
+    },
+    aftertalk_p2p_send_ctrl(peerIdPtr, peerIdLen, dataPtr, dataLen) {
+      if (typeof bootCfg.onP2PSendCtrl === 'function' && dataPtr && dataLen > 0) {
+        const peerId = readUTF8(peerIdPtr, peerIdLen);
+        const bytes = new Uint8Array(memory.buffer, dataPtr, dataLen).slice();
+        return bootCfg.onP2PSendCtrl(peerId, bytes) ? 1 : 0;
+      }
+      return 0;
+    },
+    aftertalk_admin_connect_lan(urlPtr, urlLen, fpPtr, fpLen, keyPtr, keyLen) {
+      if (typeof bootCfg.onAdminConnectLAN === 'function') {
+        const url = readUTF8(urlPtr, urlLen);
+        const fp = readUTF8(fpPtr, fpLen);
+        const key = readUTF8(keyPtr, keyLen);
+        return bootCfg.onAdminConnectLAN({ url, tlsFingerprint: fp, adminKey: key }) ? 1 : 0;
+      }
+      return 0;
+    },
+    aftertalk_admin_connect_p2p(keyPtr, keyLen, peerPtr, peerLen) {
+      if (typeof bootCfg.onAdminConnectP2P === 'function') {
+        const adminKey = readUTF8(keyPtr, keyLen);
+        const daemonPeerID = readUTF8(peerPtr, peerLen);
+        return bootCfg.onAdminConnectP2P({ adminKey, daemonPeerID }) ? 1 : 0;
+      }
+      return 0;
+    },
+    aftertalk_admin_browse_path(pathPtr, pathLen) {
+      if (typeof bootCfg.onAdminBrowsePath === 'function') {
+        const pathStr = readUTF8(pathPtr, pathLen);
+        return bootCfg.onAdminBrowsePath(pathStr) ? 1 : 0;
+      }
+      return 0;
+    },
+    aftertalk_admin_disconnect() {
+      if (typeof bootCfg.onAdminDisconnect === 'function') {
+        bootCfg.onAdminDisconnect();
+      }
+    },
   };
+
+  const bootCfg = window.__AFTERTALK_BOOT_CONFIG__ || {};
+  const assetBase = (bootCfg.assetBase || '.').replace(/\/+$/, '');
+  const wasmURL = bootCfg.wasmURL || `${assetBase}/AfterTalkGUI.wasm`;
 
   setStatus('Downloading & compiling AfterTalk WebAssembly module...');
   const [assets, wasmResponse] = await Promise.all([
-    fetchAssets(setStatus),
-    fetch('./AfterTalkGUI.wasm'),
+    fetchAssets(setStatus, assetBase),
+    fetch(wasmURL),
   ]);
   if (!wasmResponse.ok) {
     throw new Error(`Failed to fetch AfterTalkGUI.wasm (HTTP ${wasmResponse.status})`);
@@ -611,6 +660,13 @@ async function boot() {
 
   const darkQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
   const isMacOS = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+  if (bootCfg.adminMode && typeof exports.wasi_gui_set_admin_mode === 'function') {
+    exports.wasi_gui_set_admin_mode(1);
+    if (bootCfg.initialAdminKey && typeof exports.wasi_gui_set_admin_prefill_key === 'function') {
+      const keyBytes = encoder.encode(String(bootCfg.initialAdminKey));
+      withWasmBytes(keyBytes, (kPtr, kLen) => exports.wasi_gui_set_admin_prefill_key(kPtr, kLen));
+    }
+  }
   exports.wasi_gui_init(logicalWidth, logicalHeight, dpr, darkQuery?.matches ? 1 : 0, isMacOS ? 1 : 0);
 
   darkQuery?.addEventListener?.('change', (e) => {
@@ -817,6 +873,77 @@ async function boot() {
       exports.wasi_gui_set_appearance_mode(code);
       wakeRenderer();
     },
+    setAdminPrefillKey(key) {
+      if (typeof exports?.wasi_gui_set_admin_prefill_key !== 'function') return;
+      const bytes = encoder.encode(String(key || ''));
+      withWasmBytes(bytes, (ptr, len) => exports.wasi_gui_set_admin_prefill_key(ptr, len));
+      wakeRenderer();
+    },
+    adminConnectKey(key) {
+      if (typeof exports?.wasi_gui_admin_connect_key !== 'function') return false;
+      const bytes = encoder.encode(String(key || ''));
+      const ok = withWasmBytes(bytes, (ptr, len) => exports.wasi_gui_admin_connect_key(ptr, len)) !== 0;
+      wakeRenderer();
+      return ok;
+    },
+    isAdminConnected() {
+      return Boolean(exports?.wasi_gui_admin_is_connected?.());
+    },
+    setAdminAdvancedLAN(open) {
+      if (typeof exports?.wasi_gui_admin_set_advanced_lan !== 'function') return;
+      exports.wasi_gui_admin_set_advanced_lan(open ? 1 : 0);
+      wakeRenderer();
+    },
+    setAdminLANDraft(url, tlsFingerprint = '') {
+      if (typeof exports?.wasi_gui_admin_set_lan_draft !== 'function') return;
+      const uBytes = encoder.encode(String(url || ''));
+      const fBytes = encoder.encode(String(tlsFingerprint || ''));
+      withWasmBytes(uBytes, (uPtr, uLen) =>
+        withWasmBytes(fBytes, (fPtr, fLen) => exports.wasi_gui_admin_set_lan_draft(uPtr, uLen, fPtr, fLen)),
+      );
+      wakeRenderer();
+    },
+    adminConnectLAN() {
+      if (typeof exports?.wasi_gui_admin_connect_lan !== 'function') return false;
+      const ok = exports.wasi_gui_admin_connect_lan() !== 0;
+      wakeRenderer();
+      return ok;
+    },
+    applyAdminLiveSession(sessionObj) {
+      if (typeof exports?.wasi_gui_admin_apply_live_session !== 'function') return false;
+      const bytes = encoder.encode(JSON.stringify(sessionObj || {}));
+      const ok = withWasmBytes(bytes, (ptr, len) => exports.wasi_gui_admin_apply_live_session(ptr, len)) !== 0;
+      wakeRenderer();
+      return ok;
+    },
+    applyAdminDirectoryListing(listingObj) {
+      if (typeof exports?.wasi_gui_admin_apply_directory_listing !== 'function') return false;
+      const bytes = encoder.encode(JSON.stringify(listingObj || {}));
+      const ok = withWasmBytes(bytes, (ptr, len) => exports.wasi_gui_admin_apply_directory_listing(ptr, len)) !== 0;
+      wakeRenderer();
+      return ok;
+    },
+    openAdminSettings(paneIndex = 0) {
+      if (typeof exports?.wasi_gui_admin_open_settings !== 'function') return;
+      exports.wasi_gui_admin_open_settings(Number(paneIndex) || 0);
+      wakeRenderer();
+    },
+    openAdminFolderBrowser() {
+      if (typeof exports?.wasi_gui_admin_open_folder_browser !== 'function') return;
+      exports.wasi_gui_admin_open_folder_browser();
+      wakeRenderer();
+    },
+    setAdminError(message) {
+      if (typeof exports?.wasi_gui_admin_set_error !== 'function') return;
+      const bytes = encoder.encode(String(message || ''));
+      withWasmBytes(bytes, (ptr, len) => exports.wasi_gui_admin_set_error(ptr, len));
+      wakeRenderer();
+    },
+    adminDisconnect() {
+      if (typeof exports?.wasi_gui_admin_disconnect !== 'function') return;
+      exports.wasi_gui_admin_disconnect();
+      wakeRenderer();
+    },
     dropFile(name, bytes) {
       deliverDroppedFile(name, bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
     },
@@ -860,6 +987,9 @@ async function boot() {
     },
   };
 
+  if (typeof bootCfg.onReady === 'function') {
+    bootCfg.onReady({ exports, memory, afterTalkGUI: window.afterTalkGUI });
+  }
   wakeRenderer();
 }
 

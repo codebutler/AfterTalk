@@ -52,6 +52,7 @@ jobs:
                   - 'scripts/build-wasm-gui.sh'
                   - 'scripts/wasm/demo/**'
                   - 'scripts/wasm/gui/**'
+                  - 'scripts/wasm/admin/**'
                   - '.github/workflows/pages.yml'
             app:
               - added|copied|deleted|modified|renamed|unmerged:

@@ -54,6 +54,22 @@ extension PlatformBridge {
                 return ImVec2(originX + 120, originY + 76)
             }
         }
+        if WASIAssetRegistry.isRemoteAdminMode {
+            // Standalone Browser Admin (`/admin/`) omits the top menu bar so windows sit
+            // directly on the full-viewport lavender desktop canvas from y = 0.
+            switch role {
+            case .mainChooser:
+                let x = max(18, ((viewportWidth - 660) * 0.5).rounded())
+                return ImVec2(x, 24)
+            case .fileBrowser(let openIndex):
+                let cascade = Float(max(0, openIndex)) * 24
+                return ImVec2(32 + cascade, 40 + cascade)
+            case .textViewer:
+                return ImVec2(64, 48)
+            case .resourceViewer:
+                return ImVec2(120, 72)
+            }
+        }
         if WASIVirtualEnvironment.isVirtualLANMode {
             // In full-viewport transparent overlay mode, place AfterTalk's floating windows
             // cleanly on the left half of the desktop alongside the Classic Mac window on the right.
