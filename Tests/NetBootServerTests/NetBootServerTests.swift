@@ -842,6 +842,36 @@ struct BOOTPAndBSDPWireTests {
         let nonAppleReply = nb1Responder.handleRequest(nonAppleReq, shadowProvider: shadowProvider)
         #expect(nonAppleReply == nil)
     }
+
+    @Test("NetBoot 1.0 CIDR mask conversion, range split/join, and reservation list serialization")
+    func testNetBoot1CIDRRangeAndReservationHelpers() {
+        #expect(NetBootIPv4(cidrPrefixLength: 24) == NetBootIPv4(255, 255, 255, 0))
+        #expect(NetBootIPv4(cidrPrefixLength: 16) == NetBootIPv4(255, 255, 0, 0))
+        #expect(NetBootIPv4(cidrPrefixLength: 8) == NetBootIPv4(255, 0, 0, 0))
+        #expect(NetBootIPv4(cidrPrefixLength: 30) == NetBootIPv4(255, 255, 255, 252))
+        #expect(NetBootIPv4(cidrPrefixLength: 33) == nil)
+        #expect(NetBootIPv4(255, 255, 255, 0).cidrPrefixLength == 24)
+        #expect(NetBootIPv4(255, 255, 254, 0).cidrPrefixLength == 23)
+        #expect(NetBootIPv4(255, 0, 255, 0).cidrPrefixLength == nil)
+
+        let split = NetBoot1IPRange.splitRangeText("172.29.84.200-172.29.84.219")
+        #expect(split.start == "172.29.84.200")
+        #expect(split.end == "172.29.84.219")
+        #expect(NetBoot1IPRange.joinRangeText(start: split.start, end: split.end) == "172.29.84.200-172.29.84.219")
+        #expect(NetBoot1IPRange.joinRangeText(start: "", end: "") == "")
+
+        let parsed = NetBoot1StaticReservationEntry.parseList(
+            "00:05:02:8A:14:C2=172.29.84.201, 00:0a:95:42:18:f0=172.29.84.202"
+        )
+        #expect(parsed == [
+            NetBoot1StaticReservationEntry(mac: "00:05:02:8a:14:c2", ip: "172.29.84.201"),
+            NetBoot1StaticReservationEntry(mac: "00:0a:95:42:18:f0", ip: "172.29.84.202"),
+        ])
+        #expect(
+            NetBoot1StaticReservationEntry.formatList(parsed)
+                == "00:05:02:8a:14:c2=172.29.84.201, 00:0a:95:42:18:f0=172.29.84.202"
+        )
+    }
 }
 
 // MARK: - 4. BSDPServer Loopback UDP, Image Discovery & Shadow Provisioning Tests

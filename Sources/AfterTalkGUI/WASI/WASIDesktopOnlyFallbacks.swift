@@ -758,6 +758,62 @@ final class NetBootSharingService {
     @State var netBoot1RangeText: String = ""
     @State var netBoot1MaskText: String = "255.255.255.0"
     @State var netBoot1ReservationsText: String = ""
+    @State var showReservationsModal: Bool = false
+    @State var selectedReservationIndex: Int32 = -1
+    @State var draftReservationMAC: String = ""
+    @State var draftReservationIP: String = ""
+    @State var reservationModalError: String = ""
+
+    var staticReservationsList: [NetBoot1StaticReservationEntry] {
+        NetBoot1StaticReservationEntry.parseList(netBoot1ReservationsText)
+    }
+
+    var canAddDraftReservation: Bool {
+        NetBootMACAddress(string: draftReservationMAC) != nil
+            && NetBootIPv4(string: draftReservationIP) != nil
+    }
+
+    func openReservationsModal() {
+        draftReservationMAC = ""
+        draftReservationIP = ""
+        reservationModalError = ""
+        selectedReservationIndex = staticReservationsList.isEmpty ? -1 : 0
+        showReservationsModal = true
+    }
+
+    func addDraftReservation() {
+        guard let mac = NetBootMACAddress(string: draftReservationMAC) else {
+            reservationModalError = "Enter a valid MAC address (e.g. 00:05:02:8a:14:c2)."
+            return
+        }
+        guard let ip = NetBootIPv4(string: draftReservationIP) else {
+            reservationModalError = "Enter a valid IPv4 address (e.g. 172.29.84.201)."
+            return
+        }
+        var entries = staticReservationsList
+        let entry = NetBoot1StaticReservationEntry(mac: mac.description, ip: ip.description)
+        if let idx = entries.firstIndex(where: { $0.mac == entry.mac }) {
+            entries[idx] = entry
+            selectedReservationIndex = Int32(idx)
+        } else {
+            entries.append(entry)
+            selectedReservationIndex = Int32(entries.count - 1)
+        }
+        netBoot1ReservationsText = NetBoot1StaticReservationEntry.formatList(entries)
+        draftReservationMAC = ""
+        draftReservationIP = ""
+        reservationModalError = ""
+    }
+
+    func removeSelectedReservation() {
+        var entries = staticReservationsList
+        let idx = Int(selectedReservationIndex)
+        guard idx >= 0, idx < entries.count else { return }
+        entries.remove(at: idx)
+        netBoot1ReservationsText = NetBoot1StaticReservationEntry.formatList(entries)
+        selectedReservationIndex = entries.isEmpty ? -1 : Int32(min(idx, entries.count - 1))
+        reservationModalError = ""
+    }
 
     @State var enableApple2: Bool = false
     @State var apple2BootDirectory: String = ""

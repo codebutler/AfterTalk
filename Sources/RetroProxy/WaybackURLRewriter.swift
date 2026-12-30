@@ -103,3 +103,102 @@ public enum WaybackURLRewriter {
         return rawURL
     }
 }
+
+/// Structured Gregorian `(year, month, day)` components for a Wayback Machine
+/// `YYYYMMDD` date pin (`1996` through the current year), with automatic leap-year
+/// and month-length day clamping.
+public struct WaybackDateComponents: Sendable, Equatable {
+    /// Internet Archive Wayback Machine founding year.
+    public static let minYear = 1996
+
+    /// English month labels ordered January (`1`) through December (`12`).
+    public static let monthNames: [String] = [
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    ]
+
+    /// Zero-padded two-digit ISO month strings (`"01"` through `"12"`).
+    public static let paddedMonths: [String] = (1...12).map { $0 < 10 ? "0\($0)" : "\($0)" }
+
+    /// Zero-padded two-digit ISO day strings (`"01"` through `"28"`/`"29"`/`"30"`/`"31"`) for the given `(year, month)`.
+    public static func paddedDays(year: Int, month: Int) -> [String] {
+        (1...daysInMonth(year: year, month: month)).map { $0 < 10 ? "0\($0)" : "\($0)" }
+    }
+
+    public var year: Int
+    public var month: Int
+    public var day: Int
+
+    public init(year: Int, month: Int, day: Int, maxYear: Int = Self.defaultMaxYear) {
+        let upperYear = max(Self.minYear, maxYear)
+        let clampedYear = min(max(year, Self.minYear), upperYear)
+        let clampedMonth = min(max(month, 1), 12)
+        let maxDay = Self.daysInMonth(year: clampedYear, month: clampedMonth)
+        self.year = clampedYear
+        self.month = clampedMonth
+        self.day = min(max(day, 1), maxDay)
+    }
+
+    /// Current Gregorian calendar year (at least `2026`).
+    public static var defaultMaxYear: Int {
+        max(2026, Calendar(identifier: .gregorian).component(.year, from: Date()))
+    }
+
+    /// Exact number of days in the specified Gregorian `(year, month)` accounting for leap years.
+    public static func daysInMonth(year: Int, month: Int) -> Int {
+        switch month {
+        case 1, 3, 5, 7, 8, 10, 12:
+            return 31
+        case 4, 6, 9, 11:
+            return 30
+        case 2:
+            let isLeap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+            return isLeap ? 29 : 28
+        default:
+            return 31
+        }
+    }
+
+    /// Parses a Wayback timestamp pin (`YYYY`, `YYYYMM`, `YYYYMMDD`, or `YYYYMMDDhhmmss`)
+    /// into clamped Gregorian components, falling back to `1999-12-31` if invalid.
+    public static func parse(_ raw: String, maxYear: Int = Self.defaultMaxYear) -> WaybackDateComponents {
+        let digits = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard digits.count >= 4,
+              digits.allSatisfy(\.isNumber),
+              let parsedYear = Int(digits.prefix(4)),
+              parsedYear >= Self.minYear else {
+            return WaybackDateComponents(year: 1999, month: 12, day: 31, maxYear: maxYear)
+        }
+        let upperYear = max(Self.minYear, maxYear)
+        let year = min(max(parsedYear, Self.minYear), upperYear)
+
+        let month: Int
+        if digits.count >= 6 {
+            let mStart = digits.index(digits.startIndex, offsetBy: 4)
+            let mEnd = digits.index(mStart, offsetBy: 2)
+            month = min(max(Int(digits[mStart..<mEnd]) ?? 12, 1), 12)
+        } else {
+            month = 12
+        }
+
+        let maxDay = Self.daysInMonth(year: year, month: month)
+        let day: Int
+        if digits.count >= 8 {
+            let dStart = digits.index(digits.startIndex, offsetBy: 6)
+            let dEnd = digits.index(dStart, offsetBy: 2)
+            day = min(max(Int(digits[dStart..<dEnd]) ?? maxDay, 1), maxDay)
+        } else {
+            day = maxDay
+        }
+
+        return WaybackDateComponents(year: year, month: month, day: day, maxYear: maxYear)
+    }
+
+    /// Formats the clamped components back to an 8-digit Wayback `YYYYMMDD` date pin.
+    public var yyyymmdd: String {
+        let clampedDay = min(max(day, 1), Self.daysInMonth(year: year, month: month))
+        let mStr = month < 10 ? "0\(month)" : "\(month)"
+        let dStr = clampedDay < 10 ? "0\(clampedDay)" : "\(clampedDay)"
+        return "\(year)\(mStr)\(dStr)"
+    }
+}

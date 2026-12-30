@@ -76,6 +76,16 @@ extension ScreenshotCapture {
             await waitFrames(300)
             await snap("netboot-netboot1.png", in: themeDir, focusedOnly: true)
 
+            // 3b. NetBoot 1.0 Static Reservations modal editor (editable state with populated table)
+            nb.isRunning = false
+            nb.netBoot1ReservationsText = "00:05:02:8a:14:c2=172.29.84.201, 00:0a:95:42:18:f0=172.29.84.202"
+            nb.openReservationsModal()
+            await waitFrames(300)
+            await snap("netboot-reservations-modal.png", in: themeDir, focusedOnly: true)
+            nb.showReservationsModal = false
+            NativeWindowManager.shared.dismissAllPopups()
+            await waitFrames(150)
+
             // 4. Dedicated NetBoot Activity monitor window (live BSDP/NetBoot 1.0/TFTP + Apple II a2boot activity)
             appState.showSettings = false
             nb.seedDemo(withNetBoot1: true, withApple2: true)

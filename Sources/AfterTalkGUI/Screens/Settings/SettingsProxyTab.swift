@@ -116,22 +116,82 @@ extension SettingsScreen {
                 .itemWidth(fieldWidth)
 
                 if proxy.currentTransformMode == .wayback {
-                    let dateBinding = Binding<String>(
-                        get: { proxy.waybackDate },
-                        set: { proxy.waybackDate = String($0.filter(\.isNumber).prefix(14)); proxy.persistConfig() }
+                    let maxYear = WaybackDateComponents.defaultMaxYear
+                    let parsed = WaybackDateComponents.parse(proxy.waybackDate, maxYear: maxYear)
+                    let dayItems = WaybackDateComponents.paddedDays(year: parsed.year, month: parsed.month)
+                    let dayCount = dayItems.count
+                    let yearRange = Array(WaybackDateComponents.minYear...maxYear)
+                    let yearItems = yearRange.map(String.init)
+
+                    let yearBinding = Binding<Int32>(
+                        get: { Int32(parsed.year - WaybackDateComponents.minYear) },
+                        set: { newIdx in
+                            let idx = min(max(Int(newIdx), 0), yearRange.count - 1)
+                            let updated = WaybackDateComponents(
+                                year: yearRange[idx],
+                                month: parsed.month,
+                                day: parsed.day,
+                                maxYear: maxYear
+                            )
+                            proxy.waybackDate = updated.yyyymmdd
+                            proxy.persistConfig()
+                        }
                     )
+                    let monthBinding = Binding<Int32>(
+                        get: { Int32(parsed.month - 1) },
+                        set: { newIdx in
+                            let newMonth = min(max(Int(newIdx) + 1, 1), 12)
+                            let updated = WaybackDateComponents(
+                                year: parsed.year,
+                                month: newMonth,
+                                day: parsed.day,
+                                maxYear: maxYear
+                            )
+                            proxy.waybackDate = updated.yyyymmdd
+                            proxy.persistConfig()
+                        }
+                    )
+                    let dayBinding = Binding<Int32>(
+                        get: { Int32(parsed.day - 1) },
+                        set: { newIdx in
+                            let newDay = min(max(Int(newIdx) + 1, 1), dayCount)
+                            let updated = WaybackDateComponents(
+                                year: parsed.year,
+                                month: parsed.month,
+                                day: newDay,
+                                maxYear: maxYear
+                            )
+                            proxy.waybackDate = updated.yyyymmdd
+                            proxy.persistConfig()
+                        }
+                    )
+
                     Text("Date Pin:").alignTextToFramePadding()
                     SameLine(offsetFromStartX: labelColX)
-                    SetNextItemWidth(110)
-                    InputTextWithHint("##proxy_wayback_date", hint: "YYYYMMDD", text: dateBinding)
-                    SameLine(spacing: 8)
-                    if proxy.isWaybackDateValid {
-                        Caption("Routes via web.archive.org (id_ raw archive)").alignTextToFramePadding()
-                    } else {
-                        Text("Enter YYYYMMDD (e.g. 19991231)")
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-                            .alignTextToFramePadding()
-                    }
+                    Combo(
+                        "##proxy_wayback_year",
+                        currentItem: yearBinding,
+                        items: yearItems
+                    )
+                    .itemWidth(80)
+                    SameLine(spacing: 4)
+                    Text("-").alignTextToFramePadding()
+                    SameLine(spacing: 4)
+                    Combo(
+                        "##proxy_wayback_month",
+                        currentItem: monthBinding,
+                        items: WaybackDateComponents.paddedMonths
+                    )
+                    .itemWidth(60)
+                    SameLine(spacing: 4)
+                    Text("-").alignTextToFramePadding()
+                    SameLine(spacing: 4)
+                    Combo(
+                        "##proxy_wayback_day",
+                        currentItem: dayBinding,
+                        items: dayItems
+                    )
+                    .itemWidth(60)
                 } else {
                     let upgradeBinding = Binding<Bool>(
                         get: { proxy.upgradeHTTPToHTTPS },

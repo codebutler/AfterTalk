@@ -119,9 +119,31 @@ public struct PopupModal: UIComponent {
 
         if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
             if NativeWindowManager.shared.isModalOpen(name: name) {
+                let modalOpenBinding: Binding<Bool>? = {
+                    if let open {
+                        return Binding<Bool>(
+                            get: { open.value },
+                            set: { newValue in
+                                open.setIfChanged(newValue)
+                                if !newValue {
+                                    onDismiss?()
+                                }
+                            }
+                        )
+                    }
+                    guard dismissOnEscape else { return nil }
+                    return Binding<Bool>(
+                        get: { true },
+                        set: { newValue in
+                            if !newValue {
+                                onDismiss?()
+                            }
+                        }
+                    )
+                }()
                 NativeWindowManager.shared.enqueueModal(
                     name: name,
-                    open: open,
+                    open: modalOpenBinding,
                     size: nextSize?.size,
                     sizeCond: nextSize?.cond ?? Int32(ImGuiCond_Always.rawValue),
                     constraints: nextSizeConstraints,
@@ -145,10 +167,23 @@ public struct PopupModal: UIComponent {
             ImGui.SetNextWindowContentSize(contentSz)
         }
 
+        let wasPopupOpen = ImGui.IsPopupOpen(name, 0)
         let isOpen: Bool
         if let open {
+            var stillOpen = true
             isOpen = open.withUnsafeMutablePointer { openPtr in
-                ImGui.BeginPopupModal(name, openPtr, flags)
+                let res = ImGui.BeginPopupModal(name, openPtr, flags)
+                stillOpen = openPtr.pointee
+                return res
+            }
+            if wasPopupOpen && !stillOpen {
+                onDismiss?()
+            }
+        } else if dismissOnEscape {
+            var modalOpen = true
+            isOpen = ImGui.BeginPopupModal(name, &modalOpen, flags)
+            if wasPopupOpen && !modalOpen {
+                onDismiss?()
             }
         } else {
             isOpen = ImGui.BeginPopupModal(name, nil, flags)
