@@ -1125,44 +1125,77 @@ struct NetworkMapInspectorDialog: Screen {
         ) { [self] in
             Dummy(size: ImVec2(0, 2))
 
-            // Authentic Classic Mac OS 9 Platinum single-column tables using real `TableHeadersRow()`
-            // so section headers match multi-column list headers pixel-for-pixel in Light & Dark Platinum.
+            // Single unified scrollable Platinum framed list (`Table`) with genuine `TableHeadersRow()` /
+            // `TableHeader()` section bars so both sections scroll together as one list with pixel-identical
+            // multi-column list header styling in both Light & Dark Platinum.
+            let computerRows = max(1, (computers.count + cols - 1) / cols)
+            let printerRows = max(1, (printers.count + cols - 1) / cols)
+            let computerGridH = Float(computerRows) * tileH + Float(max(0, computerRows - 1)) * rowGap
+            let printerGridH = Float(printerRows) * tileH + Float(max(0, printerRows - 1)) * rowGap
+            let sectionTopPad: Float = 4
+            let sectionBotPad: Float = 6
+            let wellH: Float = 21 + (6 + sectionTopPad + 4 + computerGridH + sectionBotPad)
+                + 21 + (6 + sectionTopPad + 4 + printerGridH + sectionBotPad)
+                + 4
+            let tableFlags = Int32(
+                ImGuiTableFlags_BordersOuter.rawValue |
+                ImGuiTableFlags_ScrollY.rawValue
+            )
+            let colFlags = ImGuiTableColumnFlags(
+                ImGuiTableColumnFlags_WidthStretch.rawValue |
+                ImGuiTableColumnFlags_NoResize.rawValue |
+                ImGuiTableColumnFlags_NoSort.rawValue
+            )
+
             ListFontScope { [self] in
-                renderIconPickerSectionTable(
-                    id: "##nm_choose_icon_computers",
-                    title: "Vintage Computers",
-                    icons: computers,
-                    selected: activeHardwareOverride,
-                    tableWidth: wellWidth,
-                    cols: cols,
-                    tileW: tileW,
-                    tileH: tileH,
-                    colGap: colGap,
-                    rowGap: rowGap,
-                    isDark: isDark
-                ) { chosen in
-                    state.setHardwareIconOverride(chosen, for: node)
-                    CloseCurrentPopup.now()
-                }
+                Table("##nm_choose_icon_table", columns: 1, flags: tableFlags, outerSize: ImVec2(wellWidth, wellH)) { [self] in
+                    TableSetupColumn("Vintage Computers", flags: colFlags, initWidthOrWeight: 1.0)
+                    TableHeadersRow()
 
-                Dummy(size: ImVec2(0, 8))
+                    TableNextRow()
+                    TableNextColumn()
+                    renderIconPickerGrid(
+                        icons: computers,
+                        selected: activeHardwareOverride,
+                        cols: cols,
+                        tileW: tileW,
+                        tileH: tileH,
+                        colGap: colGap,
+                        rowGap: rowGap,
+                        topPad: sectionTopPad,
+                        botPad: sectionBotPad,
+                        isDark: isDark
+                    ) { chosen in
+                        state.setHardwareIconOverride(chosen, for: node)
+                        CloseCurrentPopup.now()
+                    }
 
-                renderIconPickerSectionTable(
-                    id: "##nm_choose_icon_printers",
-                    title: "Printers",
-                    icons: printers,
-                    selected: activeHardwareOverride,
-                    tableWidth: wellWidth,
-                    cols: cols,
-                    tileW: tileW,
-                    tileH: tileH,
-                    colGap: colGap,
-                    rowGap: rowGap,
-                    isDark: isDark
-                ) { chosen in
-                    state.setHardwareIconOverride(chosen, for: node)
-                    CloseCurrentPopup.now()
+                    TableNextRow(
+                        flags: Int32(ImGuiTableRowFlags_Headers.rawValue),
+                        minRowHeight: 21.0
+                    )
+                    TableNextColumn()
+                    TableHeader("Printers")
+
+                    TableNextRow()
+                    TableNextColumn()
+                    renderIconPickerGrid(
+                        icons: printers,
+                        selected: activeHardwareOverride,
+                        cols: cols,
+                        tileW: tileW,
+                        tileH: tileH,
+                        colGap: colGap,
+                        rowGap: rowGap,
+                        topPad: sectionTopPad,
+                        botPad: sectionBotPad,
+                        isDark: isDark
+                    ) { chosen in
+                        state.setHardwareIconOverride(chosen, for: node)
+                        CloseCurrentPopup.now()
+                    }
                 }
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             }
 
             Dummy(size: ImVec2(0, 6))
@@ -1192,73 +1225,50 @@ struct NetworkMapInspectorDialog: Screen {
         }
     }
 
-    @UIBuilder private func renderIconPickerSectionTable(
-        id: String,
-        title: String,
+    @UIBuilder private func renderIconPickerGrid(
         icons: [VintageHardwareIcon],
         selected: VintageHardwareIcon?,
-        tableWidth: Float,
         cols: Int,
         tileW: Float,
         tileH: Float,
         colGap: Float,
         rowGap: Float,
+        topPad: Float,
+        botPad: Float,
         isDark: Bool,
         onPick: @escaping (VintageHardwareIcon) -> Void
     ) -> Void {
         let rowCount = max(1, (icons.count + cols - 1) / cols)
         let gridH = Float(rowCount) * tileH + Float(max(0, rowCount - 1)) * rowGap
-        let topPad: Float = 4
-        let botPad: Float = 4
-        // 21pt header + 6pt cell padding + topPad/ItemSpacing (8pt) + gridH + botPad/ItemSpacing + 5pt margin (zero scroll)
-        let tableH: Float = 21 + 6 + topPad + 4 + gridH + botPad + 9
-        let tableFlags = Int32(
-            ImGuiTableFlags_BordersOuter.rawValue |
-            ImGuiTableFlags_ScrollY.rawValue
-        )
-        let colFlags = ImGuiTableColumnFlags(
-            ImGuiTableColumnFlags_WidthStretch.rawValue |
-            ImGuiTableColumnFlags_NoResize.rawValue |
-            ImGuiTableColumnFlags_NoSort.rawValue
-        )
+        Dummy(size: ImVec2(0, topPad))
+        let gridW = Float(cols) * tileW + Float(max(0, cols - 1)) * colGap
+        let availW = UI.contentRegionAvail.x
+        let leftInset = max(0, floor((availW - gridW) * 0.5))
+        let baseX = UI.cursorPos.x + leftInset
+        let baseY = UI.cursorPos.y
 
-        Table(id, columns: 1, flags: tableFlags, outerSize: ImVec2(tableWidth, tableH)) { [self] in
-            TableSetupColumn(title, flags: colFlags, initWidthOrWeight: 1.0)
-            TableSetupScrollFreeze(cols: 0, rows: 1)
-            TableHeadersRow()
-
-            TableNextRow()
-            TableNextColumn()
-            Dummy(size: ImVec2(0, topPad))
-            let gridW = Float(cols) * tileW + Float(max(0, cols - 1)) * colGap
-            let availW = UI.contentRegionAvail.x
-            let leftInset = max(0, floor((availW - gridW) * 0.5))
-            let baseX = UI.cursorPos.x + leftInset
-            let baseY = UI.cursorPos.y
-
-            ForEachIndex(0..<rowCount) { row in
-                ForEachIndex(0..<cols) { col in
-                    let idx = row * cols + col
-                    if idx < icons.count {
-                        let hwIcon = icons[idx]
-                        let tx = baseX + Float(col) * (tileW + colGap)
-                        let ty = baseY + Float(row) * (tileH + rowGap)
-                        SetCursorPos(ImVec2(tx, ty))
-                        renderIconPickerTile(
-                            hwIcon: hwIcon,
-                            isSelected: selected == hwIcon,
-                            width: tileW,
-                            height: tileH,
-                            isDark: isDark
-                        ) {
-                            onPick(hwIcon)
-                        }
+        ForEachIndex(0..<rowCount) { row in
+            ForEachIndex(0..<cols) { col in
+                let idx = row * cols + col
+                if idx < icons.count {
+                    let hwIcon = icons[idx]
+                    let tx = baseX + Float(col) * (tileW + colGap)
+                    let ty = baseY + Float(row) * (tileH + rowGap)
+                    SetCursorPos(ImVec2(tx, ty))
+                    renderIconPickerTile(
+                        hwIcon: hwIcon,
+                        isSelected: selected == hwIcon,
+                        width: tileW,
+                        height: tileH,
+                        isDark: isDark
+                    ) {
+                        onPick(hwIcon)
                     }
                 }
             }
-            SetCursorPos(ImVec2(baseX, baseY + gridH))
         }
-        .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
+        SetCursorPos(ImVec2(baseX, baseY + gridH))
+        Dummy(size: ImVec2(0, botPad))
     }
 
     @UIBuilder private func renderIconPickerTile(
