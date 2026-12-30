@@ -3446,14 +3446,14 @@ void ImGui::TableHeader(const char* label)
         const bool has_outer_v = (table->Flags & ImGuiTableFlags_BordersOuterV) != 0;
         const bool has_scrollbar_y = (table->InnerWindow->ScrollbarY != 0);
 
-        const bool draw_top = !has_outer_h;
+        const bool draw_top = !has_outer_h || (table->CurrentRow > 0);
         const bool draw_left = !is_first_col;
         const bool draw_right = !is_last_col;
 
         // Inset inside table's 1px black outer border so top/left inner highlights are never clipped away,
         // and extend the last column flush against the vertical scrollbar when scrolling.
         const int hdr_l = (int)floorf((is_first_col && has_outer_v) ? ImMax(cell_r.Min.x, table->BgClipRect.Min.x) : cell_r.Min.x);
-        const int hdr_t = (int)floorf(has_outer_h ? ImMax(cell_r.Min.y, table->BgClipRect.Min.y) : cell_r.Min.y);
+        const int hdr_t = (int)floorf((has_outer_h && table->CurrentRow == 0) ? ImMax(cell_r.Min.y, table->BgClipRect.Min.y) : cell_r.Min.y);
         int hdr_r;
         if (is_last_col && has_scrollbar_y)
             hdr_r = (int)floorf(table->InnerWindow->InnerRect.Max.x) - (has_outer_v ? 1 : 0);

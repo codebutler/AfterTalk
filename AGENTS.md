@@ -193,6 +193,7 @@ chore: prune stale screenshot fixtures
    - Keep real Classic Mac OS captures unchanged from `docs/test-matrix/artifacts/`.
    - **Modern native Wayland only for Linux screenshots (NEVER X11)**: Every Linux desktop screenshot used in `README.md`, documentation, or PRs **MUST** be captured on a **modern native Wayland** compositor (`SDL_VIDEODRIVER=wayland`, Sway + `grim` via `./scripts/test-wayland-headless.sh`) — **never** X11, XWayland, or XFCE/Xvfb.
    - **Full capture playbook**: See `docs/testing/SCREENSHOTS.md` for exact recipes and pitfalls covering headless offscreen Metal (`AFTERTALK_FORCE_ACTIVE=1`), macOS UTM VM Finder captures (`SSH_ASKPASS_REQUIRE=force` + `open -a Terminal`), Ubuntu 24.04 Nautilus/Wayland Docker Sway (`ADW_DEBUG_COLOR_SCHEME`, FUSE 3 mounted sidebar volume, `G_RESOURCE_OVERLAYS`), headless QEMU Classic Mac OS 9.2.2 captures, and website verification.
+   - **Full-app interactive screenshot review tool**: Run `./scripts/generate-screenshot-review.sh --output /tmp/aftertalk-screenshot-review` (or `--icons-only` for fast Light/Dark Platinum icon plates; add `--open` to view) to regenerate the offline `aftertalk-screenshot-review.html` viewer across all 200+ Light & Dark 2× Retina screens and Icons plates headlessly. Never commit its generated HTML or output directories to git.
 5. Non-user-facing PRs (internal refactors, test-only changes, bug fixes with no user-visible behavior change) do not need `README.md`, `docs/REFERENCE.md`, or `website/` doc updates.
 
 ### User-Facing Branding — Never Expose "AfterTalkGUI"

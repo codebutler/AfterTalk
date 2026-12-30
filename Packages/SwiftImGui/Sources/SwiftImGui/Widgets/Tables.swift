@@ -174,6 +174,19 @@ public struct TableHeadersRow: UIComponent {
     }
 }
 
+/// Calls `ImGui::TableHeader` to render a single column or inline section header cell.
+public struct TableHeader: UIComponent {
+    private let label: String
+
+    public init(_ label: String) {
+        self.label = label
+    }
+
+    public func render() {
+        ImGui.TableHeader(label)
+    }
+}
+
 /// Calls `ImGui::TableSetBgColor` to set the background color of a table element.
 public struct TableSetBgColor: UIComponent {
     private let target: Int32

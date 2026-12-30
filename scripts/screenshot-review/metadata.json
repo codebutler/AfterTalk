@@ -1,0 +1,2404 @@
+{
+  "category_order": [
+    "Main & Toolbar",
+    "Setup Assistant",
+    "Chooser & Network Map",
+    "File Browser & Previewers",
+    "Remote Management & Browser Admin",
+    "Settings",
+    "Dialogs & Modals",
+    "Remote Control & Program Linking",
+    "Network Tools & Diagnostics",
+    "Service Activity Monitors",
+    "Hero, Platform & Gallery",
+    "Icons"
+  ],
+  "capture_passes": [
+    {
+      "id": "toolbar",
+      "env": "AFTERTALK_TOOLBAR_CAPTURE",
+      "mode": "dual",
+      "files": {
+        "01-unified-expanded-appleshare": "toolbar-expanded-appleshare",
+        "02-unified-expanded-printers": "toolbar-expanded-printers",
+        "03-unified-expanded-remotecontrol": "toolbar-expanded-remotecontrol",
+        "04-unified-compact-idle": "toolbar-compact-idle",
+        "05-unified-compact-menu": "toolbar-compact-appleshare-menu",
+        "06-settings-general": null
+      }
+    },
+    {
+      "id": "setup-wizard",
+      "env": "AFTERTALK_SETUP_WIZARD_CAPTURE",
+      "mode": "dual",
+      "files": {
+        "01-wizard-welcome.png": {
+          "slug": "wizard-welcome",
+          "theme": "light"
+        },
+        "11-wizard-welcome-dark.png": {
+          "slug": "wizard-welcome",
+          "theme": "dark"
+        },
+        "01b-wizard-welcome-remote.png": {
+          "slug": "wizard-welcome-remote",
+          "theme": "light"
+        },
+        "12-wizard-remote-host": "wizard-remote-host",
+        "12b-wizard-remote-host-advanced": "wizard-remote-host-advanced",
+        "02-wizard-system-network.png": {
+          "slug": "wizard-system-network",
+          "theme": "light"
+        },
+        "03-wizard-router-off.png": {
+          "slug": "wizard-router-off",
+          "theme": "light"
+        },
+        "03b-wizard-router-on.png": {
+          "slug": "wizard-router-on",
+          "theme": "light"
+        },
+        "04-wizard-file-sharing.png": {
+          "slug": "wizard-file-sharing",
+          "theme": "light"
+        },
+        "05-wizard-printing.png": {
+          "slug": "wizard-printing",
+          "theme": "light"
+        },
+        "06-wizard-retro-proxy.png": {
+          "slug": "wizard-retro-proxy",
+          "theme": "light"
+        },
+        "07-wizard-p2p.png": {
+          "slug": "wizard-p2p",
+          "theme": "light"
+        },
+        "08-wizard-mcp.png": {
+          "slug": "wizard-mcp",
+          "theme": "light"
+        },
+        "08b-wizard-mcp-dark.png": {
+          "slug": "wizard-mcp",
+          "theme": "dark"
+        },
+        "09-wizard-extras.png": {
+          "slug": "wizard-extras",
+          "theme": "light"
+        },
+        "10-wizard-summary.png": {
+          "slug": "wizard-summary",
+          "theme": "light"
+        }
+      }
+    },
+    {
+      "id": "network-map",
+      "env": "AFTERTALK_NETWORK_MAP_CAPTURE",
+      "mode": "dual",
+      "files": {
+        "01-network-map-topdown": "network-map-topdown",
+        "02-network-map-selected": "network-map-selected",
+        "02b-network-map-drop-upload": "network-map-drop-upload",
+        "02c-network-map-drop-print": "network-map-drop-print",
+        "02d-network-map-live-activity": "network-map-live-activity",
+        "02e-network-map-peer-to-peer-pulse": "network-map-p2p-pulse",
+        "03-network-map-leftright": "network-map-leftright",
+        "03b-network-map-relayed-topdown": "network-map-relayed-topdown",
+        "03c-network-map-relayed-leftright": "network-map-relayed-leftright",
+        "04-network-map-context-menu": "network-map-context-menu",
+        "05-network-map-inspector": "network-map-inspector",
+        "05b-network-map-icon-picker": "network-map-icon-picker",
+        "08-network-map-game-tooltip": "network-map-game-tooltip",
+        "06-network-map-chooser-toggle": "network-map-chooser-toggle",
+        "07-toolbar-compact": null
+      }
+    },
+    {
+      "id": "remote-management",
+      "env": "AFTERTALK_REMOTE_MANAGEMENT_CAPTURE",
+      "mode": "dual",
+      "files": {
+        "remote-management-settings": "remote-management-settings",
+        "remote-management-folders": "remote-management-folders",
+        "add-admin-key-modal": "add-admin-key-modal",
+        "remote-client-main": "remote-client-main",
+        "host-switcher": "host-switcher",
+        "host-switcher-add": "host-switcher-add",
+        "host-switcher-advanced": "host-switcher-advanced",
+        "trust-certificate-tofu": "trust-certificate-tofu",
+        "trust-certificate-details": "trust-certificate-details",
+        "remote-folder-browser": "remote-folder-browser",
+        "remote-folder-browser-choose": "remote-folder-browser-choose"
+      }
+    },
+    {
+      "id": "about",
+      "env": "AFTERTALK_ABOUT_CAPTURE",
+      "mode": "dual",
+      "files": {
+        "about": "about-dialog"
+      }
+    },
+    {
+      "id": "update",
+      "env": "AFTERTALK_UPDATE_CAPTURE",
+      "mode": "dual",
+      "files": {
+        "update-dialog": "update-dialog",
+        "settings-application-general": null
+      }
+    },
+    {
+      "id": "mcp",
+      "env": "AFTERTALK_MCP_CAPTURE",
+      "mode": "dual",
+      "files": {
+        "mcp-settings": "settings-mcp",
+        "mcp-activity": "activity-mcp",
+        "mcp-agent-instructions-claude-code": "mcp-agent-claude-code",
+        "mcp-agent-instructions-claude-desktop": "mcp-agent-claude-desktop",
+        "mcp-agent-instructions-codex": "mcp-agent-codex",
+        "mcp-agent-instructions-cursor": "mcp-agent-cursor",
+        "mcp-agent-instructions-vscode": "mcp-agent-vscode",
+        "mcp-agent-instructions-other": "mcp-agent-other"
+      }
+    },
+    {
+      "id": "netboot",
+      "env": "AFTERTALK_NETBOOT_CAPTURE",
+      "mode": "dual",
+      "files": {
+        "netboot": "settings-netboot",
+        "netboot-apple2": "settings-netboot-apple2",
+        "netboot-netboot1": "settings-netboot-netboot1",
+        "netboot-off": "settings-netboot-off",
+        "netboot-activity": "activity-netboot"
+      }
+    },
+    {
+      "id": "airprint",
+      "env": "AFTERTALK_AIRPRINT_CAPTURE",
+      "mode": "dual",
+      "files": {
+        "printing": "settings-printing",
+        "printing-airprint": "settings-printing-airprint",
+        "printing-activity": "activity-printing"
+      }
+    },
+    {
+      "id": "website-docs",
+      "env": "AFTERTALK_WEBSITE_DOCS_CAPTURE",
+      "mode": "dual",
+      "files": {
+        "customize-toolbar": "customize-toolbar",
+        "settings-backups": "settings-backups",
+        "backup-activity": "activity-backups",
+        "helper-monitor": "helper-monitor",
+        "settings-application": null,
+        "appleshare-activity": null,
+        "mcp-activity": null,
+        "netboot-activity": null,
+        "router-activity": null,
+        "program-linking": null,
+        "remote-audio": null,
+        "remote-quit-apps": null
+      }
+    },
+    {
+      "id": "quicklook",
+      "env": "AFTERTALK_QUICKLOOK_CAPTURE",
+      "mode": "dual",
+      "files": {
+        "ql-01-simpletext": "quicklook-simpletext",
+        "ql-02-pict": "quicklook-pict",
+        "ql-03-sound": "quicklook-sound",
+        "ql-04-diskimage": "quicklook-diskimage",
+        "ql-05-fallback-info": "quicklook-fallback",
+        "ql-06-disk-browser": "quicklook-disk-browser"
+      }
+    },
+    {
+      "id": "macpaint-hypercard",
+      "env": "AFTERTALK_MACPAINT_HYPERCARD_CAPTURE",
+      "mode": "dual",
+      "files": {
+        "macpaint-preview": "quicklook-macpaint",
+        "hypercard-card": "quicklook-hypercard-card",
+        "hypercard-scripts": "quicklook-hypercard-scripts"
+      }
+    },
+    {
+      "id": "recursive-unpack",
+      "env": "AFTERTALK_RECURSIVE_UNPACK_CAPTURE",
+      "mode": "dual",
+      "files": {
+        "recursive-unpack-banner": "recursive-unpack-banner",
+        "recursive-unpack-remote": "recursive-unpack-remote",
+        "recursive-unpack-local": "recursive-unpack-local"
+      }
+    },
+    {
+      "id": "resedit",
+      "env": "AFTERTALK_RESEDIT_CAPTURE",
+      "mode": "dual",
+      "files": {
+        "resedit-dlog": "resedit-dlog",
+        "resedit-68k": "resedit-68k",
+        "resedit-curs": "resedit-curs",
+        "resedit-clut": "resedit-clut"
+      }
+    },
+    {
+      "id": "disk-image-sharing",
+      "env": "AFTERTALK_DISK_IMAGE_SHARING_CAPTURE",
+      "mode": "dual",
+      "files": {
+        "settings-appleshare-disk-images": "settings-appleshare-disk-images"
+      }
+    },
+    {
+      "id": "remote-afp-proxy",
+      "env": "AFTERTALK_REMOTE_AFP_PROXY_CAPTURE",
+      "mode": "dual",
+      "files": {
+        "settings-appleshare-proxy": "settings-appleshare-proxy",
+        "settings-appleshare-proxy-saved": "settings-appleshare-proxy-saved",
+        "settings-appleshare-proxy-new": "settings-appleshare-proxy-new"
+      }
+    },
+    {
+      "id": "laserwriter-utility",
+      "env": "AFTERTALK_LASERWRITER_UTILITY_CAPTURE",
+      "mode": "dual",
+      "files": {
+        "laserwriter-utility-fonts": "laserwriter-utility-fonts",
+        "laserwriter-utility-console": "laserwriter-utility-console"
+      }
+    },
+    {
+      "id": "remote-capture",
+      "env": "AFTERTALK_REMOTE_CAPTURE",
+      "mode": "dual",
+      "files": {
+        "ana-remote-control": "ana-remote-control",
+        "ana-remote-recording": "ana-remote-recording",
+        "timbuktu-remote-control": "timbuktu-remote-control",
+        "timbuktu-remote-recording": "timbuktu-remote-recording",
+        "timbuktu-remote-keys-menu": "timbuktu-remote-keys-menu"
+      }
+    },
+    {
+      "id": "qa",
+      "env": null,
+      "extra_env": {
+        "AFTERTALK_AUDIT_ALL": "1"
+      },
+      "mode": "per_theme",
+      "files": {
+        "01-chooser": "chooser-appleshare",
+        "01b-chooser-zones": "chooser-zones",
+        "01c-chooser-remote-control": null,
+        "02-finder-icons": "finder-icons",
+        "03-finder-list": "finder-list",
+        "04-get-info": "get-info",
+        "05-resource-browser": null,
+        "06-text-viewer-bondi": "viewer-text-bondi",
+        "07-login": "login",
+        "07b-change-password": null,
+        "08-volume-select": "volume-select",
+        "09-progress": "progress-dialog",
+        "10-error-alert": "error-alert",
+        "11-server-address": "server-address-tcp",
+        "11b-server-address-ltoudp": "server-address-ltoudp",
+        "11c-server-address-aurp": "server-address-aurp",
+        "12-appletalk-settings": null,
+        "12c-settings-collapsed": null,
+        "13-file-sharing": null,
+        "13b-file-sharing-activity": null,
+        "14-printing-settings": null,
+        "14a-printers": null,
+        "14b-macip-settings": null,
+        "14c-time-settings": null,
+        "14d-proxy-settings": null,
+        "14e-proxy-log": null,
+        "14f-arap-settings": null,
+        "14g-arap-activity": null,
+        "15-finder-integration": null,
+        "15a-settings-netboot": null,
+        "15aa-netboot-activity": null,
+        "15b-settings-appearance": null,
+        "16-mounted-volumes": "mounted-volumes",
+        "17-appletalk-tools": null,
+        "17c-appletalk-ping": null,
+        "17d-packet-monitor": null,
+        "17c-router-ports": null,
+        "17d-router-routes": null,
+        "17e-router-zones": null,
+        "17f-router-log": null,
+        "18-helper-monitor": null,
+        "19-toolbar": null,
+        "19b-toolbar-menu": "toolbar-compact-finder-menu"
+      }
+    },
+    {
+      "id": "settings-nav",
+      "env": "AFTERTALK_SETTINGS_NAV_CAPTURE",
+      "mode": "per_theme",
+      "files": {
+        "01a-application-general": "settings-application-general",
+        "01b-application-appearance": "settings-application-appearance",
+        "02-finder": "settings-finder",
+        "03a-network-interfaces": "settings-network-interfaces",
+        "03a2-network-interfaces-manual": "settings-network-interfaces-manual",
+        "03a3-network-interfaces-needs-helper": "settings-network-needs-helper",
+        "03a4-network-needs-helper-unselected": null,
+        "03b-network-localtalk": "settings-network-localtalk",
+        "03c-network-advanced": "settings-network-advanced",
+        "04-appleshare": "settings-appleshare",
+        "04-appleshare-edit-modal": "settings-appleshare-edit-modal",
+        "04-appleshare-proxy-saved": null,
+        "04b-backups": null,
+        "04b-backups-add-modal": "settings-backups-add-modal",
+        "05-dialin": null,
+        "06-macip": null,
+        "07-mcp": null,
+        "08-netboot": null,
+        "08b-netboot-apple2": null,
+        "09-peers-identity": "settings-peers-identity",
+        "09b-peers-trusted": "settings-peers-trusted",
+        "09c-peers-trusted-dialog": "peers-trusted-detail-dialog",
+        "09c2-peers-requests": "settings-peers-requests",
+        "09d-peers-request-dialog": "peers-request-detail-dialog",
+        "09e-peers-directory-dialog": "peers-directory-detail-dialog",
+        "09f-peers-create-invite-dialog": "peers-create-invite-dialog",
+        "09g-peers-add-peer-dialog": "peers-add-peer-dialog",
+        "10-printing": null,
+        "11-proxy": null,
+        "11b-proxy-add-modal": "settings-proxy-add-modal",
+        "12a-router-ports": "settings-router-ports",
+        "12a2-router-port-modal": "settings-router-port-modal",
+        "12b-router-aurp": "settings-router-aurp",
+        "12b2-router-aurp-modal": "settings-router-aurp-modal",
+        "12c-router-advanced": "settings-router-advanced",
+        "13-time": null,
+        "14-appleshare-dark.png": null,
+        "15-peers-dark.png": null,
+        "16-activity-appleshare": "activity-appleshare",
+        "17-activity-dialin": "activity-dialin",
+        "18-activity-mcp": null,
+        "19-activity-netboot": null,
+        "20a-activity-peers-peers": "activity-peers-peers",
+        "20b-activity-peers-relays": "activity-peers-relays",
+        "20c-activity-peers-log": "activity-peers-log",
+        "21-activity-printing": null,
+        "22-activity-proxy": "activity-proxy",
+        "23a-activity-router-ports": "activity-router-ports",
+        "23b-activity-router-routes": "activity-router-routes",
+        "23c-activity-router-zones": "activity-router-zones",
+        "23d-activity-router-log": "activity-router-log",
+        "24-activity-time": "activity-time"
+      }
+    },
+    {
+      "id": "ana",
+      "env": "AFTERTALK_ANA_CAPTURE",
+      "mode": "per_theme",
+      "files": {
+        "chooser-appleshare-single-zone": null,
+        "chooser-printers": null,
+        "chooser-remote-control": "chooser-remote-control",
+        "chooser-remote-control-ppc-only": "chooser-remote-control-ppc-only",
+        "chooser-zones": null,
+        "ana-inventory": "ana-inventory",
+        "ana-share-screen": "ana-share-screen",
+        "ana-share-screen-window": null,
+        "ana-share-screen-display": null,
+        "ana-copy-items": "ana-copy-items",
+        "ana-quit-apps": "ana-quit-apps",
+        "ana-audio-dialog": "ana-audio",
+        "ana-text-chat": "ana-text-chat",
+        "ana-remote-control": null,
+        "timbuktu-remote-control": null
+      }
+    },
+    {
+      "id": "server-messages",
+      "env": "AFTERTALK_SERVER_MESSAGES_CAPTURE",
+      "mode": "per_theme",
+      "files": {
+        "01-finder-login-greeting-banner": "finder-login-greeting-banner",
+        "02-finder-shutdown-banner": "finder-shutdown-banner",
+        "03-finder-stacked-banners-list": "finder-stacked-banners",
+        "04-connection-info-message-history": "connection-info-history"
+      }
+    },
+    {
+      "id": "archives",
+      "env": "AFTERTALK_ARCHIVES_CAPTURE",
+      "mode": "per_theme",
+      "files": {
+        "01-hfs-disk-image-list": "disk-image-list",
+        "02-hfs-disk-image-icons": "disk-image-icons",
+        "02b-hfs-disk-image-content-viewer": "disk-image-content-viewer",
+        "02c-hfs-disk-image-resource-viewer": "disk-image-resource-viewer",
+        "03-finder-archive-context-menu": "finder-archive-context-menu",
+        "04-settings-finder-archives": null
+      }
+    },
+    {
+      "id": "viewers",
+      "env": "AFTERTALK_VIEWERS_CAPTURE",
+      "mode": "per_theme",
+      "files": {
+        "viewer-01-resource-snd": "resource-viewer-snd",
+        "viewer-02-resource-pict": "resource-viewer-pict",
+        "viewer-03-resource-styl-table": "resource-viewer-styl",
+        "viewer-04-pict-file-viewer": "viewer-pict",
+        "viewer-05-simpletext-styl": "viewer-simpletext"
+      }
+    },
+    {
+      "id": "change-password",
+      "env": "AFTERTALK_CHANGE_PASSWORD_CAPTURE",
+      "mode": "per_theme",
+      "files": {
+        "01-login-change-password-button": "login-change-password",
+        "02-change-password-modal": "change-password-modal"
+      }
+    },
+    {
+      "id": "p2p",
+      "env": "AFTERTALK_P2P_CAPTURE",
+      "mode": "per_theme",
+      "files": {
+        "01-toolbar-peers-badge": "toolbar-peers-badge",
+        "01b-toolbar-peers-menu": "toolbar-peers-menu",
+        "02a-peers-identity": null,
+        "02-peers-trusted": null,
+        "02b-peers-trusted-dialog": null,
+        "03-peers-requests": null,
+        "03b-peers-request-dialog": null,
+        "04-peers-directory": "settings-peers-directory",
+        "04b-peers-directory-dialog": null,
+        "04c-peers-create-invite-dialog": null,
+        "04d-peers-add-peer-dialog": null,
+        "04e-p2p-activity-peers": null,
+        "04f-p2p-activity-relays": null,
+        "04g-p2p-activity-log": null,
+        "05-settings-network-interfaces": null,
+        "05b-settings-network-advanced": null,
+        "06-settings-appleshare-p2p": null,
+        "06b-settings-appleshare-folder-dialog": "settings-appleshare-p2p-folder",
+        "07-appleshare-activity-p2p": null,
+        "08-appletalk-router-p2p": null
+      }
+    },
+    {
+      "id": "ppc",
+      "env": "AFTERTALK_PPC_CAPTURE",
+      "mode": "per_theme",
+      "files": {
+        "01-program-linking-actions": "program-linking",
+        "02-program-linking-dictionary": "program-linking-dictionary"
+      }
+    },
+    {
+      "id": "script-editor",
+      "env": "AFTERTALK_SCRIPT_EDITOR_CAPTURE",
+      "mode": "per_theme",
+      "files": {
+        "script-editor-result": "script-editor-result",
+        "script-editor-event-log": "script-editor-event-log"
+      }
+    },
+    {
+      "id": "inspector",
+      "env": "AFTERTALK_INSPECTOR_CAPTURE",
+      "mode": "per_theme",
+      "files": {
+        "inspector-zones-nbp": "appletalk-tools-zones-nbp",
+        "inspector-routing-table": "appletalk-tools-routing-table",
+        "inspector-macip-leases": "appletalk-tools-macip-leases",
+        "inspector-macip-empty": null
+      }
+    },
+    {
+      "id": "ping",
+      "env": "AFTERTALK_PING_CAPTURE",
+      "mode": "per_theme",
+      "files": {
+        "appletalk-tools-nbp": null,
+        "appletalk-tools-zones": null,
+        "appletalk-tools-ping": "appletalk-tools-ping",
+        "appletalk-tools-packet-monitor": "appletalk-tools-packet-monitor"
+      }
+    },
+    {
+      "id": "arap",
+      "env": "AFTERTALK_ARAP_CAPTURE",
+      "mode": "per_theme",
+      "files": {
+        "arap-settings-active": "settings-dialin-active",
+        "arap-settings-off": "settings-dialin-off",
+        "arap-settings-custom-path": null,
+        "arap-activity": null
+      }
+    },
+    {
+      "id": "macip",
+      "env": "AFTERTALK_MACIP_CAPTURE",
+      "mode": "per_theme",
+      "files": {
+        "macip-settings-active": "settings-macip-active",
+        "macip-settings-off": "settings-macip-off"
+      }
+    },
+    {
+      "id": "time",
+      "env": "AFTERTALK_TIME_CAPTURE",
+      "mode": "per_theme",
+      "files": {
+        "time-settings-active": "settings-time-active",
+        "time-settings-off": "settings-time-off",
+        "time-activity": null
+      }
+    },
+    {
+      "id": "proxy",
+      "env": "AFTERTALK_PROXY_CAPTURE",
+      "mode": "per_theme",
+      "files": {
+        "proxy-settings-active": "settings-proxy-active",
+        "proxy-settings-wayback": "settings-proxy-wayback",
+        "proxy-tls-bridge": "settings-proxy-tls-bridge",
+        "proxy-tls-activity": "activity-proxy-tls",
+        "proxy-settings-off": "settings-proxy-off",
+        "proxy-connection-log": null
+      }
+    },
+    {
+      "id": "classic-printers",
+      "env": "AFTERTALK_CLASSIC_PRINTERS_CAPTURE",
+      "mode": "per_theme",
+      "files": {
+        "classic-printers-settings-active": "settings-printing-classic",
+        "classic-printers-settings-off": null
+      }
+    },
+    {
+      "id": "lpr",
+      "env": "AFTERTALK_LPR_CAPTURE",
+      "mode": "per_theme",
+      "files": {
+        "printing-lpr-settings-active": "settings-printing-lpr",
+        "printing-lpr-settings-off": null
+      }
+    },
+    {
+      "id": "tashtalk",
+      "env": "AFTERTALK_TASHTALK_CAPTURE",
+      "mode": "per_theme",
+      "files": {
+        "tashtalk-settings-detected": "settings-network-tashtalk-detected",
+        "tashtalk-settings-custom-path": "settings-network-tashtalk-custom",
+        "tashtalk-settings-empty": null,
+        "tashtalk-router-port": null
+      }
+    }
+  ],
+  "static_assets": {
+    "hero-macos-action": {
+      "light": "docs/screenshots/aftertalk-action.png",
+      "dark": "docs/screenshots/aftertalk-action-dark.png"
+    },
+    "hero-linux-wayland": {
+      "light": "docs/screenshots/aftertalk-linux.png",
+      "dark": "docs/screenshots/aftertalk-linux-dark.png"
+    },
+    "platform-macos-finder-mounted": {
+      "light": "website/public/gui/light/macos-finder-mounted.png",
+      "dark": "website/public/gui/dark/macos-finder-mounted.png"
+    },
+    "platform-linux-nautilus-mounted": {
+      "light": "website/public/gui/light/linux-nautilus-mounted.png",
+      "dark": "website/public/gui/dark/linux-nautilus-mounted.png"
+    },
+    "platform-wasm-embed": {
+      "light": "website/public/gui/light/wasm-embed.png",
+      "dark": "website/public/gui/dark/wasm-embed.png"
+    },
+    "browser-admin-pair": {
+      "light": "website/public/gui/light/browser-admin-pair.png",
+      "dark": "website/public/gui/dark/browser-admin-pair.png"
+    },
+    "browser-admin-connected": {
+      "light": "website/public/gui/light/browser-admin-connected.png",
+      "dark": "website/public/gui/dark/browser-admin-connected.png"
+    }
+  },
+  "skip_auto_discovery_envs": [
+    "AFTERTALK_LIVE_HERO",
+    "AFTERTALK_LIVE_PAP_CAPTURE",
+    "AFTERTALK_HERO_CAPTURE",
+    "AFTERTALK_ALIGNED_HERO",
+    "AFTERTALK_IDLE_PURITY_CHECK",
+    "AFTERTALK_WAYLAND_DEMO",
+    "AFTERTALK_WAYLAND_HERO",
+    "AFTERTALK_MOCK",
+    "AFTERTALK_KEYBOARD_NAV_CAPTURE",
+    "AFTERTALK_OMARCHY_CAPTURE",
+    "AFTERTALK_FUSE_CAPTURE",
+    "AFTERTALK_APPLESHARE_LIVE_CAPTURE",
+    "AFTERTALK_PRINTERS_CONSISTENCY_CAPTURE",
+    "AFTERTALK_BACKUP_CAPTURE",
+    "AFTERTALK_ROUTER_CAPTURE",
+    "AFTERTALK_PACKET_MONITOR_CAPTURE"
+  ],
+  "screens": {
+    "toolbar-expanded-appleshare": {
+      "slug": "toolbar-expanded-appleshare",
+      "category": "Main & Toolbar",
+      "title": "Main Window — Expanded (AppleShare + Zones)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/MainWindowScreen.swift",
+        "Sources/AfterTalkGUI/Screens/ToolbarScreen.swift",
+        "Sources/AfterTalkGUI/Screens/ChooserScreen.swift"
+      ]
+    },
+    "toolbar-expanded-printers": {
+      "slug": "toolbar-expanded-printers",
+      "category": "Main & Toolbar",
+      "title": "Main Window — Expanded (Printers)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/MainWindowScreen.swift",
+        "Sources/AfterTalkGUI/Screens/ToolbarScreen.swift",
+        "Sources/AfterTalkGUI/Screens/ChooserScreen.swift"
+      ]
+    },
+    "toolbar-expanded-remotecontrol": {
+      "slug": "toolbar-expanded-remotecontrol",
+      "category": "Main & Toolbar",
+      "title": "Main Window — Expanded (Remote Control)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/MainWindowScreen.swift",
+        "Sources/AfterTalkGUI/Screens/ToolbarScreen.swift",
+        "Sources/AfterTalkGUI/Screens/ChooserScreen.swift"
+      ]
+    },
+    "toolbar-compact-idle": {
+      "slug": "toolbar-compact-idle",
+      "category": "Main & Toolbar",
+      "title": "Main Window — Compact Floating Toolbar",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/MainWindowScreen.swift",
+        "Sources/AfterTalkGUI/Screens/ToolbarScreen.swift"
+      ]
+    },
+    "toolbar-compact-appleshare-menu": {
+      "slug": "toolbar-compact-appleshare-menu",
+      "category": "Main & Toolbar",
+      "title": "Compact Toolbar — AppleShare Dropdown Menu",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ToolbarScreen.swift"
+      ]
+    },
+    "toolbar-compact-finder-menu": {
+      "slug": "toolbar-compact-finder-menu",
+      "category": "Main & Toolbar",
+      "title": "Compact Toolbar — Finder Dropdown Menu",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ToolbarScreen.swift"
+      ]
+    },
+    "toolbar-peers-badge": {
+      "slug": "toolbar-peers-badge",
+      "category": "Main & Toolbar",
+      "title": "Compact Toolbar — Peers Pending Badge",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ToolbarScreen.swift"
+      ]
+    },
+    "toolbar-peers-menu": {
+      "slug": "toolbar-peers-menu",
+      "category": "Main & Toolbar",
+      "title": "Compact Toolbar — Peers Dropdown Menu",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ToolbarScreen.swift"
+      ]
+    },
+    "customize-toolbar": {
+      "slug": "customize-toolbar",
+      "category": "Main & Toolbar",
+      "title": "Customize Toolbar Dialog",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/CustomizeToolbarDialog.swift",
+        "Sources/AfterTalkGUI/Screens/ToolbarScreen.swift"
+      ]
+    },
+    "wizard-welcome": {
+      "slug": "wizard-welcome",
+      "category": "Setup Assistant",
+      "title": "Setup Assistant — Welcome (This Mac)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/SetupWizardScreen.swift"
+      ]
+    },
+    "wizard-welcome-remote": {
+      "slug": "wizard-welcome-remote",
+      "category": "Setup Assistant",
+      "title": "Setup Assistant — Welcome (Remote Host Selected)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/SetupWizardScreen.swift"
+      ]
+    },
+    "wizard-remote-host": {
+      "slug": "wizard-remote-host",
+      "category": "Setup Assistant",
+      "title": "Setup Assistant — Connect to Remote Host",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/SetupWizardScreen.swift",
+        "Sources/AfterTalkGUI/Dialogs/HostSwitcherDialog.swift"
+      ]
+    },
+    "wizard-remote-host-advanced": {
+      "slug": "wizard-remote-host-advanced",
+      "category": "Setup Assistant",
+      "title": "Setup Assistant — Remote Host (Direct LAN Expanded)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/SetupWizardScreen.swift",
+        "Sources/AfterTalkGUI/Dialogs/HostSwitcherDialog.swift"
+      ]
+    },
+    "wizard-system-network": {
+      "slug": "wizard-system-network",
+      "category": "Setup Assistant",
+      "title": "Setup Assistant — System & Network",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/SetupWizardScreen.swift"
+      ]
+    },
+    "wizard-router-off": {
+      "slug": "wizard-router-off",
+      "category": "Setup Assistant",
+      "title": "Setup Assistant — AppleTalk Router (Off)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/SetupWizardScreen.swift"
+      ]
+    },
+    "wizard-router-on": {
+      "slug": "wizard-router-on",
+      "category": "Setup Assistant",
+      "title": "Setup Assistant — AppleTalk Router (Enabled)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/SetupWizardScreen.swift"
+      ]
+    },
+    "wizard-file-sharing": {
+      "slug": "wizard-file-sharing",
+      "category": "Setup Assistant",
+      "title": "Setup Assistant — File Sharing (AppleShare)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/SetupWizardScreen.swift"
+      ]
+    },
+    "wizard-printing": {
+      "slug": "wizard-printing",
+      "category": "Setup Assistant",
+      "title": "Setup Assistant — Printing",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/SetupWizardScreen.swift"
+      ]
+    },
+    "wizard-retro-proxy": {
+      "slug": "wizard-retro-proxy",
+      "category": "Setup Assistant",
+      "title": "Setup Assistant — Retro Web Proxy",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/SetupWizardScreen.swift"
+      ]
+    },
+    "wizard-p2p": {
+      "slug": "wizard-p2p",
+      "category": "Setup Assistant",
+      "title": "Setup Assistant — Trusted Peers (P2P)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/SetupWizardScreen.swift"
+      ]
+    },
+    "wizard-mcp": {
+      "slug": "wizard-mcp",
+      "category": "Setup Assistant",
+      "title": "Setup Assistant — AI Agent MCP Server",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/SetupWizardScreen.swift"
+      ]
+    },
+    "wizard-extras": {
+      "slug": "wizard-extras",
+      "category": "Setup Assistant",
+      "title": "Setup Assistant — Extra Services",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/SetupWizardScreen.swift"
+      ]
+    },
+    "wizard-summary": {
+      "slug": "wizard-summary",
+      "category": "Setup Assistant",
+      "title": "Setup Assistant — Summary",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/SetupWizardScreen.swift"
+      ]
+    },
+    "chooser-appleshare": {
+      "slug": "chooser-appleshare",
+      "category": "Chooser & Network Map",
+      "title": "Chooser — AppleShare (Local, Bonjour, SLP & Saved)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ChooserScreen.swift"
+      ]
+    },
+    "chooser-zones": {
+      "slug": "chooser-zones",
+      "category": "Chooser & Network Map",
+      "title": "Chooser — Routed AppleTalk Zones",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ChooserScreen.swift"
+      ]
+    },
+    "chooser-remote-control": {
+      "slug": "chooser-remote-control",
+      "category": "Chooser & Network Map",
+      "title": "Chooser — Remote Control (ANA + Program Linking)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ChooserScreen.swift",
+        "Sources/AfterTalkGUI/Screens/NetworkAssistantScreen.swift"
+      ]
+    },
+    "chooser-remote-control-ppc-only": {
+      "slug": "chooser-remote-control-ppc-only",
+      "category": "Chooser & Network Map",
+      "title": "Chooser — Remote Control (Program Linking Only)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ChooserScreen.swift"
+      ]
+    },
+    "network-map-topdown": {
+      "slug": "network-map-topdown",
+      "category": "Chooser & Network Map",
+      "title": "Network Map — Top-Down Topology",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/NetworkMapView.swift"
+      ]
+    },
+    "network-map-selected": {
+      "slug": "network-map-selected",
+      "category": "Chooser & Network Map",
+      "title": "Network Map — Selected Mac Card",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/NetworkMapView.swift"
+      ]
+    },
+    "network-map-leftright": {
+      "slug": "network-map-leftright",
+      "category": "Chooser & Network Map",
+      "title": "Network Map — Left-to-Right Layout",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/NetworkMapView.swift"
+      ]
+    },
+    "network-map-relayed-topdown": {
+      "slug": "network-map-relayed-topdown",
+      "category": "Chooser & Network Map",
+      "title": "Network Map — Relayed P2P (Top-Down)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/NetworkMapView.swift"
+      ]
+    },
+    "network-map-relayed-leftright": {
+      "slug": "network-map-relayed-leftright",
+      "category": "Chooser & Network Map",
+      "title": "Network Map — Relayed P2P (Left-to-Right)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/NetworkMapView.swift"
+      ]
+    },
+    "network-map-live-activity": {
+      "slug": "network-map-live-activity",
+      "category": "Chooser & Network Map",
+      "title": "Network Map — Live Traffic Pulses",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/NetworkMapView.swift"
+      ]
+    },
+    "network-map-p2p-pulse": {
+      "slug": "network-map-p2p-pulse",
+      "category": "Chooser & Network Map",
+      "title": "Network Map — Peer-to-Peer Traffic Pulse",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/NetworkMapView.swift"
+      ]
+    },
+    "network-map-drop-upload": {
+      "slug": "network-map-drop-upload",
+      "category": "Chooser & Network Map",
+      "title": "Network Map — Drag-and-Drop File Upload Target",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/NetworkMapView.swift",
+        "Sources/AfterTalkGUI/Dialogs/NetworkMapDropDialogs.swift"
+      ]
+    },
+    "network-map-drop-print": {
+      "slug": "network-map-drop-print",
+      "category": "Chooser & Network Map",
+      "title": "Network Map — Drag-and-Drop Print Target",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/NetworkMapView.swift",
+        "Sources/AfterTalkGUI/Dialogs/NetworkMapDropDialogs.swift"
+      ]
+    },
+    "network-map-context-menu": {
+      "slug": "network-map-context-menu",
+      "category": "Chooser & Network Map",
+      "title": "Network Map — Node Context Menu",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/NetworkMapView.swift"
+      ]
+    },
+    "network-map-inspector": {
+      "slug": "network-map-inspector",
+      "category": "Chooser & Network Map",
+      "title": "Network Map — Node Inspector Dialog",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/NetworkMapInspectorDialog.swift",
+        "Sources/AfterTalkGUI/Screens/NetworkMapView.swift"
+      ]
+    },
+    "network-map-icon-picker": {
+      "slug": "network-map-icon-picker",
+      "category": "Chooser & Network Map",
+      "title": "Network Map — Custom Icon Picker",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/NetworkMapInspectorDialog.swift"
+      ]
+    },
+    "network-map-game-tooltip": {
+      "slug": "network-map-game-tooltip",
+      "category": "Chooser & Network Map",
+      "title": "Network Map — Multiplayer Game Session Tooltip",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/NetworkMapView.swift"
+      ]
+    },
+    "network-map-chooser-toggle": {
+      "slug": "network-map-chooser-toggle",
+      "category": "Chooser & Network Map",
+      "title": "Network Map — Classic Chooser Toggle",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/NetworkMapView.swift",
+        "Sources/AfterTalkGUI/Screens/MainWindowScreen.swift"
+      ]
+    },
+    "finder-icons": {
+      "slug": "finder-icons",
+      "category": "File Browser & Previewers",
+      "title": "File Browser — Platinum Icon View",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/FileBrowserScreen.swift",
+        "Sources/AfterTalkGUI/Screens/IconGridView.swift"
+      ]
+    },
+    "finder-list": {
+      "slug": "finder-list",
+      "category": "File Browser & Previewers",
+      "title": "File Browser — Platinum List View",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/FileBrowserScreen.swift"
+      ]
+    },
+    "finder-login-greeting-banner": {
+      "slug": "finder-login-greeting-banner",
+      "category": "File Browser & Previewers",
+      "title": "File Browser — Server Login Greeting Banner",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/FileBrowserScreen.swift",
+        "Sources/AfterTalkGUI/Screens/ServerNoticeBanner.swift"
+      ]
+    },
+    "finder-shutdown-banner": {
+      "slug": "finder-shutdown-banner",
+      "category": "File Browser & Previewers",
+      "title": "File Browser — Server Shutdown Warning Banner",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/FileBrowserScreen.swift",
+        "Sources/AfterTalkGUI/Screens/ServerNoticeBanner.swift"
+      ]
+    },
+    "finder-stacked-banners": {
+      "slug": "finder-stacked-banners",
+      "category": "File Browser & Previewers",
+      "title": "File Browser — Stacked Shutdown & Broadcast Banners",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/FileBrowserScreen.swift",
+        "Sources/AfterTalkGUI/Screens/ServerNoticeBanner.swift"
+      ]
+    },
+    "finder-archive-context-menu": {
+      "slug": "finder-archive-context-menu",
+      "category": "File Browser & Previewers",
+      "title": "File Browser — Archive Context Menu",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/FileBrowserScreen.swift"
+      ]
+    },
+    "recursive-unpack-banner": {
+      "slug": "recursive-unpack-banner",
+      "category": "File Browser & Previewers",
+      "title": "File Browser — Unpack Complete Alert Dialog",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/UnpackSummaryBanner.swift",
+        "Sources/AfterTalkGUI/Screens/FileBrowserScreen.swift"
+      ]
+    },
+    "recursive-unpack-remote": {
+      "slug": "recursive-unpack-remote",
+      "category": "File Browser & Previewers",
+      "title": "File Browser — Unpacked Remote Archive Tree",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/UnpackSummaryBanner.swift",
+        "Sources/AfterTalkGUI/Screens/FileBrowserScreen.swift"
+      ]
+    },
+    "recursive-unpack-local": {
+      "slug": "recursive-unpack-local",
+      "category": "File Browser & Previewers",
+      "title": "File Browser — Unpacked Local Archive Tree",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/UnpackSummaryBanner.swift",
+        "Sources/AfterTalkGUI/Screens/FileBrowserScreen.swift"
+      ]
+    },
+    "get-info": {
+      "slug": "get-info",
+      "category": "File Browser & Previewers",
+      "title": "Get Info — File, Forks, Finder Flags & Label",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/GetInfoDialog.swift"
+      ]
+    },
+    "connection-info-history": {
+      "slug": "connection-info-history",
+      "category": "File Browser & Previewers",
+      "title": "Connection & Volume Info — Server Message History",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/ConnectionInfoDialog.swift"
+      ]
+    },
+    "mounted-volumes": {
+      "slug": "mounted-volumes",
+      "category": "File Browser & Previewers",
+      "title": "Mounted Volumes Window (Finder / FSKit / FUSE)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/MountedVolumesScreen.swift"
+      ]
+    },
+    "disk-image-list": {
+      "slug": "disk-image-list",
+      "category": "File Browser & Previewers",
+      "title": "HFS Disk Image Browser — List View",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/DiskImageBrowserScreen.swift"
+      ]
+    },
+    "disk-image-icons": {
+      "slug": "disk-image-icons",
+      "category": "File Browser & Previewers",
+      "title": "HFS Disk Image Browser — Icon View",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/DiskImageBrowserScreen.swift",
+        "Sources/AfterTalkGUI/Screens/IconGridView.swift"
+      ]
+    },
+    "disk-image-content-viewer": {
+      "slug": "disk-image-content-viewer",
+      "category": "File Browser & Previewers",
+      "title": "HFS Disk Image — File Content Viewer",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/DiskImageBrowserScreen.swift",
+        "Sources/AfterTalkGUI/Dialogs/TextViewerDialog.swift"
+      ]
+    },
+    "disk-image-resource-viewer": {
+      "slug": "disk-image-resource-viewer",
+      "category": "File Browser & Previewers",
+      "title": "HFS Disk Image — Resource Fork Viewer",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/DiskImageBrowserScreen.swift",
+        "Sources/AfterTalkGUI/Dialogs/ResourceViewerDialog.swift"
+      ]
+    },
+    "quicklook-simpletext": {
+      "slug": "quicklook-simpletext",
+      "category": "File Browser & Previewers",
+      "title": "Quick Look — Styled SimpleText Document",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/QuickLookDialog.swift"
+      ]
+    },
+    "quicklook-pict": {
+      "slug": "quicklook-pict",
+      "category": "File Browser & Previewers",
+      "title": "Quick Look — QuickDraw PICT Image",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/QuickLookDialog.swift"
+      ]
+    },
+    "quicklook-sound": {
+      "slug": "quicklook-sound",
+      "category": "File Browser & Previewers",
+      "title": "Quick Look — Classic Sound (snd ) Waveform",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/QuickLookDialog.swift"
+      ]
+    },
+    "quicklook-diskimage": {
+      "slug": "quicklook-diskimage",
+      "category": "File Browser & Previewers",
+      "title": "Quick Look — HFS Disk Image Summary",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/QuickLookDialog.swift"
+      ]
+    },
+    "quicklook-disk-browser": {
+      "slug": "quicklook-disk-browser",
+      "category": "File Browser & Previewers",
+      "title": "Quick Look — Browse Inside Disk Image",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/QuickLookDialog.swift",
+        "Sources/AfterTalkGUI/Screens/DiskImageBrowserScreen.swift"
+      ]
+    },
+    "quicklook-fallback": {
+      "slug": "quicklook-fallback",
+      "category": "File Browser & Previewers",
+      "title": "Quick Look — Generic File Info Fallback",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/QuickLookDialog.swift"
+      ]
+    },
+    "quicklook-macpaint": {
+      "slug": "quicklook-macpaint",
+      "category": "File Browser & Previewers",
+      "title": "Quick Look — MacPaint (PNTG) Bitmap Preview",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/QuickLookDialog.swift"
+      ]
+    },
+    "quicklook-hypercard-card": {
+      "slug": "quicklook-hypercard-card",
+      "category": "File Browser & Previewers",
+      "title": "Quick Look — HyperCard Stack Card",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/HyperCardQuickLookView.swift",
+        "Sources/AfterTalkGUI/Dialogs/QuickLookDialog.swift"
+      ]
+    },
+    "quicklook-hypercard-scripts": {
+      "slug": "quicklook-hypercard-scripts",
+      "category": "File Browser & Previewers",
+      "title": "Quick Look — HyperCard HyperTalk Scripts",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/HyperCardQuickLookView.swift",
+        "Sources/AfterTalkGUI/Dialogs/QuickLookDialog.swift"
+      ]
+    },
+    "viewer-pict": {
+      "slug": "viewer-pict",
+      "category": "File Browser & Previewers",
+      "title": "PICT Image Viewer",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/TextViewerDialog.swift",
+        "Sources/AfterTalkGUI/Dialogs/ResourceViewerPreviews.swift"
+      ]
+    },
+    "viewer-simpletext": {
+      "slug": "viewer-simpletext",
+      "category": "File Browser & Previewers",
+      "title": "SimpleText Styled Text Viewer",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/TextViewerDialog.swift"
+      ]
+    },
+    "viewer-text-bondi": {
+      "slug": "viewer-text-bondi",
+      "category": "File Browser & Previewers",
+      "title": "Text Viewer (Bondi Blue Platinum Scheme)",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/TextViewerDialog.swift"
+      ]
+    },
+    "resource-viewer-snd": {
+      "slug": "resource-viewer-snd",
+      "category": "File Browser & Previewers",
+      "title": "Resource Viewer — Sound (snd ) Preview",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/ResourceViewerDialog.swift",
+        "Sources/AfterTalkGUI/Dialogs/ResourceViewerPreviews.swift"
+      ]
+    },
+    "resource-viewer-pict": {
+      "slug": "resource-viewer-pict",
+      "category": "File Browser & Previewers",
+      "title": "Resource Viewer — PICT Preview",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/ResourceViewerDialog.swift",
+        "Sources/AfterTalkGUI/Dialogs/ResourceViewerPreviews.swift"
+      ]
+    },
+    "resource-viewer-styl": {
+      "slug": "resource-viewer-styl",
+      "category": "File Browser & Previewers",
+      "title": "Resource Viewer — Styled Text (styl/TEXT) Table",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/ResourceViewerDialog.swift",
+        "Sources/AfterTalkGUI/Dialogs/ResourceViewerPreviews.swift"
+      ]
+    },
+    "resedit-dlog": {
+      "slug": "resedit-dlog",
+      "category": "File Browser & Previewers",
+      "title": "ResEdit Viewer — Dialog Wireframe (DLOG/DITL)",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/ResourceViewerDialog.swift",
+        "Sources/AfterTalkGUI/Dialogs/ResourceViewerPreviews.swift"
+      ]
+    },
+    "resedit-68k": {
+      "slug": "resedit-68k",
+      "category": "File Browser & Previewers",
+      "title": "ResEdit Viewer — 68K Disassembler (CODE + Traps)",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/ResourceViewerDialog.swift",
+        "Sources/AfterTalkGUI/Dialogs/ResourceViewerPreviews.swift"
+      ]
+    },
+    "resedit-curs": {
+      "slug": "resedit-curs",
+      "category": "File Browser & Previewers",
+      "title": "ResEdit Viewer — Cursor (CURS) with Hotspot",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/ResourceViewerDialog.swift",
+        "Sources/AfterTalkGUI/Dialogs/ResourceViewerPreviews.swift"
+      ]
+    },
+    "resedit-clut": {
+      "slug": "resedit-clut",
+      "category": "File Browser & Previewers",
+      "title": "ResEdit Viewer — Color Palette (clut)",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/ResourceViewerDialog.swift",
+        "Sources/AfterTalkGUI/Dialogs/ResourceViewerPreviews.swift"
+      ]
+    },
+    "remote-management-settings": {
+      "slug": "remote-management-settings",
+      "category": "Remote Management & Browser Admin",
+      "title": "Settings — Remote Management → Authorized Keys",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsRemoteManagementTab.swift",
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsScreen.swift"
+      ]
+    },
+    "remote-management-folders": {
+      "slug": "remote-management-folders",
+      "category": "Remote Management & Browser Admin",
+      "title": "Settings — Remote Management → Allowed Folders",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsRemoteManagementTab.swift"
+      ]
+    },
+    "remote-client-main": {
+      "slug": "remote-client-main",
+      "category": "Remote Management & Browser Admin",
+      "title": "Main Window — Remote-Client Mode (Studio Pi)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/RemoteHostHeaderBar.swift",
+        "Sources/AfterTalkGUI/Screens/MainWindowScreen.swift",
+        "Sources/AfterTalkGUI/Screens/NetworkMapView.swift"
+      ]
+    },
+    "host-switcher": {
+      "slug": "host-switcher",
+      "category": "Remote Management & Browser Admin",
+      "title": "Switch Host Dialog (Saved Hosts List)",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/HostSwitcherDialog.swift"
+      ]
+    },
+    "host-switcher-add": {
+      "slug": "host-switcher-add",
+      "category": "Remote Management & Browser Admin",
+      "title": "Connect to Remote Host Modal (Default Collapsed)",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/HostSwitcherDialog.swift"
+      ]
+    },
+    "host-switcher-advanced": {
+      "slug": "host-switcher-advanced",
+      "category": "Remote Management & Browser Admin",
+      "title": "Connect to Remote Host Modal (Direct LAN Expanded)",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/HostSwitcherDialog.swift"
+      ]
+    },
+    "add-admin-key-modal": {
+      "slug": "add-admin-key-modal",
+      "category": "Remote Management & Browser Admin",
+      "title": "Add Admin Key Modal",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/AddAdminKeyDialog.swift",
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsRemoteManagementTab.swift"
+      ]
+    },
+    "trust-certificate-tofu": {
+      "slug": "trust-certificate-tofu",
+      "category": "Remote Management & Browser Admin",
+      "title": "Trust Certificate (TOFU First-Use) Modal",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/TrustCertificateDialog.swift"
+      ]
+    },
+    "trust-certificate-details": {
+      "slug": "trust-certificate-details",
+      "category": "Remote Management & Browser Admin",
+      "title": "Trust Certificate (View Certificate Details Expanded)",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/TrustCertificateDialog.swift"
+      ]
+    },
+    "remote-folder-browser": {
+      "slug": "remote-folder-browser",
+      "category": "Remote Management & Browser Admin",
+      "title": "Choose Folder on Remote Host Modal",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/RemoteFolderBrowserDialog.swift"
+      ]
+    },
+    "remote-folder-browser-choose": {
+      "slug": "remote-folder-browser-choose",
+      "category": "Remote Management & Browser Admin",
+      "title": "Choose Folder on Remote Host (No Selection → Choose)",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/RemoteFolderBrowserDialog.swift"
+      ]
+    },
+    "browser-admin-pair": {
+      "slug": "browser-admin-pair",
+      "category": "Remote Management & Browser Admin",
+      "title": "Browser /admin/ — Pairing Screen",
+      "sources": [
+        "Sources/AfterTalkDaemon/RemoteAdmin/"
+      ]
+    },
+    "browser-admin-connected": {
+      "slug": "browser-admin-connected",
+      "category": "Remote Management & Browser Admin",
+      "title": "Browser /admin/ — Connected Dashboard",
+      "sources": [
+        "Sources/AfterTalkDaemon/RemoteAdmin/"
+      ]
+    },
+    "settings-application-general": {
+      "slug": "settings-application-general",
+      "category": "Settings",
+      "title": "Settings — Application → General",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsAppearanceTab.swift",
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsScreen.swift"
+      ]
+    },
+    "settings-application-appearance": {
+      "slug": "settings-application-appearance",
+      "category": "Settings",
+      "title": "Settings — Application → Appearance",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsAppearanceTab.swift",
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsScreen.swift"
+      ]
+    },
+    "settings-finder": {
+      "slug": "settings-finder",
+      "category": "Settings",
+      "title": "Settings — Finder Integration & Archives",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsFinderTab.swift",
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsScreen.swift"
+      ]
+    },
+    "settings-network-interfaces": {
+      "slug": "settings-network-interfaces",
+      "category": "Settings",
+      "title": "Settings — Network → Interfaces (Automatic)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsAppleTalkTab.swift",
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsScreen.swift"
+      ]
+    },
+    "settings-network-interfaces-manual": {
+      "slug": "settings-network-interfaces-manual",
+      "category": "Settings",
+      "title": "Settings — Network → Interfaces (Manual)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsAppleTalkTab.swift"
+      ]
+    },
+    "settings-network-needs-helper": {
+      "slug": "settings-network-needs-helper",
+      "category": "Settings",
+      "title": "Settings — Network → Interfaces (Needs Helper)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsAppleTalkTab.swift"
+      ]
+    },
+    "settings-network-localtalk": {
+      "slug": "settings-network-localtalk",
+      "category": "Settings",
+      "title": "Settings — Network → LocalTalk / TashTalk",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsAppleTalkTab.swift"
+      ]
+    },
+    "settings-network-tashtalk-detected": {
+      "slug": "settings-network-tashtalk-detected",
+      "category": "Settings",
+      "title": "Settings — LocalTalk (TashTalk Detected)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsAppleTalkTab.swift"
+      ]
+    },
+    "settings-network-tashtalk-custom": {
+      "slug": "settings-network-tashtalk-custom",
+      "category": "Settings",
+      "title": "Settings — LocalTalk (Custom Serial Path)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsAppleTalkTab.swift"
+      ]
+    },
+    "settings-network-advanced": {
+      "slug": "settings-network-advanced",
+      "category": "Settings",
+      "title": "Settings — Network → Advanced",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsAppleTalkTab.swift"
+      ]
+    },
+    "settings-appleshare": {
+      "slug": "settings-appleshare",
+      "category": "Settings",
+      "title": "Settings — AppleShare (File Sharing)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsAppleShareTab.swift"
+      ]
+    },
+    "settings-appleshare-disk-images": {
+      "slug": "settings-appleshare-disk-images",
+      "category": "Settings",
+      "title": "Settings — AppleShare (Shared Disk Images)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsAppleShareTab.swift"
+      ]
+    },
+    "settings-appleshare-proxy": {
+      "slug": "settings-appleshare-proxy",
+      "category": "Settings",
+      "title": "Settings — AppleShare (Remote AFP Proxy)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsAppleShareTab.swift"
+      ]
+    },
+    "settings-appleshare-proxy-saved": {
+      "slug": "settings-appleshare-proxy-saved",
+      "category": "Settings",
+      "title": "Settings — AppleShare Proxy (Saved Server Modal)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsAppleShareTab.swift"
+      ]
+    },
+    "settings-appleshare-proxy-new": {
+      "slug": "settings-appleshare-proxy-new",
+      "category": "Settings",
+      "title": "Settings — AppleShare Proxy (New Server Modal)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsAppleShareTab.swift"
+      ]
+    },
+    "settings-appleshare-edit-modal": {
+      "slug": "settings-appleshare-edit-modal",
+      "category": "Settings",
+      "title": "Settings — AppleShare (Edit Share Modal)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsAppleShareTab.swift"
+      ]
+    },
+    "settings-appleshare-p2p-folder": {
+      "slug": "settings-appleshare-p2p-folder",
+      "category": "Settings",
+      "title": "Settings — AppleShare (P2P Audience Folder Modal)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsAppleShareTab.swift"
+      ]
+    },
+    "settings-backups": {
+      "slug": "settings-backups",
+      "category": "Settings",
+      "title": "Settings — Scheduled Backups",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsBackupsTab.swift"
+      ]
+    },
+    "settings-backups-add-modal": {
+      "slug": "settings-backups-add-modal",
+      "category": "Settings",
+      "title": "Settings — Scheduled Backups (Add/Edit Target Modal)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsBackupsTab.swift"
+      ]
+    },
+    "settings-dialin-active": {
+      "slug": "settings-dialin-active",
+      "category": "Settings",
+      "title": "Settings — Dial-In (ARAP Active)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsARAPTab.swift"
+      ]
+    },
+    "settings-dialin-off": {
+      "slug": "settings-dialin-off",
+      "category": "Settings",
+      "title": "Settings — Dial-In (ARAP Stopped)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsARAPTab.swift"
+      ]
+    },
+    "settings-macip-active": {
+      "slug": "settings-macip-active",
+      "category": "Settings",
+      "title": "Settings — MacIP Gateway (Active)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsMacIPTab.swift"
+      ]
+    },
+    "settings-macip-off": {
+      "slug": "settings-macip-off",
+      "category": "Settings",
+      "title": "Settings — MacIP Gateway (Stopped)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsMacIPTab.swift"
+      ]
+    },
+    "settings-mcp": {
+      "slug": "settings-mcp",
+      "category": "Settings",
+      "title": "Settings — MCP Server",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsMCPTab.swift"
+      ]
+    },
+    "settings-netboot": {
+      "slug": "settings-netboot",
+      "category": "Settings",
+      "title": "Settings — NetBoot (PowerPC Macs)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsNetBootTab.swift"
+      ]
+    },
+    "settings-netboot-apple2": {
+      "slug": "settings-netboot-apple2",
+      "category": "Settings",
+      "title": "Settings — NetBoot (Apple IIgs / IIe)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsNetBootTab.swift"
+      ]
+    },
+    "settings-netboot-netboot1": {
+      "slug": "settings-netboot-netboot1",
+      "category": "Settings",
+      "title": "Settings — NetBoot (NetBoot 1.0 BOOTP)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsNetBootTab.swift"
+      ]
+    },
+    "settings-netboot-off": {
+      "slug": "settings-netboot-off",
+      "category": "Settings",
+      "title": "Settings — NetBoot (Stopped)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsNetBootTab.swift"
+      ]
+    },
+    "settings-peers-identity": {
+      "slug": "settings-peers-identity",
+      "category": "Settings",
+      "title": "Settings — Peers → Settings",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsP2PTab.swift"
+      ]
+    },
+    "settings-peers-trusted": {
+      "slug": "settings-peers-trusted",
+      "category": "Settings",
+      "title": "Settings — Peers → Trusted Peers",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsP2PTab.swift"
+      ]
+    },
+    "settings-peers-requests": {
+      "slug": "settings-peers-requests",
+      "category": "Settings",
+      "title": "Settings — Peers → Trust Requests",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsP2PTab.swift"
+      ]
+    },
+    "settings-peers-directory": {
+      "slug": "settings-peers-directory",
+      "category": "Settings",
+      "title": "Settings — Peers → Public Directory",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsP2PTab.swift"
+      ]
+    },
+    "settings-printing": {
+      "slug": "settings-printing",
+      "category": "Settings",
+      "title": "Settings — Printing (Virtual Printers)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsPrintingTab.swift"
+      ]
+    },
+    "settings-printing-airprint": {
+      "slug": "settings-printing-airprint",
+      "category": "Settings",
+      "title": "Settings — Printing (AirPrint Bridge)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsPrintingTab.swift"
+      ]
+    },
+    "settings-printing-classic": {
+      "slug": "settings-printing-classic",
+      "category": "Settings",
+      "title": "Settings — Printing (Classic Printers Active)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsPrintingTab.swift"
+      ]
+    },
+    "settings-printing-lpr": {
+      "slug": "settings-printing-lpr",
+      "category": "Settings",
+      "title": "Settings — Printing (LPR Bridge Active)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsPrintingTab.swift"
+      ]
+    },
+    "settings-proxy-active": {
+      "slug": "settings-proxy-active",
+      "category": "Settings",
+      "title": "Settings — Retro Web Proxy (Active)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsProxyTab.swift"
+      ]
+    },
+    "settings-proxy-wayback": {
+      "slug": "settings-proxy-wayback",
+      "category": "Settings",
+      "title": "Settings — Retro Web Proxy (Wayback Machine)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsProxyTab.swift"
+      ]
+    },
+    "settings-proxy-tls-bridge": {
+      "slug": "settings-proxy-tls-bridge",
+      "category": "Settings",
+      "title": "Settings — Retro Web Proxy (TLS Bridge)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsProxyTab.swift"
+      ]
+    },
+    "settings-proxy-add-modal": {
+      "slug": "settings-proxy-add-modal",
+      "category": "Settings",
+      "title": "Settings — Retro Web Proxy (Add TLS Bridge Rule Modal)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsProxyTab.swift"
+      ]
+    },
+    "settings-proxy-off": {
+      "slug": "settings-proxy-off",
+      "category": "Settings",
+      "title": "Settings — Retro Web Proxy (Stopped)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsProxyTab.swift"
+      ]
+    },
+    "settings-router-ports": {
+      "slug": "settings-router-ports",
+      "category": "Settings",
+      "title": "Settings — AppleTalk Router → Ports",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsRouterTab.swift"
+      ]
+    },
+    "settings-router-port-modal": {
+      "slug": "settings-router-port-modal",
+      "category": "Settings",
+      "title": "Settings — AppleTalk Router (Edit Port Modal)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsRouterTab.swift"
+      ]
+    },
+    "settings-router-aurp": {
+      "slug": "settings-router-aurp",
+      "category": "Settings",
+      "title": "Settings — AppleTalk Router → AURP Tunnels",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsRouterTab.swift"
+      ]
+    },
+    "settings-router-aurp-modal": {
+      "slug": "settings-router-aurp-modal",
+      "category": "Settings",
+      "title": "Settings — AppleTalk Router (Edit AURP Tunnel Modal)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsRouterTab.swift"
+      ]
+    },
+    "settings-router-advanced": {
+      "slug": "settings-router-advanced",
+      "category": "Settings",
+      "title": "Settings — AppleTalk Router → Advanced",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsRouterTab.swift"
+      ]
+    },
+    "settings-time-active": {
+      "slug": "settings-time-active",
+      "category": "Settings",
+      "title": "Settings — Time Server (Active)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsTimeTab.swift"
+      ]
+    },
+    "settings-time-off": {
+      "slug": "settings-time-off",
+      "category": "Settings",
+      "title": "Settings — Time Server (Stopped)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsTimeTab.swift"
+      ]
+    },
+    "login": {
+      "slug": "login",
+      "category": "Dialogs & Modals",
+      "title": "AppleShare Login Dialog",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/LoginScreen.swift"
+      ]
+    },
+    "login-change-password": {
+      "slug": "login-change-password",
+      "category": "Dialogs & Modals",
+      "title": "AppleShare Login (Change Password Enabled)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/LoginScreen.swift"
+      ]
+    },
+    "change-password-modal": {
+      "slug": "change-password-modal",
+      "category": "Dialogs & Modals",
+      "title": "Change Password Modal",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/ChangePasswordDialog.swift"
+      ]
+    },
+    "volume-select": {
+      "slug": "volume-select",
+      "category": "Dialogs & Modals",
+      "title": "Select Volumes to Mount Dialog",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/VolumeSelectScreen.swift"
+      ]
+    },
+    "server-address-tcp": {
+      "slug": "server-address-tcp",
+      "category": "Dialogs & Modals",
+      "title": "Connect to Server — TCP/IP",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/ServerAddressDialog.swift"
+      ]
+    },
+    "server-address-ltoudp": {
+      "slug": "server-address-ltoudp",
+      "category": "Dialogs & Modals",
+      "title": "Connect to Server — LocalTalk over UDP",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/ServerAddressDialog.swift"
+      ]
+    },
+    "server-address-aurp": {
+      "slug": "server-address-aurp",
+      "category": "Dialogs & Modals",
+      "title": "Connect to Server — AURP",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/ServerAddressDialog.swift"
+      ]
+    },
+    "progress-dialog": {
+      "slug": "progress-dialog",
+      "category": "Dialogs & Modals",
+      "title": "File Transfer Progress Dialog",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/ProgressDialog.swift"
+      ]
+    },
+    "error-alert": {
+      "slug": "error-alert",
+      "category": "Dialogs & Modals",
+      "title": "Platinum Error Alert Dialog",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/ErrorAlertDialog.swift"
+      ]
+    },
+    "about-dialog": {
+      "slug": "about-dialog",
+      "category": "Dialogs & Modals",
+      "title": "About AfterTalk Dialog",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/AboutDialog.swift"
+      ]
+    },
+    "update-dialog": {
+      "slug": "update-dialog",
+      "category": "Dialogs & Modals",
+      "title": "Software Update Dialog",
+      "sources": [
+        "Sources/AfterTalkGUI/Dialogs/UpdateDialog.swift"
+      ]
+    },
+    "peers-trusted-detail-dialog": {
+      "slug": "peers-trusted-detail-dialog",
+      "category": "Dialogs & Modals",
+      "title": "Trusted Peer Detail Modal",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsP2PTab.swift"
+      ]
+    },
+    "peers-request-detail-dialog": {
+      "slug": "peers-request-detail-dialog",
+      "category": "Dialogs & Modals",
+      "title": "Incoming Trust Request Detail Modal",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsP2PTab.swift"
+      ]
+    },
+    "peers-directory-detail-dialog": {
+      "slug": "peers-directory-detail-dialog",
+      "category": "Dialogs & Modals",
+      "title": "Directory Peer Detail Modal",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsP2PTab.swift"
+      ]
+    },
+    "peers-create-invite-dialog": {
+      "slug": "peers-create-invite-dialog",
+      "category": "Dialogs & Modals",
+      "title": "Create Peer Invite Modal",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsP2PTab.swift"
+      ]
+    },
+    "peers-add-peer-dialog": {
+      "slug": "peers-add-peer-dialog",
+      "category": "Dialogs & Modals",
+      "title": "Add Peer by Code Modal",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsP2PTab.swift"
+      ]
+    },
+    "mcp-agent-claude-code": {
+      "slug": "mcp-agent-claude-code",
+      "category": "Dialogs & Modals",
+      "title": "MCP Agent Setup — Claude Code",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/MCPAgentInstructionsScreen.swift"
+      ]
+    },
+    "mcp-agent-claude-desktop": {
+      "slug": "mcp-agent-claude-desktop",
+      "category": "Dialogs & Modals",
+      "title": "MCP Agent Setup — Claude Desktop",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/MCPAgentInstructionsScreen.swift"
+      ]
+    },
+    "mcp-agent-codex": {
+      "slug": "mcp-agent-codex",
+      "category": "Dialogs & Modals",
+      "title": "MCP Agent Setup — OpenAI Codex",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/MCPAgentInstructionsScreen.swift"
+      ]
+    },
+    "mcp-agent-cursor": {
+      "slug": "mcp-agent-cursor",
+      "category": "Dialogs & Modals",
+      "title": "MCP Agent Setup — Cursor",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/MCPAgentInstructionsScreen.swift"
+      ]
+    },
+    "mcp-agent-vscode": {
+      "slug": "mcp-agent-vscode",
+      "category": "Dialogs & Modals",
+      "title": "MCP Agent Setup — VS Code",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/MCPAgentInstructionsScreen.swift"
+      ]
+    },
+    "mcp-agent-other": {
+      "slug": "mcp-agent-other",
+      "category": "Dialogs & Modals",
+      "title": "MCP Agent Setup — Other / Generic Agent",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/MCPAgentInstructionsScreen.swift"
+      ]
+    },
+    "ana-remote-control": {
+      "slug": "ana-remote-control",
+      "category": "Remote Control & Program Linking",
+      "title": "ANA Remote Control Session",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/NetworkAssistantScreen.swift",
+        "Sources/AfterTalkGUI/Screens/RemoteControlCaptureControls.swift"
+      ]
+    },
+    "ana-remote-recording": {
+      "slug": "ana-remote-recording",
+      "category": "Remote Control & Program Linking",
+      "title": "ANA Remote Control (Recording Active)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/NetworkAssistantScreen.swift",
+        "Sources/AfterTalkGUI/Screens/RemoteControlCaptureControls.swift"
+      ]
+    },
+    "timbuktu-remote-control": {
+      "slug": "timbuktu-remote-control",
+      "category": "Remote Control & Program Linking",
+      "title": "Timbuktu Remote Control Session",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/TimbuktuRemoteScreenView.swift",
+        "Sources/AfterTalkGUI/Screens/RemoteControlCaptureControls.swift"
+      ]
+    },
+    "timbuktu-remote-recording": {
+      "slug": "timbuktu-remote-recording",
+      "category": "Remote Control & Program Linking",
+      "title": "Timbuktu Remote Control (Recording Active)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/TimbuktuRemoteScreenView.swift",
+        "Sources/AfterTalkGUI/Screens/RemoteControlCaptureControls.swift"
+      ]
+    },
+    "timbuktu-remote-keys-menu": {
+      "slug": "timbuktu-remote-keys-menu",
+      "category": "Remote Control & Program Linking",
+      "title": "Timbuktu Remote Control (Special Keys Menu)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/TimbuktuRemoteScreenView.swift",
+        "Sources/AfterTalkGUI/Screens/RemoteControlCaptureControls.swift"
+      ]
+    },
+    "ana-inventory": {
+      "slug": "ana-inventory",
+      "category": "Remote Control & Program Linking",
+      "title": "ANA Remote Machine Get Info / Inventory",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/NetworkAssistantScreen.swift"
+      ]
+    },
+    "ana-share-screen": {
+      "slug": "ana-share-screen",
+      "category": "Remote Control & Program Linking",
+      "title": "ANA Share Screen Dialog",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ANAShareScreenDialog.swift"
+      ]
+    },
+    "ana-copy-items": {
+      "slug": "ana-copy-items",
+      "category": "Remote Control & Program Linking",
+      "title": "ANA Copy Items Dialog",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ANACopyItemsDialog.swift"
+      ]
+    },
+    "ana-quit-apps": {
+      "slug": "ana-quit-apps",
+      "category": "Remote Control & Program Linking",
+      "title": "ANA Quit Applications Confirmation",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ANAQuitAppsDialog.swift"
+      ]
+    },
+    "ana-audio": {
+      "slug": "ana-audio",
+      "category": "Remote Control & Program Linking",
+      "title": "ANA Audio Announce & Talk Dialog",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ANAAudioDialog.swift"
+      ]
+    },
+    "ana-text-chat": {
+      "slug": "ana-text-chat",
+      "category": "Remote Control & Program Linking",
+      "title": "ANA Text Chat Window",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ANATextChatScreen.swift"
+      ]
+    },
+    "program-linking": {
+      "slug": "program-linking",
+      "category": "Remote Control & Program Linking",
+      "title": "Program Linking (PPC Toolbox — Hosts & Apps)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ProgramLinkingScreen.swift"
+      ]
+    },
+    "program-linking-dictionary": {
+      "slug": "program-linking-dictionary",
+      "category": "Remote Control & Program Linking",
+      "title": "Program Linking — Apple Event Dictionary",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ProgramLinkingScreen.swift"
+      ]
+    },
+    "script-editor-result": {
+      "slug": "script-editor-result",
+      "category": "Remote Control & Program Linking",
+      "title": "Classic Script Editor — Script & Result",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ScriptEditorScreen.swift"
+      ]
+    },
+    "script-editor-event-log": {
+      "slug": "script-editor-event-log",
+      "category": "Remote Control & Program Linking",
+      "title": "Classic Script Editor — Event Log",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ScriptEditorScreen.swift"
+      ]
+    },
+    "appletalk-tools-zones-nbp": {
+      "slug": "appletalk-tools-zones-nbp",
+      "category": "Network Tools & Diagnostics",
+      "title": "AppleTalk Tools — Zones & NBP Inspector",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/AppleTalkToolsScreen.swift"
+      ]
+    },
+    "appletalk-tools-routing-table": {
+      "slug": "appletalk-tools-routing-table",
+      "category": "Network Tools & Diagnostics",
+      "title": "AppleTalk Tools — RTMP Routing & ZIP Table",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/AppleTalkToolsScreen.swift"
+      ]
+    },
+    "appletalk-tools-macip-leases": {
+      "slug": "appletalk-tools-macip-leases",
+      "category": "Network Tools & Diagnostics",
+      "title": "AppleTalk Tools — MacIP Leases",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/AppleTalkToolsScreen.swift"
+      ]
+    },
+    "appletalk-tools-ping": {
+      "slug": "appletalk-tools-ping",
+      "category": "Network Tools & Diagnostics",
+      "title": "AppleTalk Tools — AEP Echo / Ping",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/AppleTalkToolsScreen.swift"
+      ]
+    },
+    "appletalk-tools-packet-monitor": {
+      "slug": "appletalk-tools-packet-monitor",
+      "category": "Network Tools & Diagnostics",
+      "title": "AppleTalk Tools — Live Packet Monitor",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/AppleTalkToolsScreen.swift"
+      ]
+    },
+    "laserwriter-utility-fonts": {
+      "slug": "laserwriter-utility-fonts",
+      "category": "Network Tools & Diagnostics",
+      "title": "LaserWriter Utility — PostScript Fonts",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/LaserWriterUtilityScreen.swift"
+      ]
+    },
+    "laserwriter-utility-console": {
+      "slug": "laserwriter-utility-console",
+      "category": "Network Tools & Diagnostics",
+      "title": "LaserWriter Utility — PostScript Console",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/LaserWriterUtilityScreen.swift"
+      ]
+    },
+    "helper-monitor": {
+      "slug": "helper-monitor",
+      "category": "Network Tools & Diagnostics",
+      "title": "Helper Monitor (Daemon & XPC Sessions)",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/HelperMonitorScreen.swift"
+      ]
+    },
+    "activity-appleshare": {
+      "slug": "activity-appleshare",
+      "category": "Service Activity Monitors",
+      "title": "AppleShare Activity Monitor",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/AppleShareActivityScreen.swift"
+      ]
+    },
+    "activity-backups": {
+      "slug": "activity-backups",
+      "category": "Service Activity Monitors",
+      "title": "Scheduled Backups Activity Monitor",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/BackupActivityScreen.swift"
+      ]
+    },
+    "activity-dialin": {
+      "slug": "activity-dialin",
+      "category": "Service Activity Monitors",
+      "title": "Dial-In (ARAP) Activity Monitor",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ARAPActivityScreen.swift"
+      ]
+    },
+    "activity-mcp": {
+      "slug": "activity-mcp",
+      "category": "Service Activity Monitors",
+      "title": "MCP Server Activity Monitor",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/MCPActivityScreen.swift"
+      ]
+    },
+    "activity-netboot": {
+      "slug": "activity-netboot",
+      "category": "Service Activity Monitors",
+      "title": "NetBoot Activity Monitor",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/NetBootActivityScreen.swift"
+      ]
+    },
+    "activity-peers-peers": {
+      "slug": "activity-peers-peers",
+      "category": "Service Activity Monitors",
+      "title": "Peers Activity — Connected Peers",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/P2PActivityScreen.swift"
+      ]
+    },
+    "activity-peers-relays": {
+      "slug": "activity-peers-relays",
+      "category": "Service Activity Monitors",
+      "title": "Peers Activity — Signaling Relays",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/P2PActivityScreen.swift"
+      ]
+    },
+    "activity-peers-log": {
+      "slug": "activity-peers-log",
+      "category": "Service Activity Monitors",
+      "title": "Peers Activity — Event Log",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/P2PActivityScreen.swift"
+      ]
+    },
+    "activity-printing": {
+      "slug": "activity-printing",
+      "category": "Service Activity Monitors",
+      "title": "Printing Activity & Virtual Print Queue",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/PrintingActivityScreen.swift"
+      ]
+    },
+    "activity-proxy": {
+      "slug": "activity-proxy",
+      "category": "Service Activity Monitors",
+      "title": "Retro Web Proxy Activity Log",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ProxyActivityScreen.swift"
+      ]
+    },
+    "activity-proxy-tls": {
+      "slug": "activity-proxy-tls",
+      "category": "Service Activity Monitors",
+      "title": "Retro Web Proxy — TLS Bridge Activity",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ProxyActivityScreen.swift"
+      ]
+    },
+    "activity-router-ports": {
+      "slug": "activity-router-ports",
+      "category": "Service Activity Monitors",
+      "title": "Router Activity — Ports",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/RouterActivityScreen.swift"
+      ]
+    },
+    "activity-router-routes": {
+      "slug": "activity-router-routes",
+      "category": "Service Activity Monitors",
+      "title": "Router Activity — Routing Table",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/RouterActivityScreen.swift"
+      ]
+    },
+    "activity-router-zones": {
+      "slug": "activity-router-zones",
+      "category": "Service Activity Monitors",
+      "title": "Router Activity — Zones",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/RouterActivityScreen.swift"
+      ]
+    },
+    "activity-router-log": {
+      "slug": "activity-router-log",
+      "category": "Service Activity Monitors",
+      "title": "Router Activity — Event Log",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/RouterActivityScreen.swift"
+      ]
+    },
+    "activity-time": {
+      "slug": "activity-time",
+      "category": "Service Activity Monitors",
+      "title": "Time Server Activity Monitor",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/TimeActivityScreen.swift"
+      ]
+    },
+    "hero-macos-action": {
+      "slug": "hero-macos-action",
+      "category": "Hero, Platform & Gallery",
+      "title": "macOS Desktop Hero Composite (Live Classic Mac)",
+      "sources": [
+        "docs/screenshots/aftertalk-action.png",
+        "docs/screenshots/aftertalk-action-dark.png"
+      ]
+    },
+    "hero-linux-wayland": {
+      "slug": "hero-linux-wayland",
+      "category": "Hero, Platform & Gallery",
+      "title": "Linux Native Wayland Desktop Hero",
+      "sources": [
+        "docs/screenshots/aftertalk-linux.png",
+        "docs/screenshots/aftertalk-linux-dark.png"
+      ]
+    },
+    "platform-macos-finder-mounted": {
+      "slug": "platform-macos-finder-mounted",
+      "category": "Hero, Platform & Gallery",
+      "title": "macOS Finder Mounted Volume (FSKit)",
+      "sources": [
+        "website/public/gui/light/macos-finder-mounted.png"
+      ]
+    },
+    "platform-linux-nautilus-mounted": {
+      "slug": "platform-linux-nautilus-mounted",
+      "category": "Hero, Platform & Gallery",
+      "title": "Linux Files (Nautilus) Mounted Volume (FUSE)",
+      "sources": [
+        "website/public/gui/light/linux-nautilus-mounted.png"
+      ]
+    },
+    "platform-wasm-embed": {
+      "slug": "platform-wasm-embed",
+      "category": "Hero, Platform & Gallery",
+      "title": "Web Demo (AfterTalkEmbed.wasm)",
+      "sources": [
+        "website/public/gui/light/wasm-embed.png"
+      ]
+    },
+    "widget-gallery": {
+      "slug": "widget-gallery",
+      "category": "Hero, Platform & Gallery",
+      "title": "Platinum CDEF/WDEF Widget Gallery",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/WidgetGalleryScreen.swift"
+      ]
+    },
+    "icons-app-and-branding": {
+      "slug": "icons-app-and-branding",
+      "category": "Icons",
+      "title": "Icons — App, Menu Bar, Favicon & Cross-Platform Branding",
+      "sources": [
+        "Sources/AfterTalkGUI/Resources/AppIcon.icon/icon.json",
+        "Sources/AfterTalkGUI/Resources/Icons/menubar_36.png",
+        "website/public/favicon.svg",
+        "packaging/arch/icons/hicolor/512x512/apps/aftertalk.png"
+      ]
+    },
+    "icons-toolbar-and-settings": {
+      "slug": "icons-toolbar-and-settings",
+      "category": "Icons",
+      "title": "Icons — Main Toolbar, Settings Sidebar & Services",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/ToolbarScreen.swift",
+        "Sources/AfterTalkGUI/Screens/Settings/SettingsScreen.swift",
+        "Sources/AfterTalkGUI/Rendering/SystemIconTextures.swift"
+      ]
+    },
+    "icons-macs-and-hardware": {
+      "slug": "icons-macs-and-hardware",
+      "category": "Icons",
+      "title": "Icons — Vintage Macs, Apple IIgs, OS Fallbacks & Peers",
+      "sources": [
+        "Sources/AfterTalkClient/VintageHardwareIconCatalog.swift",
+        "Sources/AfterTalkGUI/Rendering/SystemIconTextures.swift"
+      ]
+    },
+    "icons-printers-and-network": {
+      "slug": "icons-printers-and-network",
+      "category": "Icons",
+      "title": "Icons — Printers, AppleTalk, Routing & Network Map Controls",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/NetworkMapView.swift",
+        "Sources/AfterTalkGUI/Screens/ChooserScreen.swift",
+        "Sources/AfterTalkGUI/Rendering/SystemIconTextures.swift"
+      ]
+    },
+    "icons-finder-and-files": {
+      "slug": "icons-finder-and-files",
+      "category": "Icons",
+      "title": "Icons — Finder, AppleShare, Volumes & Classic File Types",
+      "sources": [
+        "Sources/AfterTalkGUI/Rendering/SystemIconTextures.swift",
+        "Sources/AfterTalkGUI/Rendering/IconRenderer.swift"
+      ]
+    },
+    "icons-remote-and-ui": {
+      "slug": "icons-remote-and-ui",
+      "category": "Icons",
+      "title": "Icons — Remote Control, ANA & Programmatic Platinum Glyphs",
+      "sources": [
+        "Sources/AfterTalkGUI/Screens/RemoteControlCaptureControls.swift",
+        "Sources/AfterTalkGUI/Screens/NetworkAssistantScreen.swift",
+        "Sources/AfterTalkGUI/Screens/ServerNoticeBanner.swift",
+        "Sources/AfterTalkGUI/Screens/UnpackSummaryBanner.swift",
+        "Packages/SwiftImGui/Sources/SwiftImGui/Widgets/Buttons.swift"
+      ]
+    }
+  }
+}

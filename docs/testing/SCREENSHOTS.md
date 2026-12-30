@@ -144,3 +144,33 @@ Before committing and pushing:
    - Matching `Quadra 800 HD` Finder window with the exact same 8 items (plus `About This Computer` showing `Mac OS 8.1`) open inside `Quadra 800`.
 2. Clean up `.build`, `website/dist`, temporary `/tmp` files (both host and VM), and unused Docker artifacts.
 3. Attach and embed the updated screenshots directly in the PR description or review comment via `gh pr edit` / `gh pr comment --attach '<path>#<alt text>'`.
+
+---
+
+## 6. Full-App Interactive Screenshot Review Tool
+
+Regenerate the complete Light & Dark 2× Retina interactive review and annotation HTML (`aftertalk-screenshot-review.html`) covering every `AfterTalkGUI` window, dialog, Settings pane, Activity Monitor, Previewer, Widget Gallery, Platform/Hero capture, and paired Light/Dark Platinum Icon Inspection Plates in one command:
+
+```bash
+# Full Light & Dark 2x Retina review doc + Icons plates (100% headless offscreen Metal)
+./scripts/generate-screenshot-review.sh --output /tmp/aftertalk-screenshot-review --open
+```
+
+### Options
+
+| Flag | Description |
+| --- | --- |
+| `--output <dir>` | Target directory for `aftertalk-screenshot-review.html` and `screenshots/{light,dark}/` (default: `/tmp/aftertalk-screenshot-review`) |
+| `--binary <path>` | Use an existing prebuilt `AfterTalkGUI` binary instead of compiling |
+| `--skip-build` | Reuse `.build/debug/AfterTalkGUI` without re-running `swift build` |
+| `--icons-only` | Fast path: render only the Light & Dark Platinum `Icons` inspection plates + interactive HTML |
+| `--no-icons` | Skip `Icons` plate rendering |
+| `--with-wasm` | Also rebuild `AfterTalkGUI.wasm` via Docker (`scripts/build-wasm-gui.sh --docker`) and capture live Browser `/admin/` Light & Dark via headless Chrome (by default copies committed `website/public/gui/{light,dark}/browser-admin*.png`) |
+| `--open` | Open the generated `aftertalk-screenshot-review.html` in the default browser when finished |
+
+### How It Works
+
+- **100% headless offscreen Metal**: `scripts/screenshot-review/build_review.py` always runs `AfterTalkGUI` with `AFTERTALK_CAPTURE_DIR`, `AFTERTALK_FORCE_ACTIVE=1`, `AFTERTALK_NO_TELEMETRY=1`, and an isolated temporary `$HOME` (explicitly unsetting `AFTERTALK_VISIBLE_CAPTURE`).
+- **Auto-discovery for future screens**: Curated slugs, categories, titles, and Swift source mappings live in [`scripts/screenshot-review/metadata.json`](../../scripts/screenshot-review/metadata.json). Any newly added `AFTERTALK_*_CAPTURE` pass in `ScreenshotCapture.swift` or new `snap(...)` output is automatically discovered, categorized, and added to the review viewer without manual script edits.
+- **Icons inspection plates**: [`scripts/screenshot-review/render_icons.py`](../../scripts/screenshot-review/render_icons.py) renders paired Light Platinum (`#DDDDDD`) and Dark Platinum (`#2B2E36`) 2× Retina plates (1× native + 4× nearest-neighbor zoom) covering 100% of `Sources/AfterTalkGUI/Resources/Icons/`, AppIcon/Linux hicolor/favicon/website SVGs, and runtime transforms (`openFolder32` `ttOpen`, `kTransformDisabled`, status LEDs & pixel badge). Uses Pillow directly if installed, automatically falls back to `uv run --with pillow` if `uv` is available, or skips gracefully with a clear notice if Pillow is unavailable.
+- **Zero external dependencies (`file://` ready)**: The viewer HTML ([`scripts/screenshot-review/template.html`](../../scripts/screenshot-review/template.html)) works completely offline via `file://` with trackpad pinch-to-zoom, two-finger pan, Space+drag pan, Pin (`1`) & Box (`2`) annotations, `localStorage` persistence, JSON save/load, annotated PNG export, and `"Export Prompt"` Markdown generation for coding agents. Never commit generated review HTML or output screenshot directories to git.

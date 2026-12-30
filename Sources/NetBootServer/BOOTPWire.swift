@@ -139,6 +139,21 @@ public struct NetBootIPv4: Sendable, Hashable, Equatable, CustomStringConvertibl
 
     /// Dotted-quad decimal string (e.g. `"192.168.1.10"`).
     public var description: String { "\(a).\(b).\(c).\(d)" }
+
+    /// Create a contiguous IPv4 subnet mask from a CIDR prefix length (`0...32`, e.g. `24` -> `255.255.255.0`).
+    public init?(cidrPrefixLength: Int) {
+        guard (0...32).contains(cidrPrefixLength) else { return nil }
+        let mask: UInt32 = cidrPrefixLength == 0 ? 0 : (~UInt32(0) << UInt32(32 - cidrPrefixLength))
+        self.init(rawValue: mask)
+    }
+
+    /// Contiguous CIDR prefix length (`0...32`) if this IPv4 address is a valid subnet mask (e.g. `255.255.255.0` -> `24`).
+    public var cidrPrefixLength: Int? {
+        let v = rawValue
+        let leadingOnes = v.leadingZeroBitCount == 0 ? (~v).leadingZeroBitCount : 0
+        let expected: UInt32 = leadingOnes == 0 ? 0 : (~UInt32(0) << UInt32(32 - leadingOnes))
+        return v == expected ? leadingOnes : nil
+    }
 }
 
 /// Pure-Swift 6-byte Ethernet MAC address (`xx:xx:xx:xx:xx:xx`).
@@ -1598,7 +1613,7 @@ public struct NetBoot1IPRange: Sendable, Equatable {
         self.end = end
     }
 
-    /// Parse `"startIP-endIP"` (e.g. `"192.168.1.240-192.168.1.249"`).
+    /// Parse `"startIP-endIP"` (e.g. `"172.29.84.200-172.29.84.219"`).
     public init?(rangeString: String) {
         let parts = rangeString.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
         guard parts.count == 2,
@@ -1617,6 +1632,69 @@ public struct NetBoot1IPRange: Sendable, Equatable {
     /// Total number of addresses in `[start, end]` (clamped safely for full `0.0.0.0...255.255.255.255` range).
     public var count: UInt32 {
         UInt32(clamping: UInt64(end.rawValue) - UInt64(start.rawValue) + 1)
+    }
+
+    /// Split a raw `"startIP-endIP"` range string into separate editable Start and End IP strings.
+    public static func splitRangeText(_ raw: String) -> (start: String, end: String) {
+        let trimmed = trimASCIIWhitespace(raw)
+        guard !trimmed.isEmpty else { return ("", "") }
+        let parts = trimmed.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        if parts.count == 2 {
+            return (String(trimASCIIWhitespace(String(parts[0]))), String(trimASCIIWhitespace(String(parts[1]))))
+        }
+        return (String(trimmed), "")
+    }
+
+    /// Re-join separate Start and End IP strings into canonical `"startIP-endIP"` text (or `""` if both are empty).
+    public static func joinRangeText(start: String, end: String) -> String {
+        let s = trimASCIIWhitespace(start)
+        let e = trimASCIIWhitespace(end)
+        if s.isEmpty && e.isEmpty { return "" }
+        return "\(s)-\(e)"
+    }
+}
+
+/// Ordered MAC-to-IPv4 static reservation entry for NetBoot 1.0 BOOTP editors and config serialization.
+public struct NetBoot1StaticReservationEntry: Sendable, Equatable {
+    public var mac: String
+    public var ip: String
+
+    public init(mac: String, ip: String) {
+        self.mac = mac
+        self.ip = ip
+    }
+
+    /// Parse comma-, semicolon-, or newline-separated `"MAC=IP"` pairs into ordered normalized entries.
+    public static func parseList(_ raw: String) -> [NetBoot1StaticReservationEntry] {
+        let trimmed = trimASCIIWhitespace(raw)
+        guard !trimmed.isEmpty else { return [] }
+        var entries: [NetBoot1StaticReservationEntry] = []
+        var indexByMAC: [String: Int] = [:]
+        let tokens = trimmed.split(whereSeparator: { $0 == "," || $0 == ";" || $0 == "\n" || $0 == "\r" })
+        for tokenSub in tokens {
+            let token = trimASCIIWhitespace(String(tokenSub))
+            if token.isEmpty { continue }
+            let parts = token.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2,
+                  let mac = NetBootMACAddress(string: String(parts[0])),
+                  let ip = NetBootIPv4(string: String(parts[1])) else {
+                continue
+            }
+            let macStr = mac.description
+            let ipStr = ip.description
+            if let existing = indexByMAC[macStr] {
+                entries[existing] = NetBoot1StaticReservationEntry(mac: macStr, ip: ipStr)
+            } else {
+                indexByMAC[macStr] = entries.count
+                entries.append(NetBoot1StaticReservationEntry(mac: macStr, ip: ipStr))
+            }
+        }
+        return entries
+    }
+
+    /// Serialize ordered reservation entries into canonical comma-separated `"mac=ip"` text.
+    public static func formatList(_ entries: [NetBoot1StaticReservationEntry]) -> String {
+        entries.map { "\($0.mac)=\($0.ip)" }.joined(separator: ", ")
     }
 }
 

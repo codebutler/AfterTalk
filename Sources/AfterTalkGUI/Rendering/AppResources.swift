@@ -9,7 +9,8 @@
 //    `Bundle.module`.
 // 2. As a system-packaged Linux binary (`/usr/bin/AfterTalkGUI`), where
 //    `AfterTalk_AfterTalkGUI.resources` is installed under
-//    `/usr/share/aftertalk/` (or `$XDG_DATA_DIRS/aftertalk/`).
+//    `/usr/share/aftertalk/` (or `$XDG_DATA_DIRS/aftertalk/`), or as an unpacked
+//    `.tar.gz`, where it sits in `../share/aftertalk/` relative to `bin/`.
 // 3. As the shipping macOS Xcode application target, where resources are copied
 //    into the `.app` bundle's Resources directory and `Bundle.module` does not
 //    exist.
@@ -17,6 +18,7 @@
 // layout is active.
 
 import Foundation
+import AfterTalkClient
 
 enum AppResources {
     #if os(Linux) && SWIFT_PACKAGE
@@ -40,7 +42,18 @@ enum AppResources {
             }
         }
 
-        // 2. Search XDG_DATA_DIRS (freedesktop Base Directory Spec default: /usr/local/share:/usr/share).
+        // 2. The matching `<prefix>/share/aftertalk` next to `<prefix>/bin`, so an unpacked
+        //    `.tar.gz` runs from any folder, including through a symlink to the binary.
+        if let executable = Bundle.main.executableURL?.resolvingSymlinksInPath() {
+            let sharedData = AfterTalkBuildInfo.sharedDataDirectory(forExecutable: executable.path)
+            for bundleName in bundleNames {
+                if let packaged = Bundle(url: sharedData.appendingPathComponent(bundleName, isDirectory: true)) {
+                    return packaged
+                }
+            }
+        }
+
+        // 3. Search XDG_DATA_DIRS (freedesktop Base Directory Spec default: /usr/local/share:/usr/share).
         let xdgDataDirs = ProcessInfo.processInfo.environment["XDG_DATA_DIRS"]
             .flatMap { $0.isEmpty ? nil : $0 } ?? "/usr/local/share:/usr/share"
         for dir in xdgDataDirs.split(separator: ":").map(String.init) where !dir.isEmpty {
@@ -54,7 +67,7 @@ enum AppResources {
             }
         }
 
-        // 3. Fallback to SwiftPM's generated accessor.
+        // 4. Fallback to SwiftPM's generated accessor.
         return Bundle.module
     }
     #elseif SWIFT_PACKAGE

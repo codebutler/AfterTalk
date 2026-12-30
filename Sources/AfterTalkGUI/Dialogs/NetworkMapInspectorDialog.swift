@@ -1102,7 +1102,7 @@ struct NetworkMapInspectorDialog: Screen {
     }
 
     @UIBuilder private func renderChooseIconModal(for node: NetworkMapNode, isDark: Bool) -> Void {
-        let wellWidth: Float = 368
+        let wellWidth: Float = 372
         let tileW: Float = 86
         let tileH: Float = 58
         let colGap: Float = 4
@@ -1125,60 +1125,78 @@ struct NetworkMapInspectorDialog: Screen {
         ) { [self] in
             Dummy(size: ImVec2(0, 2))
 
-            // Classic Mac OS 9 beveled Platinum icon well (`#FFFFFF` light / `#22242D` dark)
-            let computerRows = (computers.count + cols - 1) / cols
-            let printerRows = (printers.count + cols - 1) / cols
-            let wellH: Float = 6
-                + 26 + Float(computerRows) * (tileH + rowGap)
-                + 8
-                + 30 + Float(printerRows) * (tileH + rowGap)
-                + 14
+            // Single unified scrollable Platinum framed list (`Table`) with genuine `TableHeadersRow()` /
+            // `TableHeader()` section bars so both sections scroll together as one list with pixel-identical
+            // multi-column list header styling in both Light & Dark Platinum.
+            let computerRows = max(1, (computers.count + cols - 1) / cols)
+            let printerRows = max(1, (printers.count + cols - 1) / cols)
+            let computerGridH = Float(computerRows) * tileH + Float(max(0, computerRows - 1)) * rowGap
+            let printerGridH = Float(printerRows) * tileH + Float(max(0, printerRows - 1)) * rowGap
+            let sectionTopPad: Float = 4
+            let sectionBotPad: Float = 6
+            let wellH: Float = 21 + (6 + sectionTopPad + 4 + computerGridH + sectionBotPad)
+                + 21 + (6 + sectionTopPad + 4 + printerGridH + sectionBotPad)
+                + 4
+            let tableFlags = Int32(
+                ImGuiTableFlags_BordersOuter.rawValue |
+                ImGuiTableFlags_ScrollY.rawValue
+            )
+            let colFlags = ImGuiTableColumnFlags(
+                ImGuiTableColumnFlags_WidthStretch.rawValue |
+                ImGuiTableColumnFlags_NoResize.rawValue |
+                ImGuiTableColumnFlags_NoSort.rawValue
+            )
 
-            Child(
-                "##nm_choose_icon_well",
-                size: ImVec2(wellWidth, wellH),
-                childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue),
-                windowFlags: ImGuiWindowFlags(
-                    ImGuiWindowFlags_NoScrollbar.rawValue |
-                    ImGuiWindowFlags_NoScrollWithMouse.rawValue
-                )
-            ) { [self] in
-                renderIconPickerSection(
-                    title: "Vintage Computers",
-                    isFirst: true,
-                    icons: computers,
-                    selected: activeHardwareOverride,
-                    cols: cols,
-                    tileW: tileW,
-                    tileH: tileH,
-                    colGap: colGap,
-                    rowGap: rowGap,
-                    isDark: isDark
-                ) { chosen in
-                    state.setHardwareIconOverride(chosen, for: node)
-                    CloseCurrentPopup.now()
+            ListFontScope { [self] in
+                Table("##nm_choose_icon_table", columns: 1, flags: tableFlags, outerSize: ImVec2(wellWidth, wellH)) { [self] in
+                    TableSetupColumn("Vintage Computers", flags: colFlags, initWidthOrWeight: 1.0)
+                    TableHeadersRow()
+
+                    TableNextRow()
+                    TableNextColumn()
+                    renderIconPickerGrid(
+                        icons: computers,
+                        selected: activeHardwareOverride,
+                        cols: cols,
+                        tileW: tileW,
+                        tileH: tileH,
+                        colGap: colGap,
+                        rowGap: rowGap,
+                        topPad: sectionTopPad,
+                        botPad: sectionBotPad,
+                        isDark: isDark
+                    ) { chosen in
+                        state.setHardwareIconOverride(chosen, for: node)
+                        CloseCurrentPopup.now()
+                    }
+
+                    TableNextRow(
+                        flags: Int32(ImGuiTableRowFlags_Headers.rawValue),
+                        minRowHeight: 21.0
+                    )
+                    TableNextColumn()
+                    TableHeader("Printers")
+
+                    TableNextRow()
+                    TableNextColumn()
+                    renderIconPickerGrid(
+                        icons: printers,
+                        selected: activeHardwareOverride,
+                        cols: cols,
+                        tileW: tileW,
+                        tileH: tileH,
+                        colGap: colGap,
+                        rowGap: rowGap,
+                        topPad: sectionTopPad,
+                        botPad: sectionBotPad,
+                        isDark: isDark
+                    ) { chosen in
+                        state.setHardwareIconOverride(chosen, for: node)
+                        CloseCurrentPopup.now()
+                    }
                 }
-
-                Dummy(size: ImVec2(0, 2))
-
-                renderIconPickerSection(
-                    title: "Printers",
-                    isFirst: false,
-                    icons: printers,
-                    selected: activeHardwareOverride,
-                    cols: cols,
-                    tileW: tileW,
-                    tileH: tileH,
-                    colGap: colGap,
-                    rowGap: rowGap,
-                    isDark: isDark
-                ) { chosen in
-                    state.setHardwareIconOverride(chosen, for: node)
-                    CloseCurrentPopup.now()
-                }
+                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
             }
-            .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-            .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(6, 6))
 
             Dummy(size: ImVec2(0, 6))
             Separator()
@@ -1207,9 +1225,7 @@ struct NetworkMapInspectorDialog: Screen {
         }
     }
 
-    @UIBuilder private func renderIconPickerSection(
-        title: String,
-        isFirst: Bool,
+    @UIBuilder private func renderIconPickerGrid(
         icons: [VintageHardwareIcon],
         selected: VintageHardwareIcon?,
         cols: Int,
@@ -1217,13 +1233,18 @@ struct NetworkMapInspectorDialog: Screen {
         tileH: Float,
         colGap: Float,
         rowGap: Float,
+        topPad: Float,
+        botPad: Float,
         isDark: Bool,
         onPick: @escaping (VintageHardwareIcon) -> Void
     ) -> Void {
-        let rowCount = (icons.count + cols - 1) / cols
-        PlatinumListSectionHeader(title: title, isFirst: isFirst, font: AppFonts.genevaList ?? AppFonts.geneva)
-        Dummy(size: ImVec2(0, 4))
-        let baseX = UI.cursorPos.x
+        let rowCount = max(1, (icons.count + cols - 1) / cols)
+        let gridH = Float(rowCount) * tileH + Float(max(0, rowCount - 1)) * rowGap
+        Dummy(size: ImVec2(0, topPad))
+        let gridW = Float(cols) * tileW + Float(max(0, cols - 1)) * colGap
+        let availW = UI.contentRegionAvail.x
+        let leftInset = max(0, floor((availW - gridW) * 0.5))
+        let baseX = UI.cursorPos.x + leftInset
         let baseY = UI.cursorPos.y
 
         ForEachIndex(0..<rowCount) { row in
@@ -1246,7 +1267,8 @@ struct NetworkMapInspectorDialog: Screen {
                 }
             }
         }
-        SetCursorPos(ImVec2(baseX, baseY + Float(rowCount) * (tileH + rowGap)))
+        SetCursorPos(ImVec2(baseX, baseY + gridH))
+        Dummy(size: ImVec2(0, botPad))
     }
 
     @UIBuilder private func renderIconPickerTile(
@@ -1418,59 +1440,6 @@ private struct InspectorActionsMenuButton: Screen {
 
         Popup(popupID, anchor: popupAnchor, pivot: ImVec2(1, 0)) { [self] in
             menuContent()
-        }
-    }
-}
-
-/// Authentic Mac OS 9 Appearance Manager beveled Platinum inline list section header
-/// matching `TableHeadersRow` and `SelectableList.rowSectionHeader` (used inside bordered list/icon wells).
-@MainActor
-private struct PlatinumListSectionHeader: Screen {
-    let title: String
-    let isFirst: Bool
-    let font: UnsafeMutablePointer<ImFont>?
-    var childPadY: Float = 6
-
-    @UIBuilder var body: Void {
-        WithFont(font) { [self] in
-            let cursor = UI.cursorScreenPos
-            let availX = UI.contentRegionAvail.x
-            let textSz = UI.calcTextSize(title)
-            let fontSize = UI.fontSize
-            let drawTop = !isFirst
-            let rowH = drawTop ? max(21.0, textSz.y + 7.0) : max(20.0, textSz.y + 6.0)
-            let winActive = UI.isWindowActive
-            let textCol: ImU32 = winActive
-                ? UI.colorU32(ImGuiCol(ImGuiCol_Text.rawValue))
-                : UI.colorU32(ImGuiCol(ImGuiCol_TextDisabled.rawValue))
-            let y1 = drawTop ? floor(cursor.y) : floor(cursor.y - max(0.0, childPadY - 1.0))
-            let y2 = y1 + rowH
-            let advanceH = max(0.0, y2 - cursor.y + 2.0)
-
-            DrawList(.window) { dl in
-                let clipMin = dl.pointee.GetClipRectMin()
-                let clipMax = dl.pointee.GetClipRectMax()
-                let x1 = floor(clipMin.x)
-                let x2 = ceil(clipMax.x)
-                platinum_draw_list_header_cell(
-                    dl,
-                    Int32(x1), Int32(y1), Int32(x2), Int32(y2),
-                    winActive, false, false,
-                    drawTop, false, false
-                )
-                let tx = max(floor(cursor.x), floor(x1 + 8.0))
-                let innerTop = drawTop ? (y1 + 2.0) : (y1 + 1.0)
-                let innerBot = y2 - 2.0
-                let ty = floor(innerTop + (innerBot - innerTop - textSz.y) * 0.5)
-                title.withCString { cstr in
-                    if let font {
-                        CImGui_DrawListAddText(dl, font, fontSize, tx, ty, textCol, cstr)
-                    } else {
-                        dl.pointee.AddText(ImVec2(tx, ty), textCol, cstr, nil)
-                    }
-                }
-            }
-            Dummy(size: ImVec2(availX, advanceH))
         }
     }
 }

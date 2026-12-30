@@ -75,6 +75,11 @@ final class NetBootSharingService {
     @State var netBoot1RangeText: String = ""
     @State var netBoot1MaskText: String = NetBootServerConfiguration.Defaults.netBoot1SubnetMask.description
     @State var netBoot1ReservationsText: String = ""
+    @State var showReservationsModal: Bool = false
+    @State var selectedReservationIndex: Int32 = -1
+    @State var draftReservationMAC: String = ""
+    @State var draftReservationIP: String = ""
+    @State var reservationModalError: String = ""
 
     // Apple IIgs / Apple IIe (`a2boot`) configuration
     @State var enableApple2: Bool = false
@@ -201,6 +206,68 @@ final class NetBootSharingService {
         let trimmed = netBoot1RangeText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         return NetBoot1IPRange(rangeString: trimmed)
+    }
+
+    /// Ordered list of valid static NetBoot 1.0 MAC-to-IP reservations.
+    var staticReservationsList: [NetBoot1StaticReservationEntry] {
+        NetBoot1StaticReservationEntry.parseList(netBoot1ReservationsText)
+    }
+
+    /// Open the Classic Mac Platinum static reservations modal editor.
+    func openReservationsModal() {
+        draftReservationMAC = ""
+        draftReservationIP = ""
+        reservationModalError = ""
+        selectedReservationIndex = staticReservationsList.isEmpty ? -1 : 0
+        showReservationsModal = true
+    }
+
+    /// Whether both draft MAC and IPv4 inputs are valid and ready to add.
+    var canAddDraftReservation: Bool {
+        NetBootMACAddress(string: draftReservationMAC) != nil
+            && NetBootIPv4(string: draftReservationIP) != nil
+    }
+
+    /// Validate and insert/update a static NetBoot 1.0 MAC-to-IP reservation.
+    func addDraftReservation() {
+        guard let mac = NetBootMACAddress(string: draftReservationMAC) else {
+            reservationModalError = "Enter a valid MAC address (e.g. 00:05:02:8a:14:c2)."
+            return
+        }
+        guard let ip = NetBootIPv4(string: draftReservationIP) else {
+            reservationModalError = "Enter a valid IPv4 address (e.g. 172.29.84.201)."
+            return
+        }
+        var entries = staticReservationsList
+        let entry = NetBoot1StaticReservationEntry(mac: mac.description, ip: ip.description)
+        if let idx = entries.firstIndex(where: { $0.mac == entry.mac }) {
+            entries[idx] = entry
+            selectedReservationIndex = Int32(idx)
+        } else {
+            entries.append(entry)
+            selectedReservationIndex = Int32(entries.count - 1)
+        }
+        netBoot1ReservationsText = NetBoot1StaticReservationEntry.formatList(entries)
+        draftReservationMAC = ""
+        draftReservationIP = ""
+        reservationModalError = ""
+        persistConfig()
+    }
+
+    /// Remove the currently selected static reservation row.
+    func removeSelectedReservation() {
+        var entries = staticReservationsList
+        let idx = Int(selectedReservationIndex)
+        guard idx >= 0, idx < entries.count else { return }
+        entries.remove(at: idx)
+        netBoot1ReservationsText = NetBoot1StaticReservationEntry.formatList(entries)
+        if entries.isEmpty {
+            selectedReservationIndex = -1
+        } else {
+            selectedReservationIndex = Int32(min(idx, entries.count - 1))
+        }
+        reservationModalError = ""
+        persistConfig()
     }
 
     var parsedNetBoot1Reservations: (map: [NetBootMACAddress: NetBootIPv4], invalidToken: String?) {
@@ -719,9 +786,9 @@ final class NetBootSharingService {
         afpPortText = "548"
         startAFPServer = true
         enableNetBoot1 = withNetBoot1
-        netBoot1RangeText = withNetBoot1 ? "192.168.1.240-192.168.1.249" : ""
+        netBoot1RangeText = withNetBoot1 ? "172.29.84.200-172.29.84.219" : ""
         netBoot1MaskText = "255.255.255.0"
-        netBoot1ReservationsText = withNetBoot1 ? "00:05:02:8a:14:c2=192.168.1.241" : ""
+        netBoot1ReservationsText = withNetBoot1 ? "00:05:02:8a:14:c2=172.29.84.201" : ""
 
         enableApple2 = withApple2
         apple2BootDirectory = "/Users/classic/NetBoot/a2boot"
@@ -864,7 +931,7 @@ final class NetBootSharingService {
                 id: "demo-nb-4",
                 protocolLabel: withNetBoot1 ? "NetBoot 1.0" : "BSDP SELECT",
                 clientLabel: "00:05:02:8a:14:c2",
-                hardwareOrIPLabel: withNetBoot1 ? "macnc, 192.168.1.241" : "PowerMac1,1, 192.168.1.104",
+                hardwareOrIPLabel: withNetBoot1 ? "macnc, 172.29.84.201" : "PowerMac1,1, 192.168.1.104",
                 detailLabel: withNetBoot1 ? "Mac OS 8.6 B&W G3 (reserved IP)" : "Mac OS 8.6 B&W G3 (ProxyDHCP)",
                 timestamp: now.addingTimeInterval(-95)
             ),
