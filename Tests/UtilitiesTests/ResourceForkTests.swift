@@ -1787,4 +1787,73 @@ import Testing
 
         return result
     }
+
+    // MARK: - Amplification Limits
+
+    /// Builds a fork whose `offsets` each become one `'TEST'` reference into `dataSection`.
+    private func makeFork(dataSection: Data, offsets: [Int]) -> Data {
+        var d = Data()
+        d.appendUInt32BE(16)
+        d.appendUInt32BE(UInt32(16 + dataSection.count))
+        d.appendUInt32BE(UInt32(dataSection.count))
+        d.appendUInt32BE(UInt32(28 + 10 + offsets.count * 12))
+        d.append(dataSection)
+        d.append(Data(count: 24))
+        d.appendUInt16BE(28)                                  // type list offset
+        d.appendUInt16BE(UInt16(28 + 10 + offsets.count * 12)) // name list offset
+        d.appendUInt16BE(0)                                   // one type
+        d.append(Data("TEST".utf8))
+        d.appendUInt16BE(UInt16(offsets.count - 1))
+        d.appendUInt16BE(10)
+        for (index, offset) in offsets.enumerated() {
+            d.appendUInt16BE(UInt16(index))
+            d.appendUInt16BE(0xFFFF)
+            d.appendUInt32BE(UInt32(offset)) // attributes 0 + 24-bit offset
+            d.appendUInt32BE(0)
+        }
+        return d
+    }
+
+    @Test func referencesThatShareDataAreAllReturned() throws {
+        var section = Data()
+        section.appendUInt32BE(1 << 20)
+        section.append(Data(repeating: 0x5A, count: 1 << 20))
+        let resources = try #require(ResourceFork.parse(makeFork(dataSection: section, offsets: Array(repeating: 0, count: 200))))
+        #expect(resources.count == 200)
+        #expect(resources.allSatisfy { $0.data.count == 1 << 20 })
+    }
+
+    @Test func overlappingResourceDataStopsAtTheCopyAllowance() throws {
+        // 200 length words at the start of a 1 MB section, each claiming everything after itself.
+        let size = 1 << 20
+        var section = Data()
+        for index in 0..<200 {
+            section.appendUInt32BE(UInt32(size - (index + 1) * 4))
+        }
+        section.append(Data(count: size - section.count))
+        let resources = try #require(ResourceFork.parse(makeFork(dataSection: section, offsets: (0..<200).map { $0 * 4 })))
+        let copied = resources.reduce(0) { $0 + $1.data.count }
+        #expect(copied <= ResourceFork.minCopiedDataAllowance)
+        #expect(resources.count >= 60)
+    }
+}
+
+@Suite("Lengths read from files")
+struct FileLengthTests {
+    @Test("readLength reads 32-bit fields exactly and returns 0 past the end")
+    func readLength() {
+        let data = Data([0x00, 0x01, 0x02, 0x03, 0x04])
+        #expect(data.readLength(at: 0) == 0x0001_0203)
+        #expect(data.dropFirst().readLength(at: 0) == 0x0102_0304)
+        #expect(data.readLength(at: 2) == 0)
+        // Exact where Int has 64 bits, clamped (still larger than any buffer) where it has 32.
+        #expect(Data(repeating: 0xFF, count: 4).readLength(at: 0) == Int(clamping: UInt32.max))
+    }
+
+    @Test("saturatingAdd stops at Int.max")
+    func saturatingAdd() {
+        #expect(2.saturatingAdd(3) == 5)
+        #expect(Int.max.saturatingAdd(1) == Int.max)
+        #expect(Int.max.saturatingAdd(-1) == Int.max - 1)
+    }
 }

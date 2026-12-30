@@ -7,13 +7,16 @@
  * Design invariants:
  * - Zero external dependencies (standard POSIX + glibc <execinfo.h> when present).
  * - Inside the signal handler, ONLY async-signal-safe primitives are invoked:
- *   open(), write(), fsync(), close(), sigaction(), raise(), getpid(),
+ *   open(), write(), fsync(), close(), sigaction(), pthread_sigmask(), raise(),
  *   clock_gettime(), atomic flag ops, and pre-warmed backtrace()/backtrace_symbols_fd().
  * - Zero heap allocations (malloc/free), zero locks, zero stdio/snprintf/getenv
  *   inside the signal handler. All metadata and path prefixes are copied into
  *   fixed static buffers at install time.
- * - Uses a dedicated 64 KiB static alternate signal stack (SA_ONSTACK) so stack
- *   overflow SIGSEGV crashes are still recorded cleanly.
+ * - Uses a dedicated 64 KiB static alternate signal stack (SA_ONSTACK) so a stack
+ *   overflow SIGSEGV on the installing thread (normally the main thread) is still
+ *   recorded. sigaltstack() is per thread: an overflow on any other thread
+ *   (Dispatch, NIO, Swift concurrency) has no stack left to run this handler on,
+ *   so the kernel kills the process with SIGSEGV and no record is written.
  * - Restores the previous/default signal disposition and re-raises the fatal
  *   signal so exit code and core dump generation are preserved.
  */
@@ -207,6 +210,15 @@ static void restore_default_and_reraise(int sig) {
     dfl.sa_handler = SIG_DFL;
     sigemptyset(&dfl.sa_mask);
     sigaction(sig, &dfl, NULL);
+
+    /* The kernel blocks `sig` while its handler runs (no SA_NODEFER), so raise()
+     * alone would only mark it pending and the _exit() below would end the process
+     * normally: no core dump, and WIFSIGNALED false for the parent. */
+    sigset_t unblock;
+    sigemptyset(&unblock);
+    sigaddset(&unblock, sig);
+    pthread_sigmask(SIG_UNBLOCK, &unblock, NULL);
+
     raise(sig);
     _exit(128 + (sig & 0x7f));
 }
@@ -336,7 +348,7 @@ bool aftertalk_crash_install_handler(
     }
 #endif
 
-    /* Install an alternate signal stack so stack-overflow SIGSEGV can be recorded. */
+    /* Install an alternate signal stack so a stack-overflow SIGSEGV on this thread can be recorded. */
     stack_t alt;
     memset(&alt, 0, sizeof(alt));
     alt.ss_sp = g_alt_stack_mem;

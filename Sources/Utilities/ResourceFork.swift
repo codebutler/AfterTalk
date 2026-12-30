@@ -41,6 +41,17 @@ public enum ResourceFork {
     /// Maximum resource map or individual resource size for streaming reads (16 MiB)
     public static let maxStreamingSize: Int = 16 * 1024 * 1024
 
+    /// Maximum total bytes expanded from compressed resources (`0xA89F6572`) in one ``parse(_:)`` call.
+    ///
+    /// Reference entries hold 24-bit data offsets (*Inside Macintosh: More Macintosh Toolbox*, Chapter 1
+    /// "Resource Manager", "Resource File Format"), so a fork addresses at most 16 MB of resource data.
+    /// 64 MiB allows every byte of the largest possible fork to expand four times over; the `dcmp`
+    /// formats target roughly 2:1.
+    static let maxTotalDecompressedSize: Int = 64 * 1024 * 1024
+
+    /// Minimum allowance for resource bytes copied out of one fork (see ``parse(_:)``).
+    static let minCopiedDataAllowance: Int = 64 * 1024 * 1024
+
     /// A parsed resource entry
     public struct Resource: Sendable {
         public let type: FourCharCode
@@ -57,14 +68,23 @@ public enum ResourceFork {
     }
 
     /// Parse a resource fork and return all resources (slice-safe, bounded)
+    ///
+    /// Several reference entries may point at the same data. That data is copied and decompressed
+    /// once and then shared. Total work is also bounded, because a hostile map can aim thousands of
+    /// entries at overlapping data:
+    /// - Entries that would copy more than `max(dataLength, minCopiedDataAllowance)` bytes in total are
+    ///   skipped. Resource data entries do not overlap in a well-formed fork, so their sum never
+    ///   exceeds `dataLength`.
+    /// - Compressed resources past ``maxTotalDecompressedSize`` are returned still compressed, as
+    ///   happens for any resource whose decompression fails.
     public static func parse(_ data: Data) -> [Resource]? {
         guard data.count >= 16 else { return nil }
 
         // Read header
-        let dataOffset = Int(data.readUInt32(at: 0))
-        let mapOffset = Int(data.readUInt32(at: 4))
-        let dataLength = Int(data.readUInt32(at: 8))
-        let mapLength = Int(data.readUInt32(at: 12))
+        let dataOffset = data.readLength(at: 0)
+        let mapOffset = data.readLength(at: 4)
+        let dataLength = data.readLength(at: 8)
+        let mapLength = data.readLength(at: 12)
 
         // Validate offsets (overflow-safe)
         guard dataOffset >= 0, dataLength >= 0,
@@ -94,6 +114,11 @@ public enum ResourceFork {
 
         var resources: [Resource] = []
         let typeListStart = mapOffset + typeListOffset + 2
+        // Extracted data by offset, so entries that share data also share its storage.
+        var extractedData: [Int: Data] = [:]
+        var copyAllowance = max(dataLength, minCopiedDataAllowance)
+        var decompressionAllowance = maxTotalDecompressedSize
+        var examinedReferences = 0
 
         for typeIndex in 0..<typeCount {
             let typeEntryOffset = typeListStart + (typeIndex * 8)
@@ -110,7 +135,10 @@ public enum ResourceFork {
             guard refListStart >= mapOffset && refListStart <= mapEnd else { continue }
 
             for refIndex in 0..<resourceCount {
-                guard resources.count < maxTotalResources else { return resources }
+                // Count every entry examined, not only those returned: types may share one reference
+                // list, so entries with bad data offsets could otherwise be revisited without limit.
+                guard examinedReferences < maxTotalResources else { return resources }
+                examinedReferences += 1
 
                 let refEntryOffset = refListStart + (refIndex * 12)
                 guard refEntryOffset <= mapEnd - 12 else { break }
@@ -141,19 +169,31 @@ public enum ResourceFork {
                 let absoluteDataOffset = dataOffset + resourceDataOffset
                 guard absoluteDataOffset >= dataOffset, absoluteDataOffset <= dataEnd - 4 else { continue }
 
-                let resourceLength = Int(data.readUInt32(at: absoluteDataOffset))
-                let resourceDataStart = absoluteDataOffset + 4
-                guard resourceLength >= 0,
-                      resourceLength <= dataEnd - resourceDataStart,
-                      var resourceData = data.safeSubdata(offset: resourceDataStart, length: resourceLength) else {
-                    continue
-                }
-
-                // Automatically decompress compressed resources (without stdout print spam)
-                if ResourceDecompression.isCompressed(resourceData) {
-                    if let decompressed = ResourceDecompression.decompress(resourceData) {
-                        resourceData = decompressed
+                let resourceData: Data
+                if let shared = extractedData[absoluteDataOffset] {
+                    resourceData = shared
+                } else {
+                    let resourceLength = data.readLength(at: absoluteDataOffset)
+                    let resourceDataStart = absoluteDataOffset + 4
+                    guard resourceLength >= 0,
+                          resourceLength <= dataEnd - resourceDataStart,
+                          resourceLength <= copyAllowance,
+                          var extracted = data.safeSubdata(offset: resourceDataStart, length: resourceLength) else {
+                        continue
                     }
+                    copyAllowance -= resourceLength
+
+                    // Automatically decompress compressed resources (without stdout print spam).
+                    // The declared size is charged before decompressing, whether or not that succeeds.
+                    if let header = ResourceDecompression.parseHeader(extracted),
+                       header.decompressedSize <= decompressionAllowance {
+                        decompressionAllowance -= header.decompressedSize
+                        if let decompressed = ResourceDecompression.decompress(extracted) {
+                            extracted = decompressed
+                        }
+                    }
+                    extractedData[absoluteDataOffset] = extracted
+                    resourceData = extracted
                 }
 
                 resources.append(Resource(
@@ -218,10 +258,10 @@ public enum ResourceFork {
         public static func parse(_ data: Data) -> Header? {
             guard data.count >= 16 else { return nil }
             return Header(
-                dataOffset: Int(data.readUInt32(at: 0)),
-                mapOffset: Int(data.readUInt32(at: 4)),
-                dataLength: Int(data.readUInt32(at: 8)),
-                mapLength: Int(data.readUInt32(at: 12))
+                dataOffset: data.readLength(at: 0),
+                mapOffset: data.readLength(at: 4),
+                dataLength: data.readLength(at: 8),
+                mapLength: data.readLength(at: 12)
             )
         }
     }
@@ -274,7 +314,7 @@ public enum ResourceFork {
 
                 let attrAndOffset = mapData.readUInt32(at: refEntryOffset + 4)
                 let relativeDataOffset = Int(attrAndOffset & 0x00FFFFFF)
-                let absoluteDataOffset = header.dataOffset + relativeDataOffset
+                let absoluteDataOffset = header.dataOffset.saturatingAdd(relativeDataOffset)
 
                 locations.append(ResourceLocation(
                     type: typeCode,
@@ -291,7 +331,7 @@ public enum ResourceFork {
     /// Parse a single resource's data (reads length prefix + data, slice-safe)
     public static func parseResourceData(_ data: Data, location: ResourceLocation) -> Data? {
         guard data.count >= 4 else { return nil }
-        let length = Int(data.readUInt32(at: 0))
+        let length = data.readLength(at: 0)
         return data.safeSubdata(offset: 4, length: length)
     }
 }
@@ -492,7 +532,7 @@ public actor StreamingResourceFork {
                     }
                 }
 
-                let absoluteDataOffset = header.dataOffset + relativeDataOffset
+                let absoluteDataOffset = header.dataOffset.saturatingAdd(relativeDataOffset)
 
                 entries.append(ResourceEntry(
                     type: typeCode,
@@ -521,7 +561,7 @@ public actor StreamingResourceFork {
             throw StreamingResourceForkError.insufficientData(expected: 4, got: lengthData.count)
         }
 
-        let resourceLength = Int(lengthData.readUInt32(at: 0))
+        let resourceLength = lengthData.readLength(at: 0)
 
         // Handle zero-length resources
         if resourceLength == 0 {
@@ -529,7 +569,7 @@ public actor StreamingResourceFork {
         }
 
         guard resourceLength <= ResourceFork.maxStreamingSize,
-              let payloadOffset32 = Int32(exactly: entry.dataOffset + 4), payloadOffset32 >= 0,
+              let payloadOffset32 = Int32(exactly: entry.dataOffset.saturatingAdd(4)), payloadOffset32 >= 0,
               let payloadLength32 = Int32(exactly: resourceLength) else {
             throw StreamingResourceForkError.invalidMap(reason: "Resource length/offset out of range: \(resourceLength)")
         }

@@ -176,7 +176,10 @@ public enum AppleDouble {
                         break  // Truncated entry descriptor, stop parsing entries
                     }
 
-                    guard let entryData = data.safeSubdata(offset: Int(entryOffset), length: Int(entryLength)) else {
+                    guard let entryData = data.safeSubdata(
+                        offset: Int(clamping: entryOffset),
+                        length: Int(clamping: entryLength)
+                    ) else {
                         continue
                     }
 

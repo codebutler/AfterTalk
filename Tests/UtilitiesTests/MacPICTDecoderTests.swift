@@ -413,4 +413,88 @@ import Testing
         #expect(!MacPICTDecoder.looksLikePICT(Data()))
         #expect(MacPICTDecoder.decode(Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])) == nil)
     }
+
+    // MARK: - Hostile Input
+
+    /// Starts a version 1 picture with the given frame size.
+    private func pictV1(width: Int16, height: Int16) -> Data {
+        var d = Data()
+        d.appendUInt16BE(0)
+        appendRect(&d, top: 0, left: 0, bottom: height, right: width)
+        d.append(contentsOf: [0x11, 0x01])
+        return d
+    }
+
+    @Test(arguments: [UInt8(0x50), 0x51, 0x52, 0x53, 0x54])
+    func ovalOutsideTheCanvasDrawsNothing(opcode: UInt8) throws {
+        for offset in [Int16(100), -100] {
+            var d = pictV1(width: 10, height: 10)
+            d.append(opcode)
+            appendRect(&d, top: offset, left: offset, bottom: offset + 20, right: offset + 20)
+            d.append(0xFF)
+            let img = try #require(MacPICTDecoder.decode(d))
+            #expect(img.rgba.allSatisfy { $0 == 255 })
+        }
+    }
+
+    @Test(arguments: [UInt16(1), 2, 4])
+    func boundsWiderThanTheStoredRowStayInBounds(pixelSize: UInt16) throws {
+        // rowBytes = 1 holds 8, 4, or 2 pixels, but bounds and srcRect claim 64.
+        var d = Data()
+        d.appendUInt16BE(0)
+        appendRect(&d, top: 0, left: 0, bottom: 1, right: 64)
+        d.appendUInt16BE(0x0011)
+        d.appendUInt16BE(0x02FF)
+        d.appendUInt16BE(0x0090)
+        d.appendUInt16BE(0x8001) // PixMap, rowBytes = 1
+        appendRect(&d, top: 0, left: 0, bottom: 1, right: 64)
+        d.append(Data(count: 2 + 2 + 4 + 4 + 4 + 2)) // pmVersion ... pixelType
+        d.appendUInt16BE(pixelSize)
+        d.appendUInt16BE(1)
+        d.appendUInt16BE(pixelSize)
+        d.append(Data(count: 12)) // planeBytes, pmTable, pmReserved
+        d.append(Data(count: 6))  // ctSeed, ctFlags
+        d.appendUInt16BE(0)       // one entry: index 0 = red
+        d.appendUInt16BE(0); d.appendUInt16BE(0xFF00); d.appendUInt16BE(0); d.appendUInt16BE(0)
+        appendRect(&d, top: 0, left: 0, bottom: 1, right: 64)
+        appendRect(&d, top: 0, left: 0, bottom: 1, right: 64)
+        d.appendUInt16BE(0)
+        d.append(contentsOf: [0x00, 0x00]) // one row, then padding
+        d.appendUInt16BE(0x00FF)
+
+        let img = try #require(MacPICTDecoder.decode(d))
+        let stored = 8 / Int(pixelSize)
+        #expect(pixel(in: img, x: stored - 1, y: 0) == (0xFF, 0, 0, 255))
+        #expect(pixel(in: img, x: stored, y: 0) == (255, 255, 255, 255))
+        #expect(pixel(in: img, x: 63, y: 0) == (255, 255, 255, 255))
+    }
+
+    @Test func workBeyondThePixelBudgetStopsDecoding() throws {
+        var d = pictV1(width: 10, height: 10)
+        d.append(0x31) // PaintRect: drawn before the budget runs out
+        appendRect(&d, top: 0, left: 0, bottom: 1, right: 10)
+        d.append(0x31) // 80 pixels: more than the 40 left of the limit used below
+        appendRect(&d, top: 1, left: 0, bottom: 9, right: 10)
+        d.append(0x31) // Not reached
+        appendRect(&d, top: 9, left: 0, bottom: 10, right: 10)
+        d.append(0xFF)
+
+        let partial = try #require(MacPICTDecoder.decode(d, pixelWorkLimit: 50))
+        #expect(pixel(in: partial, x: 5, y: 0) == (0, 0, 0, 255))
+        #expect(pixel(in: partial, x: 5, y: 5) == (255, 255, 255, 255))
+        #expect(pixel(in: partial, x: 5, y: 9) == (255, 255, 255, 255))
+
+        let full = try #require(MacPICTDecoder.decode(d))
+        #expect(full.rgba.enumerated().allSatisfy { $0.offset % 4 == 3 ? $0.element == 255 : $0.element == 0 })
+    }
+
+    @Test func unknownVersion1OpcodeStopsDecoding() throws {
+        var d = pictV1(width: 10, height: 10)
+        d.append(0xC0) // Not a version 1 opcode, so its operand length is unknown
+        d.append(0x31) // Operand bytes that look like PaintRect
+        appendRect(&d, top: 0, left: 0, bottom: 10, right: 10)
+        d.append(0xFF)
+        let img = try #require(MacPICTDecoder.decode(d))
+        #expect(img.rgba.allSatisfy { $0 == 255 })
+    }
 }

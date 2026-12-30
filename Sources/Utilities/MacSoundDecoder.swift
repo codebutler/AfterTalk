@@ -108,7 +108,8 @@ public struct DecodedMacSound: Sendable, Equatable {
     /// - 8-byte `data` chunk header + interleaved little-endian `Int16` sample payload.
     public func wavData() -> Data {
         let ch = UInt16(max(1, min(channels, 8)))
-        let sr = UInt32(max(1000, min(192_000, Int(sampleRate.rounded()))))
+        // Clamp before converting: `Int(_: Double)` traps on values outside the Int range.
+        let sr = UInt32(max(1000, min(192_000, sampleRate.rounded())))
         let bits: UInt16 = 16
         let blockAlign = ch * (bits / 8)
         let byteRate = sr * UInt32(blockAlign)
@@ -265,7 +266,7 @@ public enum MacSoundDecoder {
             let hasDataOffset = (cmd & dataOffsetFlag) != 0
             let cmdNum = cmd & 0x7FFF
             if hasDataOffset && (cmdNum == bufferCmd || cmdNum == soundCmd) {
-                if param2 >= 0 && param2 + 22 <= data.count {
+                if param2 >= 0 && param2 <= data.count - 22 {
                     soundHeaderOffset = param2
                     break
                 }
@@ -320,7 +321,7 @@ public enum MacSoundDecoder {
             // samples where 0x80 represents zero amplitude (Inside Macintosh: Sound, Ch. 2).
             let sampleStart = headerOffset + 22
             let available = max(0, data.count - sampleStart)
-            let sampleCount = min(Int(lengthOrChannels), min(available, maxDecodedFrames))
+            let sampleCount = min(Int(clamping: lengthOrChannels), min(available, maxDecodedFrames))
             let rate = fixedRate > 0 ? fixedRate : 22254.545454545456
 
             var pcm16 = [Int16](repeating: 0, count: sampleCount)
@@ -352,8 +353,8 @@ public enum MacSoundDecoder {
             // +22: numFrames (UInt32), +26..+35: AIFFSampleRate (80-bit extended),
             // +48: sampleSize (UInt16, 8 or 16), +64: interleaved sampleArea.
             guard headerOffset + 64 <= data.count else { return nil }
-            let channels = max(1, min(Int(lengthOrChannels), 2))
-            let numFrames = Int(data.readUInt32(at: headerOffset + 22))
+            let channels = max(1, min(Int(clamping: lengthOrChannels), 2))
+            let numFrames = data.readLength(at: headerOffset + 22)
             let extRate = parseExtended80(data, at: headerOffset + 26)
             let rate = fixedRate > 0 ? fixedRate : (extRate > 0 ? extRate : 22254.545454545456)
             let rawSampleSize = Int(data.readUInt16(at: headerOffset + 48))
@@ -408,8 +409,8 @@ public enum MacSoundDecoder {
             // +56: compressionID (Int16: 0=none, 3=MACE3, 4=MACE6, -2=fixedCompression),
             // +62: sampleSize (uncompressed bit depth), +64: compressed packet stream.
             guard headerOffset + 64 <= data.count else { return nil }
-            let channels = max(1, min(Int(lengthOrChannels), 2))
-            let numPackets = Int(data.readUInt32(at: headerOffset + 22))
+            let channels = max(1, min(Int(clamping: lengthOrChannels), 2))
+            let numPackets = data.readLength(at: headerOffset + 22)
             let extRate = parseExtended80(data, at: headerOffset + 26)
             let rate = fixedRate > 0 ? fixedRate : (extRate > 0 ? extRate : 22254.545454545456)
             let formatCode = FourCharCode(data.readUInt32(at: headerOffset + 40))
@@ -950,7 +951,9 @@ public enum MacSoundDecoder {
         // Explicit integer bit is bit 63, so true scale is 2^(exponent - 16383 - 63).
         let expPower = exponent - 16383 - 63
         let value = sign * mantissa * pow2(expPower)
-        return value.isFinite && value > 0 ? value : 0
+        // The format can hold rates up to about 2^16384. No sampled-sound rate reaches 2^32 Hz, and
+        // callers convert the rate to an integer for display, so treat larger values as "not set".
+        return value > 0 && value < 4_294_967_296 ? value : 0
     }
 
     /// Computes `2^exp` via pure-Swift exponentiation by squaring (WASI-safe without `libm`).

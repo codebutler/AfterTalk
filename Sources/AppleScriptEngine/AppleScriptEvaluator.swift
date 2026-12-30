@@ -65,12 +65,29 @@ private final class ExecutionContext {
         let container: PPCToolbox.AEDesc
     }
 
+    /// A user-defined handler and the names that refer to script-wide variables inside it.
+    private struct Handler {
+        let params: [String]
+        let body: [AppleScriptStatement]
+        let globals: Set<String>
+    }
+
+    /// Variables of one running handler call (*AppleScript Language Guide*, Ch. 8, "Scope of
+    /// Script Variables and Properties"). Keys are lowercased names.
+    private struct HandlerScope {
+        var variables: [String: AppleScriptValue]
+        /// Names declared `global`, which bypass `variables`.
+        var globals: Set<String>
+    }
+
     private let transport: (any AppleScriptSessionTransport)?
     private let defaultTarget: AppleScriptTargetSpec?
 
     private var globalVars: [String: AppleScriptValue] = [:]
-    private var localScopes: [[String: AppleScriptValue]] = []
-    private var handlers: [String: (params: [String], body: [AppleScriptStatement])] = [:]
+    private var localScopes: [HandlerScope] = []
+    private var handlers: [String: Handler] = [:]
+    /// Names declared `global` at the top level so far. Handlers that follow the declaration see them.
+    private var scriptGlobals: Set<String> = []
     private var targetStack: [ActiveTarget] = []
     private var lastResult: AppleScriptValue = .null
     private var logs: [String] = []
@@ -86,9 +103,15 @@ private final class ExecutionContext {
 
     func execute(_ program: AppleScriptProgram) async throws -> AppleScriptExecutionResult {
         // First pass: hoist top-level `on handler(...)` declarations so handlers can be called before definition.
+        // A top-level `global` declaration applies to the handlers after it, so collect both in order.
         for stmt in program.statements {
-            if case .handlerDecl(let name, let params, let body, _) = stmt {
-                handlers[name.lowercased()] = (params: params, body: body)
+            switch stmt {
+            case .globalDeclaration(let names, _):
+                scriptGlobals.formUnion(names.map { $0.lowercased() })
+            case .handlerDecl(let name, let params, let body, _):
+                handlers[name.lowercased()] = Handler(params: params, body: body, globals: scriptGlobals)
+            default:
+                continue
             }
         }
 
@@ -186,7 +209,18 @@ private final class ExecutionContext {
             }
 
         case .handlerDecl(let name, let params, let body, _):
-            handlers[name.lowercased()] = (params: params, body: body)
+            handlers[name.lowercased()] = Handler(params: params, body: body, globals: scriptGlobals)
+
+        case .globalDeclaration(let names, _):
+            // Top-level declarations were collected before execution; variables there are global anyway.
+            if !localScopes.isEmpty {
+                localScopes[localScopes.count - 1].globals.formUnion(names.map { $0.lowercased() })
+            }
+
+        case .localDeclaration(let names, _):
+            if !localScopes.isEmpty {
+                localScopes[localScopes.count - 1].globals.subtract(names.map { $0.lowercased() })
+            }
 
         case .returnStatement(let expr, _):
             let val: AppleScriptValue
@@ -400,7 +434,10 @@ private final class ExecutionContext {
                     try checkNotCancelled()
                     setVariable(variable, value: .integer(i))
                     try await executeStatements(body)
-                    i += step
+                    // Past the Int64 range there is no further value that could still be in bounds.
+                    let (next, overflow) = i.addingReportingOverflow(step)
+                    if overflow { break }
+                    i = next
                 }
 
             case .withIn(let variable, let listExpr):
@@ -527,7 +564,9 @@ private final class ExecutionContext {
             switch op {
             case .negate:
                 switch v {
-                case .integer(let i): return .integer(-i)
+                case .integer(let i):
+                    let (negated, overflow) = Int64(0).subtractingReportingOverflow(i)
+                    return overflow ? .real(-Double(i)) : .integer(negated)
                 case .real(let d): return .real(-d)
                 default:
                     throw AppleScriptError.runtimeError(
@@ -658,11 +697,11 @@ private final class ExecutionContext {
 
         switch op {
         case .add:
-            return try numericBinary(lhs, rhs, intOp: +, doubleOp: +, at: loc)
+            return try numericBinary(lhs, rhs, intOp: { $0.addingReportingOverflow($1) }, doubleOp: +, at: loc)
         case .subtract:
-            return try numericBinary(lhs, rhs, intOp: -, doubleOp: -, at: loc)
+            return try numericBinary(lhs, rhs, intOp: { $0.subtractingReportingOverflow($1) }, doubleOp: -, at: loc)
         case .multiply:
-            return try numericBinary(lhs, rhs, intOp: *, doubleOp: *, at: loc)
+            return try numericBinary(lhs, rhs, intOp: { $0.multipliedReportingOverflow(by: $1) }, doubleOp: *, at: loc)
         case .divide:
             guard let a = lhs.asDouble, let b = rhs.asDouble else {
                 throw AppleScriptError.runtimeError(message: "Cannot divide non-numeric values.", number: -1700, location: loc)
@@ -678,7 +717,9 @@ private final class ExecutionContext {
             guard b != 0 else {
                 throw AppleScriptError.runtimeError(message: "Can't divide by zero.", number: -2701, location: loc)
             }
-            return .integer(a / b)
+            // Int64.min div -1 is the one quotient outside the Int64 range.
+            let (quotient, overflow) = a.dividedReportingOverflow(by: b)
+            return overflow ? .real(Double(a) / Double(b)) : .integer(quotient)
         case .modulo:
             guard let a = lhs.asInteger, let b = rhs.asInteger else {
                 throw AppleScriptError.runtimeError(message: "'mod' requires numeric operands.", number: -1700, location: loc)
@@ -686,7 +727,8 @@ private final class ExecutionContext {
             guard b != 0 else {
                 throw AppleScriptError.runtimeError(message: "Can't divide by zero.", number: -2701, location: loc)
             }
-            return .integer(a % b)
+            // Every remainder by -1 is 0, but `Int64.min % -1` traps because its quotient overflows.
+            return .integer(b == -1 ? 0 : a % b)
         case .power:
             guard let a = lhs.asDouble, let b = rhs.asDouble else {
                 throw AppleScriptError.runtimeError(message: "'^' requires numeric operands.", number: -1700, location: loc)
@@ -715,6 +757,8 @@ private final class ExecutionContext {
             return .boolean(!evalContains(haystack: lhs, needle: rhs))
         case .isIn:
             return .boolean(evalContains(haystack: rhs, needle: lhs))
+        case .isNotIn:
+            return .boolean(!evalContains(haystack: rhs, needle: lhs))
         case .startsWith:
             return .boolean(lhs.stringValue.lowercased().hasPrefix(rhs.stringValue.lowercased()))
         case .endsWith:
@@ -725,15 +769,19 @@ private final class ExecutionContext {
         }
     }
 
+    /// Applies `+`, `-`, or `*`. Two integers give an integer while the result fits `Int64`;
+    /// otherwise the result becomes a real, as AppleScript does when a number outgrows its integer
+    /// class (*AppleScript Language Guide*, Ch. 3, "Integer").
     private func numericBinary(
         _ lhs: AppleScriptValue,
         _ rhs: AppleScriptValue,
-        intOp: (Int64, Int64) -> Int64,
+        intOp: (Int64, Int64) -> (partialValue: Int64, overflow: Bool),
         doubleOp: (Double, Double) -> Double,
         at loc: AppleScriptSourceLocation
     ) throws -> AppleScriptValue {
         if case .integer(let a) = lhs, case .integer(let b) = rhs {
-            return .integer(intOp(a, b))
+            let result = intOp(a, b)
+            return result.overflow ? .real(doubleOp(Double(a), Double(b))) : .integer(result.partialValue)
         }
         guard let a = lhs.asDouble, let b = rhs.asDouble else {
             throw AppleScriptError.runtimeError(
@@ -807,7 +855,8 @@ private final class ExecutionContext {
         }
 
         callDepth += 1
-        localScopes.append(frame)
+        // A parameter hides a script-wide variable of the same name.
+        localScopes.append(HandlerScope(variables: frame, globals: handler.globals.subtracting(frame.keys)))
         let savedResult = lastResult
         lastResult = .null
         defer {
@@ -1022,9 +1071,9 @@ private final class ExecutionContext {
     ) throws -> Int {
         let resolved: Int
         if index > 0 {
-            resolved = Int(index - 1)
+            resolved = Int(clamping: index - 1)
         } else if index < 0 {
-            resolved = count + Int(index)
+            resolved = count + Int(clamping: index)
         } else {
             throw AppleScriptError.runtimeError(
                 message: "AppleScript indices are 1-based; index 0 is out of range.",
@@ -1472,7 +1521,7 @@ private final class ExecutionContext {
 
     private func lookupVariable(_ name: String) -> AppleScriptValue? {
         let key = name.lowercased()
-        if let local = localScopes.last, let val = local[key] {
+        if let scope = localScopes.last, !scope.globals.contains(key), let val = scope.variables[key] {
             return val
         }
         return globalVars[key]
@@ -1480,8 +1529,8 @@ private final class ExecutionContext {
 
     private func setVariable(_ name: String, value: AppleScriptValue) {
         let key = name.lowercased()
-        if !localScopes.isEmpty {
-            localScopes[localScopes.count - 1][key] = value
+        if let scope = localScopes.last, !scope.globals.contains(key) {
+            localScopes[localScopes.count - 1].variables[key] = value
         } else {
             globalVars[key] = value
         }

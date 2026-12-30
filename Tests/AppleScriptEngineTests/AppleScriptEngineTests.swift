@@ -734,4 +734,167 @@ struct AppleScriptEngineTests {
         let logEntry = try #require(res.eventLog.first(where: { $0.kind == .log }))
         #expect(logEntry.detail.contains("name: \"Macintosh HD\""))
     }
+
+    // MARK: - Numeric Limits
+
+    private func evaluate(_ source: String) async throws -> AppleScriptValue {
+        try await AppleScriptInterpreter.run(source).value
+    }
+
+    @Test func integerOverflowBecomesReal() async throws {
+        let max = "9223372036854775807"
+        #expect(try await evaluate("return \(max) + 1") == .real(9_223_372_036_854_775_808))
+        #expect(try await evaluate("return -\(max) - 2") == .real(-9_223_372_036_854_775_808))
+        #expect(try await evaluate("return \(max) * 2") == .real(18_446_744_073_709_551_616))
+        #expect(try await evaluate("return -(-\(max) - 1)") == .real(9_223_372_036_854_775_808))
+        #expect(try await evaluate("return (-\(max) - 1) div -1") == .real(9_223_372_036_854_775_808))
+        #expect(try await evaluate("return (-\(max) - 1) mod -1") == .integer(0))
+        #expect(try await evaluate("return 2 + 3") == .integer(5))
+    }
+
+    @Test func outOfRangeCoercionIsAnOrdinaryScriptError() async throws {
+        let value = try await evaluate("""
+        try
+            return (2 ^ 63) as integer
+        on error
+            return "caught"
+        end try
+        """)
+        #expect(value == .string("caught"))
+    }
+
+    @Test func extremePowersTerminate() async throws {
+        #expect(try await evaluate("return 2 ^ 1.0E+30") == .real(.infinity))
+        #expect(try await evaluate("return 2 ^ -1.0E+30") == .real(0))
+        #expect(try await evaluate("return (2 ^ 1.0E+30) ^ 0.5") == .real(.infinity))
+    }
+
+    @Test func repeatLoopEndsAtTheIntegerLimit() async throws {
+        let value = try await evaluate("""
+        set n to 0
+        repeat with i from 9223372036854775806 to 9223372036854775807
+            set n to n + 1
+        end repeat
+        return n
+        """)
+        #expect(value == .integer(2))
+    }
+
+    // MARK: - Operator and Scope Rules
+
+    @Test func isNotInAndNotPrecedence() async throws {
+        #expect(try await evaluate("return 3 is not in {1, 2}") == .boolean(true))
+        #expect(try await evaluate("return 1 is not in {1, 2}") == .boolean(false))
+        #expect(try await evaluate("return 1 is not 2") == .boolean(true))
+        #expect(try await evaluate("return not 1 = 2") == .boolean(true))
+        #expect(try await evaluate("return not 1 = 1 and false") == .boolean(false))
+        #expect(try await evaluate("return not 1 = 2 and not not true") == .boolean(true))
+    }
+
+    @Test func globalAndLocalDeclarations() async throws {
+        let insideHandler = try await evaluate("""
+        set total to 1
+        on bump()
+            global total
+            set total to total + 1
+        end bump
+        bump()
+        bump()
+        return total
+        """)
+        #expect(insideHandler == .integer(3))
+
+        let topLevel = try await evaluate("""
+        global total
+        set total to 1
+        on bump()
+            set total to total + 1
+        end bump
+        bump()
+        return total
+        """)
+        #expect(topLevel == .integer(2))
+
+        let undeclared = try await evaluate("""
+        set total to 1
+        on shadow()
+            local total
+            set total to 99
+        end shadow
+        shadow()
+        return total
+        """)
+        #expect(undeclared == .integer(1))
+    }
+
+    // MARK: - Nesting Limits
+
+    /// Parses `source` on a thread with a 512 KB stack, the size macOS gives secondary threads, and
+    /// releases the syntax tree there too. Returns the error message, or `nil` if the script is valid.
+    private func parseOnSmallStack(_ source: String) async -> String? {
+        await withCheckedContinuation { continuation in
+            let thread = Thread {
+                let message: String?
+                switch AppleScriptParser.checkSyntax(source) {
+                case .success(let program): message = program == program ? nil : "unequal"
+                case .failure(let error): message = error.localizedDescription
+                }
+                continuation.resume(returning: message)
+            }
+            thread.stackSize = 512 * 1024
+            thread.start()
+        }
+    }
+
+    /// Scripts that nest one construct `depth` times.
+    private static let nestedScripts: [(name: String, make: @Sendable (Int) -> String)] = [
+        ("parentheses", { "return " + String(repeating: "(", count: $0) + "1" + String(repeating: ")", count: $0) }),
+        ("lists", { "return " + String(repeating: "{", count: $0) + "1" + String(repeating: "}", count: $0) }),
+        ("records", { "return " + String(repeating: "{a:", count: $0) + "1" + String(repeating: "}", count: $0) }),
+        ("arguments", { "return " + String(repeating: "f(", count: $0) + "1" + String(repeating: ")", count: $0) }),
+        ("if blocks", { String(repeating: "if true then\n", count: $0) + "beep\n" + String(repeating: "end if\n", count: $0) }),
+        ("one-line ifs", { String(repeating: "if true then ", count: $0) + "beep" }),
+        ("repeat blocks", { String(repeating: "repeat 1 times\n", count: $0) + "beep\n" + String(repeating: "end repeat\n", count: $0) }),
+        ("tell blocks", { String(repeating: "tell application \"Finder\"\n", count: $0) + "beep\n" + String(repeating: "end tell\n", count: $0) }),
+        ("try blocks", { String(repeating: "try\n", count: $0) + "beep\n" + String(repeating: "end try\n", count: $0) }),
+        ("not", { "return " + String(repeating: "not ", count: $0) + "true" }),
+        ("minus", { "return " + String(repeating: "- ", count: $0) + "1" }),
+        ("powers", { "return " + String(repeating: "1 ^ ", count: $0) + "1" }),
+        ("get", { "return " + String(repeating: "get ", count: $0) + "1" }),
+        ("containers", { "return " + String(repeating: "name of ", count: $0) + "x" }),
+        ("whose clauses", {
+            "return every file whose " + String(repeating: "(", count: $0) + "name is 1" + String(repeating: ")", count: $0)
+        }),
+    ]
+
+    @Test(arguments: nestedScripts.indices)
+    func nestingLimitIsReportedAndFitsOnASmallStack(index: Int) async {
+        let script = Self.nestedScripts[index]
+        #expect(await parseOnSmallStack(script.make(12)) == nil, "\(script.name)")
+        // Every depth around the limit, so that the deepest accepted script is among them.
+        for depth in 13...70 {
+            let message = await parseOnSmallStack(script.make(depth))
+            #expect(message == nil || message?.contains("nested too deeply") == true, "\(script.name) \(depth)")
+        }
+        #expect(await parseOnSmallStack(script.make(20_000))?.contains("nested too deeply") == true, "\(script.name)")
+    }
+
+    @Test func operatorChainLimitIsReportedAndFitsOnASmallStack() async throws {
+        let limit = AppleScriptParser.maxOperatorHeight
+        for (first, next) in [("1", " + 1"), ("true", " and true"), ("\"a\"", " & \"b\""), ("x", "'s name")] {
+            #expect(await parseOnSmallStack("return " + first + String(repeating: next, count: limit)) == nil)
+            #expect(
+                await parseOnSmallStack("return " + first + String(repeating: next, count: 100_000))?
+                    .contains("too many operators") == true
+            )
+        }
+        // Chains inside parentheses add up when they end in one tall tree, but not between list items.
+        let half = String(repeating: " + 1", count: limit / 2 + 1)
+        #expect(await parseOnSmallStack("return (1\(half))\(half)")?.contains("too many operators") == true)
+        let items = Array(repeating: "1 + 1", count: 2_000).joined(separator: ", ")
+        #expect(await parseOnSmallStack("return {\(items)}") == nil)
+
+        #expect(try await evaluate("return 1" + String(repeating: " + 1", count: limit)) == .integer(Int64(limit) + 1))
+        #expect(try await evaluate("return " + String(repeating: "(", count: 12) + "7" + String(repeating: ")", count: 12)) == .integer(7))
+    }
 }

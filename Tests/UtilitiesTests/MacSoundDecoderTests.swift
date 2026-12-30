@@ -314,4 +314,13 @@ import Testing
         #expect(MacSoundDecoder.decode(Data([0x00, 0x03, 0x00, 0x00, 0x00, 0x00])) == nil) // invalid format 3
         #expect(MacSoundDecoder.decode(Data([0x00, 0x01, 0x00, 0x50])) == nil) // truncated
     }
+
+    @Test func absurdExtendedSampleRateFallsBackToDefault() throws {
+        // Fixed rate 0 selects the 80-bit AIFFSampleRate; exponent 0x5000 is about 2^4097 Hz.
+        var d = makeFormat1ExtSH16Stereo(sampleRateFixed: 0, frames: [(1, 2), (3, 4)])
+        d.replaceSubrange(46..<56, with: [0x50, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 0])
+        let sound = try #require(MacSoundDecoder.decode(d))
+        #expect(abs(sound.sampleRate - 22_254.545) < 0.01)
+        #expect(!sound.wavData().isEmpty)
+    }
 }

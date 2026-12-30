@@ -461,7 +461,7 @@ public enum QuickLookClassifier {
                 case .classic: "StuffIt Classic Archive"
                 }
                 let totalBytes = archive.entries.reduce(Int64(0)) {
-                    $0 + Int64($1.dataUncompressedLength + $1.resourceUncompressedLength)
+                    $0 + Int64($1.dataUncompressedLength) + Int64($1.resourceUncompressedLength)
                 }
                 let topLevel = archive.entries.filter { $0.pathComponents.count == 1 }
                 let sourceEntries = topLevel.isEmpty ? archive.entries : topLevel
@@ -473,7 +473,7 @@ public enum QuickLookClassifier {
                     QuickLookArchiveEntrySummary(
                         name: entry.name,
                         isDirectory: entry.isDirectory,
-                        sizeBytes: entry.isDirectory ? 0 : Int64(entry.dataUncompressedLength + entry.resourceUncompressedLength),
+                        sizeBytes: entry.isDirectory ? 0 : Int64(entry.dataUncompressedLength) + Int64(entry.resourceUncompressedLength),
                         kindLabel: entry.isDirectory ? "Folder" : formattedTypeBadge(entry.fileType)
                     )
                 }

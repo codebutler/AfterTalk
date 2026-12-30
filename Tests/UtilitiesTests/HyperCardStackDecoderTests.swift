@@ -278,4 +278,77 @@ struct HyperCardStackDecoderTests {
         #expect(unwrapped.cards.count == 1)
         #expect(unwrapped.script.contains("on idle"))
     }
+
+    @Test("A PartContent ID of 0x8000 in a background does not trap")
+    func testMinimumPartContentID() throws {
+        let data = HyperCardStackDecoder.buildStack(
+            backgrounds: [.init(id: 1000, name: "BG", bitmapID: 0, parts: [], sharedContents: [Int16.min: "text"], script: "")],
+            cards: [.init(id: 2001, backgroundID: 1000, name: "Card", bitmapID: 0, parts: [], backgroundContents: [:], cardContents: [:], script: "")]
+        )
+        let stack = try #require(HyperCardStackDecoder.decode(data))
+        #expect(stack.backgrounds.first?.sharedContents[Int16.max] == "text")
+    }
+
+    @Test("Bitmap planes past the per-stack allowance are not decompressed")
+    func testBitmapAllowance() throws {
+        let rect = HyperCardRect(top: 0, left: 0, bottom: 32, right: 64)
+        let data = HyperCardStackDecoder.buildStack(
+            backgrounds: [.init(id: 1000, name: "BG", bitmapID: 500, parts: [], sharedContents: [:], script: "")],
+            cards: [.init(id: 2001, backgroundID: 1000, name: "Card", bitmapID: 0, parts: [], backgroundContents: [:], cardContents: [:], script: "")],
+            bitmaps: [.init(id: 500, cardRect: rect, imageRect: rect, imageBits: [UInt8](repeating: 0xFF, count: 8 * 32))]
+        )
+        let tag = try #require(data.range(of: Data("BMAP".utf8)))
+        let start = tag.lowerBound - 4
+        let block = data.subdata(in: start..<(start + Int(data.readUInt32(at: start))))
+
+        var tooSmall = 255
+        #expect(HyperCardStackDecoder.parseBitmapBlock(block, id: 500, allowance: &tooSmall) == nil)
+        #expect(tooSmall == 255)
+
+        var enough = 300
+        #expect(HyperCardStackDecoder.parseBitmapBlock(block, id: 500, allowance: &enough) != nil)
+        #expect(enough == 300 - 256)
+    }
+
+    @Test("A LIST block that repeats one page reads that page once")
+    func testRepeatedPageInCardList() throws {
+        var data = HyperCardStackDecoder.buildStack(
+            backgrounds: [.init(id: 1000, name: "BG", bitmapID: 0, parts: [], sharedContents: [:], script: "")],
+            cards: [2001, 2002].map {
+                .init(id: $0, backgroundID: 1000, name: "Card", bitmapID: 0, parts: [], backgroundContents: [:], cardContents: [:], script: "")
+            }
+        )
+        func appendBlock(_ tag: String, id: UInt32, header: Data, body: Data) {
+            data.appendUInt32BE(UInt32(16 + header.count + body.count))
+            data.append(Data(tag.utf8))
+            data.appendUInt32BE(id)
+            data.appendUInt32BE(0)
+            data.append(header)
+            data.append(body)
+        }
+        // A page of 65,535 entries: card 2002 first, card 2001 last, and unknown cards between them.
+        var page = Data()
+        for index in 0..<65_535 {
+            page.appendUInt32BE(index == 0 ? 2002 : index == 65_534 ? 2001 : 9)
+            page.appendUInt16BE(0)
+        }
+        appendBlock("PAGE", id: 77, header: Data(count: 8), body: page)
+        // A list of 4,096 entries that all name it. Later LIST blocks replace earlier ones.
+        var listHeader = Data()
+        listHeader.appendUInt32BE(4_096)
+        listHeader.append(Data(count: 8))
+        listHeader.appendUInt16BE(6)
+        listHeader.appendUInt16BE(6)
+        listHeader.append(Data(count: 16))
+        var entry = Data()
+        entry.appendUInt32BE(77)
+        entry.appendUInt16BE(0xFFFF)
+        appendBlock("LIST", id: 78, header: listHeader, body: Data((0..<4_096).flatMap { _ in entry }))
+
+        // Reading the page for every entry takes 268 million steps, which is minutes in a debug build.
+        let start = ContinuousClock.now
+        let stack = try #require(HyperCardStackDecoder.decode(data))
+        #expect(ContinuousClock.now - start < .seconds(20))
+        #expect(stack.cards.map(\.id) == [2002, 2001])
+    }
 }

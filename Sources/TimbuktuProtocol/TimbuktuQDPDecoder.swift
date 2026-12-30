@@ -648,9 +648,14 @@ public final class TimbuktuQDPDecoder {
     private var stagedBitmap: StagedBitmap?
     private var stagedRegion: RegionData?
 
+    /// Creates a decoder with a cleared framebuffer.
+    ///
+    /// The initial size comes from the host's session setup reply, so it is untrusted: it is clamped
+    /// to the same limits that opcode `0x39` (Set Screen Dimensions) enforces.
     public init(initialWidth: Int = 640, initialHeight: Int = 480, initialDepth: Int = 8) {
-        self.width = max(1, initialWidth)
-        self.height = max(1, initialHeight)
+        let clampedWidth = min(max(1, initialWidth), Self.maxScreenDimension)
+        self.width = clampedWidth
+        self.height = min(max(1, initialHeight), Self.maxScreenDimension, Self.maxScreenPixels / clampedWidth)
         self.pixelDepth = Self.sanitizeDepth(initialDepth)
         self.nativePixels = [UInt32](repeating: 0, count: self.width * self.height)
         self.clut = Self.defaultMacCLUT(forDepth: self.pixelDepth)
@@ -1266,7 +1271,7 @@ public final class TimbuktuQDPDecoder {
                 let r = try coords.readDeltaRect(payload, cursor: &c)
                 let saved = captureRect(r)
                 if saveStack.count >= 7 { saveStack.removeFirst() }
-                saveStack.append(SavedBits(rect: r, pixels: saved))
+                saveStack.append(saved)
 
             case 0x66:
                 // SaveBits Restore & Pop
@@ -1534,6 +1539,11 @@ public final class TimbuktuQDPDecoder {
         bpp: Int
     ) throws -> [UInt8] {
         guard bytesPerRow > 0 && height > 0 else { return [] }
+        // The rectangle is a few wire bytes but may span 65535x65535, so bound the allocation.
+        let (byteCount, overflow) = bytesPerRow.multipliedReportingOverflow(by: height)
+        guard !overflow, byteCount <= Self.maxStagedBitmapBytes else {
+            throw TimbuktuError.qdpDecodeFailed("Oversized bitmap: \(bytesPerRow) bytes per row, \(height) rows")
+        }
         var decoded = [UInt8](repeating: 0, count: bytesPerRow * height)
         var wasMiss = false
         let blob = try readPUPBlob(buf, cursor: &c) { src, pos in
@@ -2169,27 +2179,28 @@ public final class TimbuktuQDPDecoder {
         let dst = localToGlobal(localDst)
         let w = min(src.width, dst.width)
         let h = min(src.height, dst.height)
-        guard w > 0 && h > 0 else { return }
-        var temp = [UInt32](repeating: 0, count: w * h)
-        for row in 0..<h {
+        // Clip to the visible destination before allocating: the wire rectangle may span 65535x65535.
+        let clip = globalClipBounds()
+        let rowStart = max(0, clip.minY - Int(dst.top)), rowEnd = min(h, clip.maxY - Int(dst.top))
+        let colStart = max(0, clip.minX - Int(dst.left)), colEnd = min(w, clip.maxX - Int(dst.left))
+        guard rowStart < rowEnd && colStart < colEnd else { return }
+        let clippedW = colEnd - colStart
+        // Copy through a buffer because the source and destination may overlap (0x42 ScrollRect).
+        var temp = [UInt32](repeating: 0, count: clippedW * (rowEnd - rowStart))
+        for row in rowStart..<rowEnd {
             let sy = Int(src.top) + row
             guard sy >= 0 && sy < height else { continue }
-            for col in 0..<w {
+            for col in colStart..<colEnd {
                 let sx = Int(src.left) + col
                 if sx >= 0 && sx < width {
-                    temp[row * w + col] = nativePixels[sy * width + sx]
+                    temp[(row - rowStart) * clippedW + (col - colStart)] = nativePixels[sy * width + sx]
                 }
             }
         }
-        let clip = globalClipBounds()
-        for row in 0..<h {
+        for row in rowStart..<rowEnd {
             let dy = Int(dst.top) + row
-            guard dy >= clip.minY && dy < clip.maxY else { continue }
-            for col in 0..<w {
-                let dx = Int(dst.left) + col
-                if dx >= clip.minX && dx < clip.maxX {
-                    nativePixels[dy * width + dx] = temp[row * w + col]
-                }
+            for col in colStart..<colEnd {
+                nativePixels[dy * width + Int(dst.left) + col] = temp[(row - rowStart) * clippedW + (col - colStart)]
             }
         }
     }
@@ -2204,22 +2215,27 @@ public final class TimbuktuQDPDecoder {
         blitScreenRect(from: r, to: dst)
     }
 
-    private func captureRect(_ r: TimbuktuCoordCoder.Rect) -> [UInt32] {
+    /// Saves the on-screen part of `requested` (`0x65` SaveBits Push).
+    ///
+    /// The rectangle is clipped to the framebuffer first, because off-screen pixels are never restored
+    /// and the wire rectangle may span 65535x65535.
+    private func captureRect(_ requested: TimbuktuCoordCoder.Rect) -> SavedBits {
+        // Screen dimensions are at most `maxScreenDimension`, so they always fit in `Int16`.
+        let r = TimbuktuCoordCoder.Rect(
+            top: max(0, requested.top),
+            left: max(0, requested.left),
+            bottom: min(Int16(height), requested.bottom),
+            right: min(Int16(width), requested.right)
+        )
         let w = r.width
-        let h = r.height
-        guard w > 0 && h > 0 else { return [] }
-        var out = [UInt32](repeating: 0, count: w * h)
-        for row in 0..<h {
-            let py = Int(r.top) + row
-            guard py >= 0 && py < height else { continue }
-            for col in 0..<w {
-                let px = Int(r.left) + col
-                if px >= 0 && px < width {
-                    out[row * w + col] = nativePixels[py * width + px]
-                }
-            }
+        guard w > 0 && r.height > 0 else { return SavedBits(rect: r, pixels: []) }
+        var out: [UInt32] = []
+        out.reserveCapacity(w * r.height)
+        for py in Int(r.top)..<Int(r.bottom) {
+            let start = py * width + Int(r.left)
+            out.append(contentsOf: nativePixels[start..<(start + w)])
         }
-        return out
+        return SavedBits(rect: r, pixels: out)
     }
 
     private func restoreRect(_ r: TimbuktuCoordCoder.Rect, pixels: [UInt32]) {

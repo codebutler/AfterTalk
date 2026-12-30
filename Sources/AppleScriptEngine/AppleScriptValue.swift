@@ -399,8 +399,9 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
         switch self {
         case .integer(let i): return i
         case .real(let d):
-            guard d.isFinite, d >= Double(Int64.min), d <= Double(Int64.max) else { return nil }
-            return Int64(d.rounded())
+            // `Double(Int64.max)` rounds up to 2^63, which Int64 cannot hold, so a range check against
+            // it is not enough. The exact initializer also rejects infinities and NaN.
+            return Int64(exactly: d.rounded())
         case .boolean(let b): return b ? 1 : 0
         case .string(let s): return Int64(s.trimmingCharacters(in: .whitespacesAndNewlines))
         default: return nil
@@ -672,7 +673,12 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
             return roundedExp < 0 ? (1.0 / acc) : acc
         }
         // Fallback exp(y * ln(x)) via Newton-Raphson ln + Taylor exp for fractional exponents
-        guard base > 0 else { return .nan }
+        guard base > 0, !exponent.isNaN else { return .nan }
+        // Handle infinities here: argument reduction in `swiftLn` never ends for an infinite input.
+        if base == 1 { return 1 }
+        if base.isInfinite || exponent.isInfinite {
+            return (base > 1) == (exponent > 0) ? .infinity : 0
+        }
         return swiftExp(exponent * swiftLn(base))
     }
 
@@ -697,6 +703,10 @@ public indirect enum AppleScriptValue: Equatable, Sendable {
     private static func swiftExp(_ x: Double) -> Double {
         // Range reduction: e^x = 2^k * e^r with |r| <= ln(2)/2
         let ln2 = 0.6931471805599453
+        // Outside this range the result is not representable as a Double (ln of the largest finite
+        // value is about 709.78 and of the smallest about -745.13), and `k` below could exceed Int.
+        if x > 709.79 { return .infinity }
+        if x < -745.14 { return 0 }
         let k = Int((x / ln2).rounded())
         let r = x - Double(k) * ln2
         var term = 1.0

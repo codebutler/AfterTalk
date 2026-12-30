@@ -323,7 +323,7 @@ public enum Mac68KDisassembler {
         let belowA5 = data.readUInt32(at: 4)
         let jtSize = data.readUInt32(at: 8)
         let jtOffset = data.readUInt32(at: 12)
-        let entryCount = Int(jtSize) / 8
+        let entryCount = jtSize / 8
 
         let headers = [
             "CODE 0 Jump Table (Segment Loader Header, 16 bytes)",
@@ -342,7 +342,7 @@ public enum Mac68KDisassembler {
             let w1 = data.readUInt16(at: off + 2)
             let w2 = data.readUInt16(at: off + 4)
             let w3 = data.readUInt16(at: off + 6)
-            let a5Disp = Int(jtOffset) + idx * 8
+            let a5Disp = UInt64(jtOffset) + UInt64(idx * 8)
 
             if w1 == 0x3F3C && w3 == 0xA9F0 {
                 // Standard unloaded jump table entry: DC.W offset; MOVE.W #segNum,-(SP); _LoadSeg
@@ -897,7 +897,7 @@ public enum Mac68KDisassembler {
                 // 68020+ 32-bit branch displacement
                 guard let disp32 = r.readUInt32() else { return fallbackDCW() }
                 let signed32 = Int(Int32(bitPattern: disp32))
-                let target = pcBase + signed32
+                let target = pcBase.saturatingAdd(signed32)
                 return make("\(mnemBase).L", "$\(max(0, target).hex(6))")
             } else {
                 let target = pcBase + Int(disp8)

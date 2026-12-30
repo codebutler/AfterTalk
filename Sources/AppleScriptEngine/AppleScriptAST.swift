@@ -105,6 +105,11 @@ public indirect enum AppleScriptStatement: Equatable, Sendable {
     case log(value: AppleScriptExpr, location: AppleScriptSourceLocation)
     /// `error [<message>] [number <num>]`.
     case errorStatement(message: AppleScriptExpr?, number: AppleScriptExpr?, location: AppleScriptSourceLocation)
+    /// `global <name>[, <name>...]`: later assignments to these names use the script-wide variable
+    /// (*AppleScript Language Guide*, Ch. 8, "Scope of Script Variables and Properties").
+    case globalDeclaration(names: [String], location: AppleScriptSourceLocation)
+    /// `local <name>[, <name>...]`: these names stay private to the enclosing handler (same section).
+    case localDeclaration(names: [String], location: AppleScriptSourceLocation)
     /// Standalone expression or verb command (`empty trash`, `activate`, `open file "ReadMe"`).
     case expression(AppleScriptExpr, location: AppleScriptSourceLocation)
 }
@@ -141,6 +146,7 @@ public enum AppleScriptBinaryOp: String, Equatable, Sendable {
     case startsWith = "starts with"
     case endsWith = "ends with"
     case isIn = "is in"
+    case isNotIn = "is not in"
     // Logical
     case logicalAnd = "and"
     case logicalOr = "or"

@@ -743,9 +743,17 @@ public enum StuffItDecompressor {
         private static let one: UInt64 = 1 << 25
         private static let half: UInt64 = 1 << 24
 
+        /// Zero bits supplied after the end of the input before it counts as truncated.
+        ///
+        /// The 26-bit register is filled ahead of the symbols it decodes, and an encoder may drop the
+        /// unused tail, so a valid stream can need up to `numBits` bits beyond its last byte. 64 leaves a
+        /// margin over that; without a limit a cut-off stream decodes zeros forever.
+        private static let maxPaddingBits = 64
+
         private var reader: BitReaderMSB
         private var range: UInt64
         private var code: UInt64
+        private var paddingBits = 0
 
         /// Prime the 26-bit arithmetic register from the MSB-first input stream.
         init(data: Data) throws {
@@ -753,9 +761,21 @@ public enum StuffItDecompressor {
             self.range = Self.one
             self.code = 0
             for _ in 0..<Self.numBits {
-                let bit = UInt64(reader.readBit() ?? 0)
+                let bit = try nextBit()
                 self.code = (self.code << 1) | bit
             }
+        }
+
+        /// Next input bit, or up to ``maxPaddingBits`` zeros once the input is used up.
+        private mutating func nextBit() throws -> UInt64 {
+            if let bit = reader.readBit() {
+                return UInt64(bit)
+            }
+            paddingBits += 1
+            guard paddingBits <= Self.maxPaddingBits else {
+                throw ClassicMacArchiveError.truncatedData("Arsenic stream ended before its end-of-blocks marker")
+            }
+            return 0
         }
 
         /// Decode one symbol from `model`, renormalize the range, and adapt `model`'s frequencies.
@@ -798,7 +818,7 @@ public enum StuffItDecompressor {
             // Renormalize until range exceeds half (1 << 24).
             while range <= Self.half {
                 range <<= 1
-                let bit = UInt64(reader.readBit() ?? 0)
+                let bit = try nextBit()
                 code = (code << 1) | bit
             }
 
@@ -905,7 +925,7 @@ public enum StuffItDecompressor {
         guard blockBits >= 9 && blockBits <= 24 else {
             throw ClassicMacArchiveError.corruptedStructure("Invalid Arsenic block size bits \(blockBits)")
         }
-        let maxBlockSize = 1 << blockBits
+        let declaredBlockSize = 1 << blockBits
 
         var endOfBlocks = try decoder.readSymbol(model: &initialModel) != 0
         var output = Data()
@@ -949,6 +969,13 @@ public enum StuffItDecompressor {
                 mtfModels[i].reset()
             }
             var mtf = (0..<256).map { UInt8($0) }
+
+            // RLE4 can shrink a block by at most one byte in five (four equal bytes plus a zero repeat
+            // count become four bytes), and a repeat count may be left over from the previous block. A
+            // larger block must produce more than `expectedLength` bytes in total, so it is corrupt;
+            // refusing it early bounds the work per input byte.
+            let remainingOutput = expectedLength - output.count
+            let maxBlockSize = min(declaredBlockSize, remainingOutput + remainingOutput / 4 + 2)
 
             let randomized = try decoder.readSymbol(model: &initialModel) != 0
             let transformIndex = Int(try decoder.readBitString(model: &initialModel, bitCount: blockBits))

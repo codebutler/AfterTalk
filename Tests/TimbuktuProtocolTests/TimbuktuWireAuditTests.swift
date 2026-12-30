@@ -71,4 +71,56 @@ struct TimbuktuWireAuditTests {
         #expect(count == Int16.max)
         #expect(encoded.count == 4 + Int(Int16.max) * 8)
     }
+
+    @Test("Oversized session, staged-bitmap, and SaveBits dimensions stay bounded")
+    func oversizedDimensionsStayBounded() throws {
+        // The initial size comes from the host's session setup reply.
+        let huge = TimbuktuQDPDecoder(initialWidth: 65_535, initialHeight: 65_535, initialDepth: 8)
+        #expect(huge.width <= 8192 && huge.height <= 8192)
+        #expect(huge.width * huge.height <= 16_777_216)
+
+        // 0x71 with 32767 bytes per row and 32767 rows would allocate 1 GiB.
+        let decoder = try makeInitializedDecoder()
+        let staged = wrapOpcodeChunk(0x71, payload: [0x00, 0x01, 8, 0x00, 0x7F, 0xFF, 0x7F, 0xFF, 0x00])
+        #expect(throws: TimbuktuError.self) { _ = try decoder.feed(staged) }
+
+        // 0x65 SaveBits Push of a rectangle far larger than the 64x64 screen keeps only what is visible.
+        let saver = try makeInitializedDecoder()
+        let push = [0x65] + TimbuktuQDPEncoder.encodeDeltaRect(dt: -16_000, dl: -16_000, dh: 32_000, dw: 32_000)
+        let started = ContinuousClock.now
+        _ = try? saver.feed(Data(TimbuktuQDPEncoder.wrapChunk(payload: push)))
+        #expect(ContinuousClock.now - started < .seconds(5))
+    }
+
+    /// Host side that ends the stream at once and counts `close()` calls.
+    private actor EndedStream: TimbuktuStreamTransport {
+        private(set) var closeCount = 0
+        func send(_ data: Data) async throws {}
+        func receive(maxBytes: Int) async throws -> Data? { nil }
+        func close() async { closeCount += 1 }
+    }
+
+    @Test("A session ended by the host releases its stream exactly once")
+    func hostEndReleasesStream() async throws {
+        let stream = EndedStream()
+        let session = TimbuktuScreenSession(
+            stream: stream,
+            hostInfo: TimbuktuHostInfo(
+                protocolVersion: 0x0023, hostName: "Host", machineInfo: "", hostPlatform: .macintosh,
+                authMethod: .desChallengeResponse, challenge: Data(count: 8), queriedService: .observe,
+                serviceVersion: 11, guestAllowed: true, authRequired: false, oldGuestAllowed: false,
+                registeredUserAllowed: false
+            ),
+            setupReply: TimbuktuSessionSetupReply(
+                protocolVersion: 0x0023, serviceID: .observe, negotiatedServiceVersion: 11
+            ),
+            mode: .observe
+        )
+        await session.startReading()
+        await #expect(throws: (any Error).self) {
+            _ = try await session.waitForFrame(afterSequence: 0, timeout: .seconds(5))
+        }
+        await session.close()
+        #expect(await stream.closeCount == 1)
+    }
 }

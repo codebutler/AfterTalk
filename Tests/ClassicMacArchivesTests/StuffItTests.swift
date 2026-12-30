@@ -1349,4 +1349,68 @@ struct StuffItTests {
             _ = try StuffItDecompressor.decompressArsenic(crafted, expectedLength: 16)
         }
     }
+
+    // MARK: - Hostile Input
+
+    @Test("Arsenic stream cut short reports truncation instead of decoding zeros")
+    func arsenicTruncatedStream() throws {
+        let plain = Data((0..<4000).map { UInt8(truncatingIfNeeded: $0 &* $0 &* 31 &+ $0 >> 3) })
+        let encoded = Self.encodeArsenic(plain)
+        #expect(try StuffItDecompressor.decompressArsenic(encoded, expectedLength: plain.count) == plain)
+        do {
+            _ = try StuffItDecompressor.decompressArsenic(encoded.prefix(encoded.count / 2), expectedLength: plain.count)
+            Issue.record("Expected a truncation error")
+        } catch ClassicMacArchiveError.truncatedData {
+            // Expected
+        }
+    }
+
+    @Test("Arsenic block larger than the declared output is rejected while it is read")
+    func arsenicBlockLargerThanOutput() throws {
+        let plain = Data((0..<1000).map { UInt8(truncatingIfNeeded: $0) })
+        do {
+            _ = try StuffItDecompressor.decompressArsenic(Self.encodeArsenic(plain), expectedLength: 100)
+            Issue.record("Expected a corruption error")
+        } catch ClassicMacArchiveError.corruptedStructure {
+            // Expected: refused before the block transform, not by the CRC check at the end.
+        }
+    }
+
+    @Test("Arsenic accepts the largest RLE4 expansion of a block (runs of exactly four)")
+    func arsenicRunsOfFour() throws {
+        let plain = Data((0..<250).flatMap { [UInt8](repeating: UInt8($0), count: 4) })
+        #expect(try StuffItDecompressor.decompressArsenic(Self.encodeArsenic(plain), expectedLength: plain.count) == plain)
+    }
+
+    @Test("Entries inside 64 folders are accepted and deeper ones refused")
+    func folderNestingLimit() throws {
+        func archive(depth: Int) -> Data {
+            Self.buildClassicArchive(
+                (0..<depth).map { ClassicSpec(kind: .startFolder("F\($0)")) }
+                    + (0..<depth).map { _ in ClassicSpec(kind: .endFolder) }
+            )
+        }
+        let deepest = try StuffItArchive.parse(archive(depth: 64 + 1)).entries.last
+        #expect(deepest?.pathComponents.count == 65)
+        do {
+            _ = try StuffItArchive.parse(archive(depth: 64 + 2))
+            Issue.record("Expected archiveLimitExceeded")
+        } catch ClassicMacArchiveError.archiveLimitExceeded {
+            // Expected
+        }
+    }
+
+    @Test("Entry limit applies while headers are parsed")
+    func entryLimitWhileParsing() throws {
+        let data = Self.buildClassicArchive(
+            (0..<6).flatMap { [ClassicSpec(kind: .startFolder("F\($0)")), ClassicSpec(kind: .endFolder)] }
+        )
+        #expect(try StuffItArchive.parse(data, maxEntries: 6).entries.count == 6)
+        do {
+            _ = try StuffItArchive.parse(data, maxEntries: 5)
+            Issue.record("Expected archiveLimitExceeded")
+        } catch ClassicMacArchiveError.archiveLimitExceeded {
+            // Expected
+        }
+    }
 }

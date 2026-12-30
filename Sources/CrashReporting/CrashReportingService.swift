@@ -56,6 +56,9 @@ public final class CrashReportingService: @unchecked Sendable {
     private var isStarted = false
     private var activeBackend: CrashReportingBackend?
     private var activeConfig: CrashReportingConfig?
+    private var activeEnvironment = ProcessInfo.processInfo.environment
+    private var activeIsDebugBuild = CrashReportingPolicy.defaultIsDebugBuild
+    private var activeLinuxUploadTransport: (any SentryEnvelopeTransport)?
     private var activeStore: (any CrashReportingPreferencesStore)?
     private let logger = Logger(label: "com.codebutler.aftertalk.crash")
 
@@ -85,6 +88,14 @@ public final class CrashReportingService: @unchecked Sendable {
             return .alreadyStarted
         }
 
+        // Remember the inputs even when the policy refuses, so that `setEnabled(true)` later in the
+        // same session can start reporting under the same rules.
+        activeConfig = config
+        activeStore = store
+        activeEnvironment = environment
+        activeIsDebugBuild = isDebugBuild
+        activeLinuxUploadTransport = linuxUploadTransport
+
         let decision = CrashReportingPolicy.evaluate(
             config: config,
             isEnabled: store.isCrashReportingEnabled,
@@ -101,9 +112,6 @@ public final class CrashReportingService: @unchecked Sendable {
             lock.unlock()
             return .disabled(reason: "disabled")
         }
-
-        activeConfig = config
-        activeStore = store
 
         #if os(WASI)
         lock.unlock()
@@ -150,6 +158,10 @@ public final class CrashReportingService: @unchecked Sendable {
     /// When set to `false`, immediately stops any active crash reporter (closes `SentrySDK`
     /// on macOS or uninstalls POSIX signal handlers on Linux) so no further crash reports are
     /// captured or transmitted.
+    ///
+    /// When set to `true`, starts reporting with the configuration last passed to
+    /// ``startIfAllowed(config:store:environment:isDebugBuild:linuxUploadTransport:)``, if the
+    /// environment opt-outs still allow it, even when the preference was off at launch.
     public func setEnabled(
         _ enabled: Bool,
         store: any CrashReportingPreferencesStore = UserDefaultsCrashReportingPreferencesStore()
@@ -161,12 +173,21 @@ public final class CrashReportingService: @unchecked Sendable {
         activeStore = mutableStore
         let wasStarted = isStarted
         let savedConfig = activeConfig
+        let savedEnvironment = activeEnvironment
+        let savedIsDebugBuild = activeIsDebugBuild
+        let savedTransport = activeLinuxUploadTransport
         lock.unlock()
 
         if !enabled {
             stop()
         } else if !wasStarted, let savedConfig {
-            _ = startIfAllowed(config: savedConfig, store: mutableStore)
+            _ = startIfAllowed(
+                config: savedConfig,
+                store: mutableStore,
+                environment: savedEnvironment,
+                isDebugBuild: savedIsDebugBuild,
+                linuxUploadTransport: savedTransport
+            )
         }
     }
 

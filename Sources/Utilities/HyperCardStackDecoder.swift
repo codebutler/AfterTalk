@@ -969,13 +969,20 @@ public enum HyperCardStackDecoder {
     public static let defaultCardHeight: Int = 342
     /// Standard MacBinary header size in bytes (`128`).
     private static let macBinaryHeaderLength: Int = 128
+    /// Maximum total size of all decompressed `BMAP` planes kept for one stack (256 MiB).
+    ///
+    /// A 66-byte `BMAP` block can declare an 8 MB pair of planes, so the file size does not bound
+    /// memory. A full 512 x 342 card picture takes 43,776 bytes for mask and image together; the limit
+    /// holds more than 6,000 of those. Pictures past the limit are left out, while card text, parts,
+    /// and scripts still load.
+    static let maxTotalBitmapBytes: Int = 256 * 1024 * 1024
 
     /// Returns `true` if `data` starts with a valid HyperCard `'STAK'` header block (either raw
     /// at offset `0` or inside a 128-byte MacBinary wrapper).
     public static func looksLikeHyperCardStack(_ data: Data) -> Bool {
         let payload = unwrapMacBinaryIfPresent(data).payload
         guard payload.count >= 64 else { return false }
-        let blockSize = Int(payload.readUInt32(at: 0))
+        let blockSize = payload.readLength(at: 0)
         guard blockSize >= 64, blockSize <= payload.count else { return false }
         return payload.byte(at: 4) == 0x53 // 'S'
             && payload.byte(at: 5) == 0x54 // 'T'
@@ -1003,10 +1010,11 @@ public enum HyperCardStackDecoder {
         var cardsByID: [Int32: HyperCardCard] = [:]
         var cardFileOrder: [Int32] = []
         var bitmaps: [Int32: HyperCardBitmap] = [:]
+        var bitmapAllowance = maxTotalBitmapBytes
 
         // First pass: capture STAK metadata so we know formatVersion (1.x vs 2.x) when decoding
         // subsequent CARD/BKGD/LIST/PAGE/BMAP blocks.
-        let stakSize = Int(payload.readUInt32(at: 0))
+        let stakSize = payload.readLength(at: 0)
         guard stakSize >= 64, stakSize <= payload.count,
               let firstBlock = payload.safeSubdata(offset: 0, length: stakSize) else {
             return nil
@@ -1017,8 +1025,8 @@ public enum HyperCardStackDecoder {
 
         // Walk every block from offset 0 through TAIL / EOF.
         while offset + 16 <= payload.count {
-            let blockSize = Int(payload.readUInt32(at: offset))
-            guard blockSize >= 16, offset + blockSize <= payload.count else { break }
+            let blockSize = payload.readLength(at: offset)
+            guard blockSize >= 16, blockSize <= payload.count - offset else { break }
 
             let tagBytes: [UInt8] = [
                 payload.byte(at: offset + 4) ?? 0,
@@ -1051,7 +1059,7 @@ public enum HyperCardStackDecoder {
                         cardFileOrder.append(card.id)
                     }
                 case "BMAP":
-                    if let bmap = parseBitmapBlock(block, id: blockID) {
+                    if let bmap = parseBitmapBlock(block, id: blockID, allowance: &bitmapAllowance) {
                         bitmaps[bmap.id] = bmap
                     }
                 case "TAIL":
@@ -1141,9 +1149,12 @@ public enum HyperCardStackDecoder {
     ) -> [Int32] {
         var result: [Int32] = []
         var seen: Set<Int32> = []
+        // A page belongs to the list once. Reading repeats would let 4,096 list entries that name one
+        // large page cost billions of steps, and could never add a card that is not in `seen` already.
+        var visitedPages: Set<Int32> = []
 
         if let list = listBlock, list.count >= 48 {
-            let pageCount = Int(list.readUInt32(at: 16))
+            let pageCount = list.readLength(at: 16)
             let rawPageEntrySize = Int(list.readUInt16(at: 28))
             let pageEntrySize = rawPageEntrySize >= 6 ? rawPageEntrySize : 6
             let rawCardEntrySize = Int(list.readUInt16(at: 30))
@@ -1156,7 +1167,7 @@ public enum HyperCardStackDecoder {
                 let expectedInPage = Int(list.readUInt16(at: pos + 4))
                 pos += pageEntrySize
 
-                if let page = pageBlocks[pageID], page.count >= 24 {
+                if let page = pageBlocks[pageID], page.count >= 24, visitedPages.insert(pageID).inserted {
                     var pPos = 24
                     let maxEntries = expectedInPage > 0
                         ? expectedInPage
@@ -1190,12 +1201,12 @@ public enum HyperCardStackDecoder {
         let bitmapID = block.readInt32(at: 16)
         let flags = block.readUInt16(at: 20)
         let partCount = Int(block.readUInt16(at: 36))
-        let partListSize = Int(block.readUInt32(at: 40))
+        let partListSize = block.readLength(at: 40)
         let contentCount = Int(block.readUInt16(at: 44))
-        let contentListSize = Int(block.readUInt32(at: 46))
+        let contentListSize = block.readLength(at: 46)
 
         let partsStart = 50
-        let partsEnd = min(block.count, partsStart + partListSize)
+        let partsEnd = partsStart + min(partListSize, block.count - partsStart)
         let parts = parseParts(
             in: block,
             start: partsStart,
@@ -1206,7 +1217,7 @@ public enum HyperCardStackDecoder {
         )
 
         let contentsStart = partsEnd
-        let contentsEnd = min(block.count, contentsStart + contentListSize)
+        let contentsEnd = contentsStart + min(contentListSize, block.count - contentsStart)
         let parsedContents = parsePartContents(
             in: block,
             start: contentsStart,
@@ -1217,7 +1228,7 @@ public enum HyperCardStackDecoder {
         // Background block contents store shared text keyed by positive partID.
         var shared: [Int16: String] = [:]
         for (rawID, text) in parsedContents {
-            shared[abs(rawID)] = text
+            shared[positivePartID(rawID)] = text
         }
 
         let (name, script) = parseNameAndScript(in: block, startingAt: contentsEnd, isHC2: isHC2)
@@ -1235,6 +1246,13 @@ public enum HyperCardStackDecoder {
         )
     }
 
+    /// Returns the positive part ID for a signed `PartContent` ID (negative marks card-layer text).
+    ///
+    /// `Int16.min` (`0x8000`) has no positive counterpart; it maps to `Int16.max` instead of trapping.
+    private static func positivePartID(_ rawID: Int16) -> Int16 {
+        rawID == Int16.min ? Int16.max : abs(rawID)
+    }
+
     /// Parses a `'CARD'` block (`headerSize = 54` / `0x36`).
     private static func parseCardBlock(
         _ block: Data,
@@ -1246,12 +1264,12 @@ public enum HyperCardStackDecoder {
         let flags = block.readUInt16(at: 20)
         let backgroundID = block.readInt32(at: 36)
         let partCount = Int(block.readUInt16(at: 40))
-        let partListSize = Int(block.readUInt32(at: 44))
+        let partListSize = block.readLength(at: 44)
         let contentCount = Int(block.readUInt16(at: 48))
-        let contentListSize = Int(block.readUInt32(at: 50))
+        let contentListSize = block.readLength(at: 50)
 
         let partsStart = 54
-        let partsEnd = min(block.count, partsStart + partListSize)
+        let partsEnd = partsStart + min(partListSize, block.count - partsStart)
         let parts = parseParts(
             in: block,
             start: partsStart,
@@ -1262,7 +1280,7 @@ public enum HyperCardStackDecoder {
         )
 
         let contentsStart = partsEnd
-        let contentsEnd = min(block.count, contentsStart + contentListSize)
+        let contentsEnd = contentsStart + min(contentListSize, block.count - contentsStart)
         let parsedContents = parsePartContents(
             in: block,
             start: contentsStart,
@@ -1278,8 +1296,7 @@ public enum HyperCardStackDecoder {
                 bgContents[rawID] = text
             } else {
                 // Card-layer part contents use negative part IDs (`-partID`).
-                let positiveID = rawID == Int16.min ? Int16.max : -rawID
-                cardContents[positiveID] = text
+                cardContents[positivePartID(rawID)] = text
             }
         }
 
@@ -1438,18 +1455,30 @@ public enum HyperCardStackDecoder {
     }
 
     /// Parses a `'BMAP'` block header and decompresses its WOBA mask and image bitmaps.
-    private static func parseBitmapBlock(_ block: Data, id: Int32) -> HyperCardBitmap? {
+    ///
+    /// Returns `nil` without decompressing when the planes do not fit in `allowance`, the number of
+    /// decompressed bytes the stack may still use (see ``maxTotalBitmapBytes``).
+    static func parseBitmapBlock(
+        _ block: Data,
+        id: Int32,
+        allowance: inout Int
+    ) -> HyperCardBitmap? {
         guard block.count >= 64 else { return nil }
         let cardRect = readRect(in: block, at: 24)
         let maskRect = readRect(in: block, at: 32)
         let imageRect = readRect(in: block, at: 40)
-        let maskSize = Int(block.readUInt32(at: 56))
-        let imageSize = Int(block.readUInt32(at: 60))
+        let maskSize = block.readLength(at: 56)
+        let imageSize = block.readLength(at: 60)
 
         let maskStart = 64
-        guard maskStart + maskSize <= block.count else { return nil }
+        guard maskSize <= block.count - maskStart else { return nil }
         let imageStart = maskStart + maskSize
-        guard imageStart + imageSize <= block.count else { return nil }
+        guard imageSize <= block.count - imageStart else { return nil }
+
+        let planeBytes = (maskSize > 0 ? wobaOutputSize(for: maskRect) : 0)
+            + (imageSize > 0 ? wobaOutputSize(for: imageRect) : 0)
+        guard planeBytes <= allowance else { return nil }
+        allowance -= planeBytes
 
         let maskIsSolid = !maskRect.isEmpty && maskSize == 0
         var maskBits: [UInt8] = []
@@ -1487,6 +1516,14 @@ public enum HyperCardStackDecoder {
             imageAlignedLeft: imageAlignedLeft,
             imageRowBytes: imageRowBytes
         )
+    }
+
+    /// Returns the bytes ``decompressWOBA(_:rect:)`` produces for `rect`: rows widened to 32-pixel
+    /// boundaries, or `0` when `rect` is empty or larger than that decoder accepts.
+    private static func wobaOutputSize(for rect: HyperCardRect) -> Int {
+        guard !rect.isEmpty else { return 0 }
+        let rowBytes = (((rect.right + 31) & ~31) - (rect.left & ~31)) / 8
+        return rowBytes <= 1024 && rect.height <= 4096 ? rowBytes * rect.height : 0
     }
 
     // MARK: - WOBA ("Wrath of Bill Atkinson") 1-Bit Bitmap Codec
@@ -1940,8 +1977,8 @@ public enum HyperCardStackDecoder {
               data.byte(at: 82) == 0 else {
             return (data, false)
         }
-        let dataForkLen = Int(data.readUInt32(at: 83))
-        guard dataForkLen >= 64, macBinaryHeaderLength + dataForkLen <= data.count else {
+        let dataForkLen = data.readLength(at: 83)
+        guard dataForkLen >= 64, dataForkLen <= data.count - macBinaryHeaderLength else {
             return (data, false)
         }
         // Confirm inner data fork begins with a valid 'STAK' block tag at offset 128 + 4.

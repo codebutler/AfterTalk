@@ -101,10 +101,10 @@ public enum MacPNGDecoder {
 
         // Parse PNG chunk sequence (`ISO/IEC 15948 §5.3`: length[4] + type[4] + data[len] + crc[4]).
         while pos + 12 <= bytes.count {
-            let chunkLen = Int(readBE32(bytes, at: pos))
+            let chunkLen = Int(clamping: readBE32(bytes, at: pos))
             let typeStart = pos + 4
             let dataStart = pos + 8
-            guard chunkLen >= 0, dataStart + chunkLen + 4 <= bytes.count else {
+            guard chunkLen >= 0, chunkLen <= bytes.count - dataStart - 4 else {
                 throw MacPNGDecodeError.invalidPNG("Truncated PNG chunk at offset \(pos)")
             }
             let c0 = bytes[typeStart]
@@ -117,8 +117,8 @@ public enum MacPNGDecoder {
                 guard chunkLen >= 13 else {
                     throw MacPNGDecodeError.invalidPNG("IHDR chunk too short")
                 }
-                width = Int(readBE32(bytes, at: dataStart))
-                height = Int(readBE32(bytes, at: dataStart + 4))
+                width = Int(clamping: readBE32(bytes, at: dataStart))
+                height = Int(clamping: readBE32(bytes, at: dataStart + 4))
                 bitDepth = Int(bytes[dataStart + 8])
                 colorType = Int(bytes[dataStart + 9])
                 let compression = bytes[dataStart + 10]
@@ -173,8 +173,16 @@ public enum MacPNGDecoder {
             throw MacPNGDecodeError.invalidPNG("Unsupported PNG bit depth \(bitDepth)")
         }
 
-        let raw = try inflateZlib(idatBytes)
         let bitsPerPixel = channels * bitDepth
+        let raw = try inflateZlib(
+            idatBytes,
+            expectedCount: filteredByteCount(
+                width: width,
+                height: height,
+                bitsPerPixel: bitsPerPixel,
+                interlaced: interlaceMethod == 1
+            )
+        )
         let filterBpp = max(1, (bitsPerPixel + 7) / 8)
         var rgba = [UInt8](repeating: 0xFF, count: width * height * 4)
 
@@ -208,14 +216,10 @@ public enum MacPNGDecoder {
             )
         } else {
             // Adam7 interlacing (RFC 2083 §8.2)
-            let xStarts = [0, 4, 0, 2, 0, 1, 0]
-            let xSteps  = [8, 8, 4, 4, 2, 2, 1]
-            let yStarts = [0, 0, 4, 0, 2, 0, 1]
-            let ySteps  = [8, 8, 8, 4, 4, 2, 2]
             var offset = 0
-            for pass in 0..<7 {
-                let pw = (width - xStarts[pass] + xSteps[pass] - 1) / xSteps[pass]
-                let ph = (height - yStarts[pass] + ySteps[pass] - 1) / ySteps[pass]
+            for pass in adam7Passes {
+                let pw = (width - pass.xStart + pass.xStep - 1) / pass.xStep
+                let ph = (height - pass.yStart + pass.yStep - 1) / pass.yStep
                 guard pw > 0, ph > 0 else { continue }
                 let rowBytes = (pw * bitsPerPixel + 7) / 8
                 let unfiltered = try unfilterPass(
@@ -237,15 +241,35 @@ public enum MacPNGDecoder {
                     paletteAlpha: paletteAlpha,
                     into: &rgba,
                     fullWidth: width,
-                    xStart: xStarts[pass],
-                    xStep: xSteps[pass],
-                    yStart: yStarts[pass],
-                    yStep: ySteps[pass]
+                    xStart: pass.xStart,
+                    xStep: pass.xStep,
+                    yStart: pass.yStart,
+                    yStep: pass.yStep
                 )
             }
         }
 
         return DecodedPNGImage(width: width, height: height, rgba: rgba)
+    }
+
+    /// The seven Adam7 interlace passes in transmission order (RFC 2083 §8.2).
+    private static let adam7Passes: [(xStart: Int, xStep: Int, yStart: Int, yStep: Int)] = [
+        (0, 8, 0, 8), (4, 8, 0, 8), (0, 4, 4, 8), (2, 4, 0, 4), (0, 2, 2, 4), (1, 2, 0, 2), (0, 1, 1, 2),
+    ]
+
+    /// Returns the exact size of the inflated `IDAT` stream: one filter-type byte plus the packed
+    /// samples of every scanline (RFC 2083 §2.3 and §6.1), summed over the Adam7 passes when interlaced.
+    private static func filteredByteCount(width: Int, height: Int, bitsPerPixel: Int, interlaced: Bool) -> Int {
+        func passSize(_ w: Int, _ h: Int) -> Int {
+            w > 0 && h > 0 ? h * ((w * bitsPerPixel + 7) / 8 + 1) : 0
+        }
+        guard interlaced else { return passSize(width, height) }
+        return adam7Passes.reduce(0) { total, pass in
+            total + passSize(
+                (width - pass.xStart + pass.xStep - 1) / pass.xStep,
+                (height - pass.yStart + pass.yStep - 1) / pass.yStep
+            )
+        }
     }
 
     // MARK: PNG Scanline Unfiltering (RFC 2083 §6)
@@ -565,7 +589,13 @@ public enum MacPNGDecoder {
     ]
 
     /// Inflates an RFC 1950 zlib wrapper containing RFC 1951 DEFLATE blocks.
-    private static func inflateZlib(_ zlibBytes: [UInt8]) throws -> [UInt8] {
+    ///
+    /// `IHDR` fixes the exact size of the image data (``filteredByteCount``), so inflating stops once
+    /// `expectedCount` bytes exist. DEFLATE can expand about 1000:1, and a small image header followed
+    /// by a hostile `IDAT` would otherwise exhaust memory. Surplus data is ignored rather than
+    /// rejected because it does not affect the picture. The result may overshoot by less than one
+    /// maximum-length match (258 bytes, RFC 1951 §3.2.5).
+    private static func inflateZlib(_ zlibBytes: [UInt8], expectedCount: Int) throws -> [UInt8] {
         guard zlibBytes.count >= 6 else {
             throw MacPNGDecodeError.invalidPNG("Zlib stream too short")
         }
@@ -582,10 +612,10 @@ public enum MacPNGDecoder {
 
         var reader = BitReader(bytes: zlibBytes, startOffset: startOffset)
         var out: [UInt8] = []
-        out.reserveCapacity(zlibBytes.count * 4)
+        out.reserveCapacity(min(expectedCount + 258, zlibBytes.count * 4))
 
         var isFinal = false
-        while !isFinal {
+        while !isFinal && out.count < expectedCount {
             isFinal = (try reader.readBits(1)) != 0
             let btype = try reader.readBits(2)
             switch btype {
@@ -600,12 +630,12 @@ public enum MacPNGDecoder {
                 guard (len ^ 0xFFFF) == nlen else {
                     throw MacPNGDecodeError.invalidPNG("Corrupt stored DEFLATE length")
                 }
-                for _ in 0..<len {
+                for _ in 0..<min(len, expectedCount - out.count) {
                     out.append(try reader.readAlignedByte())
                 }
 
             case 1: // RFC 1951 §3.2.6: Fixed Huffman codes
-                try inflateBlock(reader: &reader, litTree: fixedLiteralTree, distTree: fixedDistanceTree, into: &out)
+                try inflateBlock(reader: &reader, litTree: fixedLiteralTree, distTree: fixedDistanceTree, limit: expectedCount, into: &out)
 
             case 2: // RFC 1951 §3.2.7: Dynamic Huffman codes
                 let hlit = (try reader.readBits(5)) + 257
@@ -644,7 +674,7 @@ public enum MacPNGDecoder {
                 }
                 let litTree = try HuffmanTree(codeLengths: Array(lengths[0..<hlit]))
                 let distTree = try HuffmanTree(codeLengths: Array(lengths[hlit..<(hlit + hdist)]))
-                try inflateBlock(reader: &reader, litTree: litTree, distTree: distTree, into: &out)
+                try inflateBlock(reader: &reader, litTree: litTree, distTree: distTree, limit: expectedCount, into: &out)
 
             default:
                 throw MacPNGDecodeError.invalidPNG("Invalid DEFLATE block type \(btype)")
@@ -653,14 +683,16 @@ public enum MacPNGDecoder {
         return out
     }
 
-    /// Decodes a single Huffman-compressed DEFLATE block (`RFC 1951 §3.2.5`).
+    /// Decodes a single Huffman-compressed DEFLATE block (`RFC 1951 §3.2.5`), returning early once
+    /// `out` holds `limit` bytes.
     private static func inflateBlock(
         reader: inout BitReader,
         litTree: HuffmanTree,
         distTree: HuffmanTree,
+        limit: Int,
         into out: inout [UInt8]
     ) throws {
-        while true {
+        while out.count < limit {
             let sym = try litTree.decode(from: &reader)
             if sym < 256 {
                 out.append(UInt8(sym))

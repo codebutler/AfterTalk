@@ -175,15 +175,43 @@ public struct StuffItArchive: Sendable {
         return false
     }
 
+    /// Most entries (files plus folders) listed from one archive by default; same as
+    /// ``MacZipArchive/defaultMaxEntries`` and well above any classic Mac software archive.
+    public static let defaultMaxEntries = MacZipArchive.defaultMaxEntries
+
+    /// Deepest folder nesting accepted.
+    ///
+    /// Same 64-level limit ``ClassicMacUnpacker`` applies to HFS volumes, which is where the archived
+    /// folders came from. Every entry stores its whole folder path, so unlimited nesting makes a file of
+    /// bare folder headers use memory quadratic in its size.
+    static let maxFolderDepth = 64
+
+    /// Throw ``ClassicMacArchiveError/archiveLimitExceeded(_:)`` if one more entry inside `folderDepth` folders would
+    /// exceed `maxEntries` or ``maxFolderDepth``.
+    private static func checkLimits(entryCount: Int, folderDepth: Int, maxEntries: Int) throws {
+        guard entryCount < maxEntries else {
+            throw ClassicMacArchiveError.archiveLimitExceeded(
+                "StuffIt archive contains more than \(maxEntries) entries"
+            )
+        }
+        guard folderDepth <= maxFolderDepth else {
+            throw ClassicMacArchiveError.archiveLimitExceeded(
+                "StuffIt folder nesting exceeds \(maxFolderDepth) levels"
+            )
+        }
+    }
+
     /// Parse a StuffIt Classic (1.5–4.x) or StuffIt 5 archive header and directory tree.
     ///
     /// Does not decompress fork payloads eagerly; call ``extract(_:)`` on individual entries to
     /// decompress their data and resource forks.
     ///
+    /// - Parameter maxEntries: Most files plus folders to list before throwing
+    ///   ``ClassicMacArchiveError/archiveLimitExceeded(_:)``.
     /// - Throws: ``ClassicMacArchiveError/unsupportedCompressionMethod(_:name:)`` for StuffIt X (`.sitx`),
     ///   ``ClassicMacArchiveError/checksumMismatch(context:expected:actual:)`` if an entry header CRC-16-IBM
     ///   fails, or ``ClassicMacArchiveError/invalidFormat(_:)`` / ``ClassicMacArchiveError/truncatedData(_:)``.
-    public static func parse(_ data: Data) throws -> StuffItArchive {
+    public static func parse(_ data: Data, maxEntries: Int = defaultMaxEntries) throws -> StuffItArchive {
         // Reject StuffIt X (.sitx) explicitly with a clear user-facing error.
         if data.count >= 8, data.safeSubdata(offset: 0, length: 8) == stuffItXPrefix {
             throw ClassicMacArchiveError.unsupportedCompressionMethod(
@@ -194,7 +222,7 @@ public struct StuffItArchive: Sendable {
 
         // StuffIt 5 ("StuffIt (c)1997-...")
         if data.count >= 100, data.safeSubdata(offset: 0, length: 16) == stuffIt5Prefix {
-            return try parseStuffIt5(data)
+            return try parseStuffIt5(data, maxEntries: maxEntries)
         }
 
         // StuffIt Classic (SIT! / rLau)
@@ -202,7 +230,7 @@ public struct StuffItArchive: Sendable {
             let sig = data.readUInt32(at: 0)
             let rLau = data.readUInt32(at: 10)
             if classicSignatures.contains(sig) && rLau == rLauSignature {
-                return try parseClassic(data)
+                return try parseClassic(data, maxEntries: maxEntries)
             }
         }
 
@@ -294,10 +322,10 @@ public struct StuffItArchive: Sendable {
     ///
     /// Tracks folder nesting via pseudo-methods `32` (start folder) and `33` (end folder) and
     /// validates each entry header's CRC-16-IBM over bytes `0..<110`.
-    private static func parseClassic(_ data: Data) throws -> StuffItArchive {
+    private static func parseClassic(_ data: Data, maxEntries: Int) throws -> StuffItArchive {
         let formatVersion = data.byte(at: 14) ?? 1
         let declaredTopLevelCount = Int(data.readUInt16(at: 4))
-        let declaredArchiveLen = Int(data.readUInt32(at: 6))
+        let declaredArchiveLen = data.readLength(at: 6)
 
         // Validate declared archive length when present so truncated archives fail instead of silently returning partial lists.
         if declaredArchiveLen > data.count {
@@ -351,6 +379,9 @@ public struct StuffItArchive: Sendable {
                 continue
             }
 
+            // `folderStack` holds the open folders, so an entry here sits at depth folderStack.count.
+            try checkLimits(entryCount: entries.count, folderDepth: folderStack.count, maxEntries: maxEntries)
+
             // Byte 2: Pascal filename length (1..63); bytes 3..<(3+nameLen): MacRoman name.
             let nameLen = min(63, Int(header[2]))
             let nameData = header.subdata(in: 3..<(3 + nameLen))
@@ -365,10 +396,10 @@ public struct StuffItArchive: Sendable {
             let modificationDate = ClassicMacDate.date(fromMacTimestamp: header.readUInt32(at: 80))
 
             // Offsets 84..103: uncompressed/compressed lengths and CRC-16-IBM values for both forks.
-            let rsrcUncompLen = Int(header.readUInt32(at: 84))
-            let dataUncompLen = Int(header.readUInt32(at: 88))
-            let rsrcCompLen = Int(header.readUInt32(at: 92))
-            let dataCompLen = Int(header.readUInt32(at: 96))
+            let rsrcUncompLen = header.readLength(at: 84)
+            let dataUncompLen = header.readLength(at: 88)
+            let rsrcCompLen = header.readLength(at: 92)
+            let dataCompLen = header.readLength(at: 96)
             let rsrcCRC = header.readUInt16(at: 100)
             let dataCRC = header.readUInt16(at: 102)
 
@@ -410,11 +441,11 @@ public struct StuffItArchive: Sendable {
 
             // Compressed resource fork immediately precedes compressed data fork.
             let rsrcOffset = cursor
-            let dataOffset = cursor + rsrcCompLen
-            let nextCursor = dataOffset + dataCompLen
-            guard nextCursor <= limit else {
+            guard rsrcCompLen <= limit - cursor, dataCompLen <= limit - cursor - rsrcCompLen else {
                 throw ClassicMacArchiveError.truncatedData("StuffIt entry '\(name)' payload extends past end of archive")
             }
+            let dataOffset = cursor + rsrcCompLen
+            let nextCursor = dataOffset + dataCompLen
 
             let dMethod = dataMethod & 0x0F
             let rMethod = rsrcMethod & 0x0F
@@ -466,14 +497,14 @@ public struct StuffItArchive: Sendable {
     /// Maintains a visited-offset cycle guard and an explicit `pendingSiblings` stack so nested
     /// directories with both `firstChildOffset` and `nextOffset` siblings are traversed completely
     /// even when an archive omits explicit `0xFFFFFFFF` end-of-folder markers.
-    private static func parseStuffIt5(_ data: Data) throws -> StuffItArchive {
+    private static func parseStuffIt5(_ data: Data, maxEntries: Int) throws -> StuffItArchive {
         guard data.count >= 100 else {
             throw ClassicMacArchiveError.truncatedData("StuffIt 5 header requires at least 100 bytes")
         }
 
         // Offset 94..97: absolute byte offset of the first 0xA5A5A5A5 entry record
         // (UnStuffEnginePPC.pef FUN_1000f8c0).
-        let firstEntryOffset = Int(data.readUInt32(at: 94))
+        let firstEntryOffset = data.readLength(at: 94)
         guard firstEntryOffset >= 84 && firstEntryOffset < data.count else {
             throw ClassicMacArchiveError.corruptedStructure("Invalid StuffIt 5 first entry offset \(firstEntryOffset)")
         }
@@ -556,12 +587,12 @@ public struct StuffItArchive: Sendable {
             let isEncrypted = (flags & 0x20) != 0
             let creationDate = ClassicMacDate.date(fromMacTimestamp: data.readUInt32(at: cursor + 10))
             let modificationDate = ClassicMacDate.date(fromMacTimestamp: data.readUInt32(at: cursor + 14))
-            let nextOffset = Int(data.readUInt32(at: cursor + 22))
-            let parentOffset = Int(data.readUInt32(at: cursor + 26))
+            let nextOffset = data.readLength(at: cursor + 22)
+            let parentOffset = data.readLength(at: cursor + 26)
             let nameSize = Int(data.readUInt16(at: cursor + 30))
             let field34 = data.readUInt32(at: cursor + 34)
-            let dataUncompLen = Int(field34)
-            let dataCompLen = Int(data.readUInt32(at: cursor + 38))
+            let dataUncompLen = data.readLength(at: cursor + 34)
+            let dataCompLen = data.readLength(at: cursor + 38)
             let dataCRC = data.readUInt16(at: cursor + 42)
 
             // StuffIt 5 EndFolder sentinel: directory record with +34 == 0xFFFFFFFF has no name or secondary header.
@@ -582,6 +613,7 @@ public struct StuffItArchive: Sendable {
             let name = rawName.isEmpty ? "Untitled" : rawName
 
             let parentPath = dirPaths[parentOffset] ?? []
+            try checkLimits(entryCount: entries.count, folderDepth: parentPath.count, maxEntries: maxEntries)
             let fullPath = parentPath + [name]
 
             // Secondary header begins immediately at cursor + headerSize
@@ -658,8 +690,8 @@ public struct StuffItArchive: Sendable {
 
                     if hasRsrcFork {
                         let rsrcDesc = secStart + baseSecSize
-                        rsrcUncompLen = Int(data.readUInt32(at: rsrcDesc))
-                        rsrcCompLen = Int(data.readUInt32(at: rsrcDesc + 4))
+                        rsrcUncompLen = data.readLength(at: rsrcDesc)
+                        rsrcCompLen = data.readLength(at: rsrcDesc + 4)
                         rsrcCRC = data.readUInt16(at: rsrcDesc + 8)
                         rsrcMethod = data.byte(at: rsrcDesc + 12) ?? 0
                     }
@@ -696,7 +728,7 @@ public struct StuffItArchive: Sendable {
                 ))
                 // For directory entries, field +34..+37 (+0x22) stores firstChildOffset
                 // (UnStuffEnginePPC.pef FUN_1000d334; +38..+41 is uncompressedFolderSize).
-                let firstChildOffset = Int(field34)
+                let firstChildOffset = data.readLength(at: cursor + 34)
                 if firstChildOffset > cursor && firstChildOffset < data.count {
                     if nextOffset > 0 && nextOffset < data.count {
                         pendingSiblings.append(nextOffset)
@@ -708,7 +740,7 @@ public struct StuffItArchive: Sendable {
             } else {
                 let dataMethod = data.byte(at: cursor + 46) ?? 0
                 let rsrcOffset = secPos
-                let dataOffset = secPos + (hasRsrcFork ? rsrcCompLen : 0)
+                let dataOffset = secPos.saturatingAdd(hasRsrcFork ? rsrcCompLen : 0)
 
                 entries.append(StuffItEntry(
                     pathComponents: fullPath,
@@ -739,7 +771,7 @@ public struct StuffItArchive: Sendable {
                 if nextOffset > 0 {
                     cursor = popNextCursor(preferred: nextOffset)
                 } else {
-                    let afterData = dataOffset + dataCompLen
+                    let afterData = dataOffset.saturatingAdd(dataCompLen)
                     if afterData < data.count && data.readUInt32(at: afterData) == stuffIt5EntryMagic {
                         cursor = popNextCursor(preferred: afterData)
                     } else {

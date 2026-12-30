@@ -12,6 +12,33 @@
 public struct AppleScriptParser: Sendable {
     private let tokens: [AppleScriptToken]
     private var cursor: Int = 0
+    /// Combined cost of the constructs open around the cursor, limited by ``maxNestingCost``.
+    private var nestingCost = 0
+    /// Operators read so far in the innermost open expression.
+    private var operatorCount = 0
+    /// Tallest chain of operators in any finished subexpression of the innermost open expression.
+    private var nestedOperatorHeight = 0
+
+    /// Limit on constructs that enclose one another.
+    ///
+    /// The parser calls itself for each of them, so without a limit a script of a few hundred `(` can
+    /// overflow the stack and end the process. A block, or a repeated prefix such as `not not` or
+    /// `name of file of folder of`, costs 1. A whole expression in parentheses, a list, a record, or
+    /// handler arguments costs ``expressionCost``, because it uses about four times as much stack. That
+    /// allows about 60 nested blocks or 15 nested brackets.
+    ///
+    /// This is an engineering limit, not a documented AppleScript one. It keeps the deepest accepted
+    /// script within 80 % of the 512 KB stack of a secondary thread in an unoptimized build (measured on
+    /// x86-64: 6.6 KB per block, 23 KB per bracket), and hand-written scripts stay far below it.
+    static let maxNestingCost = 64
+    private static let expressionCost = 4
+
+    /// Most binary operators and possessive `'s` steps that may be stacked in one expression.
+    ///
+    /// `a & b & c` is read in a loop but produces a tree one level taller per operator, and releasing or
+    /// comparing that tree calls itself once per level. 500 is far more than a readable statement holds;
+    /// items of a list are counted separately, so long lists of short expressions are not affected.
+    static let maxOperatorHeight = 500
 
     /// Parse `source` directly into an ``AppleScriptProgram``.
     public static func parse(_ source: String) throws -> AppleScriptProgram {
@@ -37,6 +64,34 @@ public struct AppleScriptParser: Sendable {
     }
 
     // MARK: - Token Cursor Helpers
+
+    /// Runs `body` one nesting level deeper, or throws a parse error past ``maxNestingCost``.
+    private mutating func nested<Node>(cost: Int = 1, _ body: (inout AppleScriptParser) throws -> Node) throws -> Node {
+        guard nestingCost + cost <= Self.maxNestingCost else {
+            throw AppleScriptError.parseError(
+                message: "Script is nested too deeply",
+                location: current.location
+            )
+        }
+        nestingCost += cost
+        defer { nestingCost -= cost }
+        return try body(&self)
+    }
+
+    /// Counts one operator of the innermost open expression, or throws past ``maxOperatorHeight``.
+    private mutating func countOperator() throws {
+        operatorCount += 1
+        try checkOperatorHeight()
+    }
+
+    private func checkOperatorHeight() throws {
+        guard operatorCount + nestedOperatorHeight <= Self.maxOperatorHeight else {
+            throw AppleScriptError.parseError(
+                message: "Expression has too many operators (more than \(Self.maxOperatorHeight))",
+                location: current.location
+            )
+        }
+    }
 
     private var current: AppleScriptToken {
         cursor < tokens.count ? tokens[cursor] : tokens[tokens.count - 1]
@@ -140,6 +195,12 @@ public struct AppleScriptParser: Sendable {
     // MARK: - Statements
 
     private mutating func parseStatement() throws -> AppleScriptStatement {
+        operatorCount = 0
+        nestedOperatorHeight = 0
+        return try nested { try $0.parseStatementBody() }
+    }
+
+    private mutating func parseStatementBody() throws -> AppleScriptStatement {
         let loc = current.location
 
         if checkWord("tell") {
@@ -194,18 +255,37 @@ public struct AppleScriptParser: Sendable {
             return try parseErrorStatement()
         }
 
-        // Ignore optional `global` / `local` declarations gracefully
         if checkWord("global") || checkWord("local") {
+            let isGlobal = checkWord("global")
             advance()
-            while !isStatementTerminator() { advance() }
-            skipNewlines()
-            return .expression(.null, location: loc)
+            let names = try parseDeclaredNames()
+            try expectStatementEnd()
+            return isGlobal
+                ? .globalDeclaration(names: names, location: loc)
+                : .localDeclaration(names: names, location: loc)
         }
 
         // Expression or command invocation statement
         let expr = try parseStatementExpression()
         try expectStatementEnd()
         return .expression(expr, location: loc)
+    }
+
+    /// Parses the comma-separated variable names of a `global` or `local` declaration.
+    private mutating func parseDeclaredNames() throws -> [String] {
+        var names: [String] = []
+        while true {
+            guard case .word(let name) = current.kind else {
+                throw AppleScriptError.parseError(
+                    message: "Expected variable name in declaration",
+                    location: current.location
+                )
+            }
+            names.append(name)
+            advance()
+            guard current.kind == .comma else { return names }
+            advance()
+        }
     }
 
     // MARK: - `tell` Statement
@@ -621,13 +701,23 @@ public struct AppleScriptParser: Sendable {
         stopAtTo: Bool = false,
         stopAtPrepositions: Bool = false
     ) throws -> AppleScriptExpr {
-        try parseLogicalOr(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+        let enclosing = (count: operatorCount, height: nestedOperatorHeight)
+        operatorCount = 0
+        nestedOperatorHeight = 0
+        let expr = try nested(cost: Self.expressionCost) {
+            try $0.parseLogicalOr(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+        }
+        nestedOperatorHeight = max(enclosing.height, operatorCount + nestedOperatorHeight)
+        operatorCount = enclosing.count
+        try checkOperatorHeight()
+        return expr
     }
 
     private mutating func parseLogicalOr(stopAtTo: Bool, stopAtPrepositions: Bool) throws -> AppleScriptExpr {
         var left = try parseLogicalAnd(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
         while checkWord("or") {
             let loc = current.location
+            try countOperator()
             advance()
             let right = try parseLogicalAnd(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
             left = .binary(op: .logicalOr, left: left, right: right, location: loc)
@@ -636,20 +726,35 @@ public struct AppleScriptParser: Sendable {
     }
 
     private mutating func parseLogicalAnd(stopAtTo: Bool, stopAtPrepositions: Bool) throws -> AppleScriptExpr {
-        var left = try parseComparison(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+        var left = try parseLogicalNot(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
         while checkWord("and") {
             let loc = current.location
+            try countOperator()
             advance()
-            let right = try parseComparison(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            let right = try parseLogicalNot(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
             left = .binary(op: .logicalAnd, left: left, right: right, location: loc)
         }
         return left
+    }
+
+    /// Parses `not <expr>`, which binds tighter than `and` / `or` but looser than every comparison:
+    /// `not a = b` means `not (a = b)` (*AppleScript Language Guide*, Ch. 6, "Operator Precedence").
+    private mutating func parseLogicalNot(stopAtTo: Bool, stopAtPrepositions: Bool) throws -> AppleScriptExpr {
+        let loc = current.location
+        guard matchWord("not") else {
+            return try parseComparison(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+        }
+        let operand = try nested {
+            try $0.parseLogicalNot(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+        }
+        return .unary(op: .logicalNot, operand: operand, location: loc)
     }
 
     private mutating func parseComparison(stopAtTo: Bool, stopAtPrepositions: Bool) throws -> AppleScriptExpr {
         var left = try parseConcatenation(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
 
         while let op = matchComparisonOperator() {
+            try countOperator()
             let loc = current.location
             let right = try parseConcatenation(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
             left = .binary(op: op, left: left, right: right, location: loc)
@@ -675,7 +780,11 @@ public struct AppleScriptParser: Sendable {
             break
         }
 
-        // English-dialect comparison operators (*AppleScript Language Guide*, Ch. 4)
+        // English-dialect comparison operators (*AppleScript Language Guide*, Ch. 4).
+        // `is not in` must precede `is not`, which would otherwise consume its first two words.
+        if matchWords(["is", "not", "in"]) {
+            return .isNotIn
+        }
         if matchWords(["is", "not", "equal", "to"]) || matchWords(["is", "not"]) || matchWords(["does", "not", "equal"]) {
             return .notEqual
         }
@@ -718,6 +827,7 @@ public struct AppleScriptParser: Sendable {
     private mutating func parseConcatenation(stopAtTo: Bool, stopAtPrepositions: Bool) throws -> AppleScriptExpr {
         var left = try parseAdditive(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
         while current.kind == .ampersand {
+            try countOperator()
             let loc = current.location
             advance()
             let right = try parseAdditive(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
@@ -730,6 +840,7 @@ public struct AppleScriptParser: Sendable {
         var left = try parseMultiplicative(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
         while true {
             let loc = current.location
+            if current.kind == .plus || current.kind == .minus { try countOperator() }
             if current.kind == .plus {
                 advance()
                 let right = try parseMultiplicative(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
@@ -752,16 +863,20 @@ public struct AppleScriptParser: Sendable {
             if current.kind == .star {
                 advance()
                 let right = try parsePower(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                try countOperator()
                 left = .binary(op: .multiply, left: left, right: right, location: loc)
             } else if current.kind == .slash {
                 advance()
                 let right = try parsePower(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                try countOperator()
                 left = .binary(op: .divide, left: left, right: right, location: loc)
             } else if matchWord("div") {
                 let right = try parsePower(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                try countOperator()
                 left = .binary(op: .intDivide, left: left, right: right, location: loc)
             } else if matchWord("mod") {
                 let right = try parsePower(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                try countOperator()
                 left = .binary(op: .modulo, left: left, right: right, location: loc)
             } else {
                 break
@@ -776,7 +891,9 @@ public struct AppleScriptParser: Sendable {
             let loc = current.location
             advance()
             // Right-associative exponentiation
-            let exponent = try parsePower(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            let exponent = try nested {
+                try $0.parsePower(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            }
             return .binary(op: .power, left: base, right: exponent, location: loc)
         }
         return base
@@ -786,11 +903,15 @@ public struct AppleScriptParser: Sendable {
         let loc = current.location
         if current.kind == .minus {
             advance()
-            let operand = try parseUnary(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            let operand = try nested {
+                try $0.parseUnary(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            }
             return .unary(op: .negate, operand: operand, location: loc)
         }
         if matchWord("not") {
-            let operand = try parseUnary(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            let operand = try nested {
+                try $0.parseUnary(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            }
             return .unary(op: .logicalNot, operand: operand, location: loc)
         }
         var expr = try parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
@@ -808,39 +929,39 @@ public struct AppleScriptParser: Sendable {
 
         // `get <expr>` inside expressions
         if matchWord("get") {
-            let inner = try parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            let inner = try nested { try $0.parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions) }
             return .getExpr(inner, location: loc)
         }
 
         // `exists <expr>`
         if matchWord("exists") {
-            let inner = try parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            let inner = try nested { try $0.parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions) }
             return .existsExpr(inner, location: loc)
         }
 
         // `count [of] <expr>` or `count <class> [of <container>]`
         if matchWord("count") {
             if matchWord("of") {
-                let target = try parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                let target = try nested { try $0.parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions) }
                 return .countExpr(elementClass: nil, target: target, location: loc)
             }
             // Check `count disks` / `count files of folder "X"`
             if let cls = current.lowercasedWord, Self.knownElementClasses.contains(cls) {
                 advance()
                 if matchWord("of") || matchWord("in") {
-                    let container = try parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                    let container = try nested { try $0.parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions) }
                     return .countExpr(elementClass: cls, target: container, location: loc)
                 }
                 return .countExpr(elementClass: cls, target: .objectRef(.root, location: loc), location: loc)
             }
-            let target = try parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            let target = try nested { try $0.parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions) }
             return .countExpr(elementClass: nil, target: target, location: loc)
         }
 
         // `length of <expr>`
         if checkWord("length") && checkWord("of", offset: 1) {
             advance(); advance()
-            let target = try parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+            let target = try nested { try $0.parseCoercion(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions) }
             return .countExpr(elementClass: nil, target: target, location: loc)
         }
 
@@ -877,7 +998,9 @@ public struct AppleScriptParser: Sendable {
             // Parse `of <container>` chain (right-associative: `A of B of C` -> `A(of: B(of: C))`)
             if matchWord("of") || (!stopAtPrepositions && checkWord("in") && !stopAtTo && isLikelyContainerStart(offset: 1)) {
                 if current.lowercasedWord == "in" { advance() }
-                let containerExpr = try parseObjectSpecifierChain(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                let containerExpr = try nested {
+                        try $0.parseObjectSpecifierChain(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                    }
                 let containerNode = exprToContainerNode(containerExpr)
                 node = attachContainer(containerNode, to: node)
                 // Optional trailing `whose` clause after `of <container>` (e.g. `files of startup disk whose name contains "Read"`)
@@ -893,7 +1016,9 @@ public struct AppleScriptParser: Sendable {
                 // `the name of ...` or `the startup disk`
                 advance()
                 if matchWord("of") {
-                    let containerExpr = try parseObjectSpecifierChain(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                    let containerExpr = try nested {
+                        try $0.parseObjectSpecifierChain(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                    }
                     let node = ObjectRefNode.property(name: word, of: exprToContainerNode(containerExpr))
                     baseExpr = .objectRef(node, location: loc)
                 } else {
@@ -903,7 +1028,9 @@ public struct AppleScriptParser: Sendable {
                 baseExpr = try parsePrimary()
                 // Support `<word> of <container>` for arbitrary dictionary property names (e.g. `version of application`, `label index of file 1`)
                 if case .identifier(let propName, _) = baseExpr, matchWord("of") {
-                    let containerExpr = try parseObjectSpecifierChain(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                    let containerExpr = try nested {
+                        try $0.parseObjectSpecifierChain(stopAtTo: stopAtTo, stopAtPrepositions: stopAtPrepositions)
+                    }
                     let node = ObjectRefNode.property(name: propName, of: exprToContainerNode(containerExpr))
                     baseExpr = .objectRef(node, location: loc)
                 }
@@ -912,6 +1039,7 @@ public struct AppleScriptParser: Sendable {
 
         // Handle postfix possessive `'s <property>` chains (e.g. `disk 1's name`, `myList's length`)
         while current.kind == .possessive {
+            try countOperator()
             advance()
             let propName = try parsePropertyNamePhrase()
             let containerNode = exprToContainerNode(baseExpr)
@@ -1090,6 +1218,7 @@ public struct AppleScriptParser: Sendable {
     private mutating func parseWhoseOr() throws -> WhosePredicate {
         var left = try parseWhoseAnd()
         while matchWord("or") {
+            try countOperator()
             let right = try parseWhoseAnd()
             left = .logicalOr(left, right)
         }
@@ -1099,6 +1228,7 @@ public struct AppleScriptParser: Sendable {
     private mutating func parseWhoseAnd() throws -> WhosePredicate {
         var left = try parseWhoseUnary()
         while matchWord("and") {
+            try countOperator()
             let right = try parseWhoseUnary()
             left = .logicalAnd(left, right)
         }
@@ -1107,11 +1237,11 @@ public struct AppleScriptParser: Sendable {
 
     private mutating func parseWhoseUnary() throws -> WhosePredicate {
         if matchWord("not") {
-            return .logicalNot(try parseWhoseUnary())
+            return .logicalNot(try nested { try $0.parseWhoseUnary() })
         }
         if current.kind == .lparen {
             advance()
-            let inner = try parseWhosePredicate()
+            let inner = try nested { try $0.parseWhosePredicate() }
             guard current.kind == .rparen else {
                 throw AppleScriptError.parseError(
                     message: "Expected ')' to close parenthesized 'whose' predicate",

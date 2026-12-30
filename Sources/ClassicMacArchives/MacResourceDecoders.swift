@@ -1237,7 +1237,7 @@ public struct MacCFRGResource: Sendable, Equatable, Codable {
     public static func decode(_ data: Data) -> MacCFRGResource? {
         guard data.count >= 32 else { return nil }
         let version = data.readUInt32(at: 8)
-        let memberCount = Int(data.readUInt32(at: 28))
+        let memberCount = data.readLength(at: 28)
         guard version == 1 || version == 0, memberCount >= 0, memberCount <= 256 else {
             return nil
         }

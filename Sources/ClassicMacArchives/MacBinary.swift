@@ -95,8 +95,8 @@ public enum MacBinary {
         let storedCRC = data.readUInt16(at: 124)
         let computedCRC = ClassicMacCRC.ccitt(data.safeSubdata(offset: 0, length: 124) ?? Data())
 
-        let dataLen = Int(data.readUInt32(at: 83))
-        let rsrcLen = Int(data.readUInt32(at: 87))
+        let dataLen = data.readLength(at: 83)
+        let rsrcLen = data.readLength(at: 87)
         let commentLen = Int(data.readUInt16(at: 99))
         let secHeaderLen = Int(data.readUInt16(at: 120))
 
@@ -140,11 +140,10 @@ public enum MacBinary {
             if allZeroTail {
                 if let nameBytes = data.safeSubdata(offset: 2, length: Int(nameLen)),
                    !nameBytes.contains(0) {
-                    let expectedMin = headerSize + aligned128(dataLen) + aligned128(rsrcLen)
-                    if dataLen >= 0 && rsrcLen >= 0
-                        && data.count >= expectedMin
-                        && data.count <= expectedMin + blockSize {
-                        return .v1
+                    // Check each length alone first, so that rounding and adding them cannot overflow.
+                    if dataLen <= data.count && rsrcLen <= data.count {
+                        let slack = data.count - headerSize - aligned128(dataLen) - aligned128(rsrcLen)
+                        if slack >= 0 && slack <= blockSize { return .v1 }
                     }
                 }
             }
@@ -242,8 +241,8 @@ public enum MacBinary {
         let isProtected = ((data.byte(at: 81) ?? 0) & 0x01) != 0
 
         // Offsets 83..100: Fork lengths, 1904-epoch timestamps, and Get Info comment length
-        let dataLen = Int(data.readUInt32(at: 83))
-        let rsrcLen = Int(data.readUInt32(at: 87))
+        let dataLen = data.readLength(at: 83)
+        let rsrcLen = data.readLength(at: 87)
         let creationDate = ClassicMacDate.date(fromMacTimestamp: data.readUInt32(at: 91))
         let modificationDate = ClassicMacDate.date(fromMacTimestamp: data.readUInt32(at: 95))
         let commentLen = (version == .v1) ? 0 : Int(data.readUInt16(at: 99))
@@ -431,13 +430,15 @@ public enum MacBinary {
         rsrcLen: Int,
         commentLen: Int
     ) -> Bool {
-        guard secHeaderLen >= 0, dataLen >= 0, rsrcLen >= 0, commentLen >= 0 else { return false }
+        guard secHeaderLen >= 0, commentLen >= 0,
+              (0...totalSize).contains(dataLen), (0...totalSize).contains(rsrcLen) else { return false }
         // The final non-empty fork may omit trailing 128-byte padding in some real-world encoders.
-        let minRequired = headerSize
-            + aligned128(secHeaderLen)
-            + (dataLen > 0 ? (rsrcLen > 0 || commentLen > 0 ? aligned128(dataLen) : dataLen) : 0)
-            + (rsrcLen > 0 ? (commentLen > 0 ? aligned128(rsrcLen) : rsrcLen) : 0)
-            + commentLen
-        return totalSize >= minRequired
+        // Subtracted from `totalSize` one by one, because the sum may not fit in a 32-bit `Int`.
+        let unused = totalSize - headerSize
+            - aligned128(secHeaderLen)
+            - (dataLen > 0 ? (rsrcLen > 0 || commentLen > 0 ? aligned128(dataLen) : dataLen) : 0)
+            - (rsrcLen > 0 ? (commentLen > 0 ? aligned128(rsrcLen) : rsrcLen) : 0)
+            - commentLen
+        return unused >= 0
     }
 }

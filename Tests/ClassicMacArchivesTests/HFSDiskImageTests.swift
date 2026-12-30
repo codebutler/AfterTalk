@@ -573,4 +573,18 @@ struct HFSDiskImageTests {
         let attrs = try fm.attributesOfItem(atPath: symlinkURL.path)
         #expect((attrs[.type] as? FileAttributeType) == .typeSymbolicLink)
     }
+
+    @Test("Disk image inside MacBinary unwraps up to two wrappers and no further")
+    func nestedMacBinaryWrapperLimit() {
+        func wrapped(_ layers: Int) -> Data {
+            var data = Self.buildSyntheticHFSVolume(fragmentedPayload: Data(count: 1536))
+            for layer in 0..<layers {
+                data = MacBinary.encode(ClassicMacFile(filename: "disk\(layer)", dataFork: data), version: .v3)
+            }
+            return data
+        }
+        #expect(HFSVolume.isSupportedDiskImage(wrapped(1)))
+        #expect(HFSVolume.isSupportedDiskImage(wrapped(2)))
+        #expect(!HFSVolume.isSupportedDiskImage(wrapped(3)))
+    }
 }
