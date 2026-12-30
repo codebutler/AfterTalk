@@ -1,12 +1,20 @@
 // admin-webrtc.mjs
-// Browser-side ordered/reliable WebRTC `"admin"` DataChannel and optional LAN
+// Browser-side ordered/reliable WebRTC `"admin"` DataChannel and air-gapped LAN
 // WSS `/ws` transport speaking the identical Plane 1 CBOR + Plane 2 Binary Tunnel
 // protocol as `Sources/AfterTalkDaemon/RemoteAdminSession.swift`.
 
-import { encodeControlFrame, decodeControlFrame } from './admin-cbor.mjs';
+import { cborEncode, cborDecode, encodeControlFrame, decodeControlFrame } from './admin-cbor.mjs';
+import {
+  parseAdminPairingKey,
+  computePairingHMAC,
+  computePairingTranscript,
+  computeAuthTranscript,
+  resolvePeerPublicKeyBytes,
+  signEd25519,
+} from './admin-crypto.mjs';
 
 export class BrowserAdminTransport {
-  constructor({ onEvent, onClose, onStateChange }) {
+  constructor({ onEvent, onClose, onStateChange } = {}) {
     this.onEvent = onEvent || (() => {});
     this.onClose = onClose || (() => {});
     this.onStateChange = onStateChange || (() => {});
@@ -15,6 +23,7 @@ export class BrowserAdminTransport {
     this.ws = null;
     this.pc = null;
     this.adminChannel = null;
+    this._handshakeResolver = null;
   }
 
   /**
@@ -46,28 +55,137 @@ export class BrowserAdminTransport {
   }
 
   /**
-   * Connects to an optional air-gapped LAN HTTPS/WSS `/ws` fallback endpoint.
+   * Connects to an air-gapped LAN HTTPS/WSS `/ws` endpoint, performs the real
+   * CBOR `AdminDirectHandshake` (either single-use `pair` or mutual Ed25519 `auth`),
+   * and fetches the live `DaemonRuntimeStatus` via Plane 1 CBOR `getStatus` RPC.
    */
-  async connectWebSocket(wsURL) {
-    return new Promise((resolve, reject) => {
+  async connectAndHandshakeWebSocket({
+    wsURL,
+    identity,
+    adminKey = '',
+    daemonPeerID = '',
+    clientLabel = 'Browser Admin',
+  }) {
+    const cleanedKey = (adminKey || '').replace(/\s+/g, '');
+    let handshakeObj;
+    if (cleanedKey) {
+      const parsed = parseAdminPairingKey(cleanedKey);
+      const nonce = crypto.getRandomValues(new Uint8Array(32));
+      const hmacProof = await computePairingHMAC(
+        parsed.oneTimeSecret,
+        identity.publicKeyBytes,
+        parsed.daemonPubKey,
+        nonce,
+      );
+      const transcript = await computePairingTranscript(
+        identity.publicKeyBytes,
+        parsed.daemonPubKey,
+        nonce,
+        hmacProof,
+      );
+      const signature = await signEd25519(identity, transcript);
+      handshakeObj = {
+        pair: {
+          _0: {
+            client_peer_id: identity.peerCode,
+            client_public_key_hex: identity.peerID,
+            client_fingerprint: identity.fingerprint,
+            client_label: clientLabel,
+            daemon_peer_id: parsed.daemonPeerID,
+            nonce,
+            one_time_secret: parsed.oneTimeSecret,
+            hmac_proof: hmacProof,
+            signature,
+            timestamp: Date.now() / 1000,
+          },
+        },
+      };
+    } else {
+      const daemonPub = resolvePeerPublicKeyBytes(daemonPeerID);
+      if (!daemonPub) {
+        throw new Error('Paste a single-use aftadmin1... pairing key to connect to this host for the first time.');
+      }
+      const nonce = crypto.getRandomValues(new Uint8Array(32));
+      const transcript = computeAuthTranscript(identity.publicKeyBytes, daemonPub, nonce);
+      const signature = await signEd25519(identity, transcript);
+      handshakeObj = {
+        auth: {
+          clientPeerID: identity.peerCode,
+          clientPublicKeyHex: identity.peerID,
+          nonce,
+          signature,
+        },
+      };
+    }
+
+    const handshakeBytes = cborEncode(handshakeObj);
+    const ack = await new Promise((resolve, reject) => {
+      let settled = false;
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        this._handshakeResolver = null;
+        reject(err);
+      };
+
       const ws = new WebSocket(wsURL);
       ws.binaryType = 'arraybuffer';
+      this._handshakeResolver = (frameBytes) => {
+        if (settled) return;
+        settled = true;
+        this._handshakeResolver = null;
+        try {
+          resolve(cborDecode(frameBytes));
+        } catch (err) {
+          reject(err);
+        }
+      };
+
       ws.onopen = () => {
         this.ws = ws;
-        this.onStateChange('connected');
-        resolve();
+        ws.send(handshakeBytes);
       };
-      ws.onerror = () => reject(new Error(`WebSocket connection to ${wsURL} failed.`));
-      ws.onclose = () => {
+      ws.onerror = () => fail(new Error(`WebSocket connection to ${wsURL} failed.`));
+      ws.onclose = (ev) => {
+        if (!settled) {
+          fail(new Error(`WebSocket closed during handshake (code ${ev.code}).`));
+          return;
+        }
         this.onStateChange('disconnected');
         this.onClose();
       };
       ws.onmessage = (ev) => {
         if (ev.data instanceof ArrayBuffer) {
-          this._handleIncomingFrame(new Uint8Array(ev.data));
+          const bytes = new Uint8Array(ev.data);
+          if (this._handshakeResolver) {
+            const cb = this._handshakeResolver;
+            cb(bytes);
+            return;
+          }
+          this._handleIncomingFrame(bytes);
         }
       };
     });
+
+    if (ack && ack.rejected) {
+      const reason = typeof ack.rejected === 'string'
+        ? ack.rejected
+        : (ack.rejected._0 || 'Daemon rejected admin handshake.');
+      this.close();
+      throw new Error(reason);
+    }
+    if (!ack || !ack.accepted) {
+      this.close();
+      throw new Error('Unexpected handshake reply from daemon.');
+    }
+
+    this.onStateChange('connected');
+    const statusResp = await this.callControl({ getStatus: {} });
+    const status = statusResp?.status?._0 || null;
+    return {
+      ack: ack.accepted,
+      status,
+    };
   }
 
   sendRawFrame(bytes) {
