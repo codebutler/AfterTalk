@@ -4,22 +4,27 @@ on:
     branches: [claude/project-thread-p2ykni]
 permissions:
   contents: read
+  actions: read
 jobs:
-  boot:
-    name: boot ${{ matrix.arm }} ${{ matrix.n }}
+  demo:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
-        arm: ["0 open", "10 open", "200 open", "200 gate"]
-        n: [1, 2]
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: website-dist
+          path: website/dist
+          run-id: 52837056823
+          github-token: ${{ github.token }}
       - run: |
           mkdir -p /tmp/pw && npm --prefix /tmp/pw install --no-audit --no-fund playwright >/dev/null
           /tmp/pw/node_modules/.bin/playwright install --with-deps chromium >/dev/null
-          NODE_PATH=/tmp/pw/node_modules node scripts/wasm/demo/crashlab/run.mjs ${{ matrix.arm }} 6
+          NODE_PATH=/tmp/pw/node_modules node scripts/wasm/demo/crashlab/demo.mjs website/dist 6 16000
