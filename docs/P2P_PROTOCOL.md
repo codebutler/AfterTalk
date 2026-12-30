@@ -644,6 +644,7 @@ Two friends running independent AppleTalk LANs frequently pick identical cable r
   2. **Identity preference:** If `remoteRange` itself does not overlap `claimed`, create a 1:1 identity mapping (`localAliasRange == remoteRange`).
   3. **Collision allocation:** Otherwise scan `40000...64999` for the lowest contiguous range of identical width `width = remoteRange.end - remoteRange.start` that does not overlap any range in `claimed` (jumping past overlapping blockers via `start = max(start + 1, blocker.end + 1)`).
   4. Append the chosen `localAliasRange` to `claimed` so subsequent ranges never collide with it.
+- **Simultaneous peers:** All `P2PRouterPort`s on one router share a `NetworkAliasRegistry`. It adds every other port's claims to `claimed` and records the new claim under one lock, so two peers that advertise the same range at the same moment never receive the same alias, even before the router has installed either route. A port releases its claim when it closes.
 
 #### Directional Packet Rewriting Rules
 

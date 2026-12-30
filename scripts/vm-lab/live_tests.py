@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import json
 import os
 import random
 import shutil
@@ -26,6 +27,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from live_mac import (  # noqa: E402
+    REPO_ROOT,
     HFSDisk,
     LiveMacError,
     Mac,
@@ -39,6 +41,13 @@ from live_mac import (  # noqa: E402
 SERVER_NAME = "AfterTalk"
 VOLUME_NAME = "AfterTalk Shared"
 PRINTER_NAME = "AfterTalk LaserWriter"
+
+# Peer identities found by trial so that both friends advertise AppleTalk network 12511
+# (`NodeIdentity.defaultVirtualNetwork` hashes the public key) and one of them needs an alias.
+FRIENDS = {
+    "Bob": "e24e11787de370252be17ade26ac788a0adf4790bcd187e398a0fd283db73ad5",
+    "Carol": "7551dbef435dac8c7d553f7b483281b8ddef052446505d6f608e610acfe02826",
+}
 
 # The tests run as root, so their files stay out of /tmp, where any user could plant some first.
 ROOT = Path("/var/cache/aft-live")
@@ -61,6 +70,8 @@ class Desktop:
     appleshare: Point
     laserwriter: Point
     first_choice: Tuple[int, int, int, int]  # First row of the Chooser's list
+    first_zone: Point  # First row of the Chooser's zone list, shown once there is a router
+    friend_volumes: Tuple[Point, Point]  # Two mounted volumes, with nothing else added to the desktop
     special_menu: Point
     shut_down_item: Point
     hard_disk: Point
@@ -80,6 +91,8 @@ SYSTEM_755 = Desktop(
     appleshare=(150, 104),
     laserwriter=(245, 222),
     first_choice=(332, 105, 520, 115),
+    first_zone=(120, 237),
+    friend_volumes=((599, 148), (599, 200)),
     special_menu=(231, 10),
     shut_down_item=(231, 140),
     hard_disk=(597, 50),
@@ -99,6 +112,8 @@ MAC_OS_81 = Desktop(
     appleshare=(104, 154),
     laserwriter=(201, 211),
     first_choice=(292, 152, 420, 162),
+    first_zone=(75, 284),
+    friend_volumes=((591, 168), (591, 232)),
     special_menu=(181, 10),
     shut_down_item=(181, 103),
     hard_disk=(588, 50),
@@ -107,6 +122,7 @@ MAC_OS_81 = Desktop(
 )
 
 APPLE_MENU = (18, 10)
+ZONE_ROW_HEIGHT = 16
 STICKY_YELLOW = (255, 255, 153)
 WHITE = (255, 255, 255)
 
@@ -131,6 +147,7 @@ class Lab:
         self.network = Network(f"aft{index}")
         self.shots = shots / name
         self.mac = Mac(desktop.machine, self.network, self.dir, cache, self.shots, 70 + index)
+        self.relay_port = 7700 + index
         self.servers: List[Server] = []
 
     def __enter__(self) -> "Lab":
@@ -161,6 +178,39 @@ class Lab:
         self.servers.append(server)
         server.wait_for("Press Ctrl+C", 30)
         return server
+
+    def start_peers(self) -> Dict[str, Server]:
+        """Bridge the Mac's network to two friends who connect at the same moment."""
+        relay_url = f"ws://127.0.0.1:{self.relay_port}"
+        relay_module = REPO_ROOT / "scripts" / "wasm" / "demo" / "test-nostr-relay.mjs"
+        relay = Server("relay", [
+            "node", "--input-type=module", "-e",
+            f"import {{ startLocalNostrRelay }} from '{relay_module.as_uri()}';"
+            f"await startLocalNostrRelay({{ port: {self.relay_port}, host: '127.0.0.1' }}); console.log('listening');",
+        ], self.dir / "relay.log")
+        self.servers.append(relay)
+        relay.wait_for("listening", 15)
+
+        def start(name: str, *options: str) -> Server:
+            peer = Server(name, [
+                str(self.aft), "--log-level", "debug", "p2p", "run", "--relay", relay_url, "--no-stun", "--auto-approve", "--bridge-lan",
+                "--status-json", "--name", f"{name}'s Mac", "--zone", name, *options,
+            ], self.dir / f"{name.lower()}.log")
+            self.servers.append(peer)
+            return peer
+
+        alice = start("Alice", "--seed-hex", "a1" * 32, "--interface", self.network.add_host_port("p2p"))
+        alice.wait_for('"event":"ready"', 30)
+        ready = next(line for line in alice.text().splitlines() if '"event":"ready"' in line)
+        code = json.loads(ready)["peerCode"]
+        friends = {}
+        for name, seed in FRIENDS.items():
+            folder = self.dir / name
+            folder.mkdir(exist_ok=True)
+            friends[name] = start(name, "--seed-hex", seed, "--no-auto-lan-bridge", "--share", f"{name} Files={folder}", "--trust", code)
+        for name in FRIENDS:
+            alice.wait_for(f'"displayName":"{name}\'s Mac","event":"peer_connected"', 60)
+        return friends
 
     # What a person does on the Mac
 
@@ -197,10 +247,15 @@ class Lab:
         left, top, right, bottom = self.at.first_choice
         self.mac.click((left + right) // 2, (top + bottom) // 2)
 
-    def mount(self, server: Server) -> None:
+    def mount(self, server: Server, volume: str = VOLUME_NAME, zone_row: Optional[int] = None) -> None:
         mac, start = self.mac, server.size()
         self.open_chooser()
         mac.click(*self.at.appleshare)
+        if zone_row is not None:
+            mac.wait_stable()
+            x, y = self.at.first_zone
+            mac.click(x, y + zone_row * ZONE_ROW_HEIGHT)
+            mac.wait_stable(3)
         mac.wait_ink(*self.at.first_choice)
         mac.screenshot("server-in-chooser")
         self.pick_first_choice()
@@ -209,7 +264,7 @@ class Lab:
         mac.act(lambda: mac.key("Return"))
         mac.screenshot("volume-list")
         mac.act(lambda: mac.key("Return"))
-        server.wait_for(f"OpenVol: '{VOLUME_NAME}'", 30, since=start)
+        server.wait_for(f"OpenVol: '{volume}'", 30, since=start)
         self.close_chooser()
         mac.screenshot("mounted")
 
@@ -377,13 +432,43 @@ def test_disconnect_mid_write(lab: Lab) -> None:
     expect_same("Untouched file", lab.share.joinpath("Keep.bin").read_bytes(), payload(4, 200_000))
 
 
+def test_friends(lab: Lab) -> None:
+    """Copy files from two friends who connected at once and share a network number."""
+    files = {name: payload(seed, 300_001) for seed, name in enumerate(FRIENDS, start=6)}
+    for name, data in files.items():
+        lab.dir.joinpath(name).mkdir()
+        lab.dir.joinpath(name, f"From {name}").write_bytes(data)
+    friends = lab.start_peers()
+    lab.boot()
+    for row, name in enumerate(FRIENDS, start=1):  # Row 0 is Alice, the Mac's own zone
+        lab.mount(friends[name], f"{name} Files", row)
+
+    for name, icon in zip(FRIENDS, lab.at.friend_volumes):
+        log(f"Copying {name}'s files to the Mac's hard disk")
+        start = friends[name].size()
+        lab.mac.act(lambda: lab.mac.drag(icon, lab.at.hard_disk), 120)
+        friends[name].wait_for("CloseFork", 60, since=start)
+        # Mac OS 8.1 redraws a shared volume's icon every few seconds, so don't ask for longer.
+        lab.mac.wait_stable(3, 120)
+        lab.mac.screenshot(f"copied-{name.lower()}")
+
+    lab.shut_down()
+    with HFSDisk(lab.mac.disk) as disk:
+        for name, wanted in files.items():
+            expect_same(f"{name}'s file", disk.read_file(f":{name} Files:From {name}")[0], wanted)
+    for friend in friends.values():
+        friend.assert_alive()
+
+
 TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "copy-7.5.5": (test_mount_and_copy, SYSTEM_755),
     "print-7.5.5": (test_print, SYSTEM_755),
     "disconnect-7.5.5": (test_disconnect_mid_write, SYSTEM_755),
+    "friends-7.5.5": (test_friends, SYSTEM_755),
     "copy-8.1": (test_mount_and_copy, MAC_OS_81),
     "print-8.1": (test_print, MAC_OS_81),
     "disconnect-8.1": (test_disconnect_mid_write, MAC_OS_81),
+    "friends-8.1": (test_friends, MAC_OS_81),
 }
 
 
