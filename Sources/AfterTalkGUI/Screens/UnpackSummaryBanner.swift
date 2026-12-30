@@ -19,7 +19,7 @@ import CImGui
 struct UnpackSummaryBanner: Screen {
     let session: BrowserSession
 
-    private let dialogWidth: Float = 420
+    private let dialogWidth: Float = 428
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoCollapse.rawValue |
         ImGuiWindowFlags_NoResize.rawValue |
@@ -53,7 +53,7 @@ struct UnpackSummaryBanner: Screen {
                     session.unpackSummary = nil
                 }
 
-                let innerW = dialogWidth - 28
+                let innerW = UI.contentRegionAvail.x
                 let iconColW: Float = 44
                 let textWrapW = max(120, innerW - iconColW)
 
@@ -83,8 +83,6 @@ struct UnpackSummaryBanner: Screen {
                     }
                 }
 
-                Spacing()
-                Spacing()
                 DialogButtonBar(
                     trailing: [
                         DialogButton("OK", minWidth: 80, isDefault: true) { [self] in
@@ -94,6 +92,7 @@ struct UnpackSummaryBanner: Screen {
                     width: innerW
                 )
             }
+            .dialogPadding()
         }
     }
 

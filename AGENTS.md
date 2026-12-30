@@ -23,6 +23,11 @@
 4. **OS / Daemon / Service / CLI / MCP tickets** (AirPrint, FUSE, FSKit, Backups, serial/TashTalk, CLI, MCP, etc.):
    - **MUST** run **real compiled binaries/daemons** end-to-end against real filesystems, real OS APIs, and real sockets — never solely mocked or in-process unit tests.
 
+#### Strictly Offline Testing — NEVER Connect VMs or Test Harnesses to Internet Nodes
+- **NEVER** connect Classic Mac VMs, local test daemons, AURP/GlobalTalk tests, Network Map scenarios, or chat/app evaluations to live servers or nodes across the internet (no public GlobalTalk routers, no public Nostr relays, no public internet chat servers).
+- Always run multi-VM and multi-hop scenarios on isolated local `127.0.0.1` loopback hubs (`scripts/vm-lab/l2_hub.py`), local loopback Nostr relays, and disposable CoW `qcow2` overlays.
+- Multi-user chat room / group protocol testing **MUST** use **at least 3 simultaneous Classic Mac VMs** on the isolated loopback hub (not just 2 Macs 1-on-1).
+
 #### Hard Rule When Real Live Testing Was NOT Executed (Blocked or Pending)
 - **NEVER** close the GitHub issue (`Closes #N` / `Fixes #N` is strictly forbidden — use `Part of #N` or `Refs #N` instead).
 - **NEVER** enable auto-merge or mark the ticket done.
@@ -82,6 +87,7 @@ Quick reference for which spec to consult:
 - **68k Classic Mac A-line traps (`0xA000..0xAFFF`):** Always pass `-processor "68000:BE:32:mac"` (with `-preScript SeedMac68k.py`) for 68k `CODE`/`DRVR`/`RDEV`/`PDEF`/`INIT`/`cdev`/`dcmp` resources; PowerPC PEF (`Joy!peff`) and OS X Mach-O binaries are auto-detected.
 - **Archive/resource extraction:** `~/AfterTalkRE/scripts/mac_unpack.py` (MacBinary, AppleDouble, Resource Fork + `CODE 0`/`cfrg 0`, NDIF `bcem`/ADC to raw `.img`, `hmount`/`hcopy -m`), `unar`, `hdiutil attach -readonly -nobrowse`, `derez`, `otool`, `nm`, `r2`.
 - **Apple Headers:** Universal Interfaces 3.4.2 C/R headers extracted at `~/AfterTalkRE/headers/UniversalInterfaces3.4.2/`.
+- **Vintage software discovery (`macintoshgarden.org`):** `macintoshgarden.org` is deindexed from Google search — do not rely on Google/web search to check Macintosh Garden; browse/search `https://macintoshgarden.org` directly locally (e.g. via `agent-browser`, respecting normal site behavior and never bypassing any anti-bot/CAPTCHA gate). Keep all downloaded vintage archives strictly outside git in `~/AfterTalkRE/`.
 
 ### Protocol & Codec Documentation - Extensive Spec Citations at All Levels
 **IMPORTANT**: Every protocol, wire-format, codec, framing, state-machine, or file-format implementation (AppleTalk, DDP, LLAP, AARP, NBP, ZIP, RTMP, AEP, ATP, ASP, ADSP, AFP, PAP, LPR, SLP, TimeLord, SNTP, MacBinary, BinHex, StuffIt, HFS, PICT, `snd`, `styl`, HTTP, TLS, STARTTLS, TashTalk, etc.) **MUST** extensively document *what* it is doing and *why*, citing the exact section of the authoritative specification whenever a spec exists (e.g., *Inside AppleTalk, 2nd Ed.* chapter/section/figure/table/page, *AFP 2.1* page/section, *Inside Macintosh* volume/chapter/page, RFC number & section, Netatalk/CAP/TashTalk reference, Apple Technical Note, or verified Classic Mac OS binary/extension analysis).
@@ -193,6 +199,7 @@ chore: prune stale screenshot fixtures
    - Keep real Classic Mac OS captures unchanged from `docs/test-matrix/artifacts/`.
    - **Modern native Wayland only for Linux screenshots (NEVER X11)**: Every Linux desktop screenshot used in `README.md`, documentation, or PRs **MUST** be captured on a **modern native Wayland** compositor (`SDL_VIDEODRIVER=wayland`, Sway + `grim` via `./scripts/test-wayland-headless.sh`) — **never** X11, XWayland, or XFCE/Xvfb.
    - **Full capture playbook**: See `docs/testing/SCREENSHOTS.md` for exact recipes and pitfalls covering headless offscreen Metal (`AFTERTALK_FORCE_ACTIVE=1`), macOS UTM VM Finder captures (`SSH_ASKPASS_REQUIRE=force` + `open -a Terminal`), Ubuntu 24.04 Nautilus/Wayland Docker Sway (`ADW_DEBUG_COLOR_SCHEME`, FUSE 3 mounted sidebar volume, `G_RESOURCE_OVERLAYS`), headless QEMU Classic Mac OS 9.2.2 captures, and website verification.
+   - **Full-app interactive screenshot review tool**: Run `./scripts/generate-screenshot-review.sh --output /tmp/aftertalk-screenshot-review` (or `--icons-only` for fast Light/Dark Platinum icon plates; add `--open` to view) to regenerate the offline `aftertalk-screenshot-review.html` viewer across all 200+ Light & Dark 2× Retina screens and Icons plates headlessly. Never commit its generated HTML or output directories to git.
 5. Non-user-facing PRs (internal refactors, test-only changes, bug fixes with no user-visible behavior change) do not need `README.md`, `docs/REFERENCE.md`, or `website/` doc updates.
 
 ### User-Facing Branding — Never Expose "AfterTalkGUI"
@@ -210,11 +217,20 @@ chore: prune stale screenshot fixtures
    - Follow Finder, Chooser, Get Info, Control Panels, and AppleShare IP 6.x patterns: multi-column Geneva lists with beveled headers, classic group boxes, tab wells, right-aligned Charcoal field labels, and standard dialog button bars.
 5. **Enforce during screenshot inspection**:
    - When visually inspecting PR screenshots, explicitly check for and reject any non-Platinum or modern-web styling before opening or merging.
-6. **Settings vs. Monitor/Activity Window Separation**:
-   - **Settings tabs are for configuration only** (plus a compact 1-line status summary and a `Show <Monitor/Activity>…` button).
-   - **Live runtime lists, queues, leases, and logs always belong in their own dedicated Classic Mac OS 9 Monitor/Activity window** (accessible from the Toolbar and via the `Show …` button in Settings — e.g. `Mounted Volumes`, `AppleShare Activity`, `Printers`, `AppleTalk Tools`, `Retro Proxy Log`, `NetBoot Activity`, `ARAP Activity`, `MCP Activity`).
+6. **Settings Tabs — Layout, No Live-Status Footers & Monitor/Activity Separation**:
+   - **Settings tabs are for configuration only** — **NEVER** place live-status, active-session, listening-port, or packet/request-counter footers at the bottom of Settings tabs (`Sources/AfterTalkGUI/Screens/Settings/Settings*Tab.swift`). Live metrics, runtime lists, queues, leases, and logs belong exclusively in each service's dedicated Classic Mac OS 9 Monitor/Activity window (with a concise status subtitle and `Activity…` / `Show …` button in the top `ServiceHeaderBar` — e.g. `Mounted Volumes`, `AppleShare Activity`, `Printers`, `AppleTalk Tools`, `Retro Proxy Log`, `NetBoot Activity`, `ARAP Activity`, `MCP Activity`).
+   - Place scrolling tables/lists (`Shared Volumes`, `NetBoot Images`, `Ports`, `AURP Tunnels`, etc.) at the bottom of Settings panes so they stretch naturally to fill remaining vertical height; put multi-field add/edit editors in `PopupModal`s (`List -> Add.../Edit... -> Modal`) rather than sprawling inline forms.
 7. **Inline UI Text Delimiters**:
    - Always use commas (`", "`) as inline UI text delimiters in labels, status bars, subtitles, tooltips, inspector details, and table cells — **never** middots (`" · "`) or bullets (`" • "`) as inline separators (no mixing commas and middots).
+8. **Consistent Dialog & Modal Footers (`DialogButtonBar`)**:
+   - **No horizontal `Separator()` above the bottom button bar** on standard dialogs and modals (authentic Classic Mac OS 8/9 HIG; reserve the full-bleed etched bottom navigation strip strictly for multi-step **Setup Assistant**). Keep internal dividers only between distinct body sections.
+   - Always use `DialogButtonBar` (uniform `12pt` top spacing, `12pt` inter-button spacing, automatic `3pt` default-button ring clearance) and uniform `12pt` dialog `WindowPadding` (`Window.dialogPadding()` / default `PopupModal` padding).
+   - Use `ImGuiWindowFlags_AlwaysAutoResize` (with pinned min/max width) on non-resizable form modals so there is never dead empty space below buttons.
+   - Every dismissible modal (`PopupModal` / dialog) must display a working top-left Platinum close box (`[ ]`).
+9. **Remote Management & Browser `/admin/` Rules**:
+   - **NEVER** use the term `"air-gapped"` anywhere in Remote Management UI copy.
+   - Keep Direct LAN WebSocket (`wss://`) **completely hidden from Browser `/admin/`** (browsers block `ws://` via Mixed Content on HTTPS origins and reject self-signed `wss://` with no JS certificate-pinning API; Browser `/admin/` is P2P WebRTC only). On native macOS/Linux, use automatic **TOFU** (`TrustCertificateDialog` with `View Certificate...`), never manual TLS fingerprint entry.
+   - Simplify admin pairing copy to `"Admin Key:"` (accepting pasted `aftertalk://admin/...` deep links silently).
 
 ### Linux GUI & Headless Wayland Testing (Sway)
 To build `AfterTalkGUI` on Linux and verify native Wayland multi-window (`SDL_VIDEODRIVER=wayland`, `xdg_shell`, zero-config Sway auto-floating for fixed-size windows, overflowing `xdg_popup` menus, and a live `grim` compositor screenshot):

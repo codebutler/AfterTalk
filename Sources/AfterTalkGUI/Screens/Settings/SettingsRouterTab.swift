@@ -368,13 +368,14 @@ extension SettingsScreen {
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
         )
         PopupModal(modalTitle, flags: modalFlags) { [self] in
+            let startX = UI.cursorPos.x
             let modalW: Float = 456
             let labelColX = PlatinumForm.labelColumnX(
                 labels: ["Type:", "Mode:", "Interface:", "UDP Endpoint:", "Multicast:", "USB Device:", "Device Path:", "Network:", "Zones:"],
-                startX: PlatinumForm.windowPadX,
+                startX: startX,
                 gap: 10
             )
-            let fieldW = max(180, PlatinumForm.windowPadX + modalW - labelColX)
+            let fieldW = max(180, startX + modalW - labelColX)
             let draft = router.portModalDraft
 
             // Row 1: Type + Mode
@@ -584,7 +585,6 @@ extension SettingsScreen {
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
 
-            Spacing()
             DialogButtonBar(
                 trailing: [
                     DialogButton("Cancel", minWidth: 80) { [self] in
@@ -614,13 +614,14 @@ extension SettingsScreen {
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
         )
         PopupModal(modalTitle, flags: modalFlags) { [self] in
+            let startX = UI.cursorPos.x
             let modalW: Float = 416
             let lblX = PlatinumForm.labelColumnX(
                 labels: ["Remote Peer:", "Local Port:"],
-                startX: PlatinumForm.windowPadX,
+                startX: startX,
                 gap: 10
             )
-            let fldW = max(180, PlatinumForm.windowPadX + modalW - lblX)
+            let fldW = max(180, startX + modalW - lblX)
 
             Text("Remote Peer:").alignTextToFramePadding()
             SameLine(offsetFromStartX: lblX)
@@ -645,7 +646,6 @@ extension SettingsScreen {
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
 
-            Spacing()
             let canSubmit = !router.aurpModalPeer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             DialogButtonBar(
                 trailing: [

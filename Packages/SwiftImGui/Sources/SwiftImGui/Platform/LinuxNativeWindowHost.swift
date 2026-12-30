@@ -537,14 +537,7 @@ final class LinuxNativeWindowHost: NativeWindowHost {
             ImGui.SetCurrentContext(nil)
         }
 
-        // SDL_DestroyWindow also destroys child windows. A dialog can outlive the window it was opened
-        // over, so detach it first instead of leaving its handle with a freed SDL window.
-        for child in handlesByKey.values where child.parentKey == linux.key && !child.isPopup {
-            _ = SDL_SetWindowModal(child.sdlWindow, false)
-            _ = SDL_SetWindowParent(child.sdlWindow, nil)
-            child.parentKey = nil
-        }
-
+        reparentModalChildren(of: linux)
         SDL_DestroyWindow(linux.sdlWindow)
         // Re-bind shared GL context to the hidden bootstrap window and restore SDL3-backed GL
         // function pointers (ImGui_ImplOpenGL3_Shutdown clears imgl3wProcs; reloading via
@@ -552,6 +545,24 @@ final class LinuxNativeWindowHost: NativeWindowHost {
         _ = SDL_GL_MakeCurrent(bootstrapWindow, sharedGLContext)
         _ = CImGui_InitOpenGLLoaderForSDL3()
         linux.isVisible = false
+    }
+
+    /// Hands the dialogs opened from `closing` over to its own parent before it is destroyed.
+    ///
+    /// `SDL_DestroyWindow` also destroys every child window. A dialog that opens as its parent
+    /// closes (Select Volume replacing Connect to Server) would otherwise be left with a dead
+    /// `SDL_Window`, and its next frame would abort in Dear ImGui's `NewFrame` sanity checks.
+    private func reparentModalChildren(of closing: LinuxNativeWindowHandle) {
+        let newParent = SDL_GetWindowParent(closing.sdlWindow)
+        for child in handlesByKey.values
+        where !child.isPopup && SDL_GetWindowParent(child.sdlWindow) == closing.sdlWindow {
+            // SDL refuses to reparent a window while it is modal, and a modal window needs a parent.
+            _ = SDL_SetWindowModal(child.sdlWindow, false)
+            _ = SDL_SetWindowParent(child.sdlWindow, newParent)
+            if newParent != nil {
+                _ = SDL_SetWindowModal(child.sdlWindow, true)
+            }
+        }
     }
 
     func beginWindowFrame(_ handle: NativeWindowHandle) -> Bool {

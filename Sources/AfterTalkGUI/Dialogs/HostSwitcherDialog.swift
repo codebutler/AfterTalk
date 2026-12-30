@@ -180,7 +180,7 @@ struct RemoteAdminKeyInputPanel: Screen {
 struct AddRemoteHostDialog: Screen {
     let appState: AppState
 
-    private let dialogWidth: Float = 516
+    private let dialogWidth: Float = 524
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoResize.rawValue |
         ImGuiWindowFlags_NoCollapse.rawValue |
@@ -210,7 +210,7 @@ struct AddRemoteHostDialog: Screen {
                 appState.showAddRemoteHostModal = false
             }
 
-            let innerW = dialogWidth - 28
+            let innerW = UI.contentRegionAvail.x
 
             RemoteAdminKeyInputPanel(
                 appState: appState,
@@ -226,7 +226,6 @@ struct AddRemoteHostDialog: Screen {
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
 
-            Spacing()
             DialogButtonBar(
                 trailing: [
                     DialogButton("Cancel", minWidth: 82) { [self] in
@@ -246,6 +245,7 @@ struct AddRemoteHostDialog: Screen {
                 width: innerW
             )
         }
+        .dialogPadding()
     }
 }
 
@@ -253,7 +253,7 @@ struct AddRemoteHostDialog: Screen {
 struct HostSwitcherDialog: Screen {
     let appState: AppState
 
-    private let dialogWidth: Float = 528
+    private let dialogWidth: Float = 536
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoResize.rawValue |
         ImGuiWindowFlags_NoCollapse.rawValue |
@@ -296,7 +296,7 @@ struct HostSwitcherDialog: Screen {
                 }
             }
 
-            let innerW = dialogWidth - 28
+            let innerW = UI.contentRegionAvail.x
 
             if isStandaloneBrowserAdmin {
                 // Standalone Browser `/admin/` entry screen: direct pairing panel
@@ -365,7 +365,6 @@ struct HostSwitcherDialog: Screen {
                         .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
                 }
 
-                Spacing()
                 DialogButtonBar(
                     leading: [
                         DialogButton("Add...", minWidth: 82) { [self] in
@@ -391,6 +390,7 @@ struct HostSwitcherDialog: Screen {
                 )
             }
         }
+        .dialogPadding()
     }
 
     private func connectSelectedHost(selIdx: Int, remoteIdx: Int) {

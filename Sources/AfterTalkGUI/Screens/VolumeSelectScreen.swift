@@ -15,9 +15,7 @@ struct VolumeSelectScreen: Screen {
     let state: AppState
     let volumeState: VolumeSelectState
 
-    // Outer 420pt -> usable content width = 420 - 29 = 391pt
-    private let dialogWidth: Float = 420
-    private let contentWidth: Float = 391
+    private let dialogWidth: Float = 428
 
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoCollapse.rawValue |
@@ -38,7 +36,9 @@ struct VolumeSelectScreen: Screen {
 
             let canMountFinder = state.fskitService.extensionStatus.isWorking
             let effectiveDestination: Int32 = canMountFinder ? volumeState.openDestination : 0
-            let rightEdgeX = PlatinumForm.windowPadX + contentWidth
+            let startX = UI.cursorPos.x
+            let availW = UI.contentRegionAvail.x
+            let rightEdgeX = startX + availW
 
             KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { [self] in
                 state.dismissVolumeSelect()
@@ -66,8 +66,8 @@ struct VolumeSelectScreen: Screen {
             Caption(volumeState.selection.subtitle)
             Spacing()
 
-            // White Platinum volume list box aligned to contentWidth
-            Child("##volumes", size: ImVec2(contentWidth, 140),
+            // White Platinum volume list box aligned to availW
+            Child("##volumes", size: ImVec2(availW, 140),
                   childFlags: ImGuiChildFlags(ImGuiChildFlags_Borders.rawValue)) { [self] in
                 if volumeState.volumes.isEmpty {
                     TextDisabled("No volumes available on this server.")
@@ -97,7 +97,7 @@ struct VolumeSelectScreen: Screen {
             // Password field for protected volumes
             if hasPasswordVolume {
                 Spacing()
-                let passColX = PlatinumForm.labelColumnX(labels: ["Volume Password:"])
+                let passColX = PlatinumForm.labelColumnX(labels: ["Volume Password:"], startX: startX)
                 Text("Volume Password:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: passColX)
                 SetNextItemWidth(max(120, rightEdgeX - passColX))
@@ -141,10 +141,6 @@ struct VolumeSelectScreen: Screen {
             // Per-volume Read-Only option (supported for both AfterTalk windows and macOS Finder mounts)
             Checkbox("Open read-only", value: volumeState.$openReadOnly)
 
-            Spacing()
-            Separator()
-            Spacing()
-
             let primaryLabel: String = {
                 if volumeState.isLoadingVolumes { return "Opening..." }
                 if state.fskitService.isMounting { return "Mounting..." }
@@ -160,10 +156,10 @@ struct VolumeSelectScreen: Screen {
                         performPrimaryAction(destination: effectiveDestination)
                     }
                 ],
-                width: contentWidth
+                width: availW
             )
-            Spacing()
         }
+        .dialogPadding()
     }
 
     private var hasPasswordVolume: Bool {

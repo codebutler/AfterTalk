@@ -26,7 +26,7 @@ import AfterTalkClient
 struct MCPAgentInstructionsScreen: Screen {
     let appState: AppState
 
-    private let windowWidth: Float = 640
+    private let windowWidth: Float = 648
 
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoCollapse.rawValue |
@@ -81,14 +81,13 @@ struct MCPAgentInstructionsScreen: Screen {
                 width: availW
             )
 
-            Spacing()
-
             DialogButtonBar(trailing: [
                 DialogButton("Done", minWidth: 80, isDefault: true) { [self] in
                     appState.closeMCPAgentInstructions()
                 }
             ])
         }
+        .dialogPadding()
     }
 }
 

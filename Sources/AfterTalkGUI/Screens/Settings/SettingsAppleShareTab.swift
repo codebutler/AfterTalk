@@ -474,13 +474,14 @@ extension SettingsScreen {
                 let idx = Int(sharing.selectedVolumeIndex)
                 let vol = sharing.volumes[idx]
                 let isDiskImg = vol.isDiskImage
+                let startX = UI.cursorPos.x
                 let modalW: Float = 468
                 let lblX = PlatinumForm.labelColumnX(
                     labels: ["Volume Name:", "Path:", "Time Machine:", "Max Size (GB):", "Peer Access:"],
-                    startX: PlatinumForm.windowPadX,
+                    startX: startX,
                     gap: 10
                 )
-                let fldW = max(180, PlatinumForm.windowPadX + modalW - lblX)
+                let fldW = max(180, startX + modalW - lblX)
 
                 let volNameBinding = Binding<String>(
                     get: { sharing.volumes[idx].name },
@@ -646,7 +647,6 @@ extension SettingsScreen {
                     }
                 }
 
-                Spacing()
                 DialogButtonBar(
                     trailing: [
                         DialogButton("Done", minWidth: 84, isDefault: true) {
@@ -662,12 +662,14 @@ extension SettingsScreen {
                 )
             } else {
                 TextDisabled("Select a shared folder first.")
-                Spacing()
-                Button("Done", size: ImVec2(84, 0)) {
-                    p2p.showFolderEditModal = false
-                    CloseCurrentPopup.now()
-                }
-                .isDefault(true)
+                DialogButtonBar(
+                    trailing: [
+                        DialogButton("Done", minWidth: 84, isDefault: true) {
+                            p2p.showFolderEditModal = false
+                            CloseCurrentPopup.now()
+                        },
+                    ]
+                )
             }
         }
     }
@@ -825,10 +827,6 @@ extension SettingsScreen {
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
 
-            Dummy(size: ImVec2(0, 6))
-            Separator()
-            Dummy(size: ImVec2(0, 6))
-
             let effectiveHost = (selectedSavedServer?.host ?? sharing.proxyHost).trimmingCharacters(in: .whitespacesAndNewlines)
             let effectivePort: UInt16 = selectedSavedServer?.port
                 ?? (UInt16(sharing.proxyPort.trimmingCharacters(in: .whitespaces)) ?? 0)
@@ -895,9 +893,7 @@ extension SettingsScreen {
                 ],
                 width: modalW
             )
-            Dummy(size: ImVec2(0, 2))
         }
-        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(12, 12))
     }
 
     private var hasSelectedVolume: Bool {

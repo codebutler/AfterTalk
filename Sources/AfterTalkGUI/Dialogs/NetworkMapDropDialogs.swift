@@ -89,20 +89,19 @@ struct NetworkMapDropDialogs: Screen {
                     }
                 }
 
-                Spacing()
-
-                let cancelW: Float = 82
-                let printW: Float = 82
-                SetCursorPosX(PlatinumForm.windowPadX + contentW - cancelW - printW - 8)
-                Button("Cancel", size: ImVec2(cancelW, 0)) {
-                    state.cancelPendingNetworkMapPrint()
-                }
-                SameLine(spacing: 8)
-                Button("Print", size: ImVec2(printW, 0)) {
-                    state.confirmPendingNetworkMapPrint()
-                }
-                .isDefault(true)
+                DialogButtonBar(
+                    trailing: [
+                        DialogButton("Cancel", minWidth: 82) {
+                            state.cancelPendingNetworkMapPrint()
+                        },
+                        DialogButton("Print", minWidth: 82, isDefault: true) {
+                            state.confirmPendingNetworkMapPrint()
+                        },
+                    ],
+                    width: contentW
+                )
             }
+            .dialogPadding()
         }
     }
 
@@ -154,29 +153,28 @@ struct NetworkMapDropDialogs: Screen {
                 }
                 .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
 
-                Spacing()
-
-                let cancelW: Float = 82
-                let uploadW: Float = 88
-                SetCursorPosX(PlatinumForm.windowPadX + contentW - cancelW - uploadW - 8)
-                Button("Cancel", size: ImVec2(cancelW, 0)) {
-                    state.networkMapState.pendingVolumePicker = nil
-                }
-                SameLine(spacing: 8)
-                Button("Upload", size: ImVec2(uploadW, 0)) {
-                    let idx = Int(picker.selectedIndex)
-                    let target = (idx >= 0 && idx < picker.candidateSessions.count)
-                        ? picker.candidateSessions[idx]
-                        : picker.candidateSessions.first
-                    let urls = picker.externalURLs
-                    let payload = picker.inAppPayload
-                    state.networkMapState.pendingVolumePicker = nil
-                    if let target {
-                        state.deliverDrop(externalURLs: urls, inAppPayload: payload, into: target)
-                    }
-                }
-                .isDefault(true)
+                DialogButtonBar(
+                    trailing: [
+                        DialogButton("Cancel", minWidth: 82) {
+                            state.networkMapState.pendingVolumePicker = nil
+                        },
+                        DialogButton("Upload", minWidth: 88, isDefault: true) {
+                            let idx = Int(picker.selectedIndex)
+                            let target = (idx >= 0 && idx < picker.candidateSessions.count)
+                                ? picker.candidateSessions[idx]
+                                : picker.candidateSessions.first
+                            let urls = picker.externalURLs
+                            let payload = picker.inAppPayload
+                            state.networkMapState.pendingVolumePicker = nil
+                            if let target {
+                                state.deliverDrop(externalURLs: urls, inAppPayload: payload, into: target)
+                            }
+                        },
+                    ],
+                    width: contentW
+                )
             }
+            .dialogPadding()
         }
     }
 
@@ -215,35 +213,31 @@ struct NetworkMapDropDialogs: Screen {
                     Caption("Browse locally in AfterTalk or share as a read-only AppleShare volume.")
                 }
 
-                Spacing()
-
-                let cancelW: Float = 78
-                let shareW: Float = 148
-                let openW: Float = 118
-                let totalW = cancelW + shareW + openW + 16
-                SetCursorPosX(PlatinumForm.windowPadX + max(0, contentW - totalW))
-                Button("Cancel", size: ImVec2(cancelW, 0)) {
-                    state.networkMapState.pendingDiskImageDrop = nil
-                }
-                SameLine(spacing: 8)
-                Button("Share via AppleShare", size: ImVec2(shareW, 0)) {
-                    let urls = pending.urls
-                    state.networkMapState.pendingDiskImageDrop = nil
-                    for url in urls {
-                        _ = state.fileSharingService.addDiskImage(url: url)
-                    }
-                    state.networkMapState.blinkLED(nodeID: NetworkMapSnapshot.hubNodeID, mode: .tx)
-                }
-                SameLine(spacing: 8)
-                Button("Open in Browser", size: ImVec2(openW, 0)) {
-                    let urls = pending.urls
-                    state.networkMapState.pendingDiskImageDrop = nil
-                    for url in urls {
-                        state.openLocalDiskImage(url: url)
-                    }
-                }
-                .isDefault(true)
+                DialogButtonBar(
+                    trailing: [
+                        DialogButton("Cancel", minWidth: 78) {
+                            state.networkMapState.pendingDiskImageDrop = nil
+                        },
+                        DialogButton("Share via AppleShare", minWidth: 148) {
+                            let urls = pending.urls
+                            state.networkMapState.pendingDiskImageDrop = nil
+                            for url in urls {
+                                _ = state.fileSharingService.addDiskImage(url: url)
+                            }
+                            state.networkMapState.blinkLED(nodeID: NetworkMapSnapshot.hubNodeID, mode: .tx)
+                        },
+                        DialogButton("Open in Browser", minWidth: 118, isDefault: true) {
+                            let urls = pending.urls
+                            state.networkMapState.pendingDiskImageDrop = nil
+                            for url in urls {
+                                state.openLocalDiskImage(url: url)
+                            }
+                        },
+                    ],
+                    width: contentW
+                )
             }
+            .dialogPadding()
         }
     }
 
@@ -315,20 +309,19 @@ struct NetworkMapDropDialogs: Screen {
                     .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
                 }
 
-                Spacing()
-
-                let extractW: Float = 132
-                let closeW: Float = 82
-                SetCursorPosX(PlatinumForm.windowPadX + contentW - extractW - closeW - 8)
-                Button("Extract to Disk...", size: ImVec2(extractW, 0)) { [self] in
-                    extractPendingArchive(pending)
-                }
-                SameLine(spacing: 8)
-                Button("Close", size: ImVec2(closeW, 0)) {
-                    state.networkMapState.pendingArchiveDrop = nil
-                }
-                .isDefault(true)
+                DialogButtonBar(
+                    trailing: [
+                        DialogButton("Extract to Disk...", minWidth: 132) { [self] in
+                            extractPendingArchive(pending)
+                        },
+                        DialogButton("Close", minWidth: 82, isDefault: true) {
+                            state.networkMapState.pendingArchiveDrop = nil
+                        },
+                    ],
+                    width: contentW
+                )
             }
+            .dialogPadding()
         }
     }
 

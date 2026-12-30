@@ -348,6 +348,26 @@ extension AppState {
         isDiscovering = false
     }
 
+    /// Stop NBP browsing only when connecting to `selection` needs a link the browser holds exclusively.
+    ///
+    /// Browsing and AFP sessions coexist on EtherTalk, LToUDP, and TCP, so the Chooser and Network
+    /// Map stay live while the user logs in. A native TashTalk serial port (`TIOCEXCL`) and the AURP
+    /// UDP port (RFC 1504, port 387, bound without `SO_REUSEPORT`) admit only one owner.
+    func pauseDiscoveryIfLinkIsExclusive(for selection: ServerSelection) {
+        switch selection.transport {
+        case .tcp, .etherTalk, .ltoUDP:
+            break
+        case .tashTalk:
+            // The browser build logs in through the same WebSerial bridge the browse worker keeps
+            // open, so stopping there would close the link instead of freeing it.
+            #if !os(WASI)
+            stopAppleTalkDiscovery()
+            #endif
+        case .aurp:
+            stopAppleTalkDiscovery()
+        }
+    }
+
     func stopDiscovery() {
         stopAppleTalkDiscovery()
         stopBonjourDiscovery()

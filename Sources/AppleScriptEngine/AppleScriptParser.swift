@@ -25,7 +25,7 @@ public struct AppleScriptParser: Sendable {
     /// overflow the stack and end the process. A block, or a repeated prefix such as `not not` or
     /// `name of file of folder of`, costs 1. A whole expression in parentheses, a list, a record, or
     /// handler arguments costs ``expressionCost``, because it uses about four times as much stack. That
-    /// allows about 60 nested blocks or 15 nested brackets.
+    /// allows about 60 nested blocks or 14 nested brackets.
     ///
     /// This is an engineering limit, not a documented AppleScript one. It keeps the deepest accepted
     /// script within 80 % of the 512 KB stack of a secondary thread in an unoptimized build (measured on

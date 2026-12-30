@@ -51,23 +51,20 @@ struct NewFolderDialog: Screen {
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
 
-            Spacing()
-            Separator()
-            Spacing()
-            ContentRegion { avail in SetCursorPosX(max(8, avail.x - 188)) }
-
-            Button("Cancel", size: ImVec2(82, 0)) { [self] in
-                session.operationError = ""
-                CloseCurrentPopup.now()
-            }
-            SameLine(spacing: 12)
-            BeginDisabled(!canSubmit) {
-                Button(session.isOperationRunning ? "Creating..." : "Create", size: ImVec2(88, 0)) { [self] in
+            DialogButtonBar(trailing: [
+                DialogButton("Cancel", minWidth: 82) { [self] in
+                    session.operationError = ""
+                    CloseCurrentPopup.now()
+                },
+                DialogButton(
+                    session.isOperationRunning ? "Creating..." : "Create",
+                    minWidth: 88,
+                    enabled: canSubmit,
+                    isDefault: true
+                ) { [self] in
                     session.createFolder(name: session.newFolderName)
-                }
-                .isDefault(canSubmit)
-            }
-            Spacing()
+                },
+            ])
         }
     }
 }

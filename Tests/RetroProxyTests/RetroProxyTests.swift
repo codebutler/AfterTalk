@@ -593,6 +593,41 @@ struct RewriterTests {
         #expect(unwrapped.contains("src=\"http://www.apple.com/logo.gif\""))
     }
 
+    @Test("WaybackDateComponents parses YYYYMMDD, clamps leap years & short months, and formats cleanly")
+    func waybackDateComponentsParsingAndClamping() {
+        let dec31 = WaybackDateComponents.parse("19991231", maxYear: 2026)
+        #expect(dec31 == WaybackDateComponents(year: 1999, month: 12, day: 31, maxYear: 2026))
+        #expect(dec31.yyyymmdd == "19991231")
+
+        // Leap year 2000 vs non-leap year 1999
+        #expect(WaybackDateComponents.daysInMonth(year: 2000, month: 2) == 29)
+        #expect(WaybackDateComponents.daysInMonth(year: 1999, month: 2) == 28)
+        #expect(WaybackDateComponents.daysInMonth(year: 2000, month: 4) == 30)
+
+        let leapClamp = WaybackDateComponents(year: 1999, month: 2, day: 31, maxYear: 2026)
+        #expect(leapClamp.day == 28)
+        #expect(leapClamp.yyyymmdd == "19990228")
+
+        let leapValid = WaybackDateComponents(year: 2000, month: 2, day: 29, maxYear: 2026)
+        #expect(leapValid.day == 29)
+        #expect(leapValid.yyyymmdd == "20000229")
+
+        let aprClamp = WaybackDateComponents(year: 2001, month: 4, day: 31, maxYear: 2026)
+        #expect(aprClamp.day == 30)
+        #expect(aprClamp.yyyymmdd == "20010430")
+
+        // Partial & invalid fallback handling
+        #expect(WaybackDateComponents.parse("200105", maxYear: 2026).yyyymmdd == "20010531")
+        #expect(WaybackDateComponents.parse("invalid", maxYear: 2026).yyyymmdd == "19991231")
+
+        // Zero-padded ISO YYYY-MM-DD picker items
+        #expect(WaybackDateComponents.paddedMonths.first == "01")
+        #expect(WaybackDateComponents.paddedMonths.last == "12")
+        #expect(WaybackDateComponents.paddedDays(year: 2000, month: 2).count == 29)
+        #expect(WaybackDateComponents.paddedDays(year: 1999, month: 2).count == 28)
+        #expect(WaybackDateComponents.paddedDays(year: 1999, month: 2).first == "01")
+    }
+
     @Test("Bare HTML fragments without document shell rewrite cleanly under ASan stack limits")
     func bareHTMLFragmentRewritingNoStackOverflow() {
         let fragment = """

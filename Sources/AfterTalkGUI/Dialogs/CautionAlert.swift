@@ -36,9 +36,6 @@ struct CautionAlert: Screen {
             KeyboardShortcut(ImGuiKey(ImGuiKey_KeypadEnter.rawValue), allowInTextInput: true) { answer(false) }
             KeyboardShortcut(ImGuiKey(ImGuiKey_Escape.rawValue), allowInTextInput: true) { answer(false) }
 
-            Spacing()
-            Spacing()
-
             Image(textureID: SystemIconTextures.shared.caution32, size: ImVec2(32, 32))
             SameLine(spacing: 12)
 
@@ -48,16 +45,11 @@ struct CautionAlert: Screen {
                 Caption(detail, wrapped: true)
             }
 
-            Spacing()
-            Spacing()
-            Separator()
-            Spacing()
-
             DialogButtonBar(trailing: [
                 DialogButton(actionTitle, minWidth: 80) { answer(true) },
                 DialogButton("Cancel", minWidth: 80, isDefault: true) { answer(false) }
             ])
-            Spacing()
         }
+        .dialogPadding()
     }
 }

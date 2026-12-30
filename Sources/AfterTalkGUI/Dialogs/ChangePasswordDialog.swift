@@ -126,10 +126,6 @@ struct ChangePasswordDialog: Screen {
                 Caption("The new passwords do not match.", wrapped: true)
             }
 
-            Spacing()
-            Separator()
-            Spacing()
-
             DialogButtonBar(
                 trailing: [
                     DialogButton("Cancel", minWidth: 84, enabled: !state.isChangingPassword) { [self] in
@@ -142,6 +138,6 @@ struct ChangePasswordDialog: Screen {
                 width: availW
             )
         }
-        .styleVar(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), ImVec2(14, 12))
+        .dialogPadding()
     }
 }

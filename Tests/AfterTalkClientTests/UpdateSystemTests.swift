@@ -156,6 +156,19 @@ struct UpdateSystemTests {
         #expect(InstallChannelDetector.detect(spmProbe).channel == .sourceBuild)
     }
 
+    @Test("Shared data directory follows the executable's install prefix")
+    func sharedDataDirectoryFollowsPrefix() {
+        func directory(_ executable: String) -> String {
+            AfterTalkBuildInfo.sharedDataDirectory(forExecutable: executable).path
+        }
+        // Unpacked .tar.gz, .deb, and AppImage all keep bin/ and share/aftertalk/ under one prefix.
+        #expect(directory("/home/me/AfterTalk-1.1.0-linux-x86_64/bin/AfterTalkGUI")
+            == "/home/me/AfterTalk-1.1.0-linux-x86_64/share/aftertalk")
+        #expect(directory("/usr/bin/AfterTalkGUI") == "/usr/share/aftertalk")
+        #expect(AfterTalkBuildInfo.bakedFilePath(forExecutable: "/usr/bin/aft")
+            == "/usr/share/aftertalk/build-info.json")
+    }
+
     @Test("InstallChannelDetector recognizes Linux AppImage, Debian APT, Arch AUR, baked build-info, and source builds")
     func detectLinuxChannels() {
         // 1. $APPIMAGE

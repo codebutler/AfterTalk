@@ -55,6 +55,10 @@ public struct Popup: UIComponent {
 /// Wraps `BeginPopupModal`/`EndPopupModal` to create a modal popup dialog.
 /// In native multi-window mode, renders as a native transient/modal child OS window
 /// (`SDL_SetWindowParent` + `SDL_SetWindowModal` on Linux, centered dialog `NSWindow` on macOS).
+///
+/// Applies standard Classic Mac OS 8/9 Platinum dialog interior padding (`12pt` on all sides)
+/// automatically in both single-context and native multi-window modes unless overridden via
+/// `.dialogPadding(...)` or `.styleVar(ImGuiStyleVar_WindowPadding, ...)`.
 public struct PopupModal: UIComponent {
     private let name: String
     private var open: Binding<Bool>?
@@ -63,6 +67,8 @@ public struct PopupModal: UIComponent {
     private var nextPos: (pos: ImVec2, cond: ImGuiCond, pivot: ImVec2)?
     private var nextSizeConstraints: (min: ImVec2, max: ImVec2)?
     private var nextContentSize: ImVec2?
+    private var windowPadding: ImVec2 = DialogButtonBar.dialogWindowPadding
+    private var styleOverrides: [WindowStyleOverride] = []
     private var dismissOnEscape: Bool
     private var onDismiss: (() -> Void)?
     private let content: () -> Void
@@ -96,6 +102,10 @@ public struct PopupModal: UIComponent {
     }
 
     public func render() {
+        let effectiveOverrides: [WindowStyleOverride] = [
+            .vec2Var(ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue), windowPadding),
+        ] + styleOverrides
+
         let wrappedContent: () -> Void = { [dismissOnEscape, onDismiss, open, content] in
             if dismissOnEscape
                 && ImGui.IsWindowFocused(ImGuiFocusedFlags(ImGuiFocusedFlags_RootAndChildWindows.rawValue))
@@ -119,17 +129,45 @@ public struct PopupModal: UIComponent {
 
         if NativeWindowManager.shared.isEnabled && NativeWindowManager.shared.currentRenderingWindowKey != nil {
             if NativeWindowManager.shared.isModalOpen(name: name) {
+                let modalOpenBinding: Binding<Bool>? = {
+                    if let open {
+                        return Binding<Bool>(
+                            get: { open.value },
+                            set: { newValue in
+                                open.setIfChanged(newValue)
+                                if !newValue {
+                                    onDismiss?()
+                                }
+                            }
+                        )
+                    }
+                    guard dismissOnEscape else { return nil }
+                    return Binding<Bool>(
+                        get: { true },
+                        set: { newValue in
+                            if !newValue {
+                                onDismiss?()
+                            }
+                        }
+                    )
+                }()
                 NativeWindowManager.shared.enqueueModal(
                     name: name,
-                    open: open,
+                    open: modalOpenBinding,
                     size: nextSize?.size,
                     sizeCond: nextSize?.cond ?? Int32(ImGuiCond_Always.rawValue),
                     constraints: nextSizeConstraints,
+                    contentSize: nextContentSize,
+                    styleOverrides: effectiveOverrides,
                     flags: flags,
                     content: wrappedContent
                 )
             }
             return
+        }
+
+        for ov in effectiveOverrides {
+            ov.push()
         }
 
         if let pos = nextPos {
@@ -145,10 +183,23 @@ public struct PopupModal: UIComponent {
             ImGui.SetNextWindowContentSize(contentSz)
         }
 
+        let wasPopupOpen = ImGui.IsPopupOpen(name, 0)
         let isOpen: Bool
         if let open {
+            var stillOpen = true
             isOpen = open.withUnsafeMutablePointer { openPtr in
-                ImGui.BeginPopupModal(name, openPtr, flags)
+                let res = ImGui.BeginPopupModal(name, openPtr, flags)
+                stillOpen = openPtr.pointee
+                return res
+            }
+            if wasPopupOpen && !stillOpen {
+                onDismiss?()
+            }
+        } else if dismissOnEscape {
+            var modalOpen = true
+            isOpen = ImGui.BeginPopupModal(name, &modalOpen, flags)
+            if wasPopupOpen && !modalOpen {
+                onDismiss?()
             }
         } else {
             isOpen = ImGui.BeginPopupModal(name, nil, flags)
@@ -156,6 +207,10 @@ public struct PopupModal: UIComponent {
         if isOpen {
             wrappedContent()
             ImGui.EndPopup()
+        }
+
+        for ov in effectiveOverrides.reversed() {
+            ov.pop()
         }
     }
 
@@ -195,6 +250,34 @@ public struct PopupModal: UIComponent {
     public func contentSize(_ size: ImVec2) -> PopupModal {
         var copy = self
         copy.nextContentSize = size
+        return copy
+    }
+
+    /// Overrides the modal's interior window padding (defaults to `12pt` on all sides).
+    public func dialogPadding(_ padding: ImVec2 = DialogButtonBar.dialogWindowPadding) -> PopupModal {
+        var copy = self
+        copy.windowPadding = padding
+        return copy
+    }
+
+    /// Applies a float style var inside this modal's own `ImGuiContext`.
+    public func styleVar(_ idx: ImGuiStyleVar, _ value: Float) -> PopupModal {
+        var copy = self
+        copy.styleOverrides.append(.floatVar(idx, value))
+        return copy
+    }
+
+    /// Applies an `ImVec2` style var inside this modal's own `ImGuiContext`.
+    public func styleVar(_ idx: ImGuiStyleVar, _ value: ImVec2) -> PopupModal {
+        var copy = self
+        copy.styleOverrides.append(.vec2Var(idx, value))
+        return copy
+    }
+
+    /// Applies a style color inside this modal's own `ImGuiContext`.
+    public func styleColor(_ idx: ImGuiCol, _ color: ImVec4) -> PopupModal {
+        var copy = self
+        copy.styleOverrides.append(.color(idx, color))
         return copy
     }
 }

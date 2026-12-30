@@ -71,7 +71,7 @@ extension AppState {
             showError(title: "The connection could not be made.", message: reason)
             return
         }
-        stopAppleTalkDiscovery()
+        pauseDiscoveryIfLinkIsExclusive(for: selection)
         loginProbeTask?.cancel()
         loginProbeTask = nil
         changePasswordTask?.cancel()

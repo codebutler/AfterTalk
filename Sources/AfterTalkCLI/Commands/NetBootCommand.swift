@@ -161,10 +161,10 @@ struct NetBootCommand: AsyncParsableCommand {
         @Flag(name: .long, help: "Enable filtered Classic NetBoot 1.0 BOOTP (macnc) for 1999 B&W G3 / early iMac G3 (disabled by default; requires --netboot1-range and/or --reservation)")
         var enableNetboot1: Bool = false
 
-        @Option(name: .long, help: "Non-overlapping IPv4 pool for NetBoot 1.0 BOOTP, e.g. 192.168.1.240-192.168.1.249")
+        @Option(name: .long, help: "Non-overlapping IPv4 pool for NetBoot 1.0 BOOTP, e.g. 172.29.84.200-172.29.84.219")
         var netboot1Range: String?
 
-        @Option(name: .long, parsing: .upToNextOption, help: "Static NetBoot 1.0 MAC=IP reservation (repeatable), e.g. 00:0a:95:11:22:33=192.168.1.241")
+        @Option(name: .long, parsing: .upToNextOption, help: "Static NetBoot 1.0 MAC=IP reservation (repeatable), e.g. 00:05:02:8a:14:c2=172.29.84.201")
         var reservation: [String] = []
 
         @Option(name: .long, help: "Subnet mask for NetBoot 1.0 BOOTP clients (default: 255.255.255.0)")

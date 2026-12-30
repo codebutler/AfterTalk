@@ -107,7 +107,9 @@ struct ANAActionModals: Screen {
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
         )
         PopupModal("Add Computer by IP###ana_connect_ip_modal", flags: modalFlags) { [self] in
+            let startX = UI.cursorPos.x
             let modalW: Float = 436
+            let fieldColX = startX + 76
             let protocolBinding = Binding<Int32>(
                 get: { ana.connectIPProtocol },
                 set: { newValue in
@@ -131,7 +133,7 @@ struct ANAActionModals: Screen {
             Spacing()
 
             Text("Protocol:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: 76)
+            SameLine(offsetFromStartX: fieldColX)
             RadioButtonInt("ANA / ARD", value: protocolBinding, buttonValue: 0)
             SameLine(spacing: 10)
             RadioButtonInt("Timbuktu", value: protocolBinding, buttonValue: 2)
@@ -139,7 +141,7 @@ struct ANAActionModals: Screen {
             RadioButtonInt("Program Linking", value: protocolBinding, buttonValue: 1)
 
             Text("Address:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: 76)
+            SameLine(offsetFromStartX: fieldColX)
             if UI.isWindowAppearing {
                 SetKeyboardFocusHere()
             }
@@ -151,45 +153,44 @@ struct ANAActionModals: Screen {
             )
 
             Text(isEPPC ? "TCP Port:" : "UDP Port:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: 76)
+            SameLine(offsetFromStartX: fieldColX)
             SetNextItemWidth(96)
             InputText("##ana_ip_port", text: ana.$connectIPPortDraft)
 
-            Spacing()
-            let btnW: Float = 84
-            SetCursorPosX(PlatinumForm.windowPadX + modalW - btnW * 2 - 8)
-            Button("Cancel", size: ImVec2(btnW, 0)) { [self] in
-                ana.showConnectIPModal = false
-                CloseCurrentPopup.now()
-            }
-            SameLine(spacing: 8)
-            BeginDisabled(ana.connectIPHostDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) { [self] in
-                Button("Add", size: ImVec2(btnW, 0)) { [self] in
-                    let selProto: RemoteControlProtocol = isEPPC ? .programLinking : (isTimbuktu ? .timbuktu : .anaARD)
-                    let parsed = RemoteControlHost.parseAddressInput(
-                        ana.connectIPHostDraft,
-                        portText: ana.connectIPPortDraft,
-                        selectedProtocol: selProto
-                    )
-                    if !parsed.host.isEmpty {
-                        if let reason = PlatformBridge.validateTCPUDPAddress(parsed.host) {
-                            appState.showError(title: "The connection could not be made.", message: reason)
-                        } else {
-                            switch parsed.resolvedProtocol {
-                            case .anaARD:
-                                ana.addUDPWorkstation(host: parsed.host, portString: "\(parsed.port)")
-                            case .timbuktu:
-                                appState.addRemoteControlTimbuktuHost(host: parsed.host, port: parsed.port)
-                            case .programLinking:
-                                appState.addRemoteControlEPPCHost(host: parsed.host, port: parsed.port)
+            let canAdd = !ana.connectIPHostDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Cancel", minWidth: 84) { [self] in
+                        ana.showConnectIPModal = false
+                        CloseCurrentPopup.now()
+                    },
+                    DialogButton("Add", minWidth: 84, enabled: canAdd, isDefault: true) { [self] in
+                        let selProto: RemoteControlProtocol = isEPPC ? .programLinking : (isTimbuktu ? .timbuktu : .anaARD)
+                        let parsed = RemoteControlHost.parseAddressInput(
+                            ana.connectIPHostDraft,
+                            portText: ana.connectIPPortDraft,
+                            selectedProtocol: selProto
+                        )
+                        if !parsed.host.isEmpty {
+                            if let reason = PlatformBridge.validateTCPUDPAddress(parsed.host) {
+                                appState.showError(title: "The connection could not be made.", message: reason)
+                            } else {
+                                switch parsed.resolvedProtocol {
+                                case .anaARD:
+                                    ana.addUDPWorkstation(host: parsed.host, portString: "\(parsed.port)")
+                                case .timbuktu:
+                                    appState.addRemoteControlTimbuktuHost(host: parsed.host, port: parsed.port)
+                                case .programLinking:
+                                    appState.addRemoteControlEPPCHost(host: parsed.host, port: parsed.port)
+                                }
                             }
                         }
-                    }
-                    ana.showConnectIPModal = false
-                    CloseCurrentPopup.now()
-                }
-                .isDefault(true)
-            }
+                        ana.showConnectIPModal = false
+                        CloseCurrentPopup.now()
+                    },
+                ],
+                width: modalW
+            )
         }
     }
 
@@ -200,10 +201,13 @@ struct ANAActionModals: Screen {
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
         )
         PopupModal(
-            "Connect to Client###ana_password_modal", flags: modalFlags,
+            "Connect to Client###ana_password_modal",
+            flags: modalFlags,
             onDismiss: { ana.cancelPasswordPrompt() }
         ) { [self] in
+            let startX = UI.cursorPos.x
             let modalW: Float = 360
+            let fieldColX = startX + 80
             let pendingMachine = ana.machines.first(where: { $0.id == ana.pendingAuthMachineID })
             let name = pendingMachine?.endpoint.name ?? "Classic Mac"
 
@@ -216,16 +220,16 @@ struct ANAActionModals: Screen {
 
             Spacing()
             Text("User:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: 88)
-            SetNextItemWidth(modalW - 88)
+            SameLine(offsetFromStartX: fieldColX)
+            SetNextItemWidth(modalW - 80)
             InputText("##ana_user_input", text: ana.$usernameDraft)
 
             Text("Password:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: 88)
+            SameLine(offsetFromStartX: fieldColX)
             if UI.isWindowAppearing {
                 SetKeyboardFocusHere()
             }
-            SetNextItemWidth(modalW - 88)
+            SetNextItemWidth(modalW - 80)
             InputText(
                 "##ana_pwd_input",
                 text: ana.$passwordDraft,
@@ -239,24 +243,23 @@ struct ANAActionModals: Screen {
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
             }
 
-            Spacing()
-            let okW: Float = 84
-            let cancelW: Float = 84
-            SetCursorPosX(PlatinumForm.windowPadX + modalW - okW - cancelW - 8)
-            Button("Cancel", size: ImVec2(cancelW, 0)) { [self] in
-                ana.cancelPasswordPrompt()
-                ana.passwordPromptError = ""
-                CloseCurrentPopup.now()
-            }
-            SameLine(spacing: 8)
-            Button("Connect", size: ImVec2(okW, 0)) { [self] in
-                CloseCurrentPopup.now()
-                ana.submitPasswordPrompt { [self] iface in
-                    guard !iface.isEmpty, iface != "udp" else { return false }
-                    return appState.shouldUseHelper(forInterface: iface)
-                }
-            }
-            .isDefault(true)
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Cancel", minWidth: 84) { [self] in
+                        ana.cancelPasswordPrompt()
+                        ana.passwordPromptError = ""
+                        CloseCurrentPopup.now()
+                    },
+                    DialogButton("Connect", minWidth: 84, isDefault: true) { [self] in
+                        CloseCurrentPopup.now()
+                        ana.submitPasswordPrompt { [self] iface in
+                            guard !iface.isEmpty, iface != "udp" else { return false }
+                            return appState.shouldUseHelper(forInterface: iface)
+                        }
+                    },
+                ],
+                width: modalW
+            )
         }
     }
 
@@ -267,45 +270,45 @@ struct ANAActionModals: Screen {
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
         )
         PopupModal("Send Message###ana_send_message_modal", flags: modalFlags) { [self] in
+            let startX = UI.cursorPos.x
             let modalW: Float = 400
+            let fieldColX = startX + 72
             let targetName = ana.selectedMachine?.endpoint.name ?? "Selected Computer"
             Text("Send a text message to \"\(targetName)\":")
             Spacing()
 
             Text("Title:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: 72)
+            SameLine(offsetFromStartX: fieldColX)
             SetNextItemWidth(modalW - 72)
             InputText("##ana_msg_title", text: ana.$messageTitleDraft)
 
             Text("Message:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: 72)
+            SameLine(offsetFromStartX: fieldColX)
             SetNextItemWidth(modalW - 72)
             InputText("##ana_msg_body", text: ana.$messageBodyDraft)
 
-            Spacing()
-            let sendW: Float = 84
-            let cancelW: Float = 84
-            SetCursorPosX(PlatinumForm.windowPadX + modalW - sendW - cancelW - 8)
-            Button("Cancel", size: ImVec2(cancelW, 0)) { [self] in
-                ana.showSendMessageModal = false
-                CloseCurrentPopup.now()
-            }
-            SameLine(spacing: 8)
-            BeginDisabled(ana.messageBodyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) { [self] in
-                Button("Send", size: ImVec2(sendW, 0)) { [self] in
-                    if let m = ana.selectedMachine {
-                        ana.sendMessage(
-                            to: m,
-                            title: ana.messageTitleDraft,
-                            body: ana.messageBodyDraft,
-                            useHelper: useHelper(for: m)
-                        )
-                    }
-                    ana.showSendMessageModal = false
-                    CloseCurrentPopup.now()
-                }
-                .isDefault(true)
-            }
+            let canSend = !ana.messageBodyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Cancel", minWidth: 84) { [self] in
+                        ana.showSendMessageModal = false
+                        CloseCurrentPopup.now()
+                    },
+                    DialogButton("Send", minWidth: 84, enabled: canSend, isDefault: true) { [self] in
+                        if let m = ana.selectedMachine {
+                            ana.sendMessage(
+                                to: m,
+                                title: ana.messageTitleDraft,
+                                body: ana.messageBodyDraft,
+                                useHelper: useHelper(for: m)
+                            )
+                        }
+                        ana.showSendMessageModal = false
+                        CloseCurrentPopup.now()
+                    },
+                ],
+                width: modalW
+            )
         }
     }
 
@@ -316,38 +319,39 @@ struct ANAActionModals: Screen {
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
         )
         PopupModal("Lock Screen###ana_lock_modal", flags: modalFlags) { [self] in
+            let startX = UI.cursorPos.x
             let modalW: Float = 400
+            let fieldColX = startX + 76
             let targetName = ana.selectedMachine?.endpoint.name ?? "Selected Computer"
             Text("Lock the screen on \"\(targetName)\" with a curtain message:")
             Spacing()
 
             Text("Message:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: 76)
+            SameLine(offsetFromStartX: fieldColX)
             SetNextItemWidth(modalW - 76)
             InputText("##ana_lock_msg", text: ana.$lockMessageDraft)
 
-            Spacing()
-            let lockW: Float = 84
-            let cancelW: Float = 84
-            SetCursorPosX(PlatinumForm.windowPadX + modalW - lockW - cancelW - 8)
-            Button("Cancel", size: ImVec2(cancelW, 0)) { [self] in
-                ana.showLockModal = false
-                CloseCurrentPopup.now()
-            }
-            SameLine(spacing: 8)
-            Button("Lock", size: ImVec2(lockW, 0)) { [self] in
-                if let m = ana.selectedMachine {
-                    ana.setScreenLocked(
-                        for: m,
-                        locked: true,
-                        message: ana.lockMessageDraft,
-                        useHelper: useHelper(for: m)
-                    )
-                }
-                ana.showLockModal = false
-                CloseCurrentPopup.now()
-            }
-            .isDefault(true)
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Cancel", minWidth: 84) { [self] in
+                        ana.showLockModal = false
+                        CloseCurrentPopup.now()
+                    },
+                    DialogButton("Lock", minWidth: 84, isDefault: true) { [self] in
+                        if let m = ana.selectedMachine {
+                            ana.setScreenLocked(
+                                for: m,
+                                locked: true,
+                                message: ana.lockMessageDraft,
+                                useHelper: useHelper(for: m)
+                            )
+                        }
+                        ana.showLockModal = false
+                        CloseCurrentPopup.now()
+                    },
+                ],
+                width: modalW
+            )
         }
     }
 
@@ -365,14 +369,15 @@ struct ANAActionModals: Screen {
                 TextDisabled("No inventory report available.")
             }
 
-            Spacing()
-            let doneW: Float = 80
-            SetCursorPosX(PlatinumForm.windowPadX + modalW - doneW)
-            Button("OK", size: ImVec2(doneW, 0)) { [self] in
-                ana.showInventoryModal = false
-                CloseCurrentPopup.now()
-            }
-            .isDefault(true)
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("OK", minWidth: 80, isDefault: true) { [self] in
+                        ana.showInventoryModal = false
+                        CloseCurrentPopup.now()
+                    },
+                ],
+                width: modalW
+            )
         }
     }
 
@@ -388,22 +393,22 @@ struct ANAActionModals: Screen {
             Spacing()
             SetNextItemWidth(modalW)
             InputText("##ana_launch_name", text: ana.$launchAppDraft)
-            Spacing()
-            let btnW: Float = 84
-            SetCursorPosX(PlatinumForm.windowPadX + modalW - btnW * 2 - 8)
-            Button("Cancel", size: ImVec2(btnW, 0)) { [self] in
-                ana.showLaunchAppModal = false
-                CloseCurrentPopup.now()
-            }
-            SameLine(spacing: 8)
-            Button("Open", size: ImVec2(btnW, 0)) { [self] in
-                if let m = ana.selectedMachine {
-                    ana.openApplication(ana.launchAppDraft, on: m, useHelper: useHelper(for: m))
-                }
-                ana.showLaunchAppModal = false
-                CloseCurrentPopup.now()
-            }
-            .isDefault(true)
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Cancel", minWidth: 84) { [self] in
+                        ana.showLaunchAppModal = false
+                        CloseCurrentPopup.now()
+                    },
+                    DialogButton("Open", minWidth: 84, isDefault: true) { [self] in
+                        if let m = ana.selectedMachine {
+                            ana.openApplication(ana.launchAppDraft, on: m, useHelper: useHelper(for: m))
+                        }
+                        ana.showLaunchAppModal = false
+                        CloseCurrentPopup.now()
+                    },
+                ],
+                width: modalW
+            )
         }
     }
 
@@ -425,22 +430,22 @@ struct ANAActionModals: Screen {
                 Caption("Unsaved work on the remote Classic Mac may be lost.")
             }
 
-            Spacing()
-            let btnW: Float = 96
-            SetCursorPosX(PlatinumForm.windowPadX + modalW - btnW * 2 - 8)
-            Button("Cancel", size: ImVec2(btnW, 0)) { [self] in
-                ana.showPowerConfirmModal = false
-                CloseCurrentPopup.now()
-            }
-            SameLine(spacing: 8)
-            Button(actionName, size: ImVec2(btnW, 0)) { [self] in
-                if let m = ana.selectedMachine {
-                    ana.performPowerAction(ana.pendingPowerAction, on: m, useHelper: useHelper(for: m))
-                }
-                ana.showPowerConfirmModal = false
-                CloseCurrentPopup.now()
-            }
-            .isDefault(true)
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Cancel", minWidth: 96) { [self] in
+                        ana.showPowerConfirmModal = false
+                        CloseCurrentPopup.now()
+                    },
+                    DialogButton(actionName, minWidth: 96, isDefault: true) { [self] in
+                        if let m = ana.selectedMachine {
+                            ana.performPowerAction(ana.pendingPowerAction, on: m, useHelper: useHelper(for: m))
+                        }
+                        ana.showPowerConfirmModal = false
+                        CloseCurrentPopup.now()
+                    },
+                ],
+                width: modalW
+            )
         }
     }
 }
@@ -471,10 +476,9 @@ struct ANARemoteScreenView: Screen {
     @UIBuilder var body: Void {
         let displayW: Float = 640
         let displayH: Float = 480
-        let wellW: Float = displayW + 4
-        let wellH: Float = displayH + 4
         // Zero-padding window matching `MainWindowScreen`: WDEF 64 outer frame chrome is 13pt (6 left + 7 right).
-        let outerW: Float = wellW + 13
+        // The WDEF 64 window itself draws the single crisp sunken 3D Platinum well border around the framebuffer.
+        let outerW: Float = displayW + 13
 
         let hasRemoteModal = window.showSendMessageModal
             || window.showLockCurtainModal
@@ -519,10 +523,10 @@ struct ANARemoteScreenView: Screen {
             let contentOrigin = UI.cursorPos
             let stripHeight = RemoteToolbarMetrics.sunkenStripHeight
 
-            // Single-row Classic Mac OS 9 Platinum toolbar flush above a sunken content well (matching MainWindowScreen)
+            // Single-row Classic Mac OS 9 Platinum toolbar flush above the sunken content well (matching MainWindowScreen)
             RemoteControlToolbarBar(
                 windowKey: "ana_\(window.id.uuidString)",
-                totalWidth: wellW,
+                totalWidth: displayW,
                 computerName: window.computerName,
                 capture: window.capture,
                 isControlMode: window.isControlMode,
@@ -624,54 +628,40 @@ struct ANARemoteScreenView: Screen {
             }
             appState.pollANAAutoSyncClipboard(for: window)
 
-            // Recessed / sunken edge-to-edge 3D Platinum content well directly beneath the toolbar
+            // Edge-to-edge 1× native remote Mac framebuffer directly inside the WDEF 64 sunken content well
+            // (matching `MainWindowScreen` with zero redundant inner frame, zero double-border, and zero edge gaps).
             SetCursorPos(ImVec2(contentOrigin.x, contentOrigin.y + stripHeight))
             let screenOrigin = UI.cursorScreenPos
-            let isDark = UI.isDarkMode
-            let isControlling = window.isControlMode && !window.isScreenLocked
-            let accentCol = UI.platinumHighlightU32()
-            TapArea("##ana_remote_canvas_\(window.id.uuidString)", size: ImVec2(wellW, wellH), navFocusable: false) { [self] in
-                Canvas(width: wellW, height: wellH) { dl, rect in
+            TapArea("##ana_remote_canvas_\(window.id.uuidString)", size: ImVec2(displayW, displayH), navFocusable: false) { [self] in
+                Canvas(width: displayW, height: displayH) { dl, rect in
                     let x0 = rect.minX.rounded(.down)
                     let y0 = rect.minY.rounded(.down)
-                    let x1 = rect.maxX.rounded(.down)
-                    let y1 = rect.maxY.rounded(.down)
 
-                    // Dark sunken viewport matte
-                    dl.pointee.AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(0x16, 0x16, 0x1A, 0xFF), 0, 0)
+                    // Clip strictly to the exact 640×480 WDEF 64 interior rect so WindowBorderSize never
+                    // clips 1pt off the left/right edges of the framebuffer.
+                    dl.pointee.PushClipRect(ImVec2(x0, y0), ImVec2(x0 + displayW, y0 + displayH), false)
 
-                    // 1× native remote Mac framebuffer inset 2px inside the sunken well
+                    // Dark viewport matte (visible only before the first remote frame arrives)
+                    dl.pointee.AddRectFilled(
+                        ImVec2(x0, y0),
+                        ImVec2(x0 + displayW, y0 + displayH),
+                        IM_COL32(0x16, 0x16, 0x1A, 0xFF),
+                        0, 0
+                    )
+
+                    // 1× native remote Mac framebuffer flush against the WDEF 64 sunken well border
                     if window.screenTextureID != ImTextureID_Invalid {
                         dl.pointee.AddImage(
                             ImTextureRef(window.screenTextureID),
-                            ImVec2(x0 + 2, y0 + 2),
-                            ImVec2(x0 + 2 + displayW, y0 + 2 + displayH),
+                            ImVec2(x0, y0),
+                            ImVec2(x0 + displayW, y0 + displayH),
                             ImVec2(0, 0),
                             ImVec2(1, 1),
                             0xFFFFFFFF
                         )
                     }
 
-                    // Recessed 3D Platinum sunken well inner bevel:
-                    // Outer 1px sunken shadow on top/left + subtle highlight on bottom/right;
-                    // when actively controlling, highlight the inner rim with the active Platinum accent.
-                    let outerShadow = isDark ? IM_COL32(0x0A, 0x0A, 0x0E, 0xFF) : IM_COL32(0x66, 0x66, 0x6E, 0xFF)
-                    let outerHighlight = isDark ? IM_COL32(0x3A, 0x3A, 0x44, 0xFF) : IM_COL32(0xCC, 0xCC, 0xD2, 0xFF)
-                    CImGui_DrawListAddLine(dl, x0, y0 + 0.5, x1, y0 + 0.5, outerShadow, 1.0)
-                    CImGui_DrawListAddLine(dl, x0 + 0.5, y0, x0 + 0.5, y1, outerShadow, 1.0)
-                    CImGui_DrawListAddLine(dl, x0, y1 - 0.5, x1, y1 - 0.5, outerHighlight, 1.0)
-                    CImGui_DrawListAddLine(dl, x1 - 0.5, y0, x1 - 0.5, y1, outerHighlight, 1.0)
-
-                    let innerCol: ImU32 = isControlling
-                        ? accentCol
-                        : (isDark ? IM_COL32(0x18, 0x18, 0x20, 0xFF) : IM_COL32(0x28, 0x28, 0x30, 0xFF))
-                    dl.pointee.AddRect(
-                        ImVec2(x0 + 1, y0 + 1),
-                        ImVec2(x1 - 1, y1 - 1),
-                        innerCol,
-                        0, 0,
-                        1.0
-                    )
+                    dl.pointee.PopClipRect()
                 }
             }
             .onHover { [self] hovered in
@@ -689,6 +679,7 @@ struct ANARemoteScreenView: Screen {
                     to: window
                 )
             }
+            .styleVar(ImGuiStyleVar(ImGuiStyleVar_ItemSpacing.rawValue), ImVec2(0, 0))
 
             // Forward keyboard events when this Remote Screen window is focused and in Control mode.
             OnWindowFocused { [self] in
@@ -722,7 +713,7 @@ struct ANARemoteScreenView: Screen {
                 ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue),
                 ImVec2(8, 6)
             )
-            SetCursorPos(ImVec2(contentOrigin.x, contentOrigin.y + stripHeight + wellH))
+            SetCursorPos(ImVec2(contentOrigin.x, contentOrigin.y + stripHeight + displayH))
         }
         .styleVar(
             ImGuiStyleVar(ImGuiStyleVar_WindowPadding.rawValue),
@@ -734,8 +725,8 @@ struct ANARemoteScreenView: Screen {
 
     private func mappedRemoteCoords(origin: ImVec2, displayW: Float, displayH: Float) -> (x: UInt16, y: UInt16) {
         let mouse = UI.mousePos
-        let relX = max(0, min(1, (mouse.x - (origin.x + 2)) / max(1, displayW)))
-        let relY = max(0, min(1, (mouse.y - (origin.y + 2)) / max(1, displayH)))
+        let relX = max(0, min(1, (mouse.x - origin.x) / max(1, displayW)))
+        let relY = max(0, min(1, (mouse.y - origin.y) / max(1, displayH)))
         let rx = UInt16(min(max(0, Int(relX * Float(window.screenWidth))), max(0, window.screenWidth - 1)))
         let ry = UInt16(min(max(0, Int(relY * Float(window.screenHeight))), max(0, window.screenHeight - 1)))
         return (rx, ry)
@@ -839,40 +830,42 @@ struct ANARemoteScreenView: Screen {
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
         )
         PopupModal(popupID, flags: modalFlags) { [self] in
+            let startX = UI.cursorPos.x
             let modalW: Float = 380
+            let fieldColX = startX + 70
             Text("Send a text message to \"\(window.computerName)\":")
             Spacing()
             Text("Title:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: 70)
+            SameLine(offsetFromStartX: fieldColX)
             SetNextItemWidth(modalW - 70)
             InputText("##ana_wmsg_title", text: window.$messageTitleDraft)
 
             Text("Message:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: 70)
+            SameLine(offsetFromStartX: fieldColX)
             SetNextItemWidth(modalW - 70)
             InputText("##ana_wmsg_body", text: window.$messageBodyDraft)
 
-            Spacing()
-            let btnW: Float = 84
-            SetCursorPosX(PlatinumForm.windowPadX + modalW - btnW * 2 - 8)
-            Button("Cancel", size: ImVec2(btnW, 0)) { [self] in
-                window.showSendMessageModal = false
-                CloseCurrentPopup.now()
-            }
-            SameLine(spacing: 8)
-            Button("Send", size: ImVec2(btnW, 0)) { [self] in
-                if let m = machine {
-                    ana.sendMessage(
-                        to: m,
-                        title: window.messageTitleDraft,
-                        body: window.messageBodyDraft,
-                        useHelper: useHelper(for: m)
-                    )
-                }
-                window.showSendMessageModal = false
-                CloseCurrentPopup.now()
-            }
-            .isDefault(true)
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Cancel", minWidth: 84) { [self] in
+                        window.showSendMessageModal = false
+                        CloseCurrentPopup.now()
+                    },
+                    DialogButton("Send", minWidth: 84, isDefault: true) { [self] in
+                        if let m = machine {
+                            ana.sendMessage(
+                                to: m,
+                                title: window.messageTitleDraft,
+                                body: window.messageBodyDraft,
+                                useHelper: useHelper(for: m)
+                            )
+                        }
+                        window.showSendMessageModal = false
+                        CloseCurrentPopup.now()
+                    },
+                ],
+                width: modalW
+            )
         }
     }
 
@@ -889,27 +882,27 @@ struct ANARemoteScreenView: Screen {
             Spacing()
             SetNextItemWidth(modalW)
             InputText("##ana_wlock_msg", text: window.$curtainMessageDraft)
-            Spacing()
-            let btnW: Float = 84
-            SetCursorPosX(PlatinumForm.windowPadX + modalW - btnW * 2 - 8)
-            Button("Cancel", size: ImVec2(btnW, 0)) { [self] in
-                window.showLockCurtainModal = false
-                CloseCurrentPopup.now()
-            }
-            SameLine(spacing: 8)
-            Button("Lock", size: ImVec2(btnW, 0)) { [self] in
-                if let m = machine {
-                    ana.setScreenLocked(
-                        for: m,
-                        locked: true,
-                        message: window.curtainMessageDraft,
-                        useHelper: useHelper(for: m)
-                    )
-                }
-                window.showLockCurtainModal = false
-                CloseCurrentPopup.now()
-            }
-            .isDefault(true)
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Cancel", minWidth: 84) { [self] in
+                        window.showLockCurtainModal = false
+                        CloseCurrentPopup.now()
+                    },
+                    DialogButton("Lock", minWidth: 84, isDefault: true) { [self] in
+                        if let m = machine {
+                            ana.setScreenLocked(
+                                for: m,
+                                locked: true,
+                                message: window.curtainMessageDraft,
+                                useHelper: useHelper(for: m)
+                            )
+                        }
+                        window.showLockCurtainModal = false
+                        CloseCurrentPopup.now()
+                    },
+                ],
+                width: modalW
+            )
         }
     }
 
@@ -928,14 +921,15 @@ struct ANARemoteScreenView: Screen {
                 TextDisabled("No inventory report available.")
             }
 
-            Spacing()
-            let doneW: Float = 80
-            SetCursorPosX(PlatinumForm.windowPadX + modalW - doneW)
-            Button("OK", size: ImVec2(doneW, 0)) { [self] in
-                window.showInventoryModal = false
-                CloseCurrentPopup.now()
-            }
-            .isDefault(true)
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("OK", minWidth: 80, isDefault: true) { [self] in
+                        window.showInventoryModal = false
+                        CloseCurrentPopup.now()
+                    },
+                ],
+                width: modalW
+            )
         }
     }
 }

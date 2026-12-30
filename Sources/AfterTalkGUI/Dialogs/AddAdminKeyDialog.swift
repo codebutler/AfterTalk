@@ -17,7 +17,7 @@ import AfterTalkDaemon
 struct AddAdminKeyDialog: Screen {
     let appState: AppState
 
-    private let dialogWidth: Float = 472
+    private let dialogWidth: Float = 480
     private let windowFlags = ImGuiWindowFlags(
         ImGuiWindowFlags_NoResize.rawValue |
         ImGuiWindowFlags_NoCollapse.rawValue |
@@ -50,7 +50,7 @@ struct AddAdminKeyDialog: Screen {
                 rm.showAddAdminKeyModal = false
             }
 
-            let innerW = dialogWidth - 28
+            let innerW = UI.contentRegionAvail.x
             let startX = UI.cursorPos.x
             let rightEdge = startX + innerW
             let labelColX = PlatinumForm.labelColumnX(labels: ["Label:", "Role:"], startX: startX, gap: 10)
@@ -129,7 +129,6 @@ struct AddAdminKeyDialog: Screen {
                 }
             }
 
-            Spacing()
             let copyLabel = rm.adminKeyCopied ? "Copied!" : "Copy Key"
             DialogButtonBar(
                 leading: [
@@ -147,6 +146,7 @@ struct AddAdminKeyDialog: Screen {
                 width: innerW
             )
         }
+        .dialogPadding()
     }
 
     /// Updates the matching pending invite's role and label in `daemon.json` in place

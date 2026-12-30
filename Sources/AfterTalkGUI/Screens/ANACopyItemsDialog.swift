@@ -150,8 +150,6 @@ struct ANACopyItemsModal: Screen {
                 RadioButtonInt("Replace existing item", value: ana.$copyItemsConflictMode, buttonValue: 1)
             }
 
-            Spacing()
-
             // Authentic ANA 4.0 DITL 5800 button bar: Cancel, Copy and Open, Copy (default)
             let canSubmit = !ana.copyItemsSourcePathDraft
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -162,28 +160,22 @@ struct ANACopyItemsModal: Screen {
                 .isEmpty
             let enabled = canSubmit && !customPathInvalid
 
-            let cancelW: Float = 84
-            let copyOpenW: Float = 124
-            let copyW: Float = 84
-            let totalBtnsW = cancelW + copyOpenW + copyW + 16
-            SetCursorPosX(PlatinumForm.windowPadX + modalW - totalBtnsW)
-
-            Button("Cancel", size: ImVec2(cancelW, 0)) { [self] in
-                ana.discardStagedCopyItem()
-                trigger.value = false
-                CloseCurrentPopup.now()
-            }
-            SameLine(spacing: 8)
-            BeginDisabled(!enabled) { [self] in
-                Button("Copy and Open", size: ImVec2(copyOpenW, 0)) { [self] in
-                    performCopy(machine: resolvedMachine, copyAndOpen: true)
-                }
-                SameLine(spacing: 8)
-                Button("Copy", size: ImVec2(copyW, 0)) { [self] in
-                    performCopy(machine: resolvedMachine, copyAndOpen: false)
-                }
-                .isDefault(true)
-            }
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Cancel", minWidth: 84) { [self] in
+                        ana.discardStagedCopyItem()
+                        trigger.value = false
+                        CloseCurrentPopup.now()
+                    },
+                    DialogButton("Copy and Open", minWidth: 124, enabled: enabled) { [self] in
+                        performCopy(machine: resolvedMachine, copyAndOpen: true)
+                    },
+                    DialogButton("Copy", minWidth: 84, enabled: enabled, isDefault: true) { [self] in
+                        performCopy(machine: resolvedMachine, copyAndOpen: false)
+                    },
+                ],
+                width: modalW
+            )
         }
     }
 

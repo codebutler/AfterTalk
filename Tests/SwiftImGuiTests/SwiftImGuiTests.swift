@@ -327,6 +327,98 @@ struct LayoutPrimitiveTests {
         #expect(tight.trailingX[0] == 10 + 90 + 16)
         #expect(tight.trailingX[1] == tight.trailingX[0] + 70 + 10)
     }
+
+    @Test("DialogButtonBar.computeReservedHeight accounts for topSpacing and 3pt default-button clearance")
+    func dialogButtonBarComputeReservedHeight() {
+        #expect(DialogButtonBar.dialogWindowPadding.x == 12)
+        #expect(DialogButtonBar.dialogWindowPadding.y == 12)
+        #expect(DialogButtonBar.defaultTopSpacing == 12)
+        #expect(DialogButtonBar.defaultButtonSpacing == 12)
+        #expect(DialogButtonBar.defaultRingClearance == 3)
+
+        // Default button bar: 12pt top + 20pt button + 3pt default ring clearance = 35pt
+        #expect(DialogButtonBar.computeReservedHeight(frameHeight: 20) == 35)
+        // Non-default button bar: 12pt top + 20pt button + 0pt clearance = 32pt
+        #expect(DialogButtonBar.computeReservedHeight(frameHeight: 20, hasDefaultButton: false) == 32)
+        // Custom topSpacing = 0 and bottomInset = 0 (e.g. Setup Assistant etched chrome footer)
+        #expect(DialogButtonBar.computeReservedHeight(frameHeight: 20, topSpacing: 0, hasDefaultButton: true, bottomInset: 0) == 20)
+    }
+
+    @Test("DialogButtonBar headless vertical spacing and PopupModal default 12pt dialog padding")
+    func dialogButtonBarAndPopupModalPadding() {
+        withHeadlessImGuiContext {
+            var defaultDialogH: Float = 0
+            var plainDialogH: Float = 0
+            var topGapMeasured: Float = 0
+            var modalPadding = ImVec2(0, 0)
+
+            for frame in 0..<2 {
+                runHeadlessFrame {
+                    Window(
+                        "DefaultBarDialog",
+                        size: ImVec2(320, 0),
+                        flags: ImGuiWindowFlags(ImGuiWindowFlags_AlwaysAutoResize.rawValue)
+                    ) {
+                        Text("Prompt line")
+                        let afterPromptY = UI.cursorPos.y - UI.itemSpacing.y
+                        DialogButtonBar(trailing: [
+                            DialogButton("Cancel") {},
+                            DialogButton("OK", isDefault: true) {},
+                        ])
+                        let frameH = UI.frameHeight
+                        // Button top is (cursor after Dummy(3) - itemSpacing - 3 - frameH)
+                        let buttonTopY = (UI.cursorPos.y - UI.itemSpacing.y) - DialogButtonBar.defaultRingClearance - frameH
+                        topGapMeasured = buttonTopY - afterPromptY
+                        defaultDialogH = ImGui.GetWindowSize().y
+                    }
+                    .dialogPadding()
+
+                    Window(
+                        "PlainBarDialog",
+                        size: ImVec2(320, 0),
+                        flags: ImGuiWindowFlags(ImGuiWindowFlags_AlwaysAutoResize.rawValue)
+                    ) {
+                        Text("Prompt line")
+                        DialogButtonBar(trailing: [
+                            DialogButton("Cancel") {},
+                            DialogButton("OK", isDefault: false) {},
+                        ])
+                        plainDialogH = ImGui.GetWindowSize().y
+                    }
+                    .dialogPadding()
+
+                    Window("ModalHost", size: ImVec2(400, 300)) {
+                        if frame == 0 {
+                            let _ = ImGui.OpenPopup("StandardModal", 0)
+                        }
+                        PopupModal("StandardModal", flags: Int32(ImGuiWindowFlags_AlwaysAutoResize.rawValue)) {
+                            modalPadding = ImGui.GetStyle().pointee.WindowPadding
+                            Text("Inside modal")
+                            DialogButtonBar(trailing: [DialogButton("Done", isDefault: true) {}])
+                        }
+                    }
+                }
+            }
+
+            #expect(abs(topGapMeasured - DialogButtonBar.defaultTopSpacing) < 0.5)
+            // Default-ringed button bar adds exactly 3pt bottom clearance over non-default bar
+            #expect(abs((defaultDialogH - plainDialogH) - DialogButtonBar.defaultRingClearance) < 0.5)
+            #expect(modalPadding.x == 12 && modalPadding.y == 12)
+
+            // Hidden ImGui `##id` suffixes must never inflate measured button width
+            var plainBarBtnW: Float = 0
+            var idSuffixBarBtnW: Float = 0
+            runHeadlessFrame {
+                Window("IDMeasureCheck", size: ImVec2(360, 120)) {
+                    DialogButtonBar(trailing: [DialogButton("Close", minWidth: 76) {}])
+                    plainBarBtnW = ImGui.GetItemRectSize().x
+                    DialogButtonBar(trailing: [DialogButton("Close##very_long_unique_imgui_button_id_suffix", minWidth: 76) {}])
+                    idSuffixBarBtnW = ImGui.GetItemRectSize().x
+                }
+            }
+            #expect(abs(plainBarBtnW - idSuffixBarBtnW) < 0.5)
+        }
+    }
 }
 
 // MARK: - Headless Dear ImGui v1.93.1 Integration Tests

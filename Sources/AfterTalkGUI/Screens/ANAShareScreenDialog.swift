@@ -46,8 +46,10 @@ struct ANAShareScreenModal: Screen {
             ImGuiWindowFlags_AlwaysAutoResize.rawValue
         )
         PopupModal("Share Screen###ana_share_screen_modal", flags: modalFlags) { [self] in
+            let startX = UI.cursorPos.x
             let modalW: Float = 472
             let labelColW: Float = 72
+            let fieldColX = startX + labelColW
             let controlW: Float = modalW - labelColW
             let actionBtnW: Float = 82
             let machine = targetMachine()
@@ -72,7 +74,7 @@ struct ANAShareScreenModal: Screen {
             // Primary source selector (Display / Window / Active Remote Screen / Image File)
             let sourceItems = ["Display", "Window", "Active Remote Screen", "Image File..."]
             Text("Source:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: PlatinumForm.windowPadX + labelColW)
+            SameLine(offsetFromStartX: fieldColX)
             SetNextItemWidth(controlW)
             BeginDisabled(share.isSharing) {
                 Combo("##ana_share_source", currentItem: share.$sourceKindRaw, items: sourceItems)
@@ -86,7 +88,7 @@ struct ANAShareScreenModal: Screen {
                     ? [share.isRefreshingSources ? "(Scanning displays...)" : "(No displays detected)"]
                     : share.availableDisplays.map(\.name)
                 Text("Display:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: PlatinumForm.windowPadX + labelColW)
+                SameLine(offsetFromStartX: fieldColX)
                 BeginDisabled(share.isSharing || share.availableDisplays.isEmpty) {
                     SetNextItemWidth(controlW - actionBtnW - 6)
                     Combo("##ana_share_display", currentItem: share.$selectedDisplayIndex, items: displayItems)
@@ -112,7 +114,7 @@ struct ANAShareScreenModal: Screen {
                     return ["(No shareable windows found)"]
                 }()
                 Text("Window:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: PlatinumForm.windowPadX + labelColW)
+                SameLine(offsetFromStartX: fieldColX)
                 BeginDisabled(share.isSharing || share.availableWindows.isEmpty) {
                     SetNextItemWidth(controlW - actionBtnW - 6)
                     Combo("##ana_share_window", currentItem: share.$selectedWindowIndex, items: windowItems)
@@ -129,7 +131,7 @@ struct ANAShareScreenModal: Screen {
                     ? ["(No other remote screen windows open)"]
                     : remoteSources.map { "\($0.computerName) (\($0.screenWidth)×\($0.screenHeight))" }
                 Text("Screen:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: PlatinumForm.windowPadX + labelColW)
+                SameLine(offsetFromStartX: fieldColX)
                 SetNextItemWidth(controlW)
                 BeginDisabled(share.isSharing || remoteSources.isEmpty) {
                     Combo("##ana_share_remote_win", currentItem: share.$remoteWindowIndex, items: remoteNames)
@@ -137,7 +139,7 @@ struct ANAShareScreenModal: Screen {
 
             case .imageFile:
                 Text("Image:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: PlatinumForm.windowPadX + labelColW)
+                SameLine(offsetFromStartX: fieldColX)
                 BeginDisabled(share.isSharing) {
                     SetNextItemWidth(controlW - actionBtnW - 6)
                     InputTextWithHint("##ana_share_image_path", hint: "/path/to/image.png", text: share.$imageFilePath)
@@ -167,7 +169,7 @@ struct ANAShareScreenModal: Screen {
                 "256 Colors (8-bit Classic CLUT)",
             ]
             Text("Color:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: PlatinumForm.windowPadX + labelColW)
+            SameLine(offsetFromStartX: fieldColX)
             SetNextItemWidth(controlW)
             BeginDisabled(share.isSharing) {
                 Combo("##ana_share_quality", currentItem: share.$qualityIndex, items: qualityItems)
@@ -175,13 +177,13 @@ struct ANAShareScreenModal: Screen {
 
             let fpsItems = ["2 fps (Low Bandwidth)", "5 fps (Balanced)", "10 fps (Smooth)", "15 fps (Fast)"]
             Text("Rate:").alignTextToFramePadding()
-            SameLine(offsetFromStartX: PlatinumForm.windowPadX + labelColW)
+            SameLine(offsetFromStartX: fieldColX)
             SetNextItemWidth(controlW)
             BeginDisabled(share.isSharing) {
                 Combo("##ana_share_fps", currentItem: share.$fpsIndex, items: fpsItems)
             }
 
-            SetCursorPosX(PlatinumForm.windowPadX + labelColW)
+            SetCursorPosX(fieldColX)
             BeginDisabled(share.isSharing) {
                 Checkbox("Scale to fit Classic Mac display", value: share.$scaleToFit)
             }
@@ -211,37 +213,34 @@ struct ANAShareScreenModal: Screen {
                 }
             }
 
-            Spacing()
-
             // Standard Classic Mac OS 9 Dialog Button Bar (Cancel / Share or Stop Sharing)
-            let primaryW: Float = isSharingToThisMachine ? 116 : 84
-            let cancelW: Float = 84
-            SetCursorPosX(PlatinumForm.windowPadX + modalW - primaryW - cancelW - 8)
-            Button(share.isSharing ? "Close" : "Cancel", size: ImVec2(cancelW, 0)) { [self] in
-                share.showModal = false
-                CloseCurrentPopup.now()
-            }
-            SameLine(spacing: 8)
-            if isSharingToThisMachine {
-                Button("Stop Sharing", size: ImVec2(primaryW, 0)) { [self] in
-                    ana.stopShareScreen()
+            let primaryButton: DialogButton = {
+                if isSharingToThisMachine {
+                    return DialogButton("Stop Sharing", minWidth: 116, isDefault: true) { [self] in
+                        ana.stopShareScreen()
+                    }
                 }
-                .isDefault(true)
-            } else {
                 let canStart = machine != nil && !share.isSharing
-                BeginDisabled(!canStart) {
-                    Button("Share", size: ImVec2(primaryW, 0)) { [self] in
-                        if let m = machine {
-                            ana.startShareScreen(for: m, useHelper: useHelper(for: m))
-                            if ana.showPasswordModal {
-                                share.showModal = false
-                                CloseCurrentPopup.now()
-                            }
+                return DialogButton("Share", minWidth: 84, enabled: canStart, isDefault: true) { [self] in
+                    if let m = machine {
+                        ana.startShareScreen(for: m, useHelper: useHelper(for: m))
+                        if ana.showPasswordModal {
+                            share.showModal = false
+                            CloseCurrentPopup.now()
                         }
                     }
-                    .isDefault(true)
                 }
-            }
+            }()
+            DialogButtonBar(
+                trailing: [
+                    DialogButton(share.isSharing ? "Close" : "Cancel", minWidth: 84) { [self] in
+                        share.showModal = false
+                        CloseCurrentPopup.now()
+                    },
+                    primaryButton,
+                ],
+                width: modalW
+            )
         }
     }
 }

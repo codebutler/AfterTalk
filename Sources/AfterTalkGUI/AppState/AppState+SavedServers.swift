@@ -132,7 +132,6 @@ extension AppState {
 
     /// Restore fields from a saved server and initiate connection
     func connectSavedServer(_ saved: SavedServer) {
-        stopDiscovery()
         loginMode = saved.isGuest ? 0 : 1
         username = saved.username
         if saved.hasSavedPassword && !saved.isGuest {
@@ -219,6 +218,7 @@ extension AppState {
             return
         }
 
+        pauseDiscoveryIfLinkIsExclusive(for: selection)
         if !saved.isGuest && password.isEmpty {
             loginServer = selection
             SetWindowFocus.now(AfterTalkWindowID.login)

@@ -47,7 +47,7 @@ struct MountedVolumesScreen: Screen {
             Spacing()
 
             let showStatusRow = !fskit.errorMessage.isEmpty || !fskit.statusMessage.isEmpty
-            let bottomReserve: Float = showStatusRow ? 58 : 38
+            let bottomReserve: Float = DialogButtonBar.reservedHeight(hasDefaultButton: false) + (showStatusRow ? 22 : 0)
 
             if fskit.mountedVolumes.isEmpty {
                 Child("##mounted_volumes_empty", size: ImVec2(-1, -bottomReserve),
@@ -141,10 +141,6 @@ struct MountedVolumesScreen: Screen {
                 }
             }
 
-            Spacing()
-            Separator()
-            Spacing()
-
             let selected = fskit.selectedMountEntry
             DialogButtonBar(
                 leading: [
@@ -159,8 +155,7 @@ struct MountedVolumesScreen: Screen {
                     DialogButton(labels.mountedVolumesUnmountAction, minWidth: 80, enabled: selected != nil) {
                         if let entry = selected { fskit.unmountVolume(entry) }
                     }
-                ],
-                spacing: 8
+                ]
             )
         }
     }
