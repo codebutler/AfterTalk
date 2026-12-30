@@ -12,7 +12,7 @@
 //   frameless 14x14/16x16 service icons with instant Platinum tooltips, OS-era Mac icons)
 // - Accent-derived Platinum selection + keyboard-only `focus-visible` ring + full spatial
 //   arrow/Tab/Enter/Cmd+I/Shift+F10/Esc/+/-/0 keyboard accessibility
-// - Live 6x6 pixel square packet pulses & 5x5 transceiver LEDs (0% idle CPU when quiet)
+// - Live 5x5pt (4x4pt bead + subtle theme-aware rim) packet pulses & transceiver LEDs (0% idle CPU when quiet)
 // - #349 capability-aware right-click context menu + double-click / Cmd+I Platinum Get Info modal
 
 import Foundation
@@ -1475,6 +1475,28 @@ struct NetworkMapView: Screen {
         }
     }
 
+    /// Theme-aware contrast knockout rim drawn behind a `5x5pt` packet pulse bead.
+    /// Light Platinum uses a crisp `#FFFFFF` knockout; Dark Platinum uses a deep `#141820`
+    /// dark-canvas knockout (avoiding a harsh white box on the dark dither canvas).
+    private func pulseRimColor(dark: Bool) -> ImU32 {
+        dark ? IM_COL32(0x14, 0x18, 0x20, 0xFF) : IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
+    }
+
+    /// Bright fabric-accent core color for a `4x4pt` traveling packet pulse bead.
+    /// In Dark Platinum, the core is lifted slightly brighter than the wire's `fabricColor`
+    /// so active beads glide cleanly as crisp glowing packets even along a same-fabric spine.
+    private func pulseCoreColor(_ fabric: NetworkMapFabric, dark: Bool) -> ImU32 {
+        guard dark else { return fabricColor(fabric, dark: false) }
+        switch fabric {
+        case .etherTalk: return IM_COL32(0x88, 0xB0, 0xFF, 0xFF)
+        case .localTalk: return IM_COL32(0xFF, 0xB6, 0x6E, 0xFF)
+        case .tcpIP:     return IM_COL32(0xC0, 0xCC, 0xDF, 0xFF)
+        case .p2p:       return IM_COL32(0xCC, 0xB3, 0xFF, 0xFF)
+        case .router:    return IM_COL32(0xF5, 0xD5, 0x72, 0xFF)
+        case .arap:      return IM_COL32(0x74, 0xE6, 0xB4, 0xFF)
+        }
+    }
+
     static func iconTexture(for kind: NetworkMapIconKind, dark: Bool) -> ImTextureID {
         let icons = SystemIconTextures.shared
         switch kind {
@@ -1679,15 +1701,32 @@ struct NetworkMapView: Screen {
             )
         }
 
-        // 4. Live hard-edged 6x6 pixel square packet pulses gliding along exact 90° wires (1.0x world space)
+        // 4. Live sleek 5x5pt packet pulses (4x4pt fabric-accent bead + 0.5pt theme-aware rim)
+        //    gliding along exact 90° wires in 1.0x world space (matches 5x5pt tap-dot scale)
+        let pulseOuterHalf: Float = 2.5
+        let pulseCoreHalf: Float = 2.0
+        let pulseRim = pulseRimColor(dark: isDark)
         for pulse in mapState.activePulses {
             let worldPt = NetworkMapLayout.interpolate(path: pulse.path, at: pulse.progress)
             let px = Float(worldPt.x)
             let py = Float(worldPt.y)
-            let col = fabricColor(pulse.fabric, dark: isDark)
-            let white = IM_COL32(0xFF, 0xFF, 0xFF, 0xFF)
-            CImGui_DrawListAddRectFilled(dl, px - 4, py - 4, px + 4, py + 4, white)
-            CImGui_DrawListAddRectFilled(dl, px - 3, py - 3, px + 3, py + 3, col)
+            let col = pulseCoreColor(pulse.fabric, dark: isDark)
+            CImGui_DrawListAddRectFilled(
+                dl,
+                px - pulseOuterHalf,
+                py - pulseOuterHalf,
+                px + pulseOuterHalf,
+                py + pulseOuterHalf,
+                pulseRim
+            )
+            CImGui_DrawListAddRectFilled(
+                dl,
+                px - pulseCoreHalf,
+                py - pulseCoreHalf,
+                px + pulseCoreHalf,
+                py + pulseCoreHalf,
+                col
+            )
         }
 
         // 5. Ultra-clean Platinum node cards in 1.0x world space

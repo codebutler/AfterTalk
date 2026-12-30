@@ -37,7 +37,7 @@ enum NetworkMapLEDMode: Equatable {
     case rx
 }
 
-/// Active 6x6 square packet pulse traveling smoothly along an exact 90° orthogonal wire path.
+/// Active 5x5pt square packet pulse traveling smoothly along an exact 90° orthogonal wire path.
 struct NetworkMapPacketPulse {
     let path: [NetworkMapPoint]
     let fabric: NetworkMapFabric
@@ -288,7 +288,7 @@ final class NetworkMapViewState {
         nodeLEDs[nodeID] = (mode: mode, remaining: Self.ledBlinkSeconds)
     }
 
-    /// Spawns a traveling 6x6 square packet pulse from Hub -> target node (and optional return reply).
+    /// Spawns a traveling 5x5pt square packet pulse from Hub -> target node (and optional return reply).
     func firePulse(toNodeID nodeID: String, layout: NetworkMapLayout, roundTrip: Bool = true) {
         guard let rawPath = layout.wirePath(fromHubTo: nodeID), rawPath.count >= 2 else { return }
         let targetNode = layout.nodes.first(where: { $0.id == nodeID })?.node
