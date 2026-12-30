@@ -13,6 +13,35 @@ import {
 import { ETHER_RING_BYTES, createEtherRingWriter } from './basilisk-ether-ring.mjs';
 import { toMacKeyCode } from './basilisk-keymap.mjs';
 
+/**
+ * Readdresses an EtherTalk Phase 2 zone multicast to the cable-wide AppleTalk broadcast
+ * address (`09:00:07:ff:ff:ff`); any other frame is returned unchanged.
+ *
+ * Works around a Snow bug. AfterTalk's router sends NBP `LkUp`s to the zone multicast
+ * `09:00:07:00:00:00`..`:fc` (Inside AppleTalk, 2nd Ed., Ch. 3 p. 3-10, Fig. 3-4). The guest's
+ * DaynaPORT driver v1.2.2 (System file `DRVR` 62 `.ENET0`, code at 0x1662) subscribes with one
+ * SCSI command 0x0D carrying every group, 6 bytes each: `09:00:07:ff:ff:ff`, then the zone's.
+ * Snow joins only the first, so lookups never reached the guest and it was missing from
+ * AfterTalk's Network Map. Remove this once Snow honors the whole list.
+ *
+ * This widens only the link-level address. The NBP tuple still names its zone, and nodes
+ * must already ignore lookups for other zones (Ch. 8 p. 8-10, "Zone multicasting").
+ *
+ * @param {Uint8Array} frame Raw Ethernet frame (never modified)
+ * @returns {Uint8Array}
+ */
+export function widenZoneMulticast(frame) {
+  // Only the last byte varies: the zone-name checksum modulo 253 (0x00..0xfc).
+  const isZoneMulticast =
+    frame.byteLength >= 14
+    && frame[0] === 0x09 && frame[1] === 0x00 && frame[2] === 0x07
+    && frame[3] === 0x00 && frame[4] === 0x00 && frame[5] <= 0xfc;
+  if (!isZoneMulticast) return frame;
+  const widened = frame.slice();
+  widened.fill(0xff, 3, 6);
+  return widened;
+}
+
 function createSnowAudioBridge() {
   const channel = new MessageChannel();
   let ctx = null;
@@ -388,7 +417,7 @@ export async function startSnowMachine({
   return {
     receiveEthernet(frameBytes) {
       if (!alive) return;
-      etherWriter.push(frameBytes);
+      etherWriter.push(widenZoneMulticast(frameBytes));
     },
     getEthernetMac() {
       return etherMac;
