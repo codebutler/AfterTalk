@@ -326,14 +326,14 @@ struct HyperCardStackDecoderTests {
             data.append(header)
             data.append(body)
         }
-        // A page of 65,535 entries: card 2002 first, card 2001 last, and unknown cards between them.
+        // A page of 250,000 entries: card 2002 first, card 2001 last, and unknown cards between them.
         var page = Data()
-        for index in 0..<65_535 {
-            page.appendUInt32BE(index == 0 ? 2002 : index == 65_534 ? 2001 : 9)
+        for index in 0..<250_000 {
+            page.appendUInt32BE(index == 0 ? 2002 : index == 249_999 ? 2001 : 9)
             page.appendUInt16BE(0)
         }
         appendBlock("PAGE", id: 77, header: Data(count: 8), body: page)
-        // A list of 4,096 entries that all name it. Later LIST blocks replace earlier ones.
+        // A list of 4,096 entries that all name it and give no card count, so the whole page is read. Later LIST blocks replace earlier ones.
         var listHeader = Data()
         listHeader.appendUInt32BE(4_096)
         listHeader.append(Data(count: 8))
@@ -342,13 +342,13 @@ struct HyperCardStackDecoderTests {
         listHeader.append(Data(count: 16))
         var entry = Data()
         entry.appendUInt32BE(77)
-        entry.appendUInt16BE(0xFFFF)
+        entry.appendUInt16BE(0)
         appendBlock("LIST", id: 78, header: listHeader, body: Data((0..<4_096).flatMap { _ in entry }))
 
-        // Reading the page for every entry takes 268 million steps, which is minutes in a debug build.
+        // Reading the page for every entry takes 1 billion steps: over a minute in a debug build, against a fraction of a second.
         let start = ContinuousClock.now
         let stack = try #require(HyperCardStackDecoder.decode(data))
-        #expect(ContinuousClock.now - start < .seconds(20))
+        #expect(ContinuousClock.now - start < .seconds(10))
         #expect(stack.cards.map(\.id) == [2002, 2001])
     }
 }
