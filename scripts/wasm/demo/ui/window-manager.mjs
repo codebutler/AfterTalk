@@ -1,5 +1,5 @@
 // ui/window-manager.mjs
-// Floating Platinum window z-order, drag handling, and bottom taskbar button rendering.
+// Floating Platinum window z-order, drag/resize handling, and bottom taskbar button rendering.
 
 export class DesktopWindowManager {
   constructor(stageEl) {
@@ -10,7 +10,12 @@ export class DesktopWindowManager {
     this.onFocusChange = null;
   }
 
-  register(id, el, { onClose } = {}) {
+  /**
+   * `onResize({ w, h, maxW, maxH })` makes the window resizable via its
+   * `.mac-resize-handle` grow box: it receives the requested outer size plus the
+   * largest size that stays on the stage, and applies whatever size it accepts.
+   */
+  register(id, el, { onClose, onResize } = {}) {
     this.windows.set(id, { el, onClose });
     const titlebar = el.querySelector('.mac-titlebar');
     const closeBtn = el.querySelector('.mac-close-box');
@@ -58,6 +63,37 @@ export class DesktopWindowManager {
       titlebar.addEventListener('pointerup', endDrag);
       titlebar.addEventListener('pointercancel', endDrag);
     }
+
+    const resizeHandle = el.querySelector('.mac-resize-handle');
+    if (resizeHandle && onResize) this.attachResize(id, el, resizeHandle, onResize);
+  }
+
+  attachResize(id, el, handle, onResize) {
+    let start = null;
+
+    handle.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      e.preventDefault();
+      this.focus(id);
+      start = { x: e.clientX, y: e.clientY, w: el.offsetWidth, h: el.offsetHeight };
+      handle.setPointerCapture?.(e.pointerId);
+    });
+
+    handle.addEventListener('pointermove', (e) => {
+      if (!start) return;
+      onResize({
+        w: start.w + (e.clientX - start.x),
+        h: start.h + (e.clientY - start.y),
+        // A window already hanging off the stage keeps its size instead of jumping smaller.
+        maxW: Math.max(start.w, this.stageEl.clientWidth - el.offsetLeft - 8),
+        maxH: Math.max(start.h, this.stageEl.clientHeight - el.offsetTop - 8),
+      });
+    });
+
+    const endResize = () => { start = null; };
+    handle.addEventListener('pointerup', endResize);
+    handle.addEventListener('pointercancel', endResize);
   }
 
   unregister(id) {

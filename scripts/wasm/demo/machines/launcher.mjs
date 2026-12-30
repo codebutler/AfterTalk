@@ -4,7 +4,11 @@
 
 import { startBasiliskMachine } from '../basilisk-host.mjs';
 import { startSnowMachine } from '../snow-host.mjs';
-import { computeMachineWindowPlacement, selectMainAfterTalkRect } from '../ui/desktop-layout.mjs';
+import {
+  computeMachineWindowPlacement,
+  computeResizedMachineBox,
+  selectMainAfterTalkRect,
+} from '../ui/desktop-layout.mjs';
 
 export function resolveAssetBase(manifest) {
   const params = new URLSearchParams(location.search);
@@ -145,8 +149,6 @@ export function createMachineLauncher({
     });
     winEl.style.left = `${placement.x}px`;
     winEl.style.top = `${placement.y}px`;
-    winEl.style.width = `${placement.outerW}px`;
-    const canvasScaledClass = placement.scale < 1 ? ' is-scaled' : '';
 
     winEl.innerHTML = `
       <div class="mac-titlebar">
@@ -156,8 +158,8 @@ export function createMachineLauncher({
         <div class="mac-title-stripes"></div>
         <span class="mac-led" title="EtherTalk LAN Activity"></span>
       </div>
-      <div class="mac-window-body machine-body" style="width:${placement.bodyW}px;height:${placement.bodyH}px;">
-        <canvas class="machine-canvas${canvasScaledClass}" width="${macW}" height="${macH}" tabindex="0"></canvas>
+      <div class="mac-window-body machine-body">
+        <canvas class="machine-canvas" width="${macW}" height="${macH}" tabindex="0"></canvas>
         <div class="machine-boot-cover">
           <div class="machine-boot-box">
             <img src="${spec.icon}" alt="" width="32" height="32" />
@@ -170,10 +172,20 @@ export function createMachineLauncher({
         <span class="machine-hw-label">${spec.subtitle}</span>
         <span class="machine-net-label">EtherTalk: initializing…</span>
       </div>
+      <div class="mac-resize-handle" title="Resize ${spec.name}"></div>
     `;
 
     stageEl.appendChild(winEl);
     const canvas = winEl.querySelector('.machine-canvas');
+    const bodyEl = winEl.querySelector('.machine-body');
+    const applyBox = (box) => {
+      winEl.style.width = `${box.outerW}px`;
+      bodyEl.style.width = `${box.bodyW}px`;
+      bodyEl.style.height = `${box.bodyH}px`;
+      // Whole multiples stay pixel-sharp; fractional scales are smoothed.
+      canvas.classList.toggle('is-scaled', !Number.isInteger(box.scale));
+    };
+    applyBox(placement);
     const bootCover = winEl.querySelector('.machine-boot-cover');
     const bootSub = winEl.querySelector('.machine-boot-sub');
     const netLabel = winEl.querySelector('.machine-net-label');
@@ -198,6 +210,15 @@ export function createMachineLauncher({
 
     wm.register(winId, winEl, {
       onClose: () => { void stopMachine(machineId, { savePram: true }); },
+      // The canvas backing store tracks the guest's current video mode.
+      onResize: ({ w, h, maxW, maxH }) => applyBox(computeResizedMachineBox({
+        nativeW: canvas.width,
+        nativeH: canvas.height,
+        outerW: w,
+        outerH: h,
+        maxOuterW: maxW,
+        maxOuterH: maxH,
+      })),
     });
     wm.focus(winId);
     onMachinesChanged?.();
