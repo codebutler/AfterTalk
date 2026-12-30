@@ -32,7 +32,7 @@ Avoid passing passwords directly on the command line (where they appear in proce
 | Environment variable | Used by |
 | --- | --- |
 | `AFTERTALK_PASSWORD` | `aft afp connect`, `aft afp unpack`, `aft afp backup`, `aft afp mount`, `aft afp passwd` (current password), `aft ana`, `aft timbuktu`, `aft ppc` |
-| `AFTERTALK_VOLUME_PASSWORD` | `aft afp backup` (password-protected AFP volumes) |
+| `AFTERTALK_VOLUME_PASSWORD` | `aft afp connect`, `aft afp mount`, `aft afp unpack`, `aft afp backup` (password-protected AFP volumes) |
 | `AFTERTALK_NEW_PASSWORD` | `aft afp passwd` (new password) |
 | `AFTERTALK_SERVER_PASSWORD` | `aft afp serve --auth-user` |
 | `AFTERTALK_ARAP_PASSWORD` | `aft talk arap` and `aft talk dialin` |
@@ -66,7 +66,7 @@ Discover zones and services, resolve addresses, send AEP echo pings, inspect liv
 | `aft talk info <target>` | Multi-protocol Remote Computer / Printer Get Info probe (NBP, AARP/OUI, AEP, AFP, ANA, Timbuktu, PPC, PAP, optional Finder AE) | `--zone <zone>`, `--tcp`, `--port <port>`, `--ping-count <n>`, `--timeout <sec>`, `--deep`, `-u, --user <name>`, `--password-stdin`, `--json` |
 | `aft talk sniff` | Live AppleTalk packet dissector | `--filter <aarp,rtmp,zip,nbp,atp,asp,pap,aep,adsp,ddp>`, `-c, --count <n>`, `--hex` |
 | `aft talk tashtalk` | Probe attached USB serial ports via TashTalk v2 Self-ID (`0x04`) | `--device <path>`, `--timeout-ms <400>`, `--json` |
-| `aft talk dialin` *(alias: `arap`)* | Run unified ARAP 1.0/2.0 & PPP dial-in server over serial or TCP | `--protocol <auto\|arap\|ppp>`, `--ppp`, `--serial <dev>`, `--list-serial-ports`, `--baud <rate>`, `--no-flow-control`, `--tcp-port <port>`, `--tcp-host <ip>`, `--modem-answer`, `--modem-init <AT>`, `--guest`, `--user <name>`, `--password <pass>`, `--password-stdin`, `--zone <zone>`, `--network <net>`, `--server-name <name>`, `--banner <text>`, `--max-connect-time <sec>`, `--ppp-subnet <cidr>`, `--ppp-gateway <ip>`, `--ppp-pool-start <ip>`, `--ppp-pool-end <ip>`, `--ppp-dns <ip>`, `--ppp-secondary-dns <ip\|none>`, `--ppp-auth <auto\|pap\|chap\|none>`, `--ppp-mru <bytes>`, `--no-icmp-proxy`, `--bridge-port <spec>` |
+| `aft talk dialin` *(alias: `arap`)* | Run unified ARAP 1.0/2.0 & PPP dial-in server over serial or TCP | `--protocol <auto\|arap\|ppp>`, `--ppp`, `--serial <dev>`, `--list-serial-ports`, `--baud <rate>`, `--no-flow-control`, `--tcp-port <port>`, `--tcp-host <ip>`, `--modem-answer`, `--modem-init <AT>`, `--guest`, `--user <name>`, `--password <pass>`, `--password-stdin`, `--zone <zone>`, `--network <net>`, `--server-name <name>`, `--banner <text>`, `--max-connect-time <sec>`, `--ppp-subnet <cidr>`, `--ppp-gateway <ip>`, `--ppp-pool-start <ip>`, `--ppp-pool-end <ip>`, `--ppp-dns <ip>`, `--ppp-secondary-dns <ip\|none>`, `--ppp-auth <auto\|pap\|chap\|none>`, `--ppp-mru <bytes>`, `--no-icmp-proxy`, `--host-port <port>` (repeatable), `--bridge-port <spec>` |
 
 ```bash
 # Discover every AppleTalk entity across all zones on en0
@@ -101,8 +101,8 @@ Connect to classic AFP 1.1–3.2 servers, share local folders, change AFP user p
 Open an interactive AFP prompt or execute a single command and exit.
 
 - **Connection:** `-H, --host <host|net.node.socket>` (required), `-p, --port <548>`, `--transport`, `-i, --interface`, `--ltoudp`, `--ltoudp-group <239.192.76.84>`, `--ltoudp-port <1954>`, `--serial-device`, `--aurp`, `--local-node`
-- **Authentication:** `-u, --user <name>`, `--password-stdin` (or `AFTERTALK_PASSWORD`, `-P/--pass`), `-g, --guest`, `--uam <guest|cleartext|randnum|2way|dhcast128|dhx2>`
-- **Volume & execution:** `-v, --volume <name>`, `--volume-password <pass>`, `--list-volumes`, `-c, --command <cmd>`, `--read-only`
+- **Authentication:** `-u, --user <name>`, `--password-stdin` (or `AFTERTALK_PASSWORD`, `-P/--pass`), `-g, --guest`, `--uam <guest|cleartext|randnum|2way|dhcast128|dhx2>`. If a server accepts passwords only unencrypted, `aft` does not send yours unless you pass `--uam cleartext`.
+- **Volume & execution:** `-v, --volume <name>`, `--volume-password <pass>` (or `AFTERTALK_VOLUME_PASSWORD`), `--list-volumes`, `-c, --command <cmd>`, `--read-only`
 
 ```bash
 # Interactive session over TCP/IP
@@ -151,8 +151,8 @@ Run a headless AppleShare / AFP 1.1–3.2 server over EtherTalk, LToUDP, TashTal
   - `--proxy-volume <afp://[user[:pass]@]host[:port]/VolumeName[?name=DisplayName&ro=1]>` (repeatable) — bridge a remote AFP-over-TCP server (Mac OS X 10.6+, Netatalk, NAS) to Classic Macs with zero host mounting
 - **Identity & network:** `--name <AfterTalk>`, `--transport <ethertalk|ltoudp|tashtalk|tcp>`, `-i, --interface`, `--ltoudp`, `--ltoudp-group <239.192.76.84>`, `--ltoudp-port <1954>`, `--serial-device`, `--local-node`, `--network <65280>`, `--tcp`, `--tcp-only`, `--tcp-host <0.0.0.0>`, `--tcp-port <548>` (`--port`), `--no-bonjour`, `--no-slp`
 - **Time Machine & quotas:** `--time-machine` (advertise writable `--volume` shares as native Time Machine `_adisk._tcp` targets via Bonjour; enables TCP/DSI automatically and cannot be combined with `--read-only`), `--quota-mb <MB>` (optional per-volume maximum capacity reported in `FPGetVolParms` and enforced on writes)
-- **Access & policies:** `--read-only`, `--auth-user <user>`, `--auth-pass <pass>` (or `AFTERTALK_SERVER_PASSWORD`), `--no-guest`, `--allow-change-password` / `--no-allow-change-password`, `--login-message <text>`, `--min-password-length <n>`, `--disallow-same-password`
-- **Real-hardware quirk guards:** `--legacy-volume-cap <none|2gb|4gb>`, `--uam-policy <uniform|strict-tcp|modern-tcp>`, `--appletalk-uams <list>`, `--tcp-uams <list>`, `--mac-encoding <macroman|shift-jis>`, `--unicode-normalization <nfc|nfd|preserve>`, `--fix-a-fork`
+- **Access & policies:** `--read-only`, `--auth-user <user>`, `--auth-pass <pass>` (or `AFTERTALK_SERVER_PASSWORD`), `--no-guest`, `--guest-write` (guests may otherwise only read), `--allow-change-password` / `--no-allow-change-password`, `--login-message <text>`, `--min-password-length <n>`, `--disallow-same-password`
+- **Real-hardware quirk guards:** `--legacy-volume-cap <none|2gb|4gb>`, `--uam-policy <uniform|all|strict-tcp|modern-tcp>` (`uniform`, the default, leaves Cleartext out on TCP/IP), `--appletalk-uams <list>`, `--tcp-uams <list>`, `--mac-encoding <macroman|shift-jis>`, `--unicode-normalization <nfc|nfd|preserve>`, `--fix-a-fork`
 
 ```bash
 AFTERTALK_SERVER_PASSWORD="secret" aft afp serve \
@@ -186,8 +186,8 @@ AFTERTALK_PASSWORD="secret" aft afp unpack ~/Downloads/Marathon.img.sit.hqx "/Ga
 
 ### `aft afp passwd` & `aft afp mount`
 
-- **`aft afp passwd`** changes an account password on a remote AFP server (`-H/--host`, `-u/--user`, `--old-password` / `AFTERTALK_PASSWORD`, `--new-password` / `AFTERTALK_NEW_PASSWORD`, `--uam`, plus transport flags).
-- **`aft afp mount <mount-point>`** mounts a remote AFP volume via **FUSE 3** on Linux (accepts the same host/auth/transport/volume flags as `connect` except `--uam`, plus `--read-only` and `--allow-other`). On macOS 26+, use `mount -F -t aft` as shown in [Mounting shared disks](/AfterTalk/docs/file-sharing/#mounting-shared-disks).
+- **`aft afp passwd`** changes an account password on a remote AFP server (`-H/--host`, `-u/--user`, `--old-password` / `AFTERTALK_PASSWORD`, `--new-password` / `AFTERTALK_NEW_PASSWORD`, `--uam`, `--allow-cleartext-password` for a server that accepts passwords only unencrypted, plus transport flags).
+- **`aft afp mount <mount-point>`** mounts a remote AFP volume via **FUSE 3** on Linux (accepts the same host/auth/transport/volume flags as `connect` except `--uam`, plus `--allow-cleartext-password`, `--read-only` and `--allow-other`, which lets other local users read the volume but not write to it). On macOS 26+, use `mount -F -t aft` as shown in [Mounting shared disks](/AfterTalk/docs/file-sharing/#mounting-shared-disks).
 
 ```bash
 mkdir -p "$HOME/MacShare"
@@ -353,7 +353,7 @@ aft proxy serve --port 1984 --transform retro \
 
 Give LocalTalk or AppleTalk-only Macs IPv4 internet access using zero-root userspace NAT.
 
-- **`aft macip start`**: `-i/--interface <iface|ltoudp|tashtalk:///dev/...>`, `--subnet <192.168.199.0/24>`, `--gateway-ip <ip>`, `--pool-start <ip>`, `--pool-end <ip>`, `--dns <ip>`, `--secondary-dns <ip>`, `--name <AfterTalk MacIP>`, `--zone <*>`, `--socket <72>`, `--mtu <576>`, `--lease-duration <3600>`, `--no-icmp-proxy`.
+- **`aft macip start`**: `-i/--interface <iface|ltoudp|tashtalk:///dev/...>`, `--subnet <192.168.199.0/24>`, `--gateway-ip <ip>`, `--pool-start <ip>`, `--pool-end <ip>`, `--dns <ip>`, `--secondary-dns <ip>`, `--name <AfterTalk MacIP>`, `--zone <*>`, `--socket <72>`, `--mtu <576>`, `--lease-duration <3600>`, `--no-icmp-proxy`, `--host-port <port>` (repeatable, 1-65535; lets clients reach a service on a non-standard port of this computer).
 
 ```bash
 aft macip start --interface en0 --subnet 192.168.199.0/24 --dns 1.1.1.1
@@ -448,7 +448,7 @@ Inspect, encode, decode, and extract Classic Mac files locally without a network
 
 Expose AfterTalk tools to AI assistants via `stdio` (auto-bridging to the running AfterTalk desktop app when available) or Streamable HTTP. See [Connect an assistant with MCP](/AfterTalk/docs/mcp/).
 
-- **Key flags:** `--profile <all|core|services|p2p|mounts|remote|gui>`, `--read-only`, `--standalone`, `--require-gui`, `--socket <path>`, `--default-interface <iface>`, `--default-transport <kind>`, `--transport <stdio|http>`, `--bind <127.0.0.1>`, `--port <8748>`, `--auth-token-env <VAR>`, `--allow-remote-http`, `--pacing-ms <0>`.
+- **Key flags:** `--profile <all|core|services|p2p|mounts|remote|gui>`, `--read-only`, `--standalone`, `--require-gui`, `--socket <path>`, `--default-interface <iface>`, `--default-transport <kind>`, `--transport <stdio|http>`, `--bind <127.0.0.1>`, `--port <8748>`, `--auth-token-env <VAR>`, `--allow-remote-http`, `--pacing-ms <0>`. `--read-only` and `--profile` always run standalone, because the desktop app has its own settings for both, and cannot be combined with `--require-gui`. `--auth-token-env` must name a variable that is set and not empty.
 
 ```bash
 # Headless read-only MCP server over stdio

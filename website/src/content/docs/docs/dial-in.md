@@ -13,8 +13,8 @@ AfterTalk answers calls from a vintage Mac’s modem or serial port. A Mac conne
 
 1. Open **Settings → Dial-In** and choose **Auto (ARAP & PPP)** under **Protocol** to accept both.
 2. For a physical cable, connect the Mac to a USB serial adapter with a null-modem cable, select **Enable Async Serial / Modem Port**, pick the **Serial Port**, and match the Mac’s **Baud Rate**. Select **Answer Real Modem (ATA)** only for a real modem answering phone calls.
-3. For an emulator or WiModem232, select **Enable TCP Listener (WiModem232 / Emulators)** (default port `2323`).
-4. Set a **Username** and **Password** (clear **Allow Guest Dial-In Access** unless needed). Choose a **PPP Subnet** distinct from your LAN (`192.168.200.0/24` by default), and verify the ARAP **Network** number and **Zone**.
+3. For an emulator or WiModem232, select **Enable TCP Listener (WiModem232 / Emulators)** (default port `2323`). The listener accepts connections from this computer only. To let a WiModem232 or another computer connect, select **Allow connections from other computers** (`--tcp-host 0.0.0.0` on the command line, `tcp_bind_host` in the MCP and daemon configuration), and set up a user account first.
+4. Set a **Username** and **Password** (**Allow Guest Dial-In Access** is off in a new installation; the server does not start with neither an account nor guest access). With an account, PPP callers are asked to log in; a caller without a password continues as a guest only if guest access is on. Dial-in does not start while an account's password is empty. Choose a **PPP Subnet** distinct from your LAN (`192.168.200.0/24` by default), and verify the ARAP **Network** number and **Zone**.
 5. Click **Start**, then **Activity…** to monitor live calls.
 
 ![Dial-In settings in AfterTalk configured for Auto ARAP and PPP on a USB serial port and TCP port 2323](/AfterTalk/gui/light/dial-in.png)
@@ -39,6 +39,9 @@ Connect with [FreePPP](https://macintoshgarden.org/apps/freeppp-262) or [Open Tr
 # List serial ports, then start an Auto ARAP/PPP dial-in server
 aft talk dialin --list-serial-ports
 aft talk dialin --tcp-port 2323 --user alex --password-stdin
+
+# Accept callers from other computers, such as a WiModem232
+aft talk dialin --tcp-port 2323 --tcp-host 0.0.0.0 --user alex --password-stdin
 ```
 
 See [`aft talk dialin`](/AfterTalk/docs/cli/#aft-talk--appletalk-diagnostics--dial-in) in the [CLI reference](/AfterTalk/docs/cli/) for all serial, modem, ARAP, and PPP options.
@@ -51,7 +54,7 @@ See [`aft talk dialin`](/AfterTalk/docs/cli/#aft-talk--appletalk-diagnostics--di
 
 1. Open **Settings → MacIP**.
 2. Set **Gateway Name**, choose the **Interface** connected to the Mac (Ethernet, TashTalk LocalTalk, or LocalTalk over UDP), keep **Subnet** at `192.168.199.0/24` (or another unused private range), and set a **DNS** server (such as `1.1.1.1`).
-3. Click **Start**. The gateway address is `192.168.199.1` by default — use that address for [Retro Proxy & TLS Bridge](/AfterTalk/docs/retro-proxy/) or TCP/IP AppleShare from the vintage Mac.
+3. Click **Start**. The gateway address is `192.168.199.1` by default — use that address for [Retro Proxy & TLS Bridge](/AfterTalk/docs/retro-proxy/) or TCP/IP AppleShare from the vintage Mac. Only AfterTalk’s own services are reachable there (their standard ports, and the ports set in Settings when the gateway starts), not other services on your computer. Under `aft daemon`, the ports of its own file sharing, printing, and Retro Proxy services count, and `"additional_host_ports": [8080]` in the `macip` or `arap` (dial-in) service adds others.
 
 ![MacIP settings in AfterTalk with the gateway running](/AfterTalk/gui/light/06-macip.png)
 ![MacIP settings in AfterTalk with the gateway running](/AfterTalk/gui/dark/06-macip.png)

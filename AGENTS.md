@@ -220,7 +220,7 @@ chore: prune stale screenshot fixtures
 To build `AfterTalkGUI` on Linux and verify native Wayland multi-window (`SDL_VIDEODRIVER=wayland`, `xdg_shell`, zero-config Sway auto-floating for fixed-size windows, overflowing `xdg_popup` menus, and a live `grim` compositor screenshot):
 
 ```bash
-# On macOS (runs Ubuntu 24.04 + Swift 6.2 + cached SDL3 + headless Sway in Docker):
+# On macOS (runs Ubuntu 24.04 + Swift 6.4 + cached SDL3 + headless Sway in Docker):
 ./scripts/test-wayland-headless.sh --docker --out /tmp/wayland-sway-multiwindow.png
 
 # Directly on Linux (with SDL3, sway, grim, Mesa installed):
@@ -233,16 +233,16 @@ GitHub Actions runs this automatically on every PR in the `Linux GUI & Headless 
 **CRITICAL**: If Swift is not installed or the wrong version is present:
 1. **DO NOT** tell the user Swift needs to be installed - **INSTALL IT YOURSELF**
 2. **DO NOT** use apt/apt-get - Swift is not available via apt
-3. **MUST** install Swift **6.2 or higher** - older versions WILL NOT WORK
+3. **MUST** install Swift **6.4 or higher** - older versions WILL NOT WORK
 4. Follow the exact steps in "Installing Swift on Linux" below
 
 ---
 
 ## Build Requirements
 
-- **Swift 6.2+** required (uses `swift-binary-parsing` which requires Swift 6.2)
-- **macOS**: Native build with Xcode 16+ or Swift 6.2 toolchain
-- **Linux**: Swift 6.2+ (Ubuntu 22.04 or later)
+- **Swift 6.4+** required (CI builds with 6.4.4; 6.2 fails with strict-memory-safety errors)
+- **macOS**: Native build with Swift 6.4 toolchain (or the Xcode that includes it)
+- **Linux**: Swift 6.4+ (Ubuntu 22.04 or later)
   - EtherTalk requires root privileges for raw packet access (AF_PACKET sockets)
 
 ### Installing Basic Utilities on Linux (Cloud Environments)
@@ -258,18 +258,18 @@ apt-get update && apt-get install -y coreutils grep
 
 ### Installing Swift on Linux
 
-**AGENT INSTRUCTIONS**: If `swift --version` shows Swift is missing or < 6.2, run these commands yourself:
+**AGENT INSTRUCTIONS**: If `swift --version` shows Swift is missing or < 6.4, run these commands yourself:
 
 ```bash
-# Download Swift 6.2.3 (Ubuntu 24.04 x86_64)
+# Download Swift 6.4.4 (Ubuntu 24.04 x86_64)
 cd /tmp
-curl -LO https://download.swift.org/swift-6.2.3-release/ubuntu2404/swift-6.2.3-RELEASE/swift-6.2.3-RELEASE-ubuntu24.04.tar.gz
-tar xzf swift-6.2.3-RELEASE-ubuntu24.04.tar.gz
-export PATH=/tmp/swift-6.2.3-RELEASE-ubuntu24.04/usr/bin:"$PATH"
-swift --version  # MUST show 6.2.x
+curl -LO https://download.swift.org/swift-6.4.4-release/ubuntu2404/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-ubuntu24.04.tar.gz
+tar xzf swift-6.4.4-RELEASE-ubuntu24.04.tar.gz
+export PATH=/tmp/swift-6.4.4-RELEASE-ubuntu24.04/usr/bin:"$PATH"
+swift --version  # MUST show 6.4.x
 ```
 
-**CRITICAL**: The version number in the URL and path **MUST be 6.2.x** (e.g., 6.2.3). Do NOT use 6.0.x, 6.1.x, or any version below 6.2.
+**CRITICAL**: The version number in the URL and path **MUST be 6.4.x or later** (e.g., 6.4.4, the version CI uses). Older versions do not build the project.
 
 **For other platforms**: https://www.swift.org/install/linux/
 

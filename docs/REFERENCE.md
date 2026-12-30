@@ -93,10 +93,10 @@ When connected to an AFP server, login greetings, live server broadcast messages
 
 ## Requirements
 
-- **Swift 6.2+** (uses `swift-binary-parsing` which requires Swift 6.2)
+- **Swift 6.4+**
 - **macOS 14+** for the CLI tool and AfterTalk desktop app
 - **macOS 26 (Tahoe)** for the FSKit extension app
-- **Linux** - Building from source requires Swift 6.2+; prebuilt release packages statically link the Swift runtime (`--static-swift-stdlib`) with a **Debian 12 Bookworm (`glibc 2.36`) compatibility floor** so they run with zero Swift installation on Raspberry Pi OS Bookworm (Debian 12, glibc 2.36) and Trixie (Debian 13, glibc 2.41), Debian 12+, Ubuntu 22.04/24.04+, and Arch Linux / Omarchy (`x86_64` & `aarch64`). Root privileges or `setcap cap_net_raw,cap_net_admin=eip` are required for raw EtherTalk (`LToUDP`, `AURP`, and `TCP/DSI` work with zero elevated privileges). The AfterTalk desktop app uses SDL3, OpenGL 3.3 Core (or automatic OpenGL ES 3.0 fallback on Raspberry Pi 4/5 V3D), `libpng`, and `fuse3`.
+- **Linux** - Building from source requires Swift 6.4+; prebuilt release packages statically link the Swift runtime (`--static-swift-stdlib`) with a **Debian 12 Bookworm (`glibc 2.36`) compatibility floor** so they run with zero Swift installation on Raspberry Pi OS Bookworm (Debian 12, glibc 2.36) and Trixie (Debian 13, glibc 2.41), Debian 12+, Ubuntu 22.04/24.04+, and Arch Linux / Omarchy (`x86_64` & `aarch64`). Root privileges or `setcap cap_net_raw,cap_net_admin=eip` are required for raw EtherTalk (`LToUDP`, `AURP`, and `TCP/DSI` work with zero elevated privileges). The AfterTalk desktop app uses SDL3, OpenGL 3.3 Core (or automatic OpenGL ES 3.0 fallback on Raspberry Pi 4/5 V3D), `libpng`, and `fuse3`.
 
 ## Installation & Packaging
 
@@ -166,7 +166,7 @@ sudo pacman -Syu aftertalk
 Source-build and binary `PKGBUILD` files also live in [`packaging/arch/`](../packaging/arch/) (`PKGBUILD` / `aftertalk` and `PKGBUILD-bin` / `aftertalk-bin`) for both `x86_64` and `aarch64` (Apple Silicon Asahi/VMs, Raspberry Pi, etc.):
 
 ```bash
-# Optional: build and install from source (requires Swift 6.2+, sdl3, libgl, libpng, fuse3)
+# Optional: build and install from source (requires Swift 6.4+, sdl3, libgl, libpng, fuse3)
 cd packaging/arch
 makepkg -si
 ```
@@ -276,7 +276,8 @@ aft talk sniff --aurp router.example.com
 
 **Run a unified ARAP & PPP dial-in / serial server** (Auto-detects Apple `AR2`/MNP4 ARAP vs RFC 1662 PPP over USB serial, real modem, or WiModem232/emulator TCP):
 ```bash
-# Auto-detect ARAP & PPP on TCP port 2323 (WiModem232 / QEMU / SheepShaver / Basilisk II)
+# Auto-detect ARAP & PPP on TCP port 2323 (QEMU / SheepShaver / Basilisk II on this computer;
+# add --tcp-host 0.0.0.0 for a WiModem232 or other computers)
 aft talk dialin --tcp-port 2323 --guest --network 500 --zone "Dial-In" \
   --ppp-subnet 192.168.200.0/24 --ppp-dns 1.1.1.1 --ppp-secondary-dns 8.8.8.8
 
@@ -298,9 +299,9 @@ aft talk dialin --serial /dev/ttyUSB0 --baud 57600 --modem-answer --guest
 aft talk dialin --list-serial-ports
 ```
 
-Supported PPP flags on `aft talk arap` / `aft talk dialin`: `--protocol <auto|arap|ppp>`, `--ppp`, `--ppp-subnet <cidr>`, `--ppp-gateway <ip>`, `--ppp-pool-start <ip>`, `--ppp-pool-end <ip>`, `--ppp-dns <ip>`, `--ppp-secondary-dns <ip|none>`, `--ppp-auth <auto|pap|chap|none>`, `--ppp-mru <bytes>`, and `--no-icmp-proxy`.
+Supported PPP flags on `aft talk arap` / `aft talk dialin`: `--protocol <auto|arap|ppp>`, `--ppp`, `--ppp-subnet <cidr>`, `--ppp-gateway <ip>`, `--ppp-pool-start <ip>`, `--ppp-pool-end <ip>`, `--ppp-dns <ip>`, `--ppp-secondary-dns <ip|none>`, `--ppp-auth <auto|pap|chap|none>`, `--ppp-mru <bytes>`, `--no-icmp-proxy`, and `--host-port <port>` (repeatable; lets PPP clients reach a service on a non-standard port of this computer).
 
-In AfterTalk, configure protocol mode (`Auto (ARAP & PPP)` / `ARAP Only` / `PPP Only`), serial/TCP dial-in ports, PPP IPv4 subnet/DNS, user accounts, and AppleTalk network/zone in **Settings → Dial-In**, and monitor live connected ARAP & PPP dial-in Macs (protocol, assigned address, bytes in/out) and session logs in the dedicated **Dial-In Activity** window. PPP clients can reach host-local AfterTalk services directly at the virtual PPP gateway IP (for example, pointing a browser's HTTP proxy at `<gatewayIP>:<proxyPort>`, e.g. `192.168.200.1:1984`, or connecting to AFP `:548` / LPR `:515`), even offline or across Wi-Fi IP changes.
+In AfterTalk, configure protocol mode (`Auto (ARAP & PPP)` / `ARAP Only` / `PPP Only`), serial/TCP dial-in ports, PPP IPv4 subnet/DNS, user accounts, and AppleTalk network/zone in **Settings → Dial-In**, and monitor live connected ARAP & PPP dial-in Macs (protocol, assigned address, bytes in/out) and session logs in the dedicated **Dial-In Activity** window. PPP clients can reach host-local AfterTalk services directly at the virtual PPP gateway IP (for example, pointing a browser's HTTP proxy at `<gatewayIP>:<proxyPort>`, e.g. `192.168.200.1:1984`, or connecting to AFP `:548` / LPR `:515`), even offline or across Wi-Fi IP changes. The gateway only passes traffic to the standard ports of AfterTalk's own services on the host (LPR `515`, AFP `548`, Retro Proxy `1984`, Program Linking `3031`, the TLS Bridge presets, and UDP `123` / `427`); other host ports, and loopback or link-local addresses, are refused. `aft daemon` also adds the ports of its own AFP, LPR and Retro Proxy services and those listed in `additional_host_ports` of the `macip` service; PPP dial-in (`arap`) works the same way.
 
 ### Serverless P2P Trusted Peers (`aft p2p`)
 
@@ -355,7 +356,7 @@ Expose all AfterTalk capabilities (**65 native tools across 6 profiles**, **16 `
 aft mcp
 
 # Standalone headless server with optional read-only safety or subset of profiles
-aft mcp --standalone --read-only
+aft mcp --read-only              # --read-only and --profile always run standalone
 aft mcp --standalone --profile core,services,remote --default-interface vmenet0
 
 # Streamable HTTP MCP endpoint on localhost (127.0.0.1:8748/mcp)
@@ -532,9 +533,12 @@ Provide IPv4/Internet connectivity to Classic Macs running MacTCP or Open Transp
 # Start MacIP Gateway on EtherTalk or LocalTalk over UDP
 aft macip start --interface vmenet0 --subnet 192.168.199.0/24 --dns 1.1.1.1
 aft macip start --interface ltoudp --name "AfterTalk MacIP"
+
+# Also let clients reach a Retro Proxy on a non-standard port (repeatable)
+aft macip start --interface ltoudp --host-port 8080
 ```
 
-In AfterTalk, configure the MacIP Gateway in **Settings → MacIP** and monitor active client IP leases in **AppleTalk Tools → MacIP Leases** (via the **Leases…** button in the Settings header). MacIP clients can also point their browser's HTTP proxy directly at `<gatewayIP>:<proxyPort>` (for example, `192.168.199.1:1984`) — as well as host-local AFP (`:548`) and LPR (`:515`) — because the userspace NAT engine maps virtual `gatewayIP` traffic to host loopback (`127.0.0.1`).
+In AfterTalk, configure the MacIP Gateway in **Settings → MacIP** and monitor active client IP leases in **AppleTalk Tools → MacIP Leases** (via the **Leases…** button in the Settings header). MacIP clients can also point their browser's HTTP proxy directly at `<gatewayIP>:<proxyPort>` (for example, `192.168.199.1:1984`) — as well as host-local AFP (`:548`) and LPR (`:515`) — because the userspace NAT engine maps virtual `gatewayIP` traffic to host loopback (`127.0.0.1`). The gateway only passes traffic to the standard ports of AfterTalk's own services on the host (LPR `515`, AFP `548`, Retro Proxy `1984`, Program Linking `3031`, the TLS Bridge presets, and UDP `123` / `427`); other host ports, and loopback or link-local addresses, are refused.
 
 ### Retro HTTP Proxy & TLS Bridge (`aft proxy`)
 
@@ -554,6 +558,8 @@ aft proxy tls --list-presets
 # Run TLS bridge standalone with a preset or custom localPort:remoteHost:remotePort[:none|smtp|imap|pop3] rule
 aft proxy tls --preset irc --forward 1143:imap.example.com:993:none
 ```
+
+The HTTP proxy serves only clients on private or directly attached networks. It does not connect them to services on this computer or to link-local addresses, however the address is written, and opens `CONNECT` tunnels only to ports 443, 563, and 8443. Other computers on the LAN stay reachable. A site that has once worked over HTTPS is never requested over plain HTTP again while the proxy runs.
 
 In AfterTalk, configure the Retro HTTP Proxy and TLS Bridge forwards in **Settings → Proxy** and inspect live request/connection logs in **Proxy Activity**.
 
@@ -714,6 +720,7 @@ AFTERTALK_PASSWORD="<password>" aft afp connect \
 # Standalone subcommand (supports normal and expired-password accounts)
 AFTERTALK_PASSWORD="<old>" AFTERTALK_NEW_PASSWORD="<new>" \
   aft afp passwd --host 192.168.1.100 --user <username>
+# Add --allow-cleartext-password if the server accepts passwords only unencrypted
 
 # Or inside an interactive `aft afp connect` REPL session:
 # afp:/Macintosh HD> passwd
@@ -796,7 +803,9 @@ In AfterTalk, manage shared volumes in **Settings → AppleShare → Shared Volu
 
 Real-hardware AFP & AppleTalk quirk guards built into `aft afp serve` and `aft router`:
 - **Legacy free-space caps (`--legacy-volume-cap <none|2gb|4gb>`):** Caps both 32-bit and 64-bit `FPGetVolParms` / `FPOpenVol` space fields to 2 GiB − 1 (System 7) or 4 GiB − 4 KiB (System 7.5–Mac OS 9 / AppleShare 3.7.4), alongside automatic AppleShare 3.7.4 ASP single-packet `<= 578B` `FPGetSrvrInfo` framing and `volumeIconOffset >= 0x2A` `ICN#` safety.
-- **Per-transport UAM policies (`--uam-policy <uniform|strict-tcp|modern-tcp>`, `--appletalk-uams`, `--tcp-uams`):** Allow Guest / Cleartext / 2-Way Randnum on LocalTalk and EtherTalk while enforcing `DHX2` on TCP/IP.
+- **Per-transport UAM policies (`--uam-policy <uniform|all|strict-tcp|modern-tcp>`, `--appletalk-uams`, `--tcp-uams`):** Allow Guest / Cleartext / 2-Way Randnum on LocalTalk and EtherTalk while enforcing `DHX2` on TCP/IP. The default, `uniform`, offers every method on AppleTalk and every method except Cleartext on TCP/IP; `all` or `--tcp-uams` offers Cleartext there too.
+- **Guest access:** Guests may open shares but not change them. `--guest-write` lets them write; `--no-guest` turns guests away.
+- **Resource forks on Linux:** Kept with FinderInfo (Type, Creator, icon position) in AppleDouble `._name` files beside each file. Bare `._name` resource forks written by earlier versions are read as they are and converted when next opened for writing.
 - **Long filename & script safety (`--mac-encoding <macroman|shift-jis>`, `--unicode-normalization <nfc|nfd|preserve>`, `--fix-a-fork`):** Deterministically CNID-mangles >31-byte host filenames on AFP 2.x and preserves the full >31-char host filename across Finder `FPMoveAndRename` drag-moves; supports Shift-JIS trail-byte-safe folding/truncation and optional automatic Type/Creator restoration without overwriting existing FinderInfo.
 - **L2/DDP Wire Doctor & TashTalk guards:** Tolerates BlueSCSI Wi-Fi DaynaPORT 4-byte-padded 802.3 LLC lengths by slicing against the inner DDP length, drops bogus Linux 6.9+ `0.0` source datagrams, uses Extended/Long DDP for LocalTalk NBP lookups targeting ImageWriter LocalTalk cards, bootstraps non-seed Ethernet router ports via ZIP `GetNetInfo`, and recovers TashTalk USB hotplug disconnects cleanly.
 
@@ -820,6 +829,8 @@ AFTERTALK_PASSWORD="secret" aft afp backup --host 192.168.1.54 --user alex \
 # List existing snapshots and check overdue health (supports --json and --overdue-hours)
 aft afp backup --dest ~/VintageBackups/Quadra800 --list-snapshots --overdue-hours 36
 ```
+
+`--keep` counts the snapshots of one job; other jobs in the same destination keep theirs. A run during which the connection breaks is recorded as failed, contains the earlier copies of the files it did not reach, and never removes a complete snapshot. A scheduled job that fails is tried again after 1 minute, then after longer pauses up to 1 hour. A server that accepts only unencrypted passwords is refused unless the job sets `uam` to `cleartext`.
 
 In the AfterTalk desktop app, configure vintage Mac backup targets and schedules under **Settings → Backups** and monitor live progress, snapshot history, and overdue warnings in **Backup Activity**. Over MCP, manage scheduled backups through `service_start(kind: "backup")`, `service_status`, and `service_action` (`list_jobs`, `add_job`, `remove_job`, `run_now`, `cancel`, `list_snapshots`, `refresh`).
 ### Classic Mac NetBoot Server (`aft netboot`)
@@ -905,7 +916,7 @@ aft mac hypercard Home.stak --scripts
 
 ### Headless Daemon & Remote Management (`aft daemon`)
 
-`AfterTalkDaemon` unifies multi-service supervision, versioned `daemon.json` persistence, cross-platform encrypted credential storage (`EncryptedFileCredentialStore`, ChaCha20-Poly1305 AEAD RFC 8439 + HKDF-SHA256 RFC 5869, atomic `0600` file permissions), and encrypted remote control across the native desktop app, static Browser Admin GUI (`/admin/`), CLI, and MCP (`aft mcp --remote`):
+`AfterTalkDaemon` unifies multi-service supervision, versioned `daemon.json` persistence, cross-platform encrypted credential storage (`EncryptedFileCredentialStore`, ChaCha20-Poly1305 AEAD RFC 8439, key file or PBKDF2-HMAC-SHA256 passphrase RFC 8018, atomic `0600` file permissions), and encrypted remote control across the native desktop app, static Browser Admin GUI (`/admin/`), CLI, and MCP (`aft mcp --remote`):
 
 - **Wire Protocol (Two Binary Planes, Zero Base64):**
   - **Plane 1 (`0x01`):** Deterministic RFC 8949 **CBOR** typed envelopes (`DaemonRequest`, `DaemonResponse`, `DaemonEvent`) over WebRTC ordered/reliable `"admin"` DataChannel (alongside untouched `"ddp"` & `"ctrl"`) or direct LAN RFC 6455 WebSocket `/ws`.
@@ -918,7 +929,9 @@ aft mac hypercard Home.stak --scripts
     - `eppc` (`TunneledEPPCByteStream` for Program Linking TCP 3031)
     - `ana_udp` (`TunneledANADatagramTransport` for ANA UDP 3283 + audio)
     - `packet_monitor` (`TunneledPacketMonitorStream` batched CBOR packet streaming)
-- **Single-Key Pairing (`aftadmin1…` / `aftertalk://admin/…`):** Encodes `daemonPeerID` + 256-bit `oneTimeSecret`. The daemon persists only `SHA256(oneTimeSecret)` + role (`admin` or `read_only`), verifies constant-time HMAC-SHA256 + Ed25519 signature, burns the invite immediately on use, and records the client's persistent Ed25519 `aft1…` key in `authorized_admins`.
+- **Single-Key Pairing (`aftadmin1…` / `aftertalk://admin/…`):** Encodes `daemonPeerID` + 256-bit `oneTimeSecret`. The daemon persists only `SHA256(oneTimeSecret)` + role (`admin` or `read_only`), verifies constant-time HMAC-SHA256 + Ed25519 signature, burns the invite immediately on use, and records the client's persistent Ed25519 `aft1…` key in `authorized_admins`. The secret is never sent. Every connection starts with the signed handshake version 2 ([`P2P_PROTOCOL.md`](P2P_PROTOCOL.md), Section 10), in which the daemon proves its key first; older clients and daemons are refused.
+- **Roles:** `read_only` sessions get no raw DSI, DDP, Timbuktu, Program Linking or ANA tunnels, only read commands on `afp` tunnels, and downloads only below configured `allowed_browse_roots`. Tools of a tunnelled MCP session follow the same folders for local files; a read-write session is limited only when at least one folder is configured. Revoking a key ends its open sessions.
+- **AFP service options:** `guest_write` (default `false`, server-wide or per volume), `allow_cleartext_password` (default `false`, on a bridged AFP volume). A configured user without a password is an error.
 - **Direct LAN HTTPS/WSS Connections (`--listen`):** Serves `/ws` (identical CBOR + binary tunnel frames), Ed25519-signed streaming `PUT`/`GET /api/v1/transfers/{id}?path=...`, `/healthz`, and optional static Browser Admin GUI assets (`/admin/`) over TLS with persistent pure-Swift RFC 5280 self-signed X.509 v3 ECDSA P-256 certificates (`--tls-mode auto|custom|proxy`) and SHA-256 fingerprint pinning.
 
 ```bash
@@ -1118,7 +1131,7 @@ All R2, Sparkle, GPG, and Sentry upload steps are gracefully gated so dry-run or
 - **LToUDP** - Zero-privilege LocalTalk over UDP multicast (`239.192.76.84:1954`) for Mini vMac, Snow, and TashRouter
 - **TashTalk USB LocalTalk** - Native 1 Mbps / 8N1 / RTS-CTS USB serial LocalTalk transport and Phase 1 router port (`AppleTalkCore/TashTalk`, no `tashtalkd` daemon needed) for Ethernet-less Classic Macs over PhoneNET
 - **ARAP 1.0 / 2.0 Dial-In (`Sources/ARAPServer`)** - MNP4 async framing (V.42 Annex A), Hayes AT null-modem emulator & physical modem answerer (`RING` → `ATA`), DES mutual challenge-response & guest auth, and virtual `ARAPRouterPort` bridging dial-in Macs over USB serial or TCP (WiModem232) into `AppleTalkRouter`
-- **AURP (RFC 1504)** - AppleTalk over IP exterior-router tunneling (UDP port 387) for Apple Internet Router, `jrouter`, and GlobalTalk (including passive/wildcard LAN AURP peering for BlueSCSI Wi-Fi Macs)
+- **AURP (RFC 1504)** - AppleTalk over IP exterior-router tunneling (UDP port 387) for Apple Internet Router, `jrouter`, and GlobalTalk (including passive/wildcard LAN AURP peering for BlueSCSI Wi-Fi Macs; the first peer that opens a connection keeps the tunnel until it goes silent)
 - **Serverless P2P (Trystero/Nostr + WebRTC)** - Mutual-consent encrypted peer-to-peer AppleTalk tunneling over standard WebRTC DataChannels (`libdatachannel` native ↔ browser `RTCPeerConnection`, STUN/TURN), with automatic network-number collision remapping (`40000–64999`)
 - **AppleTalk Routing & Zones** - Built-in Phase 2 RTMP/ZIP router (Seed, Soft-Seed, Non-Seed), ZIP (`GetNetInfo`, `GetMyZone`, `GetZoneList`, `GetLocalZones`), and NBP `BrRq` / `FwdReq`
 - **Apple Network Assistant (ANA 3.6–4.0) & ARD 1.0–1.2 (`NetCommander`)** - Authentic AppleTalk DDP (`socket 0x27`, `type 0xAF`, NBP `"MLS 2.0"`) & IPv4 UDP `3283` admin client (`Sources/AppleNetworkAssistant`, `aft ana`, and **Chooser → Remote Control** + live Remote Screen windows): 4-tier auth (Classic `Hash32`+`"Mike"`, ANA 3.x `Hash32`, ARD 1.2 `"DHEX"` 512-bit DH + MD5 + AES-128-ECB, ARD 1.0 `crypt`+SHA-1), unauthenticated discovery (`0x15`→`0x06`) & 226 B status (`0x14`→`0x01`), inventory, messages, Screen Curtain, open apps, Empty Trash, logout, power, Wake-on-LAN, 32×32 adaptive-palette RGB555 tiles + 4,001-slot cache + Classic CLUT/rects + 32-packet ARQ, and interactive Control (`0x20`)

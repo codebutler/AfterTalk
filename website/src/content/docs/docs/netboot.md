@@ -7,7 +7,7 @@ AfterTalk can start compatible **New World PowerPC Macs** (via ProxyDHCP BSDP, T
 
 ## PowerPC Macs (BSDP / TFTP / AFP)
 
-AfterTalk keeps each booting Mac’s changes in a separate per-client shadow file, so the shared system image itself stays unchanged.
+AfterTalk keeps each booting Mac’s changes in a separate per-client shadow file, so the shared system image itself stays unchanged. The server keeps shadow files for up to 256 Macs and never deletes one that has been written to or whose folder holds other files; delete old `client-…` folders yourself to make room.
 
 1. Connect the Mac and the computer running AfterTalk to the same Ethernet network. For a standard NetBoot setup, leave your network’s DHCP server running to assign addresses.
 2. On the host, put a compatible `.nbi` bundle or a matching `Mac OS ROM` file and `.img` system disk image in your NetBoot images folder.
@@ -35,7 +35,7 @@ AfterTalk implements the Apple II Workstation Card and Apple IIgs ROM 01/03 disk
    - `ProDOS16 Boot Blocks` — advertised as NBP `Apple //gs` (Apple IIgs Stage 0/1)
    - `Apple //e Boot Blocks` (or Netatalk’s `Apple :2f:2fe Boot Blocks`) — advertised as NBP `Apple //e Boot` (Apple IIe Workstation Card / Mac LC //e Card)
    - `ProDOS16 Image` — advertised as NBP `ProDOS16 Image` (Apple IIgs Stage 2 “Fizzy”)
-2. Place your ProDOS 8 or GS/OS startup files in an `A2FILES` subfolder (or choose a custom **Volume Folder**).
+2. Place your ProDOS 8 or GS/OS startup files in an `A2FILES` subfolder (or choose a custom **Volume Folder**). Without either, the boot folder itself is shared read-only.
 3. Open **Settings → NetBoot → Apple IIgs / IIe**, select **Enable Apple IIgs / Apple IIe NetBoot (a2boot over AppleTalk ATP)**, pick your **Boot Folder** and AppleTalk **Interface**, and click **Rescan** to verify the Stage 0–2 boot files.
 4. Keep **Pair AppleTalk AFP 1.1/2.0 startup volume (ProDOS Info + HasConfigInfo)** checked, click **Start**, and in the Apple IIgs Control Panel → **Slots** set **Slot 1** (or **Slot 2**) to **AppleTalk**, **Slot 7** to **AppleTalk**, and **StartUp** to **AppleTalk**.
 

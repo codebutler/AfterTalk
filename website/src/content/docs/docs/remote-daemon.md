@@ -1,6 +1,6 @@
 ---
 title: Headless Daemon & Remote Control
-description: Run AfterTalk headlessly on a Raspberry Pi, Linux server, or headless Mac and control it securely from the native AfterTalk desktop app, Browser Admin GUI, or AI assistants.
+description: Run AfterTalk headlessly on a Raspberry Pi, Linux server, or headless Mac and control it securely from the Browser Admin GUI, the command line, or AI assistants.
 ---
 
 Run AfterTalk as a single always-on headless daemon (`aft daemon`) on a Raspberry Pi, Linux server, Docker container, or headless Mac mini — then manage every Classic Mac service, browse shared volumes, stream Packet Monitor captures, upload disk images, and tunnel MCP AI assistants securely from your desktop or browser with **zero port forwarding, VPNs, or SSH tunnels**.
@@ -9,11 +9,12 @@ Run AfterTalk as a single always-on headless daemon (`aft daemon`) on a Raspberr
 
 AfterTalk’s remote control plane rides directly over the same encrypted, NAT-traversing WebRTC stack used by [Internet Peering](/AfterTalk/docs/peers/), adding an ordered, reliable **`"admin"`** DataChannel alongside the existing `"ddp"` and `"ctrl"` channels:
 
-- **Single-key pairing (`aftadmin1…`):** Generate a one-time Bech32 invite key on the headless daemon. The daemon stores only `SHA256(oneTimeSecret)` on disk, verifies an HMAC-SHA256 + Ed25519 proof over Nostr signaling, burns the key immediately on first use, and records your client’s persistent Ed25519 `aft1…` key in `authorized_admins`.
+- **Single-key pairing (`aftadmin1…`):** Generate a one-time Bech32 invite key on the headless daemon. The daemon stores only `SHA256(oneTimeSecret)` on disk, verifies an HMAC-SHA256 + Ed25519 proof, burns the key immediately on first use, and records your client’s persistent Ed25519 `aft1…` key in `authorized_admins`. The one-time secret itself is never sent.
+- **Both sides prove who they are:** The daemon signs the start of every connection with its own Ed25519 key, over the WebRTC or TLS channel in use, before the client sends any proof. An intermediary on the relay or the network cannot take a client's place. There is no fallback to the older unsigned handshake, so client and daemon must both be up to date.
 - **Two binary wire planes (zero base64 overhead):**
   - **Plane 1 (`0x01`):** Deterministic RFC 8949 **CBOR** typed RPCs (`DaemonRequest` / `DaemonResponse` / `DaemonEvent`) for status, service start/stop/reload, remote folder browsing, and configuration edits.
   - **Plane 2 (`0x02`):** Credit-windowed multiplexed binary tunnels (`[0x02][u32 channelID][u8 opcode][payload]`) carrying MCP JSON-RPC, streaming file uploads/downloads with incremental SHA-256 verification, AFP, AppleTalk DDP, Timbuktu Pro, Program Linking (`eppc://`), Apple Network Assistant UDP, and batched live Packet Monitor frames.
-- **Role-based access control:** Issue **`admin`** keys for full supervision and protocol access, or **`read_only`** keys for monitoring, Packet Monitor inspection, and read-only browsing.
+- **Role-based access control:** Issue **`admin`** keys for full supervision and protocol access, or **`read_only`** keys for monitoring, Packet Monitor inspection, and read-only browsing. A `read_only` key can browse AFP volumes and call read-only MCP tools; it cannot open raw AFP (`mount-proxy`), AppleTalk DDP, Timbuktu, Program Linking or Network Assistant tunnels, and it can download files only from folders listed in `allowed_browse_roots`. Revoking a key also ends its open sessions, within about five seconds.
 - **Direct LAN HTTPS/WSS connections:** On local networks without P2P signaling, pass `--listen 0.0.0.0:8749` to expose the exact same CBOR + binary tunnel protocol over TLS WebSocket (`/ws`) and streaming HTTP transfers (`/api/v1/transfers/{id}`) with an auto-generated persistent self-signed X.509 P-256 certificate and SHA-256 fingerprint pinning.
 
 ---
@@ -51,6 +52,8 @@ aft daemon run
 sudo ./deploy/raspberry-pi/install-pi-daemon.sh --host-name "Studio Pi" --interface eth0
 ```
 
+**Safe defaults:** Guests can only read. Set `"guest_write": true` on the server, or on one volume, to let them change files. A user without a password, or whose `auth_pass_secret` or `auth_pass_env` has no value, is a configuration error, and the service does not start. So is a port or other number outside its range. For a bridged AFP server that accepts only unencrypted passwords, set `"allow_cleartext_password": true` on that volume.
+
 Reference templates for Linux (`systemd`), macOS (`launchd`), Docker (`Dockerfile` & `docker-compose.yml`), and Debian `.deb` appliance builds live in [`deploy/`](https://github.com/codebutler/AfterTalk/tree/main/deploy).
 
 ### 3. Generate a single-use pairing key
@@ -68,11 +71,14 @@ aft daemon keys revoke <peer-id-or-fingerprint>
 
 ---
 
-## Control from the native AfterTalk app
+## Allow and use remote control
 
 1. On a desktop host you want to manage remotely, open **Settings → Remote Management**, toggle remote management on, review **Allow Remote Management over P2P**, **Allow MCP Tunneling**, and **Allow Direct LAN Connections**, switch between the **Authorized Keys** and **Allowed Folders** tabs, and click **Add…** to pair a client or allow a folder.
-2. On your client Mac or Linux desktop, choose **Connect to a remote host** right in the first-run **Setup Assistant** (or open **AfterTalk → Switch Host…**, click **Add…**, or click an `aftertalk://admin/…` invite link). Paste the key into the 3-line wrapping **Admin Key** box and click **Connect** (optional direct LAN WebSocket URL entry stays tucked inside the collapsed **Direct LAN Connection (Advanced)** disclosure, using Trust-On-First-Use certificate pinning with **View Certificate…** inspection so you never have to type SHA-256 fingerprints manually).
-3. While connected to a remote host, AfterTalk displays unmistakable Classic Platinum remote indicators — the window title bar appends the host name (`AfterTalk — Studio Pi`), a Platinum CDEF 21 connection banner sits directly beneath the title bar above the toolbar (`Connected to Studio Pi` with transport and role subtitle plus **Switch Host…** and **Disconnect**), and folder pickers open the sandboxed **Choose Folder on Studio Pi** remote path browser.
+2. Control the host from its Browser Admin page, `aft daemon remote`, or a tunnelled MCP assistant.
+
+:::caution[Not available yet in the desktop app]
+The AfterTalk desktop app cannot control a remote host yet. **Switch Host…** and the Setup Assistant's **Connect to a remote host** step check the key or address you enter and then say so, instead of appearing connected while their controls still act on the local computer. The pictures below show the same screens as they look in the Browser Admin page.
+:::
 
 ![AfterTalk Setup Assistant remote host pairing step with 3-line wrapping admin key box](/AfterTalk/gui/light/wizard-remote-host.png)
 ![AfterTalk Setup Assistant remote host pairing step with 3-line wrapping admin key box](/AfterTalk/gui/dark/wizard-remote-host.png)
@@ -188,4 +194,4 @@ aft daemon remote ws-status wss://192.168.1.50:8749/ws \
 Supported `--tls-mode` values:
 - `auto` *(default)* — generates and persists a self-signed X.509 v3 ECDSA P-256 certificate (`lan-tls-cert.pem` / `0600` `lan-tls-key.pem`) next to `daemon.json` and reports its SHA-256 fingerprint in `daemon-status.json` and `/healthz`.
 - `custom` — uses your own PEM files via `--tls-cert` and `--tls-key`.
-- `proxy` — serves plain HTTP/WS behind an existing TLS-terminating reverse proxy (such as Caddy or Nginx).
+- `proxy` — serves plain HTTP/WS behind an existing TLS-terminating reverse proxy (such as Caddy or Nginx). Without that proxy the connection is authenticated but not encrypted.

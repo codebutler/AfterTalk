@@ -121,7 +121,7 @@ Each release includes checksums so you can verify your download.
 
 ### Build from source
 
-Build the command-line tool on macOS 15+ or Linux with **Swift 6.2 or later**.
+Build the command-line tool on macOS 15+ or Linux with **Swift 6.4 or later**.
 
 ```sh
 git clone https://github.com/codebutler/AfterTalk.git
