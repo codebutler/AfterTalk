@@ -483,7 +483,7 @@ extension ScreenshotCapture {
             // NetworkMapLayout.wirePath(fromNodeID:toNodeID:) -> updateTrafficPulses!
             // Packet 1 (SE/30 100.55 -> Quadra 800 100.42) arrives at ~420 ms, lighting Quadra 800's
             // amber RX LED; Packet 2 launches at 450 ms, lighting SE/30's green TX LED and placing
-            // the blue 6x6 pulse squarely mid-spine at ~610 ms while Hub & gateway LEDs remain idle!
+            // the blue 5x5pt pulse squarely mid-spine at ~610 ms while Hub & gateway LEDs remain idle!
             AppleTalkInterfaceTrafficRegistry.shared.recordPeerFlow(
                 interface: "en0",
                 sourceNetwork: 100,

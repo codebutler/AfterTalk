@@ -631,7 +631,7 @@ public struct NetworkMapResolvedPeerFlow: Equatable, Sendable, Codable {
     public let sourceNodeID: String
     /// Rendered destination ``NetworkMapNode/id`` (blinks amber RX LED upon pulse arrival).
     public let destinationNodeID: String
-    /// Fabric color used to render the traveling 6×6 square packet pulse.
+    /// Fabric color used to render the traveling 5×5pt square packet pulse.
     public let fabric: NetworkMapFabric
     /// Monotonic packet counter observed for this directed flow.
     public let packetCounter: UInt64
