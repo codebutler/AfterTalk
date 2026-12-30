@@ -91,10 +91,10 @@ MAC_OS_81 = Desktop(
     laserwriter=(201, 211),
     first_choice=(292, 152, 420, 162),
     special_menu=(181, 10),
-    shut_down_item=(181, 130),
+    shut_down_item=(181, 113),
     hard_disk=(588, 50),
     upload=(587, 108),
-    shared_volume=(588, 176),
+    shared_volume=(592, 232),
 )
 
 STICKY_YELLOW = (255, 255, 153)
@@ -341,6 +341,8 @@ TESTS: Dict[str, Tuple[Callable[[Lab], None], Desktop]] = {
     "print-7.5.5": (test_print, SYSTEM_755),
     "disconnect-7.5.5": (test_disconnect_mid_write, SYSTEM_755),
     "copy-8.1": (test_mount_and_copy, MAC_OS_81),
+    "print-8.1": (test_print, MAC_OS_81),
+    "disconnect-8.1": (test_disconnect_mid_write, MAC_OS_81),
 }
 
 
