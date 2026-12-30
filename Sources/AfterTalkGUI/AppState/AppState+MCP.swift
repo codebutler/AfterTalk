@@ -93,6 +93,7 @@ extension AppState {
             case .helperMonitor: return "helper_monitor"
             case .p2pActivity: return "p2p_activity"
             case .retroProxyLog: return "retro_proxy_log"
+            case .timeActivity: return "time_activity"
             case .netBootActivity: return "netboot_activity"
             case .arapActivity: return "arap_activity"
             case .mcpActivity: return "mcp_activity"
@@ -194,6 +195,7 @@ extension AppState {
                 "helper_monitor": .bool(showHelperMonitor),
                 "p2p_activity": .bool(showP2PActivity),
                 "retro_proxy_log": .bool(showRetroProxyLog),
+                "time_activity": .bool(showTimeActivity),
                 "netboot_activity": .bool(showNetBootActivity),
                 "arap_activity": .bool(showARAPActivity),
                 "mcp_activity": .bool(showMCPActivity),
@@ -337,6 +339,7 @@ extension AppState {
         case "p2p_activity", "peers_activity": openP2PActivityWindow()
         case "peers", "p2p", "p2p_settings", "peers_settings": openP2PSettingsWindow()
         case "retro_proxy_log", "proxy_activity": openRetroProxyLogWindow()
+        case "time_activity": openTimeActivityWindow()
         case "netboot_activity": openNetBootActivityWindow()
         case "arap_activity": openARAPActivityWindow()
         case "mcp_activity": openMCPActivityWindow()
@@ -387,6 +390,7 @@ extension AppState {
                 case "script_editor", "applescript": showScriptEditor = false
                 case "peers", "p2p", "p2p_activity", "peers_activity": showP2PActivity = false
                 case "retro_proxy_log", "proxy_activity": showRetroProxyLog = false
+                case "time_activity": showTimeActivity = false
                 case "netboot_activity": showNetBootActivity = false
                 case "arap_activity": showARAPActivity = false
                 case "remote_control", "network_assistant", "ana":

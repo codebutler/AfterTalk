@@ -731,6 +731,9 @@ MainActor.assumeIsolated {
             NativeMenuItem("Network Time Settings...") {
                 appState.openTimeSettingsWindow()
             }
+            NativeMenuItem("Time Activity...") {
+                appState.openTimeActivityWindow()
+            }
             NativeMenuItem("Retro Proxy Settings...") {
                 appState.openRetroProxySettingsWindow()
             }
@@ -908,6 +911,14 @@ MainActor.assumeIsolated {
                         return false
                     }) {
                         SetWindowFocus.now(AfterTalkWindowID.retroProxyLog)
+                    }
+                }
+                if appState.showTimeActivity {
+                    NativeMenuItem("Time Activity", isChecked: {
+                        if case .timeActivity = appState._focusedWindow { return true }
+                        return false
+                    }) {
+                        SetWindowFocus.now(AfterTalkWindowID.timeActivity)
                     }
                 }
                 if appState.showNetBootActivity {

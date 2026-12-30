@@ -158,9 +158,9 @@ extension SettingsScreen {
         Spacing()
 
         let shareErrorReserve: Float = sharing.errorMessage.isEmpty ? 0 : 24
-        // Shared Folders box chrome + button row + selected-folder Time Machine/quota row (~96)
+        // Shared Volumes box chrome + button row (~64)
         // + Spacing (8) + Access box (~86) + software links (~24)
-        let foldersTableH = max(72, (UI.contentRegionAvail.y - 224 - shareErrorReserve).rounded(.down))
+        let foldersTableH = max(72, (UI.contentRegionAvail.y - 190 - shareErrorReserve).rounded(.down))
 
         PlatinumGroupBox("Shared Volumes", width: width) { [self] in
             ListFontScope { [self] in
@@ -405,64 +405,6 @@ extension SettingsScreen {
                 }
             }
 
-            Spacing()
-
-            // Selected-volume Time Machine target & optional Max Size (GB) quota controls
-            let selectedVol: SharedVolumeConfig? = hasSelectedVolume ? sharing.volumes[Int(sharing.selectedVolumeIndex)] : nil
-            let selectedIsImage = selectedVol?.isDiskImage ?? false
-            let selectedIsRemote = selectedVol?.isRemoteAFP ?? false
-            let selectedNonFolder = selectedIsImage || selectedIsRemote
-            let effectiveSelectedRO = sharing.readOnly || (selectedVol?.isReadOnly ?? false) || selectedIsImage
-            let selectedTMBinding = Binding<Bool>(
-                get: {
-                    guard let v = selectedVol, !effectiveSelectedRO, !selectedIsRemote else { return false }
-                    return v.isTimeMachineTarget
-                },
-                set: { newVal in
-                    guard hasSelectedVolume, !selectedNonFolder else { return }
-                    sharing.updateVolume(at: Int(sharing.selectedVolumeIndex), isTimeMachineTarget: newVal)
-                }
-            )
-            let selectedQuotaGBBinding = Binding<String>(
-                get: { selectedNonFolder ? "" : (selectedVol?.quotaGigabytesText ?? "") },
-                set: { raw in
-                    guard hasSelectedVolume, !selectedNonFolder else { return }
-                    let filtered = String(raw.filter(\.isNumber).prefix(6))
-                    let mb = SharedVolumeConfig.quotaMegabytes(fromGigabytesText: filtered)
-                    if mb != sharing.volumes[Int(sharing.selectedVolumeIndex)].quotaMegabytes {
-                        sharing.updateVolume(at: Int(sharing.selectedVolumeIndex), quotaMegabytes: .some(mb))
-                    }
-                }
-            )
-            BeginDisabled(!hasSelectedVolume || sharing.isStarting || effectiveSelectedRO || selectedIsRemote) {
-                Checkbox("Time Machine Target", value: selectedTMBinding)
-                    .tooltip(
-                        selectedIsImage
-                            ? "Disk image volumes are read-only and cannot be Time Machine targets."
-                            : (selectedIsRemote
-                                ? "Bridged remote AFP volumes cannot be advertised as local Time Machine targets."
-                                : (effectiveSelectedRO
-                                    ? "Time Machine targets require read-write access."
-                                    : "Advertise the selected folder via Bonjour (_adisk._tcp) for Mac OS X 10.5–10.7 Time Machine backups.")),
-                        allowWhenDisabled: true
-                    )
-            }
-            SameLine(spacing: 18)
-            BeginDisabled(!hasSelectedVolume || sharing.isStarting || selectedNonFolder) {
-                Text("Max Size (GB):").alignTextToFramePadding()
-                SameLine(spacing: 6)
-                SetNextItemWidth(76)
-                InputTextWithHint("##fs_vol_quota_gb", hint: selectedIsImage ? "Fixed" : (selectedIsRemote ? "Remote" : "Unlimited"), text: selectedQuotaGBBinding)
-                    .tooltip(
-                        selectedIsImage
-                            ? "Disk image volumes report their exact HFS image size."
-                            : (selectedIsRemote
-                                ? "Bridged remote AFP volumes report capacity directly from the upstream server."
-                                : "Optional maximum volume size cap in GB reported in FPGetVolParms and enforced on writes (blank = unlimited)."),
-                        allowWhenDisabled: true
-                    )
-            }
-
             renderFolderEditModal()
             renderProxyVolumeModal()
         }
@@ -533,7 +475,7 @@ extension SettingsScreen {
                 let idx = Int(sharing.selectedVolumeIndex)
                 let vol = sharing.volumes[idx]
                 let isDiskImg = vol.isDiskImage
-                let modalW: Float = 420
+                let modalW: Float = 468
                 let lblX = PlatinumForm.labelColumnX(
                     labels: ["Volume Name:", "Path:", "Time Machine:", "Max Size (GB):", "Peer Access:"],
                     startX: PlatinumForm.windowPadX,
@@ -628,10 +570,16 @@ extension SettingsScreen {
                 BeginDisabled(sharing.isStarting || isDiskImg) {
                     Text("Max Size (GB):").alignTextToFramePadding()
                     SameLine(offsetFromStartX: lblX)
-                    SetNextItemWidth(96)
+                    SetNextItemWidth(88)
                     InputTextWithHint("##fs_modal_quota_gb", hint: isDiskImg ? "Fixed" : "Unlimited", text: folderQuotaGBBinding)
+                        .tooltip(
+                            isDiskImg
+                                ? "Disk image volumes report their exact HFS image size."
+                                : "Optional maximum volume size cap in GB reported to clients and Time Machine (blank = unlimited).",
+                            allowWhenDisabled: true
+                        )
                     SameLine(spacing: 8)
-                    TextDisabled(isDiskImg ? "(fixed image size)" : "(blank = unlimited)").alignTextToFramePadding()
+                    Caption(isDiskImg ? "Fixed image size" : "Time Machine quota (GB, blank = unlimited)").alignTextToFramePadding()
                 }
 
                 BeginDisabled(sharing.isStarting) {
@@ -771,7 +719,7 @@ extension SettingsScreen {
                 if let srv = selectedSavedServer {
                     serverPreview = "\(srv.name) (\(srv.connectionDescription))"
                 } else {
-                    serverPreview = "Add New Server..."
+                    serverPreview = "Custom Server..."
                 }
                 Text("Server:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: lblX)
@@ -785,20 +733,13 @@ extension SettingsScreen {
                         }
                     }
                     Separator()
-                    Selectable("Add New Server...##fs_proxy_srv_new", selected: .constant(!usingSavedServer)) {
+                    Selectable("Custom Server...##fs_proxy_srv_new", selected: .constant(!usingSavedServer)) {
                         sharing.selectAddNewServerInProxyModal()
                     }
                 }
             }
 
-            if let srv = selectedSavedServer {
-                // Compact 1-line summary for the selected saved TCP server (commas, never middots)
-                let authLabel = srv.isGuest ? "Guest" : srv.username
-                let summary = "\(srv.host):\(srv.port), \(authLabel)"
-                Text("Address:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: lblX)
-                TextDisabled(summary).alignTextToFramePadding()
-
+            if selectedSavedServer != nil {
                 Text("Remote Volume:").alignTextToFramePadding()
                 SameLine(offsetFromStartX: lblX)
                 SetNextItemWidth(fldW)

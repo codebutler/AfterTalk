@@ -200,13 +200,17 @@ extension ScreenshotCapture {
         NativeWindowManager.shared.dismissAllPopups()
         appState.showMainWindow = false
 
-        // 2. Settings → P2P — Trusted tab + Trusted Peer detail modal
+        // 2. Settings → P2P — Identity tab (first), then Trusted tab + Trusted Peer detail modal
         appState.p2pService.selectedPeersTab = 0
-        appState.p2pService.selectedTrustedIndex = 0
         appState.selectedSettingsTab = 11
         appState.showSettings = true
         SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(450)
+        await snap("02a-peers-identity.png", in: outputDir, focusedOnly: true)
+
+        appState.p2pService.selectedPeersTab = 1
+        appState.p2pService.selectedTrustedIndex = 0
+        await waitFrames(350)
         await snap("02-peers-trusted.png", in: outputDir, focusedOnly: true)
 
         if let firstTrusted = appState.p2pService.snapshot.trustedPeers.first {
@@ -220,7 +224,7 @@ extension ScreenshotCapture {
         }
 
         // 3. Peers — Requests (2) tab (clean list only) + Trust Request detail modal (full fingerprint!)
-        appState.p2pService.selectedPeersTab = 1
+        appState.p2pService.selectedPeersTab = 2
         appState.p2pService.selectedRequestIndex = 0
         await waitFrames(350)
         await snap("03-peers-requests.png", in: outputDir, focusedOnly: true)
@@ -237,7 +241,7 @@ extension ScreenshotCapture {
         }
 
         // 4. Peers — Directory (4) tab (clean list, no embedded buttons) + Directory Peer detail modal
-        appState.p2pService.selectedPeersTab = 2
+        appState.p2pService.selectedPeersTab = 3
         appState.p2pService.selectedDirectoryIndex = 1
         await waitFrames(350)
         await snap("04-peers-directory.png", in: outputDir, focusedOnly: true)

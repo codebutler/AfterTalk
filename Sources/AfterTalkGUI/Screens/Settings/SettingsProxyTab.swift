@@ -247,54 +247,20 @@ extension SettingsScreen {
                 Spacing()
 
                 BeginDisabled(locked) { [self] in
-                    let draftPortBinding = Binding<String>(
-                        get: { proxy.draftLocalPort },
-                        set: { proxy.draftLocalPort = String($0.filter(\.isNumber).prefix(5)) }
-                    )
-                    let addW: Float = 50
-                    let remW: Float = 66
-                    let presetW: Float = 84
-                    let modeW: Float = 94
-                    let portW: Float = 56
-                    let remoteW = max(90, boxInnerWidth - portW - modeW - addW - remW - presetW - 30)
-
-                    SetNextItemWidth(portW)
-                    InputTextWithHint("##tls_draft_port", hint: "Port", text: draftPortBinding)
-                    SameLine(spacing: 6)
-                    SetNextItemWidth(remoteW)
-                    InputTextWithHint("##tls_draft_remote", hint: "host:port", text: proxy.$draftRemoteEndpoint)
-                    SameLine(spacing: 6)
-                    Combo(
-                        "##tls_draft_mode",
-                        currentItem: proxy.$draftStartTLSIndex,
-                        items: STARTTLSProtocol.allCases.map(\.shortLabel)
-                    )
-                    .itemWidth(modeW)
-                    SameLine(spacing: 6)
-                    BeginDisabled(!proxy.canAddDraftRule) { [self] in
-                        Button("Add##tls_add", size: ImVec2(addW, 0)) { [self] in
-                            proxy.addDraftRule()
-                        }
+                    Button("Add...##tls_add", size: ImVec2(76, 0)) { [self] in
+                        proxy.openAddRuleModal()
                     }
-                    SameLine(spacing: 6)
+                    SameLine(spacing: 8)
                     let canRemove = proxy.selectedRuleIndex >= 0 && Int(proxy.selectedRuleIndex) < proxy.tlsRules.count
                     BeginDisabled(!canRemove) { [self] in
-                        Button("Remove##tls_rm", size: ImVec2(remW, 0)) { [self] in
+                        Button("Remove##tls_rm", size: ImVec2(74, 0)) { [self] in
                             proxy.removeSelectedRule()
-                        }
-                    }
-                    SameLine(spacing: 6)
-                    SetNextItemWidth(presetW)
-                    Combo("##tls_presets", previewValue: "Presets") { [self] in
-                        ForEachIndex(TLSBridgePreset.allCases.indices) { i in
-                            let preset = TLSBridgePreset.allCases[i]
-                            Selectable(preset.displayName, selected: .constant(false)) {
-                                proxy.addPreset(preset)
-                            }
                         }
                     }
                 }
             }
+
+            renderProxyAddRuleModal()
 
             if proxy.isTLSRunning {
                 let totalBytes = Int64(min(proxy.tlsTotalBytes, UInt64(Int64.max)))
@@ -314,6 +280,87 @@ extension SettingsScreen {
                 ExternalLinkItem(label: "Ircle", url: "https://macintoshgarden.org/apps/ircle-3"),
             ]
         )
+    }
+
+    // MARK: - Add TLS Bridge Rule Modal
+
+    @UIBuilder private func renderProxyAddRuleModal() -> Void {
+        OpenPopupTrigger("Add TLS Bridge Rule###proxy_add_rule_modal", trigger: proxy.$showAddRuleModal)
+        let modalFlags = ImGuiWindowFlags(
+            ImGuiWindowFlags_NoResize.rawValue |
+            ImGuiWindowFlags_AlwaysAutoResize.rawValue
+        )
+        PopupModal("Add TLS Bridge Rule###proxy_add_rule_modal", flags: modalFlags) { [self] in
+            let modalW: Float = 420
+            let lblX = PlatinumForm.labelColumnX(
+                labels: ["Preset:", "Local Port:", "Remote Endpoint:", "Mode:"],
+                startX: PlatinumForm.windowPadX,
+                gap: 10
+            )
+            let fldW = max(180, PlatinumForm.windowPadX + modalW - lblX)
+
+            let presetItems = ["Custom"] + TLSBridgePreset.allCases.map(\.displayName)
+            let presetBinding = Binding<Int32>(
+                get: { proxy.draftPresetIndex },
+                set: { newIdx in
+                    guard newIdx != proxy.draftPresetIndex else { return }
+                    proxy.applyDraftPreset(index: newIdx)
+                }
+            )
+            Text("Preset:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: lblX)
+            Combo("##tls_modal_preset", currentItem: presetBinding, items: presetItems)
+                .itemWidth(fldW)
+
+            let draftPortBinding = Binding<String>(
+                get: { proxy.draftLocalPort },
+                set: {
+                    proxy.draftLocalPort = String($0.filter(\.isNumber).prefix(5))
+                    proxy.draftPresetIndex = 0
+                }
+            )
+            Text("Local Port:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: lblX)
+            SetNextItemWidth(92)
+            InputTextWithHint("##tls_modal_port", hint: "6667", text: draftPortBinding)
+
+            let draftRemoteBinding = Binding<String>(
+                get: { proxy.draftRemoteEndpoint },
+                set: {
+                    proxy.draftRemoteEndpoint = $0
+                    proxy.draftPresetIndex = 0
+                }
+            )
+            Text("Remote Endpoint:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: lblX)
+            SetNextItemWidth(fldW)
+            InputTextWithHint("##tls_modal_remote", hint: "irc.libera.chat:6697", text: draftRemoteBinding)
+
+            Text("Mode:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: lblX)
+            Combo(
+                "##tls_modal_mode",
+                currentItem: proxy.$draftStartTLSIndex,
+                items: STARTTLSProtocol.allCases.map(\.shortLabel)
+            )
+            .itemWidth(140)
+
+            Spacing()
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Cancel", minWidth: 80) { [self] in
+                        proxy.showAddRuleModal = false
+                        CloseCurrentPopup.now()
+                    },
+                    DialogButton("Add", minWidth: 80, enabled: proxy.canAddDraftRule, isDefault: true) { [self] in
+                        proxy.addDraftRule()
+                        proxy.showAddRuleModal = false
+                        CloseCurrentPopup.now()
+                    },
+                ],
+                width: modalW
+            )
+        }
     }
 
 }

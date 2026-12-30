@@ -131,7 +131,7 @@ extension SettingsScreen {
                     mcp.restartIfRunning()
                 }
             )
-            Checkbox("Enable Local Streamable HTTP Endpoint (127.0.0.1 only)", value: httpEnableBinding)
+            Checkbox("Enable Local Streamable HTTP Endpoint", value: httpEnableBinding)
 
             BeginDisabled(!mcp.enableLocalHTTP) {
                 let portBinding = Binding<String>(

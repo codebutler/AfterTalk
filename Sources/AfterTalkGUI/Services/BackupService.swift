@@ -94,6 +94,13 @@ final class BackupService {
     @State var draftIncludeSystemFolders: Bool = false
     @State var draftSavedServerKey: String? = nil
 
+    // MARK: - Add / Edit Target Modal State
+
+    @State var showTargetModal: Bool = false
+    var isEditingTargetModal: Bool = false
+    @State var showAdvancedTargetOptions: Bool = false
+    @State var targetModalError: String = ""
+
     /// Cached per-job snapshots for demo mode & instant selection switching.
     private var cachedSnapshotsByJobID: [String: [AFPBackupSnapshotManifest]] = [:]
     private var isDemoMode: Bool = false
@@ -354,8 +361,153 @@ final class BackupService {
         ) { [weak self] url in
             guard let self, let url else { return }
             self.draftDestinationPath = url.path
-            self.saveDraftChanges()
+            if !self.showTargetModal {
+                self.saveDraftChanges()
+            }
         }
+    }
+
+    // MARK: - Add / Edit Target Modal Helpers
+
+    func openAddTargetModal(savedServers: [SavedServer], defaultInterface: String) {
+        isEditingTargetModal = false
+        targetModalError = ""
+        showAdvancedTargetOptions = false
+        draftJobID = UUID().uuidString
+        draftRemoteSubpath = "/"
+        draftIntervalIndex = 2
+        draftKeepCount = "14"
+        draftEnabled = true
+        draftIncludeSystemFolders = false
+        draftPassword = ""
+
+        if let first = savedServers.first {
+            applySavedServerToTargetModal(first)
+        } else {
+            draftSavedServerKey = nil
+            draftName = ""
+            draftTransportIndex = 0
+            draftHost = ""
+            draftPort = "548"
+            draftInterface = defaultInterface
+            draftVolumeName = "Macintosh HD"
+            draftDestinationPath = Self.defaultBackupBaseDirectory()
+                .appendingPathComponent("Vintage-Mac", isDirectory: true).path
+            draftIsGuest = true
+            draftUsername = ""
+        }
+        showTargetModal = true
+    }
+
+    func openEditTargetModal(at index: Int32? = nil) {
+        if let index {
+            selectJob(at: index)
+        }
+        guard let sel = selectedJobStatus else { return }
+        loadDraft(from: sel.job)
+        isEditingTargetModal = true
+        targetModalError = ""
+        let trimmedSub = Self.trimASCII(sel.job.remoteSubpath)
+        showAdvancedTargetOptions = (!trimmedSub.isEmpty && trimmedSub != "/")
+            || sel.job.includeSystemFolders
+            || !sel.job.enabled
+        showTargetModal = true
+    }
+
+    func applySavedServerToTargetModal(_ saved: SavedServer) {
+        draftSavedServerKey = saved.key
+        draftTransportIndex = Int32(Self.transportKeys.firstIndex(of: saved.transportType.lowercased()) ?? 0)
+        draftHost = saved.host
+        draftPort = "\(saved.port)"
+        draftInterface = saved.interface ?? ""
+        draftIsGuest = saved.isGuest
+        draftUsername = saved.username
+        draftPassword = ""
+        if !isEditingTargetModal || Self.trimASCII(draftVolumeName).isEmpty {
+            draftVolumeName = saved.lastVolume
+        }
+        if !isEditingTargetModal || Self.trimASCII(draftName).isEmpty {
+            let vol = saved.lastVolume
+            draftName = vol.isEmpty ? saved.name : "\(saved.name) — \(vol)"
+        }
+        if !isEditingTargetModal || Self.trimASCII(draftDestinationPath).isEmpty {
+            let safeFolder = Self.sanitizeFolderSlug(saved.name)
+            draftDestinationPath = Self.defaultBackupBaseDirectory()
+                .appendingPathComponent(safeFolder, isDirectory: true).path
+        }
+        targetModalError = ""
+    }
+
+    func selectCustomServerInTargetModal(defaultInterface: String) {
+        draftSavedServerKey = nil
+        if draftInterface.isEmpty {
+            draftInterface = defaultInterface
+        }
+        targetModalError = ""
+    }
+
+    @discardableResult
+    func saveTargetModal() -> Bool {
+        let nameTrim = Self.trimASCII(draftName)
+        let hostTrim = Self.trimASCII(draftHost)
+        let destTrim = Self.trimASCII(draftDestinationPath)
+        guard !nameTrim.isEmpty else {
+            targetModalError = "Target name cannot be empty."
+            return false
+        }
+        guard !hostTrim.isEmpty else {
+            targetModalError = "Server address cannot be empty."
+            return false
+        }
+        guard !destTrim.isEmpty else {
+            targetModalError = "Destination folder cannot be empty."
+            return false
+        }
+
+        if draftJobID.isEmpty {
+            draftJobID = UUID().uuidString
+        }
+
+        let txIdx = max(0, min(Int(draftTransportIndex), Self.transportKeys.count - 1))
+        let txKey = Self.transportKeys[txIdx]
+        let parsedPort = UInt16(Self.trimASCII(draftPort)) ?? 548
+        let intIdx = max(0, min(Int(draftIntervalIndex), Self.intervalCases.count - 1))
+        let interval = Self.intervalCases[intIdx]
+        let keepTrim = Self.trimASCII(draftKeepCount)
+        let keepValue: Int? = keepTrim.isEmpty ? nil : Int(keepTrim).flatMap { $0 > 0 ? $0 : nil }
+        let ifaceTrim = Self.trimASCII(draftInterface)
+        let subTrim = Self.trimASCII(draftRemoteSubpath)
+
+        let existingCreatedAt = jobStatuses.first(where: { $0.job.id == draftJobID })?.job.createdAt ?? Date()
+        let updated = AFPBackupJobConfig(
+            id: draftJobID,
+            name: nameTrim,
+            transport: AFPBackupTransportConfig(
+                transportType: txKey,
+                host: hostTrim,
+                port: parsedPort,
+                interface: ifaceTrim.isEmpty ? nil : ifaceTrim,
+                savedServerKey: draftSavedServerKey
+            ),
+            isGuest: draftIsGuest,
+            username: Self.trimASCII(draftUsername),
+            volumeName: Self.trimASCII(draftVolumeName),
+            remoteSubpath: subTrim.isEmpty ? "/" : subTrim,
+            destinationPath: destTrim,
+            interval: interval,
+            enabled: draftEnabled,
+            maxSnapshotsToKeep: keepValue,
+            includeSystemFolders: draftIncludeSystemFolders,
+            createdAt: existingCreatedAt
+        )
+
+        targetModalError = ""
+        errorMessage = ""
+        let pwToStore: String? = draftIsGuest ? nil : (draftPassword.isEmpty ? nil : draftPassword)
+        isDemoMode = false
+        upsertAndSelect(job: updated, password: pwToStore)
+        showTargetModal = false
+        return true
     }
 
     // MARK: - Running Backups & Revealing Snapshots

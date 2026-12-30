@@ -780,6 +780,15 @@ extension ScreenshotCapture {
         await waitFrames(450)
         await snap("time-settings-active.png", in: outputDir, focusedOnly: true)
 
+        // Dedicated Time Activity monitor window
+        appState.showSettings = false
+        appState.timeServerService.activityFilterIndex = 0
+        appState.showTimeActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.timeActivity)
+        await waitFrames(350)
+        await snap("time-activity.png", in: outputDir, focusedOnly: true)
+        appState.showTimeActivity = false
+
         appState.timeServerService.clearDemo()
         appState.timeServerService.serverName = "AfterTalk"
         appState.timeServerService.selectedInterface = LToUDPConstants.interfaceString()
@@ -787,6 +796,8 @@ extension ScreenshotCapture {
         appState.timeServerService.timeZoneModeIndex = 0
         appState.timeServerService.enableTimeLord = true
         appState.timeServerService.enableSNTP = true
+        appState.showSettings = true
+        SetWindowFocus.now(AfterTalkWindowID.settings)
         await waitFrames(300)
         await snap("time-settings-off.png", in: outputDir, focusedOnly: true)
 

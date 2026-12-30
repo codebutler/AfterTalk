@@ -44,21 +44,17 @@ extension SettingsScreen {
 
     @UIBuilder func renderBackupsBody(width: Float) -> Void {
         let boxInnerWidth: Float = width - 20
-        let labelColX = PlatinumForm.labelColumnX(
-            labels: ["Target Name:", "Transport:", "Server:", "Volume:", "Destination:", "Schedule:", "Username:"],
-            startX: 0,
-            gap: 10
-        )
-        let fieldWidth = max(140, boxInnerWidth - labelColX)
+        let errorReserve: Float = backups.errorMessage.isEmpty ? 0 : 24
+        let tableH = max(140, (UI.contentRegionAvail.y - 68 - errorReserve).rounded(.down))
 
-        // Group 1: Configured Vintage Mac Backup Targets
+        // Configured Vintage Mac Backup Targets (List -> Double-Click / Edit... -> Modal)
         PlatinumGroupBox("Vintage Mac Backup Targets", width: width) { [self] in
             ListFontScope { [self] in
                 Table(
                     "##backup_targets_table",
                     columns: 4,
                     flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(boxInnerWidth, 120)
+                    outerSize: ImVec2(boxInnerWidth, tableH)
                 ) { [self] in
                     TableSetupColumn("Machine / Target", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.38)
                     TableSetupColumn("Endpoint", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.28)
@@ -68,43 +64,65 @@ extension SettingsScreen {
                     TableHeadersRow()
 
                     let rows = backups.jobStatuses
-                    ForEachIndex(0..<rows.count) { i in
-                        let row = rows[i]
-                        let isSelected = backups.selectedJobIndex == Int32(i)
-                        let rowTextCol = UI.platinumRowTextColor(selected: isSelected)
+                    if rows.isEmpty {
                         TableNextRow()
-
                         TableNextColumn()
-                        Selectable(
-                            "##bk_row_\(i)",
-                            selected: .constant(isSelected),
-                            flags: ImGuiSelectableFlags(
-                                ImGuiSelectableFlags_SpanAllColumns.rawValue |
-                                ImGuiSelectableFlags_AllowOverlap.rawValue
-                            )
-                        ) { [self] in
-                            backups.selectJob(at: Int32(i))
+                        TextDisabled("No backup targets configured. Click Add Target... to schedule vintage Mac backups.")
+                        TableNextColumn()
+                        TableNextColumn()
+                        TableNextColumn()
+                    } else {
+                        ForEachIndex(0..<rows.count) { i in
+                            let row = rows[i]
+                            let isSelected = backups.selectedJobIndex == Int32(i)
+                            let rowTextCol = UI.platinumRowTextColor(selected: isSelected)
+                            TableNextRow()
+                            if isSelected {
+                                TableSetBgColor(
+                                    target: ImGuiTableBgTarget(ImGuiTableBgTarget_RowBg0.rawValue),
+                                    color: UI.platinumRowHighlightU32()
+                                )
+                            }
+
+                            TableNextColumn()
+                            Selectable(
+                                "##bk_row_\(i)",
+                                selected: .constant(isSelected),
+                                flags: ImGuiSelectableFlags(
+                                    ImGuiSelectableFlags_SpanAllColumns.rawValue |
+                                    ImGuiSelectableFlags_AllowOverlap.rawValue |
+                                    ImGuiSelectableFlags_AllowDoubleClick.rawValue
+                                )
+                            ) { [self] in
+                                backups.selectJob(at: Int32(i))
+                            }
+                            .styleColor(ImGuiCol(ImGuiCol_Header.rawValue), ImVec4(0, 0, 0, 0))
+                            .styleColor(ImGuiCol(ImGuiCol_HeaderHovered.rawValue), ImVec4(0, 0, 0, 0))
+                            .styleColor(ImGuiCol(ImGuiCol_HeaderActive.rawValue), ImVec4(0, 0, 0, 0))
+                            .onDoubleClicked { [self] in
+                                backups.openEditTargetModal(at: Int32(i))
+                            }
+                            SameLine(spacing: 0)
+                            let rowIcon = row.health == .overdue || row.health == .failing
+                                ? SystemIconTextures.shared.stop32
+                                : SystemIconTextures.shared.volume16
+                            Image(textureID: rowIcon, size: ImVec2(14, 14))
+                            SameLine(spacing: 5)
+                            Text(row.job.name)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+
+                            TableNextColumn()
+                            Text(row.job.transport.endpointDescription)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+
+                            TableNextColumn()
+                            Text(row.job.interval.displayName)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
+
+                            TableNextColumn()
+                            Text(row.health.displayName)
+                                .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
                         }
-                        SameLine(spacing: 0)
-                        let rowIcon = row.health == .overdue || row.health == .failing
-                            ? SystemIconTextures.shared.stop32
-                            : SystemIconTextures.shared.volume16
-                        Image(textureID: rowIcon, size: ImVec2(14, 14))
-                        SameLine(spacing: 5)
-                        Text(row.job.name)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-
-                        TableNextColumn()
-                        Text(row.job.transport.endpointDescription)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-
-                        TableNextColumn()
-                        Text(row.job.interval.displayName)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
-
-                        TableNextColumn()
-                        Text(row.health.displayName)
-                            .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), rowTextCol)
                     }
                 }
                 .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
@@ -114,149 +132,223 @@ extension SettingsScreen {
 
             Spacing()
 
-            let savedServers = appState.savedServerStore.servers
-            if savedServers.isEmpty {
-                Button("Add Target##bk_add", size: ImVec2(92, 0)) { [self] in
-                    backups.addBlankTarget(defaultInterface: appState.selectedInterfaceName)
-                }
-            } else {
-                Button("Add Target...##bk_add", size: ImVec2(106, 0)) {
-                    OpenPopup.now("##bk_add_target_popup")
-                }
-                Popup("##bk_add_target_popup") { [self] in
-                    MenuItem("New Custom Target##bk_add_custom") { [self] in
-                        backups.addBlankTarget(defaultInterface: appState.selectedInterfaceName)
-                    }
-                    Separator()
-                    ForEachIndex(0..<savedServers.count) { i in
-                        let srv = savedServers[i]
-                        MenuItem("\(srv.name) (\(srv.connectionDescription))##bk_srv_\(i)") { [self] in
-                            backups.addTarget(from: srv)
-                        }
-                    }
-                }
+            Button("Add Target...##bk_add", size: ImVec2(106, 0)) { [self] in
+                backups.openAddTargetModal(
+                    savedServers: appState.savedServerStore.servers,
+                    defaultInterface: appState.selectedInterfaceName
+                )
             }
             SameLine(spacing: 8)
             BeginDisabled(backups.selectedJobStatus == nil) { [self] in
+                Button("Edit...##bk_edit", size: ImVec2(68, 0)) { [self] in
+                    backups.openEditTargetModal()
+                }
+                SameLine(spacing: 8)
                 Button("Remove##bk_remove", size: ImVec2(76, 0)) { [self] in
                     backups.removeSelectedTarget()
                 }
             }
+
+            renderBackupTargetModal()
         }
 
-        Spacing()
+        renderPaneError(backups.errorMessage)
+    }
 
-        // Group 2: Selected Target Configuration
-        PlatinumGroupBox("Selected Target Settings", width: width) { [self] in
-            if backups.selectedJobStatus == nil {
-                Caption("Click Add Target above to configure a vintage Mac's AFP backup schedule and snapshot folder.", wrapped: true)
-            } else {
-                Text("Target Name:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                SetNextItemWidth(fieldWidth)
-                InputText("##bk_name", text: backups.$draftName)
+    // MARK: - Add / Edit Backup Target Modal
 
-                Text("Transport:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                let txW: Float = 180
-                Combo("##bk_transport", currentItem: backups.$draftTransportIndex, items: BackupService.transportLabels)
-                    .itemWidth(txW)
-                SameLine(spacing: 12)
-                Checkbox("Enabled##bk_enabled", value: backups.$draftEnabled)
-                SameLine(spacing: 12)
-                Checkbox("Include System Folders##bk_sysfolders", value: backups.$draftIncludeSystemFolders)
+    @UIBuilder private func renderBackupTargetModal() -> Void {
+        let isEditing = backups.isEditingTargetModal
+        let modalTitle = isEditing ? "Edit Backup Target###bk_target_modal" : "Add Backup Target###bk_target_modal"
+        OpenPopupTrigger(modalTitle, trigger: backups.$showTargetModal)
+        let modalFlags = ImGuiWindowFlags(
+            ImGuiWindowFlags_NoResize.rawValue |
+            ImGuiWindowFlags_AlwaysAutoResize.rawValue
+        )
+        PopupModal(modalTitle, flags: modalFlags) { [self] in
+            let savedServers = appState.savedServerStore.servers
+            let selectedSaved: SavedServer? = backups.draftSavedServerKey.flatMap { key in
+                savedServers.first(where: { $0.key == key })
+            }
+            let usingSaved = selectedSaved != nil
 
+            let modalW: Float = 456
+            let lblX = PlatinumForm.labelColumnX(
+                labels: ["Server:", "Target Name:", "Transport:", "Address:", "Volume:", "Destination:", "Schedule:", "Username:", "Subpath:"],
+                startX: PlatinumForm.windowPadX,
+                gap: 10
+            )
+            let fldW = max(180, PlatinumForm.windowPadX + modalW - lblX)
+
+            // Saved Mac / Server picker (when any saved servers exist)
+            if !savedServers.isEmpty {
+                let preview = selectedSaved.map { "\($0.name) (\($0.connectionDescription))" } ?? "Custom Server..."
                 Text("Server:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
+                SameLine(offsetFromStartX: lblX)
+                SetNextItemWidth(fldW)
+                Combo("##bk_modal_saved_srv", previewValue: preview) { [self] in
+                    ForEachIndex(0..<savedServers.count) { si in
+                        let srv = savedServers[si]
+                        let isSel = (selectedSaved?.key == srv.key)
+                        Selectable("\(srv.name) (\(srv.connectionDescription))##bk_srv_opt_\(si)", selected: .constant(isSel)) { [self] in
+                            backups.applySavedServerToTargetModal(srv)
+                        }
+                    }
+                    Separator()
+                    Selectable("Custom Server...##bk_srv_custom", selected: .constant(!usingSaved)) { [self] in
+                        backups.selectCustomServerInTargetModal(defaultInterface: appState.selectedInterfaceName)
+                    }
+                }
+            }
+
+            Text("Target Name:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: lblX)
+            SetNextItemWidth(fldW)
+            InputTextWithHint("##bk_modal_name", hint: "Quadra 800 — Macintosh HD", text: backups.$draftName)
+
+            if !usingSaved {
+                Text("Transport:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: lblX)
+                Combo("##bk_modal_transport", currentItem: backups.$draftTransportIndex, items: BackupService.transportLabels)
+                    .itemWidth(fldW)
+
+                Text("Address:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: lblX)
                 let isTCP = backups.draftTransportIndex == 0
                 if isTCP {
-                    let portLabelW: Float = 38
-                    let portFieldW: Float = 62
-                    let hostW = max(120, fieldWidth - portLabelW - portFieldW - 14)
+                    let portLabelW = UI.calcTextSize("Port:").x
+                    let portFieldW: Float = 60
+                    let hostW = max(110, fldW - portLabelW - portFieldW - 16)
                     SetNextItemWidth(hostW)
-                    InputTextWithHint("##bk_host", hint: "192.168.1.50 or hostname", text: backups.$draftHost)
-                    SameLine(spacing: 8)
+                    InputTextWithHint("##bk_modal_host", hint: "192.168.1.50 or hostname", text: backups.$draftHost)
+                    SameLine(spacing: 10)
                     Text("Port:").alignTextToFramePadding()
                     SameLine(spacing: 6)
                     SetNextItemWidth(portFieldW)
-                    InputText("##bk_port", text: backups.$draftPort)
+                    InputText("##bk_modal_port", text: backups.$draftPort)
                 } else {
-                    let ifaceLabelW: Float = 64
-                    let ifaceFieldW: Float = 150
-                    let hostW = max(120, fieldWidth - ifaceLabelW - ifaceFieldW - 14)
+                    let ifaceLabelW = UI.calcTextSize("Interface:").x
+                    let ifaceFieldW: Float = 110
+                    let hostW = max(110, fldW - ifaceLabelW - ifaceFieldW - 16)
                     SetNextItemWidth(hostW)
-                    InputTextWithHint("##bk_host_at", hint: "65280.88.250", text: backups.$draftHost)
-                    SameLine(spacing: 8)
+                    InputTextWithHint("##bk_modal_host_at", hint: "65280.88.250", text: backups.$draftHost)
+                    SameLine(spacing: 10)
                     Text("Interface:").alignTextToFramePadding()
                     SameLine(spacing: 6)
                     SetNextItemWidth(ifaceFieldW)
-                    InputTextWithHint("##bk_iface", hint: "en0", text: backups.$draftInterface)
+                    InputTextWithHint("##bk_modal_iface", hint: "en0", text: backups.$draftInterface)
                 }
+            }
 
-                Text("Volume:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                let subLabelW: Float = 56
-                let subFieldW: Float = 140
-                let volW = max(120, fieldWidth - subLabelW - subFieldW - 14)
-                SetNextItemWidth(volW)
-                InputTextWithHint("##bk_vol", hint: "Macintosh HD (blank = first volume)", text: backups.$draftVolumeName)
-                SameLine(spacing: 8)
-                Text("Subpath:").alignTextToFramePadding()
-                SameLine(spacing: 6)
-                SetNextItemWidth(subFieldW)
-                InputTextWithHint("##bk_subpath", hint: "/", text: backups.$draftRemoteSubpath)
+            Text("Volume:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: lblX)
+            SetNextItemWidth(fldW)
+            InputTextWithHint("##bk_modal_vol", hint: "Macintosh HD (blank = first volume)", text: backups.$draftVolumeName)
 
-                Text("Destination:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                let chooseW: Float = 84
-                SetNextItemWidth(max(120, fieldWidth - chooseW - 8))
-                InputText("##bk_dest", text: backups.$draftDestinationPath)
-                SameLine(spacing: 8)
-                Button("Choose...##bk_choose_dest", size: ImVec2(chooseW, 0)) { [self] in
-                    backups.chooseDestinationFolder()
-                }
+            Text("Destination:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: lblX)
+            let chooseW: Float = 82
+            SetNextItemWidth(max(120, fldW - chooseW - 8))
+            InputText("##bk_modal_dest", text: backups.$draftDestinationPath)
+            SameLine(spacing: 8)
+            Button("Choose...##bk_modal_choose_dest", size: ImVec2(chooseW, 0)) { [self] in
+                backups.chooseDestinationFolder()
+            }
 
-                Text("Schedule:").alignTextToFramePadding()
-                SameLine(offsetFromStartX: labelColX)
-                Combo("##bk_schedule", currentItem: backups.$draftIntervalIndex, items: BackupService.intervalLabels)
-                    .itemWidth(148)
-                SameLine(spacing: 12)
-                Text("Keep snapshots:").alignTextToFramePadding()
-                SameLine(spacing: 6)
-                SetNextItemWidth(56)
-                InputTextWithHint("##bk_keep", hint: "all", text: backups.$draftKeepCount)
-                SameLine(spacing: 12)
-                Checkbox("Guest Access##bk_guest", value: backups.$draftIsGuest)
+            Text("Schedule:").alignTextToFramePadding()
+            SameLine(offsetFromStartX: lblX)
+            let keepLabelW = UI.calcTextSize("Keep:").x
+            let keepFieldW: Float = 54
+            let schedW = max(110, fldW - keepLabelW - keepFieldW - 18)
+            Combo("##bk_modal_schedule", currentItem: backups.$draftIntervalIndex, items: BackupService.intervalLabels)
+                .itemWidth(schedW)
+            SameLine(spacing: 12)
+            Text("Keep:").alignTextToFramePadding()
+            SameLine(spacing: 6)
+            SetNextItemWidth(keepFieldW)
+            InputTextWithHint("##bk_modal_keep", hint: "all", text: backups.$draftKeepCount)
+                .tooltip("Maximum number of snapshots to keep (blank = keep all).")
+
+            if !usingSaved {
+                Text("Access:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: lblX)
+                Checkbox("Guest Access##bk_modal_guest", value: backups.$draftIsGuest)
 
                 if !backups.draftIsGuest {
                     Text("Username:").alignTextToFramePadding()
-                    SameLine(offsetFromStartX: labelColX)
-                    let pwLabelW: Float = 66
-                    let halfW = max(90, (fieldWidth - pwLabelW - 14) * 0.5)
-                    SetNextItemWidth(halfW)
-                    InputText("##bk_user", text: backups.$draftUsername)
-                    SameLine(spacing: 8)
+                    SameLine(offsetFromStartX: lblX)
+                    SetNextItemWidth(fldW)
+                    InputText("##bk_modal_user", text: backups.$draftUsername)
+
                     Text("Password:").alignTextToFramePadding()
-                    SameLine(spacing: 6)
-                    SetNextItemWidth(max(90, fieldWidth - halfW - pwLabelW - 14))
+                    SameLine(offsetFromStartX: lblX)
+                    SetNextItemWidth(fldW)
                     InputTextWithHint(
-                        "##bk_pass",
+                        "##bk_modal_pass",
                         hint: "Stored in Keychain",
                         text: backups.$draftPassword,
                         flags: ImGuiInputTextFlags(ImGuiInputTextFlags_Password.rawValue)
                     )
                 }
-
-                Spacing()
-
-                let saveW: Float = 104
-                SetCursorPosX(boxInnerWidth - saveW + 10)
-                Button("Save Target##bk_save", size: ImVec2(saveW, 0)) { [self] in
-                    backups.saveDraftChanges()
-                }
             }
-        }
 
-        renderPaneError(backups.errorMessage)
+            Spacing()
+
+            // Collapsed-by-default Classic Mac DisclosureTriangle for advanced options
+            let advOrigin = UI.cursorPos
+            SetCursorPos(ImVec2(advOrigin.x, advOrigin.y + 2))
+            DisclosureTriangle("bk_modal_adv_tri", isOpen: backups.showAdvancedTargetOptions, size: 14) { [self] in
+                backups.showAdvancedTargetOptions.toggle()
+            }
+            SameLine(spacing: 6)
+            TapArea("##bk_modal_adv_lbl", size: ImVec2(160, 16)) {
+                Caption("Advanced Options")
+            }
+            .onTap { [self] in
+                backups.showAdvancedTargetOptions.toggle()
+            }
+
+            if backups.showAdvancedTargetOptions {
+                Spacing()
+                Text("Subpath:").alignTextToFramePadding()
+                SameLine(offsetFromStartX: lblX)
+                SetNextItemWidth(fldW)
+                InputTextWithHint("##bk_modal_subpath", hint: "/", text: backups.$draftRemoteSubpath)
+
+                SetCursorPosX(lblX)
+                Checkbox("Enabled##bk_modal_enabled", value: backups.$draftEnabled)
+                SameLine(spacing: 18)
+                Checkbox("Include System Folders##bk_modal_sysfolders", value: backups.$draftIncludeSystemFolders)
+            }
+
+            if !backups.targetModalError.isEmpty {
+                Spacing()
+                Text(backups.targetModalError)
+                    .wrapped()
+                    .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
+            }
+
+            Spacing()
+
+            let canSubmit = !backups.draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !backups.draftHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && !backups.draftDestinationPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+            DialogButtonBar(
+                trailing: [
+                    DialogButton("Cancel", minWidth: 80) { [self] in
+                        backups.showTargetModal = false
+                        backups.targetModalError = ""
+                        CloseCurrentPopup.now()
+                    },
+                    DialogButton(isEditing ? "Save" : "Add", minWidth: 80, enabled: canSubmit, isDefault: true) { [self] in
+                        if backups.saveTargetModal() {
+                            CloseCurrentPopup.now()
+                        }
+                    },
+                ],
+                width: modalW
+            )
+        }
     }
 }

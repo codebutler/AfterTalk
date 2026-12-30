@@ -10,6 +10,7 @@
 import Foundation
 import SwiftImGui
 import AppleTalkCore
+import AppleTalkP2P
 import AFPServer
 import RetroProxy
 
@@ -50,13 +51,39 @@ extension ScreenshotCapture {
         ]
 
         appState.retroProxyService.seedDemo(mode: .retro)
-        appState.netBootService.seedDemo(withNetBoot1: false)
+        appState.netBootService.seedDemo(withNetBoot1: false, withApple2: true)
         appState.p2pService.seedDemo()
+        appState.backupService.seedDemo()
         let routerIface = appState.selectedInterfaceName.isEmpty ? "en0" : appState.selectedInterfaceName
         appState.routerService.seedDemo(primaryInterface: routerIface)
         appState.mcpService.seedDemo(active: true)
 
-        appState.timeServerService.isStarting = true
+        let demoSavedTCP = SavedServer(
+            name: "Snow Leopard Mac",
+            transportType: "tcp",
+            host: "192.168.1.50",
+            port: 548,
+            interface: nil,
+            isGuest: false,
+            username: "eric",
+            lastVolume: "Macintosh HD"
+        )
+        let savedServersBackup = appState.savedServerStore.servers
+        appState.savedServerStore.seedDemo([
+            demoSavedTCP,
+            SavedServer(
+                name: "Quadra 800",
+                transportType: "ethertalk",
+                host: "65280.88.250",
+                port: 548,
+                interface: "en0",
+                isGuest: false,
+                username: "alex",
+                lastVolume: "Macintosh HD"
+            ),
+        ])
+
+        appState.timeServerService.seedDemo(interface: LToUDPConstants.interfaceString())
         appState.arapService.errorMessage = "Serial port /dev/cu.usbserial-FT232R not connected."
 
         appState.showSettings = true
@@ -148,29 +175,154 @@ extension ScreenshotCapture {
         appState.interfaceItems = savedIfaceItems
         appState.browseScope = savedScope
 
-        // 04–13: Services section (alphabetical: AppleShare .. Time)
+        // 04–13: Services section (alphabetical: AppleShare .. Time) + refactored modals
         let servicePanes: [(Int32, String)] = [
             (2,  "04-appleshare.png"),
+            (13, "04b-backups.png"),
             (8,  "05-dialin.png"),
             (4,  "06-macip.png"),
             (10, "07-mcp.png"),
             (7,  "08-netboot.png"),
-            (11, "09-peers.png"),
+            (11, "09-peers-identity.png"),
             (3,  "10-printing.png"),
             (6,  "11-proxy.png"),
             (12, "12a-router-ports.png"),
             (5,  "13-time.png"),
         ]
         appState.routerService.selectedSettingsTab = 0
+        appState.netBootService.selectedModeTab = 0
+        appState.p2pService.selectedPeersTab = 0
         for (tab, filename) in servicePanes {
             appState.selectedSettingsTab = tab
             await waitFrames(250)
             await snap(filename, in: outputDir, focusedOnly: true)
-            if tab == 12 {
-                appState.routerService.selectedSettingsTab = 1
+            if tab == 2 {
+                // AppleShare Shared Folder Edit modal (Time Machine + Max Size quota)
+                appState.p2pService.showFolderEditModal = true
+                await waitFrames(300)
+                await snap("04-appleshare-edit-modal.png", in: outputDir, focusedOnly: false)
+                NativeWindowManager.shared.dismissAllModals()
+                appState.p2pService.showFolderEditModal = false
                 await waitFrames(200)
+
+                // AppleShare Add Remote AFP Volume modal (saved server selected, no redundant Address row)
+                appState.fileSharingService.openAddProxyVolumeModal(compatibleServers: [demoSavedTCP])
+                appState.fileSharingService.proxyDisplayName = "Snow Leopard HD"
+                appState.fileSharingService.proxyP2PAudienceIndex = 1
+                await waitFrames(300)
+                await snap("04-appleshare-proxy-saved.png", in: outputDir, focusedOnly: false)
+                NativeWindowManager.shared.dismissAllModals()
+                appState.fileSharingService.showProxyVolumeModal = false
+                await waitFrames(200)
+            } else if tab == 13 {
+                // Backups Add/Edit Target modal (Saved Server picker)
+                appState.backupService.openAddTargetModal(
+                    savedServers: appState.savedServerStore.servers,
+                    defaultInterface: "en0"
+                )
+                appState.backupService.draftDestinationPath = "/Users/Shared/Vintage Backups/Snow Leopard Mac"
+                await waitFrames(300)
+                await snap("04b-backups-add-modal.png", in: outputDir, focusedOnly: false)
+                NativeWindowManager.shared.dismissAllModals()
+                appState.backupService.showTargetModal = false
+                await waitFrames(200)
+            } else if tab == 7 {
+                // NetBoot Apple IIgs / IIe tab
+                appState.netBootService.selectedModeTab = 1
+                await waitFrames(250)
+                await snap("08b-netboot-apple2.png", in: outputDir, focusedOnly: true)
+                appState.netBootService.selectedModeTab = 0
+            } else if tab == 11 {
+                // Peers Trusted, Requests, Directory + all 5 modals
+                appState.p2pService.selectedPeersTab = 1
+                appState.p2pService.selectedTrustedIndex = 0
+                await waitFrames(250)
+                await snap("09b-peers-trusted.png", in: outputDir, focusedOnly: true)
+                if let firstTrusted = appState.p2pService.snapshot.trustedPeers.first {
+                    appState.p2pService.detailTrustedPeerID = firstTrusted.peerID
+                    appState.p2pService.showTrustedDetailModal = true
+                    await waitFrames(300)
+                    await snap("09c-peers-trusted-dialog.png", in: outputDir, focusedOnly: false)
+                    NativeWindowManager.shared.dismissAllModals()
+                    appState.p2pService.showTrustedDetailModal = false
+                    await waitFrames(200)
+                }
+
+                appState.p2pService.selectedPeersTab = 2
+                appState.p2pService.selectedRequestIndex = 0
+                await waitFrames(250)
+                if let firstReq = appState.p2pService.snapshot.incomingRequests.first {
+                    appState.p2pService.detailRequestPeerID = firstReq.peerID
+                    appState.p2pService.detailRequestDirection = .incoming
+                    appState.p2pService.showRequestDetailModal = true
+                    await waitFrames(300)
+                    await snap("09d-peers-request-dialog.png", in: outputDir, focusedOnly: false)
+                    NativeWindowManager.shared.dismissAllModals()
+                    appState.p2pService.showRequestDetailModal = false
+                    await waitFrames(200)
+                }
+
+                appState.p2pService.selectedPeersTab = 3
+                appState.p2pService.selectedDirectoryIndex = 1
+                await waitFrames(250)
+                if appState.p2pService.snapshot.directoryPeers.count > 1 {
+                    appState.p2pService.detailDirectoryPeerID = appState.p2pService.snapshot.directoryPeers[1].peerID
+                    appState.p2pService.directoryRequestNoteDraft = "Hey Kira! Love your IIci setup."
+                    appState.p2pService.showDirectoryDetailModal = true
+                    await waitFrames(300)
+                    await snap("09e-peers-directory-dialog.png", in: outputDir, focusedOnly: false)
+                    NativeWindowManager.shared.dismissAllModals()
+                    appState.p2pService.showDirectoryDetailModal = false
+                    await waitFrames(200)
+                }
+
+                appState.p2pService.openCreateInviteModal()
+                await waitFrames(300)
+                await snap("09f-peers-create-invite-dialog.png", in: outputDir, focusedOnly: false)
+                NativeWindowManager.shared.dismissAllModals()
+                appState.p2pService.showCreateInviteModal = false
+                await waitFrames(200)
+
+                appState.p2pService.addPeerCodeDraft = "aft1qpzry9x8gf2tvdw0s3jn54khce6mua7l..."
+                appState.p2pService.addPeerNoteDraft = "Hey! Met on 68kMLA — want to share fonts?"
+                appState.p2pService.showAddPeerModal = true
+                await waitFrames(300)
+                await snap("09g-peers-add-peer-dialog.png", in: outputDir, focusedOnly: false)
+                NativeWindowManager.shared.dismissAllModals()
+                appState.p2pService.showAddPeerModal = false
+                appState.p2pService.addPeerCodeDraft = ""
+                appState.p2pService.addPeerNoteDraft = ""
+                appState.p2pService.selectedPeersTab = 0
+                await waitFrames(200)
+            } else if tab == 6 {
+                // Retro Proxy Add TLS Bridge Rule modal
+                appState.retroProxyService.openAddRuleModal()
+                appState.retroProxyService.applyDraftPreset(index: 1)
+                await waitFrames(300)
+                await snap("11b-proxy-add-modal.png", in: outputDir, focusedOnly: false)
+                NativeWindowManager.shared.dismissAllModals()
+                appState.retroProxyService.showAddRuleModal = false
+                await waitFrames(200)
+            } else if tab == 12 {
+                // Router Port Edit modal
+                appState.routerService.openEditPortModal(at: 1)
+                await waitFrames(300)
+                await snap("12a2-router-port-modal.png", in: outputDir, focusedOnly: false)
+                NativeWindowManager.shared.dismissAllModals()
+                appState.routerService.showPortModal = false
+                await waitFrames(200)
+
+                // Router AURP Tunnels tab + Edit AURP Tunnel modal
+                appState.routerService.selectedSettingsTab = 1
+                await waitFrames(250)
                 await snap("12b-router-aurp.png", in: outputDir, focusedOnly: true)
+                appState.routerService.openEditAURPModal(rowIndex: 0)
+                await waitFrames(300)
+                await snap("12b2-router-aurp-modal.png", in: outputDir, focusedOnly: false)
+                NativeWindowManager.shared.dismissAllModals()
+                appState.routerService.showAURPModal = false
                 appState.routerService.selectedSettingsTab = 0
+                await waitFrames(200)
             }
         }
 
@@ -266,7 +418,15 @@ extension ScreenshotCapture {
         appState.routerService.selectedTabIndex = 0
         appState.showRouterActivity = false
 
+        appState.timeServerService.activityFilterIndex = 0
+        appState.showTimeActivity = true
+        SetWindowFocus.now(AfterTalkWindowID.timeActivity)
+        await waitFrames(300)
+        await snap("24-activity-time.png", in: outputDir, focusedOnly: true)
+        appState.showTimeActivity = false
+
         // Cleanup
+        appState.savedServerStore.seedDemo(savedServersBackup)
         appState.fileSharingService.isRunning = false
         appState.fileSharingService.connectedSessions = []
         appState.fileSharingService.boundTCPAddress = ""
@@ -274,7 +434,7 @@ extension ScreenshotCapture {
         appState.netBootService.clearDemo()
         appState.routerService.clearDemo()
         appState.mcpService.clearDemo()
-        appState.timeServerService.isStarting = false
+        appState.timeServerService.clearDemo()
         appState.arapService.errorMessage = ""
         appState.showSettings = false
         appState.appearanceOverride = initialAppearance

@@ -63,6 +63,9 @@ extension SettingsScreen {
             title: title,
             subtitle: subtitle,
             width: width,
+            monitor: SettingsMonitorAction("Activity...", tooltip: "Open Time Activity") { [self] in
+                appState.openTimeActivityWindow()
+            },
             serviceControl: control
         )
     }
@@ -175,55 +178,6 @@ extension SettingsScreen {
                 Text(timeServer.sntpWarning)
                     .wrapped()
                     .styleColor(ImGuiCol(ImGuiCol_Text.rawValue), UI.platinumErrorTextColor)
-            }
-        }
-
-        Spacing()
-
-        // Group 3: Recent syncs table (stretches to fill remaining height)
-        let timeErrorReserve: Float = timeServer.errorMessage.isEmpty ? 0 : 24
-        // Recent Syncs box chrome + caption (~56) + Spacing + ClassicSoftwareLinks (~22)
-        let syncsTableH = max(104, (UI.contentRegionAvail.y - 78 - timeErrorReserve).rounded(.down))
-
-        PlatinumGroupBox("Recent Syncs", width: width) { [self] in
-            ListFontScope { [self] in
-                Table(
-                    "##time_recent_syncs",
-                    columns: 3,
-                    flags: PlatinumForm.tableFlags,
-                    outerSize: ImVec2(boxInnerWidth, syncsTableH)
-                ) { [self] in
-                    TableSetupColumn("Protocol", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.20)
-                    TableSetupColumn("Client", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.48)
-                    TableSetupColumn("Details", flags: ImGuiTableColumnFlags(ImGuiTableColumnFlags_WidthStretch.rawValue), initWidthOrWeight: 0.32)
-                    TableSetupScrollFreeze(cols: 0, rows: 1)
-                    TableHeadersRow()
-
-                    let rows = timeServer.recentSyncs
-                    ForEachIndex(0..<rows.count) { i in
-                        let row = rows[i]
-                        TableNextRow()
-
-                        TableNextColumn()
-                        Text(row.protocolLabel)
-
-                        TableNextColumn()
-                        Text(row.clientLabel)
-
-                        TableNextColumn()
-                        Text(row.detailLabel)
-                    }
-                }
-                .styleColor(ImGuiCol(ImGuiCol_ChildBg.rawValue), UI.platinumDocumentBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBg.rawValue), UI.platinumTableRowBgColor)
-                .styleColor(ImGuiCol(ImGuiCol_TableRowBgAlt.rawValue), UI.platinumTableRowAltBgColor)
-            }
-
-            Spacing()
-            if timeServer.isRunning {
-                Caption("TimeLord: \(PlatinumForm.plural(Int(min(timeServer.timeLordRequests, UInt64(Int.max))), "request")), SNTP: \(PlatinumForm.plural(Int(min(timeServer.sntpRequests, UInt64(Int.max))), "request"))")
-            } else {
-                Caption("Start the server to answer Tardis / TimeLord and Mac OS 8.5–9 Date & Time requests.")
             }
         }
 
