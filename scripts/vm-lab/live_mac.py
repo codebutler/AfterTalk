@@ -14,12 +14,15 @@ Nothing here interprets AppleTalk. Tests judge results from files on disk.
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import json
 import os
 import shutil
 import signal
+import struct
 import subprocess
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -37,7 +40,8 @@ class LiveMacError(RuntimeError):
 
 
 def log(message: str) -> None:
-    print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
+    # Tests run in parallel, each in a thread named after it.
+    print(f"[{time.strftime('%H:%M:%S')} {threading.current_thread().name}] {message}", flush=True)
 
 
 def run(argv: Sequence[str], **kwargs) -> subprocess.CompletedProcess:
@@ -72,8 +76,16 @@ def load_machine(machine_id: str) -> dict:
     raise LiveMacError(f"No machine '{machine_id}' in {MACHINES_JSON}")
 
 
+_fetch_lock = threading.Lock()
+
+
 def fetch_asset(base_url: str, relative: str, cache_dir: Path) -> Path:
     """Download one ROM or disk image into the cache unless it is already there."""
+    with _fetch_lock:
+        return _fetch(base_url, relative, cache_dir)
+
+
+def _fetch(base_url: str, relative: str, cache_dir: Path) -> Path:
     target = cache_dir / relative
     if target.is_file():
         return target
@@ -88,11 +100,91 @@ def fetch_asset(base_url: str, relative: str, cache_dir: Path) -> Path:
     return target
 
 
+def appletalk_pram() -> bytes:
+    """Parameter RAM with AppleTalk active on Ethernet, so no guest setup is needed.
+
+    Everything but the two AppleTalk fields repeats Basilisk II's own defaults
+    (`InitAll` in its `main.cpp`), which it applies only when the signature is missing.
+    """
+    pram = bytearray(256)
+    pram[0x01] = 0x80  # Don't wait for SCSI devices at startup
+    pram[0x08:0x0C] = bytes([0x13, 0x88, 0x00, 0xCC])
+    pram[0x0C:0x10] = b"NuMc"  # Signature: contents are valid
+    pram[0x10:0x20] = bytes([0xA8, 0, 0, 0x22, 0xCC, 0x0A, 0xCC, 0x0A, 0, 0, 0, 0, 0, 0x02, 0x63, 0])
+    pram[0x13] = 0x21  # SPConfig: port B in use by AppleTalk
+    pram[0x77] = 0x01  # Default OS: Mac OS
+    # Network connection: 'adev' resource 10, EtherTalk Phase 2. Found by experiment.
+    pram[0xE0:0xE4] = bytes([0x00, 0xF1, 0x00, 0x0A])
+    return bytes(pram)
+
+
+def macbinary(name: str, data: bytes, resource: bytes, icon_at: Tuple[int, int]) -> bytes:
+    """Encode a file with both forks and a fixed Finder icon position as MacBinary II."""
+    encoded = name.encode("mac_roman")
+    header = bytearray(128)
+    header[1] = len(encoded)
+    header[2:2 + len(encoded)] = encoded
+    header[65:73] = b"BINAaftk"
+    header[73] = 0x01  # hasBeenInited: the Finder keeps our icon position
+    struct.pack_into(">HH", header, 75, icon_at[1], icon_at[0])
+    struct.pack_into(">II", header, 83, len(data), len(resource))
+    header[122] = header[123] = 129
+    struct.pack_into(">H", header, 124, binascii.crc_hqx(bytes(header[:124]), 0))
+    return bytes(header) + b"".join(fork + bytes(-len(fork) % 128) for fork in (data, resource))
+
+
+def macbinary_forks(blob: bytes) -> Tuple[bytes, bytes]:
+    """Return the data and resource forks of a MacBinary file."""
+    data_length, resource_length = struct.unpack_from(">II", blob, 83)
+    resource_start = 128 + data_length + (-data_length % 128)
+    return blob[128:128 + data_length], blob[resource_start:resource_start + resource_length]
+
+
+class HFSDisk:
+    """Reads and writes a powered-off guest's disk image with hfsutils."""
+
+    def __init__(self, image: Path):
+        self.image = image
+        # hfsutils keeps its current volume in $HOME/.hcwd, so give each disk its own.
+        self._env = {**os.environ, "HOME": str(image.parent)}
+
+    def __enter__(self) -> "HFSDisk":
+        self._run("hmount", str(self.image))
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self._run("humount")
+
+    def _run(self, *argv: str) -> bytes:
+        # Mac file names are MacRoman bytes on the command line.
+        encoded = [arg.encode("mac_roman") for arg in argv]
+        result = subprocess.run(encoded, env=self._env, capture_output=True)
+        if result.returncode:
+            raise LiveMacError(f"{' '.join(argv)}: {result.stderr.decode('mac_roman').strip()}")
+        return result.stdout
+
+    def add_file(self, folder: str, name: str, data: bytes, resource: bytes, icon_at: Tuple[int, int]) -> None:
+        local = self.image.parent / "transfer.bin"
+        local.write_bytes(macbinary(name, data, resource, icon_at))
+        self._run("hcopy", "-m", str(local), folder)
+
+    def read_file(self, path: str) -> Tuple[bytes, bytes]:
+        local = self.image.parent / "transfer.bin"
+        local.unlink(missing_ok=True)
+        self._run("hcopy", "-m", path, str(local))
+        return macbinary_forks(local.read_bytes())
+
+    def listing(self, folder: str) -> str:
+        return self._run("hls", "-la", folder).decode("mac_roman")
+
+
 class Network:
     """One Ethernet segment: a Linux bridge with a port per station."""
 
-    def __init__(self, bridge: str = "aftbr0"):
-        self.bridge = bridge
+    def __init__(self, prefix: str = "aft0"):
+        # Interface names are limited to 15 characters.
+        self.prefix = prefix
+        self.bridge = f"{prefix}br"
         self._veths: List[str] = []
 
     def __enter__(self) -> "Network":
@@ -109,6 +201,7 @@ class Network:
 
     def add_host_port(self, name: str) -> str:
         """Create a veth pair with one end on the bridge; return the host-side interface."""
+        name = self.prefix + name
         peer = f"{name}p"
         subprocess.run(["ip", "link", "del", name], stderr=subprocess.DEVNULL)
         run(["ip", "link", "add", name, "type", "veth", "peer", "name", peer])
@@ -195,6 +288,7 @@ class Mac:
             f'ip link set "$1" master {self.network.bridge} up\n'
         )
         hook.chmod(0o755)
+        self.dir.joinpath(".basilisk_ii_xpram").write_bytes(appletalk_pram())
 
         prefs = [
             f"rom {rom}",
@@ -305,6 +399,29 @@ class Mac:
             if now != last:
                 last, since = now, time.monotonic()
 
+    def wait_ink(self, left: int, top: int, right: int, bottom: int, timeout: float = 30) -> None:
+        """Wait until dark pixels appear in a region, such as a list's first row."""
+        def dark() -> bool:
+            pixels = self.pixels()
+            for row in range(top - MENU_BAR_ROWS, bottom - MENU_BAR_ROWS):
+                start = row * self.width * 3
+                if min(pixels[start + left * 3:start + right * 3]) < 0x40:
+                    return True
+            return False
+
+        wait_until(f"{self.id} to draw at ({left},{top})-({right},{bottom})", dark, timeout)
+
+    def act(self, action: Callable[[], None], timeout: float = 30) -> None:
+        """Do something that changes the screen, then wait for the change to finish."""
+        before = self.pixels()
+        action()
+        wait_until(f"{self.id} to react", lambda: self.pixels() != before, timeout, 0.2)
+        self.wait_stable(1.2, timeout + 30)
+
+    def wait_power_off(self, timeout: float = 60) -> None:
+        emulator = self._processes[-1]
+        wait_until(f"{self.id} to power off", lambda: emulator.poll() is not None, timeout)
+
     def screenshot(self, name: str) -> Path:
         self._shot += 1
         path = self.shots_dir / f"{self.id}-{self._shot:02d}-{name}.png"
@@ -316,4 +433,4 @@ class Mac:
 def print_screenshots(paths: Sequence[Path]) -> None:
     """Write screenshots to the job log as base64, for readers who can't fetch artifacts."""
     for path in paths:
-        print(f"@@SHOT {path.name} {base64.b64encode(path.read_bytes()).decode()}", flush=True)
+        print(f"@@SHOT {path.parent.name}/{path.name} {base64.b64encode(path.read_bytes()).decode()}", flush=True)
