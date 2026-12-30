@@ -160,6 +160,13 @@ struct LocalFilesystemVolumeTests {
         #expect(listed.count == 4)
         let inner = try await volume.getFileDirParams(directoryID: 2, path: "Folder")
         #expect(inner.offspringCount == 2)
+
+        // Sharing the folder through a link changes nothing.
+        let link = tempDir.appendingPathExtension("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: tempDir)
+        defer { try? FileManager.default.removeItem(at: link) }
+        let linked = LocalFilesystemVolume(name: "Test", volumeID: 1, rootPath: link, readOnly: false)
+        #expect(try await linked.getFileDirParams(directoryID: 2, path: "").offspringCount == 4)
     }
 
     @Test("LocalFilesystemVolume read-only mode")

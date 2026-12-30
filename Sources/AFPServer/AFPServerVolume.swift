@@ -1602,8 +1602,9 @@ public actor LocalFilesystemVolume: AFPServerVolume {
     ///
     /// The field is two bytes, so larger directories report 65,535.
     private func offspringCount(ofDirectoryAt url: URL, relativePath: String) -> UInt16 {
+        // On Linux, a directory reached through a link lists as empty unless it is resolved first.
         let contents = (try? FileManager.default.contentsOfDirectory(
-            at: url, includingPropertiesForKeys: [.isSymbolicLinkKey])) ?? []
+            at: url.resolvingSymlinksInPath(), includingPropertiesForKeys: [.isSymbolicLinkKey])) ?? []
         return UInt16(clamping: contents.count { item in
             let name = item.lastPathComponent
             if name.hasPrefix(".") { return false }
