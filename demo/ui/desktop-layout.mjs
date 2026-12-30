@@ -28,6 +28,7 @@ export const DESKTOP_LAYOUT_CONSTANTS = Object.freeze({
   MIN_AUTOBOOT_STAGE_H: 560,
   MIN_TILED_BODY_W: 200,
   MIN_TILED_BODY_H: 140,
+  RESIZE_SNAP: 0.03,       // snap distance (in scale units) around 1x, 2x, ... while resizing
 });
 
 const DEFAULTS_WIDTH_KEY = 'AfterTalkGUI.MainWindowExpandedWidth.v1';
@@ -130,6 +131,48 @@ export function fitAspectBox(
     bodyH,
     outerW: bodyW + chromeW,
     outerH: bodyH + chromeH,
+    scale,
+  };
+}
+
+/**
+ * Computes the aspect-locked box for a Classic Mac window whose grow box was dragged
+ * to `(outerW × outerH)`. The pointer is projected onto the framebuffer's diagonal so
+ * dragging right, down, or diagonally all resize smoothly. Scales within
+ * `RESIZE_SNAP` of a whole multiple snap to it, keeping 1x/2x/... pixels sharp.
+ *
+ * The box never exceeds `(maxOuterW × maxOuterH)` unless that is smaller than the
+ * minimum usable size.
+ */
+export function computeResizedMachineBox({
+  nativeW,
+  nativeH,
+  outerW,
+  outerH,
+  maxOuterW,
+  maxOuterH,
+}) {
+  const C = DESKTOP_LAYOUT_CONSTANTS;
+  const bodyW = outerW - C.MACHINE_CHROME_W;
+  const bodyH = outerH - C.MACHINE_CHROME_H;
+  const minScale = Math.min(1, Math.max(C.MIN_TILED_BODY_W / nativeW, C.MIN_TILED_BODY_H / nativeH));
+  const maxScale = Math.max(minScale, Math.min(
+    (maxOuterW - C.MACHINE_CHROME_W) / nativeW,
+    (maxOuterH - C.MACHINE_CHROME_H) / nativeH,
+  ));
+
+  let scale = (bodyW * nativeW + bodyH * nativeH) / (nativeW ** 2 + nativeH ** 2);
+  const whole = Math.max(1, Math.round(scale));
+  if (Math.abs(scale - whole) <= C.RESIZE_SNAP) scale = whole;
+  scale = clamp(scale, minScale, maxScale);
+
+  const w = Math.round(nativeW * scale);
+  const h = Math.round(nativeH * scale);
+  return {
+    bodyW: w,
+    bodyH: h,
+    outerW: w + C.MACHINE_CHROME_W,
+    outerH: h + C.MACHINE_CHROME_H,
     scale,
   };
 }
