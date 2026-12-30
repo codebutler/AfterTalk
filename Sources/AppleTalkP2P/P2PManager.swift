@@ -317,8 +317,6 @@ public actor P2PManager {
     public nonisolated let identity: NodeIdentity
     public nonisolated let trustStore: TrustStore
     private nonisolated let peerOriginTable = PeerOriginTable()
-    /// Shared by all `P2PRouterPort`s, so that two peers never choose the same local range.
-    private let aliasClaims = P2PAliasClaims()
     public nonisolated let datagramService: P2PAppleTalkService
 
     /// Injectable factory creating an `AppleTalkRouter` for automatic `.softSeed` local LAN
@@ -2390,7 +2388,6 @@ public actor P2PManager {
             localZoneName: config.zoneName,
             localVirtualNetwork: identity.defaultVirtualNetwork,
             closesLinkOnClose: false,
-            aliasClaims: aliasClaims,
             occupiedRangesProvider: {
                 guard let routerRef else { return [] }
                 // Exclude this P2PRouterPort's own previously installed ranges so repeated
@@ -3921,7 +3918,6 @@ public actor P2PManager {
                     localZoneName: resolvedLocalZoneName(),
                     localVirtualNetwork: identity.defaultVirtualNetwork,
                     closesLinkOnClose: false,
-                    aliasClaims: aliasClaims,
                     occupiedRangesProvider: {
                         await router.usedNetworkRanges(excludingPortID: selfPortID)
                             + service.occupiedRanges(excludingPeer: key)

@@ -508,11 +508,10 @@ struct P2PWebDemoWasm0BridgeTests {
         let linkCA = await peerNet.connect(localPeerID: idC.peerID, remotePeerID: idA.peerID)
 
         let policy = PortForwardingPolicy.trustedPeer(allowAppleShare: true, allowPrinting: false, allowLocalLANBridge: true)
-        let claimsA = P2PAliasClaims()
         let portAB = P2PRouterPort(
             peerID: idB.peerID, displayName: "ZoneB", policy: policy, link: linkAB,
             localPeerID: idA.peerID, localDisplayName: "ZoneA", localZoneName: "ZoneA",
-            localVirtualNetwork: idA.defaultVirtualNetwork, aliasClaims: claimsA, occupiedRangesProvider: { await routerA.usedNetworkRanges() }
+            localVirtualNetwork: idA.defaultVirtualNetwork, occupiedRangesProvider: { await routerA.usedNetworkRanges() }
         )
         let portBA = P2PRouterPort(
             peerID: idA.peerID, displayName: "ZoneA", policy: policy, link: linkBA,
@@ -522,7 +521,7 @@ struct P2PWebDemoWasm0BridgeTests {
         let portAC = P2PRouterPort(
             peerID: idC.peerID, displayName: "ZoneC", policy: policy, link: linkAC,
             localPeerID: idA.peerID, localDisplayName: "ZoneA", localZoneName: "ZoneA",
-            localVirtualNetwork: idA.defaultVirtualNetwork, aliasClaims: claimsA, occupiedRangesProvider: { await routerA.usedNetworkRanges() }
+            localVirtualNetwork: idA.defaultVirtualNetwork, occupiedRangesProvider: { await routerA.usedNetworkRanges() }
         )
         let portCA = P2PRouterPort(
             peerID: idA.peerID, displayName: "ZoneA", policy: policy, link: linkCA,

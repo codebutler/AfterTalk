@@ -157,47 +157,6 @@ struct P2PNetworkOwnershipTests {
         await port.close()
     }
 
-    @Test("Two peers with the same LAN numbers that connect together get different aliases")
-    func simultaneousPeersNeverShareAnAlias() async throws {
-        // The router's table still shows only the local cable when both ports choose.
-        let claims = P2PAliasClaims()
-        var ports: [P2PRouterPort] = []
-        var remotes: [InMemoryPeerChannelLink] = []
-        for seed in [11, 12] as [UInt8] {
-            let peer = try identity(seed)
-            let (near, far) = InMemoryPeerChannelLink.makePair(peerA: "aa", peerB: peer.peerID)
-            let port = P2PRouterPort(
-                peerID: peer.peerID, displayName: "P\(seed)", policy: .trustedPeer(allowLocalLANBridge: true), link: near,
-                localPeerID: "aa", localDisplayName: "A", localZoneName: "Z", localVirtualNetwork: 40000,
-                aliasClaims: claims, occupiedRangesProvider: { [range(100, 100)] }
-            )
-            _ = try await port.open(onPacket: { _ in }, onExteriorEvent: { _ in }, exportRoutesAndZones: { ([], [:]) })
-            ports.append(port)
-            remotes.append(far)
-        }
-        let advert = try JSONEncoder().encode(P2PControlMessage.routesSync(routes: [
-            P2PRouteAdvertisement(networkStart: 100, networkEnd: 100, distance: 1, zones: ["Z"]),
-        ]))
-        for remote in remotes { try await remote.sendControl(advert) }
-        for port in ports { #expect(await poll { await !port.activeAliases().isEmpty }) }
-        let first = await ports[0].activeAliases().map(\.localAliasRange)
-        let second = await ports[1].activeAliases().map(\.localAliasRange)
-        #expect(Set(first + second) == [range(40000, 40000), range(40001, 40001)])
-
-        // A closed port gives its range back, and a repeated advertisement keeps the alias.
-        await ports[0].close()
-        var taken: [AppleTalkNetworkRange] = []
-        _ = claims.claim(port: "new", owner: UUID()) { others in
-            taken = others
-            return []
-        }
-        #expect(taken == second)
-        try await remotes[1].sendControl(advert)
-        try await remotes[1].sendControl(JSONEncoder().encode(P2PControlMessage.keepalive))
-        #expect(await ports[1].activeAliases().map(\.localAliasRange) == second)
-        await ports[1].close()
-    }
-
     @Test("Unread datagrams are bounded, oldest dropped first")
     func pendingQueueIsBounded() async throws {
         let (service, far) = await makeService()
