@@ -669,6 +669,7 @@ Two friends running independent AppleTalk LANs frequently pick identical cable r
   5. If no free range is wide enough, the route gets **no** mapping and is not installed. It must not be passed through unchanged, because its numbers already belong to a local cable or another peer.
 - **Per-peer limits:** at most 512 ranges and 8,192 network numbers in total. Ranges containing network 0 are ignored.
 - **Standalone nodes** (Section 7.2) do not know the cables around them, so they never use an identity mapping for `1...9999` or `65000...65535`; these ranges always get an alias.
+- **Simultaneous peers:** All `P2PRouterPort`s on one router share a `NetworkAliasRegistry`. It adds every other port's claims to `claimed` and records the new claim under one lock, so two peers that advertise the same range at the same moment never receive the same alias, even before the router has installed either route. A port releases its claim when it closes.
 
 #### Directional Packet Rewriting Rules
 

@@ -12,6 +12,7 @@ on:
       - 'Packages/**'
       - 'scripts/vm-lab/live_*'
       - 'scripts/wasm/demo/machines.json'
+      - 'scripts/wasm/demo/test-nostr-relay.mjs'
       - '.github/workflows/classic-mac.yml'
   pull_request:
     paths: *paths

@@ -222,18 +222,19 @@ python3 -m http.server -d docs/test-matrix 8080
 
 ## 7. Automated Live Tests (Linux, No Local Media)
 
-`scripts/vm-lab/live_tests.py` boots emulated Macs in Basilisk II and works them through the Chooser and Finder against real `aft afp serve` and `aft print serve` processes over EtherTalk. The [`Classic Mac tests`](../../.github/workflows/classic-mac.yml) workflow runs it on every pull request that touches `Sources/`.
+`scripts/vm-lab/live_tests.py` boots emulated Macs in Basilisk II and works them through the Chooser and Finder against real `aft afp serve`, `aft print serve` and `aft p2p run` processes over EtherTalk. The [`Classic Mac tests`](../../.github/workflows/classic-mac.yml) workflow runs it on every pull request that touches `Sources/`.
 
 | Test | What it proves | System 7.5.5 | Mac OS 8.1 |
 | :--- | :--- | :--- | :--- |
 | `copy` | Mount in the Chooser, copy both ways in the Finder; data and resource forks match byte for byte, and a folder link inside the share copies like a folder | `copy-7.5.5` | `copy-8.1` |
 | `print` | Choose the printer, print a Stickies note with LaserWriter 8, and find its text on the page | `print-7.5.5` | `print-8.1` |
 | `disconnect` | Pull the network cable mid-upload; the server drops the session, and the Mac remounts and uploads again | `disconnect-7.5.5` | `disconnect-8.1` |
+| `friends` | Two P2P peers with the same network number connect at once; pick each one's zone in the Chooser and copy its files | `friends-7.5.5` | `friends-8.1` |
 
 To run it on Linux (x86_64, root needed for network interfaces):
 
 ```bash
-sudo apt-get install -y basilisk2 hfsutils xvfb xdotool imagemagick ghostscript
+sudo apt-get install -y basilisk2 hfsutils xvfb xdotool imagemagick ghostscript nodejs
 swift build --product aft
 sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft              # all tests, in parallel
 sudo python3 scripts/vm-lab/live_tests.py --aft .build/debug/aft copy-7.5.5   # one test

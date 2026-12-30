@@ -180,6 +180,8 @@ public actor P2PRouterPort: RouterPort {
     /// The network derived from the peer's public key, which its router uses as its own address.
     private let peerVirtualNetwork: UInt16?
     private let occupiedRangesProvider: @Sendable () async -> [AppleTalkNetworkRange]
+    /// Claims shared by every P2P port on the same router (`docs/P2P_PROTOCOL.md` §7.1).
+    private let aliasRegistry: NetworkAliasRegistry
     /// Called with the peer's local (remapped) ranges whenever they change, and with an empty
     /// list on close, before the router learns the routes.
     private let onOwnedRangesChanged: (@Sendable ([AppleTalkNetworkRange]) -> Void)?
@@ -210,6 +212,7 @@ public actor P2PRouterPort: RouterPort {
         localZoneName: String,
         localVirtualNetwork: UInt16,
         closesLinkOnClose: Bool = true,
+        aliasRegistry: NetworkAliasRegistry = NetworkAliasRegistry(),
         occupiedRangesProvider: @escaping @Sendable () async -> [AppleTalkNetworkRange] = { [] },
         onOwnedRangesChanged: (@Sendable ([AppleTalkNetworkRange]) -> Void)? = nil
     ) {
@@ -227,6 +230,7 @@ public actor P2PRouterPort: RouterPort {
         self.localZoneName = localZoneName
         self.localVirtualNetwork = localVirtualNetwork
         self.occupiedRangesProvider = occupiedRangesProvider
+        self.aliasRegistry = aliasRegistry
         self.onOwnedRangesChanged = onOwnedRangesChanged
         self.address = AppleTalkAddress(network: localVirtualNetwork, node: 1, socket: 0)
         self.config = RouterPortConfig(
@@ -350,6 +354,7 @@ public actor P2PRouterPort: RouterPort {
     public func close() async {
         guard isOpen else { return }
         isOpen = false
+        aliasRegistry.release(portID: id, remapper: remapper)
         onOwnedRangesChanged?([])
         egressQueue.removeAll()
         if closesLinkOnClose {
@@ -434,8 +439,16 @@ public actor P2PRouterPort: RouterPort {
         let adverts = P2PNetworkOwnership.usableAdvertisements(advertised)
         let remoteRanges = adverts.map { AppleTalkNetworkRange(start: $0.networkStart, end: $0.networkEnd) }
         let occupied = await occupiedRangesProvider()
+        // The link can close during the `await` above; claiming now would leak the claim.
         guard isOpen else { return }
-        let aliases = remapper.updateMappings(remoteRanges: remoteRanges, occupiedRanges: occupied)
+        // `occupied` can already be stale: another peer's port may have picked an alias since it was
+        // read, without the router having installed that route yet. The registry closes that gap.
+        let aliases = aliasRegistry.updateMappings(
+            of: remapper,
+            portID: id,
+            remoteRanges: remoteRanges,
+            occupiedRanges: occupied
+        )
         onOwnedRangesChanged?(aliases.map(\.localAliasRange))
 
         var tuples: [AURPRouteTuple] = []
@@ -492,6 +505,7 @@ public actor P2PRouterPort: RouterPort {
     private func handleLinkClosed() async {
         guard isOpen else { return }
         isOpen = false
+        aliasRegistry.release(portID: id, remapper: remapper)
         onOwnedRangesChanged?([])
         await onExteriorEventCallback?(.peerDisconnected(portID: id))
     }

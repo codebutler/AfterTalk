@@ -15,8 +15,8 @@ Follow the [Installation guide](/AfterTalk/docs/install/) to install AfterTalk o
 2. Choose any services you want to start right away (file sharing, virtual printers, or Retro Proxy). If you only want to browse a vintage Mac’s disk first, leave them off.
 3. Click **Finish**. You can reopen the assistant anytime from **File → Setup Assistant…**.
 
-![AfterTalk Setup Assistant welcome window listing the guided setup steps](/AfterTalk/gui/light/wizard-welcome.png)
-![AfterTalk Setup Assistant welcome window listing the guided setup steps](/AfterTalk/gui/dark/wizard-welcome.png)
+![AfterTalk Setup Assistant welcome window choosing between setting up this computer or connecting to a remote host](/AfterTalk/gui/light/wizard-welcome.png)
+![AfterTalk Setup Assistant welcome window choosing between setting up this computer or connecting to a remote host](/AfterTalk/gui/dark/wizard-welcome.png)
 
 *AfterTalk Setup Assistant*
 

@@ -273,3 +273,51 @@ public final class NetworkNumberRemapper: @unchecked Sendable {
         return modified ? Data(bytes) : nil
     }
 }
+
+/// Makes alias allocation atomic across all the P2P ports of one router.
+///
+/// Each `P2PRouterPort` reads the router's occupied ranges, picks an alias, and only then installs
+/// the route, with `await`s in between. Two peers that advertise the same range at the same moment
+/// could both read the table before either route was installed and pick the same alias, and the
+/// second route then replaced the first, so one peer's zones disappeared
+/// (`docs/P2P_PROTOCOL.md` §7.1). Ports that share a router must share one registry.
+public final class NetworkAliasRegistry: @unchecked Sendable {
+    private struct Claim {
+        /// The remapper that made the claim, so a closed port can't release its replacement's.
+        let owner: ObjectIdentifier
+        let ranges: [AppleTalkNetworkRange]
+    }
+
+    private let lock = NSLock()
+    private var claims: [String: Claim] = [:]
+
+    public init() {}
+
+    /// Runs `NetworkNumberRemapper.updateMappings` with every other port's claims also treated as
+    /// occupied, and records the result as `portID`'s claim in the same critical section.
+    public func updateMappings(
+        of remapper: NetworkNumberRemapper,
+        portID: String,
+        remoteRanges: [AppleTalkNetworkRange],
+        occupiedRanges: [AppleTalkNetworkRange]
+    ) -> [NetworkRangeAlias] {
+        lock.withLock {
+            let claimedByOthers = claims.filter { $0.key != portID }.flatMap(\.value.ranges)
+            let aliases = remapper.updateMappings(
+                remoteRanges: remoteRanges,
+                occupiedRanges: occupiedRanges + claimedByOthers
+            )
+            claims[portID] = Claim(owner: ObjectIdentifier(remapper), ranges: aliases.map(\.localAliasRange))
+            return aliases
+        }
+    }
+
+    /// Drops `portID`'s claim if `remapper` still owns it. Called when the port closes.
+    public func release(portID: String, remapper: NetworkNumberRemapper) {
+        lock.withLock {
+            if claims[portID]?.owner == ObjectIdentifier(remapper) {
+                claims[portID] = nil
+            }
+        }
+    }
+}

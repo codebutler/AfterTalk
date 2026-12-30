@@ -323,6 +323,9 @@ public actor P2PManager {
     /// bridging (defaults to live `AppleTalkRouter(config:)`; tests can inject in-memory ports).
     public typealias AutoLANBridgeRouterFactory = @Sendable (AppleTalkRouterConfig) async throws -> AppleTalkRouter
 
+    /// Shared by every `P2PRouterPort` this manager attaches, so simultaneous peers never get the
+    /// same network alias (`docs/P2P_PROTOCOL.md` §7.1).
+    private let aliasRegistry = NetworkAliasRegistry()
     private var config: P2PNodeConfig
     private let signaling: any SignalingTransport
     private let inMemoryPeerNetwork: InMemoryPeerNetwork?
@@ -2388,6 +2391,7 @@ public actor P2PManager {
             localZoneName: config.zoneName,
             localVirtualNetwork: identity.defaultVirtualNetwork,
             closesLinkOnClose: false,
+            aliasRegistry: aliasRegistry,
             occupiedRangesProvider: {
                 guard let routerRef else { return [] }
                 // Exclude this P2PRouterPort's own previously installed ranges so repeated
@@ -2857,6 +2861,9 @@ public actor P2PManager {
 
     private nonisolated let standaloneNetworkCache = StandaloneNetworkCache()
 
+    /// Shared by every `P2PRouterPort` this manager attaches, so simultaneous peers never get the
+    /// same network alias (`docs/P2P_PROTOCOL.md` §7.1).
+    private let aliasRegistry = NetworkAliasRegistry()
     private var config: P2PNodeConfig
     private let localInterfacesProvider: @Sendable () async -> [String]
     private var isRunning = false
@@ -3918,6 +3925,7 @@ public actor P2PManager {
                     localZoneName: resolvedLocalZoneName(),
                     localVirtualNetwork: identity.defaultVirtualNetwork,
                     closesLinkOnClose: false,
+                    aliasRegistry: aliasRegistry,
                     occupiedRangesProvider: {
                         await router.usedNetworkRanges(excludingPortID: selfPortID)
                             + service.occupiedRanges(excludingPeer: key)

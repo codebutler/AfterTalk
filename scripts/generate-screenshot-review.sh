@@ -18,6 +18,9 @@
 #   --no-icons       Skip Icons plate rendering
 #   --with-wasm      Also rebuild AfterTalkGUI.wasm via Docker and capture live
 #                    Browser /admin/ Light & Dark via headless Chrome
+#   --sync-website   Sync freshly captured Light & Dark GUI screenshots into
+#                    website/public/gui/{light,dark}/ (and shared icons into
+#                    website/public/icons/), preserving external platform captures
 #   --jobs <n>       Max concurrent headless capture passes (default: 3)
 #   --open           Open generated aftertalk-screenshot-review.html in browser
 #   -h, --help       Show this help message
@@ -31,11 +34,12 @@ SKIP_BUILD=0
 ICONS_ONLY=0
 NO_ICONS=0
 WITH_WASM=0
+SYNC_WEBSITE=0
 OPEN_AFTER=0
 JOBS=3
 
 usage() {
-  sed -n '3,26p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '3,29p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 }
 
@@ -75,6 +79,10 @@ while [[ $# -gt 0 ]]; do
       WITH_WASM=1
       shift
       ;;
+    --sync-website)
+      SYNC_WEBSITE=1
+      shift
+      ;;
     --jobs)
       [[ $# -ge 2 ]] || { echo "Error: --jobs requires a number" >&2; exit 1; }
       JOBS="$2"
@@ -101,6 +109,11 @@ done
 
 if [[ "$ICONS_ONLY" == "1" && "$NO_ICONS" == "1" ]]; then
   echo "Error: --icons-only and --no-icons cannot be used together." >&2
+  exit 1
+fi
+
+if [[ "$ICONS_ONLY" == "1" && "$SYNC_WEBSITE" == "1" ]]; then
+  echo "Error: --icons-only and --sync-website cannot be used together (sync requires full GUI captures)." >&2
   exit 1
 fi
 
@@ -158,6 +171,10 @@ fi
 
 if [[ "$WITH_WASM" == "1" ]]; then
   PY_ARGS+=(--with-wasm)
+fi
+
+if [[ "$SYNC_WEBSITE" == "1" ]]; then
+  PY_ARGS+=(--sync-website)
 fi
 
 python3 "${PY_ARGS[@]}"

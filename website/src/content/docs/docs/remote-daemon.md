@@ -90,8 +90,8 @@ The AfterTalk desktop app cannot control a remote host yet. **Switch Host…** a
 
 *Settings → Remote Management on a managed host*
 
-![Add Admin Key modal in AfterTalk showing Label, Role, Generate, and 3-line wrapping admin key with Copy Key](/AfterTalk/gui/light/add-admin-key-modal.png)
-![Add Admin Key modal in AfterTalk showing Label, Role, Generate, and 3-line wrapping admin key with Copy Key](/AfterTalk/gui/dark/add-admin-key-modal.png)
+![Add Admin Key modal in AfterTalk showing Label, Role, and a 3-line wrapping admin key with Copy Key and Done](/AfterTalk/gui/light/add-admin-key-modal.png)
+![Add Admin Key modal in AfterTalk showing Label, Role, and a 3-line wrapping admin key with Copy Key and Done](/AfterTalk/gui/dark/add-admin-key-modal.png)
 
 *Add Admin Key modal*
 
